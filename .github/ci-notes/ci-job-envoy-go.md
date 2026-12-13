@@ -148,7 +148,7 @@ Its stage count and start/completion checkpoints do not grow with the number of 
 Every INSERT plan must use TID-range access for a multi-range heap; one range over a small heap may use a single sequential scan.
 There is no per-range population count or count EXPLAIN.
 `history_request_batch event=start` records each range's physical bounds before EXPLAIN and INSERT, without a command tag or affected count.
-Its `event=done` line retains the native command tag and affected count; a native error records `event=failed` with SQLSTATE only beside the bounds.
+Its `event=done` line retains the native command tag and affected count; an INSERT's native error records `event=failed` with SQLSTATE only beside the bounds.
 A range without a returned native result has no recorded tag or affected count.
 The separate `history_request_batches` line reports the independently counted actual staging population and the sum of native affected counts, which must agree; it has no aggregate command tag.
 There is no per-range clock, context, deadline or checkpoint subprocess.

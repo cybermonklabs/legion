@@ -384,9 +384,10 @@ check("page-accounting unknown head assertion stops controls despite a passing s
       lambda: broken_driver("unknown-row"))
 
 
-def stopped_control(mode, behavior, expected):
+def stopped_control(behavior, expected):
+    mode = "membership-migrate"
     labels = SYNTHETIC_MODES[mode][2]
-    stop_at = 1 if len(labels) > 2 else 0
+    stop_at = 1
     stopped = labels[stop_at]
     base = inputs(mode, behavior, stopped)
     report = invoke(mode, expected, extra=("--binaries", str(base), "--mutants-dir", str(base),
@@ -405,9 +406,9 @@ def stopped_control(mode, behavior, expected):
 check("membership-migrate failed head stops before any control executable",
       lambda: broken_driver("failure", "membership-migrate", 1))
 check("membership-migrate uncaught control stops before downstream control executables",
-      lambda: stopped_control("membership-migrate", "uncaught", 1))
+      lambda: stopped_control("uncaught", 1))
 check("membership-migrate incomplete control stops before downstream control executables",
-      lambda: stopped_control("membership-migrate", "missing-summary", 3))
+      lambda: stopped_control("missing-summary", 3))
 
 
 def missing_program():
