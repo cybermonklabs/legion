@@ -23,6 +23,8 @@ import {
   LegionChildRequest,
   LegionClaimRequest,
   LegionCompactResponse,
+  LegionContextRequest,
+  LegionContextResponse,
   LegionControllerCredentialResponse,
   LegionControllerGrantRequest,
   LegionControllerNoticeRequest,
@@ -250,6 +252,7 @@ const schemas: Record<string, z.ZodType> = {
   // What a session reads at the end of its turn of what its claim owes now (`api.OwedResponse`):
   // the reminder renders the `work` phrase and names no work of its own.
   "owed.json": LegionOwedResponse,
+  "wake-context.json": LegionContextResponse,
   "register-controller.json": LegionControllerRegisterResponse,
   "controller-notice.json": LegionControllerNoticeResponse,
   "controller-secret.json": LegionControllerSecretResponse,
@@ -735,6 +738,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "defect-withdraw": [LegionDefectWithdrawResponse],
   "pod-release-records": [LegionPodReleaseRecordsResponse],
   owed: [LegionOwedResponse],
+  "wake-context": [LegionContextResponse],
 };
 
 /** The reason the refusal's `reasons` is named by no schema of this module. */
@@ -1221,13 +1225,25 @@ function isSchema(value: unknown): value is z.ZodType {
 /** The module's exported schemas of one side of the wire, keyed by export name: the answer side
  * is every exported schema whose name ends in `Response`, the message side every one whose name
  * ends in `Message` (what the daemon publishes on the bus, `legionStateMessage`), and the request
- * side every other one. The roster is derived rather than listed so that a schema a later change
- * adds is held by the cases that walk it without anyone adding a row — a list somebody must
+ * side every other one, less a node an answer schema already holds: an answer's row exported
+ * under its own name for a host's journal (`LegionWakeContext`) strips as its answer does, and the
+ * answer census walks it there. The roster is derived rather than listed so that a schema a later
+ * change adds is held by the cases that walk it without anyone adding a row — a list somebody must
  * remember to extend is the very defect this issue is about, and a merge has already brought a
  * schema no list named. The exports that are no schema at all (`LEGION_PHASES` and the other
  * frozen lists) are left out by `isSchema`, so the suffix alone is not trusted. */
 function exportedSchemas(side: "answer" | "message" | "request"): Record<string, z.ZodType> {
   const roster: Record<string, z.ZodType> = {};
+  const answerParts = new Set<z.core.$ZodType>();
+  if (side === "request") {
+    for (const [name, value] of Object.entries(legionApi)) {
+      if (name.endsWith("Response") && isSchema(value)) {
+        walkSchema(name, value, (node) => {
+          answerParts.add(node);
+        });
+      }
+    }
+  }
   for (const [name, value] of Object.entries(legionApi)) {
     const sideOfName = name.endsWith("Response")
       ? "answer"
@@ -1235,6 +1251,7 @@ function exportedSchemas(side: "answer" | "message" | "request"): Record<string,
         ? "message"
         : "request";
     if (isSchema(value) && sideOfName === side) {
+      if (side === "request" && answerParts.has(value)) continue;
       roster[name] = value;
     }
   }
@@ -2704,6 +2721,15 @@ test("every request the plugin sends parses and names its required fields", () =
       {
         claimToken: "legion-legion-legion-208-tester",
         sessionId: "ses_tester_208",
+        secret: CLAIM_SECRET,
+      },
+    ],
+    [
+      "wake context",
+      LegionContextRequest,
+      {
+        claimToken: "legion-legion-legion-208-reviewer",
+        sessionId: "ses_reviewer_208",
         secret: CLAIM_SECRET,
       },
     ],

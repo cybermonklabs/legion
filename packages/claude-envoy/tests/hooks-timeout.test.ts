@@ -24,9 +24,11 @@ test("each hook runs its own bundle, with the timeout its work needs: 20 s for t
     [[bundle("session-hook"), "open-asks"], 20],
     [[bundle("session-hook"), "dispatch-first"], 20],
     [[bundle("session-hook"), "answers"], 5],
+    [[bundle("session-hook"), "session-context"], 5],
     [[bundle("session-hook"), "dispatch-first"], 20],
     [[bundle("session-hook"), "answers"], 5],
     [[bundle("session-title-hook")], 5],
+    [[bundle("session-hook"), "session-context"], 5],
     [[bundle("session-hook"), "stop-open-asks"], 20],
   ])
 })

@@ -32,6 +32,7 @@ _TEST_DATA = _BUILD_DATA + [
     "//.github/actions/private-names-packed-plugin:all_files",
     "//.github/scripts:reads_claude_envoy",
     "//packages/contracts:reads_claude_envoy",
+    "//packages/daemon:docker/claude-code/package-lock.json",
     "//packages/envoy-client:test_support",
     "//packages/pi-shared:test_support",
     "//packages/test-fixtures:srcs",

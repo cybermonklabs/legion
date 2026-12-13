@@ -1832,6 +1832,9 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
 	// (docs/kubernetes.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
+	// WakeContext keeps an ordinary idle-release message explanation outside active work.
+	// Rollback removes this key from queued starts and retains unsaved wake_contexts rows.
+	WakeContext *WakeContext `json:"wakeContext,omitempty"`
 	// AfterSignOff marks the merger's start that the move into merging owes after the owner's
 	// sign-off of the issue's head (workflow's followsSignOff), and the launch a pause owed that
 	// start's claim when it stopped it with the mark standing (workflow.PauseWakeRow): the same
@@ -1844,6 +1847,10 @@ type SuperviseRequest struct {
 	// carries it (DisallowUnknownFields), so the way back of store migration
 	// 20261206053940_sign_off_wake takes it off every supervise row.
 	AfterSignOff bool `json:"afterSignOff,omitempty"`
+}
+
+type WakeContext struct {
+	EventID string `json:"eventId,omitempty"`
 }
 
 // signOffStart is whether value has a shape that may carry AfterSignOff: the merger's start in
@@ -4383,6 +4390,18 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.WakeDetail != "" && value.WakeKind == "" {
 			return fmt.Errorf("a supervise %s names a wake detail and no wake kind; only a wake's start names one", value.Op)
+		}
+		if value.WakeContext != nil {
+			message := value.WakeKind == pods.WakeRoleMessage || value.WakeKind == pods.WakeAgentMessage || value.WakeKind == pods.WakeFollowedTopic
+			if value.Op != "start" || !message || value.Task == "" || value.Phase != "" || value.Entry != 0 ||
+				value.PlanTask != "" || value.Branch != "" || value.Kept != nil || value.Awaiting != nil ||
+				value.News || value.ResendEntry || value.ResumeTask || value.RuleResume || value.ReleaseResume ||
+				value.NeedsSlot || value.Relaunch || value.FreshSession || value.Readmission != nil || value.Reason != "" ||
+				value.Linger != 0 || value.Reported || value.Assignment != "" ||
+				value.CheckLook != 0 || value.LookID != "" || value.RetroRun != 0 || value.RetroWake ||
+				value.StartAt != nil || value.AfterSignOff || strings.ContainsRune(value.WakeContext.EventID, '\x00') {
+				return fmt.Errorf("wake context requires an ordinary message-wake start with explanation content and no active work")
+			}
 		}
 		if value.TurnStart != nil && value.Op != "suspend" {
 			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's suspend names one", value.Op)

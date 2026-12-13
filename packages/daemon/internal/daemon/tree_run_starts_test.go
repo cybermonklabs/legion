@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -71,7 +72,7 @@ func (r *mainPathRig) assertBackOnTheTreesRun(logs *syncBuffer, start entryStart
 // architect runs on (record.Issue.ArchitectGeneration), and the supervise fence holds every start
 // of that architect to that run. So a wake of the architect's released pod after the change queues
 // its start on the tree's run (workflow's wakeRow), and the start brings the architect back with
-// the wake's task. A start of the root's own generation is finished without acting, with the wake
+// its saved wake context. A start of the root's own generation is finished without acting, with the wake
 // already taken, and the architect stays released.
 func TestAWokenRootArchitectComesBackOnTheTreesRunAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
@@ -89,7 +90,11 @@ func TestAWokenRootArchitectComesBackOnTheTreesRunAfterItsRootsNextChange(t *tes
 	wake := r.wakeByRoleMessage("role-message-1")
 	start := r.newestArchitectStart()
 	r.runStarts()
-	r.assertBackOnTheTreesRun(logs, start, root, "The wake's start", wake)
+	r.assertBackOnTheTreesRun(logs, start, root, "The wake's start", "")
+	contexts, err := store.ReadWakeContexts(r.ctx, r.pool, r.token)
+	if err != nil || len(contexts) != 1 || contexts[0].Content != wake || r.machine().Claim().Pending != nil {
+		t.Fatalf("wake context = %+v, pending=%+v, %v; want one context and no active explanation", contexts, r.machine().Claim().Pending, err)
+	}
 }
 
 // The resume a cancelled idle release queues for each claim it had suspended (the outbox's

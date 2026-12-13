@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // reviewEntryPartOf is the sentence a reviewer's task in reviewing names the entry of its round
@@ -703,5 +704,76 @@ func TestAWokenReviewersReviewOfTheEntryItsWakeNamesMovesTheCommit(t *testing.T)
 				t.Fatalf("after the woken reviewer's review the reviewer's row reads the reviewed commit %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestAMessageWakeContextPreservesTheReviewEntry(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic} {
+		for _, footer := range []string{"right", "missing", "wrong"} {
+			t.Run(kind+"/"+footer, func(t *testing.T) {
+				pool, engine, apply := reviewRoundOne(t)
+				apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+				mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
+				backToReviewing(t, apply, 2)
+				outboxRan(t, pool)
+				releasesTheReviewer(t, pool, engine)
+				wakes(t, pool, engine, claim.RoleReviewer, "ses-reviewer", headTwo, kind)
+				start := onlyReviewerStart(t, pool)
+				if start.WakeContext == nil {
+					t.Fatalf("%s wake carries no context provenance", kind)
+				}
+				entry := entryNamedIn(t, start.Task)
+				ctx, wrapped := context.Background(), store.NewPool(pool)
+				var before, after []byte
+				readClaim := func(dest *[]byte) {
+					t.Helper()
+					if err := pool.QueryRow(ctx, `select to_jsonb(c) from claims c where token = $1`, string(reviewClaim)).Scan(dest); err != nil {
+						t.Fatal(err)
+					}
+				}
+				readClaim(&before)
+				var id int64
+				var recovery []byte
+				if err := pool.QueryRow(ctx, `select id, payload from outbox where kind = 'supervise' and payload->>'role' = 'reviewer'`).Scan(&id, &recovery); err != nil {
+					t.Fatal(err)
+				}
+				if err := store.PutWakeContext(ctx, wrapped, store.WakeContext{ID: id, Claim: reviewClaim, Issue: "LEGION-208",
+					Role: claim.RoleReviewer, WakeKind: kind, Content: start.Task, Recovery: recovery}); err != nil {
+					t.Fatal(err)
+				}
+				contexts, err := store.ReadWakeContexts(ctx, wrapped, reviewClaim)
+				if err != nil || len(contexts) != 1 {
+					t.Fatalf("read saved reviewer context: %+v, %v", contexts, err)
+				}
+				if got := entryNamedIn(t, contexts[0].Content); got != entry {
+					t.Fatalf("context names entry %d, want %d", got, entry)
+				}
+				if _, err := store.SaveWakeContexts(ctx, wrapped, reviewClaim, []int64{id}); err != nil {
+					t.Fatal(err)
+				}
+				readClaim(&after)
+				if string(before) != string(after) {
+					t.Fatalf("saving context changed the claim, including its serving entry:\nbefore %s\nafter %s", before, after)
+				}
+				review := reviewAt(t, pool, 2, "changes_requested", headTwo, reviewTestedAt.Add(2*time.Hour))
+				review.Body = reviewBody("the review", headTwo)
+				if footer != "missing" {
+					named := entry
+					if footer == "wrong" {
+						named++
+					}
+					review.Body = reviewBodyOfEntry("the review", "ses-reviewer", headTwo, named)
+				}
+				apply("request-changes-2", review)
+				want := headOne
+				if footer == "right" {
+					want = headTwo
+				}
+				if got := reviewerRow(t, pool).ReviewedHead; got != want {
+					t.Fatalf("review using %s context entry moved reviewed head to %s, want %s", footer, got, want)
+				}
+			})
+		}
 	}
 }

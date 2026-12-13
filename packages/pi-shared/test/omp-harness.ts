@@ -1546,6 +1546,7 @@ export async function runLegionPane(
       });
     }
     if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
+    if (url.pathname === "/legion/v1/claims/context") return Response.json({ contexts: [] });
     if (url.pathname === "/legion/v1/grants") {
       grants += 1;
       return Response.json({

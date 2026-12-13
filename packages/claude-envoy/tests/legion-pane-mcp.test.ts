@@ -66,6 +66,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       })
       if (path === "/legion/v1/claims/register") return Response.json(registered)
       if (path === "/legion/v1/claims/ready") return new Response(null, { status: 204 })
+      if (path === "/legion/v1/claims/context") return Response.json({ contexts: [] })
       if (path === "/legion/v1/state") return Response.json(await daemonFixture("state.json"))
       // `read_record` reads one issue's record (dispatch://INFRA-2694).
       if (path === "/legion/v1/issues/LEGION-208/record") {
@@ -200,7 +201,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       () => stderr,
       untilTheGuard(),
     )
-    expect(daemonCalls).toEqual([
+    expect(daemonCalls.filter(({ path }) => path !== "/legion/v1/claims/context")).toEqual([
       {
         path: "/legion/v1/claims/register",
         body: {

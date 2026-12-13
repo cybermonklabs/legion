@@ -12,6 +12,7 @@ import {
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
+import { until } from "@legion/test-fixtures/wait"
 import pkg from "../package.json" with { type: "json" }
 import type { RoleRegainHook } from "../src/envoy-channel-server"
 import {
@@ -134,6 +135,60 @@ test("the transcript wait answers the file Claude Code wrote under any project, 
   await expect(waitForTranscript(configDir, SESSION, new AbortController().signal)).resolves.toBe(
     file,
   )
+})
+
+test("context journaling starts after registration without holding ready, and acknowledges only a completed save", async () => {
+  const configDir = await tempDir()
+  await mkdir(join(configDir, "projects", "p"), { recursive: true })
+  await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
+  const pending = { id: "12", content: "An unavailable original starts no turn.", wakeKind: "role_message" }
+  const posts: Posted[] = []
+  const saving = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const stopped = new AbortController()
+  let saved = false
+  let acknowledged = false
+  const daemon = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: PLUGIN_CONTRACT,
+    fetch: (async (input, init) => {
+      const path = new URL(input.toString()).pathname
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      posts.push({ path, body })
+      if (path.endsWith("/claims/register")) return Response.json(registeredClaim)
+      if (path.endsWith("/claims/context")) {
+        if (Array.isArray(body["saved"]) && body["saved"].includes("12")) {
+          expect(saved).toBe(true)
+          acknowledged = true
+        }
+        return Response.json({ contexts: acknowledged ? [] : [pending] })
+      }
+      return new Response(null, { status: 204 })
+    }) as typeof fetch,
+  })
+  const claim = startLegionClaim({
+    pane: { daemonUrl: "http://daemon.test", bootToken: "boot", configDir, launcherSaves: false },
+    sessionID: SESSION, daemon, clientInstanceID: INSTANCE,
+    client: { setRole: async () => ({ claimed: true, interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] }, warnings: [] }) },
+    session: { rememberRole: async () => {}, onRoleRegained: () => {} },
+    signal: stopped.signal, log: () => {}, stop: () => {}, onFirstTurn: firstTurnNow,
+    saveWakeContext: async (context) => {
+      expect(context).toEqual(pending)
+      entered.resolve()
+      await saving.promise
+      saved = true
+    },
+  })
+  try {
+    await claim.booted
+    await entered.promise
+    expect(posts.some(({ path }) => path.endsWith("/claims/ready"))).toBe(true)
+    expect(acknowledged).toBe(false)
+    saving.resolve()
+    await until("the context acknowledgement after its durable save", () => acknowledged)
+  } finally {
+    saving.resolve()
+    stopped.abort()
+  }
 })
 
 test("registers once the transcript exists, claims the claim token's role soft, says ready, and says it again on a regain", async () => {

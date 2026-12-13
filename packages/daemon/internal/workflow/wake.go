@@ -146,14 +146,10 @@ type Pods interface {
 // that role serves (record.Issue.GenerationOf: the tree's run for a root's architect, the issue's
 // own generation for every other role), naming no phase, carrying the task that says why the pod
 // came back. It is the same row a phase start writes, which is the point — the outbox's start
-// executor already resumes a suspended claim by rule (RequestRuleResume) and already delivers the
-// row's task once the relaunched agent is ready. A wake taken while a release of the pod still
-// runs, after that release recorded the role's claim as `released`, does not cancel the release:
-// its row waits for the release's teardown (record's outboxInOrder), so the role starts once, in
-// the pod that comes back (store.IssueRelease). Naming no phase keeps the row out of every phase
-// fence: the issue's phase may move between the wake and the relaunch, and the wake's task is
-// never the phase's work. It is queued as every worker's task is (queuedRow), so a woken reviewer
-// of an issue in reviewing is told the entry of its round too (WakeTask says why).
+// executor resumes a suspended claim by rule (RequestRuleResume). Ordinary message explanations
+// are saved as context, not delivered as work. A wake taken while a release still runs waits for
+// its teardown, so the role starts once in the replacement pod. The queued Task retains the
+// review-round suffix even when its explanation is context.
 //
 // The row is marked with the wake's kind, so the start finishes without acting once a park, a
 // close or a moved phase has taken the role over while the row waited (decision 10 of
@@ -257,27 +253,10 @@ var WorkspaceAfterRelease = strings.TrimSuffix(workspaceAfterReleaseFile, "\n")
 //go:embed workspace-after-release.txt
 var workspaceAfterReleaseFile string
 
-// WakeTask is the one task a woken role is given, the sentence its first turn reads before
-// anything else: what stopped its session, which wake brought it back and what that wake was
-// about. A message Envoy kept for the role can reach the woken session as a card before this task
-// does, so the role message sentence says so. R6 asks for exactly one such task or message per
-// wake, and the outbox row that carries it is written in the wake's own transaction, so a wake
-// that commits has its task and one that does not has neither.
-//
-// The first sentences name what stopped the session: an idle release, which took the pod, or a
-// project's pause, which kept it (stop, decision 16 of dispatch://INFRA-3759).
-//
-// The texts of the two message wakes hold whether or not Envoy stored the message. The wake
-// report does not say whether it did, so each text says what happens to a message Envoy stored
-// and to one it did not.
-//
-// The wake's task is never the phase's work, and for the reviewer it still ends with the daemon's
-// two sentences of the review round (reviewround.Sentences), which the queue appends to it as to
-// every task of the reviewer (queuedRow, namingTheReviewRound): in reviewing, while the row holds
-// the task of an entry, they name that entry. The reason is the reviewer's normal path: one
-// waiting for CI it cannot judge yet is released after the idle period and woken by the CI
-// settlement, so the wake is its newest task, and the review it then submits moves the commit it
-// read only when its footer names the entry that stands. The text here names no entry itself.
+// WakeTask composes what stopped the session, what woke it and which messages may be unavailable.
+// Ordinary idle-release message explanations become durable context; other wakes remain tasks.
+// The queue appends the reviewer's current round sentences before either path stores the text,
+// because a reviewer that resumes after waiting for CI still needs the entry its review names.
 func WakeTask(kind, detail string, stop WakeStop) string {
 	preamble, away, backstop := wakeWords(stop)
 	switch kind {
@@ -1102,6 +1081,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 		return false, fmt.Errorf("the woken claim %s of %s: %w", released.Token, issue.Key, err)
 	}
 	row.RetroRun, row.RetroWake = retroRun, retroWake
+	row.WakeContext = MessageWakeContext(row)
 	return true, e.enqueue(ctx, tx, issue.Key, row)
 }
 
