@@ -83,13 +83,14 @@ type Recorder interface {
 // this binary, absolute, which the wrapper GH_PATH names runs as `legion gh`. StateDir is the
 // daemon's state directory, under whose answers/ each answer's directory lives. Credential is the
 // function a pane's bundle comes from, appauth.GitHubCredential over the daemon's App tokens,
-// every owner the role's App is installed on and the roles the deployment defines: it mints the
-// bundle as the App the agent's role acts as (appauth.AppRoleFor), implement for an implementer or
-// a merger, review for every other role of Legion's, and a role of the deployment's as its
-// github_app names, and refuses a role that acts as no App before anything is minted. The App each
-// call's record and log line name is the one the bundle's default directory was minted as
-// (ghconfig.Rendered.App, Answer.app), so the App a call names is the App whose token it runs
-// with. Calls records each call, Log takes its line, Now is the clock.
+// every owner the role's App is installed on and the roles the deployment and the issue's plan
+// define (appauth.RoleApps): it mints the bundle, for the agent's issue, as the App the agent's
+// role acts as there (appauth.RoleApps.Of), implement for an implementer or a merger, review for
+// every other role of Legion's, a role of the deployment's as its github_app names and a role of
+// the issue's plan as the App of its type, and refuses a role that acts as no App before anything
+// is minted. The App each call's record and log line name is the one the bundle's default
+// directory was minted as (ghconfig.Rendered.App, Answer.app), so the App a call names is the App
+// whose token it runs with. Calls records each call, Log takes its line, Now is the clock.
 //
 // The last four are the leak guard's, which every call passes before gh is handed anything
 // (Answer.leakGuard). LeakCheck is the shared public leak check the guard runs, required and
@@ -168,12 +169,13 @@ type Answer struct {
 
 // Open builds question's gh environment for agent once, before its first call: a fresh 0700
 // directory <state_dir>/answers/<question>/gh (MakeAnswerDir: whatever an earlier run of the same
-// question left there removed first) holding the agent's bundle (host.Credential for its role and
-// its issue's repository, written with ghconfig.WriteBundle, exactly as a tmux pane's is), the
-// empty HOME, XDG and working directories every call runs with, the 0700 directory the leak guard
-// copies the check into, the deployment's private-name rule file, 0600, where it names one
-// (host.PrivateNameRules), and the GH_PATH wrapper. A step that fails removes what the earlier
-// ones made (RemoveAnswerDir). It logs the App and owners the bundle holds, never a token.
+// question left there removed first) holding the agent's bundle (host.Credential for its issue,
+// its role and that issue's repository, written with ghconfig.WriteBundle, exactly as a tmux
+// pane's is), the empty HOME, XDG and working directories every call runs with, the 0700
+// directory the leak guard copies the check into, the deployment's private-name rule file, 0600,
+// where it names one (host.PrivateNameRules), and the GH_PATH wrapper. A step that fails removes
+// what the earlier ones made (RemoveAnswerDir). It logs the App and owners the bundle holds, never
+// a token.
 func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer, error) {
 	switch {
 	case !filepath.IsAbs(host.GH):
@@ -206,7 +208,7 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 			_ = RemoveAnswerDir(a.dir)
 		}
 	}()
-	bundle, err := host.Credential(ctx, agent.Role, agent.Repository)
+	bundle, err := host.Credential(ctx, agent.Issue, agent.Role, agent.Repository)
 	if err != nil {
 		return nil, fmt.Errorf("the gh tool for %s: the %s's github credential: %w", question, agent.Role, err)
 	}
