@@ -30,13 +30,10 @@ import yaml
 # check reads.
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor", ".codegraph"}
 # The checks main's ruleset requires, by check run name: the one list every checker reads them
-# from (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, the
-# sentence "Main's ruleset requires ci-ok and pr-title"). private-names joins the ruleset once its
-# pull_request_target workflow reports it.
+# from. private-names joins the ruleset once its pull_request_target workflow reports it.
 REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
 # The required checks ci.yaml posts on a merge group, each mapped to the workflow whose job of the
-# check's own id posts it on a pull request's head
-# (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). Each one's ci.yaml job runs where
+# check's own id posts it on a pull request's head. Each one's ci.yaml job runs where
 # MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF), a
 # scheduled run (SCHEDULE_IF), or the owner's merge train (TRAIN_DISPATCH). Its name is the
 # required check only on that first merge-group attempt and is event-qualified otherwise: GitHub
