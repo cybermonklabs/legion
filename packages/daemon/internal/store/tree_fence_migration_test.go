@@ -20,9 +20,11 @@ const (
 	treeFenceLockBudget = 15 * time.Second
 )
 
-// fenceWriterStore is a store of a database of its own, migrated through every migration but the
-// tree fence, which it answers, and another session's transaction that holds a row lock on
+// fenceWriterStore is a store of a database of its own, migrated through every migration before
+// the tree fence, which it answers, and another session's transaction that holds a row lock on
 // listener_reports, the last table the fence locks: another project's writer on a shared database.
+// No migration after the fence is applied: a later one may rest on the fence's triggers, as
+// 20261213092936_tree_locks replaces production_checks', and the boot never applies one before it.
 func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -41,6 +43,9 @@ func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	for _, migration := range all {
 		if migration.Version == treeFenceVersion {
 			fence = migration
+			continue
+		}
+		if migration.Version > treeFenceVersion {
 			continue
 		}
 		if _, err := st.apply(ctx, migration); err != nil {
