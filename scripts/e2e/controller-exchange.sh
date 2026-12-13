@@ -92,6 +92,7 @@ begin build-services
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/cipherd" ./cmd/cipherd
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/dispatch" ./cmd/dispatch
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/listener" ./cmd/listener
+CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 CGO_ENABLED=0 GOBIN="$work/bin" go install github.com/nats-io/nats-server/v2@v2.15.1
 
 build_driver() {
@@ -156,6 +157,7 @@ drive() {
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
     -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_REPO_ROOT="$tree" -e LEGION_E2E_CHECKOUT_ROOT="$tree" \
     -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/listener" \
+    -e LEGION_E2E_FIXTURE_BUCKETS_BIN="$work/bin/fixturebuckets" \
     -e CONTROLLER_EXCHANGE_DISPATCH_BIN="$work/bin/dispatch" -e CONTROLLER_EXCHANGE_FIXTURE_IMAGE="$kind_busybox" \
     -e CONTROLLER_EXCHANGE_NODE_IP="$node_ip" -e CONTROLLER_EXCHANGE_EVIDENCE_DIR="$evidence/$arm" \
     -e CONTROLLER_EXCHANGE_ARM="$arm" --entrypoint /bin/sh "$image" \

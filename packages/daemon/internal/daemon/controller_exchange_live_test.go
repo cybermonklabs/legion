@@ -15,6 +15,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -179,6 +180,14 @@ func newControllerExchangeRun(t *testing.T) *controllerExchangeRun {
 	r.tools = &roleProfileRun{t: t, runtime: "kubernetes", work: r.work, evidence: r.evidence, bind: "0.0.0.0", host: r.host,
 		envoyToken: "fixture-envoy-" + randomSuffix(t)}
 	r.tools.natsURL = r.tools.startNATS()
+	localNATS, err := url.Parse(r.tools.natsURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localNATS.Host = net.JoinHostPort("127.0.0.1", localNATS.Port())
+	if output, err := exec.Command(roleProfileEnv(t, "LEGION_E2E_FIXTURE_BUCKETS_BIN"), "-url", localNATS.String()).CombinedOutput(); err != nil {
+		t.Fatalf("provision the listener's fixture buckets: %v\n%s", err, output)
+	}
 	r.tools.startListener()
 	rc, err := kubeClient(config.Kubernetes{Kubeconfig: os.Getenv("LEGION_E2E_KUBECONFIG"), Context: os.Getenv("LEGION_E2E_KUBE_CONTEXT")})
 	if err != nil {

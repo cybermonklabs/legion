@@ -64,6 +64,8 @@ Controller and issue entries fix no session and require the production registrar
 The TLS front passes broker requests unchanged and logs no credential.
 The real Dispatch process uses its own database and the real broker's introspection endpoint.
 NATS, the Envoy listener and the session database are also the run's own.
+The listener creates none of the key-value buckets it copies, so the script builds `fixturebuckets` from this checkout beside the listener, and the driver provisions its fresh NATS server through `127.0.0.1` before the listener starts.
+Both arms use that one provisioner, since the base revision's own test helpers predate it; the pods and the listener still reach NATS at the driver's kind-network address.
 
 The driver retains only the seven selected fields of Dispatch's real answer: `kind`, `owner`, `service`, `session`, `project`, `project_scope` and `scopes`.
 For the daemon's broker mode, its actual boot whoami response is observed at the pass-through front.
