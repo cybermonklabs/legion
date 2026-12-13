@@ -787,6 +787,9 @@ func TestTheSettleRunsBesideTheConsumersAndHoldsHellosAndRelaunchesForIt(t *test
 	if _, err := r.st.OpenTreeLifecycle(t.Context(), r.project, key, treelifecycle.AuthorityOperator); err != nil {
 		t.Fatal(err)
 	}
+	// The relaunch reads an unrecorded issue's repository from Dispatch (unrecordedRepository); an
+	// issue with no legion label stays out of the boot's listing, so no record adopts it.
+	r.board.place(key, "in_progress", "", false)
 	token, err := claim.NewToken(r.project, key, claim.RolePlanner)
 	if err != nil {
 		t.Fatal(err)
