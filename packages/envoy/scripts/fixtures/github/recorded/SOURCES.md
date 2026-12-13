@@ -511,7 +511,7 @@ Each body below is the request payload of one delivery of the GitHub App `legion
 Before each body read, a read of the repository by its id (`GET /repositories/<id>` with `GITHUB_READ --target theorem-labs`) answered `public`; no body of a private or internal repository was read.
 Only the payload was kept, never the delivery's headers.
 Each entry gives its grant, its delivery, the visibility read before its body read, and the archive that holds its raw body.
-The scrub run is the one of 2026-12-13 above: each raw body, picked from its archive by its raw SHA256, was scrubbed from the raw file its entry names.
+The scrub run is the one of 2026-12-13 above: each raw body was taken from the archive member its entry names, checked against its raw SHA256, and scrubbed.
 
 ### issues-closed.json
 
@@ -525,7 +525,6 @@ The scrub run is the one of 2026-12-13 above: each raw body, picked from its arc
 - Retained body: only the delivery's request payload was kept, never its headers.
 - Raw SHA256: `8b24c2048654c905a1337c19a07f37e7901fce7cb342da766144755cbab6826c`
 - Raw archive: dispatch://INFRA-7056/artifact/real-capture-raw-bodies-infra7056-zip version 1, member `raw/issues-closed.json`.
-- Raw file: `/legion/scratch/tmp/infra7056-fwd.3gJKPO/rescrub/raw/issues-closed.json`
 - Committed SHA256: `cc1fcfc53a52e8f948b8532c843ca58a69fd7478fa28cb9d25e1ccfaecb4a9d2`
 - Redactions: 2 logins (`scrubbed-login-1` to `scrubbed-login-2`), 7 numeric ids (`1000001` to `1000007`), 7 node ids; ids mapped inside 3 string fields (`avatar_url`); hosts in 98 fields; no email addresses.
 - Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/issues-closed.json` of `TestGithubEnvelopeGoldens`.
@@ -543,7 +542,6 @@ The scrub run is the one of 2026-12-13 above: each raw body, picked from its arc
 - Retained body: only the delivery's request payload was kept, never its headers.
 - Raw SHA256: `a1df290de750d94a63eefdd2bf27188d7a02b03b597678d5093b4a4d3d411b14`
 - Raw archive: dispatch://INFRA-7056/artifact/real-capture-raw-bodies-infra7056-zip version 1, member `raw/merge_group-destroyed.json`.
-- Raw file: `/legion/scratch/tmp/infra7056-fwd.3gJKPO/rescrub/raw/merge_group-destroyed.json`
 - Committed SHA256: `0c49bda2dcca75db9d858733d0fcf8ea05e6b808c27deee2b390e7e97a01f08c`
 - Redactions: 4 logins (`scrubbed-login-1` to `scrubbed-login-4`), 5 numeric ids (`1000001` to `1000005`), 6 node ids; ids mapped inside 3 string fields (`avatar_url`); hosts in 81 fields; 2 email addresses (`scrubbed-login-3@example.invalid`, `scrubbed-login-4@example.invalid`).
 - Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/merge_group-destroyed.json` of `TestGithubEnvelopeGoldens`.
@@ -560,7 +558,6 @@ The scrub run is the one of 2026-12-13 above: each raw body, picked from its arc
 - Retained body: only the delivery's request payload was kept, never its headers.
 - Raw SHA256: `0beb73b4c59792815794553067f4e75918eee77d82a31c5fe1678c25968b5247`
 - Raw archive: dispatch://INFRA-7056/artifact/corrective-fixture-run-20261211t080425z-9551a9c8-zip version 3, member `capture/out/raw/pull_request-auto_merge_disabled.json`.
-- Raw file: `/legion/scratch/tmp/infra7056-corrective-run.rzWqyd/capture/out/raw/pull_request-auto_merge_disabled.json`
 - Committed SHA256: `ecad437b4a1e91707553b1ef308cc0ce176018e6660d1ecf4983cb4238c9ad63`
 - Redactions: 2 logins (`scrubbed-login-1` to `scrubbed-login-2`), 6 numeric ids (`1000001` to `1000006`), 7 node ids; ids mapped inside 7 string fields (`avatar_url`); hosts in 244 fields; no email addresses.
 - Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/pull_request-auto_merge_disabled.json` of `TestGithubEnvelopeGoldens`.
@@ -577,7 +574,6 @@ The scrub run is the one of 2026-12-13 above: each raw body, picked from its arc
 - Retained body: only the delivery's request payload was kept, never its headers.
 - Raw SHA256: `e7a5cc2f03fe7edbdd85cf8331894a98721204d75af6df949c439c658f380f0e`
 - Raw archive: dispatch://INFRA-7056/artifact/corrective-fixture-run-20261211t080425z-9551a9c8-zip version 3, member `capture/out/raw/pull_request-auto_merge_enabled.json`.
-- Raw file: `/legion/scratch/tmp/infra7056-corrective-run.rzWqyd/capture/out/raw/pull_request-auto_merge_enabled.json`
 - Committed SHA256: `6679eed01439e9b7ac16457716d45ad1a1301c85ea428301fdcecbf83f014a3e`
 - Redactions: 2 logins (`scrubbed-login-1` to `scrubbed-login-2`), 6 numeric ids (`1000001` to `1000006`), 7 node ids; ids mapped inside 7 string fields (`avatar_url`); hosts in 244 fields; no email addresses.
 - Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/pull_request-auto_merge_enabled.json` of `TestGithubEnvelopeGoldens`.
@@ -594,7 +590,6 @@ The scrub run is the one of 2026-12-13 above: each raw body, picked from its arc
 - Retained body: only the delivery's request payload was kept, never its headers.
 - Raw SHA256: `599b7be150a8e5ddfd1acaae696ed806bb477f25971153d85d7ace0f9785e414`
 - Raw archive: dispatch://INFRA-7056/artifact/corrective-fixture-run-20261211t080425z-9551a9c8-zip version 3, member `capture/out/raw/pull_request-demilestoned.json`.
-- Raw file: `/legion/scratch/tmp/infra7056-corrective-run.rzWqyd/capture/out/raw/pull_request-demilestoned.json`
 - Committed SHA256: `70f7e9eda790b964bf4fdfa3b1e9cc96996dc4ba14e14ff79bff897ca4914bdf`
 - Redactions: 2 logins (`scrubbed-login-1` to `scrubbed-login-2`), 7 numeric ids (`1000001` to `1000007`), 8 node ids; ids mapped inside 7 string fields (`avatar_url`); hosts in 259 fields; no email addresses.
 - Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/pull_request-demilestoned.json` of `TestGithubEnvelopeGoldens`.
@@ -612,7 +607,6 @@ The scrub run is the one of 2026-12-13 above: each raw body, picked from its arc
 - Retained body: only the delivery's request payload was kept, never its headers.
 - Raw SHA256: `5d8c04ded22a4f0fc31b5a297b637f962fb02759a113d5f8f0cb95b9b3e0f423`
 - Raw archive: dispatch://INFRA-7056/artifact/real-capture-raw-bodies-infra7056-zip version 1, member `raw/pull_request-dequeued.json`.
-- Raw file: `/legion/scratch/tmp/infra7056-fwd.3gJKPO/rescrub/raw/pull_request-dequeued.json`
 - Committed SHA256: `f7ff628c5337e1e8bc49625132a8500760fa4b0ca21549cb79af670511206d2b`
 - Redactions: 3 logins (`scrubbed-login-1` to `scrubbed-login-3`), 7 numeric ids (`1000001` to `1000007`), 8 node ids; ids mapped inside 9 string fields (`avatar_url`); hosts in 244 fields; no email addresses.
 - Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/pull_request-dequeued.json` of `TestGithubEnvelopeGoldens`.
@@ -628,7 +622,6 @@ The scrub run is the one of 2026-12-13 above: each raw body, picked from its arc
 - Retained body: only the delivery's request payload was kept, never its headers.
 - Raw SHA256: `acb24b59b37025fdb86060c18bcc2a8541f7ca778f77cb96f47e594f053e7029`
 - Raw archive: dispatch://INFRA-7056/artifact/real-capture-raw-bodies-infra7056-zip version 1, member `raw/pull_request-edited.json`.
-- Raw file: `/legion/scratch/tmp/infra7056-fwd.3gJKPO/rescrub/raw/pull_request-edited.json`
 - Committed SHA256: `8cd6a99eaa7ebf0f182a818df7cf88e53f0305d635e38ce9634907988fafbd48`
 - Redactions: 4 logins (`scrubbed-login-1` to `scrubbed-login-4`), 1 of them only in a mention, 20 numeric ids (`1000001` to `1000020`), 21 node ids; ids mapped inside 7 string fields (`avatar_url`); hosts in 260 fields; 1 email address (`scrubbed-login-3@example.invalid`).
 - Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/pull_request-edited.json` of `TestGithubEnvelopeGoldens`.
@@ -646,7 +639,6 @@ The scrub run is the one of 2026-12-13 above: each raw body, picked from its arc
 - Retained body: only the delivery's request payload was kept, never its headers.
 - Raw SHA256: `0bc341f3867e1185437ea9345c402c51c3bf833b9380751f277bf6849b5c044a`
 - Raw archive: dispatch://INFRA-7056/artifact/real-capture-raw-bodies-infra7056-zip version 1, member `raw/pull_request-enqueued.json`.
-- Raw file: `/legion/scratch/tmp/infra7056-fwd.3gJKPO/rescrub/raw/pull_request-enqueued.json`
 - Committed SHA256: `d42360035c3e0acb6380fa122efca08ddd6d9e26b443f9432f1aa662d8445c8f`
 - Redactions: 2 logins (`scrubbed-login-1` to `scrubbed-login-2`), 6 numeric ids (`1000001` to `1000006`), 7 node ids; ids mapped inside 7 string fields (`avatar_url`); hosts in 244 fields; no email addresses.
 - Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/pull_request-enqueued.json` of `TestGithubEnvelopeGoldens`.
@@ -663,7 +655,6 @@ The scrub run is the one of 2026-12-13 above: each raw body, picked from its arc
 - Retained body: only the delivery's request payload was kept, never its headers.
 - Raw SHA256: `96cda5127f12f7c2de5316b554cb799bb558b4ad3992a7853dd9dd61e446b455`
 - Raw archive: dispatch://INFRA-7056/artifact/corrective-fixture-run-20261211t080425z-9551a9c8-zip version 3, member `capture/out/raw/pull_request-milestoned.json`.
-- Raw file: `/legion/scratch/tmp/infra7056-corrective-run.rzWqyd/capture/out/raw/pull_request-milestoned.json`
 - Committed SHA256: `c43b2af34268be276d89ee192986e09a30e528b2158e5c29e8707dc1931d589f`
 - Redactions: 2 logins (`scrubbed-login-1` to `scrubbed-login-2`), 7 numeric ids (`1000001` to `1000007`), 8 node ids; ids mapped inside 7 string fields (`avatar_url`); hosts in 274 fields; no email addresses.
 - Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/pull_request-milestoned.json` of `TestGithubEnvelopeGoldens`.
@@ -679,7 +670,6 @@ The scrub run is the one of 2026-12-13 above: each raw body, picked from its arc
 - Retained body: only the delivery's request payload was kept, never its headers.
 - Raw SHA256: `4e16378de38c2311e8b840c1b59f8357d95fcd1a1777d96d728d98810aeb468a`
 - Raw archive: dispatch://INFRA-7056/artifact/real-capture-raw-bodies-infra7056-zip version 1, member `raw/pull_request_review-edited.json`.
-- Raw file: `/legion/scratch/tmp/infra7056-fwd.3gJKPO/rescrub/raw/pull_request_review-edited.json`
 - Committed SHA256: `deca519533452595d167f6c853a97376e9302ec7ad7ad54d63ab5d5a6f1de37e`
 - Redactions: 3 logins (`scrubbed-login-1` to `scrubbed-login-3`), 8 numeric ids (`1000001` to `1000008`), 9 node ids; ids mapped inside 9 string fields (`avatar_url`, `href`, `html_url`); hosts in 263 fields; no email addresses.
 - Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/pull_request_review-edited.json` of `TestGithubEnvelopeGoldens`.
@@ -695,7 +685,6 @@ The scrub run is the one of 2026-12-13 above: each raw body, picked from its arc
 - Retained body: only the delivery's request payload was kept, never its headers.
 - Raw SHA256: `c84f2bc3238e2f1c202a2c59f500bfd02b56e249d35959e493d93f060590bcdb`
 - Raw archive: dispatch://INFRA-7056/artifact/real-capture-raw-bodies-infra7056-zip version 1, member `raw/workflow_run-in_progress.json`.
-- Raw file: `/legion/scratch/tmp/infra7056-fwd.3gJKPO/rescrub/raw/workflow_run-in_progress.json`
 - Committed SHA256: `b94d5b938736ac279643b517df235fe6b447913c3785a02a55ca26a52a805634`
 - Redactions: 2 logins (`scrubbed-login-1` to `scrubbed-login-2`), 9 numeric ids (`1000001` to `1000009`), 9 node ids; ids mapped inside 15 string fields (`artifacts_url`, `avatar_url`, `cancel_url`, `check_suite_url`, `html_url`, `jobs_url`, `logs_url`, `rerun_url`, `url`, `workflow_url`); hosts in 219 fields; 1 email address (`scrubbed-login-1@example.invalid`).
 - Use: the golden `packages/contracts/fixtures/github-envelopes/recorded/workflow_run-in_progress.json` of `TestGithubEnvelopeGoldens`.
