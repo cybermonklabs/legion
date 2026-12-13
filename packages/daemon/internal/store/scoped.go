@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -34,7 +35,7 @@ type factGated interface {
 // retries it.
 func TransactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
 	if pg.CommitScoped(ctx) {
-		return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, nil))
+		return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, nil, nil))
 	}
 	ctx = pg.InClass(ctx, pg.ClassFacts)
 	// The fact this write applies counts here alone: a write its handlers open is no fact.
@@ -43,7 +44,7 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 	began := scope.Kind
 	var fallbacks []treelock.Fallback
 	for attempt := 1; ; attempt++ {
-		err := scopedAttempt(ctx, pool, what, scope, write)
+		taken, err := scopedAttempt(ctx, pool, what, scope, write)
 		if err == nil {
 			if factName != "" {
 				if scope.Kind == treelock.KindExclusive || treelock.Serial() {
@@ -62,16 +63,26 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 		if !retry {
 			return err
 		}
+		if next.Kind == treelock.KindExclusive {
+			// An attempt that runs again exclusive keeps the projects whose trees the attempt
+			// before it resolved (spec R2), so it excludes the shared facts of those projects too.
+			for _, project := range taken {
+				if !slices.Contains(next.Projects, project) {
+					next.Projects = append(next.Projects, project)
+				}
+			}
+		}
 		treelock.NoteFallback(what, reason)
 		fallbacks = append(fallbacks, reason)
 		scope = next
 	}
 }
 
-// scopedAttempt is one attempt of TransactScoped: the gate, then one transaction. An exclusive
+// scopedAttempt is one attempt of TransactScoped: the gate, then one transaction; it answers the
+// projects whose barriers the attempt's take held, nil where it took none. An exclusive
 // attempt's wait, which the minute line reports, runs from its request for the gate to the end of
 // its exclusive take (treelock.WithExclusiveWait): in a single daemon the gate is where it waits.
-func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
+func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) ([]string, error) {
 	if scope.Kind == treelock.KindExclusive || treelock.Serial() {
 		var endWait func()
 		ctx, endWait = treelock.WithExclusiveWait(ctx)
@@ -81,18 +92,20 @@ func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock
 	if gate, ok := pool.(factGated); ok {
 		var err error
 		if release, err = gate.FactGate(ctx, scope.Kind == treelock.KindExclusive); err != nil {
-			return fmt.Errorf("%s: wait for the pool's fact gate: %w", what, err)
+			return nil, fmt.Errorf("%s: wait for the pool's fact gate: %w", what, err)
 		}
 	}
 	defer release()
-	return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, release))
+	var taken []string
+	err := pg.TransactRaw(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, release, &taken))
+	return taken, err
 }
 
 // scopedWrite is the body of a transaction under the runner: the take of scope, then write. In an
 // attempt's own transaction, release is the attempt's gate release, which becomes the first commit
 // hook, and the held record is marked the runner's; a join (release nil) takes under the record of
-// the transaction it joins.
-func scopedWrite(what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error, release func()) func(context.Context, pgx.Tx) error {
+// the transaction it joins. Where taken is not nil, the take's projects are written to it.
+func scopedWrite(what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error, release func(), taken *[]string) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if release != nil {
 			pg.OnCommitReleasing(ctx, release)
@@ -100,6 +113,9 @@ func scopedWrite(what string, scope treelock.Scope, write func(context.Context, 
 		}
 		if err := treelock.Take(ctx, tx, scope); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
+		}
+		if taken != nil {
+			*taken = treelock.HeldOf(ctx).Projects()
 		}
 		return write(ctx, tx)
 	}
