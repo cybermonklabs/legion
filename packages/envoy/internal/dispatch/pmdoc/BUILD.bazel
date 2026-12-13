@@ -51,6 +51,7 @@ go_library(
         "list_spacing.go",
         "logged_error.go",
         "manifest.go",
+        "mark_order.go",
         "markers.go",
         "marks.go",
         "math.go",
