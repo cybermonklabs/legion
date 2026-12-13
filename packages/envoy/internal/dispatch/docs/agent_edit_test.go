@@ -1847,7 +1847,7 @@ func TestEveryTextContentTypeHasAFlagRow(t *testing.T) {
 			_, editErr := editCostApply(service, artifactID, ops, nil)
 			flags, flagged := editCostLayoutFlags(t, service, artifactID)
 			if !flagged {
-				t.Fatalf("this tree's *Service holds no LayoutFlagsForTest(string) []byte method, which the flag of each block is read through: the per-block flag is the head's (section 3, head only). The edit of the block beside %s answered %v", row.name, editErr)
+				t.Fatalf("this tree's *Service holds no LayoutFlagsForTest(string) []byte method, which the flag of each block is read through: the per-block flag is the head's (head only). The edit of the block beside %s answered %v", row.name, editErr)
 			}
 			alpha := editCostAlphaBlock(t, service, artifactID)
 			if flags[alpha] != row.flagged {
@@ -2296,7 +2296,7 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 			reads := readForkReads(service).minus(base)
 			fields, logged := editCostAgentEditLine(t, logs, mark)
 			if !logged {
-				t.Fatalf("the edit logged no `dispatch: agent edit` line: the line is the head's (section 15, H13; head only). The log held:\n%s", logs.String()[mark:])
+				t.Fatalf("the edit logged no `dispatch: agent edit` line: the line is the head's (head only). The log held:\n%s", logs.String()[mark:])
 			}
 			t.Logf("the edit logged %v", fields)
 			if fields["room"] != artifactID {
@@ -2318,7 +2318,7 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 			}
 			work, held := readBlockWork(t, service)
 			if !held {
-				t.Fatalf("this tree's *Service holds no BlockWorkForTest method, which the line's counts are compared with: the recorder is the head's (section 3, head only)")
+				t.Fatalf("this tree's *Service holds no BlockWorkForTest method, which the line's counts are compared with: the recorder is the head's (head only)")
 			}
 			t.Logf("the edit's whole work: %+v", work.Whole)
 			if got := fields["whole_renders"]; got != strconv.Itoa(len(work.Whole)) {
@@ -2372,7 +2372,7 @@ func TestTheRecorderSeesAWholeRenderOnEveryPath(t *testing.T) {
 			t.Parallel()
 			service, artifactID := editCostRoom(t, editCostBody)
 			if _, held := callServiceHookForTest(t, service, "SetWholeRenderSiteForTest", site); !held {
-				t.Fatalf("this tree's *Service holds no SetWholeRenderSiteForTest(string) method, which puts a whole render at %s: the recorder's control is the head's (section 3, head only)", site)
+				t.Fatalf("this tree's *Service holds no SetWholeRenderSiteForTest(string) method, which puts a whole render at %s: the recorder's control is the head's (head only)", site)
 			}
 			ops := []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
 			if _, err := editCostApply(service, artifactID, ops, nil); err != nil {
@@ -2380,7 +2380,7 @@ func TestTheRecorderSeesAWholeRenderOnEveryPath(t *testing.T) {
 			}
 			work, held := readBlockWork(t, service)
 			if !held {
-				t.Fatal("this tree's *Service holds no BlockWorkForTest method: the recorder is the head's (section 3, head only)")
+				t.Fatal("this tree's *Service holds no BlockWorkForTest method: the recorder is the head's (head only)")
 			}
 			found := false
 			for _, whole := range work.Whole {
@@ -2404,7 +2404,7 @@ func TestTheLayoutsAddedBytesOnTheProseFixture(t *testing.T) {
 	}
 	values, held := callServiceHookForTest(t, service, "LayoutAddedBytesForTest", artifactID)
 	if !held {
-		t.Fatal("this tree's *Service holds no LayoutAddedBytesForTest(string) []byte method: the per-block values this issue adds to the layout are the head's (section 3, head only)")
+		t.Fatal("this tree's *Service holds no LayoutAddedBytesForTest(string) []byte method: the per-block values this issue adds to the layout are the head's (head only)")
 	}
 	encoded, _ := values[0].Interface().([]byte)
 	var added struct {
@@ -2483,7 +2483,7 @@ func TestARefusedContentDocumentTakesTheWholePath(t *testing.T) {
 				}
 				work, held := readBlockWork(t, service)
 				if !held {
-					t.Fatalf("this tree's *Service holds no BlockWorkForTest method, which the cause %q is read through: the recorder is the head's (section 3, head only)", cause)
+					t.Fatalf("this tree's *Service holds no BlockWorkForTest method, which the cause %q is read through: the recorder is the head's (head only)", cause)
 				}
 				if !editCostHoldsCause(work, cause) {
 					t.Fatalf("the recorder holds %+v for the refused edit, want a whole render with the cause %q", work.Whole, cause)
@@ -2500,7 +2500,7 @@ func TestARefusedContentDocumentTakesTheWholePath(t *testing.T) {
 				}
 				work, held = readBlockWork(t, service)
 				if !held {
-					t.Fatal("this tree's *Service holds no BlockWorkForTest method: the recorder is the head's (section 3, head only)")
+					t.Fatal("this tree's *Service holds no BlockWorkForTest method: the recorder is the head's (head only)")
 				}
 				if !editCostHoldsCause(work, cause) {
 					t.Fatalf("the recorder holds %+v for the delete, want a whole render with the cause %q", work.Whole, cause)

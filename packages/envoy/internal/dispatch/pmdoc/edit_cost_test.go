@@ -2350,7 +2350,7 @@ func checkRoomCommit(t *testing.T, row string, doc *Node, change blockChange, de
 		return
 	}
 	if !ok {
-		t.Fatalf("Layout.Splice declined, where no guard of G0 to G8 names this fixture (a row for this issue's architect): %q", r.markdown)
+		t.Fatalf("Layout.Splice declined, where no guard of G0 to G8 names this fixture: %q", r.markdown)
 	}
 	if markdown != want {
 		t.Errorf("the room's splice answers %q; the whole render %q", markdown, want)

@@ -2971,13 +2971,11 @@ func blockPositionOf[ID string | []byte](blocks []model.ArtifactBlock, order []i
 // such an id is no node of the index, as uniqueBlocks leaves it out, so it holds nothing and
 // nothing holds it.
 func blockHolders(blocks []model.ArtifactBlock, repeated map[string]int, holders []int32) []int32 {
+	nodes := versionNodes{blocks: blocks, repeated: repeated}
 	open := make([]int, 0, 8)
 	for position, block := range blocks {
 		holders[position] = -1
-		if !blockIDIndexable(block.ID) {
-			continue
-		}
-		if first, again := repeated[block.ID]; again && first != position {
+		if !nodes.node(position) {
 			continue
 		}
 		for len(open) > 0 && blocks[open[len(open)-1]].To <= block.From {

@@ -232,12 +232,9 @@ func (f *LiveFinder) QuoteBare(quote string, occurrence, near *int) (Range, erro
 
 func (f *LiveFinder) quoteChoice(quote string, occurrence, near *int) (Range, *quotePick, error) {
 	pick := &quotePick{occurrence: occurrence, near: near}
-	marker := atxHeadingMarker(quote)
-	headings := marker != "" && marker != quote
+	marker := HeadingMarker(quote)
+	headings := marker != ""
 	needle := quote[len(marker):]
-	if !headings {
-		needle = quote
-	}
 	var target quoteTarget = plainTarget{pick: pick}
 	if headings {
 		target = &headingFilter{pick: pick}
@@ -290,12 +287,9 @@ func (f *LiveFinder) FindWritten(quote string, occurrence *int) (Range, error) {
 // The caller can read the selected block alone and ask TextblockAt.SpellingOf for its spelling.
 func (f *LiveFinder) FindSpelling(quote string, occurrence, near *int) (Range, string, error) {
 	pick := &quotePick{occurrence: occurrence, near: near}
-	marker := atxHeadingMarker(quote)
-	headings := marker != "" && marker != quote
+	marker := HeadingMarker(quote)
+	headings := marker != ""
 	needle := quote[len(marker):]
-	if !headings {
-		needle = quote
-	}
 	var target quoteTarget
 	var edit *editTarget
 	if headings {

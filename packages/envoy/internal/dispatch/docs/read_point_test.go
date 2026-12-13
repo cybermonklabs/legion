@@ -891,7 +891,7 @@ func TestTheReadPointClockIsTheReadPointsWhenACommitFollows(t *testing.T) {
 		}
 	}); !held {
 		t.Fatalf("this tree's *Service holds no SetAfterFirstSpeculationForTest, the hook that lands a commit between the read point's " +
-			"capture and the write's next operation: the test is the head's (section 9; head only)")
+			"capture and the write's next operation: the test is the head's (head only)")
 	}
 	testcleanup.Add(t, func() { callServiceHookForTest(t, service, "SetAfterFirstSpeculationForTest", (func())(nil)) })
 
@@ -912,7 +912,7 @@ func TestTheReadPointClockIsTheReadPointsWhenACommitFollows(t *testing.T) {
 		values, held := callServiceHookForTest(t, service, "ReadPointClockForTest", artifactID)
 		if !held {
 			t.Fatalf("this tree's *Service holds no ReadPointClockForTest, which answers the clock the open write judges by: " +
-				"the test is the head's (section 9; head only)")
+				"the test is the head's (head only)")
 		}
 		clock, _ = values[0].Interface().([]byte)
 		result, err := service.SnapshotVersion(ctx, artifactID, readPointAgent)

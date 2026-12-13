@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"hash/maphash"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -139,7 +138,8 @@ func (c BlockIDCensus) firstBlock(id string) (int, bool) {
 	if slot == 0 {
 		return 0, false
 	}
-	return sort.Search(len(c.ends), func(index int) bool { return c.ends[index] >= slot }), true
+	block, _ := slices.BinarySearch(c.ends, slot)
+	return block, true
 }
 
 // repairs reports whether a stamp of the whole document writes into the live document's

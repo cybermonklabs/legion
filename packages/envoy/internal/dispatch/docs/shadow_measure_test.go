@@ -37,7 +37,7 @@ func TestAWindowCommitIsMeasuredOnTheStoredPrefix(t *testing.T) {
 		{"a repair between the two window commits", aRepairBetweenTwoWindowCommits},
 		{"a flush that rolls back and is retried", aFlushThatRollsBackAndIsRetried},
 		{"a cold room loading during the window", aColdRoomLoadingInTheWindow},
-		{"the reviewer's sequence of round 33", theReviewersSequence},
+		{"the agent deleting two paragraphs while the browser deletes the other two, types into a deleted one and adds two", theReviewersSequence},
 		{"a browser paragraph the write stored, edited in the window", aStoredBrowserParagraphEditedInTheWindow},
 		{"a flush held past the write with a compaction forced before it", aFlushAfterAForcedCompaction},
 		{"the production tail rule run in the window", theTailRuleInTheWindow},

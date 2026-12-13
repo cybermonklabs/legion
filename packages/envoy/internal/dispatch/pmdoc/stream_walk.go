@@ -270,16 +270,7 @@ func copyYAttributes(dst, src crdt.Attributes) {
 func markupOfYAttributes(attrs crdt.Attributes) inlineMarkup {
 	var markup inlineMarkup
 	for name := range attrs {
-		switch yattrToMarkName(name) {
-		case "inlineCode":
-			markup |= inlineMarkupCode
-		case "strong":
-			markup |= inlineMarkupStrong
-		case "emphasis":
-			markup |= inlineMarkupEmphasis
-		case "link":
-			markup |= inlineMarkupLink
-		}
+		markup |= markTypeMarkup(yattrToMarkName(name))
 	}
 	return markup
 }

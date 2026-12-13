@@ -804,9 +804,7 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 	changeErr := op.change(ctx, s, func(txn *crdt.Transaction) error {
 		marks := txn.GetMap(marksMapName)
 		if !reused {
-			s.forkTrees.read.Add(1)
-			countForkTreeRead("ReadInTransaction")
-			valid, readErr := treeInTransaction(txn)
+			valid, readErr := s.readOperationTree(txn)
 			if readErr == nil {
 				rendered.tree = valid.Node()
 				done := wholeRenderAt("documentMarkdownValidWithOffsets", op.write.loadCause())
