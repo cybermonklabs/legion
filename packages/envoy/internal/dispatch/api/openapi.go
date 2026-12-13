@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/swaggest/jsonschema-go"
@@ -1224,9 +1225,9 @@ func openAPIPathParameters(pattern string) []string {
 	return names
 }
 
-// queryParameters are the keys one query struct declares, each an optional parameter of the type
-// its field carries: the handlers read every one of these with `Get` or `Has`, so none is required
-// and none can be null, only absent.
+// queryParameters are the keys one nondecoded query struct declares. Presence and integer
+// bounds/defaults use the same required, min, max and default tags as decoded query fields;
+// the handler is responsible for enforcing them. Parameters cannot be null, only absent.
 func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrReference, error) {
 	structure := reflect.TypeOf(params)
 	if structure.Kind() != reflect.Struct {
@@ -1260,11 +1261,28 @@ func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrRef
 		if err != nil {
 			return nil, fmt.Errorf("render the schema of %s.%s: %w", structure.Name(), field.Name, err)
 		}
-		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: &openapi31.Parameter{
+		for _, tag := range []struct{ name, keyword string }{
+			{"min", "minimum"}, {"max", "maximum"}, {"default", "default"},
+		} {
+			raw, tagged := field.Tag.Lookup(tag.name)
+			if !tagged {
+				continue
+			}
+			number, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || (field.Type.Kind() != reflect.Int && field.Type.Kind() != reflect.Int64) {
+				return nil, fmt.Errorf("%s.%s: %s:%q requires an integer field and value", structure.Name(), field.Name, tag.name, raw)
+			}
+			schema[tag.keyword] = number
+		}
+		parameter := &openapi31.Parameter{
 			Name:   key,
 			In:     openapi31.ParameterInQuery,
 			Schema: schema,
-		}})
+		}
+		if field.Tag.Get("required") == "true" {
+			parameter.WithRequired(true)
+		}
+		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
 	}
 	return parameters, nil
 }

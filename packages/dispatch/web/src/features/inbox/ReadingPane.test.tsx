@@ -454,7 +454,7 @@ function decisionAsk(overrides: Partial<InboxRow> = {}): InboxRow {
 /** The approval request for `spec.md` at version 4; `approved` is the approval it follows, which
  *  a first request has none of, and `overrides` tells two requests on one document apart. */
 function approvalAsk(
-  approved?: { at: string; by: { id: string; kind: "user" }; version: number },
+  approved?: NonNullable<InboxRow["approval"]>["approved"],
   overrides: Partial<InboxRow> = {}
 ): InboxRow {
   return issueAsk({
@@ -475,9 +475,10 @@ function approvalAsk(
 
 const EARLIER_APPROVAL = {
   at: "2026-10-01T00:00:00Z",
-  by: { id: "alice", kind: "user" as const },
+  by: { id: "alice", kind: "user" },
+  carries_version: null,
   version: 3,
-};
+} satisfies NonNullable<NonNullable<InboxRow["approval"]>["approved"]>;
 
 test("a decision block draws the document in pane mode, with Skip to the answer at the head", async () => {
   const { opened, runtime, view } = renderPane({

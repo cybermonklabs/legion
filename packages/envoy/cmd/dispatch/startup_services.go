@@ -202,7 +202,8 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	built.BrokerTokens = brokerTokens
-	// The registry prepareStartup built before any NATS client started, which the bank counts into.
+	// Reusing the pre-connect registry keeps the API on the same bank as the NATS clients.
+	registerStreamMetric(startup.met, startup.presence)
 	built.Metrics = startup.met
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
@@ -382,6 +383,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
+	built.DefineBound = boot.DefineBound
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached

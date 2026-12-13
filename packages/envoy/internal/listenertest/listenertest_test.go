@@ -1,3 +1,5 @@
+//go:build unix
+
 package listenertest_test
 
 import (
@@ -10,8 +12,10 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -19,9 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -327,5 +333,39 @@ func TestASilencedProbeCannotSubtractAFrameReceipt(t *testing.T) {
 	standIn.Reply(frame, bus.RelayReplyDone)
 	if standIn.Receipts() != 2 || standIn.Sent(bus.RelayReplyDone) != 2 {
 		t.Fatalf("after answering the frame: %d receipts and %d dones; want 2 receipts and the probe's plus the frame's done", standIn.Receipts(), standIn.Sent(bus.RelayReplyDone))
+	}
+}
+
+func TestEachOpenerMakesItsBucketAsTheListenerDoes(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+
+	const ciTTL = 7 * 24 * time.Hour // cmd/listener passes this age to cistore.Open.
+	const sessionMaxAge = 72 * time.Hour
+	listenertest.OpenCIStore(t, conn, cistore.WithTTL(ciTTL))
+	listenertest.OpenRoleRegistry(t, conn)
+	listenertest.OpenSessionRegistry(t, conn, session.WithSessionMaxAge(sessionMaxAge))
+
+	for _, row := range []struct {
+		bucket string
+		maxAge time.Duration
+	}{
+		{bus.CIStateBucket, ciTTL},
+		{bus.InterestBucket, 0},
+		{bus.RoleClaimBucket, 0},
+		{bus.SessionBucket, sessionMaxAge},
+	} {
+		t.Run(row.bucket, func(t *testing.T) {
+			info, err := js.StreamInfo("KV_"+row.bucket, testnats.MaxWait(t))
+			require.NoError(t, err)
+			require.Equal(t, []string{"$KV." + row.bucket + ".>"}, info.Config.Subjects)
+			require.Equal(t, row.maxAge, info.Config.MaxAge)
+			require.Equal(t, nats.FileStorage, info.Config.Storage)
+			require.Equal(t, 1, info.Config.Replicas)
+		})
 	}
 }

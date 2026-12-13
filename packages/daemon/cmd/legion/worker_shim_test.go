@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -59,7 +60,7 @@ func TestWorkerShimRefusesBeforeDialOrSpawn(t *testing.T) {
 	t.Setenv("LEGION_WORKSPACE", "")
 
 	marker := filepath.Join(dir, "spawned")
-	omp := []string{"--", "sh", "-c", "touch " + marker}
+	omp := []string{"--", "sh", "-c", "touch " + shellprefix.Literal(marker)}
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -328,10 +329,10 @@ func TestWorkerShimDoesNotRepairAfterAShimKilledMidBuild(t *testing.T) {
 	}
 	codegraphLog, building := filepath.Join(dir, "codegraph.log"), filepath.Join(dir, "building")
 	standIn := `#!/bin/sh
-printf '%s\n' "$1" >> '` + codegraphLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(codegraphLog) + `
 case "$1" in
 status) if [ -e .codegraph/begun ]; then echo '{"initialized":true,"index":{"state":"indexing"}}'; else echo '{"initialized":false}'; fi ;;
-init) mkdir -p .codegraph; : > .codegraph/begun; echo $$ > '` + building + `'; exec sleep 60 ;;
+init) mkdir -p .codegraph; : > .codegraph/begun; echo $$ > ` + shellprefix.Literal(building) + `; exec sleep 60 ;;
 index) exit 0 ;;
 esac
 `
