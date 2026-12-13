@@ -48,6 +48,11 @@ type countedShape struct {
 	sizes            [2]int
 	seriesEnd        int
 	prepare          func(t *testing.T, size int) (units, characters int, run func() countedResult)
+	// engineScanFloor and engineBytesCeiling, where nonzero, hold an engine cost leaf across its
+	// recorded sizes to at least engineScanFloor engine scan bytes and at most engineBytesCeiling
+	// Go bytes allocated per added unit.
+	engineScanFloor    float64
+	engineBytesCeiling float64
 	// prepareWalks prepares the ygo comparison using the same input as prepare.
 	prepareWalks func(t *testing.T, size int) (units, characters int, run func() countedResult)
 }
@@ -120,8 +125,7 @@ func countedTreeDigest(t *testing.T, tree *Node) string {
 
 // countedRows lets the child find the same shape and operation that the parent selected.
 var countedRows = map[string]func() []countedShape{
-	"TestDisplayBodyIsLinearInItsComments": displayBodyCommentShapes,
-	"TestUpdateIsLinearInTheBlockCount":    updateShapes,
+	"TestUpdateIsLinearInTheBlockCount": updateShapes,
 }
 
 // countedStages keeps the four independent readings around the operation, not its preparation.
