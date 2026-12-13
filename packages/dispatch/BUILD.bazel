@@ -303,6 +303,7 @@ sh_binary(
         "//packages/envoy/internal/tests3:one-collection.sh",
         "//scripts/e2e/lib:process-tree.sh",
     ],
+    tags = ["manual"],
 )
 
 [
@@ -323,18 +324,18 @@ sh_binary(
             "$${DISPATCH_E2E_PG_CONNECTIONS}",
             str(_SHARDS),
         ]],
-        test = ":e2e_shard_command",
-        tools = [
-            "bun",
-            "bun_checkout",
-            "postgresql",
-        ],
         tags = [
             "browser",
             "cpu:4",
             "daily-compare",
             "external",
             "no-sandbox",
+        ],
+        test = ":e2e_shard_command",
+        tools = [
+            "bun",
+            "bun_checkout",
+            "postgresql",
         ],
     )
     for lane in [
