@@ -78,3 +78,39 @@ func TestAMergeRunsOnTheTreesOfThePullRequestsItsReadsTouch(t *testing.T) {
 		t.Fatalf("%s holds %d base-merged notices, want the one the merge of its base wrote", b, told)
 	}
 }
+
+// A link read that shows a merge of a pull request the record does not hold yet (an issue's link
+// to a pull request first read when it has already merged) takes its issue's tree and the trees of
+// the pull requests the merge reads, read before the take by the branch the read names, with no pull
+// request the take must find recorded (intake.ScopeOf, treelock.MergedRef). So the read of tree A's
+// link to its merged #9, unrecorded, with B's open pull request based on #9's branch, commits on its
+// first attempt, shared, holding A's and B's keys and no fallback. The control is the merge's scope
+// with its pull request ref (treelock.ForMergedPullRequest): the take finds #9 unrecorded (LGT03)
+// and the read runs again exclusive.
+func TestALinkReadOfAnUnrecordedMergedPullRequestRunsShared(t *testing.T) {
+	// Not parallel: treelock.UseHooks and the default logger are the process's.
+	const a, b = "CAPTURE-1", "CAPTURE-2"
+	pool := isolatedOutboxPool(t)
+	w := guardRuntime(t, pool)
+	for _, tree := range []string{a, b} {
+		seedLiveTree(t, pool, tree)
+		seedTickMirror(t, pool, tree, "in_progress", 1)
+	}
+	seedMergeTreePullRequest(t, pool, b, 2, claim.IssueBranch(a), "open", "")
+	takes := &takeRecord{}
+	useTakeHolds(t, takes.hook)
+	fallbacks := fallbackLines(t)
+	read := intake.PullRequestLinkReadDone{Issue: a, Repo: "acme/widgets", Number: 9, State: "merged", HeadSHA: "aaaa" + a,
+		HeadRepo: "acme/widgets", BaseRepo: "acme/widgets", Branch: claim.IssueBranch(a), Base: "main", MergeSHA: "m9",
+		MergedAt: time.Now().UTC()}
+	if _, err := intake.ApplyFact(markHold(context.Background(), "link-read"), w.pool, "github", "link-read-9", read, w.handlers...); err != nil {
+		// The handlers' answer to this fixture is not judged: the test judges the scope.
+		t.Logf("the link read: the handlers answered %v (not judged)", err)
+	}
+	if got := fallbacks(); len(got) != 0 {
+		t.Fatalf("the link read fell back %v, want it committed on its first, shared attempt", got)
+	}
+	if got, want := takes.of("link-read"), []string{"trees [" + a + " " + b + "]"}; !slices.Equal(got, want) {
+		t.Fatalf("the link read took %v, want %v: its issue's tree and the tree of the pull request based on #9's branch", got, want)
+	}
+}
