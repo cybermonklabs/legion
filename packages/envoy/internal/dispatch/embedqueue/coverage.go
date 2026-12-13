@@ -192,12 +192,13 @@ var issueTextHash = contentHash(issueText)
 //
 // change tests again what made each key owed. Its parameters are all of the step's own, then the
 // keys and, where seen, their original content_hash values. A change that keeps vectors weighs
-// the rows before updating them (retainedVectorChange). It also takes statementInserts and
-// hnswInserts(kind), and returns the number changed and the first key past that insert budget.
-// The next change resumes at that key, using the same original hashes. This weighs each row's
-// vector as the change reads it, and its update checks it again on the row's newest version, not
-// the find's: a worker may commit a vector between find and change, or during the change.
-// A change that clears vectors, or writes no embeddings, takes the window's keys in one statement.
+// the rows before updating them (retainedVectorChange). It also takes statementBudget(kind) and
+// hnswInserts(kind), and returns the number changed and the first key past that insert budget, so
+// it rewrites one row holding a vector. The next change resumes at that key, using the same
+// original hashes. This weighs each row's vector as the change reads it, and its update checks it
+// again on the row's newest version, not the find's: a worker may commit a vector between find and
+// change, or during the change. Such a change runs under the server's bound (runBounded). A change
+// that clears vectors, or writes no embeddings, takes the window's keys in one statement.
 type coverStatement struct {
 	find     string
 	findArgs int
@@ -243,16 +244,17 @@ func issuesWindow(limit, after, first string) string {
 }
 
 // retainedVectorChange renders a change that keeps vectors. candidates selects the rows to change,
-// as (kind, id, vector, ...) in id order; budget and weight are the parameters for statementInserts
-// and hnswInserts(kind). The update's SET and any additional predicate use the weighed row w. A
-// row beyond the budget is not changed; the result returns its first key so the next statement
-// resumes there. The update changes a row only where its newest version holds a vector only if
-// the weighed one did (w.vector or e.embedding is null): under READ COMMITTED an update that meets
-// a row committed after the statement's snapshot checks its WHERE again against that newest
-// version, so a row a worker gave a vector after the snapshot, which the budget did not weigh, is
-// left for the next pass. A candidates select that locks its rows (for update skip locked) reads
-// their newest versions already; rows it skips are left for the next pass. Never replaces a
-// repair's original seen hash.
+// as (kind, id, vector, ...) in id order; budget and weight are the parameters for
+// statementBudget(kind) and hnswInserts(kind), so the budget always admits the first row holding a
+// vector. The update's SET and any additional predicate use the weighed row w. A row beyond the
+// budget is not changed; the result returns its first key so the next statement resumes there. The
+// update changes a row only where its newest version holds a vector only if the weighed one did
+// (w.vector or e.embedding is null): under READ COMMITTED an update that meets a row committed
+// after the statement's snapshot checks its WHERE again against that newest version, so a row a
+// worker gave a vector after the snapshot, which the budget did not weigh, is left for the next
+// pass. A candidates select that locks its rows (for update skip locked) reads their newest
+// versions already; rows it skips are left for the next pass. Never replaces a repair's original
+// seen hash.
 func retainedVectorChange(candidates, set, guard, budget, weight string) string {
 	return `
 	with candidates as materialized (` + candidates + `),
@@ -543,6 +545,7 @@ type coverStep struct {
 type querier interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	batcher
 }
 
 // run walks step over every key of its table on the store's pool (walk), waking Run's scan loop
@@ -558,8 +561,9 @@ func (step coverStep) run(ctx context.Context, deps Deps, kind string) error {
 // The next window starts after the last key the window before it examined, whatever that window
 // owed or changed, and a window that held fewer keys than its size ends the walk, so each key is
 // read once a walk. A row a change skips (SKIP LOCKED), or finds no longer owed, is left to the
-// next pass. Each statement, a window's read and each of its changes, runs within statementBound,
-// the queue's work bound for one statement of its own.
+// next pass. A window's read and a change that writes no row holding a vector each run within
+// statementBound, the queue's work bound for one statement of its own, and a change that keeps
+// vectors runs under the server's bound (apply).
 func (step coverStep) walk(ctx context.Context, q querier, changed func(), kind string) error {
 	own, limit := step.args, step.rows
 	var after *string
@@ -634,8 +638,9 @@ func (s coverStatement) read(ctx context.Context, q querier, own []any, limit in
 }
 
 // changeEnd sizes a change using the find's vector flags, so a normal change takes only the rows
-// it can update within the HNSW insert budget. These flags are hints: retainedVectorChange checks
-// the budget again on the rows it reads, in case a worker has committed a vector since the find.
+// it can update within the HNSW insert budget (statementBudget): one row holding a vector, and the
+// rows holding none around it. These flags are hints: retainedVectorChange checks the budget again
+// on the rows it reads, in case a worker has committed a vector since the find.
 func (window coverWindow) changeEnd(start int, kind string) int {
 	inserts := 0
 	for i := start; i < len(window.keys); i++ {
@@ -643,19 +648,19 @@ func (window coverWindow) changeEnd(start int, kind string) int {
 			continue
 		}
 		inserts += hnswInserts(kind)
-		if inserts > statementInserts {
+		if inserts > statementBudget(kind) {
 			return i
 		}
 	}
 	return len(window.keys)
 }
 
-// apply changes the owed keys of window in [start, end), within statementBound. A change that
-// keeps vectors returns its changed count and the first key past its HNSW insert budget, if any
-// (retainedVectorChange). Any other change consumes all the given keys.
+// apply changes the owed keys of window in [start, end). A change that keeps vectors runs under the
+// server's bound (runBounded) and returns its changed count and the first key past its HNSW insert
+// budget, if any (retainedVectorChange); one PostgreSQL ended at the bound warns of each key it
+// carried (warnRolledBack). Any other change runs within statementBound and consumes all the given
+// keys.
 func (s coverStatement) apply(ctx context.Context, q querier, own []any, kind string, window coverWindow, start, end int) (int64, *string, error) {
-	ctx, cancel := context.WithTimeout(ctx, statementBound)
-	defer cancel()
 	// The largest change has four additional arguments: keys, hashes, budget and weight.
 	args := make([]any, len(own), len(own)+4)
 	copy(args, own)
@@ -667,11 +672,20 @@ func (s coverStatement) apply(ctx context.Context, q querier, own []any, kind st
 	var cut *string
 	var err error
 	if s.keepsVectors {
-		args = append(args, statementInserts, hnswInserts(kind))
-		err = q.QueryRow(ctx, s.change, args...).Scan(&n, &cut)
+		args = append(args, statementBudget(kind), hnswInserts(kind))
+		err = runBounded(ctx, q, func(results pgx.BatchResults) error {
+			return results.QueryRow().Scan(&n, &cut)
+		}, s.change, args...)
+		if errors.Is(err, errPassedBound) {
+			for _, key := range window.keys[start:end] {
+				warnRolledBack("coverage", kind, key)
+			}
+		}
 	} else {
+		bounded, cancel := context.WithTimeout(ctx, statementBound)
 		var tag pgconn.CommandTag
-		tag, err = q.Exec(ctx, s.change, args...)
+		tag, err = q.Exec(bounded, s.change, args...)
+		cancel()
 		n = tag.RowsAffected()
 	}
 	if err != nil {

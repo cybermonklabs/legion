@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -766,15 +767,16 @@ func settledNothingToEmbed(identity string) string {
 // settledNothingToEmbed) instead of claiming it, and reports how many it settled: no such row ever
 // reaches the embedder, and the batch it returns holds only the rest.
 //
-// The claim is made in statements (claimSome), each its own implicit transaction of at most
-// statementInserts HNSW inserts: next_attempt_at is a key of embeddings_pending, so a claim is
-// never a HOT update, and a pending row that still holds the vector of an earlier text
-// (embeddings_enqueue leaves it in place) is inserted into its HNSW indexes again. A row that
-// holds no vector, or that is settled, which clears its vector, costs no insert, so a batch of
-// such rows is claimed by one statement, as before. Each statement goes on from the oldest
-// eligible row again, preserving that ordering and the embedder's batch limit. A
-// statement that fails ends the scan with its error: the rows the statements before it claimed
-// keep their claim until it lapses, and a later scan takes them then.
+// The claim is made in statements (claimSome), each its own implicit transaction under the
+// server's bound (runBounded) that takes one row holding a vector (statementInserts):
+// next_attempt_at is a key of embeddings_pending, so a claim is never a HOT update, and a pending
+// row that still holds the vector of an earlier text (embeddings_enqueue leaves it in place) is
+// inserted into its HNSW indexes again. A row that holds no vector, or that is settled, which
+// clears its vector, costs no insert, so a batch of such rows is claimed by one statement. Each
+// statement goes on from the oldest eligible row again, preserving that ordering and the
+// embedder's batch limit. A statement that fails ends the scan with its error: the rows the
+// statements before it claimed keep their claim until it lapses, and a later scan takes them then;
+// the rows of a statement that rolled back were never claimed, and the next scan takes them.
 //
 // The batch holds pending rows and owed issues (claimOwed) in one order, oldest available first,
 // as one queue of both would claim them under FOR UPDATE SKIP LOCKED (claimBoundStatement): it
@@ -1038,15 +1040,15 @@ func claimOwed(ctx context.Context, deps Deps, limit int, end claimEnd) (owed, b
 // this statement, and its own trigger makes the row pending again with the new text. Each picked
 // row weighs the HNSW inserts its write makes - none for a row it settles or one that holds no
 // vector, else one, or two for a kind with an index of its own ($5, ownIndexKinds) - and the
-// statement takes the oldest rows whose inserts together come to at most $4 (statementInserts).
-// The rows it picked past them it leaves as they were, and its last column says there were such
-// rows, so scanPending runs another statement. The oldest row weighs at most two, so a statement
-// that picked any row takes it.
+// statement takes the oldest rows whose inserts together come to at most $4 (statementInserts),
+// and the oldest row that weighs anything whatever it weighs (through = inserts: nothing before it
+// weighs anything), so a statement that picked any row takes one, and an issue's row, two inserts,
+// is never left behind. The rows it picked past them it leaves as they were, and its last column
+// says there were such rows, so scanPending runs another statement.
 var claimStatement = `
 	with head as (
-		select kind, id, nothing,
-		       sum(inserts) over (order by next_attempt_at, kind, id) as through,
-		       sum(inserts) over () as head_inserts
+		select kind, id, nothing, inserts,
+		       sum(inserts) over (order by next_attempt_at, kind, id) as through
 		from (
 			select kind, id, next_attempt_at, nothing,
 			       case when nothing or not holds_vector then 0 when kind = any($5::text[]) then 2 else 1 end as inserts
@@ -1065,7 +1067,7 @@ var claimStatement = `
 		) weighed
 	),
 	taken as (
-		select kind, id, nothing from head where through <= $4
+		select kind, id, nothing from head where through <= $4 or through = inserts
 	),
 	settled as (
 		update embeddings e set ` + settledNothingToEmbed("$3") + `
@@ -1078,7 +1080,7 @@ var claimStatement = `
 		returning e.kind, e.id, e.text_snapshot, e.content_hash, e.attempt_count, e.confirmed_failures
 	),
 	bound as (
-		select coalesce(max(head_inserts), 0) > $4 as cut from head
+		select count(*) > (select count(*) from taken) as cut from head
 	)
 	select false, kind, id, text_snapshot, content_hash, attempt_count, confirmed_failures, cut from claimed, bound
 	union all
@@ -1086,52 +1088,58 @@ var claimStatement = `
 `
 
 // claimSome runs one statement of scanPending's claim (claimStatement) over at most limit rows up
-// to the batch's end (claimEnd). It appends the rows it claimed to pending, and reports how many it
-// settled and whether it left rows it picked for the next statement (cut).
+// to the batch's end (claimEnd), under the server's bound (runBounded). It appends the rows it
+// claimed to pending, and reports how many it settled and whether it left rows it picked for the
+// next statement (cut).
 func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending []pendingRow) (_ []pendingRow, settled int, cut bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, statementBound)
-	defer cancel()
-	rows, err := deps.Store.Pool.Query(ctx, claimStatement, limit, claimWindow, deps.Embedder.Identity(), statementInserts, ownIndexKinds,
+	err = runBounded(ctx, deps.Store.Pool, func(results pgx.BatchResults) error {
+		rows, err := results.Query()
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var row pendingRow
+			var wasSettled bool
+			if err := rows.Scan(&wasSettled, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &cut); err != nil {
+				return err
+			}
+			if wasSettled {
+				settled++
+				continue
+			}
+			pending = append(pending, row)
+		}
+		return rows.Err()
+	}, claimStatement, limit, claimWindow, deps.Embedder.Identity(), statementInserts, ownIndexKinds,
 		end.pendingAt, end.pendingKind, end.pendingID)
 	if err != nil {
+		if errors.Is(err, errPassedBound) {
+			// The statement picks its rows itself, so the queue knows none of them to name; it
+			// claimed none, and the next scan takes them.
+			warnRolledBack("claim", "", "")
+		}
 		return pending, 0, false, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var row pendingRow
-		var wasSettled bool
-		if err := rows.Scan(&wasSettled, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &cut); err != nil {
-			return pending, 0, false, err
-		}
-		if wasSettled {
-			settled++
-			continue
-		}
-		pending = append(pending, row)
-	}
-	return pending, settled, cut, rows.Err()
+	return pending, settled, cut, nil
 }
 
 // statementInserts is the most HNSW inserts one statement the queue writes embeddings with may
-// make. Every update the queue makes to a row of embeddings is a non-HOT update - each changes a
-// column embeddings_pending keys on or tests (next_attempt_at, embedded_hash, dead) - so
-// PostgreSQL inserts the row's new version into every index whose predicate it meets: a row that
-// holds a vector, a commit's new one or the stale one a pending row keeps, is a graph search and
-// insert into each HNSW index that holds its kind (hnswInserts). On an index whose pages are not
-// in memory the search reads the graph from storage. In one diagnostic run on a cold index, one
-// insert of a document_block row read 1,732 to 1,861 index blocks, the two inserts of an issue
-// row 2,160 to 2,726, and four document_block inserts 6,238 to 7,672. Each case ran once, on
-// storage faster than production's and an index smaller than production's, so these are observed
-// ranges, not bounds. Multiplied by production's aggregate 0.687 ms a block read
-// (shared_blk_read_time over shared_blks_read between two snapshots of the commit statement's
-// pg_stat_statements row), an estimate and not a measured row cost, the largest of those counts
-// put four document_block inserts past the 3.5 s work deadline (statementBound) and two at about
-// 2.6 s. Two is the conservative batch those measurements suggest: the deadline must also cover
-// the rest of the statement, the row's other index entries and the delta rows and issue state
-// refresh of the coverage triggers (search_coverage_count_embeddings), which run once a
-// statement. statementBound is a client deadline: a cancelled statement's backend ends some time
-// after it, not at it.
-const statementInserts = 2
+// make, but for its first row holding a vector, which a statement takes whatever that row weighs
+// (statementEnd, statementBudget, claimStatement): one, so a statement rewrites one row holding a
+// vector, an issue's row with its two inserts as much as a row with one. Every update the queue
+// makes to a row of embeddings is a non-HOT update - each changes a column embeddings_pending keys
+// on or tests (next_attempt_at, embedded_hash, dead) - so PostgreSQL inserts the row's new version
+// into every index whose predicate it meets: a row that holds a vector, a commit's new one or the
+// stale one a pending row keeps, is a graph search and insert into each HNSW index that holds its
+// kind (hnswInserts). On an index whose pages are not in memory the search reads the graph from
+// storage: in two diagnostic runs on a cold index, one row's inserts read 1,314 to 2,735 index
+// blocks, which at production's aggregate 0.687 ms a block read (shared_blk_read_time over
+// shared_blks_read between two snapshots of the commit statement's pg_stat_statements row) is 0.9
+// to 1.9 s, and took 2.5 to 3.0 s on slower storage under I/O load. Nothing ends those inserts
+// early (statementBound says why), so one row is the floor of a statement, and the server's bound
+// ends the statement's other parts and decides its outcome.
+const statementInserts = 1
 
 // ownIndexKinds are the kinds whose vectors an HNSW index of their own holds beside
 // embeddings_cosine (migration 0072), which holds every kind's: the issue's, the ask window's and
@@ -1151,7 +1159,8 @@ func hnswInserts(kind string) int {
 // whose HNSW inserts (hnswInserts), added to those of the rows from start, would pass
 // statementInserts, else at the end of rows. Each row is counted as holding a vector: every row a
 // commit writes does, and a row a claim's renewal or a retry writes may still hold the vector of
-// an earlier text. The statement holds at least one row, so a loop over rows always moves on.
+// an earlier text. The statement holds at least one row, so a loop over rows always moves on, and
+// an issue's row, two inserts, is a statement of its own.
 func statementEnd(rows []pendingRow, start int) int {
 	inserts := 0
 	for end := start; end < len(rows); end++ {
@@ -1163,27 +1172,36 @@ func statementEnd(rows []pendingRow, start int) int {
 	return len(rows)
 }
 
+// statementBudget is the most HNSW inserts one statement that writes rows of kind may make:
+// statementInserts, or one row's own where that is more (hnswInserts), so a statement always takes
+// a row holding a vector, as statementEnd's does.
+func statementBudget(kind string) int {
+	return max(statementInserts, hnswInserts(kind))
+}
+
 // commitEmbeddings writes the vector of every row whose vector is finite, by unnest rather than
-// one UPDATE per row, in statements of at most statementInserts HNSW inserts each (statementEnd),
-// each its own implicit transaction, and reports how many rows the database recorded: a row whose
-// content_hash no longer matches (a write changed its text between the scan and this call) is
-// silently skipped, not retried - the write's own trigger already reset its retry state with the
-// new text, and nothing this call could do would be better than what it already did. Each row's
-// update stands alone and writes the same columns whichever statement carries it, so the rows end
-// as one statement would leave them. A row whose vector came back non-finite (NaN or +/-Inf, which
-// a model should never answer but pgvector's own input parser would otherwise accept or reject
-// with a much less specific error) is reported as permanent: it is the one failure this package
-// can attribute to the row's own content.
+// one UPDATE per row, in statements of one row holding a vector each (statementEnd), each its own
+// implicit transaction under the server's bound (runBounded), and reports how many rows the
+// database recorded: a row whose content_hash no longer matches (a write changed its text between
+// the scan and this call) is silently skipped, not retried - the write's own trigger already reset
+// its retry state with the new text, and nothing this call could do would be better than what it
+// already did. Each row's update stands alone and writes the same columns whichever statement
+// carries it, so the rows end as one statement would leave them. A row whose vector came back
+// non-finite (NaN or +/-Inf, which a model should never answer but pgvector's own input parser
+// would otherwise accept or reject with a much less specific error) is reported as permanent: it is
+// the one failure this package can attribute to the row's own content.
 //
 // Before each statement it renews renewal's claim once that is due (claimRenewal.renew, needing
-// statementBound), and once a statement commits it resolves that statement's rows
+// statementDeadline), and once a statement commits it resolves that statement's row
 // (claimRenewal.resolve), so no renewal touches a row a statement wrote: extendClaim would match it
 // by its content_hash and insert its new vector into its HNSW indexes again. The renewals keep the
 // claim through a long commit: the run inventory observed a vector commit open for 65.2 s, and a
 // commit after a call that ran to callBound starts with as little as callSlack of claimWindow
-// left. A statement that fails ends the commit with its error: the statements before it stay
-// committed and resolved, and the rows from it on keep their claim, so a scan takes them again
-// once it lapses.
+// left. A statement that fails ends the commit with its error, one the server's bound ended
+// (rolled back) and one whose client deadline passed (outcome unknown) alike: the statements
+// before it stay committed and resolved, and the rows from it on keep their claim. The caller
+// writes no retry for them (ProcessBatch returns the error), so a scan takes them again once the
+// claim lapses, and finds a row a late commit wrote no longer pending.
 //
 // An owed issue (pendingRow.owed) has no row at its text to update: its text, hash and vector are
 // written together by writeOwed, after the pending rows, in statements of the same bound.
@@ -1214,17 +1232,20 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	}
 	for start, end := 0, 0; start < len(finite); start = end {
 		end = statementEnd(finite, start)
-		renewal.renew(ctx, statementBound)
-		work, cancel := context.WithTimeout(ctx, statementBound)
-		tag, err := deps.Store.Pool.Exec(work, `
+		renewal.renew(ctx, statementDeadline)
+		var tag pgconn.CommandTag
+		err := runBounded(ctx, deps.Store.Pool, func(results pgx.BatchResults) (err error) {
+			tag, err = results.Exec()
+			return err
+		}, `
 			update embeddings e
 			set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
 			    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
 			from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
 			where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
 		`, kinds[start:end], ids[start:end], hashes[start:end], literals[start:end], deps.Embedder.Identity())
-		cancel()
 		if err != nil {
+			warnRolledBackRows(err, "commit", finite[start:end])
 			return succeeded, permanent, fmt.Errorf("commit embeddings: %w", err)
 		}
 		succeeded += int(tag.RowsAffected())
@@ -1361,25 +1382,27 @@ func rowsWritten(batch []pendingRow, written []string) []pendingRow {
 
 // writeOwed writes owed issues' rows of embeddings with their texts, hashes and vectors
 // (writeOwedStatement), literals[i] being rows[i]'s vector, or a null pgtype.Text for a text with
-// nothing to embed, and reports how many it wrote. Each statement carries at most statementInserts
-// HNSW inserts (statementEnd) and is its own implicit transaction; before each it renews renewal's
-// claim once that is due, and after it resolves the rows it wrote, as commitEmbeddings does. A
-// statement after it deletes those rows' owed rows (clearOwed), so an edit that lands while the
-// text was embedded leaves the issue owed. A statement that fails ends the write with its error;
-// a write whose clear failed leaves its owed rows, which a later claim deletes, the issue's row
-// holding their text.
+// nothing to embed, and reports how many it wrote. Each statement carries one row (statementEnd)
+// and is its own implicit transaction under the server's bound (runBounded); before each it renews
+// renewal's claim once that is due, and after it resolves the rows it wrote, as commitEmbeddings
+// does. A statement after it deletes those rows' owed rows (clearOwed), so an edit that lands while
+// the text was embedded leaves the issue owed. A statement that fails ends the write with its
+// error, and the issue stays owed: once its owed row's claim lapses a later claim builds its text
+// again, or deletes the owed row where a write whose client gave up committed after all, the
+// issue's row holding its text. A write whose clear failed leaves its owed rows, which a later
+// claim deletes the same way.
 func writeOwed(ctx context.Context, deps Deps, rows []pendingRow, literals []pgtype.Text, renewal *claimRenewal) (written int, err error) {
 	for start, end := 0, 0; start < len(rows); start = end {
 		end = statementEnd(rows, start)
 		batch := rows[start:end]
 		ids, texts, hashes, seen, owedAt := owedColumns(batch)
-		renewal.renew(ctx, statementBound)
+		renewal.renew(ctx, statementDeadline)
 		var wrote []string
-		work, cancel := context.WithTimeout(ctx, statementBound)
-		err := deps.Store.Pool.QueryRow(work, writeOwedStatement, ids, texts, hashes, seen, owedAt, literals[start:end],
-			deps.Embedder.Identity()).Scan(&wrote)
-		cancel()
+		err := runBounded(ctx, deps.Store.Pool, func(results pgx.BatchResults) error {
+			return results.QueryRow().Scan(&wrote)
+		}, writeOwedStatement, ids, texts, hashes, seen, owedAt, literals[start:end], deps.Embedder.Identity())
 		if err != nil {
+			warnRolledBackRows(err, "owed", batch)
 			return written, fmt.Errorf("write owed issue embeddings: %w", err)
 		}
 		done := rowsWritten(batch, wrote)
@@ -1407,11 +1430,13 @@ func clearOwed(ctx context.Context, deps Deps, rows []pendingRow) error {
 	return nil
 }
 
-// retryRows schedules every row in rows for another attempt, by unnest, in statements of at most
-// statementInserts HNSW inserts each (statementEnd), each its own implicit transaction, or - only
-// when permanent is true - marks a row dead once its own confirmed failures reach
+// retryRows schedules every row in rows for another attempt, by unnest, in statements of one row
+// each (statementEnd), each its own implicit transaction under the server's bound (runBounded), or
+// - only when permanent is true - marks a row dead once its own confirmed failures reach
 // retry.DeadLetterAttempts. A retry moves next_attempt_at, so like a claim (extendClaim) it is a
-// non-HOT update and re-inserts a stale vector the row still holds into its HNSW indexes.
+// non-HOT update and re-inserts a stale vector the row still holds into its HNSW indexes. A
+// statement that fails leaves its rows and the rows after it under their claim, and the batch
+// blocked; no retry of the retry is written.
 // permanent distinguishes a row's own content failing (confirmed: a
 // commitEmbeddings non-finite-vector row, or a bisection row confirmSoloFailure confirmed with a
 // successful canary probe) from everything else a batch failure can mean - a whole-batch
@@ -1492,8 +1517,7 @@ func retryPending(ctx context.Context, deps Deps, rows []pendingRow, permanent b
 	}
 	for start, end := 0, 0; start < len(rows); start = end {
 		end = statementEnd(rows, start)
-		work, cancel := context.WithTimeout(ctx, statementBound)
-		_, err := deps.Store.Pool.Exec(work, `
+		err := runBounded(ctx, deps.Store.Pool, execResult, `
 			update embeddings e
 			set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures,
 			    next_attempt_at = v.next_attempt_at, dead = v.dead,
@@ -1503,8 +1527,8 @@ func retryPending(ctx context.Context, deps Deps, rows []pendingRow, permanent b
 			where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
 		`, kinds[start:end], ids[start:end], hashes[start:end], states.attempts[start:end], states.confirmedFailures[start:end],
 			states.nextAttempts[start:end], states.deads[start:end], deps.Embedder.Identity())
-		cancel()
 		if err != nil {
+			warnRolledBackRows(err, "retry", rows[start:end])
 			slog.Error("dispatch embedqueue: schedule retry", "rows", len(rows)-start, "error", err)
 			return true
 		}
@@ -1512,10 +1536,9 @@ func retryPending(ctx context.Context, deps Deps, rows []pendingRow, permanent b
 	return false
 }
 
-// retryOwed is retryRows for owed issues: each statement writes at most statementInserts HNSW
-// inserts' worth of rows (retryOwedStatement), a row that still holds an earlier vector being
-// inserted into its HNSW indexes again as any retry's is, and a statement after it deletes the
-// owed rows of the rows it wrote (clearOwed).
+// retryOwed is retryRows for owed issues: each statement writes one row (retryOwedStatement), a
+// row that still holds an earlier vector being inserted into its HNSW indexes again as any retry's
+// is, and a statement after it deletes the owed rows of the rows it wrote (clearOwed).
 func retryOwed(ctx context.Context, deps Deps, rows []pendingRow, permanent bool) bool {
 	states := newRetryStates(deps, rows, permanent)
 	for start, end := 0, 0; start < len(rows); start = end {
@@ -1523,12 +1546,14 @@ func retryOwed(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		batch := rows[start:end]
 		ids, texts, hashes, seen, owedAt := owedColumns(batch)
 		var wrote []string
-		work, cancel := context.WithTimeout(ctx, statementBound)
-		err := deps.Store.Pool.QueryRow(work, retryOwedStatement, ids, texts, hashes, seen, owedAt,
+		err := runBounded(ctx, deps.Store.Pool, func(results pgx.BatchResults) error {
+			return results.QueryRow().Scan(&wrote)
+		}, retryOwedStatement, ids, texts, hashes, seen, owedAt,
 			states.attempts[start:end], states.confirmedFailures[start:end], states.nextAttempts[start:end], states.deads[start:end],
-			deps.Embedder.Identity()).Scan(&wrote)
-		cancel()
-		if err == nil {
+			deps.Embedder.Identity())
+		if err != nil {
+			warnRolledBackRows(err, "retry", batch)
+		} else {
 			err = clearOwed(ctx, deps, rowsWritten(batch, wrote))
 		}
 		if err != nil {

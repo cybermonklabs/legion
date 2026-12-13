@@ -2,29 +2,39 @@ package embedqueue
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"math"
+	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recordQueueWrites records the rows each UPDATE actually wrote, not just its input arrays.
-// Each log row shares the UPDATE's transaction, so distinct xids prove separate transactions.
+// recordQueueWrites records the rows each UPDATE actually wrote, not just its input arrays, and
+// how many of them hold a vector. Each log row shares the UPDATE's transaction, so distinct xids
+// prove separate transactions.
 func recordQueueWrites(t *testing.T, database *store.Store) {
 	t.Helper()
-	mustExec(t, database.Pool, `create table queue_writes (xid xid8, rows integer, inserts integer)`)
+	mustExec(t, database.Pool, `create table queue_writes (xid xid8, rows integer, vectors integer)`)
 	mustExec(t, database.Pool, `create function record_queue_write() returns trigger language plpgsql as $$
 		begin
 			insert into queue_writes
-			select pg_current_xact_id(), count(*), coalesce(sum(case when embedding is null then 0
-				when kind in ('issue', 'ask_part', 'message_block') then 2 else 1 end), 0)
+			select pg_current_xact_id(), count(*), count(*) filter (where embedding is not null)
 			from written;
 			return null;
 		end $$`)
@@ -32,16 +42,18 @@ func recordQueueWrites(t *testing.T, database *store.Store) {
 		referencing new table as written for each statement execute function record_queue_write()`)
 }
 
+// requireBoundedQueueWrites holds the writes recordQueueWrites recorded to one row holding a vector
+// a statement, each statement its own transaction, wantRows rows in all.
 func requireBoundedQueueWrites(t *testing.T, database *store.Store, wantRows int) int {
 	t.Helper()
 	var statements, transactions, rows, largest int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*), count(distinct xid),
-		coalesce(sum(rows), 0), coalesce(max(inserts), 0) from queue_writes`).Scan(&statements, &transactions, &rows, &largest); err != nil {
+		coalesce(sum(rows), 0), coalesce(max(vectors), 0) from queue_writes`).Scan(&statements, &transactions, &rows, &largest); err != nil {
 		t.Fatal(err)
 	}
-	if statements == 0 || transactions != statements || rows != wantRows || largest > statementInserts {
-		t.Fatalf("queue writes: %d statements in %d transactions, %d rows, at most %d HNSW inserts; want separate transactions, %d rows, at most %d inserts",
-			statements, transactions, rows, largest, wantRows, statementInserts)
+	if statements == 0 || transactions != statements || rows != wantRows || largest > 1 {
+		t.Fatalf("queue writes: %d statements in %d transactions, %d rows, at most %d holding a vector; want separate transactions, %d rows, at most one holding a vector",
+			statements, transactions, rows, largest, wantRows)
 	}
 	mustExec(t, database.Pool, `truncate queue_writes`)
 	return statements
@@ -186,14 +198,23 @@ func TestACommitChunkFailureKeepsEarlierChunksAndRetriesTheRest(t *testing.T) {
 }
 
 // commitClock advances only after a commit statement ends, before its rows are resolved. That
-// makes the next renewal due without a wall-clock wait or a timer racing the database.
+// makes the next renewal due without a wall-clock wait or a timer racing the database. A commit
+// statement goes in a batch with its bound (runBounded), so its end is the batch's.
 type commitClock struct{ after func() }
 
 func (*commitClock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	return ctx
 }
 
-func (c *commitClock) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+func (*commitClock) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (*commitClock) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (*commitClock) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *commitClock) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {
 	c.after()
 }
 
@@ -244,6 +265,29 @@ func TestACommitResolvesEachChunkBeforeTheClaimIsRenewed(t *testing.T) {
 	}
 }
 
+// A commit writes one row holding a vector a statement, of a kind with one HNSW index as of a kind
+// with two, and commits every row. The rows come grouped by kind, as a claim takes them (in the
+// order of embeddings_pending, kind after next_attempt_at), so a bound of two inserts would put two
+// rows of a one-index kind in one statement.
+func TestACommitWritesOneRowHoldingAVectorAStatementOfEveryKind(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	rows := seedCommitRows(t, database, "one-", 20)
+	slices.SortStableFunc(rows, func(a, b pendingRow) int { return strings.Compare(a.kind, b.kind) })
+	recordQueueWrites(t, database)
+	succeeded, permanent, err := commitEmbeddings(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}}, rows, fakeVectors(len(rows)), nil)
+	if err != nil || succeeded != len(rows) || len(permanent) != 0 {
+		t.Fatalf("commit = %d succeeded, %d permanent, %v; want all %d committed", succeeded, len(permanent), err, len(rows))
+	}
+	if statements := requireBoundedQueueWrites(t, database, len(rows)); statements != len(rows) {
+		t.Errorf("the commit of %d rows took %d statements, want one a row", len(rows), statements)
+	}
+	if pending := pendingCount(t, database); pending != 0 {
+		t.Errorf("%d rows are still pending after the commit, want none", pending)
+	}
+}
+
 func TestClaimsRenewalsAndRetriesBoundTheirHNSWInserts(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -269,4 +313,169 @@ func TestClaimsRenewalsAndRetriesBoundTheirHNSWInserts(t *testing.T) {
 		t.Fatal("retry is blocked")
 	}
 	requireBoundedQueueWrites(t, database, len(rows))
+}
+
+// serverBoundRollback is the message of the warning a statement the server's bound ended writes,
+// once for each row the statement carried.
+const serverBoundRollback = "dispatch embedqueue: a statement passed its server bound and rolled back"
+
+// holdFirstVectorWrite makes the first statement that gives a row of embeddings a vector at its
+// text sleep for sleep at the server, in pg_sleep, which checks for interrupts where an HNSW insert
+// does not, so the server's statement_timeout, or a CancelRequest, ends it there. A sequence counts
+// the tries, since a row the try that sleeps wrote would roll back with it. vector_writes records
+// each row whose vector write committed.
+func holdFirstVectorWrite(t *testing.T, database *store.Store, sleep time.Duration) {
+	t.Helper()
+	mustExec(t, database.Pool, `create sequence vector_write_tries`)
+	mustExec(t, database.Pool, `create table vector_writes (kind text, id text)`)
+	mustExec(t, database.Pool, fmt.Sprintf(`create function hold_first_vector_write() returns trigger language plpgsql as $$
+		begin
+			if nextval('vector_write_tries') = 1 then
+				perform pg_sleep(%g);
+			end if;
+			insert into vector_writes values (new.kind, new.id);
+			return new;
+		end $$`, sleep.Seconds()))
+	mustExec(t, database.Pool, `create trigger hold_first_vector_write before update on embeddings for each row
+		when (new.embedding is not null and new.embedded_hash is not distinct from new.content_hash
+		      and old.embedded_hash is distinct from old.content_hash)
+		execute function hold_first_vector_write()`)
+}
+
+// vectorWrites is how many vector writes of the row of kind and id committed (holdFirstVectorWrite).
+func vectorWrites(t *testing.T, database *store.Store, kind, id string) int {
+	t.Helper()
+	var writes int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from vector_writes where kind = $1 and id = $2`,
+		kind, id).Scan(&writes); err != nil {
+		t.Fatal(err)
+	}
+	return writes
+}
+
+// A commit statement past the server's bound (statementBound) is ended by PostgreSQL before the
+// client's deadline: it rolls back, its row stays pending under its claim with no retry written to
+// it, and one warning names the path, the row's kind and its id. No pass takes the row while the
+// claim holds, and the first pass after the claim lapses commits it, once.
+func TestACommitPastTheServerBoundRollsBackAndItsRowIsCommittedOnceItsClaimLapses(t *testing.T) {
+	// Not parallel: it reads the rollback's warning through the default logger (logtest.SetDefault).
+	database := storetest.Open(t)
+	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	seedIssue(t, database, "BOND", "BOND-1", "An issue whose first commit passes the server bound")
+	holdFirstVectorWrite(t, database, 6*time.Second)
+	embedder := &fakeEmbedder{}
+	deps := Deps{Store: database, Embedder: embedder}
+	succeeded, _, _, _, err := ProcessBatch(ctx, deps)
+	var timeout *pgconn.PgError
+	if !errors.As(err, &timeout) || timeout.Code != "57014" || succeeded != 0 {
+		t.Fatalf("the held commit = %d committed, %v; want none committed and PostgreSQL's statement timeout (57014)", succeeded, err)
+	}
+	lines := passRecords(records, slog.LevelWarn, serverBoundRollback)
+	if len(lines) != 1 {
+		t.Fatalf("%d rollback warnings, want one", len(lines))
+	}
+	if attrs := attrsOf(lines[0]); attrs["path"].String() != "commit" || attrs["kind"].String() != issueKind || attrs["id"].String() != "BOND-1" {
+		t.Errorf("the rollback warning names %v, want path commit, kind issue and id BOND-1", attrs)
+	}
+	var pending, vector, claimed bool
+	var attempts int
+	if err := database.Pool.QueryRow(ctx, `select embedded_hash is distinct from content_hash, embedding is not null,
+		next_attempt_at > now(), attempt_count from embeddings where kind = 'issue' and id = 'BOND-1'`).Scan(&pending, &vector, &claimed, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if writes := vectorWrites(t, database, issueKind, "BOND-1"); !pending || vector || !claimed || attempts != 0 || writes != 0 {
+		t.Fatalf("after the rollback BOND-1 is pending %t, holds a vector %t, is claimed %t, is at attempt %d and was written %d times; "+
+			"want it pending under its claim with no vector, no retry written and no write committed", pending, vector, claimed, attempts, writes)
+	}
+	if succeeded, failed, _, _, err := ProcessBatch(ctx, deps); err != nil || succeeded+failed != 0 || len(embedder.calls) != 1 {
+		t.Fatalf("a pass while the claim holds = %d committed, %d failed, %d embed calls in all, %v; want BOND-1 left to its claim",
+			succeeded, failed, len(embedder.calls), err)
+	}
+	forceEligible(t, database, issueKind, "BOND-1")
+	if succeeded, failed, _, _, err := ProcessBatch(ctx, deps); err != nil || succeeded != 1 || failed != 0 {
+		t.Fatalf("the pass after the claim lapsed = %d committed, %d failed, %v; want BOND-1 committed", succeeded, failed, err)
+	}
+	if writes, pending := vectorWrites(t, database, issueKind, "BOND-1"), pendingCount(t, database); writes != 1 || pending != 0 {
+		t.Errorf("BOND-1 was written its vector %d times and %d rows are pending, want once and none", writes, pending)
+	}
+	if lines := passRecords(records, slog.LevelWarn, serverBoundRollback); len(lines) != 1 {
+		t.Errorf("%d rollback warnings once BOND-1 is committed, want the one", len(lines))
+	}
+}
+
+// A commit statement whose client gives up before it ends, with no CancelRequest reaching the
+// server, still commits there, as an HNSW insert that outlasts the client's deadline does. The
+// queue takes the client's error as it takes a rollback: it writes no retry and does not commit the
+// row again, and it writes no rollback warning, since the server's bound ended nothing. The row's
+// own state decides what a later pass owes it, and the commit landed, so the pass writes nothing to
+// it. The store the commit runs on opens two connections and then refuses every dial: a
+// CancelRequest goes on a connection of its own, so none reaches the server, while the queue's own
+// statements still have the store's other connection to write a retry or a second commit on.
+func TestACommitThatEndsAfterItsClientGaveUpIsNotWrittenAgain(t *testing.T) {
+	// Not parallel: it reads that no rollback warning is written through the default logger (logtest.SetDefault).
+	database := storetest.Open(t)
+	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	seedIssue(t, database, "LATE", "LATE-1", "An issue whose commit ends after its client gave up")
+	var refuse atomic.Bool
+	cut := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 2, 0, 0
+		dial := config.ConnConfig.DialFunc
+		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			if refuse.Load() {
+				return nil, errors.New("the test refuses every dial once the store's connections are open")
+			}
+			return dial(ctx, network, address)
+		}
+	})
+	first, err := cut.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := cut.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Release()
+	second.Release()
+	holdFirstVectorWrite(t, database, 2*time.Second)
+	refuse.Store(true)
+	gaveUp, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if succeeded, _, _, _, err := ProcessBatch(gaveUp, Deps{Store: cut, Embedder: &fakeEmbedder{}}); err == nil || succeeded != 0 {
+		t.Fatalf("the commit past its client's deadline = %d committed, %v; want none committed as its client saw it, and an error", succeeded, err)
+	}
+	type rowState struct {
+		committed bool
+		attempts  int
+		version   string
+	}
+	read := func() rowState {
+		var row rowState
+		if err := database.Pool.QueryRow(ctx, `select embedded_hash is not distinct from content_hash and embedding is not null,
+			attempt_count, xmin::text from embeddings where kind = 'issue' and id = 'LATE-1'`).Scan(&row.committed, &row.attempts, &row.version); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	landed := testwait.Until(t, "the commit its client gave up on to commit at the server", func() (rowState, bool) {
+		row := read()
+		return row, row.committed
+	})
+	if writes := vectorWrites(t, database, issueKind, "LATE-1"); writes != 1 || landed.attempts != 0 {
+		t.Fatalf("LATE-1 was written its vector %d times and is at attempt %d once the commit landed, want once and no retry written", writes, landed.attempts)
+	}
+	embedder := &fakeEmbedder{}
+	if succeeded, failed, _, _, err := ProcessBatch(ctx, Deps{Store: database, Embedder: embedder}); err != nil || succeeded+failed != 0 || len(embedder.calls) != 0 {
+		t.Fatalf("the pass after the late commit = %d committed, %d failed, %d embed calls, %v; want nothing owed", succeeded, failed, len(embedder.calls), err)
+	}
+	if row, writes := read(), vectorWrites(t, database, issueKind, "LATE-1"); row != landed || writes != 1 {
+		t.Errorf("after the next pass LATE-1 is %+v and was written its vector %d times, want it as the late commit left it, %+v, written once", row, writes, landed)
+	}
+	if lines := passRecords(records, slog.LevelWarn, serverBoundRollback); len(lines) != 0 {
+		t.Errorf("%d rollback warnings for a commit its client gave up on, want none: the server's bound ended nothing", len(lines))
+	}
 }

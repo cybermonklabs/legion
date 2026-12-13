@@ -2,13 +2,20 @@ package embedqueue
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // callBound is the most one Embed call this queue makes may take, whatever the place:
@@ -25,11 +32,101 @@ const callBound = 60 * time.Second
 // on a loaded host.
 const callSlack = 15 * time.Second
 
-// statementBound is the wall-clock work deadline of each queue write's implicit transaction,
-// even when Deps.Clock is a fake. statementInserts keeps the HNSW work below this budget; the
-// deadline also ends a statement waiting on a lock. A commit renews its claim with this need
-// before each statement. No server-wide whole-transaction timeout backs this client deadline.
+// statementBound is the server's bound on each statement that writes a row of embeddings holding a
+// vector: the statement_timeout runBounded sets in the statement's own implicit transaction, on the
+// server's wall clock whatever Deps.Clock is. It ends the parts of the statement that check for
+// interrupts, a lock wait and the coverage triggers' statements (search_coverage_count_embeddings),
+// and it makes PostgreSQL, not the client, decide that the statement failed. It cannot shorten the
+// row's HNSW inserts: pgvector 0.8.1 checks for no interrupt while it searches and updates its graph,
+// and PostgreSQL 18.6 reads each page the search asks for synchronously inside a critical section
+// (ReadBuffer_common asks for READ_BUFFERS_SYNCHRONOUSLY, and pgaio_io_perform_synchronously runs the
+// read), so a statement past the bound ends only once its row's inserts end, and then rolls back.
+// That is why a statement carries one such row (statementInserts). The queue's other statements,
+// which write no such row (claimBound, claimOwed, clearOwed, the coverage reads), hold it as their
+// client deadline.
 const statementBound = 3500 * time.Millisecond
+
+// statementDeadline is the client's deadline on a statement runBounded sends, past statementBound by
+// enough that PostgreSQL's answer comes first and the client learns the statement's outcome. A commit
+// renews its claim with this need before each statement.
+const statementDeadline = 5 * time.Second
+
+// boundSetting is the statement runBounded sends before the one it bounds: statement_timeout local
+// to the batch's implicit transaction, so the connection goes back to its pool with its own.
+const boundSetting = `select set_config('statement_timeout', $1, true)`
+
+// boundTimeout is statementBound as boundSetting takes it, a bare number of milliseconds.
+var boundTimeout = strconv.FormatInt(store.StatementTimeout(statementBound).Milliseconds(), 10)
+
+// errPassedBound marks the error of a statement PostgreSQL ended at statementBound (runBounded).
+var errPassedBound = errors.New("PostgreSQL ended the statement at statementBound")
+
+// rolledBackMessage is the message of the warning warnRolledBack writes.
+const rolledBackMessage = "dispatch embedqueue: a statement passed its server bound and rolled back"
+
+// batcher is what runBounded sends its batch on: the store's pool, or a transaction or connection a
+// test holds (querier).
+type batcher interface {
+	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+}
+
+// runBounded runs sql with args as a statement under the server's bound: one batch of boundSetting
+// and the statement, so one Sync and one implicit transaction, whose statement read reads from
+// results once the setting's has been read. PostgreSQL starts the statement's timer at the
+// statement's own Bind, not at the setting's: it stops the timer as each Execute completes and
+// starts it again at the next message. The client waits statementDeadline. A statement PostgreSQL
+// ended at the bound while that deadline was live rolled back, and its error carries errPassedBound
+// beside PostgreSQL's own (SQLSTATE 57014).
+//
+// A statement whose client deadline passed may still commit, since pgx sends its CancelRequest on a
+// connection of its own, which need not reach the server. So no caller writes a row again on any
+// error of runBounded, nor writes it a retry: the row keeps its claim until it lapses
+// (claimWindow), and then the next scan's own predicate decides whether anything is still owed.
+func runBounded(ctx context.Context, q batcher, read func(pgx.BatchResults) error, sql string, args ...any) error {
+	ctx, cancel := context.WithTimeout(ctx, statementDeadline)
+	defer cancel()
+	batch := &pgx.Batch{}
+	batch.Queue(boundSetting, boundTimeout)
+	batch.Queue(sql, args...)
+	results := q.SendBatch(ctx, batch)
+	_, err := results.Exec()
+	if err == nil {
+		err = read(results)
+	}
+	if closed := results.Close(); err == nil {
+		err = closed
+	}
+	var pgErr *pgconn.PgError
+	if err != nil && ctx.Err() == nil && errors.As(err, &pgErr) && pgErr.Code == "57014" {
+		return fmt.Errorf("%w: %w", errPassedBound, err)
+	}
+	return err
+}
+
+// execResult reads the result of a bounded statement that answers no rows (runBounded).
+func execResult(results pgx.BatchResults) error {
+	_, err := results.Exec()
+	return err
+}
+
+// warnRolledBack writes the warning of one row a statement PostgreSQL ended at statementBound
+// carried, by the path that sent it (claim, renewal, commit, owed, retry, coverage), the row's kind
+// and its id: a run's log counts the rollbacks of each path, and a later commit of the row matches
+// its rollback.
+func warnRolledBack(path, kind, id string) {
+	slog.Warn(rolledBackMessage, "path", path, "kind", kind, "id", id)
+}
+
+// warnRolledBackRows writes warnRolledBack's warning for each of rows where err carries
+// errPassedBound, and nothing for any other error.
+func warnRolledBackRows(err error, path string, rows []pendingRow) {
+	if !errors.Is(err, errPassedBound) {
+		return
+	}
+	for _, row := range rows {
+		warnRolledBack(path, row.kind, row.id)
+	}
+}
 
 // renewClaimInterval is the longest a claimRenewal goes without re-extending its claim on every
 // row it still protects (claimRenewal.renew) - during a wait longer than this, a reservation's on
@@ -80,7 +177,7 @@ func newClaimRenewal(deps Deps, rows []pendingRow, claimed time.Time) *claimRene
 // renew renews c's claim once it falls due (due). need is the most the step about to start may
 // take: an Embed call's callBound plus callSlack (embedDocuments), so however late after the last
 // renewal a call starts, it ends with its claim no older than claimWindow less callSlack;
-// statementBound before a commit's statement (commitEmbeddings); 0 at a slice of a wait
+// statementDeadline before a commit's statement (commitEmbeddings); 0 at a slice of a wait
 // (waitOutDebt), which ends when the claim next falls due. The renewal's moment is read on c's
 // clock.
 func (c *claimRenewal) renew(ctx context.Context, need time.Duration) {
@@ -106,13 +203,13 @@ func (c *claimRenewal) due(need time.Duration) time.Duration {
 }
 
 // extendClaim pushes next_attempt_at of each of rows claimWindow past now, keeping scanPending's
-// claim on them, in statements of at most statementInserts HNSW inserts each (statementEnd), each
-// its own implicit transaction: next_attempt_at is a key of embeddings_pending, so the update is
-// never HOT, and a pending row that still holds the vector of an earlier text (embeddings_enqueue
-// leaves it in place) is inserted into its HNSW indexes again. A statement that fails ends the
-// renewal, and the rows after it keep the claim they had. The owed issues among rows
-// (pendingRow.owed) are renewed on their owed rows, in one statement after the rest
-// (extendOwedClaimStatement), which writes no row of embeddings.
+// claim on them, in statements of one row holding a vector each (statementEnd), each its own
+// implicit transaction under the server's bound (runBounded): next_attempt_at is a key of
+// embeddings_pending, so the update is never HOT, and a pending row that still holds the vector of
+// an earlier text (embeddings_enqueue leaves it in place) is inserted into its HNSW indexes again.
+// A statement that fails ends the renewal, and the rows from it on keep the claim they had. The
+// owed issues among rows (pendingRow.owed) are renewed on their owed rows, in one statement after
+// the rest (extendOwedClaimStatement), which writes no row of embeddings.
 func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
 	rows, owed := splitOwed(rows)
 	kinds := make([]string, len(rows))
@@ -127,14 +224,13 @@ func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
 	// reason - the row's new content_hash makes it eligible again immediately otherwise.
 	for start, end := 0, 0; start < len(rows); start = end {
 		end = statementEnd(rows, start)
-		work, cancel := context.WithTimeout(ctx, statementBound)
-		_, err := deps.Store.Pool.Exec(work, `
+		err := runBounded(ctx, deps.Store.Pool, execResult, `
 			update embeddings e set next_attempt_at = now() + $4
 			from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
 			where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
 		`, kinds[start:end], ids[start:end], hashes[start:end], claimWindow)
-		cancel()
 		if err != nil {
+			warnRolledBackRows(err, "renewal", rows[start:end])
 			return err
 		}
 	}
@@ -161,8 +257,8 @@ const extendOwedClaimStatement = `
 // can both be in one batch: once a row commits (embedded_hash = content_hash), scanPending's own
 // predicate no longer selects it, so renewing its claim further touches nothing a concurrent
 // scanner could ever reclaim, and would insert the row's new vector into its HNSW indexes again.
-// commitEmbeddings resolves each statement's rows, at most statementInserts of them, as the
-// statement commits, so the search over committed stays short.
+// commitEmbeddings resolves each statement's row as the statement commits, so the search over
+// committed stays short.
 func (c *claimRenewal) resolve(committed []pendingRow) {
 	if c == nil || len(committed) == 0 {
 		return

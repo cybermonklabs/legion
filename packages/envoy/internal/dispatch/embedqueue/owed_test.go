@@ -288,8 +288,8 @@ func TestAnIssueOwedAgainWhileItsTextIsEmbeddedStaysOwed(t *testing.T) {
 // Catch-up: specs edited while no process reads embeddings_issue_owed, as while the release before
 // 20261209213003 serves alone, leave their issues owed and their rows at the text they were
 // embedded at, and the scan loop's due time (nextPendingDue) names them. Once a queue of this
-// release runs, it embeds each issue at its text, in statements of at most statementInserts HNSW
-// inserts, clears every owed row, and leaves nothing due.
+// release runs, it embeds each issue at its text, one row a statement, clears every owed row, and
+// leaves nothing due.
 func TestIssuesOwedWithNoQueueRunningAreEmbeddedOnceItRuns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

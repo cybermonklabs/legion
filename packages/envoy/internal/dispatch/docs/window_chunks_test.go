@@ -2,19 +2,26 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // windowCommitTrace reads committed row versions through a separate, untraced pool. A changed
@@ -121,12 +128,14 @@ func traceWindowCommits(t *testing.T, database *store.Store, kind, owner string)
 	return blockIndexProcess(t, storetest.TracedStore(t, database, trace), ""), trace
 }
 
+// requireBounded holds each traced transaction to one row holding a vector, and all of them to
+// total HNSW inserts.
 func (r *windowCommitTrace) requireBounded(t *testing.T, total int) {
 	t.Helper()
 	got := 0
 	for i, inserts := range r.inserts {
-		if inserts > refs.WindowStatementInserts {
-			t.Errorf("transaction %d made %d HNSW inserts, want at most %d: %v", i+1, inserts, refs.WindowStatementInserts, r.inserts)
+		if inserts > refs.WindowHNSWInserts(r.kind) {
+			t.Errorf("transaction %d made %d HNSW inserts, more than one row holding a vector makes (%d): %v", i+1, inserts, refs.WindowHNSWInserts(r.kind), r.inserts)
 		}
 		got += inserts
 	}
@@ -271,8 +280,8 @@ func TestAWindowWriteOfManyChangedEmbeddedWindowsCommitsInBoundedTransactions(t 
 		t.Errorf("split write = %+v, single statement = %+v", got, want)
 	}
 	trace.requireBounded(t, 11)
-	if len(trace.inserts) != 7 {
-		t.Errorf("window transactions = %v, want six prewrites and the last statement", trace.inserts)
+	if len(trace.inserts) != 12 {
+		t.Errorf("window transactions = %v, want eleven prewrites of a row each and the last statement", trace.inserts)
 	}
 	requireWindowRetryTimes(t, database, refs.DocumentWindowKind, id, started)
 }
@@ -299,7 +308,7 @@ func TestAWindowWriteStopsWhenAVersionLandsBetweenChunks(t *testing.T) {
 			if when == "before the first chunk" {
 				trace.prepared = func() { landWindowVersion(t, database, id) }
 			} else {
-				wantInserts = 2
+				wantInserts = 1
 				trace.committed = func(n int) {
 					if n == 1 {
 						landWindowVersion(t, database, id)
@@ -351,7 +360,7 @@ func TestAWindowWriteWritesNoWindowForADocumentRemovedBetweenChunks(t *testing.T
 	if got := windowTextsOf(t, database, refs.DocumentWindowKind, id); !reflect.DeepEqual(got, atRemoval) {
 		t.Errorf("windows changed after removal: %v -> %v", atRemoval, got)
 	}
-	trace.requireBounded(t, 2)
+	trace.requireBounded(t, 1)
 }
 
 func TestAHugeWindowWriteResumesAfterTheTicksChunkBudget(t *testing.T) {
@@ -531,4 +540,180 @@ func TestAWindowWriteSplitsVectorsThatLandAfterThePreparatoryRead(t *testing.T) 
 		t.Fatalf("windowDocument on the next tick = %t, %v", written, err)
 	}
 	trace.requireBounded(t, 11)
+}
+
+// The window arm's last statement rewrites at most one row holding a vector, of a kind with one
+// HNSW index or with two. A vector that lands on a row after the arm's preparatory read found it
+// holding none comes to the last statement unprewritten: one such row it writes with the whole set;
+// two it refuses, leaving the owner owed, and the next pass prewrites them a row a transaction.
+func TestTheLastWindowStatementWritesOneRowHoldingAVectorAndRefusesTwo(t *testing.T) {
+	t.Parallel()
+	vector := "[" + strings.Repeat("0,", 1535) + "1]"
+	owners := []struct {
+		name  string
+		owner func(t *testing.T) (database *store.Store, kind, owner string, window func(*Service, *windowPrewriteBudget) (bool, error))
+	}{
+		{"a document", func(t *testing.T) (*store.Store, string, string, func(*Service, *windowPrewriteBudget) (bool, error)) {
+			database, _, id := changedWindowDocument(t)
+			return database, refs.DocumentWindowKind, id, func(service *Service, budget *windowPrewriteBudget) (bool, error) {
+				return service.windowDocument(context.Background(), id, budget)
+			}
+		}},
+		{"a message", func(t *testing.T) (*store.Store, string, string, func(*Service, *windowPrewriteBudget) (bool, error)) {
+			database, _, id := changedWindowItem(t, refs.ItemMessage)
+			kind := refs.ItemMessage
+			return database, kind.WindowKind(), kind.WindowOwnerKey(id), func(service *Service, budget *windowPrewriteBudget) (bool, error) {
+				return service.windowItem(context.Background(), kind, id, budget)
+			}
+		}},
+	}
+	for _, owner := range owners {
+		for _, landed := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s with %d rows landed", owner.name, landed), func(t *testing.T) {
+				t.Parallel()
+				database, kind, key, window := owner.owner(t)
+				ctx := context.Background()
+				if _, err := database.Pool.Exec(ctx, `update embeddings set embedding = null where kind = $1 and split_part(id, '#', 1) = $2`,
+					kind, key); err != nil {
+					t.Fatal(err)
+				}
+				service, trace := traceWindowCommits(t, database, kind, key)
+				trace.prepared = func() {
+					// Every row of these owners but the document's obsolete last section holds a text the
+					// write moves.
+					if _, err := database.Pool.Exec(ctx, `update embeddings set embedding = $3::vector, embedded_hash = content_hash, model = 'window-test'
+						where id in (select id from embeddings where kind = $1 and split_part(id, '#', 1) = $2
+							and text_snapshot not like '%paragraph 11.%' order by id limit $4)`, kind, key, vector, landed); err != nil {
+						t.Fatal(err)
+					}
+					trace.before = embeddedWindowVersions(t, database, kind, key)
+				}
+				weight := refs.WindowHNSWInserts(kind)
+				budget := windowPrewriteBudget{left: windowPrewriteChunksPerTick}
+				written, err := window(service, &budget)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if landed == 1 {
+					if !written || budget.cut {
+						t.Fatalf("the pass with one row landed = written %t, cut %t; want the owner's windows written", written, budget.cut)
+					}
+					trace.requireBounded(t, weight)
+					if len(trace.inserts) != 1 {
+						t.Errorf("window transactions = %v, want the last statement alone", trace.inserts)
+					}
+					return
+				}
+				if written || !budget.cut {
+					t.Fatalf("the pass with two rows landed = written %t, cut %t; want the last statement refused and the tick cut", written, budget.cut)
+				}
+				budget = windowPrewriteBudget{left: windowPrewriteChunksPerTick}
+				if written, err := window(service, &budget); err != nil || !written {
+					t.Fatalf("the next pass = written %t, %v; want the owner's windows written", written, err)
+				}
+				trace.requireBounded(t, 2*weight)
+				if want := []int{0, weight, weight, 0}; !slices.Equal(trace.inserts, want) {
+					t.Errorf("window transactions = %v, want %v: the refused statement, a prewrite of each landed row and the last statement", trace.inserts, want)
+				}
+			})
+		}
+	}
+}
+
+// windowRollback is the message of the warning a window statement the server's bound ended writes.
+const windowRollback = "dispatch: block index: a statement passed its server bound and rolled back"
+
+// A window prewrite whose statement runs past the server's bound (windowWorkTimeout) is ended by
+// PostgreSQL before the client's deadline: its transaction rolls back, the owner's windows stand as
+// they were and it stays owed, and one warning names the path, the window kind and the row the
+// prewrite carried. The next pass writes the owner's windows, that row's text once. A trigger holds
+// the first prewrite in pg_sleep, which checks for interrupts where an HNSW insert does not; a
+// sequence counts the tries, since a row the try that sleeps wrote would roll back with it, and
+// window_rewrites records each rewrite of a row holding a vector that commits.
+func TestAWindowPrewritePastTheServerBoundRollsBackAndTheNextPassWritesItsRowOnce(t *testing.T) {
+	t.Parallel()
+	database, _, id := changedWindowDocument(t)
+	ctx := context.Background()
+	for _, statement := range []string{
+		`create sequence prewrite_tries`,
+		`create table window_rewrites (id text)`,
+		`create function hold_first_prewrite() returns trigger language plpgsql as $$
+			begin
+				if nextval('prewrite_tries') = 1 then
+					perform pg_sleep(6);
+				end if;
+				insert into window_rewrites values (new.id);
+				return new;
+			end $$`,
+		`create trigger hold_first_prewrite before update on embeddings for each row
+			when (old.embedding is not null and new.content_hash is distinct from old.content_hash)
+			execute function hold_first_prewrite()`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	records := &logtest.Recorder{}
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: slog.New(records)})
+	testcleanup.Add(t, func() {
+		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = service.Shutdown(stop)
+	})
+	before := readWindowResult(t, database.Pool, refs.DocumentWindowKind, id, "document_block_versions", "artifact_id", id)
+	budget := windowPrewriteBudget{left: windowPrewriteChunksPerTick}
+	written, err := service.windowDocument(ctx, id, &budget)
+	var timeout *pgconn.PgError
+	if written || !errors.As(err, &timeout) || timeout.Code != "57014" {
+		t.Fatalf("the held prewrite = written %t, %v; want nothing written and PostgreSQL's statement timeout (57014)", written, err)
+	}
+	var lines []map[string]string
+	for _, record := range records.Records() {
+		if record.Level == slog.LevelWarn && record.Message == windowRollback {
+			attrs := map[string]string{}
+			record.Attrs(func(attr slog.Attr) bool {
+				attrs[attr.Key] = attr.Value.String()
+				return true
+			})
+			lines = append(lines, attrs)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("rollback warnings = %v, want one", lines)
+	}
+	held := lines[0]["id"]
+	if lines[0]["path"] != "window-prewrite" || lines[0]["kind"] != refs.DocumentWindowKind || !strings.HasPrefix(held, id+"#") {
+		t.Errorf("the rollback warning names %v, want path window-prewrite, kind %s and a window of %s", lines[0], refs.DocumentWindowKind, id)
+	}
+	if after := readWindowResult(t, database.Pool, refs.DocumentWindowKind, id, "document_block_versions", "artifact_id", id); !reflect.DeepEqual(after, before) || !after.owed {
+		t.Fatalf("after the rollback the owner's windows are %+v, want them as they were, %+v, and owed", after, before)
+	}
+	budget = windowPrewriteBudget{left: windowPrewriteChunksPerTick}
+	if written, err := service.windowDocument(ctx, id, &budget); err != nil || !written {
+		t.Fatalf("the next pass = written %t, %v; want the owner's windows written", written, err)
+	}
+	rewrites := map[string]int{}
+	rows, err := database.Pool.Query(ctx, `select id, count(*)::int from window_rewrites group by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var row string
+		var count int
+		if err := rows.Scan(&row, &count); err != nil {
+			t.Fatal(err)
+		}
+		rewrites[row] = count
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if rewrites[held] != 1 || len(rewrites) != 11 {
+		t.Errorf("committed rewrites of rows holding a vector = %v, want %s's once, and each of the eleven changed rows once", rewrites, held)
+	}
+	for row, count := range rewrites {
+		if count != 1 {
+			t.Errorf("%s was rewritten %d times, want once", row, count)
+		}
+	}
 }

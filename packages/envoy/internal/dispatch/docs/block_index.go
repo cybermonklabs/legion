@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -660,11 +661,11 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string,
 // block version, latest markdown version, their row versions and the document title.
 // This also catches a version or an index landing between the separate preparatory snapshots,
 // before the first chunk. A moved token or a removed document stops the write, leaving it owed.
-// Changed windows holding vectors are prewritten in transactions of at most two HNSW inserts
-// (writeWindowSet), capped across the tick so a huge document resumes on a later tick. The last
-// statement writes the whole set under its own bound (refs.WriteDocumentWindowSet): prewritten
-// rows are hash-equal no-ops, and it drops obsolete windows, stamps the block state and clears
-// windows_owed_at in the same statement.
+// Changed windows holding vectors are prewritten one row a transaction (writeWindowSet), capped
+// across the tick so a huge document resumes on a later tick. The last statement writes the whole
+// set under its own bound (refs.WriteDocumentWindowSet): prewritten rows are hash-equal no-ops, and
+// it drops obsolete windows, stamps the block state and clears windows_owed_at in the same
+// statement.
 //
 // Between chunks each window is its complete before or after row. Rewritten windows' covers and
 // per-block embedding states may follow the new blocks while other and obsolete windows still
@@ -788,15 +789,35 @@ func readDocumentWindowSource(ctx context.Context, q store.Queryer, artifactID s
 	return source, stored, nil
 }
 
-// windowPrewriteChunksPerTick is the most prewrite transactions one tick's window arm runs
-// across all its owners: 64 HNSW inserts at most, so an owner with more changed vectors than
-// that stays owed and resumes on a later tick. windowWorkTimeout is each window transaction's
-// whole-work deadline, and windowRollbackBudget the time left past it for its rollback.
+// windowPrewriteChunksPerTick is the most prewrite transactions one tick's window arm runs across
+// all its owners, each rewriting one row holding a vector (refs.WindowStatementRows): 32 rows, 64
+// HNSW inserts at most, so an owner with more changed vectors than that stays owed and resumes on
+// a later tick.
+//
+// windowWorkTimeout is the server's bound on a window transaction: the statement_timeout its
+// statements run under, what is left of it from the transaction's start (windowTransaction), and
+// the bound of the wait for its owner's lock. A statement past it that rewrites a row holding a
+// vector ends only once that row's HNSW inserts end, since pgvector checks for no interrupt and
+// PostgreSQL reads each index page synchronously inside a critical section (one cold row's inserts
+// read 1,314 to 2,735 index blocks in two diagnostic runs): so a statement rewrites one such row,
+// and the bound ends the parts that do check, lock waits and the coverage triggers' statements, and
+// makes PostgreSQL decide the outcome. windowClientDeadline is the client's deadline, past
+// windowWorkTimeout so that PostgreSQL's answer comes first and the outcome is known, and
+// windowRollbackBudget the time left past it for the rollback.
 const (
 	windowPrewriteChunksPerTick = 32
 	windowWorkTimeout           = 3500 * time.Millisecond
+	windowClientDeadline        = 5 * time.Second
 	windowRollbackBudget        = 500 * time.Millisecond
 )
+
+// errWindowPassedBound marks the error of a window transaction one of whose statements PostgreSQL
+// ended at windowWorkTimeout (windowTransaction).
+var errWindowPassedBound = errors.New("PostgreSQL ended a window statement at windowWorkTimeout")
+
+// windowRolledBackMessage is the message of the warning writeWindowSet writes for a transaction the
+// server's bound ended.
+const windowRolledBackMessage = "dispatch: block index: a statement passed its server bound and rolled back"
 
 type windowPrewriteBudget struct {
 	left int
@@ -807,11 +828,13 @@ type windowPrewriteBudget struct {
 // two for ask and message windows, even though its vector is retained: changing indexed queue
 // columns makes the update non-HOT. The last transaction's one write is finish, the whole-set
 // statement, which itself locks every still-changing row, counts those holding a vector and
-// writes nothing past refs.WindowStatementInserts: a vector the queue committed after the
+// writes nothing past refs.WindowStatementRows: a vector the queue committed after the
 // preparatory read cannot turn it into an unbounded write. That refusal leaves the owner owed
 // and marks the tick's budget cut, so the next tick comes after blockIndexStep and splits again.
 // hold holds the owner lock check takes first, before each of these transactions begins
-// (windowTransaction).
+// (windowTransaction). A transaction the server's bound ended (errWindowPassedBound) rolled back
+// and leaves the owner owed for a later tick; it warns once for each row its prewrite carried, or
+// once for the owner where it was the whole-set statement, which carries every window of the owner.
 func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, windows []itemblocks.Window, budget *windowPrewriteBudget,
 	hold store.HoldStep, check func(context.Context, pgx.Tx) (bool, error), finish func(context.Context, pgx.Tx) (bool, error),
 ) (bool, error) {
@@ -826,17 +849,23 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 			return false, nil
 		}
 		budget.left--
+		chunk := changed[start:min(start+rowsPerChunk, len(changed))]
 		stood, err := s.windowTransaction(ctx, hold, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			if stood, err := check(ctx, tx); err != nil || !stood {
 				return false, err
 			}
-			return true, refs.WriteChangedWindows(ctx, tx, kind, owner, changed[start:min(start+rowsPerChunk, len(changed))])
+			return true, refs.WriteChangedWindows(ctx, tx, kind, owner, chunk)
 		})
+		if errors.Is(err, errWindowPassedBound) {
+			for _, window := range chunk {
+				s.log().Warn(windowRolledBackMessage, "path", "window-prewrite", "kind", kind, "id", owner+"#"+window.IDSuffix)
+			}
+		}
 		if err != nil || !stood {
 			return false, err
 		}
 	}
-	return s.windowTransaction(ctx, hold, func(ctx context.Context, tx pgx.Tx) (bool, error) {
+	written, err := s.windowTransaction(ctx, hold, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		if stood, err := check(ctx, tx); err != nil || !stood {
 			return false, err
 		}
@@ -846,12 +875,19 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 		}
 		return written, err
 	})
+	if errors.Is(err, errWindowPassedBound) {
+		s.log().Warn(windowRolledBackMessage, "path", "window-final", "kind", kind, "id", owner)
+	}
+	return written, err
 }
 
-// windowTransaction bounds lock acquisition, reads, the write and commit together
-// (windowWorkTimeout), with a separate rollback budget (windowRollbackBudget). No server-wide
-// whole-transaction timeout backs these client deadlines. The owner's lock, the first lock write
-// takes, is waited for before the transaction begins and under the same deadline (hold,
+// windowTransaction runs write in a transaction under the server's bound: its first statement sets
+// a statement_timeout of what is left of windowWorkTimeout from started, so PostgreSQL ends a
+// statement past it and the transaction rolls back, while the client waits windowClientDeadline
+// from started, past that bound, so PostgreSQL's answer comes first; the rollback has
+// windowRollbackBudget past the client's deadline. An error the server's bound gave while the
+// client's deadline was live carries errWindowPassedBound. The owner's lock, the first lock write
+// takes, is waited for before the transaction begins and within windowWorkTimeout (hold,
 // store.Pool.BeginHolding), in tries that are each an implicit transaction of their own, so the
 // lock write takes is granted at once and the transaction waits for no writer of the owner. The
 // zero step, the hold of an owner gone before its read, begins as a plain transaction does.
@@ -859,22 +895,30 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 // retired document's check may have settled its window marker (refs.SettleUnindexedDocumentWindows).
 func (s *Service) windowTransaction(ctx context.Context, hold store.HoldStep, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, windowWorkTimeout)
+	ctx, cancel := context.WithDeadline(ctx, started.Add(windowClientDeadline))
 	defer cancel()
-	return store.RetryHeld(ctx, s.store.Pool, func() (bool, error) {
-		return s.windowTransactionOnce(ctx, started, hold, write)
+	work, cancelWork := context.WithDeadline(ctx, started.Add(windowWorkTimeout))
+	defer cancelWork()
+	written, err := store.RetryHeld(work, s.store.Pool, func() (bool, error) {
+		return s.windowTransactionOnce(ctx, work, started, hold, write)
 	})
+	var pgErr *pgconn.PgError
+	if err != nil && ctx.Err() == nil && errors.As(err, &pgErr) && pgErr.Code == "57014" {
+		return written, fmt.Errorf("%w: %w", errWindowPassedBound, err)
+	}
+	return written, err
 }
 
-// windowTransactionOnce shares the invocation's original deadline and rollback bound across
-// busy legacy-row retries.
-func (s *Service) windowTransactionOnce(ctx context.Context, started time.Time, hold store.HoldStep, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
-	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, hold)
+// windowTransactionOnce is one attempt of windowTransaction: it waits for hold within work, which
+// ends at windowWorkTimeout, and runs the transaction under ctx, which ends at windowClientDeadline,
+// sharing the invocation's start, deadlines and rollback bound across busy legacy-row retries.
+func (s *Service) windowTransactionOnce(ctx, work context.Context, started time.Time, hold store.HoldStep, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
+	tx, err := s.store.Pool.BeginHolding(work, pgx.TxOptions{}, hold)
 	if err != nil {
 		return false, err
 	}
 	defer func() {
-		rollback, cancel := context.WithDeadline(context.WithoutCancel(ctx), started.Add(windowWorkTimeout+windowRollbackBudget))
+		rollback, cancel := context.WithDeadline(context.WithoutCancel(ctx), started.Add(windowClientDeadline+windowRollbackBudget))
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()

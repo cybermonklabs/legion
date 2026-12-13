@@ -1593,11 +1593,12 @@ func CheckItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 
 // WriteItemWindowSet is the window arm's last statement for an item, with the bound
 // WriteDocumentWindowSet takes: it writes windows as the item's whole set and clears the marker
-// that listed it, or, past WindowStatementInserts HNSW inserts, writes nothing and answers false.
-// The caller holds the item's owner lock, where the item has one, and has checked that windows
-// still stand for source (CheckItemWindows). The state update also fences against source's
-// block-state row version: even an ownerless direct message can have its blocks repaired by a
-// concurrent reply. A moved state returns false without enqueuing, dropping, stamping or clearing.
+// that listed it, or, past one row retaining a vector (WindowStatementRows), writes nothing and
+// answers false. The caller holds the item's owner lock, where the item has one, and has checked
+// that windows still stand for source (CheckItemWindows). The state update also fences against
+// source's block-state row version: even an ownerless direct message can have its blocks repaired
+// by a concurrent reply. A moved state returns false without enqueuing, dropping, stamping or
+// clearing.
 func WriteItemWindowSet(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string, windows []itemblocks.Window, source ItemWindowSource) (bool, error) {
 	tables, err := kind.tables()
 	if err != nil {

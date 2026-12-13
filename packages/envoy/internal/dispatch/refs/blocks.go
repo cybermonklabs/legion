@@ -1211,11 +1211,11 @@ func DocumentWindows(title, markdown string, blocks []model.ArtifactBlock) []ite
 // WriteDocumentWindowSet is the window arm's last statement for document artifactID, in the
 // caller's transaction, which holds the document's owner: windows, made by DocumentWindows, are
 // the whole set. Within one statement it locks every existing row whose text would move and
-// counts the ones retaining a vector; at most WindowStatementInserts HNSW inserts' worth of them
-// lets it write each moved window, drop the windows the set does not name, stamp the version the
-// document's blocks are indexed at and clear the marker that listed the document (writeWindows).
-// More writes nothing and answers false, leaving the document owed: the lock keeps the embedding
-// queue from adding a vector between the count and the enqueue.
+// counts the ones retaining a vector; at most WindowStatementRows of them, one, lets it write each
+// moved window, drop the windows the set does not name, stamp the version the document's blocks
+// are indexed at and clear the marker that listed the document (writeWindows). More writes nothing
+// and answers false, leaving the document owed: the lock keeps the embedding queue from adding a
+// vector between the count and the enqueue.
 // blockRow is the block-state row version read before preparing windows; the state update also
 // fences against it, and every write is conditional on that update returning the row.
 func WriteDocumentWindowSet(ctx context.Context, tx pgx.Tx, artifactID string, windows []itemblocks.Window, blockRow string) (bool, error) {
@@ -1314,23 +1314,24 @@ type blockState struct {
 	args                []any
 }
 
-// WindowStatementInserts is the most HNSW inserts one bounded window statement makes, the
+// WindowStatementInserts is the most HNSW inserts one bounded window statement makes, but for its
+// first row retaining a vector, which it takes whatever that row weighs (WindowStatementRows): the
 // embedding queue's bound (statementInserts, embedqueue, whose comment gives the measurements
-// behind it). The window arm's prewrites are sized by it and its last statement refuses past it.
-// A rewritten row that keeps its vector is a graph search and insert into each HNSW index of its
-// kind (WindowHNSWInserts). In one diagnostic run on a cold index, one document_block insert
-// read 1,732 to 1,861 index blocks and four 6,238 to 7,672, each case once on storage faster
-// than production's: observed ranges, not bounds. Multiplied by production's aggregate 0.687 ms
-// a block read, an estimate and not a measured row cost, the largest of those counts put four
-// inserts past the 3.5 s whole-work deadline of a window transaction (windowWorkTimeout,
-// internal/dispatch/docs) and two at about 2.6 s, so two is the conservative choice. That
-// deadline is a client one: a cancelled transaction's backend ends some time after it.
-const WindowStatementInserts = 2
+// behind it), so a bounded window statement rewrites one row retaining a vector. The window arm's
+// prewrites are sized by it and its last statement refuses past it. A rewritten row that keeps its
+// vector is a graph search and insert into each HNSW index of its kind (WindowHNSWInserts): on a
+// cold index one row's inserts read 1,314 to 2,735 index blocks in two diagnostic runs, and nothing
+// ends them early, since pgvector checks for no interrupt and PostgreSQL reads each page
+// synchronously inside a critical section. So one row is the floor of a statement, and the
+// server's statement_timeout of a window transaction (windowWorkTimeout, internal/dispatch/docs)
+// ends its other parts, lock waits and the coverage triggers' statements, and decides its outcome.
+const WindowStatementInserts = 1
 
 // WindowStatementRows is how many rows retaining a vector of kind one bounded statement may
-// rewrite: WindowStatementInserts over the HNSW inserts each makes (WindowHNSWInserts).
+// rewrite: WindowStatementInserts over the HNSW inserts each makes (WindowHNSWInserts), and never
+// fewer than one, so the ask and message windows, two inserts a row, are written too.
 func WindowStatementRows(kind string) int64 {
-	return int64(WindowStatementInserts / WindowHNSWInserts(kind))
+	return int64(max(1, WindowStatementInserts/WindowHNSWInserts(kind)))
 }
 
 // unboundedWindowRows is the bound of the writers that run outside the server's window arm, the

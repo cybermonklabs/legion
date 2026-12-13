@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -52,6 +53,29 @@ func (w *changeWatch) QueryRow(ctx context.Context, sql string, args ...any) pgx
 		return watchedChange{Row: row, watch: w}
 	}
 	return row
+}
+
+// SendBatch sees a change sent under the server's bound (runBounded), a batch whose statement
+// takes the keys, as Exec and QueryRow see one sent alone.
+func (w *changeWatch) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	changing := false
+	for _, query := range batch.QueuedQueries {
+		changing = w.changing(query.Arguments) || changing
+	}
+	results := w.querier.SendBatch(ctx, batch)
+	if changing {
+		return watchedResults{BatchResults: results, watch: w}
+	}
+	return results
+}
+
+type watchedResults struct {
+	pgx.BatchResults
+	watch *changeWatch
+}
+
+func (r watchedResults) QueryRow() pgx.Row {
+	return watchedChange{Row: r.BatchResults.QueryRow(), watch: r.watch}
 }
 
 type watchedChange struct {
@@ -206,7 +230,7 @@ func TestARepairKeepsATriggersWriteThatLandsBetweenItsFindAndItsChange(t *testin
 }
 
 // Six dead rows acquire vectors after the re-admission's find. Its change must weigh the locked
-// rows, not the find's snapshot: every statement may make at most statementInserts HNSW inserts.
+// rows, not the find's snapshot: every statement may rewrite at most one row holding a vector.
 // All six rows become alive with their vectors and models intact.
 func TestAReadmissionKeepsItsRowsVectorsWithinTheHNSWInsertBoundOfAStatement(t *testing.T) {
 	t.Parallel()
@@ -233,8 +257,8 @@ func TestAReadmissionKeepsItsRowsVectorsWithinTheHNSWInsertBoundOfAStatement(t *
 	}
 	var changed int64
 	for _, n := range watch.changed {
-		if inserts := n * int64(hnswInserts(issueKind)); inserts > statementInserts {
-			t.Errorf("one statement changed %d vector-holding issue rows, %d HNSW inserts, want at most %d", n, inserts, statementInserts)
+		if n > 1 {
+			t.Errorf("one statement changed %d vector-holding issue rows, want at most one", n)
 		}
 		changed += n
 	}
@@ -250,6 +274,44 @@ func TestAReadmissionKeepsItsRowsVectorsWithinTheHNSWInsertBoundOfAStatement(t *
 	}
 	if alive != 6 || kept != 6 {
 		t.Fatalf("after the re-admission %d READ rows are alive and %d hold the configured identity's vector, want 6 and 6", alive, kept)
+	}
+}
+
+// A re-admission of dead rows of a kind with one HNSW index, each holding a vector, changes one of
+// them a statement, as it does a kind with two: the bound is one row holding a vector, whatever its
+// kind weighs.
+func TestAReadmissionOfAOneIndexKindChangesOneRowHoldingAVectorAStatement(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const kind = "document_block"
+	mustExec(t, database.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_hash,
+			dead, dead_model, confirmed_failures, attempt_count)
+		select $1, 'RONE/' || n || '#b1', 'A window dead under another identity ' || n, 'hash-' || n, $2::vector, $3,
+		       'earlier-hash-' || n, true, $4, 10, 12
+		from generate_series(1, 6) n`, kind, embed.Literal(oneVector()), configuredIdentity, foreignIdentity)
+	watch := &changeWatch{querier: database.Pool}
+	var readmitted int64
+	if err := (coverStep{&readmitted, readmitForeignDead, []any{kind, configuredIdentity}, coverageStatementRows}).walk(ctx, watch, func() {}, kind); err != nil {
+		t.Fatalf("re-admit: %v", err)
+	}
+	if readmitted != 6 || len(watch.changed) != 6 {
+		t.Fatalf("the walk re-admitted %d rows in %d statements (%v), want all six, one a statement", readmitted, len(watch.changed), watch.changed)
+	}
+	for _, n := range watch.changed {
+		if n != 1 {
+			t.Errorf("one statement changed %d vector-holding %s rows, want one", n, kind)
+		}
+	}
+	var alive, kept int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) filter (where not dead and dead_model is null),
+		       count(*) filter (where embedding is not null and model = $2)
+		from embeddings where kind = $1 and id like 'RONE/%'`, kind, configuredIdentity).Scan(&alive, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if alive != 6 || kept != 6 {
+		t.Fatalf("after the re-admission %d RONE rows are alive and %d hold their vector, want 6 and 6", alive, kept)
 	}
 }
 
@@ -321,8 +383,8 @@ func TestARepairLeavesARowThatGainsAVectorDuringItsChangeToTheNextRepair(t *test
 		t.Fatalf("the next repair: %v", err)
 	}
 	for _, n := range next.changed {
-		if inserts := n * int64(hnswInserts(issueKind)); inserts > statementInserts {
-			t.Errorf("one statement repaired %d vector-holding issue rows, %d HNSW inserts, want at most %d", n, inserts, statementInserts)
+		if n > 1 {
+			t.Errorf("one statement repaired %d vector-holding issue rows, want at most one", n)
 		}
 	}
 	if repaired != int64(len(keys)) {
