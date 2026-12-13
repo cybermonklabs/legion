@@ -1,0 +1,229 @@
+import type { BrowserContext } from "@playwright/test";
+import {
+  createAgentMessage,
+  createArtifactComment,
+  createComment,
+  createMessage,
+  getAsk,
+  getComment,
+  getMessage,
+  listAgentMessages,
+  listMyReplies,
+} from "./api";
+import {
+  PRESS_KINDS,
+  type PressKind,
+  type PressSeed,
+  seedInboxOpenPress,
+} from "./inbox-open-press-seed";
+import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
+import { expect } from "./test";
+
+export interface ParityThread {
+  kind: PressKind;
+  row: string;
+  id: string;
+  issue: string | null;
+  artifact: string | null;
+  storage: "comment" | "message" | "ask";
+  members: string[];
+  selected: string;
+  subtree: string[];
+  legacyRow?: string;
+  blocks: string[];
+}
+export interface ParitySeed {
+  press: PressSeed;
+  threads: Record<PressKind, ParityThread>;
+  aliases: Record<string, string>;
+}
+
+export const PARITY_TIME = "2026-01-01T00:00:00Z";
+const ASK_KINDS: Partial<Record<PressKind, true>> = {
+  "answered-ask": true,
+  "open-ask": true,
+  approval: true,
+  decision: true,
+};
+export function parityText(kind: PressKind, name: string): string {
+  return `PARITY_${kind}_${name}.\n\n> Quoted ${name} words.\n\nThe ${name} passage stays in this thread.`;
+}
+function uuid(kind: number, node: number): string {
+  return `38260000-${String(kind + 1).padStart(4, "0")}-4000-8000-${String(node).padStart(12, "0")}`;
+}
+
+export async function seedThreadParity(
+  context: BrowserContext,
+  baseURL: string
+): Promise<ParitySeed> {
+  const press = await seedInboxOpenPress(context, baseURL, "small");
+  const aliases: Record<string, string> = {};
+  const threads = {} as Record<PressKind, ParityThread>;
+  for (const [index, kind] of PRESS_KINDS.entries()) {
+    const row = press.rows[kind][0].row;
+    const id = row.replace(/^(reply|agent):/, "");
+    const storage =
+      ASK_KINDS[kind] === true
+        ? "ask"
+        : kind === "agent" || kind === "issue-message"
+          ? "message"
+          : "comment";
+    const artifact =
+      kind === "document-comment" || kind === "unanchored-document-comment"
+        ? press.documentId
+        : null;
+    const issue = artifact === null && kind !== "agent" ? press.issue : null;
+    aliases[id] = `${kind}/root`;
+    const table = storage === "message" ? "messages" : "comments";
+    const prior = JSON.parse(
+      await sql(
+        `select coalesce(jsonb_agg(id order by created_at, id), '[]') from ${table} where ${storage === "ask" ? "ask_id" : storage === "message" ? "in_reply_to" : "reply_to"} = ${sqlLiteral(id)}::uuid`
+      )
+    ) as string[];
+    for (const [position, old] of prior.entries()) {
+      aliases[old] = `${kind}/seed-${position}`;
+      await sql(
+        `update ${table} set created_at = '2026-01-01T00:00:30Z' where id = ${sqlLiteral(old)}::uuid`
+      );
+    }
+    if (storage === "ask") {
+      await sql(
+        `update asks set created_at = ${sqlLiteral(PARITY_TIME)}::timestamptz, answer = case when answer is null then null else jsonb_set(answer, '{at}', '"2026-01-01T00:00:10Z"') end where id = ${sqlLiteral(id)}::uuid`
+      );
+    } else {
+      await sql(
+        `update ${table} set body = ${sqlLiteral(parityText(kind, "root"))}, created_at = ${sqlLiteral(PARITY_TIME)}::timestamptz where id = ${sqlLiteral(id)}::uuid`
+      );
+    }
+    const names = [
+      "selected",
+      "descendant",
+      "descendant-leaf",
+      "answer",
+      "other",
+      "deleted-middle",
+      "under-deleted",
+      "equal-first",
+      "equal-second",
+    ];
+    const ids = names.map((_, node) => uuid(index, node + 1));
+    for (const [node, name] of names.entries()) aliases[ids[node]] = `${kind}/${name}`;
+    const selected = ids[0];
+    const subtree = [selected, ids[1], ids[2], ids[3]];
+    for (const [node, name] of names.entries()) {
+      const own = ids[node];
+      const parent =
+        name === "descendant"
+          ? selected
+          : name === "descendant-leaf"
+            ? ids[1]
+            : name === "under-deleted"
+              ? ids[5]
+              : id;
+      const time = `2026-01-01T00:${String(node >= 7 ? 9 : node + 1).padStart(2, "0")}:00Z`;
+      const body = sqlLiteral(parityText(kind, name));
+      const author = `jsonb_build_object('kind','session','id',${sqlLiteral(THREAD_SESSION.session_id)})`;
+      if (storage === "message") {
+        await sql(`insert into messages (id, issue_key, author, body, in_reply_to, target, created_at)
+          values (${sqlLiteral(own)}::uuid, ${issue === null ? "null" : sqlLiteral(issue)}, ${author}, ${body}, ${sqlLiteral(parent)}::uuid,
+            ${kind === "agent" ? sqlLiteral(`session:${THREAD_SESSION.session_id}`) : "null"}, ${sqlLiteral(time)}::timestamptz)`);
+      } else {
+        const reply = storage === "ask" && parent === id ? "null" : `${sqlLiteral(parent)}::uuid`;
+        const answers = name === "answer" ? `${sqlLiteral(selected)}::uuid` : "null";
+        await sql(`insert into comments (id, issue_key, artifact_id, author, body, reply_to, answers, ask_id, created_at)
+          values (${sqlLiteral(own)}::uuid, ${issue === null ? "null" : sqlLiteral(issue)}, ${artifact === null ? "null" : `${sqlLiteral(artifact)}::uuid`},
+            ${author}, ${body}, ${reply}, ${answers}, ${storage === "ask" ? `${sqlLiteral(id)}::uuid` : "null"}, ${sqlLiteral(time)}::timestamptz)`);
+      }
+    }
+    await sql(
+      `update ${table} set edited_at = '2026-01-01T01:00:00Z' where id = ${sqlLiteral(selected)}::uuid`,
+      `update ${table} set deleted_at = '2026-01-01T01:01:00Z', deleted_by = author, body = '' where id = ${sqlLiteral(ids[5])}::uuid`
+    );
+    let block: { id: string };
+    if (storage === "message") {
+      if (kind === "agent") {
+        block = await createAgentMessage(THREAD_SESSION.session_id, {
+          body: parityText(kind, "block"),
+          delivery: "aside",
+          in_reply_to: id,
+          in_reply_to_block: "b1",
+        });
+      } else {
+        block = await createMessage(
+          press.issue,
+          { body: parityText(kind, "block"), in_reply_to: id, in_reply_to_block: "b1" },
+          asSession()
+        );
+      }
+    } else {
+      const input =
+        storage === "ask"
+          ? { ask_id: id, body: parityText(kind, "block"), reply_to_block: "b1" }
+          : { reply_to: id, body: parityText(kind, "block"), reply_to_block: "b1" };
+      block =
+        artifact === null
+          ? await createComment(press.issue, input, asSession())
+          : await createArtifactComment(artifact, input, asSession());
+    }
+    aliases[block.id] = `${kind}/block`;
+    await sql(
+      `update ${table} set created_at = '2026-01-01T00:10:00Z' where id = ${sqlLiteral(block.id)}::uuid`
+    );
+    await sql(
+      `update user_threads set read_through = '2026-01-01T00:06:00Z', replied_at = '2026-01-01T00:10:00Z', last_reply_id = ${sqlLiteral(block.id)}::uuid where thread_id = ${sqlLiteral(id)}::uuid and login = 'alice'`
+    );
+    if (kind === "agent") {
+      await sql(`insert into user_agent_reply_read (login, session_id, reply_id)
+        select 'alice', ${sqlLiteral(THREAD_SESSION.session_id)}, id from messages where id in (${ids.slice(0, 6).map(sqlLiteral).join(",")}) on conflict do nothing`);
+      await sql(`insert into user_agent_reply_read (login, session_id, reply_id)
+        select 'alice', ${sqlLiteral(THREAD_SESSION.session_id)}, id from messages where id in (${prior.map(sqlLiteral).join(",")}) on conflict do nothing`);
+    }
+    let legacyRow: string | undefined;
+    if (storage === "comment") {
+      // The current writer climbs to the head; only SQL can retain a legacy Inbox row naming a reply.
+      await sql(`insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, read_through, replied_at, last_reply_id)
+        values ('alice', ${sqlLiteral(selected)}::uuid, 'comment', 'PRESS', ${issue === null ? "null" : sqlLiteral(issue)},
+          ${artifact === null ? "null" : `${sqlLiteral(artifact)}::uuid`}, '2026-01-01T00:06:00Z', '2026-01-01T00:10:00Z', ${sqlLiteral(ids[3])}::uuid)
+        on conflict (login, thread_id) do update set replied_at = excluded.replied_at, last_reply_id = excluded.last_reply_id`);
+      legacyRow = replyRowId(selected);
+    }
+    threads[kind] = {
+      kind,
+      row,
+      id,
+      issue,
+      artifact,
+      storage,
+      members: ids,
+      selected,
+      subtree,
+      legacyRow,
+      blocks: [block.id],
+    };
+  }
+  await expect
+    .poll(async () => {
+      const listed = (await listMyReplies({ state: "inbox", kind: ["reply", "agent"] })).rows ?? [];
+      return Object.values(threads)
+        .filter((thread) => thread.legacyRow !== undefined)
+        .every((thread) => listed.some((row) => row.thread_id === thread.selected));
+    })
+    .toBe(true);
+  return { aliases, press, threads };
+}
+
+export async function focusedThread(thread: ParityThread, login = "alice") {
+  if (thread.storage === "ask") return getAsk(thread.id, { login });
+  if (thread.storage === "comment") return getComment(thread.id, { login });
+  if (thread.kind === "agent") {
+    const read = (await listAgentMessages(THREAD_SESSION.session_id, { login })).find(
+      (read) => read.message.id === thread.id
+    );
+    if (read === undefined) throw new Error(`missing agent conversation ${thread.id}`);
+    return read;
+  }
+  if (thread.issue === null) throw new Error("an issue message must have an issue owner");
+  return getMessage(thread.issue, thread.id, { login });
+}

@@ -1,0 +1,469 @@
+/** @stack real scoped reads, reader authorization, stored delivery, live changes and visibility dwell need Dispatch and PostgreSQL rather than recorded answers. */
+import { setTimeout as pause } from "node:timers/promises";
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
+import type { Json, ParityRecord } from "./acceptance/inbox-thread-parity-compare";
+import { setLiveSessions } from "./agents";
+import {
+  baseUrl,
+  createArtifactComment,
+  createComment,
+  createMessage,
+  deleteComment,
+  deleteMessage,
+  editComment,
+  editMessage,
+  getComment,
+  listAgentMessages,
+  listMyReplies,
+  patchIssue,
+  replyToMessageDelivery,
+} from "./api";
+import { PRESS_KINDS } from "./inbox-open-press-seed";
+import { inboxPane, selectRow } from "./inbox-pane";
+import { focusedThread, type ParityThread, seedThreadParity } from "./inbox-thread-parity-seed";
+import {
+  expandThread,
+  normalizedJson,
+  openParityThread,
+  readThreadSurface,
+  showReplyBox,
+  threadSelector,
+  watchReplyView,
+  watchThreadSurface,
+  writeParity,
+} from "./inbox-thread-parity-snapshot";
+import { asSession, holdReadMarks, THREAD_SESSION } from "./inbox-threads";
+import { isLiveSocketUrl } from "./live-socket-watch";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
+import { navigateInApp } from "./sends";
+import { expect, type Page, test } from "./test";
+import { asUser, signIn } from "./users";
+
+test.setTimeout(180_000);
+
+async function writeReply(thread: ParityThread, body: string) {
+  if (thread.kind === "agent") {
+    await replyToMessageDelivery(
+      thread.id,
+      { attempt: 1, body },
+      { id: THREAD_SESSION.session_id, kind: "session" },
+      { followUp: true }
+    );
+    const read = (await listAgentMessages(THREAD_SESSION.session_id)).find(
+      (entry) => entry.message.id === thread.id
+    );
+    const reply = read?.replies?.find((reply) => reply.body === body);
+    if (reply === undefined) throw new Error("the agent's delivery callback stored no reply");
+    return reply;
+  }
+  if (thread.storage === "message") {
+    return createMessage(thread.issue!, { body, in_reply_to: thread.id }, { login: "bob" });
+  }
+  const input =
+    thread.storage === "ask" ? { ask_id: thread.id, body } : { body, reply_to: thread.id };
+  return thread.artifact === null
+    ? createComment(thread.issue!, input, { login: "bob" })
+    : createArtifactComment(thread.artifact, input, { login: "bob" });
+}
+
+async function expectBody(page: Page, body: string): Promise<void> {
+  await expect(
+    inboxPane(page)
+      .locator("[data-inbox-thread-turn], [data-reply]")
+      .getByText(body, { exact: true })
+  ).toBeVisible();
+}
+
+for (const kind of PRESS_KINDS) {
+  // SLOW(>=2s): ten real thread kinds are seeded; each selected thread is read, expanded and opened under a closed owner too.
+  test(`${kind}: the first completed stage retains the base's content and actions`, async ({
+    page,
+    context,
+  }, info) => {
+    const seed = await seedThreadParity(context, baseUrl);
+    const thread = seed.threads[kind];
+    await holdReadMarks(page);
+    await page.goto("/?assignee=everyone");
+    const surface = await openParityThread(page, seed, thread);
+    const records: ParityRecord[] = [{ key: `${kind}/first`, surface }];
+    await expandThread(page);
+    const expanded = await readThreadSurface(page);
+    records.push({ key: `${kind}/open`, surface: expanded });
+    expect(
+      expanded.turns.length,
+      "the expanded thread cannot be an empty loading stage"
+    ).toBeGreaterThan(1);
+    const expected = thread.members.filter((id) => id !== thread.members[5]);
+    if (thread.storage !== "ask") {
+      const shown = expanded.turns.map((turn) => turn.id);
+      for (const id of expected) expect(shown).toContain(seed.aliases[id]);
+      expect(expanded.turns.some((turn) => /deleted/i.test(turn.text))).toBe(true);
+      expect(expanded.turns.some((turn) => /edited/i.test(turn.text))).toBe(true);
+    }
+    if (thread.legacyRow !== undefined) {
+      await watchThreadSurface(page, seed, threadSelector(thread, thread.selected));
+      await selectRow(page, thread.legacyRow);
+      await expect(
+        inboxPane(page).locator(`[data-inbox-thread="${thread.selected}"]`)
+      ).toBeVisible();
+      await expandThread(page);
+      records.push({
+        key: `${kind}/legacy`,
+        surface: await readThreadSurface(page),
+        legacy: { source: `${kind}/open`, members: thread.subtree.map((id) => seed.aliases[id]) },
+      });
+      const focused = await getComment(thread.selected);
+      expect(focused.replies.map((reply) => reply.id).sort()).toEqual(
+        thread.subtree.slice(1).sort()
+      );
+    }
+    if (thread.storage !== "ask") {
+      if (thread.storage === "message") await deleteMessage(thread.id);
+      else await deleteComment(thread.id);
+      await page.reload();
+      await openParityThread(page, seed, thread);
+      await expect(inboxPane(page).getByRole("textbox", { name: /^(Reply|Comment)$/ })).toHaveCount(0);
+      records.push({ key: `${kind}/deleted-root`, surface: await readThreadSurface(page) });
+      await sql(`update ${thread.storage === "message" ? "messages" : "comments"} set deleted_at = null, deleted_by = null, body = ${sqlLiteral(`PARITY_${kind}_root.\n\n> Quoted root words.\n\nThe root passage stays in this thread.`)} where id = ${sqlLiteral(thread.id)}::uuid`);
+    }
+    if (thread.issue !== null) {
+      await patchIssue(thread.issue, { status: "done" });
+      await page.reload();
+      const listed = (await listMyReplies({ state: "inbox" })).rows ?? [];
+      const stillListed = listed.some((row) => row.thread_id === thread.id);
+      if (thread.row.startsWith("reply:") && stillListed) {
+        await openParityThread(page, seed, thread);
+        records.push({ key: `${kind}/closed`, surface: await readThreadSurface(page) });
+      } else {
+        records.push({
+          key: `${kind}/closed`,
+          evidence: { listed: stillListed },
+          surface: { turns: [], actions: [], folds: [], quotes: [] },
+        });
+      }
+    } else if (kind === "agent") {
+      await setLiveSessions([]);
+      await page.reload();
+      await openParityThread(page, seed, thread);
+      await expect(page.getByTestId("agent-session-ended")).toBeVisible();
+      records.push({ key: `${kind}/closed`, surface: await readThreadSurface(page) });
+    } else {
+      const table = thread.storage === "message" ? "messages" : "comments";
+      await sql(
+        `update ${table} set deleted_at = now(), deleted_by = author, body = '' where id = ${sqlLiteral(thread.id)}::uuid`
+      );
+      await page.reload();
+      await openParityThread(page, seed, thread);
+      records.push({ key: `${kind}/closed`, surface: await readThreadSurface(page) });
+    }
+    await writeParity(info, records);
+  });
+}
+
+for (const kind of [
+  "issue-comment",
+  "unanchored-document-comment",
+  "answered-ask",
+  "issue-message",
+  "agent",
+] as const) {
+  // SLOW(>=2s): a second client changes the open thread three times, then an own send is checked with every incoming live frame held.
+  test(`${kind}: stored replies, drafts and live updates remain current without a reload`, async ({
+    browser,
+    page,
+    context,
+  }, info) => {
+    const seed = await seedThreadParity(context, baseUrl);
+    const thread = seed.threads[kind];
+    let hold = false;
+    let heldFrames = 0;
+    await page.routeWebSocket(isLiveSocketUrl, (route) => {
+      const server = route.connectToServer();
+      server.onMessage((frame) => {
+        if (hold) heldFrames += 1;
+        else route.send(frame);
+      });
+    });
+    await holdReadMarks(page);
+    await page.goto("/?assignee=everyone");
+    await openParityThread(page, seed, thread);
+    const draft = `Draft for ${kind}`;
+    const field = await showReplyBox(page);
+    await field.fill(draft);
+    const other =
+      kind === "issue-comment" ? seed.threads["issue-message"] : seed.threads["issue-comment"];
+    await openParityThread(page, seed, other);
+    await openParityThread(page, seed, thread);
+    await expect(await showReplyBox(page)).toHaveValue(draft);
+    await (await showReplyBox(page)).fill("");
+    let navigations = 0;
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) navigations += 1;
+    });
+    const updates: { key: string; milliseconds: number }[] = [];
+    {
+      const client = await asUser(browser, "bob");
+      try {
+        const added = await writeReply(thread, `Live ${kind} added`);
+        let answered = performance.now();
+        seed.aliases[added.id] = `${kind}/live`;
+        await expectBody(page, `Live ${kind} added`);
+        updates.push({ key: `${kind}/add`, milliseconds: performance.now() - answered });
+        const writer = kind === "agent" ? asSession() : { login: "bob" };
+        if (thread.storage === "message")
+          await editMessage(added.id, { body: `Live ${kind} edited` }, writer);
+        else await editComment(added.id, { body: `Live ${kind} edited` }, writer);
+        answered = performance.now();
+        await expectBody(page, `Live ${kind} edited`);
+        updates.push({ key: `${kind}/edit`, milliseconds: performance.now() - answered });
+        if (thread.storage === "message") await deleteMessage(added.id, writer);
+        else await deleteComment(added.id, writer);
+        answered = performance.now();
+        await expect(
+          inboxPane(page)
+            .locator("[data-inbox-thread-turn], [data-reply]")
+            .getByText(`Live ${kind} edited`, { exact: true })
+        ).toHaveCount(0);
+        updates.push({ key: `${kind}/delete`, milliseconds: performance.now() - answered });
+      } finally {
+        await client.close();
+      }
+    }
+    hold = true;
+    const sent = `Own ${kind} with event held`;
+    await (await showReplyBox(page)).fill(sent);
+    const answer = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        /\/(comments|messages)$/.test(new URL(response.url()).pathname)
+    );
+    await inboxPane(page).getByRole("button", { name: "Send", exact: true }).click();
+    const response = await answer;
+    expect(response.ok()).toBe(true);
+    await expectBody(page, sent);
+    const stored = await focusedThread(thread);
+    const text = JSON.stringify(stored);
+    expect(text).toContain(sent);
+    const posts = (stored.replies ?? []) as {
+      body: string;
+      issue_key: string | null;
+      artifact_id?: string | null;
+      in_reply_to?: string | null;
+      reply_to?: string | null;
+      ask_id?: string | null;
+      target?: string | null;
+      deliveries?: { delivery: string }[];
+    }[];
+    const post = posts.find((reply) => reply.body === sent);
+    if (post === undefined) throw new Error("the focused API read did not return the sent reply");
+    const actual = {
+      issue: post.issue_key,
+      artifact: post.artifact_id ?? null,
+      parent: post.ask_id ?? post.reply_to ?? post.in_reply_to ?? null,
+      target: post.target ?? null,
+      delivery: post.deliveries?.at(-1)?.delivery ?? null,
+    };
+    expect(actual.issue).toBe(thread.issue);
+    expect(actual.artifact).toBe(thread.artifact);
+    if (kind !== "agent") expect(actual.parent).toBe(thread.id);
+    else {
+      expect(actual.target).toBe(`session:${THREAD_SESSION.session_id}`);
+      expect(actual.delivery).toBe("aside");
+    }
+    expect(navigations).toBe(0);
+    await expect.poll(() => heldFrames).toBeGreaterThan(0);
+    await writeParity(
+      info,
+      [
+        {
+          key: `${kind}/own-send`,
+          evidence: {
+            draft,
+            heldFrames: true,
+            refreshed: true,
+            stored: true,
+            owner: normalizedJson(actual, seed.aliases),
+            reloads: navigations,
+          },
+        },
+      ],
+      updates
+    );
+  });
+}
+
+for (const kind of [
+  "issue-comment",
+  "answered-ask",
+  "issue-message",
+  "agent",
+  "open-ask",
+] as const) {
+  // SLOW(>=2s): actual short, interrupted and sustained exposure exercise the base's 1,000 ms visibility dwell.
+  test(`${kind}: only visible content completing its dwell is marked read`, async ({
+    page,
+    context,
+  }, info) => {
+    const seed = await seedThreadParity(context, baseUrl);
+    const thread = seed.threads[kind];
+    const agentRow =
+      kind === "agent"
+        ? ((await listMyReplies({ kind: ["agent"], state: "unread" })).rows ?? []).find(
+            (row) => row.thread_id === thread.id
+          )
+        : undefined;
+    const expectedAgent = agentRow?.kind === "agent" ? [...agentRow.unread_reply_ids].sort() : [];
+    await page.addInitScript(() => {
+      document.addEventListener("DOMContentLoaded", () => {
+        const style = document.createElement("style");
+        style.id = "parity-unseen";
+        style.textContent = "#inbox-pane { visibility: hidden !important; }";
+        document.head.append(style);
+      });
+    });
+    const marks: Json[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (
+        request.method() === "PUT" &&
+        (path === `/api/v1/me/threads/${thread.id}/read` ||
+          path === `/api/v1/me/agents/${THREAD_SESSION.session_id}/state`)
+      ) {
+        marks.push(normalizedJson(request.postDataJSON(), seed.aliases));
+      }
+    });
+    await page.goto(`/?assignee=everyone&item=${encodeURIComponent(thread.row)}`);
+    await expect(inboxPane(page).locator(threadSelector(thread)).first()).toBeAttached();
+    await pause(DWELL_MS + 150);
+    const mount = structuredClone(marks);
+    expect(mount).toEqual([]);
+    const expose = (visible: boolean) =>
+      page.evaluate((visible) => {
+        const style = document.querySelector<HTMLStyleElement>("#parity-unseen");
+        if (style === null) throw new Error("the hidden-stage control was not installed");
+        style.disabled = visible;
+      }, visible);
+    await expose(true);
+    const newest = inboxPane(page).locator("[data-inbox-thread-turn], [data-reply]").last();
+    await newest.scrollIntoViewIfNeeded();
+    await pause(Math.floor(DWELL_MS / 3));
+    const short = structuredClone(marks);
+    expect(short).toEqual([]);
+    await expose(false);
+    await pause(DWELL_MS + 150);
+    const hidden = structuredClone(marks);
+    expect(hidden).toEqual([]);
+    await expose(true);
+    await newest.scrollIntoViewIfNeeded();
+    if (kind !== "open-ask")
+      await expect.poll(() => marks.length, { timeout: 10_000 }).toBeGreaterThan(0);
+    else await pause(DWELL_MS + 150);
+    const sustained = structuredClone(marks);
+    if (kind === "agent") {
+      const requested = sustained
+        .flatMap((mark) =>
+          typeof mark === "object" &&
+          mark !== null &&
+          !Array.isArray(mark) &&
+          Array.isArray(mark.read_replies)
+            ? mark.read_replies
+            : []
+        )
+        .map(String)
+        .sort();
+      const wanted = expectedAgent.map((id) => seed.aliases[id] ?? id).sort();
+      expect(wanted.length).toBeGreaterThan(0);
+      expect(requested).toEqual(wanted);
+    } else if (kind !== "open-ask") {
+      expect(sustained).toContainEqual({ read_through: "2026-01-01T00:10:00Z" });
+    }
+    await writeParity(info, [
+      { key: `${kind}/read`, evidence: { mount, short, hidden, sustained } },
+    ]);
+  });
+}
+
+// SLOW(>=2s): two isolated readers and the sign-in switch reuse the same owner reads before project access is revoked.
+test("two readers keep focused excerpts in their own view and cannot open an inaccessible owner", async ({
+  browser,
+  page,
+  context,
+}, info) => {
+  const seed = await seedThreadParity(context, baseUrl);
+  const thread = seed.threads["issue-comment"];
+  const blockReply = thread.blocks[0];
+  const node = `comment/${thread.id}#b1`;
+  await sql(
+    `update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"alice"}'::jsonb where kind = 'block' and id = ${sqlLiteral(node)}`
+  );
+  const records: ParityRecord[] = [];
+  for (const reader of ["alice", "bob"] as const) {
+    const isolated = await asUser(browser, reader);
+    try {
+      const tab = await isolated.newPage();
+      const used = watchReplyView(tab, blockReply, seed.aliases);
+      await holdReadMarks(tab);
+      // A participation row is stored for each reader; it does not grant access to its owner.
+      await sql(`insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)
+        select ${sqlLiteral(reader)}, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id from user_threads where login = 'alice' and thread_id = ${sqlLiteral(thread.id)}::uuid on conflict do nothing`);
+      const focused = await getComment(blockReply, { login: reader });
+      const own = focused.comment.reply_block;
+      if (reader === "alice") expect(own?.text).toContain("PARITY_issue-comment_root");
+      else expect(own).toBeNull();
+      await tab.goto("/?assignee=everyone");
+      await openParityThread(tab, seed, thread);
+      await expandThread(tab);
+      await Promise.all(used.pending);
+      expect(used.seen, "the UI must have read the reply whose authorized excerpt is checked").toBe(
+        true
+      );
+      if (reader === "bob") expect(used.block).toBeNull();
+      records.push({
+        key: `reader/${reader}/isolated`,
+        evidence: { focused: normalizedJson(own, seed.aliases), used: used.block },
+        surface: await readThreadSurface(tab),
+      });
+    } finally {
+      await isolated.close();
+    }
+  }
+  await holdReadMarks(page);
+  await page.goto("/?assignee=everyone");
+  await openParityThread(page, seed, thread);
+  await signIn(context, "bob");
+  const reusedView = watchReplyView(page, blockReply, seed.aliases);
+  const refresh = await createComment(seed.press.issue, { reply_to: thread.id, body: "Reader-switch refresh" }, { login: "bob" });
+  seed.aliases[refresh.id] = "reader-switch/reply";
+  await navigateInApp(page, `/issues/${seed.press.issue}`);
+  await navigateInApp(page, "/?assignee=everyone");
+  await openParityThread(page, seed, thread);
+  await Promise.all(reusedView.pending);
+  expect(reusedView.seen).toBe(true);
+  expect(reusedView.block).toBeNull();
+  records.push({
+    key: "reader/bob/reused-context",
+    evidence: {
+      focused: normalizedJson(
+        (await getComment(blockReply, { login: "bob" })).comment.reply_block,
+        seed.aliases
+      ),
+      used: reusedView.block,
+    },
+    surface: await readThreadSurface(page),
+  });
+  await sql("update projects set visibility = 'private' where key = 'PRESS'");
+  const denied = await context.request.get(`/api/v1/comments/${thread.id}`);
+  expect(denied.status()).toBe(404);
+  const deniedDocument = await context.request.get(
+    `/api/v1/artifacts/${seed.press.documentId}/comments`
+  );
+  expect(deniedDocument.status()).toBe(404);
+  const listed = await context.request.get("/api/v1/me/replies");
+  expect(JSON.stringify(await listed.json())).not.toContain(thread.id);
+  records.push({
+    key: "reader/bob/access",
+    evidence: { issue: denied.status(), document: deniedDocument.status(), listed: false },
+  });
+  await writeParity(info, records);
+});

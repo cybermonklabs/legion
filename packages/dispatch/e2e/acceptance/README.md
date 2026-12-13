@@ -459,6 +459,72 @@ build failed, and 3 when nothing failed but a percentile was not decided, which 
 `cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-press-report.test.ts` runs
 the report's gates over made-up runs.
 
+### Inbox thread parity
+
+`e2e/inbox-thread-parity.e2e.ts` records the ten Inbox thread kinds against a real stack.
+Its seed extends the small open-press fixture with SQL-only legacy reply edges and rows,
+direct `answers`, nested and equal-time replies, deleted intermediate posts, block replies,
+read folds and unread marks. Its browser rows also record closed-owner actions, isolated
+readers, a reused context, API readback of sends, drafts, live add/edit/delete updates and
+the base's 75%-visible, 1,000 ms read dwell.
+The Inbox does not render a reply-block excerpt in the base. The reader check records that
+field from the content responses the browser receives, not an invented visible quote.
+
+Build and run in CI or a `builds-linux` Job, never in an issue pod. Run the same spec and
+fixture at the frozen base `d74020d5b382d8832dd4d0c84ea2475bffa7722f` and at the candidate.
+The branch carrying this check must be present in both checkouts; it changes no product code.
+From `packages/dispatch`, after installing dependencies:
+
+```bash
+bun run build:contracts && bun run build:web &&
+  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
+    --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 \
+    --output /work/out/results e2e/inbox-thread-parity.e2e.ts
+```
+
+Each row writes and attaches `parity.json` under its own Playwright output directory.
+Keep the complete output directory from each build. The comparison reads either one JSON
+file or all `parity.json` files recursively under a directory:
+
+```bash
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-results>
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <base-results> --base
+bun test e2e/__tests__/inbox-thread-parity.test.ts
+```
+
+The comparison exits 1 on a content, order, fold, mark, quote, action, read-set or access
+difference, or a live update later than the recorded base update under equal delivery.
+It exits 2 on missing or malformed input. The only content exceptions are the selected
+legacy subtree's recovered turns and its resulting normal fold, and reply-block fields
+equal to that reader's focused API answer. The legacy expectation comes from the base's
+expanded canonical thread; it admits no ancestor or other branch.
+
+For each negative control, run the comparison with `--control=<name> <output.json>` after
+the two input paths. This writes the faulty candidate snapshot and must exit 1. The names
+are `drop-descendant`, `drop-answer`, `other-branch`, `reader-excerpt`, `own-refresh`,
+`missing-action`, `forbidden-action`, `mount-read`, and `wrong-read-set`. Each control
+changes only its named evidence; the unit tests run all nine without a browser.
+Use the base-derived expected candidate for controls before a candidate recording exists;
+that generated input is control data, never candidate evidence.
+
+For old-client compatibility, build the frozen base and give both its binary and its web
+bundle to the two-process harness, from the repository root, in the same build Job:
+
+```bash
+packages/envoy/scripts/build-dispatch-build.sh \
+  --commit d74020d5b382d8832dd4d0c84ea2475bffa7722f --out /work/base-dispatch
+cd packages/dispatch
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+  DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \
+  DISPATCH_E2E_WEB_DIST_B=/work/base-dispatch/web \
+  bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
+    --output /work/out/old-client
+```
+
+`dispatch-e2e-page=b` takes each page and asset from the frozen base.
+`dispatch-e2e-api=a` takes its API, sockets and `/auth` from the candidate. The spec checks
+those assignments in the proxy's request and socket records.
+
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
 measures how long production's server takes to answer the priorities read in each of its two
 forms, as the p90 of the access log's `elapsed_ms`: for the full read over three hours of people's
