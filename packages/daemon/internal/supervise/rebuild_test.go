@@ -386,6 +386,7 @@ var rebuildFields = map[string]string{
 	"registeredPods":         built + ": the row's joined with memory's, and no fake process registers in a pod",
 	"claim":                  built,
 	"timers":                 built + ": the rebuild disarms every timer, the window's end (TimerWindowEnd) among them, and the build arms none of that kind",
+	"restoreWatchHeld":       built,
 	"send":                   built,
 	"helloDuringSend":        built,
 	"heldSend":               built,

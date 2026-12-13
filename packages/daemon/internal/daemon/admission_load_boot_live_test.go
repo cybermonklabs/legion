@@ -12,7 +12,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -57,12 +56,6 @@ const (
 const (
 	loadBootHoldDaemonEnv   = "LEGION_RIG_SETTLE_HOLD_UNTIL"
 	loadBootReplayDaemonEnv = "LEGION_RIG_REPLAY_FACT_DELAY"
-)
-
-// The restart's own lines the driver reads: its boot stages and the end of its settle.
-const (
-	loadBootStageMsg   = "legion workflow boot stage"
-	loadBootStartedMsg = "legion daemon started"
 )
 
 // loadBootFactCost is the time a replayed launch fact may take beyond the patch's delay, and
@@ -647,14 +640,8 @@ func (w *loadBootWatch) read(ctx context.Context) {
 	r.writeSeries("boot-consumers.jsonl", reading)
 }
 
-// loadBootLines reads the restart's own lines of the daemon's log from where the log stood before
-// the restart, so no line of the first boot is taken for the restart's.
-type loadBootLines struct {
-	offset                     int64
-	partial                    []byte
-	outbox, consumers, started time.Time
-}
-
+// bootLines starts the read of the restart's lines where the log stands now, so no line of the
+// first boot is taken for the restart's.
 func (r *loadRig) bootLines() *loadBootLines {
 	info, err := os.Stat(r.logPath)
 	if err != nil {
@@ -679,38 +666,10 @@ func (l *loadBootLines) read(r *loadRig) {
 		r.t.Fatalf("read the daemon's log: %v", err)
 	}
 	l.offset += int64(len(written))
-	unread := append(l.partial, written...)
-	end := bytes.LastIndexByte(unread, '\n') + 1
-	l.partial = slices.Clone(unread[end:])
-	for _, text := range bytes.Split(unread[:end], []byte("\n")) {
-		text = bytes.TrimSpace(text)
-		if len(text) == 0 || text[0] != '{' || !bytes.Contains(text, []byte(loadBootStageMsg)) && !bytes.Contains(text, []byte(loadBootStartedMsg)) {
-			continue
-		}
-		line, err := readLoadLine(text)
-		if err != nil {
-			r.t.Fatalf("read the restart's line %s: %v", text, err)
-		}
-		switch line.Msg {
-		case loadBootStartedMsg:
-			l.started = line.Time
-		case loadBootStageMsg:
-			var stage string
-			if err := line.field("stage", &stage); err != nil {
-				r.t.Fatal(err)
-			}
-			switch stage {
-			case "outbox":
-				l.outbox = line.Time
-			case "consumers":
-				l.consumers = line.Time
-			default:
-				continue
-			}
-		default:
-			continue
-		}
-		r.writeSeries("boot-lines.jsonl", json.RawMessage(bytes.TrimSpace(text)))
+	if err := l.observe(written, func(text []byte) {
+		r.writeSeries("boot-lines.jsonl", json.RawMessage(text))
+	}); err != nil {
+		r.t.Fatal(err)
 	}
 }
 

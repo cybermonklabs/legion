@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -474,6 +475,204 @@ func TestARegisteredClaimIsWatchedAgainAfterARestart(t *testing.T) {
 	h.wantState(StateLaunching)
 }
 
+// The daemon can hold every hello back longer than a claim's registration bound, so that wait
+// cannot spend any of the time the process is allowed to register.
+func TestARestoredClaimIsWatchedFromTheHelloGateNotFromItsRestore(t *testing.T) {
+	for _, state := range []ClaimState{StateLaunching, StateShimConnected, StateRegistered} {
+		for _, hello := range []string{"none", "before release", "after release"} {
+			t.Run(string(state)+"/"+hello, func(t *testing.T) {
+				h := newHarness(t)
+				h.rt.ProvisionGrace = testBoot
+				h.reach(state)
+				alive, generation := h.locator(), h.generation()
+				var pending atomic.Bool
+				pending.Store(true)
+				h.deps.RestorePending = pending.Load
+				h.restart()
+
+				h.advance(10 * (deadline + testBoot))
+				h.wantCalls("Probe", 0)
+				h.wantCalls("Suspend", 0)
+				h.wantCalls("Spawn", 1)
+				h.wantCalls("Resume", 0)
+				h.wantBudgets(Budgets{})
+				h.wantState(state)
+				if due := h.m.View().RegistrationDue; !due.IsZero() {
+					t.Fatalf("registration deadline %s began while the hello gate was held", due)
+				}
+
+				pending.Store(false)
+				released := h.clock.Now()
+				if hello == "before release" {
+					h.connect()
+				}
+				h.must(RestoreReleased{Claim: h.token})
+				wantDue := released.Add(deadline)
+				if state == StateLaunching && hello == "none" {
+					wantDue = wantDue.Add(testBoot)
+				}
+				if hello == "after release" {
+					h.advance(testBoot / 2)
+					h.connect()
+					if state == StateLaunching {
+						wantDue = h.clock.Now().Add(deadline)
+					}
+				}
+				if due := h.m.View().RegistrationDue; !due.Equal(wantDue) || due.Before(released.Add(deadline)) {
+					t.Fatalf("registration deadline = %s, want %s, at least the hello gate's %s plus %s",
+						due, wantDue, released, deadline)
+				}
+
+				h.advance(released.Add(testBoot).Sub(h.clock.Now()) - time.Nanosecond)
+				h.wantCalls("Probe", 0)
+				h.advance(time.Nanosecond)
+				probes := 0
+				if state != StateRegistered {
+					probes = 1
+				}
+				h.wantCalls("Probe", probes)
+				h.must(RestoreReleased{Claim: h.token})
+				if due := h.m.View().RegistrationDue; !due.Equal(wantDue) {
+					t.Fatalf("a repeated release moved the deadline to %s, want %s", due, wantDue)
+				}
+
+				h.advance(wantDue.Sub(h.clock.Now()) - time.Nanosecond)
+				h.wantCalls("Suspend", 0)
+				h.wantBudgets(Budgets{})
+				if got := h.generation(); got != generation || h.locator() != alive {
+					t.Fatalf("the hello and release replaced generation %d's process: generation %d, locator %+v",
+						generation, got, h.locator())
+				}
+				h.advance(time.Nanosecond)
+				if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != alive {
+					t.Fatalf("suspended %+v, want the restored process %+v", suspend.Locator, alive)
+				}
+				h.wantBudgets(Budgets{LaunchFailures: 1})
+				if got := h.generation(); got != generation+1 {
+					t.Fatalf("deadline left generation %d, want one relaunch at %d", got, generation+1)
+				}
+			})
+		}
+	}
+}
+
+// A refused write rebuilds the machine over its row, and the daemon may still hold that claim's
+// hello back, so the rebuild must not arm a watch the restore held.
+func TestARefusedWriteHoldsTheRestoredProcessWatchUntilTheHelloGateOpens(t *testing.T) {
+	for _, state := range []ClaimState{StateLaunching, StateShimConnected, StateRegistered} {
+		t.Run(string(state), func(t *testing.T) {
+			h, s := refusingHarness(t, queuedClaim())
+			h.reach(state)
+			var pending atomic.Bool
+			pending.Store(true)
+			h.m.deps.RestorePending = pending.Load
+			s.refuseCalls("PutClaim")
+			var ev Event
+			switch state {
+			case StateLaunching:
+				ev = StreamHello{Claim: h.token, Generation: h.generation()}
+			case StateShimConnected:
+				ev = registration(h.generation())
+			case StateRegistered:
+				ev = RequestReady{Claim: h.token, Generation: h.generation(), Session: session}
+			}
+			if err := h.handle(ev); !errors.Is(err, s.err) {
+				t.Fatalf("the refused write returned %v, want %v", err, s.err)
+			}
+			s.refuseWhere(nil)
+			if reads := s.readCount(); reads != 1 {
+				t.Fatalf("refused write read the claim %d times, want one rebuild", reads)
+			}
+			h.advance(10 * deadline)
+			h.wantState(state)
+			h.wantCalls("Probe", 0)
+			h.wantCalls("Suspend", 0)
+			h.wantCalls("Spawn", 1)
+			h.wantCalls("Resume", 0)
+			h.wantBudgets(Budgets{})
+			if due := h.m.View().RegistrationDue; !due.IsZero() {
+				t.Fatalf("the rebuilt claim's deadline %s began while the hello gate was held", due)
+			}
+			pending.Store(false)
+			released := h.clock.Now()
+			h.must(RestoreReleased{Claim: h.token})
+			if due := h.m.View().RegistrationDue; !due.Equal(released.Add(deadline)) {
+				t.Fatalf("rebuilt claim's deadline = %s, want the full bound from %s", due, released)
+			}
+		})
+	}
+}
+
+// The daemon posts the release to every machine, so a machine that held no watch must take it
+// without arming, launching, charging or writing anything.
+func TestRestoreReleasedLeavesAnUnheldWatchAloneInEveryState(t *testing.T) {
+	for _, state := range States() {
+		t.Run(string(state), func(t *testing.T) {
+			c := fixture(state)
+			c.Pending = nil
+			h := newHarnessOf(t, c)
+			seq, timers := h.m.seq, len(h.m.timers)
+			due, puts := h.m.View().RegistrationDue, len(h.store.history())
+			h.must(RestoreReleased{Claim: h.token})
+			h.wantState(state)
+			h.wantBudgets(c.Budgets)
+			if h.generation() != c.Generation || h.m.seq != seq || len(h.m.timers) != timers ||
+				!h.m.View().RegistrationDue.Equal(due) {
+				t.Fatal("a release with no held watch changed the generation or timers")
+			}
+			if methods := h.rt.Methods(); len(methods) != 0 {
+				t.Fatalf("a release with no held watch asked the runtime %v", methods)
+			}
+			if got := len(h.store.history()); got != puts {
+				t.Fatalf("a release with no held watch wrote the claim %d times", got-puts)
+			}
+		})
+	}
+}
+
+// A restored session load bounds only the pod's start gate, so it adopts the pod at once while the
+// process watch waits for the hello gate.
+func TestARestoredClaimAdoptsItsPodLoadWhileItsProcessWatchWaits(t *testing.T) {
+	for _, state := range []ClaimState{StateLaunching, StateShimConnected} {
+		t.Run(string(state), func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(state)
+			gate := NewPodStarts(h.clock)
+			h.deps.PodStarts = gate
+			h.deps.RestorePending = func() bool { return true }
+			h.restart()
+			hold := h.m.podLoad
+			if hold == nil {
+				t.Fatal("the restored process did not adopt its pod's session load while its watch waited")
+			}
+			holder := func() *podHold {
+				gate.mu.Lock()
+				defer gate.mu.Unlock()
+				if q := gate.pods[hold.pod]; q != nil {
+					return q.holder
+				}
+				return nil
+			}
+			h.advance(podLoadBound - time.Nanosecond)
+			if holder() != hold {
+				t.Fatal("the restored session load let the pod's start gate go before its bound")
+			}
+			h.advance(time.Nanosecond)
+			if holder() != nil {
+				t.Fatal("the restored session load kept the pod's start gate past its bound")
+			}
+			h.wantCalls("Probe", 0)
+			h.wantCalls("Suspend", 0)
+			h.wantCalls("Spawn", 1)
+			h.wantCalls("Resume", 0)
+			h.wantBudgets(Budgets{})
+			if due := h.m.View().RegistrationDue; !due.IsZero() {
+				t.Fatalf("the pod's load bound armed the held registration deadline at %s", due)
+			}
+		})
+	}
+}
+
 // The same session registering again is issued a new secret and leaves the deadline where its first
 // registration set it: an agent that keeps registering and never says ready is still relaunched.
 func TestARepeatedRegistrationDoesNotPutTheDeadlineOff(t *testing.T) {
@@ -525,6 +724,9 @@ func TestReadyEndsTheBootWatch(t *testing.T) {
 	h.reach(StateReady)
 	if live := h.clock.Live(); live != 0 {
 		t.Errorf("%d timers still armed once the agent is ready", live)
+	}
+	if due := h.m.View().RegistrationDue; !due.IsZero() {
+		t.Errorf("registration deadline %s is still published once the agent is ready", due)
 	}
 	h.advance(2 * deadline)
 	h.wantCalls("Probe", 0)

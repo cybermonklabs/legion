@@ -93,6 +93,14 @@ grep -m1 -F '"msg":"cutover merger repair: owed a start to 0 mergers","count"' "
 grep -m1 -F '"msg":"cutover merger repair: owed a start to 0 mergers; the repair ran at an earlier boot"' "$CAPTURE_B/daemon.log"
 ```
 
+## restart-lines.jsonl
+
+The complete `boot-lines.jsonl` of the held restart in smoke Job `admission-pass-load-8cqcv`, at commit `b2713ad9db5ed48923dc1e2c0369d8c6eb81cd91`, captured on 2026-12-13.
+The run used scale 0.05, a 60 s settle hold and a 15 ms per-launch replay delay; both its held and loaded smoke verdicts passed.
+The source is `c-boot-intake-head-held.tgz`, member `boot-lines.jsonl`, from that Job's output.
+The three original lines retain the rig's `ACME` project, addresses, paths and times; no line was synthesized.
+
+
 ## turn-lines.jsonl
 
 Five `intake: a fact held the fact turn (temporary)` lines, which the rig's temporary turn patch (`scripts/e2e/admission-pass-load-turn-holder.patch`, sha256 `d6b72ac657f0ab86c7d775aabe86249e62f92e8ca153877a3133fcbfad0eeb8f`) writes, from the two-arm smoke of the Job `admission-pass-load-k4z8h` (run `infra-8673/rig-e51c5f0b/smoke-base-head`, head `e51c5f0bad45bf2f81995feb5ba6075182755b36`, base `b989e76d937d51eca866286031f578c1ac000505`), whose turn threshold was the smoke's 50 ms.

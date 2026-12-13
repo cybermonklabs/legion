@@ -388,21 +388,26 @@ func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunc
 	return errors.Join(err, m.persist(ctx))
 }
 
-func restoreReleased(_ *Machine, _ context.Context, _ Event) error {
+func restoreReleased(m *Machine, _ context.Context, _ Event) error {
+	if m.restoreWatchHeld {
+		m.restoreWatchHeld = false
+		m.watchAgain()
+	}
 	return nil
 }
 
 // watchAgain arms again what watches the process the claim records, where that is not armed: the
 // timers the claim's state calls for, which are the ones a restart reading this claim back from
 // the store would arm for it (NewMachine), and the bound an outstanding prompt waits for its turn
-// on. Its callers are a parked launch's turn that launches nothing — the lifecycle refusal it
-// meets and a plugin refresh whose fact is gone (runWake) — and a report that finds the process
-// running while a death's relaunch waits (dropOutlivedRelaunch), each over a claim that keeps its
-// process with the launch that was to replace it gone: the park disarmed the boot interval, the
-// registration deadline, the probe interval and the turn bound of that process (waitOnMachine),
-// the claim keeps it and the wake is spent, so a booting process whose agent never registers
-// would meet no deadline and an outstanding prompt would wait for its turn on nothing. The next
-// paragraph gives the rule for each of an outstanding prompt's two states.
+// on. RestoreReleased calls it because a restored claim could not meet any watch while the daemon
+// held its hello back. Its other callers are a parked launch's turn that launches nothing — the
+// lifecycle refusal it meets and a plugin refresh whose fact is gone (runWake) — and a report that
+// finds the process running while a death's relaunch waits (dropOutlivedRelaunch), each over a claim
+// that keeps its process with the launch that was to replace it gone: the park disarmed the boot
+// interval, the registration deadline, the probe interval and the turn bound of that process
+// (waitOnMachine), the claim keeps it and the wake is spent, so a booting process whose agent never
+// registers would meet no deadline and an outstanding prompt would wait for its turn on nothing.
+// The next paragraph gives the rule for each of an outstanding prompt's two states.
 //
 // A claim still coming up is watched by its boot interval and its registration deadline, a
 // registered one by the deadline alone, and a claim whose agent is ready by neither: a live
@@ -417,10 +422,10 @@ func restoreReleased(_ *Machine, _ context.Context, _ Event) error {
 // cannot start a turn (Machine.processGone), so the bound is not armed again over it: doing so
 // would charge a prompt failure for a process that no longer exists.
 //
-// A timer already armed keeps the moment it already holds: the park takes only the four timers
-// above, so whatever the claim still holds is a watch nothing of this launch disturbed, and
-// arming again over it would hand the process a fresh boot interval and a fresh deadline at
-// every refusal.
+// A timer already armed keeps the moment it already holds: a hello admitted before RestoreReleased
+// keeps its own deadline, and the park takes only the four timers above, so whatever the claim
+// still holds is a watch nothing of this launch disturbed. Arming again over it would hand the
+// process a fresh boot interval and a fresh deadline at every refusal.
 func (m *Machine) watchAgain() {
 	if m.claim.Locator == nil {
 		return
