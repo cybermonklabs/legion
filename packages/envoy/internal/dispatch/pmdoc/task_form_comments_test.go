@@ -17,7 +17,10 @@ import (
 // short are not closed. An atom with words before or after it, or on the next line, a second atom,
 // an atom in an item with no box, in a later paragraph of a task or in a plain paragraph is read
 // and is no task's empty paragraph, and a comment of another value, or the comment alone on its
-// line, which is a block of HTML and no inline atom, is not read at all.
+// line, which is a block of HTML and no inline atom, is not read at all. A byte order mark the text
+// starts with is dropped, as the display read drops it, so a task on the first line after it is read
+// and each place is in the text without the mark; a second mark is text, which leaves the line a
+// plain paragraph.
 func TestATaskFormCommentIsAllATasksFirstParagraphHolds(t *testing.T) {
 	t.Parallel()
 	form := func(start int, closed bool) []TaskFormPlace {
@@ -41,6 +44,9 @@ func TestATaskFormCommentIsAllATasksFirstParagraphHolds(t *testing.T) {
 		{"in a quote", "> - [x] <!-- -->\n>   # KEEP\n", form(8, true)},
 		{"nested in an item", "- a\n  - [x] <!-- -->\n    # KEEP\n", form(12, true)},
 		{"carriage returns", "- [x] <!-- -->\r\n  # KEEP\r\n", form(6, true)},
+		{"a byte order mark before the task", "\ufeff- [x] <!-- -->\n  # KEEP\n", form(6, true)},
+		{"a byte order mark before a later task", "\ufeffWords.\n\n- [x] <!-- -->\n  # KEEP\n", form(14, true)},
+		{"a second byte order mark", "\ufeff\ufeff- [x] <!-- -->\n  # KEEP\n", atom(9)},
 		{"the paragraph runs to the end", "- [x] <!-- -->", form(6, false)},
 		{"a line feed and no line after it", "- [x] <!-- -->\n", form(6, false)},
 		{"the line after is cut short", "- [x] <!-- -->\n  # KE", form(6, false)},

@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // TaskFormComment is the HTML comment a checked or unchecked task whose first paragraph is empty
@@ -35,8 +37,9 @@ type TaskFormReading struct {
 // TaskFormPlace is one inline HTML atom whose value is exactly TaskFormComment.
 type TaskFormPlace struct {
 	// Start and Stop are the atom's bytes [Start, Stop) in the text as the display read reads it,
-	// with line feeds alone and U+FFFD for each U+0000 (ReadForDisplay). A text and a prefix of it
-	// read so give each atom inside the prefix the same Start.
+	// without the one U+FEFF it may start with, with line feeds alone and U+FFFD for each U+0000
+	// (ReadForDisplay). A text and a prefix of it read so give each atom inside the prefix the same
+	// Start.
 	Start, Stop int
 	// Form says the atom is all that a task's first paragraph holds: the paragraph is the first
 	// child of a list item whose box is read (`[ ]`, `[x]` or `[X]`), and the paragraph's content
@@ -54,12 +57,12 @@ type TaskFormPlace struct {
 // ReadTaskFormComments reads markdown as the display read parses it and answers each inline HTML
 // atom its tree holds whose value is exactly TaskFormComment (TaskFormReading). The parse is the
 // display read's own - its reader (displayReader), its front matter and its normalization
-// (LineFeeds, nulAsReplacement) - and its tree is read before any of the drawing's steps and before
-// its conversion: a block that the display read then shows as literal text, as it shows a top-level
-// block the schema refuses (an over-wide table row, displaySpanNodes), or a whole text whose
-// complete parse the weighed element limit refuses (displayRoot), is read here as goldmark parsed
-// it. A parse the element guard stopped part-way is Stopped, and nothing gets around the guard to
-// read past it.
+// (text.WithoutLeadingMark, LineFeeds, nulAsReplacement) - and its tree is read before any of the
+// drawing's steps and before its conversion: a block that the display read then shows as literal
+// text, as it shows a top-level block the schema refuses (an over-wide table row,
+// displaySpanNodes), or a whole text whose complete parse the weighed element limit refuses
+// (displayRoot), is read here as goldmark parsed it. A parse the element guard stopped part-way is
+// Stopped, and nothing gets around the guard to read past it.
 //
 // It serves a reader that draws a cut of a text, a graph excerpt, and asks which comments of the
 // cut are a task's empty first paragraph: the cut's own reading answers that for a comment whose
@@ -76,7 +79,8 @@ func ReadTaskFormComments(markdown string) (reading TaskFormReading) {
 			reading = TaskFormReading{Unread: true}
 		}
 	}()
-	source := []byte(nulAsReplacement(LineFeeds(markdown)))
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	source := []byte(nulAsReplacement(LineFeeds(unmarked)))
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	body := source[rest:]
 	root, count, _, err := displayReader.read(body, unclosedFrontmatter, NewWriteBudget(), 0)
