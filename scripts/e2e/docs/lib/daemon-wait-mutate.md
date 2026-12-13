@@ -42,7 +42,7 @@ Its manifest binds that witness root, head and working-tree digest.
 python3 scripts/e2e/lib/daemon-wait-mutate.py overlay "$PWD" "$BASE_CHECKOUT" "$EVIDENCE_DIR/overlay-manifest.json"
 ```
 
-The destination must name frozen base `398b70c60159342a5175dc81bf6a27d3dfde8aac` under the scratch root.
+The destination must name frozen base `49c6a355c8d3758573cd917e23fd7599fdb0198b` under the scratch root.
 The overlay contains only `w1_daemon_wait_live_test.go`, `w1_core_evidence_live_test.go`, `rig_live_test.go`, `rig_runtime_live_test.go`, `localruntime_live_test.go` and `w1_contact_proxy_live_test.go` under `packages/daemon/internal/daemon`.
 The three test-only adaptations remove the rig's Claude-bound assignment, the runtime field and launch assignment, and its final idle-environment merge/import.
 No base production source, plugin source or contract fixture is overlaid.

@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 
-BASE = "398b70c60159342a5175dc81bf6a27d3dfde8aac"
+BASE = "49c6a355c8d3758573cd917e23fd7599fdb0198b"
 CONTACT = "packages/daemon/internal/supervise/contactlease.go"
 HEALTH = "packages/daemon/internal/apihealth/health.go"
 PLUGIN = "packages/pi-legion/extensions/legion.ts"

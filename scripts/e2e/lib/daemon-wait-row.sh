@@ -81,7 +81,7 @@ daemon_wait_base_matrix() (
     } finally { peer.stop(true); }
     const pass = rows.every(row => row.attempts === 1 && row.retries === 0 && row.rejectedOriginal);
     writeFileSync(process.env.DAEMON_WAIT_MATRIX_OUTPUT, JSON.stringify({
-      baseHead: "398b70c60159342a5175dc81bf6a27d3dfde8aac", source: "packages/pi-shared/src/daemon-client.ts",
+      baseHead: "49c6a355c8d3758573cd917e23fd7599fdb0198b", source: "packages/pi-shared/src/daemon-client.ts",
       sourceSha256: createHash("sha256").update(readFileSync(file)).digest("hex"), rows, pass,
     }, null, 2) + "\n", { flag: "wx" });
     if (!pass) throw new Error("The frozen base retried a required terminal input");
@@ -90,7 +90,7 @@ daemon_wait_base_matrix() (
 
 daemon_wait_base() {
   local repository="$daemon_wait_work/base.git" staged="$daemon_wait_work/base" from
-  local base=398b70c60159342a5175dc81bf6a27d3dfde8aac
+  local base=49c6a355c8d3758573cd917e23fd7599fdb0198b
   git init --bare --quiet "$repository"
   if git -C "$daemon_wait_source" cat-file -e "$base^{commit}" 2>/dev/null; then
     from=$daemon_wait_source
