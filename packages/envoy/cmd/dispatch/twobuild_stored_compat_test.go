@@ -620,6 +620,14 @@ var compatSpellings = []compatSpelling{
 	{"blank line before sublist", "* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n", "* [x] P\n\n  more\n\n  * [x] C\n  * [ ] D\n* [ ] S\n", "more", "more"},
 	{"destination escape", "see [https://x.y/a\\<b](https://x.y/a<b)\n", "see [https://x.y/a\\<b](https://x.y/a\\<b)\n", "see [https://x.y/a<b](https://x.y/a<b)", "see [https://x.y/a\\<b](https://x.y/a\\<b)"},
 	{"www explicit link", "see www.x.test b\n", "see [www.x.test](http://www.x.test) b\n", "see www.x.test b", "see [www.x.test](http://www.x.test) b"},
+	{"empty heading without trailing space", "Intro.\n\n# \n\nAfter.\n", "Intro.\n\n#\n\nAfter.\n", "Intro.", "Intro."},
+	{"empty item without trailing space", "- \n- b\n", "*\n* b\n", "b", "b"},
+	{"decimal to hex reference", "Moved.\n\n**Sami said&#32;**.\n", "Moved.\n\n**Sami said&#x20;**.\n", "Moved.", "Moved."},
+	{"unnecessary backslash", "## 4\\. Design\n", "## 4. Design\n", "Design", "Design"},
+	{"nested or merged mark delimiters", "Intro *Sami&#32;****X****&#32;bold* end.\n", "Intro *Sami **X** bold* end.\n", "Intro", "Intro"},
+	{"destination colon escape", "Mail [*a@b.test*](mailto:a@b.test) end\n", "Mail [*a@b.test*](mailto\\:a@b.test) end\n", "Mail", "Mail"},
+	{"trailing line feed", "*(***&#120;*y***", "*(***&#x78;*y***\n", "y", "y"},
+	{"loose list blank lines", "- first\n- second\n\n- third\n", "* first\n\n* second\n\n* third\n", "second", "second"},
 	{"typed block fence length", "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\n> ::::callout{#c2 kind=\"note\" title=\"\"}\n> ```\n> a\n> :::\n> b\n> ```\n> ::::\n:::\n\nAfter.\n", "Intro.\n\n::::callout{#c1 kind=\"note\" title}\n> ::::callout{#c2 kind=\"note\" title}\n> ```\n> a\n> :::\n> b\n> ```\n> ::::\n::::\n\nAfter.\n", "Intro.", "Intro."},
 }
 

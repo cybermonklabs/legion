@@ -1,5 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
+import { elementCountExtension } from "../src/element-stop.js";
 import { createEngineHost, type EngineAnswer, type EngineHost } from "../src/engine-host.js";
 import { serverBlockSchema } from "./block-schema-fixture.js";
 
@@ -249,4 +250,47 @@ test("a strict guard holds the nodes a write's reads counted against twice its l
   // Ten elements left of the write's limit leave the guard to the write's nodes: the read weighs
   // the whole tree and names where its weight passes what is left.
   expect(JSON.parse(refusal(call(10, 0)).message).stopped).toBeUndefined();
+});
+
+test("an inline stop refuses inline nesting only in the text read before it", () => {
+  const delimiters = ")_".repeat(70_000);
+  expect(refusal(read(`${inlineNesting}\n\n${delimiters}`, 65_536)).kind).toBe("inlineNesting");
+  for (const markdown of [`${delimiters}${inlineNesting}`, `${delimiters}\n${inlineNesting}`]) {
+    const stopped = refusal(read(markdown, 65_536));
+    expect(stopped.kind).toBe("elements");
+    expect(JSON.parse(stopped.message).stopped).toBe(true);
+  }
+  // Unmatched openers make a nesting read necessary without building a mark before the stop.
+  const possible = refusal(read(`${"*a ".repeat(101)}${delimiters}${inlineNesting}`, 1_000));
+  expect(possible.kind).toBe("elements");
+  expect(JSON.parse(possible.message).stopped).toBe(true);
+});
+
+test("an inline stop still refuses deeply nested marks, images and single-star runs", () => {
+  const huge = `${"**".repeat(262_140)}x${"**".repeat(262_140)}`;
+  expect(refusal(read(huge, 65_536)).kind).toBe("inlineNesting");
+  const images = `${"![".repeat(101)}a${"](u)".repeat(101)}${")_".repeat(70_000)}`;
+  expect(refusal(read(images, 65_536)).kind).toBe("inlineNesting");
+  const singleStars = `${"*a ".repeat(101)}x${" a*".repeat(101)}\n\n${")_".repeat(70_000)}`;
+  expect(refusal(read(singleStars, 65_536)).kind).toBe("inlineNesting");
+});
+
+test("an inline stop stops tokenizing an over-limit paragraph before reading its tail", () => {
+  const hooks = elementCountExtension.elementGuard.null;
+  const guard = hooks[0];
+  if (guard === undefined) throw new Error("the element guard has no hook");
+  let reached = 0;
+  hooks[0] = (events, context, labelResolved, streaming) => {
+    reached = Math.max(reached, context.now().offset);
+    return guard(events, context, labelResolved, streaming);
+  };
+  try {
+    const stopped = refusal(read(")_".repeat(524_288), 1_000));
+    expect(stopped.kind).toBe("elements");
+    expect(JSON.parse(stopped.message)).toEqual({ at: 2_000, stopped: true });
+  } finally {
+    hooks[0] = guard;
+  }
+  // A streaming guard sees a batch past the stop, not the end of the 1 MiB paragraph.
+  expect(reached).toBeLessThan(2_000 + 16_384);
 });

@@ -36,7 +36,7 @@ import { closeUnchecked, type ParserStackLike, readRefusal, setWithin } from "./
 import { refusesTypedNesting } from "./strict-typed-refusals.js";
 import { type TableCodePipe, tableCodePipes } from "./table-code-pipes.js";
 import { closingFenceOf, markdownSource, openingLineOf } from "./typed-block-drawing.js";
-import { PastTheCeiling } from "./writing-ceiling.js";
+import { PastTheCeiling, underTheCap } from "./writing-ceiling.js";
 
 /** What the host throws to end a syntax-only read once the remark steps have left their tree. */
 const SYNTAX_READ = Symbol("syntax read");
@@ -56,8 +56,8 @@ export type TypedBlocks = "strict" | "readOnly" | "live" | "none";
  *  and line facts before its inline facts, keeping a parse-guard stop separate from the completed
  *  tree's weight; its guard holds the nodes it counts, beside the ones the write's earlier reads
  *  counted, against twice the write's limit, and it answers its own count (`guardNodes`). A stop
- *  preserves earlier block or typed nesting refusals and names its own offset rather than weighing
- *  the incomplete tree (./element-stop.ts). */
+ *  preserves earlier block or typed nesting refusals, and inline nesting in the text read before
+ *  it, and names its own offset rather than weighing the incomplete tree (./element-stop.ts). */
 export interface ReadPolicy extends EngineReadOptions {
   readonly softBreaks: SoftBreaks | "inline";
   readonly rawHtml: RawHtml;
@@ -76,7 +76,12 @@ export type EngineRequest =
       readonly policy: ReadPolicy;
       readonly syntax?: boolean;
     }
-  | { readonly op: "write"; readonly doc: DocumentJSON; readonly ceiling?: number }
+  | {
+      readonly op: "write";
+      readonly doc: DocumentJSON;
+      readonly ceiling?: number;
+      readonly cap?: number;
+    }
   | {
       readonly op: "writeAttributes";
       readonly name: string;
@@ -338,15 +343,21 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
       };
     }
     const at = lineStartPast(markdown, stop.at + mark, stop.linesPast);
-    // Only native openers can make a nesting refusal; ordinary lines need no second parse.
-    if (stop.needsNestingRead) {
+    // Only native openers can make a nesting refusal; ordinary lines need no second parse. An
+    // inline guard stops before later inline nesting, but every block has already been read.
+    if (stop.typedBlocks || stop.inlineNesting) {
       const lineFeed = markdown.indexOf("\n", at);
       const carriageReturn = markdown.indexOf("\r", at);
       const lineEnd = Math.min(
         lineFeed < 0 ? markdown.length : lineFeed,
         carriageReturn < 0 ? markdown.length : carriageReturn
       );
-      const source = stop.phase === "block" ? markdown.slice(0, lineEnd) : markdown;
+      const source =
+        stop.phase === "block"
+          ? markdown.slice(0, lineEnd)
+          : stop.typedBlocks || stop.reReadWhole
+            ? markdown
+            : markdown.slice(0, at);
       const first = read(source, { ...policy, elements: undefined }, false, false);
       if ("refusal" in first) {
         const { kind, message } = first.refusal;
@@ -366,9 +377,9 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     };
   };
 
-  /** A write given a ceiling holds each writing the serializer makes to it (`WritingBound`), and
-   *  answers a refusal of the kind `ceiling` in place of a writing that passes it. */
-  const write = (json: DocumentJSON, ceiling: number | undefined): EngineAnswer => {
+  /** The construction ceiling bounds each writing in UTF-16 units. The byte cap excludes a second
+   *  writing before its read-back; it does not replace the Go caller's check of the kept writing. */
+  const write = (json: DocumentJSON, ceiling?: number, cap?: number): EngineAnswer => {
     const engine = assembly("strict", true);
     // The tolerant rebuild every reader of another reader's document uses (./document-json.ts):
     // `Node.fromJSON` refuses attributes both readers write, such as an image's null title.
@@ -377,7 +388,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     tracer.write = trace;
     let markdown: string;
     try {
-      markdown = engine.serializeMarkdown(doc);
+      markdown = underTheCap(cap, () => engine.serializeMarkdown(doc));
     } catch (error) {
       if (error instanceof PastTheCeiling) {
         return { refusal: { message: error.message, kind: "ceiling" } };
@@ -441,7 +452,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           case "read":
             return read(request.markdown, request.policy, request.syntax === true);
           case "write":
-            return write(request.doc, request.ceiling);
+            return write(request.doc, request.ceiling, request.cap);
           case "writeAttributes":
             return writeAttributes(request.name, request.attributes);
           case "install":
