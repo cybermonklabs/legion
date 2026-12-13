@@ -586,6 +586,20 @@ These local tests start no brokers and load no historical corpus.
 SQLSTATE `42501` with source rollback after revoking anchor UPDATE, the event-id
 sequence control, every unique mutation anchor, missing/extra membership rows,
 ordering keys, per-page order and cursor corruption.
+Its separate index-catalog cases require all six anchor indexes on `pending_memberships`
+and all five active indexes on `pending_membership_entries`, valid and ready, with the
+creating migrations' canonical `pg_get_indexdef` definitions.
+The comparison preserves keys and their order, expressions, INCLUDE columns, predicates,
+declared deduplication options and operator classes as PostgreSQL prints them.
+Real index replacements test a same-name wrong table in each relation, an anchor predicate,
+and active keys, INCLUDE columns, expression, predicate, order, deduplication and a
+nondefault operator class.
+Each replacement must retain all 11 required names as valid and ready, but fail
+`membershipIndexValidity`; restoring the original must pass again.
+Each case reads its restore statement from `pg_get_indexdef` before replacing the index,
+restores it before returning and registers cleanup for failures.
+These cases replace only standalone indexes, keep primary-key constraints and membership
+rows unchanged, and run inside the smoke's existing 30-second bound.
 In the sequence control, the restricted login inserts three `launcher_credential` records
 with no event, then sends the machine terminal event INSERT, unchanged and with no `id`,
 once for each record: with the fixture's sequence USAGE, with that USAGE revoked, and with

@@ -521,8 +521,32 @@ func membershipJSONReader(t testing.TB, body any) io.Reader {
 func membershipIndexValidity(t *testing.T, db membershipQueryer) bool {
 	t.Helper()
 	var valid bool
-	err := db.QueryRow(t.Context(), `select count(*)=11 and bool_and(i.indisvalid and i.indisready)from unnest(array['pending_memberships_pkey','pending_memberships_stored_pending','pending_memberships_pending','pending_memberships_expired_stored','pending_memberships_expired_due','pending_memberships_uncomputed',
- 'pending_membership_entries_pkey','pending_membership_entries_stored_pending','pending_membership_entries_pending','pending_membership_entries_expired_stored','pending_membership_entries_expired_due'])n(name)join pg_index i on i.indexrelid=to_regclass(n.name)`).Scan(&valid)
+	// Use PostgreSQL's canonical definitions, as the production readiness check
+	// does, and bind each set to its required relation without adding constraint checks.
+	err := db.QueryRow(t.Context(), `with anchor_definitions(name,definition) as (values
+ ('pending_memberships_pkey','CREATE UNIQUE INDEX pending_memberships_pkey ON %s USING btree (record_id)'),
+ ('pending_memberships_stored_pending','CREATE INDEX pending_memberships_stored_pending ON %s USING btree (approver, created_at DESC, record_id DESC, stored_pending_from) WITH (deduplicate_items=off) WHERE (stored_pending IS NOT NULL)'),
+ ('pending_memberships_pending','CREATE INDEX pending_memberships_pending ON %s USING btree (approver, created_at DESC, record_id DESC, pending_from, pending_until) WITH (deduplicate_items=off) WHERE (pending IS NOT NULL)'),
+ ('pending_memberships_expired_stored','CREATE INDEX pending_memberships_expired_stored ON %s USING btree (approver, created_at DESC, record_id DESC) WHERE ((expired IS NOT NULL) AND lower_inf(expired))'),
+ ('pending_memberships_expired_due','CREATE INDEX pending_memberships_expired_due ON %s USING btree (approver, lower(expired)) INCLUDE (created_at, record_id) WHERE ((expired IS NOT NULL) AND (NOT lower_inf(expired)))'),
+ ('pending_memberships_uncomputed','CREATE INDEX pending_memberships_uncomputed ON %s USING btree (record_id) WHERE (NOT computed)')
+ ), anchors as (
+ select count(*)=6 and coalesce(bool_and(
+ i.indisvalid and i.indisready and i.indrelid='pending_memberships'::regclass
+ and pg_get_indexdef(i.indexrelid)=format(d.definition,format('%I.%I',n.nspname,t.relname))),false) as valid
+ from anchor_definitions d join pg_index i on i.indexrelid=to_regclass(d.name)
+ join pg_class t on t.oid=i.indrelid join pg_namespace n on n.oid=t.relnamespace
+ ), definitions(name,definition) as (values
+ ('pending_membership_entries_pkey','CREATE UNIQUE INDEX pending_membership_entries_pkey ON %s USING btree (record_id)'),
+ ('pending_membership_entries_stored_pending','CREATE INDEX pending_membership_entries_stored_pending ON %s USING btree (approver, created_at DESC, record_id DESC, stored_pending_from) WITH (deduplicate_items=off) WHERE (stored_pending IS NOT NULL)'),
+ ('pending_membership_entries_pending','CREATE INDEX pending_membership_entries_pending ON %s USING btree (approver, created_at DESC, record_id DESC, pending_from, pending_until) WITH (deduplicate_items=off) WHERE (pending IS NOT NULL)'),
+ ('pending_membership_entries_expired_stored','CREATE INDEX pending_membership_entries_expired_stored ON %s USING btree (approver, created_at DESC, record_id DESC) WHERE ((expired IS NOT NULL) AND lower_inf(expired))'),
+ ('pending_membership_entries_expired_due','CREATE INDEX pending_membership_entries_expired_due ON %s USING btree (approver, lower(expired)) INCLUDE (created_at, record_id) WHERE ((expired IS NOT NULL) AND (NOT lower_inf(expired)))')
+ ) select (select valid from anchors) and count(*)=5 and coalesce(bool_and(
+ i.indisvalid and i.indisready and i.indrelid='pending_membership_entries'::regclass
+ and pg_get_indexdef(i.indexrelid)=format(d.definition,format('%I.%I',n.nspname,t.relname))),false)
+ from definitions d join pg_index i on i.indexrelid=to_regclass(d.name)
+ join pg_class t on t.oid=i.indrelid join pg_namespace n on n.oid=t.relnamespace`).Scan(&valid)
 	return err == nil && valid
 }
 
@@ -1076,6 +1100,124 @@ create temporary table membership_smoke_anchors as table pending_memberships`)
 	if !membershipLists(t, db) {
 		t.Fatal("small source fixture disagrees before corruption")
 	}
+	t.Run("index_catalog", func(t *testing.T) {
+		if !membershipRead(t, db).complete() || !membershipIndexValidity(t, db) {
+			t.Fatal("ready smoke fixture does not have all 11 canonical indexes on their required relations")
+		}
+		t.Log("membershipIndexValidity accepted all 11 canonical indexes on the ready fixture")
+		for _, fault := range []struct {
+			name, index, relation, definition string
+		}{
+			{
+				name:       "anchor_wrong_table",
+				index:      "pending_memberships_expired_due",
+				relation:   "pending_membership_entries",
+				definition: "(approver, lower(expired)) include (created_at, record_id) where expired is not null and not lower_inf(expired)",
+			},
+			{
+				name:       "active_wrong_table",
+				index:      "pending_membership_entries_expired_due",
+				relation:   "pending_memberships",
+				definition: "(approver, lower(expired)) include (created_at, record_id) where expired is not null and not lower_inf(expired)",
+			},
+			{
+				name:       "anchor_wrong_predicate",
+				index:      "pending_memberships_uncomputed",
+				relation:   "pending_memberships",
+				definition: "(record_id) where computed",
+			},
+			{
+				name:       "active_wrong_keys",
+				index:      "pending_membership_entries_pending",
+				relation:   "pending_membership_entries",
+				definition: "(approver, created_at desc, record_id desc, pending_from) with (deduplicate_items = off) where pending is not null",
+			},
+			{
+				name:       "active_wrong_include",
+				index:      "pending_membership_entries_expired_due",
+				relation:   "pending_membership_entries",
+				definition: "(approver, lower(expired)) include (created_at) where expired is not null and not lower_inf(expired)",
+			},
+			{
+				name:       "active_wrong_expression",
+				index:      "pending_membership_entries_expired_due",
+				relation:   "pending_membership_entries",
+				definition: "(approver, upper(expired)) include (created_at, record_id) where expired is not null and not lower_inf(expired)",
+			},
+			{
+				name:       "active_wrong_predicate",
+				index:      "pending_membership_entries_expired_due",
+				relation:   "pending_membership_entries",
+				definition: "(approver, lower(expired)) include (created_at, record_id) where expired is not null and lower_inf(expired)",
+			},
+			{
+				name:       "active_wrong_order",
+				index:      "pending_membership_entries_expired_stored",
+				relation:   "pending_membership_entries",
+				definition: "(approver, created_at, record_id desc) where expired is not null and lower_inf(expired)",
+			},
+			{
+				name:       "active_wrong_dedup",
+				index:      "pending_membership_entries_stored_pending",
+				relation:   "pending_membership_entries",
+				definition: "(approver, created_at desc, record_id desc, stored_pending_from) where stored_pending is not null",
+			},
+			{
+				name:       "active_wrong_opclass",
+				index:      "pending_membership_entries_expired_stored",
+				relation:   "pending_membership_entries",
+				definition: "(approver pg_catalog.text_pattern_ops, created_at desc, record_id desc) where expired is not null and lower_inf(expired)",
+			},
+		} {
+			t.Run(fault.name, func(t *testing.T) {
+				var original, schema string
+				err := db.QueryRow(t.Context(), `select pg_get_indexdef(i.indexrelid),n.nspname
+ from pg_index i join pg_class t on t.oid=i.indrelid join pg_namespace n on n.oid=t.relnamespace
+ where i.indexrelid=to_regclass($1)`, fault.index).Scan(&original, &schema)
+				if err != nil || original == "" {
+					t.Fatalf("read smoke index restore definition (SQLSTATE=%s)", membershipSQLState(err))
+				}
+				index := pgx.Identifier{schema, fault.index}.Sanitize()
+				relation := pgx.Identifier{schema, fault.relation}.Sanitize()
+				// Only standalone indexes are replaced. The original definition comes
+				// from this database, and cleanup restores it even after a refusal.
+				restore := "drop index if exists " + index + ";" + original
+				restored := false
+				t.Cleanup(func() {
+					if restored {
+						return
+					}
+					ctx, cancel := testdb.DropContext(t)
+					defer cancel()
+					if _, err := db.Exec(ctx, restore); err != nil {
+						t.Errorf("restore smoke index %s (SQLSTATE=%s)", fault.index, membershipSQLState(err))
+					}
+				})
+				membershipSQL(t, db, "drop index "+index+";create index "+pgx.Identifier{fault.index}.Sanitize()+" on "+relation+" "+fault.definition)
+				var count int
+				var validReady, changed bool
+				err = db.QueryRow(t.Context(), `select count(*),coalesce(bool_and(i.indisvalid and i.indisready),false),
+ coalesce(bool_or(names.name=$1 and i.indrelid=to_regclass($2) and pg_get_indexdef(i.indexrelid)<>$3),false)
+ from unnest(array['pending_memberships_pkey','pending_memberships_stored_pending','pending_memberships_pending',
+ 'pending_memberships_expired_stored','pending_memberships_expired_due','pending_memberships_uncomputed',
+ 'pending_membership_entries_pkey','pending_membership_entries_stored_pending','pending_membership_entries_pending',
+ 'pending_membership_entries_expired_stored','pending_membership_entries_expired_due']) names(name)
+ join pg_index i on i.indexrelid=to_regclass(names.name)`, fault.index, relation, original).Scan(&count, &validReady, &changed)
+				if err != nil || count != 11 || !validReady || !changed {
+					t.Fatalf("index fault was not installed with all 11 names valid/ready: count=%d valid_ready=%t changed_on_target=%t (SQLSTATE=%s)", count, validReady, changed, membershipSQLState(err))
+				}
+				if membershipIndexValidity(t, db) {
+					t.Fatal("membershipIndexValidity accepted ", fault.name)
+				}
+				membershipSQL(t, db, restore)
+				restored = true
+				if !membershipIndexValidity(t, db) {
+					t.Fatal("membershipIndexValidity rejected the restored canonical indexes")
+				}
+				t.Logf("membershipIndexValidity rejected %s with count=%d valid_ready=%t changed_on_target=%t; canonical indexes restored", fault.name, count, validReady, changed)
+			})
+		}
+	})
 	for _, fault := range []string{"missing_anchor", "extra_row", "wrong_order_key"} {
 		t.Run("lists_"+fault, func(t *testing.T) {
 			t.Cleanup(func() {
