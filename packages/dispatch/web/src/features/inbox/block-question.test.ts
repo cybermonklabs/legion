@@ -30,6 +30,20 @@ describe("blockQuestionMarkdown", () => {
   test("is undefined where the document holds no such decision block", () => {
     expect(blockQuestionMarkdown(markdown, blocks, "other")).toBeUndefined();
   });
+
+  test("reads the block's range as UTF-8 bytes, so a prefix outside ASCII moves no line of it", () => {
+    const prefix = "😀 ".repeat(64);
+    const prefixed = `${prefix}\n\n${markdown}`;
+    const shift = new TextEncoder().encode(`${prefix}\n\n`).length;
+    const shifted = blocks.map((block) => ({
+      ...block,
+      from: block.from + shift,
+      to: block.to + shift,
+    }));
+    expect(blockQuestionMarkdown(prefixed, shifted, "cold-start")).toBe(
+      blockQuestionMarkdown(markdown, blocks, "cold-start")
+    );
+  });
 });
 
 describe("blockQuestionTree", () => {

@@ -4,12 +4,20 @@
  *  "**R3. Flip audit.**"), else the text of the heading it stands under, and "block" only where
  *  it has neither. Only Define's citation reads it; every other reference keeps `shortForm`. */
 
-/** One block of a document as its text read with blocks gives it: where its markdown runs. */
+/** One block of a document as its text read with blocks gives it: where its markdown runs, as a
+ *  range of UTF-8 bytes of that markdown. */
 export interface CitedBlock {
   readonly id: string;
   readonly type: string;
   readonly from: number;
   readonly to: number;
+}
+
+/** The markdown of `block`. Its range counts UTF-8 bytes, which a string index, counting UTF-16
+ *  units, matches only before the first character outside ASCII. */
+export function blockMarkdown(markdown: string, block: CitedBlock): string {
+  const bytes = new TextEncoder().encode(markdown);
+  return new TextDecoder().decode(bytes.subarray(block.from, block.to));
 }
 
 /** The typed blocks whose first paragraph opens with their own label. */
@@ -39,14 +47,13 @@ export function citationLabel(
   const cited = ordered[index];
   if (cited === undefined) return "block";
   if (LABELLED_TYPES[cited.type] === true) {
-    const own = ownLabel(markdown.slice(cited.from, cited.to));
+    const own = ownLabel(blockMarkdown(markdown, cited));
     if (own !== undefined) return own;
   }
   for (let at = index; at >= 0; at -= 1) {
     const block = ordered[at];
     if (block?.type !== "heading") continue;
-    const text = markdown
-      .slice(block.from, block.to)
+    const text = blockMarkdown(markdown, block)
       .replace(/^#+\s*/, "")
       .trim();
     if (text !== "") return text;

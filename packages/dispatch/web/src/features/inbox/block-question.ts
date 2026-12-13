@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import type { DisplayTree } from "../../api/types";
-import type { CitedBlock } from "./citation-label";
+import { blockMarkdown, type CitedBlock } from "./citation-label";
 
 /** The question of the decision block `blockId` of `markdown` as the document holds it: the
  *  block's paragraphs before its options, with the marks its writer gave them, which the ask's
@@ -15,7 +16,7 @@ export function blockQuestionMarkdown(
 ): string | undefined {
   const block = blocks.find((candidate) => candidate.id === blockId && candidate.type === "ask");
   if (block === undefined) return undefined;
-  const lines = markdown.slice(block.from, block.to).split("\n");
+  const lines = blockMarkdown(markdown, block).split("\n");
   const body = lines.slice(1);
   const end = body.findIndex((line) => line.startsWith("- ") || line.startsWith(":::"));
   const question = (end < 0 ? body : body.slice(0, end)).join("\n").trim();
@@ -55,9 +56,11 @@ export function useBlockQuestion(ask: {
     queryFn: () => api.getArtifactTextWithBlocks(artifactId ?? ""),
     queryKey: ["artifact", artifactId, "text-with-blocks"],
   }).data;
-  if (text === undefined || blockId === undefined) return undefined;
-  const tree = blockQuestionTree(text.markdown_tree, blockId);
-  if (tree === undefined) return undefined;
-  const markdown = blockQuestionMarkdown(text.markdown, text.blocks ?? [], blockId);
-  return markdown === undefined ? undefined : { markdown, tree };
+  return useMemo(() => {
+    if (text === undefined || blockId === undefined) return undefined;
+    const tree = blockQuestionTree(text.markdown_tree, blockId);
+    if (tree === undefined) return undefined;
+    const markdown = blockQuestionMarkdown(text.markdown, text.blocks ?? [], blockId);
+    return markdown === undefined ? undefined : { markdown, tree };
+  }, [text, blockId]);
 }

@@ -50,4 +50,17 @@ describe("citationLabel", () => {
     expect(citationLabel(markdown, withoutHeading, "p")).toBe("block");
     expect(citationLabel(markdown, blocksOf(), "gone")).toBe("block");
   });
+
+  test("reads each block's range as UTF-8 bytes, so a prefix outside ASCII moves no label", () => {
+    const prefix = "Größe 😀 ".repeat(8);
+    const shift = new TextEncoder().encode(`${prefix}\n\n`).length;
+    const shifted = blocksOf().map((block) => ({
+      ...block,
+      from: block.from + shift,
+      to: block.to + shift,
+    }));
+    const prefixed = `${prefix}\n\n${markdown}`;
+    expect(citationLabel(prefixed, shifted, "r3")).toBe("R3");
+    expect(citationLabel(prefixed, shifted, "c1")).toBe("Requirements");
+  });
 });
