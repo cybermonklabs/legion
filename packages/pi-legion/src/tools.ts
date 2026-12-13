@@ -1180,13 +1180,18 @@ export function createLegionTool(deps: {
         "taken that move; the same call is refused this way while Dispatch's status and the daemon's record differ. " +
         "assign_review (issue, repo, pull_request, head) records the pull request the reviewer of an issue of your tree " +
         "reviews: pull request pull_request of repo, the issue's own repository, at head, its full 40-character lower-case " +
-        "head commit as GitHub answers it. Record it before you ask that reviewer for the review. While the issue records no " +
-        "pull request of its own, its reviewer launches on that pull request at that head, and a reviewer that runs at another " +
-        "head is started again at this one when its turn ends or before the daemon hands it a task. A later assign_review of " +
-        "the issue replaces it, and a next change of the issue drops it. The daemon refuses, recording nothing, a pull request " +
-        "an issue records or links (PULL_REQUEST_RECORDED), one GitHub does not know (PULL_REQUEST_NOT_FOUND) or answers at " +
-        "another head (HEAD_NOT_CURRENT: assign the head GitHub answers), another repository (REVIEW_REPOSITORY_MISMATCH), an " +
-        "issue outside your tree (ISSUE_OUTSIDE_TREE), and a GitHub read that fails (GITHUB_UNREAD: assign it again). " +
+        "head commit as GitHub answers it. Record it before you ask that reviewer for the review. While the issue's own pull " +
+        "request is not open, its reviewer launches on that pull request at that head, and a reviewer that runs at another " +
+        "head is started again at this one when its turn ends or before the daemon hands it a task. Nothing updates an " +
+        "assignment: after each push to that pull request, assign_review its new head again; a launch at a head GitHub no " +
+        "longer answers fails, and your notice of that failure names the head GitHub answers. A later assign_review of the " +
+        "issue replaces it, and a next change of the issue drops it. The daemon refuses, recording nothing, an issue whose own " +
+        "pull request is open (OWN_PULL_REQUEST_OPEN: its reviewer reviews that one), a pull request an issue records or links " +
+        "(PULL_REQUEST_RECORDED), one GitHub does not know (PULL_REQUEST_NOT_FOUND), one from a fork (PULL_REQUEST_FROM_FORK) " +
+        "or that GitHub answers at another head (HEAD_NOT_CURRENT: assign the head GitHub answers), another repository " +
+        "(REVIEW_REPOSITORY_MISMATCH), an issue outside your tree (ISSUE_OUTSIDE_TREE), a GitHub read that fails " +
+        "(GITHUB_UNREAD: assign it again), and an issue that started another generation during that read " +
+        "(REVIEW_ASSIGNMENT_STALE: assign it again). " +
         "The controller's read_state with no field returns a summary of the daemon's whole state — the project, the pause " +
         "that stands or the last one ended, admission, how many wakes the daemon's pacing holds and when the next is due, how " +
         "many give-ups each intake consumer has open and the newest stream sequence among them, each " +
