@@ -725,8 +725,6 @@ type summary struct {
 	LoopSessions *loopSessionsSummary `json:"loop_sessions,omitempty"`
 	Live         liveSummary          `json:"live"`
 	LiveBytes    int64                `json:"live_bytes"`
-	// Metrics is Dispatch's /metrics over the window: the Pools and admission table.
-	Metrics metricsSummary `json:"metrics"`
 	// Recovery measures the step after the schedule's last drop. It is absent without a drop.
 	Recovery *recoverySummary `json:"recovery,omitempty"`
 	// LiveReconnects is nil without -live-resume, Restart without -restart-at and
@@ -1690,7 +1688,6 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			sum.Resources.DispatchCPUSPerOp = nil
 		}
 	}
-	sum.Metrics = summarizeMetrics(ss, sum.Requests.Answered+sum.Events.Answered)
 	if len(cfg.schedule) >= 2 {
 		sum.Recovery = computeRecovery(cfg.schedule, st.winStart, st.winEnd, reqs, ws, commits, cfg.recoveryRefP99)
 	}

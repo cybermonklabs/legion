@@ -413,7 +413,7 @@ func TestSummarizeResourcesTakesNATSRatesFromTheReadsThatWorked(t *testing.T) {
 // are the sampler's own cadence's, as they were on the wall clock.
 func TestSamplerMarksNoReadThatFailedOnceTheStepEnded(t *testing.T) {
 	const run = 7 * time.Second
-	down := endpoints{pprof: "http://127.0.0.1:1", metrics: "http://127.0.0.1:1", natsMon: "http://127.0.0.1:1", pg: unreachablePG, pids: map[string]int{}}
+	down := endpoints{dispatch: "http://127.0.0.1:1", pprof: "http://127.0.0.1:1", natsMon: "http://127.0.0.1:1", pg: unreachablePG, pids: map[string]int{}}
 	start := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
 
