@@ -4,6 +4,7 @@ import { waitFor } from "@testing-library/react";
 
 import {
   READING_MATH_LINE,
+  READING_MATH_LINE_WORDS,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
   READING_MATH_TREE,
@@ -15,7 +16,7 @@ import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-vie
 beforeAll(warmMarkdownRenderer);
 
 for (const [nodeType, quote] of [
-  ["native-math", "Compare x^2 first."],
+  ["native-math", READING_MATH_LINE_WORDS],
   ["literal-text", READING_MATH_LINE],
 ] as const) {
   test(`anchor-quote: the opened thread record shows the ${nodeType} quote as characters`, async () => {

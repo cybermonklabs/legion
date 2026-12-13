@@ -87,9 +87,9 @@ test("agent-message-issue-option: an open issue's option shows its key and title
     expect(within(panel).queryAllByRole("option")).toHaveLength(0);
     await act(async () => issues.resolve([mathIssue]));
     const option = await within(panel).findByRole("option", {
-      name: "CORE-1 · Compare $x^2$ first.",
+      name: `CORE-1 · ${READING_MATH_LINE}`,
     });
-    expect(option.textContent).toBe("CORE-1 · Compare $x^2$ first.");
+    expect(option.textContent).toBe(`CORE-1 · ${READING_MATH_LINE}`);
     expect(within(panel).queryByText("Loading issues…")).toBeNull();
   } finally {
     picker.unmount();
@@ -105,12 +105,12 @@ test("agent-message-issue-option: with no issue picked the trigger reads No issu
     expect(picker.trigger.textContent).toBe("Issue: No issue");
     await user.click(picker.trigger);
     const panel = panelOf(picker.trigger);
-    await within(panel).findByRole("option", { name: "CORE-1 · Compare $x^2$ first." });
+    await within(panel).findByRole("option", { name: `CORE-1 · ${READING_MATH_LINE}` });
     expect(
       within(panel)
         .getAllByRole("option")
         .map((option) => option.querySelector("span + span")?.textContent)
-    ).toEqual(["No issue", "CORE-1 · Compare $x^2$ first."]);
+    ).toEqual(["No issue", `CORE-1 · ${READING_MATH_LINE}`]);
     expect(picker.trigger.textContent).toBe("Issue: No issue");
   } finally {
     picker.unmount();
@@ -127,7 +127,7 @@ test("agent-message-issue-option: a picked issue's trigger shows its key alone, 
     expect(picker.trigger.textContent).toBe("Issue: CORE-1");
     await user.click(picker.trigger);
     const option = await within(panelOf(picker.trigger)).findByRole("option", {
-      name: "CORE-1 · Compare $x^2$ first.",
+      name: `CORE-1 · ${READING_MATH_LINE}`,
     });
     expect(option).toHaveAttribute("aria-selected", "true");
     expect(picker.trigger.textContent).toBe("Issue: CORE-1");
@@ -148,7 +148,7 @@ test("agent-message-issue-option: a picked issue the open list no longer holds r
     expect(await within(panel).findByRole("option", { name: "CORE-3 (closed)" })).toBeDefined();
     expect(picker.trigger.textContent).toBe("Issue: CORE-3 (closed)");
     expect(
-      within(panel).getByRole("option", { name: "CORE-1 · Compare $x^2$ first." })
+      within(panel).getByRole("option", { name: `CORE-1 · ${READING_MATH_LINE}` })
     ).toBeDefined();
   } finally {
     picker.unmount();

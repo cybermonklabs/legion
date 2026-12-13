@@ -1,19 +1,21 @@
-import { expect, mock, spyOn, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { beforeEngineDraw } from "../../__tests__/display-trees";
 import { precedes } from "../../__tests__/document-order";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import {
   READING_MATH_LINE,
+  READING_MATH_LINE_WORDS,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
   READING_MATH_TREE,
 } from "../../__tests__/reading-math";
 import type { DecisionEntry, DisplayTree } from "../../api/types";
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { fromEntry } from "./adapters";
 import {
@@ -322,19 +324,15 @@ test("a statement's link reads its words in the grammar the server read them in"
 // link is that first line as written.
 test("decision-statement-line: a statement link holds its first line's inline source and its written line before projection", async () => {
   await warmMarkdownRenderer();
-  const engine = loadedEngine();
-  if (engine === undefined) throw new Error("the Markdown engine did not load");
   const href = "/issues/CORE-1/spec#b-p1";
   for (const [tree, expected] of [
-    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE],
   ] as const) {
     const pending: string[] = [];
-    const ownDraw = engine.draw;
-    const draw = spyOn(engine, "draw").mockImplementation((...args) => {
+    const draw = beforeEngineDraw(() => {
       const link = document.querySelector(`a[href="${href}"]`);
       if (link !== null) pending.push(link.textContent ?? "");
-      return ownDraw.apply(engine, args);
     });
     let unmount: (() => void) | undefined;
     try {

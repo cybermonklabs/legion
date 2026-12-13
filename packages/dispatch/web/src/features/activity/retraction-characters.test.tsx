@@ -31,10 +31,7 @@ for (const oneLine of [false, true]) {
         activityDescription(event),
         `retracted the result of check c1 at abc123: ${READING_MATH_TEXT}`,
       ],
-      [
-        eventDescription(event),
-        `Check c1's result at abc123 was retracted: ${READING_MATH_TEXT}`,
-      ],
+      [eventDescription(event), `Check c1's result at abc123 was retracted: ${READING_MATH_TEXT}`],
     ] as const) {
       const view = render(<SentenceParts oneLine={oneLine} parts={parts} />);
       try {

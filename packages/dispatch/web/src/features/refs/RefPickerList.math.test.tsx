@@ -7,7 +7,10 @@ import { renderWithQueries as render } from "../../__tests__/query-provider";
 import {
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
+  READING_MATH_TEXT_WORDS,
   READING_MATH_TREE,
+  READING_MATH_WORDS,
+  READING_MATH_WRITTEN_WORDS,
 } from "../../__tests__/reading-math";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { RefRowLabel } from "./RefPickerList";
@@ -23,20 +26,14 @@ afterEach(cleanup);
 // included; once the projection answers, each formula of a stored tree reads as its source.
 test("ref-picker-row-label: a block's row shows its label as written until the engine answers, then each formula's source among its words", async () => {
   for (const [tree, words] of [
-    [
-      READING_MATH_TREE,
-      "Compare x^2 first. \\frac{a}{b} \\begin{equation}x=y\\end{equation} \\sqrt{y}",
-    ],
-    [
-      READING_MATH_TEXT_TREE,
-      "Compare $x^2$ first. $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ \\sqrt{y}",
-    ],
+    [READING_MATH_TREE, READING_MATH_WORDS],
+    [READING_MATH_TEXT_TREE, READING_MATH_TEXT_WORDS],
   ] as const) {
     const row: RefPickerRow = {
       detail: "CORE-1",
       id: "ref-picker-block-block-1",
       kind: "comment-block",
-      label: READING_MATH_TEXT.replace(/\s+/gu, " ").trim(),
+      label: READING_MATH_WRITTEN_WORDS,
       prose: { markdown: READING_MATH_TEXT, source: undefined, tree },
       reference: "dispatch://CORE-1/comment/comment-1#b-block-1",
     };
@@ -54,9 +51,7 @@ test("ref-picker-row-label: a block's row shows its label as written until the e
     try {
       expect(await screen.findByText(words)).toBeDefined();
       expect(screen.getByTestId("row-label").textContent).toBe(words);
-      expect(drawn).toEqual([
-        "Compare $x^2$ first. $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ ```math \\sqrt{y} ```",
-      ]);
+      expect(drawn).toEqual([READING_MATH_WRITTEN_WORDS]);
     } finally {
       view.unmount();
     }

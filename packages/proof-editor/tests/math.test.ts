@@ -509,6 +509,59 @@ test("Markdown paints retain settled math and redraw only changed or cancelled f
   });
 });
 
+test("drawMath gives compact equation tags bounded non-scrolling inline boxes", async () => {
+  await withDomWindow(async (window) => {
+    window.document.insertBefore(
+      window.document.implementation.createDocumentType("html", "", ""),
+      window.document.documentElement
+    );
+    const style = window.document.createElement("style");
+    style.textContent = readFileSync(new URL("../src/math-katex.css", import.meta.url), "utf8");
+    window.document.head.append(style);
+    const root = window.document.createElement("div");
+    window.document.body.append(root);
+    for (const source of [
+      String.raw`\begin{equation}x=y\tag{\kern-8em z}\end{equation}`,
+      String.raw`\begin{equation}x=y\tag{\rule{20em}{0.5em}\rule{20em}{0.5em}\rule{20em}{0.5em}}\end{equation}`,
+    ]) {
+      root.innerHTML =
+        '<span data-math="inline" data-math-display><span data-math-source></span></span>';
+      const written = root.querySelector("[data-math-source]");
+      if (written === null) throw new Error("missing math source");
+      written.textContent = source;
+      const stop = drawMath(root as unknown as HTMLElement);
+      try {
+        await formulasDrawn();
+        expect(root.querySelector("[data-math]")?.getAttribute("data-math-state")).toBe("ready");
+        expect(root.querySelector("[data-math-error]")).toBeNull();
+        expect(root.querySelector("[data-math-preview]")?.getAttribute("title")).toBe(source);
+        const tag = root.querySelector(".katex-html > .tag");
+        if (tag === null) throw new Error("missing equation tag");
+        const drawn = window.getComputedStyle(tag);
+        expect({
+          boxSizing: drawn.boxSizing,
+          display: drawn.display,
+          maxWidth: drawn.maxWidth,
+          overflow: drawn.overflow,
+          position: drawn.position,
+          textOverflow: drawn.textOverflow,
+          whiteSpace: drawn.whiteSpace,
+        }).toEqual({
+          boxSizing: "border-box",
+          display: "inline-block",
+          maxWidth: "100%",
+          overflow: "clip",
+          position: "relative",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+        });
+      } finally {
+        stop();
+      }
+    }
+  });
+});
+
 test("failed inline math lookahead grows linearly and leaves later formulas readable", async () => {
   const engine = await createHeadlessProof({ blockSchema: stagedSchema });
   const full = 10_000;

@@ -115,6 +115,12 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 		pc.Set(readMathKey, reader.math == mathOn)
 	}
 	pc.Set(keepMathCodeKey, reader.keepMathCode)
+	if reader.cut {
+		pc.Set(cutReadKey, true)
+	}
+	if reader.cutCreating {
+		pc.Set(cutMathKey, true)
+	}
 	pc.Set(writeBudgetKey, budget)
 	return pc, budget.elements.countParse(pc, server)
 }
@@ -387,10 +393,14 @@ func (p fenceClosure) Open(parent ast.Node, reader gmtext.Reader, pc parser.Cont
 	node, state := p.BlockParser.Open(parent, reader, pc)
 	if node != nil {
 		node.SetAttribute(fenceIndentAttr, indent)
-		if formulaAllowed && pc.Get(keepMathCodeKey) != true {
-			if fence, ok := node.(*ast.FencedCodeBlock); ok && string(fence.Language(reader.Source())) == "math" {
+		formula := formulaAllowed && pc.Get(keepMathCodeKey) != true
+		asCode := !formulaAllowed && pc.Get(cutMathKey) == true && readsMath(pc)
+		if fence, ok := node.(*ast.FencedCodeBlock); ok && (formula || asCode) && string(fence.Language(reader.Source())) == "math" {
+			if formula {
 				node.SetAttribute(mathFenceAttr, true)
 				reader.(*lastLineColumns).splitNext = true
+			} else {
+				node.SetAttribute(mathFenceAsCodeAttr, true)
 			}
 		}
 	}
@@ -441,6 +451,19 @@ func (p fenceClosure) Continue(node ast.Node, reader gmtext.Reader, pc parser.Co
 	}
 	node.Lines().Set(last, code)
 	return state
+}
+
+// Close marks a fence whose language is math that no closing fence closed in a cut read on a
+// build that creates math (mathFenceAsCodeAttr), in every grammar.
+func (p fenceClosure) Close(node ast.Node, reader gmtext.Reader, pc parser.Context) {
+	p.BlockParser.Close(node, reader, pc)
+	if pc.Get(cutMathKey) == true {
+		if fence, ok := node.(*ast.FencedCodeBlock); ok && string(fence.Language(reader.Source())) == "math" {
+			if _, closed := node.Attribute(fenceClosedAttr); !closed {
+				node.SetAttribute(mathFenceAsCodeAttr, true)
+			}
+		}
+	}
 }
 
 // codeColumns is goldmark's indented code parser measuring a blank line's indentation from the

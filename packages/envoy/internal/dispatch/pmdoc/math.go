@@ -61,6 +61,15 @@ var keepMathCodeKey = parser.NewContextKey()
 var dollarLineKey = parser.NewContextKey()
 var mathTextRangesKey = parser.NewContextKey()
 
+// cutReadKey marks a cut read (DisplayGrammar.Cut), on every build: a formula on its last line
+// may be one the cut left open (dollarLine). A cut read in the base grammar reads no formula.
+var cutReadKey = parser.NewContextKey()
+
+// cutMathKey marks a cut read on a build that creates math (DisplayGrammar.Cut): that build's
+// dashboard draws each code block whose language is math as a formula, so the read answers a
+// math-language fence the cut leaves open as code with no language (mathFenceAsCodeAttr).
+var cutMathKey = parser.NewContextKey()
+
 // mathAllowedAt keeps the base reading throughout a block a cut left open,
 // including dollars in its source that would otherwise become inline formulas.
 func mathAllowedAt(reader gmtext.Reader, pc parser.Context) bool {
@@ -130,10 +139,17 @@ func unclosedMathRanges(root ast.Node, source []byte) []textRange {
 // reaching that group's end: the remaining scan is the earlier try's. A successful try consumes
 // its groups, so later tries cannot reach their ends. These stops keep nested failed tries linear
 // without hiding formulas such as `$\text{$x$}`.
+//
+// On the last line of a cut read's text (cut), the cut may have taken the rest of the line. A try
+// whose verdict the rest could change - its closer would lie past the cut, or it passes a `\text{`
+// whose group the cut left open, which could close past the cut and hold its dollars - fails, and
+// so does every later try on the piece (uncertain): in the uncut text that try's formula may hold
+// them. A closer that ends the text still closes, since a text that ends there reads the same.
 type dollarLine struct {
 	parent         ast.Node
 	from, to, stop int
 	indexed        bool
+	cut, uncertain bool
 	held           map[int]int
 	passed         map[int]struct{}
 }
@@ -142,6 +158,11 @@ type dollarLine struct {
 var textGroupOpener = []byte(`\text{`)
 
 var mathFenceAttr = []byte("pmdoc-math-fence")
+
+// mathFenceAsCodeAttr marks a fence whose language is math that a cut read leaves open, or reads
+// inside a math form the cut leaves open. It is answered as code with no language, as a creating
+// dashboard draws every code block whose language is math as a formula.
+var mathFenceAsCodeAttr = []byte("pmdoc-math-fence-as-code")
 
 // mathMarksAttr is the math_inline element's surrounding marks in Yjs. Inline leaves keep
 // their existing unmarked encoding; raw formula children are always unmarked text.
@@ -372,7 +393,10 @@ func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.C
 	// Goldmark ends a paragraph's line only at an LF, so the try's line ends at its first CR too:
 	// neither the closing dollar nor a held text group is read past it, and a try after that CR
 	// reads a piece of its own (dollarLineOf).
-	tries := dollarLineOf(pc, parent, line, segment)
+	tries := dollarLineOf(pc, parent, reader.Source(), line, segment)
+	if tries.uncertain {
+		return nil
+	}
 	line = line[:len(line)-(segment.Stop-tries.to)]
 	// A `$` written as a backslash escape is text, as one written as a character reference is,
 	// and keeps no following `$` from opening a formula, as Pandoc reads it: `a\$$y$` is the text
@@ -411,7 +435,7 @@ func followsFormula(parent ast.Node) bool {
 // dollarLineOf is the piece of the physical line that holds this opener: an earlier try's, or one
 // read from this opener, whose end is the line's first CR after it or the line's end. A piece read
 // here holds no held-group indexes yet (index).
-func dollarLineOf(pc parser.Context, parent ast.Node, line []byte, segment gmtext.Segment) *dollarLine {
+func dollarLineOf(pc parser.Context, parent ast.Node, source, line []byte, segment gmtext.Segment) *dollarLine {
 	tries, _ := pc.Get(dollarLineKey).(*dollarLine)
 	if tries != nil && tries.parent == parent && tries.stop == segment.Stop &&
 		segment.Start >= tries.from && segment.Start <= tries.to {
@@ -424,6 +448,8 @@ func dollarLineOf(pc parser.Context, parent ast.Node, line []byte, segment gmtex
 	tries.parent, tries.from, tries.to, tries.stop = parent, segment.Start, segment.Stop, segment.Stop
 	tries.indexed, tries.held = false, nil
 	clear(tries.passed)
+	tries.uncertain = false
+	tries.cut = pc.Get(cutReadKey) == true && bytes.IndexAny(source[segment.Start:], "\r\n") < 0
 	if cr := bytes.IndexByte(line, '\r'); cr >= 0 {
 		tries.to -= len(line) - cr
 	}
@@ -465,6 +491,10 @@ func closingDollar(tries *dollarLine, text []byte, at int) int {
 				tries.pass(close)
 				end = close - at
 			} else {
+				if tries.cut && bytes.HasPrefix(text[end:], textGroupOpener) {
+					tries.uncertain = true
+					return -1
+				}
 				end += 2
 			}
 		case '}':
@@ -477,6 +507,7 @@ func closingDollar(tries *dollarLine, text []byte, at int) int {
 		}
 	}
 	if end >= len(text) {
+		tries.uncertain = tries.cut
 		return -1
 	}
 	previous, _ := utf8.DecodeLastRune(text[:end])

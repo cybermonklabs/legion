@@ -1377,6 +1377,7 @@ go_test(
         "lostedit_test.go",
         "maintenance_test.go",
         "markdown_round_trip_test.go",
+        "math_cuts_test.go",
         "merge_bot_groups_test.go",
         "merge_bot_rank_test.go",
         "merge_bot_shadow_checks_test.go",

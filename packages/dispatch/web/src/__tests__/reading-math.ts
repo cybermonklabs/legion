@@ -137,3 +137,24 @@ export const READING_MATH_SOURCES = Object.freeze({
   "inline-formula": Object.freeze([inlineFormula]),
   "math-fence": Object.freeze([mathFence]),
 });
+
+export const READING_MATH_LINE_WORDS = READING_MATH_LINE.replace(
+  `$${inlineFormula}$`,
+  inlineFormula
+);
+export const READING_MATH_LINE_TEXT_WORDS = READING_MATH_LINE;
+export const READING_MATH_WORDS = [
+  READING_MATH_LINE_WORDS,
+  ...READING_MATH_SOURCES["display-formula"],
+  ...READING_MATH_SOURCES["math-fence"],
+].join(" ");
+export const READING_MATH_TEXT_WORDS = [
+  READING_MATH_LINE_TEXT_WORDS,
+  ...READING_MATH_SOURCES["display-formula"].map((source) => `$$ ${source} $$`),
+  ...READING_MATH_SOURCES["math-fence"],
+].join(" ");
+export const READING_MATH_CLOSED_QUOTE = READING_MATH_LINE.replace(
+  `$${inlineFormula}$`,
+  ` ${inlineFormula} `
+);
+export const READING_MATH_WRITTEN_WORDS = READING_MATH_TEXT.replace(/\s+/gu, " ").trim();

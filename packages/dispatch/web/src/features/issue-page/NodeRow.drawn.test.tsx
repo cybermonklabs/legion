@@ -17,6 +17,7 @@ import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import {
   READING_MATH_LINE,
+  READING_MATH_LINE_WORDS,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
   READING_MATH_TREE,
@@ -1013,7 +1014,7 @@ test("a folded branch's line reads a reference as its target's name, and as its 
 
 test("node-row-first-line: a folded line holds the inline source and none of the later blocks", async () => {
   for (const [tree, expected] of [
-    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE],
   ] as const) {
     const view = renderRow(
@@ -1033,7 +1034,7 @@ test("node-row-first-line: a folded line holds the inline source and none of the
 
 test("node-row-chip: a block chip holds its first paragraph's inline source without the later blocks", async () => {
   for (const [tree, expected] of [
-    [READING_MATH_TREE, "Needs Compare x^2 first."],
+    [READING_MATH_TREE, `Needs ${READING_MATH_LINE_WORDS}`],
     [READING_MATH_TEXT_TREE, `Needs ${READING_MATH_LINE}`],
   ] as const) {
     const chips: NodeChip[] = [
@@ -1578,7 +1579,7 @@ test("a parent line is its parent's projected first line, a reference in it read
 
 test("node-row-parent-line: a parent's first paragraph holds the inline source and excludes later blocks", async () => {
   for (const [tree, expected] of [
-    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE],
   ] as const) {
     const view = renderRow(
@@ -2576,7 +2577,6 @@ test("the read's names are named as chips once per answer, not once per row", as
           <ReferenceNamesProvider>
             <Named published={published}>
               {Array.from({ length: 20 }, (_unused, at) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: twenty rows of one text.
                 <RowText key={at} markdown={text} tree={readingOf(text)} />
               ))}
             </Named>

@@ -5,10 +5,12 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { displayTree } from "../../__tests__/display-trees";
+import { beforeEngineDraw, displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import {
+  READING_MATH_CLOSED_QUOTE,
   READING_MATH_LINE,
+  READING_MATH_LINE_WORDS,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
   READING_MATH_TREE,
@@ -46,7 +48,7 @@ import {
 } from "../../theme/shell-classes";
 import { DecisionCard } from "../margin/DecisionCard";
 import type { DecisionMarginItem } from "../margin/useMarginItems";
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
@@ -807,8 +809,6 @@ test("the Change quotes its block's plain-text projection and anchors to the doc
 // the display formula and the fence are blocks after it. Until the projection answers, the quote
 // is that block's words as the document holds them, which hold a formula's source.
 test("decision-change-quote: a Change quotes the first block's inline source without the later blocks", async () => {
-  const engine = loadedEngine();
-  if (engine === undefined) throw new Error("the Markdown engine did not load");
   const text = decisionText("d1", READING_MATH_TEXT);
   const parsed = displayTree(text);
   const block = (parsed?.content as DisplayTree[] | undefined)?.[0];
@@ -816,7 +816,7 @@ test("decision-change-quote: a Change quotes the first block's inline source wit
     throw new Error("the engine read the decision's text as no decision block");
   }
   for (const [tree, expected, before] of [
-    [READING_MATH_TREE, "Compare x^2 first.", "Compare  x^2  first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS, READING_MATH_CLOSED_QUOTE],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE, READING_MATH_LINE],
   ] as const) {
     // The server's reading of the decision: its one `decision` block, holding the reading of the
@@ -827,11 +827,9 @@ test("decision-change-quote: a Change quotes the first block's inline source wit
       text_tree: { ...parsed, content: [{ ...block, content: tree.content }] },
     };
     const pending: string[] = [];
-    const ownDraw = engine.draw;
-    const draw = spyOn(engine, "draw").mockImplementation((...args) => {
+    const draw = beforeEngineDraw(() => {
       const quote = document.querySelector('[data-testid="decision-quote"]');
       if (quote !== null) pending.push(quote.textContent ?? "");
-      return ownDraw.apply(engine, args);
     });
     let unmount: (() => void) | undefined;
     try {

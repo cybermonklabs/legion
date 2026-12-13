@@ -10,8 +10,10 @@ import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import {
+  READING_MATH_CLOSED_QUOTE,
   READING_MATH_LINE,
   READING_MATH_LINE_TREE,
+  READING_MATH_LINE_WORDS,
   READING_MATH_TEXT_TREE,
 } from "../../__tests__/reading-math";
 import { MentionComposer } from "./MentionComposer";
@@ -22,7 +24,7 @@ beforeAll(async () => {
 });
 
 for (const [nodeType, tree, expected] of [
-  ["native-math", READING_MATH_LINE_TREE, "Compare x^2 first."],
+  ["native-math", READING_MATH_LINE_TREE, READING_MATH_LINE_WORDS],
   ["literal-text", READING_MATH_TEXT_TREE, READING_MATH_LINE],
 ] as const) {
   test(`anchor-quote: the composer shows the ${nodeType} selection quote as characters`, () => {
@@ -57,7 +59,8 @@ for (const [nodeType, tree, expected] of [
   test(`anchor-quote: the closed composer shows the ${nodeType} selection quote as characters`, () => {
     const doc = documentFromJSON(schema, tree);
     const anchor = quoteAnchor(doc, 1, 21);
-    const closedExpected = nodeType === "native-math" ? "Compare  x^2  first." : READING_MATH_LINE;
+    const closedExpected =
+      nodeType === "native-math" ? READING_MATH_CLOSED_QUOTE : READING_MATH_LINE;
     expect(anchor).toEqual({ occurrence: 0, quote: closedExpected });
     if (anchor === undefined) throw new Error("The selection produced no anchor quote.");
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

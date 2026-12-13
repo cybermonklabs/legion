@@ -4,7 +4,8 @@
  * `maxSize` does not cap, so an author could otherwise draw over the words around a formula.
  *
  * An inline formula's preview stays an inline element. KaTeX breaks it only between its `.base`
- * pieces, at top-level relations or operators; a one-line preview keeps its own clamp. A piece
+ * pieces, at top-level relations or operators; a compact display's `.tag` is a sibling piece,
+ * so it needs the same clip. A one-line preview keeps its own clamp. A piece
  * wider than its column is cut with an ellipsis, and the preview's title holds its whole source.
  * Each piece is an inline block and clips with `overflow: clip`, which keeps its baseline on its
  * last line, where `hidden` would move it to the block's bottom edge. A piece is the containing
@@ -26,7 +27,8 @@
  * and an equation number follows the formula a quad after it, as TeX sets one beside its
  * equation, where KaTeX would stand it at the far end of a box as wide as the column.
  */
-[data-math="inline"] > [data-math-preview] .base {
+[data-math="inline"] > [data-math-preview] .base,
+[data-math="inline"] > [data-math-preview] > .katex-display > .katex > .katex-html > .tag {
   position: relative;
   box-sizing: border-box;
   max-width: 100%;
@@ -51,8 +53,9 @@
 }
 
 [data-math="inline"] > [data-math-preview] > .katex-display > .katex > .katex-html > .tag {
-  position: static;
-  margin-inline-start: 1em;
+  display: inline-block;
+  white-space: nowrap;
+  margin-inline-start: calc(1em - 1px);
 }
 
 [data-math="block"] > [data-math-preview]:not([hidden]) {

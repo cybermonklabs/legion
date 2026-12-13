@@ -236,18 +236,32 @@ func TestEveryHeadCutOfDispatchTextIsListed(t *testing.T) {
 	}
 }
 
-func TestMathReadingHeadsKeepOnlyWholeBlockFormulas(t *testing.T) {
-	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
-	defer pmdoc.CreateStagedForTest()()
-	raw, err := os.ReadFile("../pmdoc/testdata/corpus/math-reading-walk.md")
+// mathCorpusBlocks is the blocks of the pmdoc corpus entry name, split at its blank lines.
+func mathCorpusBlocks(t *testing.T, name string) []string {
+	t.Helper()
+	raw, err := os.ReadFile("../pmdoc/testdata/corpus/" + name + ".md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	whole := string(raw)
-	blocks := strings.Split(strings.TrimSuffix(whole, "\n"), "\n\n")
+	return strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n\n")
+}
+
+// mathReadingBlocks is the walk's four blocks: the inline line, the two display formulas and the
+// fence.
+func mathReadingBlocks(t *testing.T) []string {
+	t.Helper()
+	blocks := mathCorpusBlocks(t, "math-reading-walk")
 	if len(blocks) != 4 {
 		t.Fatalf("math reading corpus has %d blocks, want four", len(blocks))
 	}
+	return blocks
+}
+
+func TestMathReadingHeadsKeepOnlyWholeBlockFormulas(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer pmdoc.CreateStagedForTest()()
+	blocks := mathReadingBlocks(t)
+	whole := strings.Join(blocks, "\n\n") + "\n"
 	line := blocks[0]
 	inlineSource := line[strings.IndexByte(line, '$')+1 : strings.LastIndexByte(line, '$')]
 	for _, head := range []struct {
@@ -287,6 +301,14 @@ func TestMathReadingHeadsKeepOnlyWholeBlockFormulas(t *testing.T) {
 					cut := head.cut(body)
 					base := pmdoc.DisplayRenderingGrammar(false).ReadForDisplay(cut, pmdoc.DisplayBody)
 					created := pmdoc.DisplayGrammarNow().Cut().ReadForDisplay(cut, pmdoc.DisplayBody)
+					if form.name == "fence" && !complete {
+						pmdoc.Walk(base, func(node *pmdoc.Node) bool {
+							if code, ok := node.Attrs.Core.(pmdoc.CodeBlockAttrs); ok && code.Language.Or("") == "math" {
+								node.Attrs.Core = pmdoc.CodeBlockAttrs{Language: pmdoc.Null[string]()}
+							}
+							return true
+						})
+					}
 					var formulas []string
 					pmdoc.Walk(created, func(node *pmdoc.Node) bool {
 						if node.Type == "math_block" || node.Type == "math_inline" {
@@ -326,14 +348,7 @@ func TestMathReadingHeadsKeepOnlyWholeBlockFormulas(t *testing.T) {
 func TestMathDocumentAndCommentExcerptsKeepTheirOwnBounds(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	defer pmdoc.CreateStagedForTest()()
-	raw, err := os.ReadFile("../pmdoc/testdata/corpus/math-reading-walk.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	blocks := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n\n")
-	if len(blocks) != 4 {
-		t.Fatalf("math reading corpus has %d blocks, want four", len(blocks))
-	}
+	blocks := mathReadingBlocks(t)
 	for _, block := range blocks[1:] {
 		source := strings.Split(block, "\n")[1]
 		doc, err := pmdoc.Parse(block)
@@ -385,5 +400,88 @@ func TestMathDocumentAndCommentExcerptsKeepTheirOwnBounds(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// mathFormulas is the source of each formula tree draws, in order.
+func mathFormulas(tree *pmdoc.Node) []string {
+	var formulas []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "math_inline" || node.Type == "math_block" {
+			formulas = append(formulas, pmdoc.MathSource(node))
+		}
+		return true
+	})
+	return formulas
+}
+
+// TestMathReadingHeadsNeverDrawInsideAnInlineSource cuts, by each head heads.go cuts, the walk's
+// line and each corpus dollar try that is one formula whose source holds other dollars, after each
+// byte of its formula: each cut that leaves the formula open reads as the ordinary tree, so no head
+// draws a formula from inside a source, and the cut after its closing dollar draws it whole on a
+// build that creates math. A build that creates none reads every cut as the ordinary tree.
+func TestMathReadingHeadsNeverDrawInsideAnInlineSource(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	lines := []string{mathReadingBlocks(t)[0]}
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		for _, line := range mathCorpusBlocks(t, "math-dollar-tries") {
+			formula := line[1 : len(line)-1]
+			read := pmdoc.DisplayGrammarNow().ReadForDisplay(line, pmdoc.DisplayBody)
+			if !strings.Contains(line, "\n") && strings.Contains(formula, "$") && slices.Equal(mathFormulas(read), []string{formula}) {
+				lines = append(lines, line)
+			}
+		}
+	}()
+	if len(lines) == 1 {
+		t.Fatal("the corpus holds no line that is one formula whose source holds dollars")
+	}
+	for _, creating := range []bool{false, true} {
+		func() {
+			if creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			for _, head := range []struct {
+				row      string
+				bound    int
+				ellipsis string
+				cut      func(string) string
+			}{
+				{"inbox-thread-title", firstLineRunes, "…", func(body string) string { line, _ := FirstLine(body, text.Origins{}); return line }},
+				{"person-node-title", 240, "…", func(body string) string { line, _ := FirstLineWithin(body, text.Origins{}, 240); return line }},
+				{"item-match-first-line", firstLineRunes, "…", func(body string) string { return firstLineOfPiece(body, text.Origins{}) }},
+				{"referenced-by-excerpt", excerptRunes, "", func(body string) string { return itemExcerpt(body, text.Origins{}) }},
+				{"referenced-by-excerpt", BlockExcerptRunes, "", func(body string) string { return BlockExcerpt(body, text.Origins{}) }},
+				{"referenced-by-excerpt", BlockExcerptRunes, "", func(body string) string { return findingExcerpt(body, text.Origins{}) }},
+			} {
+				for index, line := range lines {
+					t.Run(fmt.Sprintf("%s: %d-rune cut after each byte of corpus line %d creating=%t", head.row, head.bound, index, creating), func(t *testing.T) {
+						open, close := strings.IndexByte(line, '$'), strings.LastIndexByte(line, '$')
+						formula := line[open+1 : close]
+						keep := head.bound - len([]rune(head.ellipsis))
+						for end := open + 1; end <= close+1; end++ {
+							before := strings.Repeat("z", keep-end-1) + " "
+							cut := head.cut(before + line + strings.Repeat(" tail", head.bound))
+							if want := before + line[:end] + head.ellipsis; cut != want {
+								t.Fatalf("head = %q, want the byte cut %q", cut, want)
+							}
+							tree := pmdoc.DisplayGrammarNow().Cut().ReadForDisplay(cut, pmdoc.DisplayBody)
+							formulas := mathFormulas(tree)
+							if creating && end > close {
+								if !slices.Equal(formulas, []string{formula}) {
+									t.Fatalf("cut %q holds the formula whole and draws %q, want %q", cut, formulas, formula)
+								}
+								continue
+							}
+							if base := pmdoc.DisplayRenderingGrammar(false).ReadForDisplay(cut, pmdoc.DisplayBody); len(formulas) != 0 || !tree.Equal(base) {
+								got, _ := tree.JSON()
+								want, _ := base.JSON()
+								t.Fatalf("cut %q draws %q: %s, want the ordinary tree %s", cut, formulas, got, want)
+							}
+						}
+					})
+				}
+			}
+		}()
 	}
 }

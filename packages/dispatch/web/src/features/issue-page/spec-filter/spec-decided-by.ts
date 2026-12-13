@@ -486,6 +486,14 @@ function decisionOf(
   };
 }
 
+function holdsFormula(tree: DisplayTree): boolean {
+  return (
+    tree.type === "math_inline" ||
+    tree.type === "math_block" ||
+    (Array.isArray(tree.content) && tree.content.some(holdsFormula))
+  );
+}
+
 /** A person's answer to `ask` as the column draws it: the first sentence of the words it opens
  *  with (`firstBlockWordsRaw`) with each reference named, or the options they chose where they
  *  wrote none (R5), with the whole answer as stored wherever it is not what the quote draws, and
@@ -499,12 +507,14 @@ function answerDecision(
   // The quote reads the words the answer opens with (`firstBlockWordsRaw`), as the Contents entry
   // reads a comment's. A link the person wrote reads as its words and a mark as nothing, so the
   // quote is their words and none of the markdown they were stored in. Each reference is named
-  // after the sentence is cut, so a name that opens with a label ("R2.") ends none of it. The
-  // words come from the server's reading where the read sent one, since only that reading knows
-  // whether the server stored `$...$` as a formula; the page's parse of the stored text stands in
-  // only without it, and the answer holds that reading so a redraw parses nothing again.
+  // after the sentence is cut, so a name that opens with a label ("R2.") ends none of it. Only
+  // the server's reading knows whether `$...$` was stored as a formula. Without one, the page's
+  // reading keeps its existing treatment of markup inside bare addresses.
   const references = referenceStandIns(lineNames);
-  const words = firstBlockWordsRaw(answer.textTree ?? storedReading(answer.text, answer));
+  const tree = answer.textTree;
+  const words = firstBlockWordsRaw(
+    tree !== undefined && holdsFormula(tree) ? tree : storedReading(answer.text, answer)
+  );
   const written = firstSentenceOf(references.standIn(words));
   // An option's label is a plain line too, so each reference it cites is named as the quote
   // names one, wherever the options are drawn: the quote, the cell's line of what was chosen,

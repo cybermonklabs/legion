@@ -10,7 +10,9 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import {
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
+  READING_MATH_TEXT_WORDS,
   READING_MATH_TREE,
+  READING_MATH_WORDS,
 } from "../../__tests__/reading-math";
 import {
   answerAskAnswers,
@@ -226,14 +228,8 @@ test("a decline's label reads the question's plain-text projection", async () =>
  *  sends where it stores math, and text in the tree an ordinary server sends: with the label
  *  each tree's projection gives, the whole question, uncut. */
 const MATH_LABELS = [
-  [
-    READING_MATH_TREE,
-    "Compare x^2 first. \\frac{a}{b} \\begin{equation}x=y\\end{equation} \\sqrt{y}",
-  ],
-  [
-    READING_MATH_TEXT_TREE,
-    "Compare $x^2$ first. $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ \\sqrt{y}",
-  ],
+  [READING_MATH_TREE, READING_MATH_WORDS],
+  [READING_MATH_TEXT_TREE, READING_MATH_TEXT_WORDS],
 ] as const;
 
 /** An open question whose words are `question`, the math fixture's text unless given, read into
@@ -342,9 +338,7 @@ test("write-label: a label holds the whole projection, words past 400 characters
   );
   try {
     await waitFor(() =>
-      expect(screen.getByTestId("question-line").textContent).toBe(
-        `Compare x^2 first. \\frac{a}{b} \\begin{equation}x=y\\end{equation} \\sqrt{y} ${tail}`
-      )
+      expect(screen.getByTestId("question-line").textContent).toBe(`${READING_MATH_WORDS} ${tail}`)
     );
   } finally {
     view.unmount();

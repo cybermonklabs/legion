@@ -53,6 +53,7 @@ type DisplayGrammar struct {
 	math         bool
 	keepMathCode bool
 	cut          bool
+	cutCreating  bool
 }
 
 // DisplayGrammarNow reads text with no stamp (a comment, a message, a request's text) in this
@@ -68,16 +69,19 @@ func DisplayRenderingGrammar(math bool) DisplayGrammar {
 	return DisplayGrammar{math: math, keepMathCode: math}
 }
 
-// Cut reads a head or a window of a stored text without treating a block the cut
-// leaves open as a complete formula. Whole formulas keep this grammar's reading.
+// Cut reads a head or a window without drawing part of a formula. A creating
+// dashboard also draws language-math code as formulas, whatever a rendering's stamp.
+// Its reading is keyed apart from an ordinary build's, even for math-stamped text.
 func (g DisplayGrammar) Cut() DisplayGrammar {
-	g.cut = g.math
+	g.cutCreating = createsMath()
+	g.cut = g.math || g.cutCreating
 	return g
 }
 
 func (g DisplayGrammar) reader() markdownReader {
 	reader := displayReader.withMath(g.math, g.keepMathCode)
 	reader.cut = g.cut
+	reader.cutCreating = g.cutCreating
 	return reader
 }
 

@@ -9,6 +9,7 @@ import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
 import {
   READING_MATH_LINE,
+  READING_MATH_LINE_WORDS,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
   READING_MATH_TREE,
@@ -1700,7 +1701,7 @@ test("an entry's parent line reads a reference in its parent's words by its targ
 test("node-row-parent-line: an entry's parent line holds the inline source and none of the later blocks", async () => {
   await warmMarkdownRenderer();
   for (const [tree, expected] of [
-    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE],
   ] as const) {
     const view = renderBody({
@@ -1804,7 +1805,7 @@ test("each statement on the informs line is named within 32 characters", () => {
 // the display formula and the fence are blocks after it, so the name holds neither.
 test("node-row-chip: a statement on the informs line is named by its first block's inline source", () => {
   for (const [tree, expected] of [
-    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE],
   ] as const) {
     const view = renderBody({

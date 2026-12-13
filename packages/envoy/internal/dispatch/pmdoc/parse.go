@@ -35,6 +35,7 @@ type markdownReader struct {
 	math         mathReading
 	keepMathCode bool
 	cut          bool
+	cutCreating  bool
 }
 
 // mathReading is how a markdownReader reads a formula between dollars and a dollar fence. The zero
@@ -1315,7 +1316,7 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 			return &Node{Type: "math_block", Children: fencedMathText(current, source)}, nil
 		}
 		value := Null[string]()
-		if language != "" {
+		if asCode, _ := current.Attribute(mathFenceAsCodeAttr); language != "" && asCode != true {
 			value = Some(language)
 		}
 		return &Node{

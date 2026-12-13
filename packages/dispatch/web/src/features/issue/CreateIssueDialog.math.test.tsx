@@ -57,7 +57,7 @@ test("write-label: the dialog's new-issue label holds the title as its character
     await user.paste(READING_MATH_LINE);
     await user.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(writesOf(client).rows()).toHaveLength(1));
-    expect(writesOf(client).rows()[0]?.label).toBe("New issue “Compare $x^2$ first.”");
+    expect(writesOf(client).rows()[0]?.label).toBe(`New issue “${READING_MATH_LINE}”`);
   } finally {
     view.unmount();
     writesOf(client).clear();

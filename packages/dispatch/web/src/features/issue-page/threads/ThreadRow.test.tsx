@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import {
   READING_MATH_LINE,
+  READING_MATH_LINE_WORDS,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
   READING_MATH_TREE,
@@ -114,7 +115,7 @@ test("a row's first line reads a reference in its root's words as its target's n
 test("node-row-first-line: a thread row's first line holds the inline source and none of the later blocks", async () => {
   const base = record("b5979723");
   for (const [tree, expected] of [
-    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE],
   ] as const) {
     const shown = {

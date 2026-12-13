@@ -17,6 +17,7 @@ import { countEngineParses, displayTree } from "../../../__tests__/display-trees
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import {
   READING_MATH_LINE,
+  READING_MATH_LINE_WORDS,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
   READING_MATH_TREE,
@@ -2512,7 +2513,7 @@ test("a check under two statements names the other by its words with no mark of 
 test("node-row-chip: Also under names the other statement by its first block's inline source", () => {
   const served = passing("c-one");
   for (const [tree, expected] of [
-    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE],
   ] as const) {
     const first = statementNode("r1", "The page draws it.");

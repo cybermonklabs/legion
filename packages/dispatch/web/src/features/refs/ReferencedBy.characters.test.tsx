@@ -11,12 +11,14 @@ import { ReferencedBy } from "./ReferencedBy";
 test("referenced-by-title: citing titles keep their math as characters in both panel layouts", async () => {
   for (const page of [false, true]) {
     const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-      edges: ([
-        ["issue", "CORE-2", "dispatch://CORE-2"],
-        ["artifact", "artifact-1", "dispatch://CORE/artifact/notes"],
-        ["component", "component-1", "dispatch://CORE/component/editor"],
-        ["session", "session-1", "dispatch://agent/session-1"],
-      ] as const).map(([kind, id, ref]) => ({
+      edges: (
+        [
+          ["issue", "CORE-2", "dispatch://CORE-2"],
+          ["artifact", "artifact-1", "dispatch://CORE/artifact/notes"],
+          ["component", "component-1", "dispatch://CORE/component/editor"],
+          ["session", "session-1", "dispatch://agent/session-1"],
+        ] as const
+      ).map(([kind, id, ref]) => ({
         created_at: "2026-10-20T10:00:00Z",
         direction: "in" as const,
         excerpt: { text: READING_MATH_LINE },

@@ -7,7 +7,11 @@ import {
 } from "@legion/contracts";
 import { expect, type Locator, test } from "@playwright/test";
 
-import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import {
+  READING_MATH_LINE,
+  READING_MATH_SOURCES,
+  READING_MATH_TEXT,
+} from "../web/src/__tests__/reading-math";
 import type { Issue } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
@@ -19,6 +23,8 @@ import {
 } from "./api";
 import { expectStatusMark, issueReferenceName } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
+
+export { READING_MATH_LINE, READING_MATH_SOURCES, READING_MATH_TEXT };
 
 /**
  * The reading list's walk: each rendered row of
@@ -318,12 +324,6 @@ export function formReadings(
   return forms.map((form) => formReading(world, form));
 }
 
-/** The corpus entry whose blocks are the walk's math: a line holding an inline formula, a display
- *  formula, a display formula holding an `equation` environment, which KaTeX takes only in display
- *  mode, and a fenced `math` block (`pmdoc/testdata/corpus/math-reading-walk.md`), as a writer
- *  stores it, without the final line feed the file ends with. */
-export const READING_MATH_TEXT = fixture("math-reading-walk").markdown.trimEnd();
-
 const walkBlocks = READING_MATH_TEXT.split("\n\n");
 if (walkBlocks.length !== 4) {
   throw new Error(`math-reading-walk holds ${walkBlocks.length} blocks, not the walk's four`);
@@ -338,19 +338,7 @@ const [MATH_LINE, DISPLAY_FORMULA, EQUATION_FORMULA, MATH_FENCE] = walkBlocks as
 /** The text's block forms, each in a paragraph of its own: everything after its first line. */
 const MATH_BLOCKS = [DISPLAY_FORMULA, EQUATION_FORMULA, MATH_FENCE].join("\n\n");
 
-/** The entry's first block, the line a one-line field holds: prose and the inline formula. */
-export const READING_MATH_LINE = MATH_LINE;
-
-/** The sources each math form writes in the text, in its order, each of which no other text of
- *  the world holds, so a surface's formula is found by its source. The display form writes two
- *  formulas: `\frac{a}{b}`, then the `equation` environment. */
-export const READING_MATH_SOURCES: Readonly<Record<DispatchReadingMathForm, readonly string[]>> = {
-  "display-formula": [DISPLAY_FORMULA, EQUATION_FORMULA].map((block) => block.split("\n")[1] ?? ""),
-  "inline-formula": [/\$([^$]+)\$/u.exec(MATH_LINE)?.[1] ?? ""],
-  "math-fence": [MATH_FENCE.split("\n")[1] ?? ""],
-};
-
-const [INLINE_SOURCE = ""] = READING_MATH_SOURCES["inline-formula"];
+const [INLINE_SOURCE] = READING_MATH_SOURCES["inline-formula"];
 
 /** The text's line of forms: the lead word, the inline formula, then each form the driven row's
  *  surface carries, the party picked as the picker writes one, `[@<name>](<address>)`, under the
@@ -372,14 +360,22 @@ export function readingText(
   return [readingLine(world, forms), MATH_BLOCKS].join("\n\n");
 }
 
-/** `readingText(world, forms)` as one block quote: a document block that cites what its forms
- *  name and holds every math form, so its backlink's excerpt is that one block's stored
- *  excerpt (`refs.BlockExcerpt`) rather than a comment's head. */
-export function quotedReadingText(world: ReadingWorld, forms: readonly DispatchReadingForm[]): string {
-  return readingText(world, forms)
+/** `text` as one block quote, which an item's body holds as one top-level block. */
+function quoted(text: string): string {
+  return text
     .split("\n")
     .map((line) => (line === "" ? ">" : `> ${line}`))
     .join("\n");
+}
+
+/** `readingText(world, forms)` as one block quote: a comment holding it cites what its forms name
+ *  from one top-level block that holds every math form, and a backlink's excerpt of a comment is
+ *  the stored excerpt of the block that cites (`refs.BlockExcerpt`). */
+export function quotedReadingText(
+  world: ReadingWorld,
+  forms: readonly DispatchReadingForm[]
+): string {
+  return quoted(readingText(world, forms));
 }
 
 /** One record whose cut starts or ends inside a math form, and what a host showing the cut shows. */
@@ -450,45 +446,64 @@ export function formGroups(
 const KEPT_OF_SOURCE = 3;
 
 /**
- * Two records whose head cut to `runes` runes, as `refs.itemExcerpt` cuts it, ends inside a block
- * form: one inside the first display formula's source, one inside the fenced block's source, each
- * keeping its first `KEPT_OF_SOURCE` characters. Each opens with `opener` - the address a backlink
- * needs - and a word of `letter` sized to put the cut there, so the two are told apart by that
- * word, and holds every form, its inline formula in a last paragraph past the cut. The open
- * block reads as the base grammar reads it, so the display formula's start shows as its text and
- * the fence's as code; display formulas the head holds whole stay formulas.
+ * Three records, each one block quote, whose head cut to `runes` runes, as `refs.BlockExcerpt`
+ * cuts a citing block, ends inside a formula: one inside the first display formula's source and
+ * one inside the fenced block's source, each keeping its first `KEPT_OF_SOURCE` characters, and
+ * one inside the inline formula's source, keeping its first character. Each opens with `opener` -
+ * the address a backlink needs - and a word of its letter sized to put the cut there, so the
+ * three are told apart by that word, and holds every form. The open block reads as the base
+ * grammar reads it, so the display formula's start shows as its text and the fence's as code,
+ * display formulas the head holds whole stay formulas, and the opened inline formula shows as
+ * its dollar and the character it keeps.
  */
-export function blockCutRecords(
+export function excerptCutRecords(
   opener: string,
   shown: string,
   runes: number
 ): readonly CutRecord[] {
   const [display = "", equation = ""] = READING_MATH_SOURCES["display-formula"];
   const [fence = ""] = READING_MATH_SOURCES["math-fence"];
-  const cuts = [
-    { before: "$$\n", kept: display.slice(0, KEPT_OF_SOURCE), letter: "d" },
+  const sized = (letter: string, before: (word: string) => string, kept: number) =>
+    letter.repeat(runes - kept - [...before("")].length);
+  const displayWord = sized(
+    "d",
+    (word) => `> ${opener} ${word}.\n>\n${quoted("$$")}\n> `,
+    KEPT_OF_SOURCE
+  );
+  const fenceWord = sized(
+    "f",
+    (word) =>
+      `> ${opener} ${word}.\n>\n${quoted(`${DISPLAY_FORMULA}\n\n${EQUATION_FORMULA}\n\n\`\`\`math`)}\n> `,
+    KEPT_OF_SOURCE
+  );
+  const inlineWord = sized("i", (word) => `> ${opener} ${word} $`, 1);
+  const kept = (source: string, count = KEPT_OF_SOURCE) => source.slice(0, count);
+  return [
     {
-      before: `${DISPLAY_FORMULA}\n\n${EQUATION_FORMULA}\n\n\`\`\`math\n`,
-      kept: fence.slice(0, KEPT_OF_SOURCE),
-      letter: "f",
+      cut: {
+        intact: [],
+        ordinary: `${shown} ${displayWord}. $$ ${kept(display)}`,
+        shows: `${shown} ${displayWord}. $$ ${kept(display)}`,
+      },
+      text: quoted(`${opener} ${displayWord}.\n\n${MATH_BLOCKS}\n\n${MATH_LINE}`),
+    },
+    {
+      cut: {
+        intact: ["display-formula"],
+        ordinary: `${shown} ${fenceWord}. $$ ${display} $$ $$ ${equation} $$ ${kept(fence)}`,
+        shows: `${shown} ${fenceWord}. ${kept(fence)}`,
+      },
+      text: quoted(`${opener} ${fenceWord}.\n\n${MATH_BLOCKS}\n\n${MATH_LINE}`),
+    },
+    {
+      cut: {
+        intact: [],
+        ordinary: `${shown} ${inlineWord} $${kept(INLINE_SOURCE, 1)}`,
+        shows: `${shown} ${inlineWord} $${kept(INLINE_SOURCE, 1)}`,
+      },
+      text: quoted(`${opener} ${inlineWord} $${INLINE_SOURCE}$ first.\n\n${MATH_BLOCKS}`),
     },
   ];
-  return cuts.map(({ before, kept, letter }) => {
-    const word = letter.repeat(runes - KEPT_OF_SOURCE - [...`${opener} .\n\n${before}`].length);
-    const lead = `${shown} ${word}.`;
-    const intact: DispatchReadingMathForm[] = letter === "f" ? ["display-formula"] : [];
-    return {
-      cut: {
-        intact,
-        ordinary:
-          letter === "f"
-            ? `${lead} $$ ${display} $$ $$ ${equation} $$ ${kept}`
-            : `${lead} $$ ${kept}`,
-        shows: `${lead} ${letter === "f" ? "" : "$$ "}${kept}`,
-      },
-      text: `${opener} ${word}.\n\n${MATH_BLOCKS}\n\n${MATH_LINE}`,
-    };
-  });
 }
 
 /**
@@ -552,13 +567,14 @@ export async function expectReadsReferences(
 
 /** Whether the Dispatch the walk runs against creates math: the server and the dashboard were
  *  started and built with `DISPATCH_TEST_CREATE_STAGED=1`, as every math row of the e2e suite
- *  reads it. */
-const CREATES_MATH = process.env.DISPATCH_TEST_CREATE_STAGED === "1";
+ *  reads it. Every reading spec takes it from here, so the walk's negative control, which holds
+ *  it true on an ordinary Dispatch, reaches each of them. */
+export const CREATES_MATH = process.env.DISPATCH_TEST_CREATE_STAGED === "1";
 
 /** A formula that reports an error: its shell settled in error, or an error element holding the
  *  error's text. The documents' editor keeps an empty error element in every formula it draws
  *  (`proof-editor/src/math-view.ts`), so an empty one is no error. */
-const FORMULA_ERROR = '[data-math-state="error"], [data-math-error]:not(:empty)';
+export const FORMULA_ERROR = '[data-math-state="error"], [data-math-error]:not(:empty)';
 
 /** One formula `scope` holds: the source its shell carries, whether it settled and how, and
  *  whether KaTeX drew it. */

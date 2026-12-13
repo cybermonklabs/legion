@@ -3,6 +3,7 @@
  *  priority descriptions draw in the real document editor. */
 import { DISPATCH_READING_MATH_FORMS } from "@legion/contracts";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { READING_MATH_TEXT_WORDS } from "../web/src/__tests__/reading-math";
 import {
   createIssue,
   createIssueArtifact,
@@ -16,7 +17,9 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { sql } from "./psql";
 import {
+  CREATES_MATH,
   expectReadsMath,
+  FORMULA_ERROR,
   READING_MATH_LINE,
   READING_MATH_SOURCES,
   READING_MATH_TEXT,
@@ -25,23 +28,16 @@ import { conversationTurn, referenceAgent } from "./reference-surfaces";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, test } from "./test";
 
-const CREATES_MATH = process.env.DISPATCH_TEST_CREATE_STAGED === "1";
-const INLINE_LINE = READING_MATH_LINE;
-const MATH_TEXT = READING_MATH_TEXT;
-
 /** The corpus entry whose two blocks are a line of prose and a display formula that KaTeX draws
  *  in display mode alone (`pmdoc/testdata/corpus/math-display-environment.md`), as a writer
  *  stores it, without the final line feed the file ends with. */
 const ENVIRONMENT_TEXT = fixture("math-display-environment").markdown.trimEnd();
 const ENVIRONMENT_SOURCE = ENVIRONMENT_TEXT.split("\n\n")[1]?.split("\n")[1] ?? "";
 
-/** A formula that reports an error, as the walk counts one (`reading-rows.ts`). */
-const FORMULA_ERROR = '[data-math-state="error"], [data-math-error]:not(:empty)';
-
 async function expectMathReading(scope: Locator): Promise<void> {
   await expectReadsMath(scope, { math: DISPATCH_READING_MATH_FORMS });
   if (!CREATES_MATH) {
-    await expect(scope).toContainText(INLINE_LINE);
+    await expect(scope).toContainText(READING_MATH_LINE);
     await expect(scope).toContainText("$$");
     for (const form of ["display-formula", "math-fence"] as const) {
       for (const source of READING_MATH_SOURCES[form]) {
@@ -63,7 +59,7 @@ test("github-reference-card: a GitHub body's three math forms draw once in its t
       installation_id: 7244,
       pulls: {
         "42": {
-          body: MATH_TEXT,
+          body: READING_MATH_TEXT,
           head_sha: "1".repeat(40),
           state: "open",
           title: "GitHub math body",
@@ -87,9 +83,7 @@ test("github-reference-card: a GitHub body's three math forms draw once in its t
   await expect(preview).toBeVisible();
   await expectMathReading(preview);
   if (!CREATES_MATH) {
-    await expect(preview).toHaveText(
-      `${INLINE_LINE} $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ \\sqrt{y}`
-    );
+    await expect(preview).toHaveText(READING_MATH_TEXT_WORDS);
     await expect(preview.locator('code[data-language="math"]')).toHaveText(
       READING_MATH_SOURCES["math-fence"].join("")
     );
@@ -122,7 +116,7 @@ test("dispatch-reference-card: a compact card draws a display-only environment i
     await expect(formula).toHaveCount(0);
     return;
   }
-  await expect(formula).toHaveCount(1);
+  await expect(formula, "the display-only environment draws as one KaTeX formula").toHaveCount(1);
   await expect(formula).toHaveAttribute("data-math-state", "ready");
   await expect(preview.locator(FORMULA_ERROR)).toHaveCount(0);
   await expect(formula.locator(".katex-display")).toHaveCount(1);
@@ -172,7 +166,7 @@ test("attribution-move-reason: the deciding trailer keeps its inline formula as 
     spec: corpus.split("\n\n").slice(0, 2).join("\n\n"),
     title: "Reached issue",
   });
-  const trailer = `Dispatch: ${reached.key} ${INLINE_LINE}`;
+  const trailer = `Dispatch: ${reached.key} ${READING_MATH_LINE}`;
   const reason = `the body's trailer "${trailer}"`;
   await seedFakeGithub({
     [repo]: {
@@ -182,7 +176,7 @@ test("attribution-move-reason: the deciding trailer keeps its inline formula as 
       pull_requests: "read",
       pulls: {
         "42": {
-          body: `Dispatch: ${reached.key} ${MATH_TEXT}`,
+          body: `Dispatch: ${reached.key} ${READING_MATH_TEXT}`,
           head_ref: "work/math-attribution-reading",
           head_sha: head,
           state: "open",
@@ -191,11 +185,14 @@ test("attribution-move-reason: the deciding trailer keeps its inline formula as 
       },
     },
   });
+  // The verification document holds the corpus's two checks; its plan tasks point at each other
+  // through a plan document this issue does not have, so they stay out.
   await createIssueArtifact(reached.key, {
-    content: corpus.replaceAll(
-      "dispatch://CORE-1/artifact/plan-md",
-      `dispatch://${reached.key}/spec`
-    ),
+    content: corpus
+      .split("\n\n")
+      .filter((block) => block.startsWith(":::check"))
+      .join("\n\n")
+      .replaceAll("dispatch://CORE-1/artifact/plan-md", `dispatch://${reached.key}/spec`),
     name: "verification.md",
   });
   // The harness has no GitHub event bus. Only the old head is seeded; the record route reads the
@@ -268,7 +265,7 @@ test("priority-description: both description editors draw each stored math form 
   page,
 }) => {
   const priority = await createPriority({
-    description: MATH_TEXT,
+    description: READING_MATH_TEXT,
     owner: "alice",
     title: "Native math description",
   });

@@ -24,6 +24,7 @@ import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import {
   READING_MATH_LINE,
+  READING_MATH_LINE_WORDS,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
   READING_MATH_TREE,
@@ -7872,7 +7873,7 @@ test("issue-pin: a pin holds its first paragraph's inline source and no later bl
   await warmMarkdownRenderer();
   const id = "7a1c3e5f-9b2d-4e6a-8c0f-1d3b5a7c9e20";
   for (const [tree, expected] of [
-    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE],
   ] as const) {
     const { getMyState, pinReads, restore } = stubIssueApi();

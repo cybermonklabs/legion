@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 
-import { READING_MATH_LINE } from "../../__tests__/reading-math";
+import { READING_MATH_LINE, READING_MATH_LINE_WORDS } from "../../__tests__/reading-math";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { openAsk } from "./ask-body-fixture";
 
 for (const [nodeType, quote] of [
-  ["native-math", "Compare x^2 first."],
+  ["native-math", READING_MATH_LINE_WORDS],
   ["literal-text", READING_MATH_LINE],
 ] as const) {
   test(`anchor-quote: the ask header shows the ${nodeType} quote as characters`, () => {

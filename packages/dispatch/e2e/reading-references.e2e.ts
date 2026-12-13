@@ -26,7 +26,7 @@ import { answerAsk, createAsk, createComment, createIssueArtifact, createMessage
 import { openIssueDetails } from "./issue-details";
 import { modKey } from "./keyboard-palette";
 import {
-  blockCutRecords,
+  excerptCutRecords,
   expectCutReads,
   expectReadsForms,
   expectReadsMath,
@@ -305,8 +305,9 @@ test("search-result: a result row's snippet draws every form of a stored referen
   }
 });
 
-/** How many runes of a citing item's text its excerpt keeps (`refs/heads.go`'s `excerptRunes`). */
-const EXCERPT_RUNES = 240;
+/** How many runes of a citing block its stored excerpt keeps (`refs/heads.go`'s
+ *  `BlockExcerptRunes`). */
+const BLOCK_EXCERPT_RUNES = 480;
 
 // SLOW(>=2s): the reading world, a comment for each group of forms and two cut inside a block
 // form, and the cited issue's page drawn with its header's backlink panel open.
@@ -315,27 +316,29 @@ test("referenced-by-excerpt: a backlink's excerpt draws every form of a stored r
 }) => {
   const world = await seedReadingWorld();
   // Each comment cites the issue its text names by address, so it is one of that issue's
-  // backlinks, and the panel lists it by the first 240 runes of its body: one comment for each
-  // group of forms whose whole text that head holds, and two whose head ends inside a block form.
+  // backlinks, and the panel lists it by the stored excerpt of the top-level block that cites, its
+  // first 480 runes. Each comment's text is one block quote, the one block that cites, holding
+  // every math form: one comment for each group of forms whose whole quote that excerpt holds,
+  // and two whose excerpt ends inside a block form.
   const groups = formGroups(
     world,
-    (forms) => [...readingText(world, forms)].length <= EXCERPT_RUNES,
+    (forms) => [...quotedReadingText(world, forms)].length <= BLOCK_EXCERPT_RUNES,
     ["address"]
   );
   for (const forms of groups) {
-    await createComment(world.host.key, { body: readingText(world, forms) }, referenceAgent);
+    await createComment(world.host.key, { body: quotedReadingText(world, forms) }, referenceAgent);
   }
-  const cuts = blockCutRecords(
+  const cuts = excerptCutRecords(
     `dispatch://${world.addressed.key}`,
     world.addressed.key,
-    EXCERPT_RUNES
+    BLOCK_EXCERPT_RUNES
   );
   for (const { text } of cuts) {
     await createComment(world.host.key, { body: text }, referenceAgent);
   }
   await createIssueArtifact(
     world.host.key,
-    { content: quotedReadingText(world, ["address"]), name: "quoted-reading.md" },
+    { content: readingText(world, ["address"]), name: "cited-reading.md" },
     referenceAgent
   );
 
@@ -359,17 +362,24 @@ test("referenced-by-excerpt: a backlink's excerpt draws every form of a stored r
     });
     await expectReadsReferences(excerpt, world, "link", forms);
   }
-  // The document's quote is one block that cites the issue, so its row's excerpt is the block's
-  // own stored excerpt, read in its version's grammar, beside the comments' heads.
-  await expectReadsReferences(excerpts.filter({ has: page.locator("blockquote") }), world, "link", [
-    "address",
-  ]);
+  // A document's backlink is the stored excerpt of the textblock that cites, read in its
+  // version's grammar: the first paragraph, which holds the inline formula and no block form.
+  await expectReadsReferences(
+    panel
+      .getByRole("listitem")
+      .filter({ has: page.getByRole("link", { name: `Artifact · ${world.host.key}` }) })
+      .locator(".dispatch-markdown"),
+    { ...world, math: ["inline-formula"] },
+    "link",
+    ["address"]
+  );
+  const places = ["the display formula", "the fenced block", "the inline formula"];
   for (const [index, { cut, text }] of cuts.entries()) {
-    const word = /\s(\w+)\./u.exec(text)?.[1];
-    if (word === undefined) throw new Error("a block-cut record has no identifying word");
+    const word = /\s(([dfi])\2+)[\s.]/u.exec(text)?.[1];
+    if (word === undefined) throw new Error("an excerpt cut record has no identifying word");
     await expectCutReads(
       excerpts.filter({ hasText: word }),
-      `the excerpt cut inside ${index === 0 ? "the display formula" : "the fenced block"}`,
+      `the excerpt cut inside ${places[index]}`,
       cut
     );
   }

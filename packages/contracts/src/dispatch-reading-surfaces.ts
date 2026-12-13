@@ -559,6 +559,30 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
         file: "packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.test.tsx",
         test: "an opened record draws an entry through the outline's renderer, a reference in it read as its target's name",
       },
+      {
+        file: "packages/dispatch/web/src/features/issue-page/NodeRow.math-parts.test.tsx",
+        test: "node-row-words: a Change sent with the record keeps its characters in the box and draws each stored formula ready under its decision",
+      },
+      {
+        file: "packages/dispatch/web/src/features/issue-page/NodeRow.math-parts.test.tsx",
+        test: "node-row-words: a Change sent with the record over an ordinary tree draws its characters under its decision, no formula drawn",
+      },
+      {
+        file: "packages/dispatch/web/src/features/issue-page/NodeRow.math-parts.test.tsx",
+        test: "node-row-words: a declined ask's note draws each stored formula ready, and no other",
+      },
+      {
+        file: "packages/dispatch/web/src/features/issue-page/NodeRow.math-parts.test.tsx",
+        test: "node-row-words: a declined ask's note over an ordinary tree draws its dollars and fence as characters",
+      },
+      {
+        file: "packages/dispatch/web/src/features/issue-page/NodeRow.math-parts.test.tsx",
+        test: "node-row-words: an opened record's entry draws each stored formula ready, and no other",
+      },
+      {
+        file: "packages/dispatch/web/src/features/issue-page/NodeRow.math-parts.test.tsx",
+        test: "node-row-words: an opened record's entry over an ordinary tree draws its dollars and fence as characters",
+      },
     ],
     reach: "/issues/<ISSUE> with the new issue page on, a comment's row in the outline",
     record: true,
@@ -892,10 +916,20 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
       "packages/dispatch/web/src/features/inbox/Inbox.tsx",
       "packages/dispatch/web/src/features/inbox/DismissControl.tsx",
     ],
-    proof: {
-      file: "packages/dispatch/web/src/features/refs/reference-naming.test.tsx",
-      test: "a #id in an Inbox thread subject projects as its question where the row names its record",
-    },
+    proof: [
+      {
+        file: "packages/dispatch/web/src/features/refs/reference-naming.test.tsx",
+        test: "a #id in an Inbox thread subject projects as its question where the row names its record",
+      },
+      {
+        file: "packages/dispatch/web/src/features/inbox/Inbox.math-labels.test.tsx",
+        test: "inbox-thread-title: a thread row's checkbox and Dismiss name it by the stored formula's source among the subject's words",
+      },
+      {
+        file: "packages/dispatch/web/src/features/inbox/Inbox.math-labels.test.tsx",
+        test: "inbox-thread-title: a thread row's checkbox and Dismiss name it by an ordinary tree's characters, dollars kept",
+      },
+    ],
     reach: "/, a thread row's title",
     record: true,
     rendered: true,

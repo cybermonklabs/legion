@@ -3,9 +3,10 @@
  *  the editor. */
 import { writeFileSync } from "node:fs";
 import type { ElementHandle, Locator, Page } from "@playwright/test";
-import { createComment, createIssue, createProject } from "./api";
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { createComment, createIssue, createMessage, createProject } from "./api";
 import { documentEditor, openSpec } from "./editor";
-import { expandedComment } from "./reference-surfaces";
+import { expandedComment, referenceAgent } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -44,8 +45,8 @@ const markdown = `${FORMULAS.map(
 ).join("\n")}`;
 
 /** Where a formula may draw: an inline formula's preview is an inline element, so its boxes are
- *  the preview's line fragments and each piece KaTeX lays out (`.base`), which clips; a display
- *  formula's box is its preview, which clips. */
+ *  the preview's line fragments and each piece KaTeX lays out (`.base` and `.tag`), which clips;
+ *  a display formula's box is its preview, which clips. */
 interface Box {
   left: number;
   top: number;
@@ -162,7 +163,7 @@ function differing(
 function unclip(preview: Locator, display: boolean, off: boolean): Promise<void> {
   return preview.evaluate(
     (element, { display, off }) => {
-      const targets = display ? [element] : [...element.querySelectorAll(".base")];
+      const targets = display ? [element] : [...element.querySelectorAll(".base, .tag")];
       for (const target of targets) {
         const style = (target as HTMLElement).style;
         if (off) {
@@ -198,7 +199,9 @@ async function readFormula(
       ? [element.getBoundingClientRect()]
       : [
           ...element.getClientRects(),
-          ...[...element.querySelectorAll(".base")].map((piece) => piece.getBoundingClientRect()),
+          ...[...element.querySelectorAll(".base, .tag")].map((piece) =>
+            piece.getBoundingClientRect()
+          ),
         ];
     return {
       boxes: rects.map(({ left, top, right, bottom }) => ({ left, top, right, bottom })),
@@ -373,7 +376,7 @@ async function readFormula(
         const line = marker();
         element.parentElement?.append(line);
         baselineDelta = 0;
-        for (const piece of element.querySelectorAll(".base")) {
+        for (const piece of element.querySelectorAll(".base, .tag")) {
           const inner = marker();
           piece.append(inner);
           baselineDelta = Math.max(
@@ -441,8 +444,10 @@ async function readSurface(page: Page, surface: string, scope: Locator): Promise
 }
 
 /** Holds one reading to the rule: the formula draws only inside its own boxes. */
-function expectInsideItsBoxes(reading: Reading): void {
-  const formula = FORMULAS.find(({ source }) => source === reading.source);
+function expectInsideItsBoxes(
+  reading: Reading,
+  formula = FORMULAS.find(({ source }) => source === reading.source)
+): void {
   if (formula === undefined) throw new Error(`no formula ${reading.source}`);
   const label = `${reading.surface} ${reading.kind} ${reading.source}`;
   expect(reading.paintedOutside.pixels, `${label}: paints outside its boxes`).toBe(0);
@@ -540,6 +545,66 @@ test("each formula draws only inside its own boxes on a comment, a document vers
       contentType: "application/json",
     });
     for (const reading of readings) expectInsideItsBoxes(reading);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds a message and its reference card, then compares four screenshots of the tag.
+test("a compact display equation tag draws only inside its inline boxes beside the card's words", async ({
+  browser,
+}, testInfo) => {
+  const compact = fixture("math-compact-tags").markdown.split("\n\n---\n\n");
+  expect(compact).toHaveLength(2);
+  const body = compact[0];
+  if (body === undefined) throw new Error("missing the negative-space equation tag");
+  const formula: Formula = {
+    escapes: true,
+    source: String.raw`\begin{equation}x=y\tag{\kern-8em z}\end{equation}`,
+    whole: false,
+  };
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Compact equation tag boxes" });
+  const message = await createMessage(issue.key, { body }, referenceAgent);
+  const comment = await createComment(issue.key, {
+    body: `dispatch://${issue.key}/message/${message.id}`,
+  });
+  const alice = await asUser(browser, "alice", {
+    deviceScaleFactor: 1,
+    viewport: { width: 1280, height: 1400 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const card = (await expandedComment(page, comment.id)).getByRole("region", {
+      name: "References",
+    });
+    const preview = card.locator("[data-markdown-preview]");
+    await expect(preview).toHaveCount(1);
+    const shell = preview.locator('[data-math="inline"][data-math-display]');
+    await expect(shell).toHaveCount(1);
+    await expect(shell).toHaveAttribute("data-math-state", "ready");
+    await expect(preview.locator("[data-math-error]")).toHaveCount(0);
+    await expect(shell.locator("annotation")).toHaveText(formula.source);
+    await expect(shell.locator("[data-math-source]")).toBeHidden();
+    await expect(shell.locator("[data-math-preview]")).toHaveAttribute("title", formula.source);
+    const tag = shell.locator(".katex-html > .tag");
+    await expect(tag).toHaveCount(1);
+    await expect(tag).toHaveCSS("display", "inline-block");
+    await expect(tag).toHaveCSS("position", "relative");
+    await expect(tag).toHaveCSS("overflow", "clip");
+    await expect(tag).toHaveCSS("max-width", "100%");
+    const reading = await readFormula(page, "message-card", shell, formula, false, {
+      before: preview.getByText("before-negative before-negative before-negative", { exact: true }),
+      after: preview.getByText("after-negative", { exact: true }),
+    });
+    await testInfo.attach("compact-tag-reading.json", {
+      body: JSON.stringify(reading, null, 2),
+      contentType: "application/json",
+    });
+    expect(reading.painted).toBeGreaterThan(0);
+    expect(reading.cut).toBeGreaterThan(0);
+    expectInsideItsBoxes(reading, formula);
   } finally {
     await alice.close();
   }

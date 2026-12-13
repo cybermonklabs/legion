@@ -12,10 +12,14 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import {
   READING_MATH_LINE,
+  READING_MATH_LINE_TEXT_WORDS,
   READING_MATH_LINE_TREE,
+  READING_MATH_SOURCES,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
+  READING_MATH_TEXT_WORDS,
   READING_MATH_TREE,
+  READING_MATH_WORDS,
 } from "../../__tests__/reading-math";
 import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
@@ -1159,14 +1163,8 @@ test("artifacts-reference-name: a record's name shows each stored formula's sour
         ],
       });
     });
-    await waitFor(() =>
-      expect(nameOf(stored)).toBe(
-        "Compare x^2 first. \\frac{a}{b} \\begin{equation}x=y\\end{equation} \\sqrt{y}"
-      )
-    );
-    expect(nameOf(ordinary)).toBe(
-      "Compare $x^2$ first. $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ \\sqrt{y}"
-    );
+    await waitFor(() => expect(nameOf(stored)).toBe(READING_MATH_WORDS));
+    expect(nameOf(ordinary)).toBe(READING_MATH_TEXT_WORDS);
     expect(loading).toEqual(["", ""]);
   } finally {
     view.unmount();
@@ -1220,9 +1218,9 @@ test("artifacts-reference-name: a document's, an issue's and a component's name 
   try {
     const links = await screen.findAllByRole("link", { hidden: true, name: READING_MATH_LINE });
     expect(links.map((link) => link.textContent)).toEqual([
-      "Compare $x^2$ first.",
-      "Compare $x^2$ first.",
-      "Compare $x^2$ first.",
+      READING_MATH_LINE_TEXT_WORDS,
+      READING_MATH_LINE_TEXT_WORDS,
+      READING_MATH_LINE_TEXT_WORDS,
     ]);
   } finally {
     view.unmount();
@@ -1259,10 +1257,9 @@ test("artifacts-reference-name: a deleted comment's row draws the deleted line a
     expect(link.textContent).toBe(line?.textContent ?? null);
     for (const shown of [
       "Compare",
-      "x^2",
-      "\\frac{a}{b}",
-      "\\begin{equation}x=y\\end{equation}",
-      "\\sqrt{y}",
+      ...READING_MATH_SOURCES["inline-formula"],
+      ...READING_MATH_SOURCES["display-formula"],
+      ...READING_MATH_SOURCES["math-fence"],
       "$",
       "```",
     ]) {

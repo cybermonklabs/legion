@@ -9,8 +9,10 @@ import { QueryClient } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 
 import {
+  READING_MATH_CLOSED_QUOTE,
   READING_MATH_LINE,
   READING_MATH_LINE_TREE,
+  READING_MATH_LINE_WORDS,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
 } from "../../__tests__/reading-math";
@@ -34,8 +36,8 @@ for (const [nodeType, tree] of [
         nodeType === "literal-text"
           ? READING_MATH_LINE
           : selection === "editable"
-            ? "Compare x^2 first."
-            : "Compare  x^2  first.";
+            ? READING_MATH_LINE_WORDS
+            : READING_MATH_CLOSED_QUOTE;
       const selected =
         selection === "closed"
           ? quoteAnchor(doc, 1, 21)

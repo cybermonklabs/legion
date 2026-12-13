@@ -10,7 +10,10 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import {
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
+  READING_MATH_TEXT_WORDS,
   READING_MATH_TREE,
+  READING_MATH_WORDS,
+  READING_MATH_WRITTEN_WORDS,
 } from "../../__tests__/reading-math";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
@@ -1565,16 +1568,8 @@ test("a block's row reads its excerpt as its plain words", async () => {
 // A hit's label, which its row draws until the engine answers, is that tree's words already; a
 // block's is its excerpt as written, on one line.
 for (const [reading, tree, words] of [
-  [
-    "stored math",
-    READING_MATH_TREE,
-    "Compare x^2 first. \\frac{a}{b} \\begin{equation}x=y\\end{equation} \\sqrt{y}",
-  ],
-  [
-    "ordinary text",
-    READING_MATH_TEXT_TREE,
-    "Compare $x^2$ first. $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ \\sqrt{y}",
-  ],
+  ["stored math", READING_MATH_TREE, READING_MATH_WORDS],
+  ["ordinary text", READING_MATH_TEXT_TREE, READING_MATH_TEXT_WORDS],
 ] as const) {
   test(`ref-picker-row-label: a hit's row and a block's row show each formula's source among their words, from a tree of ${reading}`, async () => {
     const user = userEvent.setup();
@@ -1598,9 +1593,7 @@ for (const [reading, tree, words] of [
     expect(labels.get("comment")).toBe(words);
     await user.click(screen.getByRole("button", { name: "Blocks" }));
     await waitFor(() => expect(drawnRows()).toContain(`Comment blocks: ${words}`));
-    expect(labels.get("comment-block")).toBe(
-      "Compare $x^2$ first. $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ ```math \\sqrt{y} ```"
-    );
+    expect(labels.get("comment-block")).toBe(READING_MATH_WRITTEN_WORDS);
     expect(drawnRow("comment-block").querySelector("[data-math]")).toBeNull();
   });
 }

@@ -33,6 +33,7 @@ import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import {
   READING_MATH_LINE,
+  READING_MATH_LINE_WORDS,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
   READING_MATH_TREE,
@@ -4439,7 +4440,7 @@ test("issue-page-history-block: a repaired block's line holds its inline source 
   const block = "01f349b4-2a84-4ebb-81be-91fa2f4e2300";
   const askId = "7a1c3e5f-9b2d-4e6a-8c0f-1d3b5a7c9e20";
   for (const [tree, expected] of [
-    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE],
   ] as const) {
     const { restore } = stubHistoryReads([

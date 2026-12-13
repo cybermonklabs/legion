@@ -8,7 +8,9 @@ import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answe
 import {
   READING_MATH_LINE,
   READING_MATH_LINE_TEXT_TREE,
+  READING_MATH_LINE_TEXT_WORDS,
   READING_MATH_LINE_TREE,
+  READING_MATH_LINE_WORDS,
 } from "../../__tests__/reading-math";
 import type { IDCandidate } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -163,8 +165,8 @@ function drawMatch(candidate: IDCandidate, mounted: () => void = () => {}) {
 // carries the line as written, and nothing on the page parses it.
 test("item-match-first-line: a record's first line shows the stored formula's source among its words, and the line as written until the engine answers", async () => {
   for (const [tree, words] of [
-    [READING_MATH_LINE_TREE, "Compare x^2 first."],
-    [READING_MATH_LINE_TEXT_TREE, "Compare $x^2$ first."],
+    [READING_MATH_LINE_TREE, READING_MATH_LINE_WORDS],
+    [READING_MATH_LINE_TEXT_TREE, READING_MATH_LINE_TEXT_WORDS],
   ] as const) {
     const parses = countEngineParses();
     const drawn: (string | null)[] = [];
@@ -195,7 +197,7 @@ test("item-match-first-line: a document match's file name keeps an inline formul
   });
   try {
     const link = await screen.findByRole("link", { name: READING_MATH_LINE });
-    expect(link.textContent).toBe("Compare $x^2$ first.");
+    expect(link.textContent).toBe(READING_MATH_LINE_TEXT_WORDS);
     expect(parses.count()).toBe(0);
   } finally {
     view.unmount();

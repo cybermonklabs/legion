@@ -14,7 +14,9 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import {
+  READING_MATH_CLOSED_QUOTE,
   READING_MATH_LINE,
+  READING_MATH_LINE_WORDS,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
   READING_MATH_TREE,
@@ -645,7 +647,7 @@ test("before the engine answers, the card is named after its heading as written"
 
 test("decision-heading-words: a card and heading link hold the first block's inline source without later blocks", async () => {
   for (const [tree, expected, before] of [
-    [READING_MATH_TREE, "Compare x^2 first.", "Compare  x^2  first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS, READING_MATH_CLOSED_QUOTE],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE, READING_MATH_LINE],
   ] as const) {
     const held = item({ text: READING_MATH_TEXT });

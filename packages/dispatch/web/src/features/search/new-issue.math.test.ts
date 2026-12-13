@@ -24,7 +24,7 @@ test("write-label: the palette's new-issue label holds the typed title as its ch
   }).catch((error: unknown) => error);
   try {
     await waitFor(() => expect(writes.rows()).toHaveLength(1));
-    expect(writes.rows()[0]?.label).toBe("New issue “Compare $x^2$ first.”");
+    expect(writes.rows()[0]?.label).toBe(`New issue “${READING_MATH_LINE}”`);
   } finally {
     create.reject(new ApiError(409, { code: "PROJECT_LOCKED", error: "the project is held" }));
     await filed;

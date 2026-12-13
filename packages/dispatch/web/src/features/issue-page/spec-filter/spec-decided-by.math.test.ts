@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import {
   READING_MATH_LINE,
+  READING_MATH_LINE_WORDS,
   READING_MATH_SOURCES,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
@@ -43,7 +44,7 @@ function decisionsOf(root: TreeNode, made: readonly Decision[]) {
 
 test("spec-decision-line: an agent's quote holds its first paragraph's inline source and no later blocks", () => {
   for (const [tree, expected] of [
-    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE],
   ] as const) {
     const root = issueTree([
@@ -65,9 +66,42 @@ test("spec-decision-line: an agent's quote holds its first paragraph's inline so
   }
 });
 
+test("spec-decision-line: a formula-free answer keeps the page's reading of markup inside a bare URL", () => {
+  const text = "Use https://example.com/a*b*c today.";
+  const textTree: DisplayTree = {
+    content: [
+      {
+        content: [
+          { text: "Use ", type: "text" },
+          {
+            marks: [{ attrs: { href: "https://example.com/a*b*c" }, type: "link" }],
+            text: "https://example.com/a*b*c",
+            type: "text",
+          },
+          { text: " today.", type: "text" },
+        ],
+        type: "paragraph",
+      },
+    ],
+    type: "doc",
+  };
+  const base = answeredAsk("ask-1", { text });
+  if (base.answer === undefined) throw new Error("the fixture holds the person's answer");
+  const ask: TreeNode = { ...base, answer: { ...base.answer, textTree } };
+  const made = decisionsOf(issueTree([ask, statement("r1")]), [
+    decision({
+      asks: ["ask-1"],
+      block_id: "d1",
+      kind: "person",
+      links: [shaped(statementRef("r1"))],
+    }),
+  ]);
+  expect(made.map(({ quote }) => quote)).toEqual(["Use https://example.com/abc today."]);
+});
+
 test("spec-decision-line: a person's answer uses its stored math tree rather than its dollars", () => {
   for (const [textTree, expected] of [
-    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE],
     [undefined, READING_MATH_LINE],
   ] as const) {
@@ -98,10 +132,12 @@ test("spec-decision-line: a person's answer uses its stored math tree rather tha
 
 test("spec-decision-line: a block-opening answer quotes its whole formula source and cuts its chip to 32 characters", () => {
   const written = READING_MATH_TEXT.split("\n\n");
+  const [fraction, equation] = READING_MATH_SOURCES["display-formula"];
+  const [fence] = READING_MATH_SOURCES["math-fence"];
   for (const [at, source, chip] of [
-    [1, READING_MATH_SOURCES["display-formula"][0], "\\frac{a}{b}"],
-    [2, READING_MATH_SOURCES["display-formula"][1], "\\begin{equation}x=y\\end{equatio…"],
-    [3, READING_MATH_SOURCES["math-fence"][0], "\\sqrt{y}"],
+    [1, fraction, fraction],
+    [2, equation, "\\begin{equation}x=y\\end{equatio…"],
+    [3, fence, fence],
   ] as const) {
     const text = written[at] ?? "";
     const tree: DisplayTree = {

@@ -10,19 +10,21 @@ import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
 
 const environment = fixture("math-display-environment");
-const staged = (
-  JSON.parse(
-    readFileSync(
-      new URL(
-        "../../../../../envoy/internal/dispatch/pmdoc/testdata/math-fixtures.json",
-        import.meta.url
-      ),
-      "utf8"
-    )
-  ) as Pick<PmdocFixture, "name" | "pm_json">[]
-).find((entry) => entry.name === environment.name);
+const mathFixtures = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../../../../envoy/internal/dispatch/pmdoc/testdata/math-fixtures.json",
+      import.meta.url
+    ),
+    "utf8"
+  )
+) as Pick<PmdocFixture, "name" | "pm_json">[];
+const staged = mathFixtures.find((entry) => entry.name === environment.name);
 if (staged === undefined) throw new Error("The display environment has no generated math tree.");
 const tree = staged.pm_json;
+const compact = fixture("math-compact-tags");
+const compactTree = mathFixtures.find((entry) => entry.name === compact.name)?.pm_json;
+if (compactTree === undefined) throw new Error("The equation tags have no generated math tree.");
 const source = tree.content?.find((node) => node.type === "math_block")?.content?.[0]?.text;
 if (source === undefined) throw new Error("The display environment has no display formula.");
 
@@ -56,6 +58,43 @@ for (const host of ["MarkdownPreview", "inline MarkdownBody"] as const) {
       expect(view.container.querySelector<HTMLElement>("[data-math-source]")?.hidden).toBe(true);
       expect(view.container.querySelector<HTMLElement>("[data-math-preview]")?.title).toBe(source);
       expect(view.container.querySelector('[data-math="block"]')).toBeNull();
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+
+  test(`${host} draws compact equation tags and keeps each whole source in its title`, async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={client}>
+        {host === "MarkdownPreview" ? (
+          <MarkdownPreview lines={2} markdown={compact.markdown} tree={compactTree} />
+        ) : (
+          <MarkdownBody markdown={compact.markdown} tree={compactTree} variant="inline" />
+        )}
+      </QueryClientProvider>
+    );
+    try {
+      await waitFor(() => {
+        expect(view.container.querySelectorAll('[data-math-state="ready"]')).toHaveLength(2);
+      });
+      expect(view.container.querySelector("[data-math-error]")).toBeNull();
+      expect(view.container.querySelectorAll(".katex-display .katex-html > .tag")).toHaveLength(2);
+      expect(view.container.querySelector('[data-math="block"]')).toBeNull();
+      const sources = [
+        String.raw`\begin{equation}x=y\tag{\kern-8em z}\end{equation}`,
+        String.raw`\begin{equation}x=y\tag{\rule{20em}{0.5em}\rule{20em}{0.5em}\rule{20em}{0.5em}}\end{equation}`,
+      ];
+      const shells = view.container.querySelectorAll<HTMLElement>(
+        '[data-math="inline"][data-math-display]'
+      );
+      expect(shells).toHaveLength(2);
+      for (const [index, shell] of shells.entries()) {
+        expect(shell.querySelector("annotation")?.textContent).toBe(sources[index]);
+        expect(shell.querySelector<HTMLElement>("[data-math-source]")?.hidden).toBe(true);
+        expect(shell.querySelector<HTMLElement>("[data-math-preview]")?.title).toBe(sources[index]);
+      }
     } finally {
       view.unmount();
       client.clear();

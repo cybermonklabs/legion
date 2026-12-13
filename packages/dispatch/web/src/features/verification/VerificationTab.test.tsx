@@ -908,9 +908,7 @@ for (const [row, testId, field] of [
     const drawn = check(
       "c-math",
       [recorded],
-      row === "check-text" || row === "check-negative-control"
-        ? { [field]: READING_MATH_TEXT }
-        : {}
+      row === "check-text" || row === "check-negative-control" ? { [field]: READING_MATH_TEXT } : {}
     );
     const { getIssueResults, view } = renderTab(verification, [drawn]);
     restore = () => {
@@ -918,8 +916,7 @@ for (const [row, testId, field] of [
       getIssueResults.mockRestore();
     };
     const host = await screen.findByTestId(testId);
-    const text =
-      row === "check-text" ? host.querySelector(":scope > div > span.min-w-0") : host;
+    const text = row === "check-text" ? host.querySelector(":scope > div > span.min-w-0") : host;
     if (row === "check-retraction-reason") {
       expect(
         [...host.childNodes]

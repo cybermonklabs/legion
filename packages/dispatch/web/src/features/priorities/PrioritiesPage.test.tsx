@@ -29,7 +29,9 @@ import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import {
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
+  READING_MATH_TEXT_WORDS,
   READING_MATH_TREE,
+  READING_MATH_WORDS,
 } from "../../__tests__/reading-math";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
@@ -1468,14 +1470,12 @@ test("priority-description: a closed row's excerpt shows each stored formula's s
     )
   );
   const stored = await screen.findByRole("row", { name: "#1 Math stored" });
-  const words = "Compare x^2 first. \\frac{a}{b} \\begin{equation}x=y\\end{equation} \\sqrt{y}";
-  expect(await within(stored).findByText(words)).toHaveAttribute("title", words);
+  expect(await within(stored).findByText(READING_MATH_WORDS)).toHaveAttribute(
+    "title",
+    READING_MATH_WORDS
+  );
   const asText = screen.getByRole("row", { name: "#2 Math as text" });
-  expect(
-    await within(asText).findByText(
-      "Compare $x^2$ first. $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ \\sqrt{y}"
-    )
-  ).toBeDefined();
+  expect(await within(asText).findByText(READING_MATH_TEXT_WORDS)).toBeDefined();
   expect(loading).toEqual([1, 0]);
   expect(parses.count()).toBe(0);
 });

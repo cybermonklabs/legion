@@ -5,14 +5,16 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
-import { displayTree } from "../../__tests__/display-trees";
+import { beforeEngineDraw, displayTree } from "../../__tests__/display-trees";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import {
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
+  READING_MATH_TEXT_WORDS,
   READING_MATH_TREE,
+  READING_MATH_WORDS,
 } from "../../__tests__/reading-math";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -729,17 +731,10 @@ test("an open question and the Change's name read their text's plain-text projec
 // its line, then both display formulas and the fence, each a block of its own. While the projection
 // has not answered, the link holds the question as written.
 test("issue-open-question: the question holds all four formula sources in order and its written text before projection", async () => {
-  const engine = loadedEngine();
-  if (engine === undefined) throw new Error("the Markdown engine did not load");
-  const ordinary =
-    "Compare $x^2$ first. $$ \\frac{a}{b} $$ $$ \\begin{equation}x=y\\end{equation} $$ \\sqrt{y}";
   const path = `/issues/CORE-1/asks/${questionId}`;
   for (const [tree, expected] of [
-    [
-      READING_MATH_TREE,
-      "Compare x^2 first. \\frac{a}{b} \\begin{equation}x=y\\end{equation} \\sqrt{y}",
-    ],
-    [READING_MATH_TEXT_TREE, ordinary],
+    [READING_MATH_TREE, READING_MATH_WORDS],
+    [READING_MATH_TEXT_TREE, READING_MATH_TEXT_WORDS],
   ] as const) {
     const answer: IssueDecisions = {
       decisions: [],
@@ -760,11 +755,9 @@ test("issue-open-question: the question holds all four formula sources in order 
     };
     const read = spyOn(api, "getIssueDecisions").mockResolvedValue(answer);
     const pending: string[] = [];
-    const ownDraw = engine.draw;
-    const draw = spyOn(engine, "draw").mockImplementation((...args) => {
+    const draw = beforeEngineDraw(() => {
       const link = document.querySelector(`a[href="${path}"]`);
       if (link !== null) pending.push(link.textContent ?? "");
-      return ownDraw.apply(engine, args);
     });
     try {
       renderPanel();

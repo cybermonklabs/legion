@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -530,75 +531,128 @@ func TestDisplayCacheSeparatesInputAndStoredRenderingGrammars(t *testing.T) {
 func TestMathSnippetTreesReadOpenBlocksAsOrdinaryMarkdown(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	defer CreateStagedForTest()()
-	_, blocks := mathReadingCorpus(t)
-	displayAt, fenceAt := strings.IndexByte(blocks[1], '\n')+1, strings.IndexByte(blocks[2], '\n')+1
-	for _, row := range []struct{ name, cut string }{
-		{"display opener", blocks[1][:displayAt-1]},
-		{"math fence opener", blocks[2][:fenceAt-1]},
-		{"display source", blocks[1][:displayAt+3]},
-		{"fence source", blocks[2][:fenceAt+3]},
-		{"window starts in display", blocks[1][displayAt:]},
-		{"window starts in fence", blocks[2][fenceAt:]},
+	walk := mathReadingCorpus(t)
+	display, equation, fence := walk.display, walk.equation, walk.fence
+	displayAt, equationAt, fenceAt := strings.IndexByte(display, '\n')+1, strings.IndexByte(equation, '\n')+1, strings.IndexByte(fence, '\n')+1
+	for _, row := range []struct {
+		name, cut string
+		// unlabelled is whether the ordinary tree's code block is the math fence the cut leaves
+		// open, which the cut answers with no language.
+		unlabelled bool
+	}{
+		{"display opener", display[:displayAt-1], false},
+		{"equation opener", equation[:equationAt-1], false},
+		{"math fence opener", fence[:fenceAt-1], true},
+		{"display source", display[:displayAt+3], false},
+		{"equation source", equation[:equationAt+3], false},
+		{"fence source", fence[:fenceAt+3], true},
+		{"window starts in display", display[displayAt:], false},
+		{"window starts in equation", equation[equationAt:], false},
+		{"window starts in fence", fence[fenceAt:], false},
 	} {
 		t.Run("search-result: "+row.name, func(t *testing.T) {
-			ordinary := DisplaySnippetJSON(row.cut, snippetStart, snippetStop, DisplayBody, DisplayRenderingGrammar(false))
-			created := DisplaySnippetJSON(row.cut, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow())
-			if !bytes.Equal(created, ordinary) {
-				t.Fatalf("cut %q = %s, want ordinary tree %s", row.cut, created, ordinary)
+			ordinary := DisplayRenderingGrammar(false).DisplayJSON(row.cut, DisplayBody)
+			want := displayJSONShape(t, ordinary, row.unlabelled)
+			for _, grammar := range []DisplayGrammar{DisplayGrammarNow(), DisplayRenderingGrammar(false)} {
+				if created := DisplaySnippetJSON(row.cut, snippetStart, snippetStop, DisplayBody, grammar); !bytes.Equal(displayJSONShape(t, created, false), want) {
+					t.Fatalf("cut %q = %s, want %s", row.cut, created, want)
+				}
 			}
 		})
 	}
 }
 
-func TestMathSearchWindowsKeepOnlyWholeSourceFormulas(t *testing.T) {
-	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
-	defer CreateStagedForTest()()
+// displayJSONShape is tree, a display tree's encoding, encoded again with its keys in one order,
+// and where unlabelled is set with the language taken off each code block whose language is math,
+// as a cut read answers a math-language fence it leaves open.
+func displayJSONShape(t *testing.T, tree []byte, unlabelled bool) []byte {
+	t.Helper()
+	var root any
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatalf("decode the tree %s: %v", tree, err)
+	}
+	taken := 0
+	var visit func(value any)
+	visit = func(value any) {
+		node, _ := value.(map[string]any)
+		if attrs, _ := node["attrs"].(map[string]any); unlabelled && node["type"] == "code_block" && attrs["language"] == "math" {
+			attrs["language"] = nil
+			taken++
+		}
+		children, _ := node["content"].([]any)
+		for _, child := range children {
+			visit(child)
+		}
+	}
+	visit(root)
+	if unlabelled && taken == 0 {
+		t.Fatalf("the tree %s holds no math-language code", tree)
+	}
+	encoded, err := json.Marshal(root)
+	if err != nil {
+		t.Fatalf("encode the tree: %v", err)
+	}
+	return encoded
+}
+
+// snippetMathSources is the source of each formula raw, a snippet's display tree, draws, in order.
+func snippetMathSources(t *testing.T, raw []byte) []string {
+	t.Helper()
 	type node struct {
 		Type    string  `json:"type"`
 		Text    string  `json:"text"`
 		Content []*node `json:"content"`
 	}
+	var tree node
+	if err := json.Unmarshal(raw, &tree); err != nil {
+		t.Fatal(err)
+	}
+	var sources []string
+	var visit func(*node)
+	visit = func(current *node) {
+		if current.Type == "math_block" || current.Type == "math_inline" {
+			var source strings.Builder
+			for _, child := range current.Content {
+				source.WriteString(child.Text)
+			}
+			sources = append(sources, source.String())
+			return
+		}
+		for _, child := range current.Content {
+			visit(child)
+		}
+	}
+	visit(&tree)
+	return sources
+}
+
+func TestMathSearchWindowsKeepOnlyWholeSourceFormulas(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
 	words := "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty anchor "
-	_, blocks := mathReadingCorpus(t)
-	displayAt, fenceAt := strings.IndexByte(blocks[1], '\n')+1, strings.IndexByte(blocks[2], '\n')+1
-	displaySource, fenceSource := strings.Split(blocks[1], "\n")[1], strings.Split(blocks[2], "\n")[1]
+	walk := mathReadingCorpus(t)
+	display, equation, fence := walk.display, walk.equation, walk.fence
+	displayAt, equationAt, fenceAt := strings.IndexByte(display, '\n')+1, strings.IndexByte(equation, '\n')+1, strings.IndexByte(fence, '\n')+1
+	displaySource, fenceSource := strings.Split(display, "\n")[1], strings.Split(fence, "\n")[1]
 	for _, row := range []struct {
 		name, source, window string
 		want                 []string
 	}{
-		{"window ends in display source", words + "\n\n" + blocks[1] + "\n\nAfter.", words + "\n\n" + blocks[1][:displayAt+3], nil},
-		{"window ends in fenced source", words + "\n\n" + blocks[2] + "\n\nAfter.", words + "\n\n" + blocks[2][:fenceAt+3], []string{fenceSource}},
-		{"whole display before the cut", blocks[1] + "\n\n" + words + strings.Repeat(" tail", 30), blocks[1] + "\n\n" + words, []string{displaySource}},
-		{"window starts in display source", blocks[1] + "\n\n" + words + strings.Repeat(" tail", 30), blocks[1][displayAt:] + "\n\n" + words, nil},
-		{"window starts in fenced source", blocks[2] + "\n\n" + words + strings.Repeat(" tail", 30), blocks[2][fenceAt:] + "\n\n" + words, []string{fenceSource}},
+		{"window ends in display source", words + "\n\n" + display + "\n\nAfter.", words + "\n\n" + display[:displayAt+3], nil},
+		{"window ends in equation source", words + "\n\n" + equation + "\n\nAfter.", words + "\n\n" + equation[:equationAt+3], nil},
+		{"window ends in fenced source", words + "\n\n" + fence + "\n\nAfter.", words + "\n\n" + fence[:fenceAt+3], []string{fenceSource}},
+		{"whole display before the cut", display + "\n\n" + words + strings.Repeat(" tail", 30), display + "\n\n" + words, []string{displaySource}},
+		{"window starts in display source", display + "\n\n" + words + strings.Repeat(" tail", 30), display[displayAt:] + "\n\n" + words, nil},
+		{"window starts in equation source", equation + "\n\n" + words + strings.Repeat(" tail", 30), equation[equationAt:] + "\n\n" + words, nil},
+		{"window starts in fenced source", fence + "\n\n" + words + strings.Repeat(" tail", 30), fence[fenceAt:] + "\n\n" + words, []string{fenceSource}},
 		{"window cannot read inline dollars from inside display source", "$$\n\\text{Compare $x^2$}\n$$\n\n" + words + strings.Repeat(" tail", 30), "\\text{Compare $x^2$}\n$$\n\n" + words, []string{`\text{Compare $x^2$}`}},
-		{"two cut boundaries cannot pair the first closer with the second opener", blocks[1] + "\n\n" + words + "\n\n" + blocks[1], blocks[1][displayAt:] + "\n\n" + words + "\n\n" + blocks[1][:displayAt+3], []string{displaySource, displaySource}},
+		{"two cut boundaries cannot pair the first closer with the second opener", display + "\n\n" + words + "\n\n" + display, display[displayAt:] + "\n\n" + words + "\n\n" + display[:displayAt+3], []string{displaySource, displaySource}},
 	} {
 		t.Run("search-result: "+row.name, func(t *testing.T) {
 			headline := strings.Replace(row.window, "anchor", snippetStart+"anchor"+snippetStop, 1)
 			snippet := SearchSnippet(headline, row.source, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow())
 			raw := DisplaySnippetJSON(snippet, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow())
-			var tree node
-			if err := json.Unmarshal(raw, &tree); err != nil {
-				t.Fatal(err)
-			}
-			var sources []string
-			var visit func(*node)
-			visit = func(current *node) {
-				if current.Type == "math_block" || current.Type == "math_inline" {
-					var source strings.Builder
-					for _, child := range current.Content {
-						source.WriteString(child.Text)
-					}
-					sources = append(sources, source.String())
-					return
-				}
-				for _, child := range current.Content {
-					visit(child)
-				}
-			}
-			visit(&tree)
-			if !slices.Equal(sources, row.want) {
+			if sources := snippetMathSources(t, raw); !slices.Equal(sources, row.want) {
 				t.Fatalf("snippet %q draws %q, want %q: %s", snippet, sources, row.want, raw)
 			}
 			ordinary := DisplaySnippetJSON(snippet, snippetStart, snippetStop, DisplayBody, DisplayRenderingGrammar(false))
@@ -613,12 +667,52 @@ func TestMathSearchWindowsKeepOnlyWholeSourceFormulas(t *testing.T) {
 	}
 }
 
+// TestMathSearchWindowsDrawNoFormulaFromInsideAnInlineSource windows each corpus line that is one
+// formula whose source holds other dollars so the window ends after each byte of it, and so it
+// starts there: the snippet draws that formula whole or no formula at all.
+func TestMathSearchWindowsDrawNoFormulaFromInsideAnInlineSource(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	const lead = "Before "
+	words := "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty anchor"
+	tail := strings.Repeat(" tail", 30)
+	nested := 0
+	for index, line := range mathDollarTryLines(t) {
+		formula := line[1 : len(line)-1]
+		if !strings.Contains(formula, "$") || !slices.Equal(mathSources(DisplayGrammarNow().ReadForDisplay(line, DisplayBody)), []string{formula}) {
+			continue
+		}
+		nested++
+		t.Run(fmt.Sprintf("search-result: corpus line %d windowed at each byte", index), func(t *testing.T) {
+			ends, starts := words+" "+line+tail, lead+line+" "+words+tail
+			for at := 1; at < len(line); at++ {
+				for _, window := range []struct{ source, headline string }{
+					{ends, ends[:len(words)+1+at]},
+					{starts, starts[len(lead)+at : len(lead)+len(line)+1+len(words)]},
+				} {
+					headline := strings.Replace(window.headline, "anchor", snippetStart+"anchor"+snippetStop, 1)
+					snippet := SearchSnippet(headline, window.source, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow())
+					raw := DisplaySnippetJSON(snippet, snippetStart, snippetStop, DisplayBody, DisplayGrammarNow())
+					if sources := snippetMathSources(t, raw); len(sources) > 0 && !slices.Equal(sources, []string{formula}) {
+						t.Fatalf("snippet %q of headline %q draws %q, want %q whole or no formula: %s", snippet, headline, sources, formula, raw)
+					}
+					if !bytes.Contains(raw, []byte(`"type":"searchHighlight"`)) {
+						t.Fatalf("snippet %q lost the query's match: %s", snippet, raw)
+					}
+				}
+			}
+		})
+	}
+	if nested == 0 {
+		t.Fatal("the corpus holds no line that is one formula whose source holds dollars")
+	}
+}
+
 func TestMathSearchRunStopsAfterACompleteFormula(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	defer CreateStagedForTest()()
-	_, blocks := mathReadingCorpus(t)
+	fence := mathReadingCorpus(t).fence
 	words := "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty anchor "
-	fence := blocks[2]
 	source := words + "\n\n" + fence + "\n\nAfter."
 	headline := strings.Replace(words, "anchor", snippetStart+"anchor"+snippetStop, 1) + "\n\n" + fence[:strings.IndexByte(fence, '\n')+4]
 	t.Run("search-result: a complete fence at the end of a containing-block run needs no following line feed", func(t *testing.T) {
@@ -628,4 +722,53 @@ func TestMathSearchRunStopsAfterACompleteFormula(t *testing.T) {
 			t.Fatalf("containing-block run = %q, want %q without the unrelated paragraph", got, want)
 		}
 	})
+}
+
+func TestMathCutCacheKeepsFenceLanguagesSeparate(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	walk := mathReadingCorpus(t)
+	for _, creating := range []bool{false, true, false} {
+		func() {
+			if creating {
+				defer CreateStagedForTest()()
+			}
+			for _, math := range []bool{false, true} {
+				for _, complete := range []bool{false, true} {
+					markdown := walk.fence
+					if !complete {
+						markdown = markdown[:strings.IndexByte(markdown, '\n')+4]
+					}
+					grammar := DisplayRenderingGrammar(math)
+					base := DisplayRenderingGrammar(false).DisplayJSON(markdown, DisplayVersion)
+					for _, cut := range []bool{false, true, false, true} {
+						read := grammar
+						if cut {
+							read = read.Cut()
+						}
+						raw := read.DisplayJSON(markdown, DisplayVersion)
+						want := DisplayRenderingGrammar(false).ReadForDisplay(markdown, DisplayVersion)
+						if creating && cut && !complete {
+							unlabelledMathFences(want)
+						}
+						expected, err := json.Marshal(want.toDisplayJSON())
+						if err != nil {
+							t.Fatal(err)
+						}
+						if !bytes.Equal(raw, expected) {
+							t.Fatalf("creating=%t math=%t cut=%t whole=%t: cached tree = %s, want %s", creating, math, cut, complete, raw, expected)
+						}
+						stored := read.DisplayTreeToStore(markdown, DisplayVersion)
+						if len(stored) > 0 {
+							if !bytes.Equal(stored, base) {
+								t.Fatalf("cut-dependent tree is shareable: %s, want %s", stored, base)
+							}
+						}
+						if creating && cut && !complete && read.CanStore(markdown) {
+							t.Fatal("an open math-language fence's cut tree is shareable")
+						}
+					}
+				}
+			}
+		}()
+	}
 }

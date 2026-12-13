@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { renderWithQueries } from "../../__tests__/query-provider";
 import {
+  READING_MATH_CLOSED_QUOTE,
   READING_MATH_LINE,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
@@ -18,7 +19,7 @@ import { DECISION_ACT_WORDS } from "./decision-card-words";
 beforeAll(warmMarkdownRenderer);
 
 for (const [nodeType, tree, expected] of [
-  ["native-math", READING_MATH_TREE, "Compare  x^2  first."],
+  ["native-math", READING_MATH_TREE, READING_MATH_CLOSED_QUOTE],
   ["literal-text", READING_MATH_TEXT_TREE, READING_MATH_LINE],
 ] as const) {
   test(`anchor-quote: the decision change form shows the ${nodeType} quote as characters`, async () => {

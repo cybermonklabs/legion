@@ -194,49 +194,6 @@ cross join (select $4::text as kind) r`
 	}
 }
 
-func compactCutShows(t *testing.T, tree json.RawMessage) string {
-	t.Helper()
-	var root footnotedTreeNode
-	if err := json.Unmarshal(tree, &root); err != nil {
-		t.Fatal(err)
-	}
-	var text strings.Builder
-	var inline func(footnotedTreeNode)
-	inline = func(node footnotedTreeNode) {
-		switch node.Type {
-		case "math_inline", "math_block", "svg":
-			return
-		case "hard_break":
-			text.WriteByte(' ')
-			return
-		}
-		text.WriteString(node.Text)
-		for _, child := range node.Content {
-			inline(child)
-		}
-	}
-	var block func(footnotedTreeNode)
-	block = func(node footnotedTreeNode) {
-		switch node.Type {
-		case "math_inline", "math_block", "svg":
-			return
-		case "paragraph", "heading", "code_block":
-			if len(node.Content) > 0 {
-				text.WriteByte(' ')
-				for _, child := range node.Content {
-					inline(child)
-				}
-			}
-			return
-		}
-		for _, child := range node.Content {
-			block(child)
-		}
-	}
-	block(root)
-	return strings.Join(strings.Fields(text.String()), " ")
-}
-
 func TestMathSearchHeadlineBoundariesKeepWholeFormulas(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	database := storetest.Open(t)
@@ -249,7 +206,6 @@ func TestMathSearchHeadlineBoundariesKeepWholeFormulas(t *testing.T) {
 		return strings.Split(blocks[index], "\n")[1]
 	}
 	filler := strings.TrimSpace(strings.Repeat("filler ", 30))
-	var evidence []map[string]any
 	for _, record := range []struct {
 		name, file, form string
 		block            int
@@ -292,7 +248,6 @@ func TestMathSearchHeadlineBoundariesKeepWholeFormulas(t *testing.T) {
 			ordinaryGrammar := pmdoc.DisplayGrammarNow()
 			ordinarySnippet := pmdoc.SearchSnippet(headline, source, markStart, markEnd, pmdoc.DisplayBody, ordinaryGrammar)
 			ordinaryTree := pmdoc.DisplaySnippetJSON(ordinarySnippet, markStart, markEnd, pmdoc.DisplayBody, ordinaryGrammar)
-			var snippet string
 			var tree json.RawMessage
 			func() {
 				defer pmdoc.CreateStagedForTest()()
@@ -307,44 +262,20 @@ func TestMathSearchHeadlineBoundariesKeepWholeFormulas(t *testing.T) {
 					}
 				}
 				grammar := pmdoc.DisplayGrammarNow()
-				snippet = pmdoc.SearchSnippet(headline, source, markStart, markEnd, pmdoc.DisplayBody, grammar)
+				snippet := pmdoc.SearchSnippet(headline, source, markStart, markEnd, pmdoc.DisplayBody, grammar)
 				tree = pmdoc.DisplaySnippetJSON(snippet, markStart, markEnd, pmdoc.DisplayBody, grammar)
 			}()
 			sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree))
 			want := []string{}
-			intact := []string{}
 			if record.form == "math-fence" {
 				want = []string{formulaSource}
-				intact = []string{record.form}
 			} else if !bytes.Equal(tree, ordinaryTree) {
 				t.Fatalf("cut tree = %s, want ordinary tree %s", tree, ordinaryTree)
 			}
 			if !slices.Equal(sources, want) {
 				t.Fatalf("snippet formulas = %q, want %q", sources, want)
 			}
-			shows, ordinary := compactCutShows(t, tree), compactCutShows(t, ordinaryTree)
-			t.Logf("query=anchor\nsource=%q\nheadline=%q\ncreating_snippet=%q\nordinary_snippet=%q\nshows=%q\nordinary=%q\ncreated_tree=%s\nordinary_tree=%s",
-				source, headline, snippet, ordinarySnippet, shows, ordinary, tree, ordinaryTree)
-			entry := map[string]any{
-				"name": record.name, "source": source, "query": "anchor", "actual_headline": headline,
-				"actual_snippet": snippet, "created_tree": tree, "ordinary_snippet": ordinarySnippet,
-				"ordinary_tree": ordinaryTree, "intact": intact, "intact_math_sources": want,
-				"shows": shows, "ordinary": ordinary,
-			}
-			if len(want) > 0 {
-				entry["sources"] = map[string][]string{record.form: want}
-			}
-			evidence = append(evidence, entry)
 		})
-	}
-	if output := os.Getenv("DISPATCH_TEST_MATH_BOUNDARIES"); output != "" && !t.Failed() {
-		encoded, err := json.MarshalIndent(evidence, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(output, encoded, 0600); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 
@@ -374,7 +305,8 @@ func TestMathSearchRouteKeepsSQLWindowContext(t *testing.T) {
 					if hit.Kind != "comment" || hit.ID != comment.ID {
 						continue
 					}
-					t.Logf("query=anchor\nsource=%q\nsnippet=%q\ntree=%s", body, hit.Snippet, hit.SnippetTree)
+					// The match's highlight splits the formula's source into marked runs, which
+					// mathCutTreeSources refuses, so the runs are joined here.
 					var root footnotedTreeNode
 					if err := json.Unmarshal(hit.SnippetTree, &root); err != nil {
 						t.Fatal(err)

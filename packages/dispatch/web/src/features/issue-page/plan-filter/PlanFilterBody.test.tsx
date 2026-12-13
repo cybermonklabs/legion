@@ -9,6 +9,7 @@ import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
 import {
   READING_MATH_LINE,
+  READING_MATH_LINE_WORDS,
   READING_MATH_TEXT,
   READING_MATH_TEXT_TREE,
   READING_MATH_TREE,
@@ -623,7 +624,7 @@ test("a step's line reads a reference by its target's name, as the task's folded
 test("plan-task-line: a chart task holds its first paragraph's inline source and no later blocks", async () => {
   setViewport(1440);
   for (const [tree, expected] of [
-    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE],
   ] as const) {
     const view = renderBody(issue([{ ...task("t1"), text: READING_MATH_TEXT, tree }]));
@@ -1004,7 +1005,7 @@ test("a step's needs and serves chips name each block by its first worded block,
 test("node-row-chip: chart needs and serves use the first paragraph's inline source without the later blocks", async () => {
   setViewport(1440);
   for (const [tree, expected] of [
-    [READING_MATH_TREE, "Compare x^2 first."],
+    [READING_MATH_TREE, READING_MATH_LINE_WORDS],
     [READING_MATH_TEXT_TREE, READING_MATH_LINE],
   ] as const) {
     const parentLine: ParentLine = { ...serves("r1", READING_MATH_TEXT), tree };

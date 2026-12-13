@@ -810,6 +810,126 @@
     "yjs_update_v1_b64": "AdMBAQAHAQtwcm9zZW1pcnJvcgMJcGFyYWdyYXBoBwABAAYEAAEBQUEgZG9sbGFyIHdyaXR0ZW4gYXMgYW4gZXNjYXBlIG9yIGEgcmVmZXJlbmNlIGJlZm9yZSBhIGZvcm11bGE6IGEkhwEBAwttYXRoX2lubGluZQcAAUMGBAABRAF5hwFDBgQAAUYGIGFuZCAkhwFGAwttYXRoX2lubGluZQcAAU0GBAABTgF4hwFNBgQAAVABLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAFTBgQAAVQKSW4gYSBsaW5rIIYBXgRsaW5rLXsiaHJlZiI6Imh0dHBzOi8vZXhhbXBsZS5jb20vYSIsInRpdGxlIjpudWxsfYQBXwEkhgFgBGxpbmsEbnVsbIcBVAMLbWF0aF9pbmxpbmUHAAFiBgQAAWMBeCgAAWIMX19tYXRoX21hcmtzAXYBBGxpbmt2AgRocmVmdxVodHRwczovL2V4YW1wbGUuY29tL2EFdGl0bGV+hwFiBgQAAWYVLCBhbmQgaW4gc3Ryb25nIHRleHQghgF7BnN0cm9uZw57Im1hcmtlciI6IioifYQBfAEkhgF9BnN0cm9uZwRudWxshwFmAwttYXRoX2lubGluZQcAAX8GBAABgAEBeigAAX8MX19tYXRoX21hcmtzAXYBBnN0cm9uZ3YBBm1hcmtlcncBKocBfwYEAAGDAQEuKAABUwdibG9ja0lkAXcIYi0wMDAwMDKHAVMDBXRhYmxlBwABhgEDEHRhYmxlX2hlYWRlcl9yb3cHAAGHAQMMdGFibGVfaGVhZGVyBwABiAEDCXBhcmFncmFwaAcAAYkBBgQAAYoBB0VzY2FwZWQoAAGJAQdibG9ja0lkAXcIYi0wMDAwMDYoAAGIAQdjb2xzcGFuAX0BKAABiAEHcm93c3BhbgF9ASgAAYgBB2Jsb2NrSWQBdwhiLTAwMDAwNYcBiAEDDHRhYmxlX2hlYWRlcgcAAZYBAwlwYXJhZ3JhcGgHAAGXAQYEAAGYAQlSZWZlcmVuY2UoAAGXAQdibG9ja0lkAXcIYi0wMDAwMDgoAAGWAQdjb2xzcGFuAX0BKAABlgEHcm93c3BhbgF9ASgAAZYBB2Jsb2NrSWQBdwhiLTAwMDAwNygAAYcBB2Jsb2NrSWQBdwhiLTAwMDAwNIcBhwEDCXRhYmxlX3JvdwcAAacBAwp0YWJsZV9jZWxsBwABqAEDCXBhcmFncmFwaAcAAakBBgQAAaoBAmEkhwGqAQMLbWF0aF9pbmxpbmUHAAGtAQYEAAGuAQF5KAABqQEHYmxvY2tJZAF3CGItMDAwMDExKAABqAEHY29sc3BhbgF9ASgAAagBB3Jvd3NwYW4BfQEoAAGoAQdibG9ja0lkAXcIYi0wMDAwMTCHAagBAwp0YWJsZV9jZWxsBwABtAEDCXBhcmFncmFwaAcAAbUBBgQAAbYBASSHAbYBAwttYXRoX2lubGluZQcAAbgBBgQAAbkBAXgoAAG1AQdibG9ja0lkAXcIYi0wMDAwMTMoAAG0AQdjb2xzcGFuAX0BKAABtAEHcm93c3BhbgF9ASgAAbQBB2Jsb2NrSWQBdwhiLTAwMDAxMigAAacBB2Jsb2NrSWQBdwhiLTAwMDAwOSgAAYYBB2Jsb2NrSWQBdwhiLTAwMDAwM4cBhgEDCXBhcmFncmFwaAcAAcEBBgQAAcIBE0Nhbm9uaWNhbCBzb3VyY2VzOiCHAcIBAwttYXRoX2lubGluZQcAAdYBBgQAAdcBBGFcJGKHAdYBBgQAAdwBAiwghwHcAQMLbWF0aF9pbmxpbmUHAAHfAQYEAAHgAQN4XFyHAd8BBgQAAeQBAiwghwHkAQMLbWF0aF9pbmxpbmUHAAHnAQYEAAHoAQJcJIcB5wEGBAAB6wECLCCHAesBAwttYXRoX2lubGluZQcAAe4BBgQAAe8BBmFcXFwkYocB7gEGBAAB9gEFIGFuZCCHAfYBAwttYXRoX2lubGluZQcAAfwBBgQAAf0BA1wkMYcB/AEGBAABgQIBLigAAcEBB2Jsb2NrSWQBdwhiLTAwMDAxNIcBwQEDCXBhcmFncmFwaAcAAYQCBgQAAYUCR0FuIGVzY2FwZWQgYmFja3NsYXNoIGJlZm9yZSBhIGRvbGxhciBsZWF2ZXMgaXQgYmFyZTogYVwkJHkkIHN0YXlzIHRleHQuKAABhAIHYmxvY2tJZAF3CGItMDAwMDE1hwGEAgMFdGFibGUHAAHOAgMQdGFibGVfaGVhZGVyX3JvdwcAAc8CAwx0YWJsZV9oZWFkZXIHAAHQAgMJcGFyYWdyYXBoBwAB0QIGBAAB0gIFUGlwZXMoAAHRAgdibG9ja0lkAXcIYi0wMDAwMTkoAAHQAgdjb2xzcGFuAX0BKAAB0AIHcm93c3BhbgF9ASgAAdACB2Jsb2NrSWQBdwhiLTAwMDAxOIcB0AIDDHRhYmxlX2hlYWRlcgcAAdwCAwlwYXJhZ3JhcGgHAAHdAgYEAAHeAgxJbiBhIGZvcm11bGEoAAHdAgdibG9ja0lkAXcIYi0wMDAwMjEoAAHcAgdjb2xzcGFuAX0BKAAB3AIHcm93c3BhbgF9ASgAAdwCB2Jsb2NrSWQBdwhiLTAwMDAyMCgAAc8CB2Jsb2NrSWQBdwhiLTAwMDAxN4cBzwIDCXRhYmxlX3JvdwcAAfACAwp0YWJsZV9jZWxsBwAB8QIDCXBhcmFncmFwaAcAAfICBgQAAfMCCmJhcmUgcGlwZXMoAAHyAgdibG9ja0lkAXcIYi0wMDAwMjQoAAHxAgdjb2xzcGFuAX0BKAAB8QIHcm93c3BhbgF9ASgAAfECB2Jsb2NrSWQBdwhiLTAwMDAyM4cB8QIDCnRhYmxlX2NlbGwHAAGCAwMJcGFyYWdyYXBoBwABgwMDC21hdGhfaW5saW5lBwABhAMGBAABhQMDfHh8KAABgwMHYmxvY2tJZAF3CGItMDAwMDI2KAABggMHY29sc3BhbgF9ASgAAYIDB3Jvd3NwYW4BfQEoAAGCAwdibG9ja0lkAXcIYi0wMDAwMjUoAAHwAgdibG9ja0lkAXcIYi0wMDAwMjKHAfACAwl0YWJsZV9yb3cHAAGOAwMKdGFibGVfY2VsbAcAAY8DAwlwYXJhZ3JhcGgHAAGQAwYEAAGRAxdwaXBlcyBhZnRlciBhIGJhY2tzbGFzaCgAAZADB2Jsb2NrSWQBdwhiLTAwMDAyOSgAAY8DB2NvbHNwYW4BfQEoAAGPAwdyb3dzcGFuAX0BKAABjwMHYmxvY2tJZAF3CGItMDAwMDI4hwGPAwMKdGFibGVfY2VsbAcAAa0DAwlwYXJhZ3JhcGgHAAGuAwMLbWF0aF9pbmxpbmUHAAGvAwYEAAGwAwxcVmVydCB4XFZlcnSHAa8DBgQAAb0DBSBhbmQghwG9AwMLbWF0aF9pbmxpbmUHAAHDAwYEAAHEAwhhXFZlcnQgYigAAa4DB2Jsb2NrSWQBdwhiLTAwMDAzMSgAAa0DB2NvbHNwYW4BfQEoAAGtAwdyb3dzcGFuAX0BKAABrQMHYmxvY2tJZAF3CGItMDAwMDMwKAABjgMHYmxvY2tJZAF3CGItMDAwMDI3hwGOAwMJdGFibGVfcm93BwAB0gMDCnRhYmxlX2NlbGwHAAHTAwMJcGFyYWdyYXBoBwAB1AMGBAAB1QMcYSBwaXBlIGFmdGVyIHR3byBiYWNrc2xhc2hlcygAAdQDB2Jsb2NrSWQBdwhiLTAwMDAzNCgAAdMDB2NvbHNwYW4BfQEoAAHTAwdyb3dzcGFuAX0BKAAB0wMHYmxvY2tJZAF3CGItMDAwMDMzhwHTAwMKdGFibGVfY2VsbAcAAfYDAwlwYXJhZ3JhcGgHAAH3AwMLbWF0aF9pbmxpbmUHAAH4AwYEAAH5AwVhXFx8YigAAfcDB2Jsb2NrSWQBdwhiLTAwMDAzNigAAfYDB2NvbHNwYW4BfQEoAAH2Awdyb3dzcGFuAX0BKAAB9gMHYmxvY2tJZAF3CGItMDAwMDM1KAAB0gMHYmxvY2tJZAF3CGItMDAwMDMyKAABzgIHYmxvY2tJZAF3CGItMDAwMDE2hwHOAgMJcGFyYWdyYXBoBwABhQQGBAABhgQTQmVmb3JlICRhIGIkIGFmdGVyLigAAYUEB2Jsb2NrSWQBdwhiLTAwMDAzN4cBhQQDC2J1bGxldF9saXN0BwABmwQDCWxpc3RfaXRlbQcAAZwEAwlwYXJhZ3JhcGgHAAGdBAYEAAGeBBNCZWZvcmUgJGEgYiQgYWZ0ZXIuKAABnQQHYmxvY2tJZAF3CGItMDAwMDQwKAABnAQFbGFiZWwBdwPigKIoAAGcBAhsaXN0VHlwZQF3BmJ1bGxldCgAAZwEBnNwcmVhZAF5KAABnAQHYmxvY2tJZAF3CGItMDAwMDM5KAABmwQGc3ByZWFkAXkoAAGbBAdibG9ja0lkAXcIYi0wMDAwMzgA"
   },
   {
+    "name": "math-compact-tags",
+    "markdown": "**before-negative before-negative before-negative**\n\n$$\n\\begin{equation}x=y\\tag{\\kern-8em z}\\end{equation}\n$$\n\n**after-negative**\n\n---\n\n**before-wide**\n\n$$\n\\begin{equation}x=y\\tag{\\rule{20em}{0.5em}\\rule{20em}{0.5em}\\rule{20em}{0.5em}}\\end{equation}\n$$\n\n**after-wide**\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-negative before-negative before-negative"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\begin{equation}x=y\\tag{\\kern-8em z}\\end{equation}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-negative"
+            }
+          ]
+        },
+        {
+          "type": "hr",
+          "attrs": {
+            "blockId": "b-000004"
+          }
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-wide"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\begin{equation}x=y\\tag{\\rule{20em}{0.5em}\\rule{20em}{0.5em}\\rule{20em}{0.5em}}\\end{equation}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-wide"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ASIBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgYAAQEGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAECL2JlZm9yZS1uZWdhdGl2ZSBiZWZvcmUtbmVnYXRpdmUgYmVmb3JlLW5lZ2F0aXZlhgExBnN0cm9uZwRudWxsKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCm1hdGhfYmxvY2sHAAE0BgQAATUyXGJlZ2lue2VxdWF0aW9ufXg9eVx0YWd7XGtlcm4tOGVtIHp9XGVuZHtlcXVhdGlvbn0oAAE0B2Jsb2NrSWQBdwhiLTAwMDAwMocBNAMJcGFyYWdyYXBoBwABaQYGAAFqBnN0cm9uZw57Im1hcmtlciI6IioifYQBaw5hZnRlci1uZWdhdGl2ZYYBeQZzdHJvbmcEbnVsbCgAAWkHYmxvY2tJZAF3CGItMDAwMDAzhwFpAwJocigAAXwHYmxvY2tJZAF3CGItMDAwMDA0hwF8AwlwYXJhZ3JhcGgHAAF+BgYAAX8Gc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGAAQtiZWZvcmUtd2lkZYYBiwEGc3Ryb25nBG51bGwoAAF+B2Jsb2NrSWQBdwhiLTAwMDAwNYcBfgMKbWF0aF9ibG9jawcAAY4BBgQAAY8BXVxiZWdpbntlcXVhdGlvbn14PXlcdGFne1xydWxlezIwZW19ezAuNWVtfVxydWxlezIwZW19ezAuNWVtfVxydWxlezIwZW19ezAuNWVtfX1cZW5ke2VxdWF0aW9ufSgAAY4BB2Jsb2NrSWQBdwhiLTAwMDAwNocBjgEDCXBhcmFncmFwaAcAAe4BBgYAAe8BBnN0cm9uZw57Im1hcmtlciI6IioifYQB8AEKYWZ0ZXItd2lkZYYB+gEGc3Ryb25nBG51bGwoAAHuAQdibG9ja0lkAXcIYi0wMDAwMDcA"
+  },
+  {
     "name": "math-containers",
     "markdown": "# Heading $x_1$\n\n> Formula $a+b$.\n>\n> $$\n> x_{raw} * y\n> $$\n\n- Formula $c+d$.\n\n  ```math\n  \\frac{x}{y}\n  ```\n\n| Formula | Text |\n| --- | --- |\n| $a_b$ | kept |\n\n:::callout{kind=\"note\"}\n$$\nx^2\n$$\n:::\n",
     "pm_json": {

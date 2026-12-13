@@ -67037,6 +67037,176 @@
     }
   },
   {
+    "name": "math-compact-tags",
+    "markdown": "**before-negative before-negative before-negative**\n\n$$\n\\begin{equation}x=y\\tag{\\kern-8em z}\\end{equation}\n$$\n\n**after-negative**\n\n---\n\n**before-wide**\n\n$$\n\\begin{equation}x=y\\tag{\\rule{20em}{0.5em}\\rule{20em}{0.5em}\\rule{20em}{0.5em}}\\end{equation}\n$$\n\n**after-wide**\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-negative before-negative before-negative"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\begin{equation}x=y\\tag{\\kern-8em z}\\end{equation} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-negative"
+            }
+          ]
+        },
+        {
+          "type": "hr",
+          "attrs": {
+            "blockId": "b-000004"
+          }
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-wide"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\begin{equation}x=y\\tag{\\rule{20em}{0.5em}\\rule{20em}{0.5em}\\rule{20em}{0.5em}}\\end{equation} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-wide"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ASIBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgYAAQEGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAECL2JlZm9yZS1uZWdhdGl2ZSBiZWZvcmUtbmVnYXRpdmUgYmVmb3JlLW5lZ2F0aXZlhgExBnN0cm9uZwRudWxsKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBhcmFncmFwaAcAATQGBAABNTgkJCBcYmVnaW57ZXF1YXRpb259eD15XHRhZ3tca2Vybi04ZW0gen1cZW5ke2VxdWF0aW9ufSAkJCgAATQHYmxvY2tJZAF3CGItMDAwMDAyhwE0AwlwYXJhZ3JhcGgHAAFvBgYAAXAGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAFxDmFmdGVyLW5lZ2F0aXZlhgF/BnN0cm9uZwRudWxsKAABbwdibG9ja0lkAXcIYi0wMDAwMDOHAW8DAmhyKAABggEHYmxvY2tJZAF3CGItMDAwMDA0hwGCAQMJcGFyYWdyYXBoBwABhAEGBgABhQEGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGGAQtiZWZvcmUtd2lkZYYBkQEGc3Ryb25nBG51bGwoAAGEAQdibG9ja0lkAXcIYi0wMDAwMDWHAYQBAwlwYXJhZ3JhcGgHAAGUAQYEAAGVAWMkJCBcYmVnaW57ZXF1YXRpb259eD15XHRhZ3tccnVsZXsyMGVtfXswLjVlbX1ccnVsZXsyMGVtfXswLjVlbX1ccnVsZXsyMGVtfXswLjVlbX19XGVuZHtlcXVhdGlvbn0gJCQoAAGUAQdibG9ja0lkAXcIYi0wMDAwMDaHAZQBAwlwYXJhZ3JhcGgHAAH6AQYGAAH7AQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAfwBCmFmdGVyLXdpZGWGAYYCBnN0cm9uZwRudWxsKAAB+gEHYmxvY2tJZAF3CGItMDAwMDA3AA==",
+    "rendered_by_milkdown": "**before-negative before-negative before-negative**\n\n$$ \\begin{equation}x=y\\tag{\\kern-8em z}\\end{equation} $$\n\n**after-negative**\n\n***\n\n**before-wide**\n\n$$ \\begin{equation}x=y\\tag{\\rule{20em}{0.5em}\\rule{20em}{0.5em}\\rule{20em}{0.5em}}\\end{equation} $$\n\n**after-wide**\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [
+            "before-negative before-negative before-negative"
+          ],
+          "struck": [],
+          "text": "before-negative before-negative before-negative"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\begin{equation}x=y\\tag{\\kern-8em z}\\end{equation} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "after-negative"
+          ],
+          "struck": [],
+          "text": "after-negative"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "before-wide"
+          ],
+          "struck": [],
+          "text": "before-wide"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\begin{equation}x=y\\tag{\\rule{20em}{0.5em}\\rule{20em}{0.5em}\\rule{20em}{0.5em}}\\end{equation} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "after-wide"
+          ],
+          "struck": [],
+          "text": "after-wide"
+        }
+      ]
+    }
+  },
+  {
     "name": "math-containers",
     "markdown": "# Heading $x_1$\n\n> Formula $a+b$.\n>\n> $$\n> x_{raw} * y\n> $$\n\n- Formula $c+d$.\n\n  ```math\n  \\frac{x}{y}\n  ```\n\n| Formula | Text |\n| --- | --- |\n| $a_b$ | kept |\n\n:::callout{kind=\"note\"}\n$$\nx^2\n$$\n:::\n",
     "pm_json": {
