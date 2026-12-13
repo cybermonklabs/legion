@@ -22,6 +22,8 @@ type landingGitHub struct {
 	history        map[int]string
 	removals       map[int]mergebot.RemovalEvent
 	removalHistory map[int]string
+	since          []time.Time
+	mergeOnRemoval map[int]bool
 }
 
 func (g *landingGitHub) QueueSnapshot(context.Context, string) ([]mergebot.QueueEntry, error) {
@@ -31,7 +33,13 @@ func (g *landingGitHub) QueuePull(_ context.Context, _ string, number int) (stri
 	p := g.pull[number]
 	return fmt.Sprintf("PR_%d", number), p.Head, "main", p.Closed, p.Merged, nil
 }
-func (g *landingGitHub) QueueHistory(_ context.Context, _ string, number int, _ time.Time) (string, time.Time, error) {
+func (g *landingGitHub) QueueHistory(_ context.Context, _ string, number int, since time.Time) (string, time.Time, error) {
+	g.since = append(g.since, since)
+	if g.mergeOnRemoval[number] && g.history[number] == "removed" {
+		p := g.pull[number]
+		p.Merged, p.Closed = true, true
+		g.pull[number] = p
+	}
 	if g.history[number] == "unreadable" {
 		return "", time.Time{}, errors.New("incomplete timeline")
 	}
@@ -126,7 +134,7 @@ func newLandingRig(t *testing.T) (*stagingRig, *landingGitHub, *landingWrites) {
 	t.Helper()
 	r := newStagingRig(t)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
-	read := &landingGitHub{stagingReads: r.g, history: map[int]string{}, removals: map[int]mergebot.RemovalEvent{}, removalHistory: map[int]string{}}
+	read := &landingGitHub{stagingReads: r.g, history: map[int]string{}, removals: map[int]mergebot.RemovalEvent{}, removalHistory: map[int]string{}, mergeOnRemoval: map[int]bool{}}
 	gh := &treeGitHub{checks: map[string][]int64{}, checkRuns: map[int64]githubapp.CheckRun{}, hidden: map[int64]bool{}, heads: map[int]string{}, closed: map[int]bool{}, jobsByRun: map[int64][]mergebot.RunJob{}}
 	for _, member := range r.group.Members {
 		r.g.pull[member.Number] = mergebot.PullRequestState{Head: member.Head}
@@ -380,5 +388,57 @@ func TestMergeBotLandingRecoversAcceptedDequeueWithoutRepeatingIt(t *testing.T) 
 	r.step(t)
 	if len(read.queue) != 0 || writes.dequeues[1] != 1 || r.first(t).Verdict != mergebot.StagingNotReady {
 		t.Fatalf("dequeue recovery repeated or did not discard: queue=%+v dequeues=%v staging=%+v", read.queue, writes.dequeues, r.first(t))
+	}
+}
+
+func TestMergeBotLandingReadsHistoryPastClockSkew(t *testing.T) {
+	r, read, writes := newLandingRig(t)
+	writes.loseAnswer = 1
+	r.step(t)
+	r.step(t)
+	var intended time.Time
+	if err := r.p.QueryRow(t.Context(), `select intended_at from merge_bot_queue_actions where repo=$1 and number=1 and action='enqueue'`, stagingRepo).Scan(&intended); err != nil {
+		t.Fatal(err)
+	}
+	if len(read.since) == 0 {
+		t.Fatal("recovery read no queue history")
+	}
+	for _, since := range read.since {
+		if intended.Sub(since) < time.Minute {
+			t.Fatalf("history read from %v, within a minute of the intent at %v: GitHub's clock may lag Dispatch's", since, intended)
+		}
+	}
+}
+
+func queueWholeGroup(t *testing.T) (*stagingRig, *landingGitHub, *landingWrites) {
+	t.Helper()
+	r, read, writes := newLandingRig(t)
+	r.step(t)
+	if len(read.queue) != len(r.group.Members) {
+		t.Fatalf("group did not enter: %+v", read.queue)
+	}
+	return r, read, writes
+}
+
+func TestMergeBotLandingStopsWhenAConfirmedEntryHasNoHistory(t *testing.T) {
+	r, read, _ := queueWholeGroup(t)
+	read.queue = read.queue[1:]
+	r.step(t)
+	if r.first(t).Verdict != mergebot.StagingNotReady {
+		t.Fatalf("an entry that left with no attributable event kept the landing in flight: %+v", r.first(t))
+	}
+}
+
+func TestMergeBotLandingWaitsForAMergeReportedAfterItsRemoval(t *testing.T) {
+	r, read, writes := queueWholeGroup(t)
+	read.queue = read.queue[1:]
+	read.history[1], read.mergeOnRemoval[1] = "removed", true
+	r.step(t)
+	var failure string
+	if err := r.p.QueryRow(t.Context(), `select landing_failure from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, r.first(t).ID).Scan(&failure); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.first(t); got.Verdict != mergebot.StagingPassed || !got.EndedAt.IsZero() || failure != "" || len(writes.dequeues) != 0 {
+		t.Fatalf("a merged member's removal event stopped the landing: failure=%q dequeues=%v staging=%+v", failure, writes.dequeues, got)
 	}
 }
