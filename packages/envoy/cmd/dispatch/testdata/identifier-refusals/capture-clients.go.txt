@@ -1,0 +1,338 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+)
+
+const captureWarningCommit = "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+const captureSession = "0195d1a0-3242-7000-8000-00000000c1e0"
+const captureCredential = "capture-clients-synthetic-token"
+
+func captureDigest(raw []byte) string {
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
+}
+
+func captureSave(t *testing.T, name string, raw []byte) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(os.Getenv("CAPTURE_OUTPUT"), name), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func captureJSON(t *testing.T, name string, value any) {
+	t.Helper()
+	raw, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	captureSave(t, name, append(raw, '\n'))
+}
+
+func captureShape(body []byte, contentType string) (map[string]any, error) {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return nil, err
+	}
+	shape := map[string]any{}
+	var name string
+	if mediaType == "application/json" {
+		var value map[string]any
+		if err := json.Unmarshal(body, &value); err != nil {
+			return nil, err
+		}
+		name, _ = value["name"].(string)
+		fields := map[string]string{}
+		for field, member := range value {
+			fields[field] = fmt.Sprintf("%T", member)
+		}
+		shape["json_fields"] = fields
+	} else {
+		reader := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+		parts := []map[string]any{}
+		for {
+			part, err := reader.NextPart()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			value, err := io.ReadAll(part)
+			if err != nil {
+				return nil, err
+			}
+			if part.FormName() == "name" {
+				name = string(value)
+			}
+			parts = append(parts, map[string]any{
+				"field": part.FormName(), "bytes": len(value), "sha256": captureDigest(value),
+				"content_type":            part.Header.Get("Content-Type"),
+				"filename_sha256":         captureDigest([]byte(part.FileName())),
+				"filename_has_percent_0D": strings.Contains(part.FileName(), "%0D"),
+			})
+		}
+		shape["parts"] = parts
+	}
+	shape["name_sha256"] = captureDigest([]byte(name))
+	shape["name_cr_count"] = strings.Count(name, "\r")
+	shape["name_crlf_count"] = strings.Count(name, "\r\n")
+	shape["name_has_lone_cr"] = strings.Contains(strings.ReplaceAll(name, "\r\n", ""), "\r")
+	return shape, nil
+}
+
+func TestCaptureIdentifierClientsOnce(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("CAPTURE_OUTPUT") == "" || os.Getenv("CAPTURE_WARNING_BIN") == "" {
+		t.Fatal("CAPTURE_OUTPUT and CAPTURE_WARNING_BIN are required")
+	}
+	if err := os.MkdirAll(os.Getenv("CAPTURE_OUTPUT"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL"))
+	if err != nil || admin.Hostname() != "127.0.0.1" {
+		t.Fatal("DISPATCH_TEST_DATABASE_URL must name the remote Job's loopback test server")
+	}
+	admin.Path = "/postgres"
+	databaseURL := testdb.DatabaseOn(t, admin.String(), "", "dispatch_capture_clients")
+	server := startDispatchProcessWith(t, databaseURL, dispatchOptions{
+		Binary: os.Getenv("CAPTURE_WARNING_BIN"),
+		Env:    map[string]string{"DISPATCH_AGENT_TOKEN": captureCredential},
+	})
+	server.waitHealthy(t)
+	health, err := http.Get(server.url("/healthz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthBytes, err := io.ReadAll(health.Body)
+	_ = health.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var identity struct {
+		Commit string `json:"commit"`
+	}
+	if json.Unmarshal(healthBytes, &identity) != nil || identity.Commit != captureWarningCommit {
+		t.Fatal("the warning process did not report the required commit")
+	}
+	captureSave(t, "cli-warning-health.json", healthBytes)
+	server.createProject(t, "CLIC", "Synthetic client captures")
+	issue, _ := server.createIssueIn(t, "CLIC", "Synthetic upload captures", "A synthetic fixture.\n")
+	entry, err := filepath.Abs("../../../envoy-client/bin/dispatch.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bunVersion, err := exec.Command("bun", "--version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.Abs("../../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitBytes, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliCommit := strings.TrimSpace(string(commitBytes))
+	home := t.TempDir()
+	plainFile := filepath.Join(home, "synthetic.txt")
+	if err := os.WriteFile(plainFile, []byte("A synthetic byte fixture.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pictureFile := filepath.Join(home, "CLIPAA\rCLIPBB.png")
+	picture, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pictureFile, picture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows := []struct {
+		name string
+		args []string
+		drop bool
+	}{
+		{"cli-json", []string{"artifact", "--issue", issue, "--name", "CLIJAA\rCLIJBB.md", "--content", "A synthetic document.\n", "--force"}, false},
+		{"cli-multipart", []string{"artifact", "--issue", issue, "--name", "CLIMAA\rCLIMBB.txt", "--path", plainFile, "--force"}, false},
+		{"cli-picture", []string{"comment", "--issue", issue, "--body", "A synthetic picture.", "--image", pictureFile}, false},
+		{"cli-unsettled", []string{"artifact", "--issue", issue, "--name", "unsettled.md", "--content", "A synthetic unsettled upload.\n", "--force"}, true},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var requests [][]byte
+			var keys []string
+			var exchanges []map[string]any
+			var requestType string
+			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport.DisableCompression = true
+			t.Cleanup(transport.CloseIdleConnections)
+			client := &http.Client{Transport: transport, Timeout: 60 * time.Second}
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, readErr := io.ReadAll(r.Body)
+				if readErr != nil {
+					t.Error("read the complete CLI request")
+					return
+				}
+				upload := r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/artifacts")
+				attempt := 0
+				if upload {
+					mu.Lock()
+					requests = append(requests, body)
+					keys = append(keys, r.Header.Get("Idempotency-Key"))
+					requestType = r.Header.Get("Content-Type")
+					attempt = len(requests)
+					mu.Unlock()
+				}
+				closeAnswer := func() {
+					connection, _, hijackErr := w.(http.Hijacker).Hijack()
+					if hijackErr != nil {
+						t.Error("hijack the CLI connection")
+						return
+					}
+					_ = connection.Close()
+				}
+				if row.drop && upload && attempt > 1 {
+					closeAnswer()
+					return
+				}
+				forwarded, err := http.NewRequestWithContext(r.Context(), r.Method, server.url(r.URL.RequestURI()), bytes.NewReader(body))
+				if err != nil {
+					t.Error("construct a loopback forwarding request")
+					return
+				}
+				forwarded.Header = r.Header.Clone()
+				forwarded.Header.Set("Accept-Encoding", "identity")
+				answer, err := client.Do(forwarded)
+				if err != nil {
+					t.Error("forward the request to W")
+					return
+				}
+				answerBytes, err := io.ReadAll(answer.Body)
+				_ = answer.Body.Close()
+				if err != nil {
+					t.Error("read W's complete answer")
+					return
+				}
+				var refusal struct {
+					Code string `json:"code"`
+				}
+				_ = json.Unmarshal(answerBytes, &refusal)
+				mu.Lock()
+				exchanges = append(exchanges, map[string]any{
+					"method": r.Method, "path": r.URL.Path, "upload": upload,
+					"status": answer.StatusCode, "code": refusal.Code,
+					"response_sha256":     captureDigest(answerBytes),
+					"content_type":        answer.Header.Get("Content-Type"),
+					"key_echo_equal":      upload && answer.Header.Get("Idempotency-Key") == r.Header.Get("Idempotency-Key"),
+					"full_answer_dropped": row.drop && upload,
+				})
+				mu.Unlock()
+				if row.drop && upload {
+					if answer.StatusCode != http.StatusCreated {
+						t.Errorf("the first upload returned status %d, not 201", answer.StatusCode)
+					}
+					closeAnswer()
+					return
+				}
+				for name, values := range answer.Header {
+					w.Header()[name] = values
+				}
+				w.WriteHeader(answer.StatusCode)
+				_, _ = w.Write(answerBytes)
+			}))
+			defer proxy.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, "bun", append([]string{entry}, row.args...)...)
+			command.Dir = home
+			command.Env = []string{
+				"PATH=" + os.Getenv("PATH"), "HOME=" + home, "DISPATCH_STATE_DIR=" + home,
+				"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=" + captureSession,
+				"DISPATCH_URL=" + proxy.URL, "DISPATCH_TOKEN=" + captureCredential,
+			}
+			var stdout, stderr bytes.Buffer
+			command.Stdout, command.Stderr = &stdout, &stderr
+			err = command.Run()
+			exit := 0
+			var failed *exec.ExitError
+			if errors.As(err, &failed) {
+				exit = failed.ExitCode()
+			} else if err != nil {
+				t.Fatal("the actual Bun CLI could not finish")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			captureSave(t, row.name+".stdout", stdout.Bytes())
+			captureSave(t, row.name+".stderr", stderr.Bytes())
+			if len(requests) == 0 {
+				t.Fatalf("no upload reached the capture proxy; exit=%d stdout_sha256=%s stderr_sha256=%s", exit, captureDigest(stdout.Bytes()), captureDigest(stderr.Bytes()))
+			}
+			captureSave(t, row.name+".request", requests[0])
+			shape, err := captureShape(requests[0], requestType)
+			if err != nil {
+				t.Fatal("the real upload body could not be parsed")
+			}
+			keysEqual, bodiesEqual := keys[0] != "", true
+			keyDigests, bodyDigests := []string{}, []string{}
+			for i := range requests {
+				keysEqual = keysEqual && keys[i] == keys[0]
+				bodiesEqual = bodiesEqual && bytes.Equal(requests[i], requests[0])
+				keyDigests = append(keyDigests, captureDigest([]byte(keys[i])))
+				bodyDigests = append(bodyDigests, captureDigest(requests[i]))
+			}
+			metadata := map[string]any{
+				"warning_commit": captureWarningCommit, "cli_commit": cliCommit,
+				"cli_source_baseline": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+				"bun_version":         strings.TrimSpace(string(bunVersion)),
+				"command":             command.Args, "cwd": home,
+				"environment":     map[string]string{"DISPATCH_HOST": "omp", "DISPATCH_SESSION_ID": captureSession, "DISPATCH_URL": proxy.URL, "DISPATCH_TOKEN": "<synthetic credential, not recorded>"},
+				"request_fixture": row.name + ".request", "request_sha256": captureDigest(requests[0]),
+				"content_type": requestType, "expected_parsed_shape": shape,
+				"stdout_fixture": row.name + ".stdout", "stdout_sha256": captureDigest(stdout.Bytes()),
+				"stderr_fixture": row.name + ".stderr", "stderr_sha256": captureDigest(stderr.Bytes()),
+				"stdout_content_type": "text/plain; charset=utf-8", "stderr_content_type": "text/plain; charset=utf-8",
+				"exit": exit, "upload_attempts": len(requests), "keys_nonempty_and_equal": keysEqual,
+				"key_sha256": keyDigests, "request_sha256_by_attempt": bodyDigests,
+				"request_bytes_equal": bodiesEqual, "exchanges": exchanges,
+				"proxy_operation": "request body and Content-Type preserved; response compression disabled; no path rewrite",
+				"fault":           map[string]any{"first_accepted_answer_dropped_whole": row.drop, "later_upload_connections_closed_without_forwarding": row.drop},
+			}
+			captureJSON(t, row.name+".metadata.json", metadata)
+			if !keysEqual || !bodiesEqual {
+				t.Error("upload attempts did not retain one nonempty key and identical request bytes")
+			}
+			if row.drop {
+				if exit != 1 || len(requests) <= 1 || !strings.Contains(stdout.String()+stderr.String(), "may or may not") {
+					t.Errorf("lost-answer outcome exit=%d attempts=%d did not have the expected unsettled shape", exit, len(requests))
+				}
+			} else if exit != 0 || len(requests) != 1 {
+				t.Errorf("ordinary upload exit=%d attempts=%d, want 0 and 1", exit, len(requests))
+			}
+			t.Logf("capture=%s exit=%d attempts=%d keys_equal=%t body_sha256=%s name_cr=%v name_crlf=%v", row.name, exit, len(requests), keysEqual, captureDigest(requests[0]), shape["name_cr_count"], shape["name_crlf_count"])
+		})
+	}
+}

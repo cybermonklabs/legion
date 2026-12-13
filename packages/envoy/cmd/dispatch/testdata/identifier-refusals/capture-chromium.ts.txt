@@ -1,0 +1,103 @@
+/** @stack stub This capture observes Chromium's multipart encoding, not a server decision. */
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import { isLiveSocketUrl } from "./live-socket-watch";
+import { answerTo, type LiveClientFrame } from "./stub/live-frames";
+import { retargeted } from "./stub/recording";
+
+const digest = (raw: Uint8Array | string): string => createHash("sha256").update(raw).digest("hex");
+
+test("capture a picked filename through the real upload control", async ({ page, browser, baseURL }, testInfo) => {
+  const output = process.env.CAPTURE_OUTPUT;
+  if (!output) throw new Error("CAPTURE_OUTPUT is required");
+  mkdirSync(output, { recursive: true });
+  const recording = "e2e/__recordings__/stub/project/an-issue-s-artifacts-tab-lists-its-reference-closure-and-a-document-page-lists-its-referrers-pr.har";
+  const recordingBytes = readFileSync(recording, "utf8");
+  const har = testInfo.outputPath("recording.har");
+  writeFileSync(har, retargeted(recordingBytes, new URL(baseURL ?? "").origin));
+  await page.routeFromHAR(har, { notFound: "abort", update: false, url: /\/(api\/v1\/|api\/github\/|auth\/whoami)/ });
+  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
+    socket.onMessage((raw) => {
+      if (typeof raw !== "string") return;
+      const answer = answerTo(JSON.parse(raw) as LiveClientFrame);
+      if (answer !== undefined) socket.send(JSON.stringify(answer));
+    });
+  });
+  await page.route("**/api/v1/dashboard/builds", async (route) => {
+    const entry = await page.evaluate(() => {
+      const script = document.querySelector<HTMLScriptElement>('script[src^="/assets/"]');
+      return script === null ? "" : new URL(script.src).pathname;
+    });
+    await route.fulfill({ json: { live: [entry], serving: entry } });
+  });
+  const fileBytes = Buffer.from("A synthetic browser upload.\n");
+  const filename = "BROWAA\rBROWBB.txt";
+  const path = testInfo.outputPath(filename);
+  writeFileSync(path, fileBytes);
+  let uploads = 0;
+  const captured = Promise.withResolvers<{ body: Buffer; type: string; shape: Record<string, unknown> }>();
+  await page.route("**/api/v1/issues/CORE-1/artifacts", async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fallback();
+    uploads++;
+    try {
+      const body = request.postDataBuffer();
+      const type = request.headers()["content-type"];
+      if (body === null || type === undefined) throw new Error("Chromium exposed no complete upload body or Content-Type");
+      writeFileSync(join(output, "chromium-upload-name.multipart"), body);
+      const form = await new globalThis.Request("http://127.0.0.1/", { method: "POST", headers: { "Content-Type": type }, body }).formData();
+      const name = form.get("name");
+      const file = form.get("file");
+      if (typeof name !== "string" || !(file instanceof globalThis.File)) throw new Error("the captured multipart body has no name or file part");
+      const uploadedBytes = new Uint8Array(await file.arrayBuffer());
+      const shape = {
+        fields: [...form.keys()], name_sha256: digest(name), name_cr_count: name.split("\r").length - 1,
+        name_crlf_count: name.split("\r\n").length - 1,
+        name_has_lone_cr: name.replaceAll("\r\n", "").includes("\r"),
+        file_bytes: uploadedBytes.length, file_sha256: digest(uploadedBytes),
+        input_file_sha256: digest(fileBytes), file_bytes_complete: digest(uploadedBytes) === digest(fileBytes),
+        filename_sha256: digest(file.name), filename_has_percent_0D: file.name.includes("%0D"),
+        file_content_type: file.type,
+      };
+      captured.resolve({ body, type, shape });
+    } catch (error) {
+      captured.reject(error);
+    }
+    await route.abort("failed");
+  });
+  await page.goto("/issues/CORE-1/artifacts");
+  const input = page.getByLabel("Upload artifact");
+  let wrongInputRefused = false;
+  try {
+    await input.setInputFiles(testInfo.outputPath("missing-upload.txt"));
+  } catch {
+    wrongInputRefused = true;
+  }
+  expect(wrongInputRefused).toBe(true);
+  expect(uploads).toBe(0);
+  await input.setInputFiles(path);
+  const pickedName = await input.evaluate((element) => (element as HTMLInputElement).files?.[0]?.name ?? "");
+  expect(digest(pickedName)).toBe(digest(filename));
+  await page.getByRole("button", { exact: true, name: "Upload" }).click();
+  const { body, type, shape } = await captured.promise;
+  const metadata = {
+    source_commit: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+    source_baseline: "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+    chromium_version: browser.version(),
+    bun_version: execFileSync("bun", ["--version"], { encoding: "utf8" }).trim(),
+    command: "bunx playwright test --config e2e/playwright.config.ts --project=stub --workers=1 --retries=0 e2e/capture-clients.stub.e2e.ts",
+    operation: { input: "page.getByLabel('Upload artifact').setInputFiles(path)", path, confirmation: "page.getByRole('button', { exact: true, name: 'Upload' }).click()", capture: "page.route + request.postDataBuffer()", hand_built_form_data: false },
+    fixture: "chromium-upload-name.multipart", raw_byte_sha256: digest(body), content_type: type,
+    expected_parsed_shape: shape, input_filename_sha256: digest(filename), picked_filename_sha256: digest(pickedName),
+    upload_attempts: uploads, wrong_input_refused_before_upload: wrongInputRefused,
+    recording, recording_sha256: digest(recordingBytes),
+    server_decision_observed: false,
+  };
+  writeFileSync(join(output, "chromium-upload-name.metadata.json"), `${JSON.stringify(metadata, null, 2)}\n`);
+  expect(shape.file_bytes_complete).toBe(true);
+  expect(uploads).toBe(1);
+  console.log(`capture=chromium-upload-name body_sha256=${digest(body)} name_cr=${shape.name_cr_count} name_crlf=${shape.name_crlf_count} file_complete=${shape.file_bytes_complete} chromium=${browser.version()}`);
+});
