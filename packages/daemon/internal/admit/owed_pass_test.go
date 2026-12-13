@@ -218,7 +218,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		"ProjectResumed": {rule: runsItsPass, arrange: waiting(intake.ProjectResumed{})},
 		"CatchUpApplied": {rule: runsItsPass, arrange: waiting(intake.CatchUpApplied{})},
 		"DaemonBooted":   {rule: runsItsPass, arrange: waiting(intake.DaemonBooted{Boot: 1})},
-		"TaskConfirmed":  {rule: runsItsPass, arrange: waiting(intake.TaskConfirmed{})},
+		"TaskConfirmed":  {rule: owesItsPass, arrange: waiting(intake.TaskConfirmed{})},
 		"ProjectUpdated": {rule: runsItsPass, arrange: waiting(intake.ProjectUpdated{Project: "OTHER", Seq: 1})},
 		"RankExpired":    {rule: runsItsPass, arrange: waiting(intake.RankExpired{})},
 		"ControllerTick": {rule: runsItsPass, arrange: waiting(intake.ControllerTick{})},
@@ -569,7 +569,7 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 	}
 	listed := func(t *testing.T, pool *pgxpool.Pool, a *Admission, handlers []intake.Handler) {
 		t.Helper()
-		applyUnsettled(t, pool, "supervise", "task-confirmed", intake.TaskConfirmed{}, handlers...)
+		applyUnsettled(t, pool, "supervise", "daemon-booted", intake.DaemonBooted{}, handlers...)
 		if applied := settleOwedPasses(t, pool, a); applied != 0 {
 			t.Fatalf("%d owed passes followed the listed fact's pass, want none: it paid every owe", applied)
 		}

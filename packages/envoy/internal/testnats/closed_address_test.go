@@ -85,15 +85,19 @@ func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.
 					close(stop)
 					starting.Wait()
 				}()
-				answered := 0
-				for round := range closer.rounds {
+				ctx := Context(t)
+				answered, rounds := 0, 0
+				// The row with children needs a child started while the closes run, and on a
+				// loaded machine a fork can outlast a gate's rounds, which take well under a
+				// second: it closes on until one has, to the end of the test's waits.
+				for ; rounds < closer.rounds || (children && started.Load() == 0 && ctx.Err() == nil); rounds++ {
 					address, reopen := closeOne()
 					// The dial waits for the kernel's answer, to the end of the test's waits
 					// (Context): a refusal, a connection or a reset. A loopback address answers
 					// at once, but a dial bounded by a second of its own can end on a loaded
 					// machine with "i/o timeout" before the process reads that answer, in the
 					// control row as in the row with children.
-					conn, err := (&net.Dialer{}).DialContext(Context(t), "tcp", address)
+					conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 					switch {
 					case err == nil, errors.Is(err, syscall.ECONNRESET):
 						if err == nil {
@@ -104,7 +108,7 @@ func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.
 						// the address listens again.
 						time.Sleep(100 * time.Millisecond)
 					case !errors.Is(err, syscall.ECONNREFUSED):
-						t.Fatalf("round %d: a dial of the closed address %s: %v, want connection refused", round, address, err)
+						t.Fatalf("round %d: a dial of the closed address %s: %v, want connection refused", rounds, address, err)
 					}
 					reopen()
 				}
@@ -112,7 +116,7 @@ func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.
 					t.Errorf("no child process started beside the closes, so this row checked nothing")
 				}
 				if answered > 0 {
-					t.Errorf("%d of %d dials of a closed address were answered (connected or reset), want every one refused", answered, closer.rounds)
+					t.Errorf("%d of %d dials of a closed address were answered (connected or reset), want every one refused", answered, rounds)
 				}
 			})
 		}

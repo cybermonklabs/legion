@@ -102,6 +102,15 @@
         "array"
       ]
     },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
     "parent": {
       "anyOf": [
         {
