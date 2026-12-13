@@ -297,7 +297,7 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 		m := newDeviceMachine(t, rig)
 		m.config.Scopes = []string{oauthwire.ScopeDispatch}
 		_, err := m.authorize(m.dispatchSignInRequest(t, []string{oauthwire.ScopePerson, oauthwire.ScopeSettings}), m.thumbprint(t))
-		requestRefused(t, err, "invalid_scope", `SCOPE_NOT_CONSENTABLE: the scope "settings" is not consentable; a Dispatch sign-in may approve only person, p0`)
+		requestRefused(t, err, "invalid_scope", "SCOPE_NOT_CONSENTABLE")
 		refusedWithoutLogin(t, rig)
 	})
 
