@@ -60,7 +60,11 @@ import {
   unclosedTypedBlock,
 } from "./strict-typed-refusals.js";
 import { remarkSyntaxFacts } from "./syntax-facts.js";
-import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
+import {
+  type MdastNode,
+  remarkDisplayBlocks,
+  remarkUnfitTypedBlocks,
+} from "./typed-block-drawing.js";
 import {
   remarkRestoreUnknownMarkSpans,
   remarkSetAsideUnknownMarkSpans,
@@ -120,6 +124,7 @@ interface ParseRemarkOptions {
   readonly softBreaks: SoftBreakPolicy;
   readonly typedBlocks: TypedBlocksPolicy;
   readonly displayHTML?: boolean;
+  readonly displayMisplaced?: boolean;
   /** The document service's own checks of a strict read (./server-checks.ts): the blocks it
    *  refuses that the editor reads are refused, and a typed block whose content breaks its rule is
    *  kept as written for the service's content check rather than drawn as its lines. */
@@ -234,7 +239,10 @@ function remarkSoftBreakPolicy(options: { readonly softBreaks: SoftBreakPolicy }
 
 /** remark plugin: the typed-block step of the list (`TypedBlocksPolicy`). */
 function remarkTypedBlocksPolicy(
-  options: TypedBlocksPolicy & { readonly serverChecks?: ServerChecks }
+  options: TypedBlocksPolicy & {
+    readonly serverChecks?: ServerChecks;
+    readonly displayMisplaced?: boolean;
+  }
 ) {
   switch (options.mode) {
     case "strict": {
@@ -274,9 +282,17 @@ function remarkTypedBlocksPolicy(
         });
     }
     case "readOnly":
-      return remarkReadOnlyDirectives(options.blockSchema, options.getSchema());
+      return remarkReadOnlyDirectives(
+        options.blockSchema,
+        options.getSchema(),
+        options.displayMisplaced
+      );
     case "live":
-      return remarkLiveTypedBlocks(options.blockSchema, options.getSchema);
+      return remarkLiveTypedBlocks(
+        options.blockSchema,
+        options.getSchema,
+        options.displayMisplaced
+      );
     case "none":
       return undefined;
   }
@@ -314,6 +330,7 @@ const STEPS: readonly RemarkStep[] = [
   // The facts of the syntax a caller of `parseSyntax` reads that mdast does not keep. It adds
   // handlers of tokens no other step handles, so its place changes nothing (./syntax-facts.ts).
   { plugin: remarkSyntaxFacts },
+  { plugin: remarkDisplayBlocks, fromPolicy: ({ displayMisplaced }) => ({ displayMisplaced }) },
   { plugin: remarkSetAsideUnknownMarkSpans },
   { plugin: remarkProofMarks },
   { plugin: remarkDispatchMarks },
@@ -333,7 +350,11 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkSoftBreakPolicy, fromPolicy: ({ softBreaks }) => ({ softBreaks }) },
   {
     plugin: remarkTypedBlocksPolicy,
-    fromPolicy: ({ typedBlocks, serverChecks }) => ({ ...typedBlocks, serverChecks }),
+    fromPolicy: ({ typedBlocks, serverChecks, displayMisplaced }) => ({
+      ...typedBlocks,
+      serverChecks,
+      displayMisplaced,
+    }),
   },
 ];
 

@@ -270,13 +270,15 @@ function contentStartsOf(context: FactContext): number[] {
   return inLineOrder(opener?._directive?.contentStarts ?? []);
 }
 
-const containerLines = new WeakMap<object, ContentLines>();
+const containerLines = Symbol("container content lines");
 
 export function contentRunsOf(
   node: object,
   move: (start: number) => number
 ): ContentRun[] | undefined {
-  return containerLines.get(node)?.runs(move);
+  // The native AST's public types cannot name this module's private metadata symbol.
+  const recorded = node as { readonly data?: { readonly [containerLines]?: ContentLines } };
+  return recorded.data?.[containerLines]?.runs(move);
 }
 
 /** Records on the node of `type` nearest the top of the stack where each of its lines starts its
@@ -292,10 +294,10 @@ function recordContainerStarts(
   if (node === undefined || (node.data !== undefined && "contentStarts" in node.data)) return;
   const lines = nearestToken(context, tokenTypes)?._contentLines;
   if (lines === undefined) return;
-  containerLines.set(node, lines);
   let starts: number[] | undefined;
   let columns: number[] | undefined;
-  const data = { ...node.data };
+  // Drawing clones nodes and sometimes their data, so the compressed record follows data spreads.
+  const data = { ...node.data, [containerLines]: lines };
   Object.defineProperties(data, {
     contentStarts: {
       configurable: true,

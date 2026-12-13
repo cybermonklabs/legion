@@ -365,6 +365,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The server sets it only for `DisplayLatest` and `DisplayVersion`; `DisplayBody`, non-display `readOnly`/`live` callers and the live editor leave it unset.
     The HTML block drawing of `./html-blocks` leaves terminal `\n` characters out of those atoms without changing the tokenizer or its source positions.
 
+94. The server display's independent top-level-span fallback.
+    `src/lib-headless.ts` forwards the per-call `EngineReadOptions.displayMisplaced` to the parse list and keys its processors and parsers by it, without adding an assembly.
+    Only the server's Latest, Version and Body callers enable it. Browser live/read-only imports and `drawnRead` retain their policies.
+    Native parsed blocks retain the spans before drawing and reference resolution removes definitions; after a misplaced typed block or refused link definition, the engine host rereads every top-level span through the same assembly with one shared element budget.
+    An independently refused span is shown as its original literal lines. Neighbouring spans lose the link and footnote context outside their own source, as the established server display does.
+    Its source-fact translation moves source positions only; fence widths, flags, compressed-run counts/steps/columns and value-lead columns keep their own units.
+    The private compressed container record follows the native node's data through drawing, so those facts need not expand into one array entry per line and ancestor.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

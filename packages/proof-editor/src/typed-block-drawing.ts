@@ -4,6 +4,7 @@ import {
   type Node as ProseMirrorNode,
   type Schema,
 } from "@milkdown/prose/model";
+import type { BlockSchema } from "./block-schema.js";
 
 export type MdastNode = {
   type: string;
@@ -218,14 +219,82 @@ function decideTypedBlocks(nodes: MdastNode[], decision: TypedBlockDecision): Md
   });
 }
 
-export function remarkDecideTypedBlocks(schema: Schema, accepts: (node: MdastNode) => boolean) {
+const displaySources = new WeakMap<
+  MdastNode,
+  { readonly blocks: readonly MdastNode[]; readonly definition: boolean }
+>();
+
+export function remarkDisplayBlocks(options: { readonly displayMisplaced?: boolean }) {
+  if (options.displayMisplaced !== true) return undefined;
+  const hasDefinition = (nodes: readonly MdastNode[]): boolean =>
+    nodes.some(
+      (node) =>
+        node.type === "definition" || (node.children !== undefined && hasDefinition(node.children))
+    );
+  return (tree: MdastNode): void => {
+    const blocks = tree.children ?? [];
+    displaySources.set(tree, { blocks: blocks.slice(), definition: hasDefinition(blocks) });
+  };
+}
+
+/** The original blocks survive the drawing so a server display can reread their complete spans,
+ *  including the reference definitions that no drawn node represents. */
+export class MisplacedDisplayBlock extends Error {
+  constructor(
+    readonly tree: MdastNode,
+    readonly blocks: readonly MdastNode[]
+  ) {
+    super("a displayed typed block stands outside its declared parent");
+  }
+}
+
+function hasMisplacedBlock(
+  nodes: readonly MdastNode[],
+  schema: Schema,
+  blockSchema: BlockSchema
+): boolean {
+  const types = new Map(blockSchema.types.map((type) => [type.name, type]));
+  const targets = [...Object.values(schema.nodes), ...Object.values(schema.marks)];
+  const visit = (children: readonly MdastNode[], parent: string): boolean => {
+    for (const node of children) {
+      if (node.type === "containerDirective") {
+        const parents = types.get(node.name ?? "")?.parents;
+        if (parents !== undefined && !parents.includes(parent)) return true;
+      }
+      if (node.children === undefined) continue;
+      const target = targets.find((candidate) =>
+        (candidate.spec as ParseRule).parseMarkdown?.match(node)
+      );
+      if (visit(node.children, target instanceof NodeType ? target.name : parent)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return visit(nodes, "doc");
+}
+
+export function remarkDecideTypedBlocks(
+  schema: Schema,
+  accepts: (node: MdastNode) => boolean,
+  displayMisplaced?: BlockSchema
+) {
   return (tree: MdastNode, file: { toString(): string }): void => {
     if (tree.children !== undefined) {
+      const original = displaySources.get(tree);
+      const blocks = original?.blocks ?? tree.children;
       tree.children = decideTypedBlocks(tree.children, {
         schema,
         source: markdownSource(file),
         accepts,
       });
+      if (
+        displayMisplaced !== undefined &&
+        (original?.definition === true ||
+          hasMisplacedBlock(tree.children, schema, displayMisplaced))
+      ) {
+        throw new MisplacedDisplayBlock(tree, blocks);
+      }
     }
   };
 }

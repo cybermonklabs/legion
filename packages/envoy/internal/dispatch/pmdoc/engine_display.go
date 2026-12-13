@@ -22,10 +22,11 @@ const typedBlocksLive mdengine.TypedBlocks = "live"
 // DisplayBody is DisplayLatest with an HTML comment drawn as nothing.
 func displayPolicy(mode DisplayMode) mdengine.ReadPolicy {
 	policy := mdengine.ReadPolicy{
-		SoftBreaks:  mdengine.SoftBreaksSpace,
-		RawHTML:     mdengine.RawHTMLRefuse,
-		TypedBlocks: mdengine.TypedBlocksReadOnly,
-		DisplayHTML: true,
+		SoftBreaks:       mdengine.SoftBreaksSpace,
+		RawHTML:          mdengine.RawHTMLRefuse,
+		TypedBlocks:      mdengine.TypedBlocksReadOnly,
+		DisplayHTML:      true,
+		DisplayMisplaced: true,
 	}
 	switch mode {
 	case DisplayVersion:

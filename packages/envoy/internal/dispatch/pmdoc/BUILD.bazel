@@ -134,6 +134,7 @@ go_test(
         "display_encode_test.go",
         "display_html_provenance_test.go",
         "display_json_test.go",
+        "display_reading_placement_test.go",
         "display_soft_breaks_test.go",
         "display_test.go",
         "display_tree_version_test.go",
@@ -436,6 +437,7 @@ filegroup(
     srcs = glob(["schema/**"]) + [
         "testdata/directive-like-text.json",
         "testdata/display-html-provenance.json",
+        "testdata/display-reading-placement.json",
         "testdata/engine-answers.json",
         "testdata/fixtures.json",
         "testdata/hard-break-before-html-grid.json",

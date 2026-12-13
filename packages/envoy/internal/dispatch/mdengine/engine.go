@@ -113,6 +113,9 @@ type ReadPolicy struct {
 	// DisplayHTML leaves a block of HTML's terminal line feeds out of its drawn atom for stored-text
 	// Latest and Version display, without changing Body, strict reads or live editor loads.
 	DisplayHTML bool `json:"displayHTML,omitempty"`
+	// DisplayMisplaced preserves the server display's independent top-level-span reads after a
+	// typed block stands outside its declared parent; browser imports leave it unset.
+	DisplayMisplaced bool `json:"displayMisplaced,omitempty"`
 	// SyntaxOnly answers the syntax tree the parse's remark steps left, and the question blocks it
 	// declares, before any node of the schema is built, so it answers for markdown no document
 	// holds. pmdoc's ParseTypedDirectiveOpen and QuestionBlocks read with it, and typed blocks
