@@ -67,92 +67,118 @@ function run(script: string, args: readonly string[], env: Record<string, string
           spec: { template: { metadata: { labels: Record<string, string> } } };
         })
       : undefined,
-    creates: readFileSync(calls, "utf8")
-      .split("\n")
-      .filter((line) => / create( |$)/.test(line)),
+    calls: readFileSync(calls, "utf8").split("\n").filter(Boolean),
   };
 }
 
-interface Case {
+interface Harness {
   script: string;
-  args: readonly string[];
-  env: Record<string, string>;
-  input: string;
+  base: readonly string[];
+  owner: (value: string) => string[];
+  project: (value: string) => string[];
 }
 
-const leakGuard = "leak-guard-image-job.sh";
+const label = (key: string) => (value: string) => ["--label", `${key}=${value}`];
 const scratch = ["--storage-class", "build-scratch"];
-const cases: readonly Case[] = [
+const harnesses: readonly Harness[] = [
   {
-    script: leakGuard,
-    args: ["--owner", "alice-"],
-    env: { LEGION_PROJECT: "acme" },
-    input: "--owner alice-",
+    script: "leak-guard-image-job.sh",
+    base: [],
+    owner: (value) => ["--owner", value],
+    project: (value) => ["--project", value],
   },
-  {
-    script: leakGuard,
-    args: ["--owner", "alice_"],
-    env: { LEGION_PROJECT: "acme" },
-    input: "--owner alice_",
-  },
-  {
-    script: leakGuard,
-    args: ["--owner", "alice", "--project", "acme-"],
-    env: {},
-    input: "--project acme-",
-  },
-  {
-    script: leakGuard,
-    args: ["--owner", "alice"],
-    env: { LEGION_PROJECT: "acme_" },
-    input: "LEGION_PROJECT=acme_",
-  },
-  ...["pack-memory-job.sh", "repository-cache-burst-job.sh"].flatMap((script): Case[] => [
-    {
-      script,
-      args: [...scratch, "--label", "owner=alice-"],
-      env: { LEGION_PROJECT: "acme" },
-      input: "--label owner=alice-",
-    },
-    {
-      script,
-      args: [...scratch, "--label", "owner=alice", "--label", "project=acme_"],
-      env: {},
-      input: "--label project=acme_",
-    },
-    {
-      script,
-      args: [...scratch, "--label", "owner=alice"],
-      env: { LEGION_PROJECT: "acme-" },
-      input: "LEGION_PROJECT=acme-",
-    },
-  ]),
+  ...["pack-memory-job.sh", "repository-cache-burst-job.sh"].map((script) => ({
+    script,
+    base: scratch,
+    owner: label("owner"),
+    project: label("project"),
+  })),
 ];
 
-describe("the Job harnesses refuse an owner or a project that ends in - or _ before any create", () => {
-  for (const { script, args, env, input } of cases) {
-    test(`${script} ${args.join(" ")} ${JSON.stringify(env)}`, () => {
-      const { exitCode, out, creates } = run(script, args, env);
-      expect({ exitCode, creates }).toEqual({ exitCode: 2, creates: [] });
-      expect(out.split("\n").find((line) => line.includes(input))).toContain(
-        "breaks the rule of a label value:"
-      );
-    });
-  }
-});
+interface Inputs {
+  owner?: string;
+  project?: string;
+  env: Record<string, string>;
+}
 
-for (const script of [leakGuard, "pack-memory-job.sh", "repository-cache-burst-job.sh"]) {
-  test(`${script} writes explicit project before LEGION_PROJECT on the Job and its template`, () => {
-    const args =
-      script === leakGuard
-        ? ["--owner", "alice", "--project", "acme"]
-        : [...scratch, "--label", "owner=alice", "--label", "project=acme"];
-    const { exitCode, manifest, out } = run(script, args, { LEGION_PROJECT: "globex" });
-    expect({ exitCode, error: exitCode === 0 ? "" : out }).toEqual({ exitCode: 0, error: "" });
-    expect(manifest?.metadata.labels).toMatchObject({ owner: "alice", project: "acme" });
-    expect(manifest?.spec.template.metadata.labels).toMatchObject({
-      owner: "alice",
-      project: "acme",
-    });
+function args(harness: Harness, { owner, project }: Inputs) {
+  return [
+    ...harness.base,
+    ...(owner === undefined ? [] : harness.owner(owner)),
+    ...(project === undefined ? [] : harness.project(project)),
+  ];
+}
+
+type Refusal = Inputs & { name: string; names: "owner" | "project" | "LEGION_PROJECT" };
+const refusals: readonly Refusal[] = [
+  { name: "a missing owner", project: "acme", env: { LEGION_PROJECT: "acme" }, names: "owner" },
+  {
+    name: "a missing project with LEGION_PROJECT unset",
+    owner: "alice",
+    env: {},
+    names: "project",
+  },
+  {
+    name: "an owner ending in -",
+    owner: "alice-",
+    env: { LEGION_PROJECT: "acme" },
+    names: "owner",
+  },
+  {
+    name: "an owner ending in _",
+    owner: "alice_",
+    env: { LEGION_PROJECT: "acme" },
+    names: "owner",
+  },
+  { name: "a project ending in -", owner: "alice", project: "acme-", env: {}, names: "project" },
+  { name: "a project ending in _", owner: "alice", project: "acme_", env: {}, names: "project" },
+  {
+    name: "a LEGION_PROJECT ending in _ with no project input",
+    owner: "alice",
+    env: { LEGION_PROJECT: "acme_" },
+    names: "LEGION_PROJECT",
+  },
+];
+
+const renders: readonly (Inputs & { name: string; want: string })[] = [
+  {
+    name: "the explicit project before LEGION_PROJECT",
+    owner: "alice",
+    project: "acme",
+    env: { LEGION_PROJECT: "globex" },
+    want: "acme",
+  },
+  {
+    name: "LEGION_PROJECT where no project is given",
+    owner: "alice",
+    env: { LEGION_PROJECT: "globex" },
+    want: "globex",
+  },
+];
+
+for (const harness of harnesses) {
+  describe(harness.script, () => {
+    for (const row of refusals) {
+      test(`refuses ${row.name} before any kubectl call`, () => {
+        const { exitCode, out, manifest, calls } = run(harness.script, args(harness, row), row.env);
+        expect({ exitCode, calls, manifest }).toEqual({
+          exitCode: 2,
+          calls: [],
+          manifest: undefined,
+        });
+        const input =
+          row.names === "LEGION_PROJECT" ? "LEGION_PROJECT" : harness[row.names]("").join(" ");
+        expect(out).toContain(input);
+      });
+    }
+    for (const row of renders) {
+      test(`writes ${row.name} on the Job and its template`, () => {
+        const { exitCode, out, manifest } = run(harness.script, args(harness, row), row.env);
+        expect({ exitCode, error: exitCode === 0 ? "" : out }).toEqual({ exitCode: 0, error: "" });
+        const labels = { owner: row.owner, project: row.want };
+        expect(manifest?.metadata.labels).toMatchObject(labels);
+        expect(manifest?.spec.template.metadata.labels).toMatchObject(labels);
+      });
+    }
   });
 }

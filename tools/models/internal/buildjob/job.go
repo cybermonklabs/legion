@@ -39,6 +39,8 @@ exec /scratch/models run "$2" --depth "$3" --stage exhaustive --jobs 1`
 
 type object = map[string]any
 
+// Manifest returns a batch/v1 Job with o.Labels on its metadata and pod template.
+// The caller has validated the model, depth, owner and project.
 func Manifest(model manifest.Model, budget *big.Int, o Options) map[string]any {
 	seconds, remainder := new(big.Int), new(big.Int)
 	seconds.QuoRem(budget, big.NewInt(int64(time.Second)), remainder)

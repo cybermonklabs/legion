@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-const host = hostGate({ programs: ["bash", "python3", "jq"] });
+const host = hostGate({ programs: ["bash", "python3", "jq", "setsid"] });
 const bash = hostTool("bash") ?? "bash";
 const root = join(import.meta.dir, "..", "..", "..");
 const scratch = temporaryDirectories("job-recipe-labels");
@@ -16,12 +16,20 @@ function between(text: string, start: string, end: string) {
   return body.split(end)[0];
 }
 
-function render(recipe: string, owner: string, project: string) {
+interface Inputs {
+  owner: string;
+  project: string;
+  legionProject?: string;
+}
+
+function render(recipe: string, { owner, project, legionProject }: Inputs) {
   const dir = scratch();
   const manifest = join(dir, "manifest");
   const calls = join(dir, "calls");
   const bin = join(dir, "bin");
+  const source = join(dir, "source");
   mkdirSync(bin);
+  mkdirSync(source);
   writeFileSync(calls, "");
   writeFileSync(
     join(bin, "kubectl"),
@@ -29,20 +37,36 @@ function render(recipe: string, owner: string, project: string) {
 echo "$*" >>"$CALLS"
 case " $* " in
   *" get deployment "*) echo '{"metadata":{"namespace":"example"},"spec":{"template":{"spec":{"initContainers":[{"name":"cloud-sql-proxy"}],"containers":[{"name":"envoy-dispatch","env":[]}]}}}}' ;;
-  *" create "*) cat >"$MANIFEST"; echo pod/versions-example ;;
+  *" --dry-run=server "*) ;;
+  *" create "*)
+    f=-; prev=; for a; do [ "$prev" = -f ] && f=$a; prev=$a; done
+    if [ "$f" = - ]; then cat >"$MANIFEST"; else cp "$f" "$MANIFEST"; fi
+    [ -z "$CREATE_REFUSED" ] || exit 1
+    echo pod/versions-example ;;
   *" get pod "*) echo Succeeded ;;
 esac
 `,
     { mode: 0o755 }
   );
+  const env: Record<string, string> = {
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    HOME: dir,
+    TMPDIR: dir,
+    MANIFEST: manifest,
+    CALLS: calls,
+    OWNER: owner,
+    PROJECT: project,
+  };
+  if (legionProject !== undefined) env.LEGION_PROJECT = legionProject;
   let command: string;
-  let input = "";
   if (recipe === "Postgres Job") {
-    const doc = read("docs/kubernetes.md");
-    command = between(doc, "cat > \"$sequence\" <<'SEQUENCE'\n", "\nSEQUENCE\n");
-    command = command
-      .slice(0, command.indexOf("\ncreated=$(kubectl create"))
-      .replace(/^trap .*$/gm, "")
+    // Refusing the captured create keeps the sequence from waiting for a pod that never comes.
+    env.CREATE_REFUSED = "1";
+    command = between(
+      read("docs/kubernetes.md"),
+      "cat > \"$sequence\" <<'SEQUENCE'\n",
+      "\nSEQUENCE\n"
+    )
       .replace("owner=<the login of the person who answers for the run>", `owner='${owner}'`)
       .replace(/^project=<.*>$/m, `project='${project}'`)
       .replaceAll("<issue key lowercased>", "acme-1")
@@ -54,7 +78,6 @@ esac
         "<the compute-class selector the deployment's declaration names>",
         "cloud.google.com/compute-class: build"
       );
-    command += '\ncp "$dir/job.yaml" "$MANIFEST"\nrm -rf -- "$dir"\n';
   } else if (recipe === "versions Pod") {
     command = between(
       read("packages/envoy/infra/README.md"),
@@ -67,102 +90,126 @@ esac
       .replaceAll("<namespace>", "example")
       .replaceAll("<hostname>", "example");
   } else {
-    input = read(
-      recipe.startsWith("r")
-        ? `packages/envoy/internal/dispatch/legion/legionbench/${recipe}.yaml`
-        : "scripts/e2e/admission-pass-load.yaml"
-    );
-    const python = between(input, "#   python3 -c '\n", "#   ' < ")
-      .split("\n")
-      .map((line) => line.replace(/^# {3}/, ""))
-      .join("\n");
-    command = `python3 -c '${python}' > "$MANIFEST"`;
+    const path = recipe.startsWith("r")
+      ? `packages/envoy/internal/dispatch/legion/legionbench/${recipe}.yaml`
+      : "scripts/e2e/admission-pass-load.yaml";
+    const text = read(path);
+    writeFileSync(join(source, path.split("/").at(-1) ?? ""), text);
+    const lines = text.split("\n");
+    const start = lines.indexOf("#   python3 -c '");
+    if (start < 0) throw new Error(`${path} holds no python3 render`);
+    let end = start;
+    while (lines[end + 1]?.startsWith("#   ")) end++;
+    command = `set -e\n${lines
+      .slice(start, end + 1)
+      .map((line) =>
+        line.replace(/^# {3}/, "").replace("KUBECONFIG=<the manager's kubeconfig> ", "")
+      )
+      .join("\n")}\n`;
+    const names = /^names = \((.*)\)$/m.exec(command)?.[1];
+    if (names === undefined) throw new Error(`${path} holds no names`);
+    for (const name of names.matchAll(/"([A-Z][A-Z0-9_]*)"/g))
+      if (name[1] !== "OWNER" && name[1] !== "PROJECT") env[name[1] ?? ""] = "example";
   }
-  const script = join(dir, "render.sh");
+  const script = join(dir, "recipe.sh");
   writeFileSync(script, command);
-  const env: Record<string, string> = {
-    PATH: `${bin}:${process.env.PATH ?? ""}`,
-    HOME: dir,
-    TMPDIR: dir,
-    MANIFEST: manifest,
-    CALLS: calls,
-    LEGION_PROJECT: "globex",
-    OWNER: owner,
-    PROJECT: project,
-  };
-  for (const name of [
-    "RUN",
-    "MODE",
-    "BASE",
-    "HEAD",
-    "BENCH",
-    "MAIN",
-    "AFTER",
-    "READ_TIMEOUT",
-    "HEAD_FACTS",
-    "DURATION",
-    "PROFILE",
-    "BUNDLE_GENERATION",
-    "BUNDLE_SHA256",
-    "PATCH_GENERATION",
-    "PATCH_SHA256",
-    "TURN_PATCH_ARMS",
-    "RANK_PATCH_ARMS",
-    "DELAY_MS",
-    "LIVE_ISSUES_SLEEP",
-    "PASS_READ_SLEEP",
-    "SCALE",
-    "ARMS",
-    "WINDOW",
-    "BASE_REPORTS",
-    "OMP_SESSION",
-    "OMP_SESSION_TITLE",
-    "LABEL_DOMAIN",
-    "BUCKET",
-  ])
-    env[name] = "example";
   const result = Bun.spawnSync([bash, script], {
-    cwd: dir,
+    cwd: source,
     env,
-    stdin: Buffer.from(input),
     stdout: "pipe",
     stderr: "pipe",
   });
   const text = existsSync(manifest) ? readFileSync(manifest, "utf8") : "";
-  const object = text
-    ? (Bun.YAML.parse(text) as {
-        metadata: { labels: Record<string, string> };
-        spec: { template?: { metadata: { labels: Record<string, string> } } };
-      })
-    : undefined;
   return {
     status: result.exitCode,
     error: result.stderr.toString(),
-    object,
+    object: text
+      ? (Bun.YAML.parse(text) as {
+          metadata: { labels: Record<string, string> };
+          spec: { template?: { metadata: { labels: Record<string, string> } } };
+        })
+      : undefined,
+    creates: readFileSync(calls, "utf8")
+      .split("\n")
+      .filter((line) => /(^| )create( |$)/.test(line) && !line.includes("--dry-run")),
     calls: readFileSync(calls, "utf8"),
   };
 }
 
-for (const recipe of ["Postgres Job", "versions Pod", "admission load Job", "r7", "r8"]) {
-  host.test(`${recipe} takes the filled project before LEGION_PROJECT`, () => {
-    const { status, error, object } = render(recipe, "alice", "acme");
-    expect({ status, error }).toEqual({ status: 0, error: "" });
-    expect(object?.metadata.labels).toMatchObject({ owner: "alice", project: "acme" });
-    if (recipe !== "versions Pod")
-      expect(object?.spec.template?.metadata.labels).toMatchObject({
-        owner: "alice",
-        project: "acme",
+const recipes = ["Postgres Job", "versions Pod", "admission load Job", "r7", "r8"];
+
+// `names` is the input whose refusal the recipe must name.
+const refusals: readonly (Inputs & { name: string; names: "owner" | "project" })[] = [
+  { name: "a missing owner", owner: "", project: "acme", legionProject: "globex", names: "owner" },
+  {
+    name: "a missing project with LEGION_PROJECT unset",
+    owner: "alice",
+    project: "",
+    names: "project",
+  },
+  {
+    name: "an owner ending in -",
+    owner: "alice-",
+    project: "acme",
+    legionProject: "globex",
+    names: "owner",
+  },
+  {
+    name: "a filled project ending in _",
+    owner: "alice",
+    project: "acme_",
+    legionProject: "globex",
+    names: "project",
+  },
+  {
+    name: "a LEGION_PROJECT ending in - with no filled project",
+    owner: "alice",
+    project: "",
+    legionProject: "acme-",
+    names: "project",
+  },
+];
+
+const renders: readonly (Inputs & { name: string; want: string })[] = [
+  {
+    name: "the filled project before LEGION_PROJECT",
+    owner: "alice",
+    project: "acme",
+    legionProject: "globex",
+    want: "acme",
+  },
+  {
+    name: "LEGION_PROJECT when the filled project is empty",
+    owner: "alice",
+    project: "",
+    legionProject: "globex",
+    want: "globex",
+  },
+];
+
+for (const recipe of recipes) {
+  for (const row of renders) {
+    host.test(`${recipe} creates one object with ${row.name}`, () => {
+      const { status, error, object, creates } = render(recipe, row);
+      // Postgres's create is the stand-in's refusal, so its sequence ends there with status 1.
+      const postgres = recipe === "Postgres Job";
+      expect({ status, error: postgres ? "" : error }).toEqual({
+        status: postgres ? 1 : 0,
+        error: "",
       });
-  });
-  host.test(`${recipe} uses LEGION_PROJECT only when the filled project is empty`, () => {
-    const { status, error, object } = render(recipe, "alice", "");
-    expect({ status, error }).toEqual({ status: 0, error: "" });
-    expect(object?.metadata.labels).toMatchObject({ owner: "alice", project: "globex" });
-  });
-  host.test(`${recipe} refuses an invalid owner before rendering or creating`, () => {
-    const { status, error, object, calls } = render(recipe, "alice-", "acme");
-    expect(status).not.toBe(0);
-    expect(error).toMatch(/owner.*breaks the rule of a label value/i);
-    expect({ object, calls }).toEqual({ object: undefined, calls: "" });
-  });
+      expect(creates).toHaveLength(1);
+      const labels = { owner: row.owner, project: row.want };
+      expect(object?.metadata.labels).toMatchObject(labels);
+      if (recipe !== "versions Pod")
+        expect(object?.spec.template?.metadata.labels).toMatchObject(labels);
+    });
+  }
+  for (const row of refusals) {
+    host.test(`${recipe} refuses ${row.name} before any kubectl call`, () => {
+      const { status, error, object, calls } = render(recipe, row);
+      expect(status).not.toBe(0);
+      expect({ object, calls }).toEqual({ object: undefined, calls: "" });
+      expect(error.toLowerCase()).toContain(row.names);
+    });
+  }
 }

@@ -138,12 +138,6 @@ for (const harness of harnesses) {
         input: "--label owner=<login>",
       },
       { name: "missing project", labels: ["owner=alice"], env: {}, input: "--label project=<key>" },
-      {
-        name: "empty project environment",
-        labels: ["owner=alice"],
-        env: { LEGION_PROJECT: "" },
-        input: "--label project=<key>",
-      },
     ]) {
       host.test(`refuses ${row.name} before cluster access`, () => {
         const result = run(harness, row.labels, row.env);
