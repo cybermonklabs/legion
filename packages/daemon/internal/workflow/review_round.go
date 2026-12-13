@@ -67,7 +67,7 @@ import (
 func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, other string) string {
 	if role != claim.RoleReviewer {
 		typ := stepTypeOf(stored, row)
-		if !stepTypeNamesTheRound(role, at) || typ != "" && typ != plan.TypeReview {
+		if !stepTypeNamesTheRound(role, at) || row.StepTask != "" && typ != plan.TypeReview {
 			return task
 		}
 		switch {

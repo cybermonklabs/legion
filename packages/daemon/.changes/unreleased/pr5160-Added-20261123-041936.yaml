@@ -17,8 +17,9 @@ body: |-
   Legion's reviewer and a role of the issue's plan keep a review history for each agent on its
   task, even when agents take turns reviewing at the same place or return to an earlier place. A
   review step of a role of the plan receives its agent's own newest reviewed commit, or the
-  distinct sentence naming another agent's review when it has none of its own. Testing steps
-  receive neither sentence and keep the history for a later return to review. The builtin
+  distinct sentence naming another agent's review when it has none of its own. Non-review steps,
+  including a step whose role omits its type, receive neither sentence and keep the history for
+  a later return to review. The builtin
   reviewer receives only its own commit, or `none`. A new task inherits no history, and a new
   generation clears every agent's history.
   The pod's slot inventory and runtime collision checks use each step's actual claim name,
