@@ -122,6 +122,7 @@ go_test(
         "rls_withhold_test.go",
         "role_address_bound_test.go",
         "role_expiry_bounds_test.go",
+        "role_expiry_claim_order_test.go",
         "role_expiry_copy_test.go",
         "role_expiry_delivery_test.go",
         "role_expiry_hold_test.go",

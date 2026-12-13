@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -8,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var copiedProjectChildTables = []string{
@@ -304,5 +307,90 @@ func driveCopiedProjectChild(t *testing.T, database *store.Store, table string, 
 		if got != "ACME" {
 			t.Fatalf("%s unlocked copy=%q, want ACME", table, got)
 		}
+	}
+}
+
+func anOffWriterBlocksNoArrival(t *testing.T) {
+	t.Helper()
+	for _, isolation := range []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead, pgx.Serializable} {
+		t.Run(string(isolation), func(t *testing.T) {
+			t.Parallel()
+			for _, control := range []bool{false, true} {
+				t.Run(fmt.Sprintf("first_read_holds_share=%t", control), func(t *testing.T) {
+					t.Parallel()
+					database := storetest.OpenCopiesOff(t)
+					seedCopiedTriggerSources(t, database)
+					ctx := t.Context()
+					before, writing, reading, err := markState(t, database)
+					if err != nil || writing || reading {
+						t.Fatalf("initial copied-project state: writing=%t reading=%t error=%v", writing, reading, err)
+					}
+					if control {
+						var definition string
+						if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.dispatch_rule_project_writing()'::regprocedure)`).Scan(&definition); err != nil {
+							t.Fatal(err)
+						}
+						firstRead := "select mark.writing into writing from public.rule_project_earlier_mark mark where mark.singleton;"
+						broken := strings.Replace(definition, firstRead, strings.TrimSuffix(firstRead, ";")+" for share;", 1)
+						if broken == definition {
+							t.Fatal("the control could not change the first writing read")
+						}
+						copiedProjectExec(t, database.Pool, broken)
+					}
+					writer, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer writer.Rollback(context.WithoutCancel(ctx))
+					if err := writer.QueryRow(ctx, `select public.dispatch_rule_project_writing()`).Scan(&writing); err != nil || writing {
+						t.Fatalf("the child's first writing read: writing=%t error=%v", writing, err)
+					}
+					var child string
+					var project *string
+					if err := writer.QueryRow(ctx, `insert into comments(issue_key,author,body)
+						values ('ACME-1','{}','off-state child') returning id::text,rule_project`).Scan(&child, &project); err != nil {
+						t.Fatal(err)
+					}
+					if project != nil {
+						t.Fatalf("the off-state child %s acquired a copied project: %s", child, *project)
+					}
+					arrival, err := database.Pool.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer arrival.Rollback(context.WithoutCancel(ctx))
+					copiedProjectExec(t, arrival, `set local lock_timeout='1s'`)
+					tag, arrivalErr := arrival.Exec(ctx, `insert into server_processes(instance,signing_keys,heartbeat_at,owner_lock_protocol)
+						values (gen_random_uuid(),'{fingerprint}',now(),$1)`, store.OwnerLockProtocol)
+					if control {
+						var refused *pgconn.PgError
+						if !errors.As(arrivalErr, &refused) || refused.Code != "55P03" {
+							t.Fatalf("the FOR SHARE first-read control must block registration: %v", arrivalErr)
+						}
+						if err := arrival.Rollback(ctx); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						if arrivalErr != nil {
+							t.Fatalf("an off-state child writer blocked the earlier build's registration: %v", arrivalErr)
+						}
+						if tag.RowsAffected() != 1 {
+							t.Fatalf("earlier registration wrote %d rows, want 1", tag.RowsAffected())
+						}
+						if err := arrival.Commit(ctx); err != nil {
+							t.Fatal(err)
+						}
+					}
+					after, writing, reading, err := markState(t, database)
+					want := before + 1
+					if control {
+						want = before
+					}
+					if err != nil || after != want || writing || reading {
+						t.Fatalf("registration with child transaction still open: generation=%d want=%d writing=%t reading=%t error=%v", after, want, writing, reading, err)
+					}
+				})
+			}
+		})
 	}
 }

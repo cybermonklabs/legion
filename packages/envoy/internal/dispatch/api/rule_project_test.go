@@ -611,6 +611,10 @@ func TestEachRowHoldsTheProjectItsRuleReads(t *testing.T) {
 		t.Parallel()
 		nothingOfOursWaitsWhileWritingIsOff(t, inventory)
 	})
+	t.Run("an_off_writer_blocks_no_arrival", func(t *testing.T) {
+		t.Parallel()
+		anOffWriterBlocksNoArrival(t)
+	})
 	t.Run("every_copy_reader_has_its_base_branch", func(t *testing.T) {
 		t.Parallel()
 		everyCopyReaderHasItsBaseBranch(t, inventory)
