@@ -14,6 +14,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"runtime/pprof"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,9 +36,9 @@ import (
 const proofControlSubject = "held.proof.control"
 
 type proofCommand struct {
-	Operation, Shape    string
-	Count, Round, Index int
-	KeepFirst           bool
+	Operation, Shape, Route string
+	Count, Round, Index     int
+	KeepFirst               bool
 }
 
 type proofAnswer struct {
@@ -55,6 +56,12 @@ type churnRead struct {
 	Wire                   refreshStageRead
 }
 
+type sizeClassDelta struct {
+	Size        uint32
+	LiveChange  int64
+	BytesChange int64
+}
+
 type calibrationRead struct {
 	Shape                                                              string
 	Count, PID, ServerPID, Decodes, Processors                         int
@@ -62,6 +69,9 @@ type calibrationRead struct {
 	TransientBaseline, TransientBound, IndexPeak, IndexPeakBound       int64
 	RefreshExcess, TransientExcess, IndexExcess                        int64
 	MinimumInline, MinimumObject, MaximumPopulation, MaximumIndexBound uint64
+	BaselineThreads, Threads                                           int
+	OtherChange                                                        int64
+	Classes                                                            []sizeClassDelta
 	Terms, Reserves                                                    []held.MemoryTerm
 	Rounds                                                             []churnRead
 	Stages                                                             []refreshStageRead
@@ -166,7 +176,9 @@ func serveHeldCalibration(t *testing.T, conn *nats.Conn, proxy *testnats.Proxy) 
 			switch command.Operation {
 			case "refresh-hold":
 				for lane, route := range delivery.Routes() {
-					heldReads[lane] = proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.IntakeHeldBucket, "$KV."+bus.IntakeHeldBucket+"."+string(route)+".")
+					if string(route) == command.Route {
+						heldReads[lane] = proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.IntakeHeldBucket, "$KV."+bus.IntakeHeldBucket+"."+string(route)+".")
+					}
 				}
 			case "refresh-held":
 				for _, gate := range heldReads {
@@ -348,16 +360,43 @@ func generatedHeldBody(shape string) []byte {
 // client or timer goroutine that allocates between a collection's end and the read can add its
 // garbage to that one sample; the smallest sample is the retained heap each comparison means.
 func postGCHeap() int64 {
+	low, _ := postGCHeapStats()
+	return low
+}
+
+func postGCHeapStats() (int64, runtime.MemStats) {
 	low := int64(-1)
+	var best runtime.MemStats
 	for range 5 {
 		runtime.GC()
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
 		if low < 0 || int64(m.HeapAlloc) < low {
 			low = int64(m.HeapAlloc)
+			best = m
 		}
 	}
-	return low
+	return low, best
+}
+
+func retainedSizeClassDeltas(before, after runtime.MemStats) ([]sizeClassDelta, int64) {
+	var out []sizeClassDelta
+	var byClass int64
+	for i := range after.BySize {
+		if after.BySize[i].Size == 0 {
+			continue
+		}
+		beforeLive := int64(before.BySize[i].Mallocs) - int64(before.BySize[i].Frees)
+		afterLive := int64(after.BySize[i].Mallocs) - int64(after.BySize[i].Frees)
+		delta := afterLive - beforeLive
+		if delta == 0 {
+			continue
+		}
+		bytes := delta * int64(after.BySize[i].Size)
+		byClass += bytes
+		out = append(out, sizeClassDelta{Size: after.BySize[i].Size, LiveChange: delta, BytesChange: bytes})
+	}
+	return out, int64(after.HeapAlloc) - int64(before.HeapAlloc) - byClass
 }
 
 func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, error) {
@@ -416,7 +455,11 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 	if err := client.Connection().Flush(); err != nil {
 		return read, err
 	}
-	read.Baseline = postGCHeap()
+	if tp := pprof.Lookup("threadcreate"); tp != nil {
+		read.BaselineThreads = tp.Count()
+	}
+	var baselineStats runtime.MemStats
+	read.Baseline, baselineStats = postGCHeapStats()
 	if role == "measure" {
 		if err := measureNoHeldTransient(ctx, kv, &read); err != nil {
 			return read, err
@@ -471,7 +514,7 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 		read.Stages = append(read.Stages, row)
 		layout := held.ProofLayout(store, timer)
 		live := int64(row.Heap) - read.Baseline
-		bound := int64(layout.RefreshBound(count, encoded, materialized))
+		bound := int64(layout.RefreshBound(encoded, materialized))
 		read.Peak, read.RefreshBound = max(read.Peak, live), max(read.RefreshBound, bound)
 		read.RefreshExcess = max(read.RefreshExcess, live-bound)
 		if stage == "decoded" {
@@ -487,7 +530,12 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 	if err := client.Connection().Flush(); err != nil {
 		return read, err
 	}
-	read.Retained = postGCHeap() - read.Baseline
+	retainedHeap, retainedStats := postGCHeapStats()
+	read.Retained = retainedHeap - read.Baseline
+	if tp := pprof.Lookup("threadcreate"); tp != nil {
+		read.Threads = tp.Count()
+	}
+	read.Classes, read.OtherChange = retainedSizeClassDeltas(baselineStats, retainedStats)
 	layout := held.ProofLayout(store, timer)
 	read.Terms, read.Reserves = layout.Terms, layout.Reserves
 	read.Derived, read.UpperBound = int64(layout.Retained()), int64(layout.UpperBound())
@@ -498,48 +546,34 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 }
 
 // The transient comparison is independent of Store/Timer and retains no
-// population snapshot. Each of two real page callbacks overlaps sixteen real
-// leader replies and validated records, matching the measured refresh stage.
+// population snapshot. Sixteen real leader reads of each route's first record,
+// the read a refresh scan's worker makes, overlap with their validated records,
+// matching the measured refresh stage.
 func measureNoHeldTransient(ctx context.Context, kv bus.KeyValue, read *calibrationRead) error {
-	state, err := kv.ReadStreamState(ctx)
-	if err != nil {
-		return err
-	}
 	type result struct {
 		encoded, materialized uint64
 		err                   error
 	}
 	ready := make(chan result, 2*held.RefreshReadsPerRoute)
 	release := make(chan struct{})
-	done := make(chan error, 2)
-	stopWalk := errors.New("bounded no-held transient sample complete")
+	var workers sync.WaitGroup
 	for _, route := range delivery.Routes() {
-		go func() {
-			err := kv.VisitStoredKeys(ctx, string(route)+".>", state.LastSeq, func(key string) error {
-				var workers sync.WaitGroup
-				for range held.RefreshReadsPerRoute {
-					workers.Go(func() {
-						err := held.ProofMaterialize(ctx, kv, key, func(encoded, materialized uint64) {
-							ready <- result{encoded: encoded, materialized: materialized}
-							select {
-							case <-release:
-							case <-ctx.Done():
-							}
-						})
-						if err != nil {
-							ready <- result{err: err}
-						}
-					})
+		for range held.RefreshReadsPerRoute {
+			workers.Go(func() {
+				err := held.ProofMaterialize(ctx, kv, route, func(encoded, materialized uint64) {
+					ready <- result{encoded: encoded, materialized: materialized}
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+				})
+				if err != nil {
+					ready <- result{err: err}
 				}
-				workers.Wait()
-				return stopWalk
 			})
-			if errors.Is(err, stopWalk) {
-				err = nil
-			}
-			done <- err
-		}()
+		}
 	}
+	var err error
 	var encoded, materialized uint64
 	for range 2 * held.RefreshReadsPerRoute {
 		select {
@@ -552,15 +586,25 @@ func measureNoHeldTransient(ctx context.Context, kv bus.KeyValue, read *calibrat
 	}
 	empty := held.DeriveIndexMemory(nil, [2]int{}, false)
 	read.TransientBaseline = postGCHeap() - read.Baseline
-	read.TransientBound = int64(empty.RefreshBound(read.Count, encoded, materialized) - empty.UpperBound())
+	read.TransientBound = int64(empty.RefreshBound(encoded, materialized) - empty.UpperBound())
 	read.TransientExcess = max(int64(0), read.TransientBaseline-read.TransientBound)
 	close(release)
-	return errors.Join(err, <-done, <-done)
+	workers.Wait()
+	return err
 }
 
+// measureRefreshStage holds both routes' refresh pools full at stage. Each
+// route's scan first reads its first message alone, before its workers start,
+// so that read passes: its answer arms the route's wire hold in the wire stage,
+// and it does not pause at "response" in that stage.
 func measureRefreshStage(ctx context.Context, client *bus.Client, store *held.Store, stage string, abort bool) (refreshStageRead, error) {
 	row := refreshStageRead{Stage: stage}
 	var active, peak [2]atomic.Int64
+	// A route's probe is 0 before its read, 1 while it is out and 2 once
+	// answered.
+	var probes [2]atomic.Int32
+	var armMu sync.Mutex
+	var armErr error
 	release := make(chan struct{})
 	open := sync.OnceFunc(func() { close(release) })
 	routeIndex := func(route delivery.Route) int {
@@ -571,18 +615,26 @@ func measureRefreshStage(ctx context.Context, client *bus.Client, store *held.St
 	}
 	restore := held.ProofReadHooks(store, func(ctx context.Context, route delivery.Route, point string, encoded uint64) {
 		lane := routeIndex(route)
+		answered := point == "response" || point == "done" && encoded == 0
+		probe := point == "request" && probes[lane].CompareAndSwap(0, 1) || answered && probes[lane].CompareAndSwap(1, 2)
 		if stage == "request" {
 			switch {
 			case point == "request":
 				n := active[lane].Add(1)
 				for previous := peak[lane].Load(); previous < n && !peak[lane].CompareAndSwap(previous, n); previous = peak[lane].Load() {
 				}
-			case point == "response" || point == "done" && encoded == 0:
+			case answered:
 				active[lane].Add(-1)
+				if probe {
+					_, err := proofRequest(ctx, client.Connection(), proofCommand{Operation: "refresh-hold", Route: string(route)})
+					armMu.Lock()
+					armErr = errors.Join(armErr, err)
+					armMu.Unlock()
+				}
 			}
 			return
 		}
-		if point != stage {
+		if probe || point != stage {
 			return
 		}
 		n := active[lane].Add(1)
@@ -595,11 +647,6 @@ func measureRefreshStage(ctx context.Context, client *bus.Client, store *held.St
 		}
 	})
 	defer restore()
-	if stage == "request" {
-		if _, err := proofRequest(ctx, client.Connection(), proofCommand{Operation: "refresh-hold"}); err != nil {
-			return row, err
-		}
-	}
 	baseGoroutines := runtime.NumGoroutine()
 	scanning := ctx
 	var cancel context.CancelFunc
@@ -648,7 +695,9 @@ observing:
 	if stage == "request" {
 		row.PendingReplies = uint64(active[0].Load() + active[1].Load())
 		heldOnWire, err := proofRequest(ctx, client.Connection(), proofCommand{Operation: "refresh-held"})
-		gateErr = err
+		armMu.Lock()
+		gateErr = errors.Join(err, armErr)
+		armMu.Unlock()
 		if heldOnWire.Count != 2 {
 			gateErr = errors.Join(gateErr, fmt.Errorf("leader requests held on %d routes, want both", heldOnWire.Count))
 		}
@@ -691,8 +740,10 @@ observing:
 	return row, errors.Join(gateErr, scanErr)
 }
 
-// Runtime request children are not refresh executors. In particular
-// bus.Bounded starts a cancellable I/O child per outstanding leader request.
+// Runtime request children are not refresh executors: each outstanding leader
+// request's connection watch, the unsubscribe of an inbox no reply answered and
+// a bounded read of the connection's state each run on a goroutine of the
+// bus's own. A scan's executors are its route goroutine and its pool's workers.
 func refreshGoroutines() (executors, requests int) {
 	stacks := make([]runtime.StackRecord, runtime.NumGoroutine()+16)
 	n, ok := runtime.GoroutineProfile(stacks)
@@ -705,8 +756,8 @@ func refreshGoroutines() (executors, requests int) {
 		for _, pc := range stack.Stack() {
 			if fn := runtime.FuncForPC(pc); fn != nil {
 				name := fn.Name()
-				executor = executor || strings.Contains(name, "held.(*Store).refreshRoute")
-				request = request || strings.Contains(name, "bus.Bounded[") && strings.HasSuffix(name, ".func1")
+				executor = executor || strings.Contains(name, "held.(*Store).refreshRoute") || strings.Contains(name, "held.(*refreshScan)") || strings.Contains(name, "held.pool.")
+				request = request || strings.Contains(name, "bus.connWatch.bound.") || strings.Contains(name, "bus.endReplies.") || strings.Contains(name, "bus.readWithin[")
 			}
 		}
 		if executor {

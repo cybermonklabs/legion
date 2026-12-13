@@ -345,7 +345,7 @@ func TestTheTimerReadsEachHeldRecordFromTheLeader(t *testing.T) {
 		report, err := timer.Pass(t.Context())
 		require.NoError(t, err)
 		require.NoError(t, rig.Conn.Flush())
-		listed := map[string]int{}
+		scanned := map[string]int{}
 		read := map[string]int{}
 		pending, _, err := calls.Pending()
 		require.NoError(t, err)
@@ -358,8 +358,16 @@ func TestTheTimerReadsEachHeldRecordFromTheLeader(t *testing.T) {
 			if msg.Subject == "$JS.API.STREAM.MSG.GET.KV_"+bus.IntakeHeldBucket {
 				var request struct {
 					Subject string `json:"last_by_subj"`
+					Filter  string `json:"next_by_subj"`
 				}
 				require.NoError(t, json.Unmarshal(msg.Data, &request))
+				if request.Filter != "" {
+					require.Empty(t, request.Subject, "a scan read names the route's keys, not one key")
+					require.Contains(t, []string{"$KV." + bus.IntakeHeldBucket + ".github.>", "$KV." + bus.IntakeHeldBucket + ".slack.>"}, request.Filter,
+						"every scan read names one route's keys, never the reclaim fence")
+					scanned[request.Filter]++
+					continue
+				}
 				require.Contains(t, []string{
 					"$KV." + bus.IntakeHeldBucket + ".github." + bus.SenderToken(string(delivery.GitHub)),
 					"$KV." + bus.IntakeHeldBucket + ".slack." + bus.SenderToken(string(delivery.Slack)),
@@ -367,21 +375,16 @@ func TestTheTimerReadsEachHeldRecordFromTheLeader(t *testing.T) {
 				read[request.Subject]++
 			}
 			if msg.Subject == "$JS.API.STREAM.INFO.KV_"+bus.IntakeHeldBucket && strings.Contains(string(msg.Data), "subjects_filter") {
-				var request struct {
-					Filter string `json:"subjects_filter"`
-				}
-				require.NoError(t, json.Unmarshal(msg.Data, &request))
-				require.Contains(t, []string{"$KV." + bus.IntakeHeldBucket + ".github.>", "$KV." + bus.IntakeHeldBucket + ".slack.>"}, request.Filter)
-				listed[request.Filter]++
+				t.Fatalf("the timer listed the held bucket's subjects: %s", msg.Data)
 			}
 			require.NotContains(t, msg.Subject, "CONSUMER.CREATE.KV_"+bus.IntakeHeldBucket)
 			require.NotContains(t, msg.Subject, "CONSUMER.CREATE.KV_"+bus.IntakeStateBucket)
 		}
 		actualTries := 0
 		for _, route := range delivery.Routes() {
-			require.Positive(t, listed["$KV."+bus.IntakeHeldBucket+"."+string(route)+".>"])
+			require.Positive(t, scanned["$KV."+bus.IntakeHeldBucket+"."+string(route)+".>"], "the scan reads each route from the leader")
 			subject := "$KV." + bus.IntakeHeldBucket + "." + string(route) + "." + bus.SenderToken(string(route))
-			require.Equal(t, 1+published[route], read[subject], "one leader scan read plus a fresh leader read before each actual publication")
+			require.Equal(t, published[route], read[subject], "a fresh leader read of the record before each actual publication, and none by the scan")
 			actualTries += published[route]
 		}
 		require.Equal(t, actualTries, report.Tried)

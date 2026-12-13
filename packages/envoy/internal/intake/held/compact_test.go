@@ -111,7 +111,8 @@ func TestTheCompactHeldIndexPreservesSchedulingAndFences(t *testing.T) {
 func assertRetainedCalibration(t *testing.T, r calibrationRead) {
 	t.Helper()
 	if r.Retained > r.Derived || r.Derived-r.Retained > comparisonBytesPerRecord*int64(r.Count) {
-		t.Errorf("%s at %d: total post-GC held state less identical-population no-held baseline = %d B; actual-layout sum %d B must cover it within 32 B per record; terms %+v", r.Shape, r.Count, r.Retained, r.Derived, r.Terms)
+		t.Errorf("%s at %d: total post-GC held state less identical-population no-held baseline = %d B; actual-layout sum %d B must cover it within 32 B per record; threads=%d->%d otherChange=%d B classes=%+v terms=%+v",
+			r.Shape, r.Count, r.Retained, r.Derived, r.BaselineThreads, r.Threads, r.OtherChange, r.Classes, r.Terms)
 	}
 }
 
@@ -155,17 +156,33 @@ type failNthLeaderRead struct {
 }
 
 func (b *failNthLeaderRead) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
-	if b.failOn > 0 && b.reads.Add(1) == b.failOn {
-		if b.failGate != nil {
-			select {
-			case <-b.failGate:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}
-		return nil, b.err
+	if err := b.fail(ctx); err != nil {
+		return nil, err
 	}
 	return b.kv.NewestFromLeader(ctx, key)
+}
+
+func (b *failNthLeaderRead) NextFromLeader(ctx context.Context, filter string, seq uint64) (nats.KeyValueEntry, error) {
+	if err := b.fail(ctx); err != nil {
+		return nil, err
+	}
+	return b.kv.NextFromLeader(ctx, filter, seq)
+}
+
+// fail is the injected error of the failOn-th leader read, of either kind,
+// once failGate opens, and nil for every other read.
+func (b *failNthLeaderRead) fail(ctx context.Context) error {
+	if b.failOn <= 0 || b.reads.Add(1) != b.failOn {
+		return nil
+	}
+	if b.failGate != nil {
+		select {
+		case <-b.failGate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return b.err
 }
 
 func exerciseAbandonedScanIsolation(t *testing.T, server *heldServer) {

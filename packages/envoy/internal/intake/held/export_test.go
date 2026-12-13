@@ -60,10 +60,16 @@ func ProofLayout(store *Store, timer *Timer) IndexMemoryLayout {
 	return DeriveIndexMemory(slots[:], heaps, timer != nil)
 }
 
-// ProofReadHooks wraps actual leader reads. Revision is evaluated by read only
-// after gob validation and afterDecode, with both the decoded record and encoded
-// entry still live, immediately before returning the record for index merge.
-// Hooks must honor ctx; restoring is safe only after every scan has joined.
+// ProofReadHooks wraps actual leader reads, a scan's NextFromLeader and every
+// other reader's NewestFromLeader alike, each passing the route its key or
+// filter names. "request" and "response" (or "done" with no bytes, for a read
+// that answered nothing) bracket the read itself; "decoded" and "done" follow
+// at the entry's first Revision after its Value was read, which decodeEntry
+// makes only after gob validation and afterDecode, with both the decoded record
+// and encoded entry still live, immediately before returning the record for
+// index merge. A marker, a scan read past its chunk and a server-written put
+// are never decoded and pass neither. Hooks must honor ctx; restoring is safe
+// only after every scan has joined.
 func ProofReadHooks(store *Store, hook func(context.Context, delivery.Route, string, uint64)) func() {
 	original := store.kv
 	wrapper := &proofReadHooks{KeyValue: original.Legacy(), kv: original, hook: hook}
@@ -78,10 +84,20 @@ type proofReadHooks struct {
 }
 
 func (p *proofReadHooks) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
-	prefix, _, _ := strings.Cut(key, ".")
+	return p.observe(ctx, key, func() (nats.KeyValueEntry, error) { return p.kv.NewestFromLeader(ctx, key) })
+}
+
+func (p *proofReadHooks) NextFromLeader(ctx context.Context, filter string, seq uint64) (nats.KeyValueEntry, error) {
+	return p.observe(ctx, filter, func() (nats.KeyValueEntry, error) { return p.kv.NextFromLeader(ctx, filter, seq) })
+}
+
+// observe brackets read, a read of the key or filter named, with the hook's
+// points.
+func (p *proofReadHooks) observe(ctx context.Context, named string, read func() (nats.KeyValueEntry, error)) (nats.KeyValueEntry, error) {
+	prefix, _, _ := strings.Cut(named, ".")
 	route := delivery.Route(prefix)
 	p.hook(ctx, route, "request", 0)
-	entry, err := p.kv.NewestFromLeader(ctx, key)
+	entry, err := read()
 	if err != nil {
 		p.hook(ctx, route, "done", 0)
 		return nil, err
@@ -91,17 +107,29 @@ func (p *proofReadHooks) NewestFromLeader(ctx context.Context, key string) (nats
 	return &proofReadEntry{KeyValueEntry: entry, ctx: ctx, route: route, encoded: encoded, hook: p.hook}, nil
 }
 
+// proofReadEntry passes "decoded" and "done" once, at the first Revision after
+// Value: a scan reads a message's Revision before it decodes the message, to
+// tell whether the message is in its chunk.
 type proofReadEntry struct {
 	nats.KeyValueEntry
-	ctx     context.Context
-	route   delivery.Route
-	encoded uint64
-	hook    func(context.Context, delivery.Route, string, uint64)
+	ctx              context.Context
+	route            delivery.Route
+	encoded          uint64
+	hook             func(context.Context, delivery.Route, string, uint64)
+	valued, reported bool
+}
+
+func (e *proofReadEntry) Value() []byte {
+	e.valued = true
+	return e.KeyValueEntry.Value()
 }
 
 func (e *proofReadEntry) Revision() uint64 {
-	e.hook(e.ctx, e.route, "decoded", e.encoded)
-	e.hook(e.ctx, e.route, "done", e.encoded)
+	if e.valued && !e.reported {
+		e.reported = true
+		e.hook(e.ctx, e.route, "decoded", e.encoded)
+		e.hook(e.ctx, e.route, "done", e.encoded)
+	}
 	return e.KeyValueEntry.Revision()
 }
 
@@ -133,14 +161,15 @@ func ProofWarmClient(ctx context.Context, kv bus.KeyValue) error {
 	return ctx.Err()
 }
 
-// ProofMaterialize reads and validates one record without creating held state.
-// Its pause independently measures overlapping reply/decoded-record transients.
-func ProofMaterialize(ctx context.Context, kv bus.KeyValue, key string, pause func(uint64, uint64)) error {
-	entry, err := kv.GetFromLeader(ctx, key)
+// ProofMaterialize reads and validates route's first record without creating
+// held state, through the read a refresh scan makes (NextFromLeader). Its pause
+// independently measures overlapping reply/decoded-record transients.
+func ProofMaterialize(ctx context.Context, kv bus.KeyValue, route delivery.Route, pause func(uint64, uint64)) error {
+	entry, err := kv.NextFromLeader(ctx, string(route)+".>", 0)
 	if err != nil {
 		return err
 	}
-	r, err := decodeRecord(key, entry.Value())
+	r, err := decodeRecord(entry.Key(), entry.Value())
 	if err != nil {
 		return err
 	}
@@ -151,39 +180,37 @@ func ProofMaterialize(ctx context.Context, kv bus.KeyValue, key string, pause fu
 }
 
 // The no-held baseline warms real leader/client/decoder state without even
-// constructing a Store. It retains one page/record, exactly as refresh does.
-// A paused baseline measures page/read transients independently so generous
-// decode bounds cannot conceal a second population-sized index.
+// constructing a Store, reading each route's messages one at a time as a
+// refresh scan's worker does and retaining one record, exactly as refresh does.
+// A paused baseline measures read transients independently so generous decode
+// bounds cannot conceal a second population-sized index.
 func ProofWarm(ctx context.Context, kv bus.KeyValue, pauses ...func(uint64, uint64)) error {
 	state, err := kv.ReadStreamState(ctx)
 	if err != nil {
 		return err
 	}
 	for _, route := range delivery.Routes() {
-		err := kv.VisitStoredKeys(ctx, string(route)+".>", state.LastSeq, func(key string) error {
-			if _, valid := identify(key); !valid {
-				return nil
-			}
-			entry, err := kv.GetFromLeader(ctx, key)
+		for seq := state.FirstSeq; seq <= state.LastSeq; {
+			entry, err := kv.NextFromLeader(ctx, string(route)+".>", seq)
 			if errors.Is(err, nats.ErrKeyNotFound) {
-				return nil
+				break
 			}
 			if err != nil {
 				return err
 			}
-			r, err := decodeRecord(key, entry.Value())
+			seq = entry.Revision() + 1
+			if _, valid := identify(entry.Key()); !valid || entry.Operation() != nats.KeyValuePut || bus.IsServerWritten(entry) {
+				continue
+			}
+			r, err := decodeRecord(entry.Key(), entry.Value())
 			if err != nil {
-				return fmt.Errorf("baseline record %s: %w", key, err)
+				return fmt.Errorf("baseline record %s: %w", entry.Key(), err)
 			}
 			if len(pauses) != 0 {
 				pauses[0](uint64(len(entry.Value())), materializedBytes(r))
 			}
 			runtime.KeepAlive(entry)
 			runtime.KeepAlive(r)
-			return nil
-		})
-		if err != nil {
-			return err
 		}
 	}
 	return nil

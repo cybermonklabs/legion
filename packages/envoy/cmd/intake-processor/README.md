@@ -101,7 +101,7 @@ The four production reason labels are `refused`, `publish_denied`, `too_large` a
 An arbitrary older reason stays exact in storage, logs and admin records, and uses `refused` for the bounded in-memory reason class.
 
 Each route has one due-ordered start dispatcher, eight publication workers and an independent refresh.
-Each refresh feeds at most 16 leader-read workers per route through an unbuffered key handoff.
+Each refresh enumerates its route's messages from the leader (the first located alone through the subject index, then at most 16 leader-read workers over chunks of the stream's sequences, then the sequences written during the scan), and reads any index entry it did not visit before erasing it.
 Incoming deliveries and held retries use separate per-route materialization admission bounds (`internal/intake/admission`), selective JSON decoding (`internal/intake/selective`), and streamed CI-lane projection (`internal/intake/cilane`) without retaining whole generic JSON trees.
 Retry leader reads use the existing held-retry materialization admission, separate from the refresh worker limit.
 A claimed record waiting at admission or for its leader read stays not started for waiting, lag and late reporting until publication begins, and releasing the materialization slot after mapping lets all eight route workers publish concurrently.

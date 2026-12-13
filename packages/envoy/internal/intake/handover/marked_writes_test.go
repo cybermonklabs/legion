@@ -119,7 +119,7 @@ func TestEveryWriteOfTheProcessorCarriesItsMark(t *testing.T) {
 	t.Parallel()
 	writes := []string{"Create", "Delete", "DeleteAt", "DeleteAtRead", "DeleteExact", "Purge", "Put", "PutString", "Update"}
 	reads := []string{"Get", "GetFromLeader", "GetLatest", "GetLatestFromLeader", "GetRevision", "GetRevisionFromLeader", "HeldEntries",
-		"NewestFromLeader", "ReadFromLeader", "ReadHistory", "ReadStored", "ReadStreamState", "RefusesDelete", "RefusesRead", "RefusesWrite",
+		"NewestFromLeader", "NextFromLeader", "ReadFromLeader", "ReadHistory", "ReadStored", "ReadStreamState", "RefusesDelete", "RefusesRead", "RefusesWrite",
 		"Status", "StoredKeys", "VisitStoredKeys", "WatchFilteredKeys", "WatchKeys"}
 	unmarkedHandles := []string{"Legacy", "Streams", "WatchHandle"}
 	facts := []string{"Bucket", "Conn", "Mark", "MarkedBy", "MaxPayload", "Opened"}

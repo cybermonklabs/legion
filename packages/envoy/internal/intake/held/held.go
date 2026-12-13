@@ -1,6 +1,8 @@
 // Package held stores deliveries whose envelopes were refused for good. A live
-// key is created once, before the durable delivery is acknowledged. Listings use
-// the stream's subject index and leader message gets, never a watch or direct get.
+// key is created once, before the durable delivery is acknowledged. Admin
+// listings use the stream's subject index and the refresh scan an enumeration
+// of the stream's messages, both read from its leader, never a watch or direct
+// get.
 package held
 
 import (
@@ -14,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -347,6 +350,14 @@ func (s *Store) read(ctx context.Context, key string) (storedRecord, error) {
 	if err != nil {
 		return storedRecord{}, err
 	}
+	return s.decodeEntry(key, entry)
+}
+
+// decodeEntry is entry, a writer's put of key read from the leader, as the
+// record it stores at the revision it is stored at. Revision is read only once
+// the record is validated: the memory proofs' read hooks take that read as the
+// read's decoded point.
+func (s *Store) decodeEntry(key string, entry nats.KeyValueEntry) (storedRecord, error) {
 	r, err := s.readRecord(key, entry.Value())
 	if err != nil {
 		return storedRecord{}, err
@@ -361,7 +372,7 @@ func (s *Store) read(ctx context.Context, key string) (storedRecord, error) {
 }
 
 // walk is consumer-free and bounded by one STREAM.INFO page and one decoded
-// record. Admin and timer walks share bus pagination, but no scan lock.
+// record. Admin walks use bus pagination and take no scan lock.
 func (s *Store) walk(ctx context.Context, visit func(string) error) error {
 	state, err := s.kv.ReadStreamState(ctx)
 	if err != nil {
@@ -437,15 +448,58 @@ func (s *Store) List(ctx context.Context) ([]Record, error) {
 	return public, nil
 }
 
-type refreshKey struct {
-	key string
-	id  identity
+// refreshScan is one scan of a route (refreshRoute): the route, the scan's
+// number, which every index entry the scan settles is stamped with, and the
+// filter of the route's keys.
+type refreshScan struct {
+	s      *Store
+	route  uint8
+	scan   uint64
+	filter string
 }
 
-// refreshRoute updates slots in place. Bounded shard epochs reject stale local
-// reads without retaining deleted identities. EVERY failed/cancelled exit
-// discards this route's unverifiable hints; retry data stays in KV. Fixed claims
-// survive the discard and prevent a following scan enqueueing them twice.
+// routeRead is one leader read of a scan: the message it answered, nil where
+// the route holds none at or after the sequence read, and the route's shard
+// epochs as they stood before the read began. A read's key is known only from
+// its answer, so the epoch of every shard the answer can fall in is taken.
+type routeRead struct {
+	entry  nats.KeyValueEntry
+	epochs [256]uint64
+}
+
+// settlement is what one leader read of a key did to the index (Store.settle).
+type settlement uint8
+
+const (
+	// readAgain is a read a mutation of its key's shard voided, of a key
+	// nothing indexes.
+	readAgain settlement = iota
+	// settled is a read the index took: the index holds the read's record or a
+	// newer one for the scan, or a local write of the key in flight indexes or
+	// removes it itself.
+	settled
+	// absent is a read whose absence the index accepted: the key is erased and
+	// its shard's epoch advanced by two.
+	absent
+)
+
+// refreshRoute rebuilds route's scheduling hints from one complete enumeration
+// of its messages, each read from the stream's leader (bus.NextFromLeader), and
+// updates slots in place. Bounded shard epochs reject stale reads without
+// retaining deleted identities. EVERY failed/cancelled exit discards this
+// route's unverifiable hints; retry data stays in KV. Fixed claims survive the
+// discard and prevent a following scan enqueueing them twice.
+//
+// The scan first reads the route's first message at or after the stream's
+// first sequence, which the server finds in its subject index, so a route that
+// holds nothing costs one read, and then walks the sequences from that message
+// to the stream's last sequence at the scan's start. A write during the walk
+// stores its message past that sequence, and a key it moves leaves its old
+// sequence, perhaps before the walk reaches it, so the scan reads the stream's
+// state again, fails where the stream was created again meanwhile, and walks
+// the sequences written since. A key moved again during that tail is in
+// neither walk, so an entry the scan did not visit is read from the leader
+// before it is erased (reconcile).
 func (s *Store) refreshRoute(ctx context.Context, route uint8) (err error) {
 	s.scanMu[route-1].Lock()
 	defer s.scanMu[route-1].Unlock()
@@ -466,144 +520,355 @@ func (s *Store) refreshRoute(ctx context.Context, route uint8) (err error) {
 		}
 		s.notify(route)
 	}()
-	state, err := s.kv.ReadStreamState(ctx)
+	before, err := s.kv.ReadStreamState(ctx)
 	if err != nil {
 		return err
 	}
-	scanCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	keys := make(chan refreshKey)
-	var (
-		errMu    sync.Mutex
-		firstErr error
-	)
-	recordErr := func(e error) {
-		if e == nil {
-			return
-		}
-		errMu.Lock()
-		if firstErr == nil {
-			firstErr = e
-		}
-		errMu.Unlock()
-		cancel()
+	r := &refreshScan{s: s, route: route, scan: scan, filter: string(routeName(route)) + ".>"}
+	var head routeRead
+	if err := r.next(ctx, &head, before.FirstSeq); err != nil {
+		return err
 	}
-	var workers sync.WaitGroup
-	for range s.refreshReadLimit() {
-		workers.Go(func() {
-			for item := range keys {
-				shard := item.id.shard()
-				for attempt := 0; ; attempt++ {
-					if scanCtx.Err() != nil {
-						return
-					}
-					if attempt > 0 {
-						// Begin the reread after the local write in flight in this shard,
-						// which writes another key, so it does not spin against an odd epoch.
-						s.writes[shard].Lock()
-						s.writes[shard].Unlock()
-					}
-					s.mu.Lock()
-					epoch := s.epoch[shard]
-					var revision uint64
-					if h, live := s.index.find(item.id); live {
-						revision = s.index.entry(h).revision
-					}
-					s.mu.Unlock()
-					r, readErr := s.read(scanCtx, item.key)
-					if readErr != nil && !errors.Is(readErr, nats.ErrKeyNotFound) {
-						recordErr(readErr)
-						return
-					}
-					if err := scanCtx.Err(); err != nil {
-						recordErr(err)
-						return
-					}
-					s.mu.Lock()
-					changed, settled := false, true
-					if epoch == s.epoch[shard] && epoch%2 == 0 {
-						if readErr == nil {
-							changed = s.index.put(s.entry(r))
-						} else if h, live := s.index.find(item.id); live && s.index.entry(h).revision > revision {
-							// Preparation can observe a successor without a local write
-							// changing the shard epoch. The older absence cannot erase it.
-							s.index.entry(h).seen = scan
-						} else {
-							changed = s.index.erase(item.id)
-							// Advance the even shard epoch on every accepted absence so a
-							// paused read that began before this tombstone cannot reinsert
-							// a deleted record.
-							s.epoch[shard] += 2
-						}
-					} else if h, ok := s.index.find(item.id); ok {
-						// Preserve a racing local writer's existing hint, but never
-						// resurrect a missing one from this read.
-						s.index.entry(h).seen = scan
-					} else {
-						// Nothing indexed this key. A local write of it, still in flight,
-						// indexes or removes it itself. Otherwise another key's accepted
-						// absence or a write of another key moved this shard's epoch during
-						// the read: read it again, since a read that begins after the move
-						// cannot return a record the move deleted, and dropping the key
-						// would leave a live record unscheduled until the next scan.
-						settled = s.epoch[shard]%2 != 0 && s.writing[shard] == item.id
-					}
-					s.mu.Unlock()
-					if changed {
-						s.notify(route)
-					}
-					if settled {
+	if head.entry != nil && head.entry.Revision() <= before.LastSeq {
+		if err := r.walk(ctx, head.entry.Revision(), before.LastSeq, &head); err != nil {
+			return err
+		}
+	}
+	after, err := s.kv.ReadStreamState(ctx)
+	if err != nil {
+		return err
+	}
+	if !after.Created.Equal(before.Created) {
+		return fmt.Errorf("intake held: the held bucket's stream was created again during the %s scan, so the scan read two streams", routeName(route))
+	}
+	if after.LastSeq > before.LastSeq {
+		if err := r.walk(ctx, before.LastSeq+1, after.LastSeq, nil); err != nil {
+			return err
+		}
+	}
+	if err := r.reconcile(ctx); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+// walk applies every message of the route at a sequence in [lo, hi], on up to
+// refreshReadLimit workers. The range is cut into at most four chunks for each
+// worker, so a dense route keeps every worker reading while each takes the
+// next chunk as it finishes one. A read past its chunk's end answers the
+// route's next message, so no chunk between holds a message of the route: the
+// reader takes over the chunk that message is in where no worker has claimed it
+// yet, and nobody reads the chunks it passed over (chunkCursor). The stream
+// stores every new message past hi, so a chunk seen empty stays empty. head,
+// when not nil, is the message at lo, already read; the worker that takes the
+// first chunk applies it rather than reading it again.
+func (r *refreshScan) walk(ctx context.Context, lo, hi uint64, head *routeRead) error {
+	workers := uint64(r.s.refreshReadLimit())
+	// Cap chunk size at 32 sequences so a stream whose prefix holds deleted-key
+	// markers still splits a small live tail across all refresh workers;
+	// chunkCursor.claimAt skips empty spans in one atomic step.
+	size := min((hi-lo+4*workers)/(4*workers), uint64(32))
+	chunks := &chunkCursor{count: (hi - lo + size) / size}
+	return pool(ctx, int(min(workers, chunks.count)), func(ctx context.Context) error {
+		var read routeRead
+		for {
+			k, ok := chunks.claim()
+			if !ok {
+				return nil
+			}
+			seq, end := lo+k*size, min(lo+(k+1)*size-1, hi)
+			if k == 0 && head != nil {
+				if err := r.apply(ctx, head); err != nil {
+					return err
+				}
+				seq++
+			}
+			for seq <= end {
+				if err := r.next(ctx, &read, seq); err != nil {
+					return err
+				}
+				if read.entry == nil || read.entry.Revision() > hi {
+					chunks.close()
+					return nil
+				}
+				revision := read.entry.Revision()
+				if revision > end {
+					k = (revision - lo) / size
+					if !chunks.claimAt(k) {
 						break
 					}
+					end = min(lo+(k+1)*size-1, hi)
 				}
+				if err := r.apply(ctx, &read); err != nil {
+					return err
+				}
+				seq = revision + 1
+			}
+		}
+	})
+}
+
+// chunkCursor hands a walk's chunks to its workers, first to last: next is the
+// first chunk no worker has claimed, and count how many the walk has.
+type chunkCursor struct {
+	next  atomic.Uint64
+	count uint64
+}
+
+// claim takes the next chunk no worker has claimed, and reports false once none
+// remains.
+func (c *chunkCursor) claim() (uint64, bool) {
+	k := c.next.Add(1) - 1
+	return k, k < c.count
+}
+
+// claimAt takes chunk k for a worker whose read from an earlier chunk answered
+// a message in it, passing over the unclaimed chunks before k, which hold no
+// message of the route. It reports false where k is claimed already, by a
+// worker that reads the message itself.
+func (c *chunkCursor) claimAt(k uint64) bool {
+	for {
+		n := c.next.Load()
+		if k < n {
+			return false
+		}
+		if c.next.CompareAndSwap(n, k+1) {
+			return true
+		}
+	}
+}
+
+// close passes over every chunk no worker has claimed, for a worker whose read
+// found no message of the route from its chunk to the walk's end.
+func (c *chunkCursor) close() {
+	for {
+		n := c.next.Load()
+		if n >= c.count || c.next.CompareAndSwap(n, c.count) {
+			return
+		}
+	}
+}
+
+// pool runs work on n goroutines and answers the first error any returns, which
+// cancels the context the others run under. It returns once every one has.
+func pool(ctx context.Context, n int, work func(context.Context) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		mu      sync.Mutex
+		first   error
+		workers sync.WaitGroup
+	)
+	for range n {
+		workers.Go(func() {
+			if err := work(ctx); err != nil {
+				mu.Lock()
+				if first == nil {
+					first = err
+				}
+				mu.Unlock()
+				cancel()
 			}
 		})
 	}
-	visitErr := s.kv.VisitStoredKeys(scanCtx, string(routeName(route))+".>", state.LastSeq, func(key string) error {
-		id, valid := s.readable(key)
-		if !valid {
-			return nil
-		}
-		select {
-		case keys <- refreshKey{key: key, id: id}:
-			return nil
-		case <-scanCtx.Done():
-			return scanCtx.Err()
-		}
-	})
-	if visitErr != nil {
-		recordErr(visitErr)
-	}
-	close(keys)
 	workers.Wait()
-	if firstErr != nil {
-		return firstErr
+	return first
+}
+
+// next reads into read the route's first message at or after seq from the
+// leader, the route's shard epochs taken first (apply). read.entry is nil where
+// the route holds none. An answer below seq would walk the route backwards, so
+// it fails the scan.
+func (r *refreshScan) next(ctx context.Context, read *routeRead, seq uint64) error {
+	first := (int(r.route) - 1) * 256
+	r.s.mu.Lock()
+	copy(read.epochs[:], r.s.epoch[first:first+256])
+	r.s.mu.Unlock()
+	read.entry = nil
+	entry, err := r.s.kv.NextFromLeader(ctx, r.filter, seq)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Reconcile one shard per lock acquisition. Backshift deletion keeps the
-	// current slot worth inspecting; only a shrinking rehash restarts it.
-	for shard := (int(route) - 1) * 256; shard < int(route)*256; shard++ {
+	if entry.Revision() < seq {
+		return fmt.Errorf("intake held: the leader answered sequence %d to a read of the %s keys at or after %d", entry.Revision(), routeName(r.route), seq)
+	}
+	read.entry = entry
+	return nil
+}
+
+// apply settles read's answer in the index (settle): a writer's put is its
+// record, and a delete or purge marker, or a put the server wrote, is its key's
+// absence at the message's sequence. A key that names no held record is passed
+// over, and a record that does not validate fails the scan and stays in KV. An
+// answer a mutation of its shard voided since read's epochs were taken is read
+// again by its key (reread).
+func (r *refreshScan) apply(ctx context.Context, read *routeRead) error {
+	key := read.entry.Key()
+	id, valid := r.s.readable(key)
+	if !valid {
+		return nil
+	}
+	var record storedRecord
+	live := read.entry.Operation() == nats.KeyValuePut && !bus.IsServerWritten(read.entry)
+	if live {
+		var err error
+		if record, err = r.s.decodeEntry(key, read.entry); err != nil {
+			return err
+		}
+	}
+	r.s.mu.Lock()
+	changed, outcome := r.s.settle(id, read.epochs[id.shard()%256], r.scan, record, live, read.entry.Revision())
+	r.s.mu.Unlock()
+	if changed {
+		r.s.notify(r.route)
+	}
+	if outcome != readAgain {
+		return nil
+	}
+	_, err := r.s.reread(ctx, r.scan, id)
+	return err
+}
+
+// reconcile settles every entry of the route's index the scan did not visit:
+// one whose key the route no longer holds, or one a write moved past both
+// walks. Each is read from the leader before it is erased (reread), so a live
+// record the walks missed keeps its hint. Each worker settles one shard at a
+// time.
+func (r *refreshScan) reconcile(ctx context.Context) error {
+	var shards atomic.Uint64
+	first := (int(r.route) - 1) * 256
+	return pool(ctx, r.s.refreshReadLimit(), func(ctx context.Context) error {
+		for {
+			k := shards.Add(1) - 1
+			if k >= 256 {
+				return nil
+			}
+			if err := r.reconcileShard(ctx, first+int(k)); err != nil {
+				return err
+			}
+		}
+	})
+}
+
+// reconcileShard is reconcile's settling of shard, one entry at a time with mu
+// released for its read. The scan of the slots goes on past an entry its read
+// kept and stays at the slot of one it erased, which the erase's backshift may
+// fill with a later entry. It starts over where the slots moved in a way it
+// cannot follow: an erase it did not make, which advanced the shard's epoch, or
+// a resize.
+func (r *refreshScan) reconcileShard(ctx context.Context, shard int) error {
+	s := r.s
+	for slot := 0; ; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		s.mu.Lock()
-		for slot := 0; slot < len(s.index.shards[shard].slots); {
-			e := s.index.shards[shard].slots[slot]
-			if e.id.route != 0 && e.seen != scan {
-				capacity := len(s.index.shards[shard].slots)
-				s.index.erase(e.id)
-				if len(s.index.shards[shard].slots) != capacity {
-					slot = 0
-				}
-			} else {
-				slot++
-			}
+		slots := s.index.shards[shard].slots
+		for slot < len(slots) && (slots[slot].id.route == 0 || slots[slot].seen == r.scan) {
+			slot++
+		}
+		if slot >= len(slots) {
+			s.mu.Unlock()
+			return nil
+		}
+		id, epoch, capacity := slots[slot].id, s.epoch[shard], len(slots)
+		s.mu.Unlock()
+		outcome, err := s.reread(ctx, r.scan, id)
+		if err != nil {
+			return err
+		}
+		if outcome == absent {
+			epoch += 2
+		}
+		s.mu.Lock()
+		switch {
+		case s.epoch[shard] != epoch || len(s.index.shards[shard].slots) != capacity:
+			slot = 0
+		case outcome != absent:
+			slot++
 		}
 		s.mu.Unlock()
 	}
-	return ctx.Err()
+}
+
+// reread reads id's key from the leader until a read settles in the index
+// (settle): a key whose scan read a mutation of its shard voided, or an entry
+// the scan did not visit. Each read begins after the local write in flight in
+// the shard, so it does not spin against that write's odd epoch.
+func (s *Store) reread(ctx context.Context, scan uint64, id identity) (settlement, error) {
+	key, shard := id.key(), id.shard()
+	for {
+		s.writes[shard].Lock()
+		s.writes[shard].Unlock()
+		s.mu.Lock()
+		epoch := s.epoch[shard]
+		var floor uint64
+		if h, ok := s.index.find(id); ok {
+			floor = s.index.entry(h).revision
+		}
+		s.mu.Unlock()
+		r, err := s.read(ctx, key)
+		live := err == nil
+		if !live && !errors.Is(err, nats.ErrKeyNotFound) {
+			return readAgain, err
+		}
+		if err := ctx.Err(); err != nil {
+			return readAgain, err
+		}
+		s.mu.Lock()
+		changed, outcome := s.settle(id, epoch, scan, r, live, floor)
+		s.mu.Unlock()
+		if changed {
+			s.notify(id.route)
+		}
+		if outcome != readAgain {
+			return outcome, nil
+		}
+	}
+}
+
+// settle applies one leader read of id to the index for scan, under mu: r
+// where live, and otherwise the key's absence, which erases no revision above
+// floor, a marker's own sequence or the revision the index held as the read
+// began. Preparation can install a successor without a local write changing
+// the shard epoch, and an older absence cannot erase it. epoch is the shard's
+// epoch as the read began. A read that spans a local mutation or an accepted
+// absence of its shard never installs a record: it marks the key's entry,
+// which the mutation left current, and otherwise asks for the key to be read
+// again, unless the mutation in flight is the key's own, which indexes or
+// removes it itself. A read that begins after the move cannot return a record
+// the move deleted, and dropping the key would leave a live record unscheduled
+// until the next scan.
+func (s *Store) settle(id identity, epoch, scan uint64, r storedRecord, live bool, floor uint64) (bool, settlement) {
+	shard := id.shard()
+	if epoch == s.epoch[shard] && epoch%2 == 0 {
+		if live {
+			return s.index.put(s.entry(r)), settled
+		}
+		if h, ok := s.index.find(id); ok && s.index.entry(h).revision > floor {
+			s.index.entry(h).seen = scan
+			return false, settled
+		}
+		changed := s.index.erase(id)
+		// Advance the even shard epoch on every accepted absence so a paused
+		// read that began before this tombstone cannot reinsert a deleted record.
+		s.epoch[shard] += 2
+		return changed, absent
+	}
+	if h, ok := s.index.find(id); ok {
+		s.index.entry(h).seen = scan
+		return false, settled
+	}
+	if s.epoch[shard]%2 != 0 && s.writing[shard] == id {
+		return false, settled
+	}
+	return false, readAgain
 }
 
 func (s *Store) retry(ctx context.Context, r storedRecord) error {

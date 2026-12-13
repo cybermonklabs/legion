@@ -483,11 +483,26 @@ func (c *Client) requestConfirmedMsg(ctx context.Context, caller JetStreamCaller
 	return c.request(ctx, caller, msg, false)
 }
 
+// requestConfirmedBounded is requestConfirmed with its reply taken over a channel of
+// nats.RequestChanLen slots, as RequestCore takes its own (subscribeReplies), where requestConfirmed
+// takes it over conn.SubscribeSync's nats.Options.SubChanLen slots, half a megabyte allocated and
+// zeroed for each request. It is for a read a caller makes once for each message of a stream
+// (KeyValue.NextFromLeader). Its errors, bounds, refusals and counting are requestConfirmed's.
+func (c *Client) requestConfirmedBounded(ctx context.Context, caller JetStreamCaller, subject string, data []byte) (*nats.Msg, error) {
+	return c.requestOver(ctx, caller, &nats.Msg{Subject: subject, Data: data}, false, true)
+}
+
 // request is requestConfirmedMsg, and when gated is set the request of a consumer call
 // (consumerRequest): on a client with a marker gate (GateOnMarker) that one is refused with
 // ErrMarkerUnread, unsent, unless the gate is open for the connection it would go out on, as that
 // connection is right before the publish.
 func (c *Client) request(ctx context.Context, caller JetStreamCaller, msg *nats.Msg, gated bool) (*nats.Msg, error) {
+	return c.requestOver(ctx, caller, msg, gated, false)
+}
+
+// requestOver is request, its reply taken over a channel of nats.RequestChanLen slots when bounded
+// is set (requestConfirmedBounded) and over conn.SubscribeSync's otherwise (subscribeReplies).
+func (c *Client) requestOver(ctx context.Context, caller JetStreamCaller, msg *nats.Msg, gated, bounded bool) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
@@ -498,7 +513,7 @@ func (c *Client) request(ctx context.Context, caller JetStreamCaller, msg *nats.
 		if err != nil {
 			return nil, err
 		}
-		reply, err := c.requestConfirmedOn(ctx, watch, caller, msg, gated)
+		reply, err := c.requestConfirmedOn(ctx, watch, caller, msg, gated, bounded)
 		if !sentNothingWhileDown(ctx, err) {
 			return reply, namedOn(ctx, watch.conn, err)
 		}
@@ -524,12 +539,13 @@ func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 // requestConfirmedOn is request's request of msg on the connection watch follows, once that
 // connection can take it, with its wait for the reply ended by that connection's loss
 // (connWatch.bound), and when gated is set it is refused with ErrMarkerUnread, unsent, unless the
-// marker gate (GateOnMarker) admits that connection. Its error is left for request to name. Its
-// reply subscription ends with the wait (endReplies). The request unsubscribes on the caller's
-// goroutine only for a reply it took while the connection was still in the life it subscribed in
-// (connLife). Once nats.go reports the connection lost, a reconnect's handshake can hold nats.go's
-// connection lock, which the unsubscribe waits for. So a reply taken then, also one that was
-// waiting in the inbox, ends the inbox off the caller's goroutine.
+// marker gate (GateOnMarker) admits that connection. Its reply inbox is a channel of
+// nats.RequestChanLen slots when bounded is set (subscribeReplies). Its error is left for request to
+// name. Its reply subscription ends with the wait (endReplies). The request unsubscribes on the
+// caller's goroutine only for a reply it took while the connection was still in the life it
+// subscribed in (connLife). Once nats.go reports the connection lost, a reconnect's handshake can
+// hold nats.go's connection lock, which the unsubscribe waits for. So a reply taken then, also one
+// that was waiting in the inbox, ends the inbox off the caller's goroutine.
 //
 // It is the raw boundary of the request in the client's bank, under caller: the attempt counts as
 // the request is published (rawSend), past every check publishConfirmed makes first and past the
@@ -540,16 +556,16 @@ func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 // bucket's stream acknowledges, is no API request and counts nothing here; its caller counts its
 // operation as a publish. publishConfirmed's other sends, a core publish's, a forward's and a core
 // request's, are no API requests and count nothing.
-func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller JetStreamCaller, msg *nats.Msg, gated bool) (*nats.Msg, error) {
+func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller JetStreamCaller, msg *nats.Msg, gated, bounded bool) (*nats.Msg, error) {
 	conn := watch.conn
 	life := lifeOf(conn).current()
 	inbox := conn.NewInbox()
-	replies, err := conn.SubscribeSync(inbox)
+	replies, err := subscribeReplies(conn, inbox, bounded)
 	if err != nil {
 		return nil, err
 	}
 	replied := false
-	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
+	defer func() { endReplies(replies.subscription, replied && lifeCurrent(life)) }()
 	if gated {
 		if err := c.markerUnreadOn(conn); err != nil {
 			return nil, err
@@ -572,7 +588,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller
 	if begins := c.replyWaitBegins.Load(); begins != nil {
 		(*begins)()
 	}
-	reply, waitErr := replies.NextMsgWithContext(waitCtx)
+	reply, waitErr := replies.next(waitCtx)
 	if waitErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
@@ -649,13 +665,12 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, reply string, header nats.Header) (*nats.Msg, error) {
 	conn := watch.conn
 	life := lifeOf(conn).current()
-	replies := make(chan *nats.Msg, nats.RequestChanLen)
-	subscription, err := conn.ChanSubscribe(reply, replies)
+	replies, err := subscribeReplies(conn, reply, true)
 	if err != nil {
 		return nil, err
 	}
 	replied := false
-	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
+	defer func() { endReplies(replies.subscription, replied && lifeCurrent(life)) }()
 	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Reply: reply, Header: header}, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		return nil, err
@@ -665,21 +680,56 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	if begins := c.replyWaitBegins.Load(); begins != nil {
 		(*begins)()
 	}
-	select {
-	case answer := <-replies:
-		replied = true
-		if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
-			return nil, nats.ErrNoResponders
-		}
-		return answer, nil
-	case <-waitCtx.Done():
+	answer, waitErr := replies.next(waitCtx)
+	if waitErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}
 		if lostWithConnection(waitCtx) {
 			return nil, fmt.Errorf("bus: request to %q: %w", subject, ErrRequestLostWithConnection)
 		}
-		return nil, waitCtx.Err()
+		return nil, waitErr
+	}
+	replied = true
+	if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
+		return nil, nats.ErrNoResponders
+	}
+	return answer, nil
+}
+
+// confirmedReplies is the subscription a request of the client's own takes its one reply on
+// (subscribeReplies): a sync subscription where replies is nil, and a channel subscription on
+// replies otherwise.
+type confirmedReplies struct {
+	subscription *nats.Subscription
+	replies      chan *nats.Msg
+}
+
+// subscribeReplies subscribes conn to subject for a request's reply: over a channel of
+// nats.RequestChanLen replies where bounded is set (RequestCore says why that many), and otherwise
+// over conn.SubscribeSync's, whose channel nats.go sizes at nats.Options.SubChanLen.
+func subscribeReplies(conn *nats.Conn, subject string, bounded bool) (confirmedReplies, error) {
+	if !bounded {
+		subscription, err := conn.SubscribeSync(subject)
+		return confirmedReplies{subscription: subscription}, err
+	}
+	replies := make(chan *nats.Msg, nats.RequestChanLen)
+	subscription, err := conn.ChanSubscribe(subject, replies)
+	return confirmedReplies{subscription: subscription, replies: replies}, err
+}
+
+// next waits within ctx for the inbox's reply. nats.go's close wakes a sync subscription itself
+// with nats.ErrConnectionClosed, and leaves a channel subscription's channel open, so a channel's
+// wait ends at a close only through ctx, which connWatch.bound ends at the connection's loss.
+func (r confirmedReplies) next(ctx context.Context) (*nats.Msg, error) {
+	if r.replies == nil {
+		return r.subscription.NextMsgWithContext(ctx)
+	}
+	select {
+	case reply := <-r.replies:
+		return reply, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 

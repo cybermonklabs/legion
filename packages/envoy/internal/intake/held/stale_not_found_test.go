@@ -26,7 +26,8 @@ import (
 )
 
 // Like heldReadBarrier, this holds actual leader replies, including a delete
-// marker that GetFromLeader will report as not found. Other reads keep running.
+// marker that GetFromLeader will report as not found and that a refresh scan
+// reads as the message NextFromLeader answers. Other reads keep running.
 type heldMissingReplyBarrier struct {
 	nats.KeyValue
 	kv                                 bus.KeyValue
@@ -57,6 +58,20 @@ func (b *heldMissingReplyBarrier) NewestFromLeader(ctx context.Context, key stri
 		}
 	}
 	return entry, err
+}
+
+func (b *heldMissingReplyBarrier) NextFromLeader(ctx context.Context, filter string, seq uint64) (nats.KeyValueEntry, error) {
+	entry, err := b.kv.NextFromLeader(ctx, filter, seq)
+	if err != nil || entry.Key() != b.key || entry.Operation() == nats.KeyValuePut || !b.heldMissing.CompareAndSwap(false, true) {
+		return entry, err
+	}
+	close(b.missing)
+	select {
+	case <-b.releaseMissing:
+		return entry, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func TestStaleNotFoundPreservesNewerHeldScheduling(t *testing.T) {
@@ -737,7 +752,18 @@ type heldOperationBarrier struct {
 
 func (b *heldOperationBarrier) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	entry, err := b.kv.NewestFromLeader(ctx, key)
-	if key == b.key && err == nil && entry.Operation() == nats.KeyValuePut && b.pauseFirstPut.Load() && b.pausedPut.CompareAndSwap(false, true) {
+	return b.pausePut(ctx, entry, err)
+}
+
+func (b *heldOperationBarrier) NextFromLeader(ctx context.Context, filter string, seq uint64) (nats.KeyValueEntry, error) {
+	entry, err := b.kv.NextFromLeader(ctx, filter, seq)
+	return b.pausePut(ctx, entry, err)
+}
+
+// pausePut holds the first put of the barrier's key any leader read answers,
+// once pauseFirstPut is set, until releasePut.
+func (b *heldOperationBarrier) pausePut(ctx context.Context, entry nats.KeyValueEntry, err error) (nats.KeyValueEntry, error) {
+	if err == nil && entry.Key() == b.key && entry.Operation() == nats.KeyValuePut && b.pauseFirstPut.Load() && b.pausedPut.CompareAndSwap(false, true) {
 		close(b.putPaused)
 		select {
 		case <-b.releasePut:
@@ -768,6 +794,7 @@ type heldConcurrencyBarrier struct {
 	nats.KeyValue
 	kv           bus.KeyValue
 	want         int64
+	located      atomic.Bool
 	active       atomic.Int64
 	peak         atomic.Int64
 	reachedOnce  sync.Once
@@ -780,6 +807,22 @@ func (b *heldConcurrencyBarrier) NewestFromLeader(ctx context.Context, key strin
 	if err != nil {
 		return nil, err
 	}
+	return b.hold(ctx, entry)
+}
+
+// NextFromLeader passes the scan's first read unheld: it locates the route's
+// first message alone, before the scan's workers start, and the bound under
+// test is on the workers' reads.
+func (b *heldConcurrencyBarrier) NextFromLeader(ctx context.Context, filter string, seq uint64) (nats.KeyValueEntry, error) {
+	entry, err := b.kv.NextFromLeader(ctx, filter, seq)
+	if b.located.CompareAndSwap(false, true) || err != nil {
+		return entry, err
+	}
+	return b.hold(ctx, entry)
+}
+
+// hold counts a read that answered entry as in flight until release.
+func (b *heldConcurrencyBarrier) hold(ctx context.Context, entry nats.KeyValueEntry) (nats.KeyValueEntry, error) {
 	cur := b.active.Add(1)
 	defer b.active.Add(-1)
 	for {

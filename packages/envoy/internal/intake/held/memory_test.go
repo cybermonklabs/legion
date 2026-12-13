@@ -25,7 +25,7 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 	t.Run("running pools are not charged twice during refresh", func(t *testing.T) {
 		without := DeriveIndexMemory(nil, [2]int{}, false)
 		with := DeriveIndexMemory(nil, [2]int{}, true)
-		if got, want := with.RefreshBound(0, 0, 0)-without.RefreshBound(0, 0, 0), with.UpperBound()-without.UpperBound(); got != want {
+		if got, want := with.RefreshBound(0, 0)-without.RefreshBound(0, 0), with.UpperBound()-without.UpperBound(); got != want {
 			t.Fatalf("refresh adds %d bytes for the timer and pools, want their single upper-bound charge of %d", got, want)
 		}
 	})
@@ -104,11 +104,10 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 	})
 	t.Run("direct Store.refreshRoute charges fixed pool state and every concurrent-read term", func(t *testing.T) {
 		const (
-			listed       = 1000
 			encoded      = 2048
 			materialized = 4096
 		)
-		terms := refreshRouteTermsAt(RefreshReadsPerRoute, listed, encoded, materialized)
+		terms := refreshRouteTermsAt(RefreshReadsPerRoute, encoded, materialized)
 		byName := make(map[string]uint64, len(terms))
 		var sum uint64
 		for _, term := range terms {
@@ -119,8 +118,7 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 			sum += term.Bytes
 		}
 		required := []string{
-			"stored-key page walk",
-			"refresh pool fixed state: closures, WaitGroup, child context, unbuffered channel and first-error",
+			"refresh pool fixed state: scan, probe read, cursor, closures, WaitGroup, child context and first-error",
 			"concurrent raw base64 JSON replies",
 			"concurrent decoded gob bytes",
 			"concurrent materialized records",
@@ -128,6 +126,7 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 			"concurrent NATS client request bookkeeping",
 			"concurrent receipt identity representations",
 			"refresh worker goroutine stacks",
+			"connection-watch goroutine stacks",
 			"failed-scan late replies",
 			"refresh worker/request select waiters",
 		}
@@ -135,6 +134,9 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 			if byName[name] == 0 {
 				t.Errorf("missing or zero refresh memory term %q", name)
 			}
+		}
+		if len(terms) != len(required) {
+			t.Errorf("refresh charges %d terms, want exactly the %d named", len(terms), len(required))
 		}
 		if got, want := byName["concurrent decoded gob bytes"], uint64(RefreshReadsPerRoute)*allocationRound(encoded, false); got != want {
 			t.Errorf("concurrent decoded gob bytes = %d, want %d", got, want)
@@ -145,10 +147,13 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 		if got, want := byName["refresh worker goroutine stacks"], uint64(RefreshReadsPerRoute)*refreshWorkerStackBytes; got != want {
 			t.Errorf("refresh worker goroutine stacks = %d, want %d", got, want)
 		}
-		minRespChans := uint64(RefreshReadsPerRoute) * (allocationRound(uint64(unsafe.Sizeof(channelLayout{})), true) +
-			allocationRound(nats.RequestChanLen*uint64(unsafe.Sizeof((*nats.Msg)(nil))), true))
-		if got := byName["concurrent NATS client request bookkeeping"]; got <= minRespChans {
-			t.Errorf("NATS request bookkeeping %d must cover %d response channels of cap %d plus inbox strings and respMap", got, RefreshReadsPerRoute, nats.RequestChanLen)
+		// Each read's confirmed request subscribes an inbox of its own over a
+		// channel of nats.RequestChanLen slots (bus requestConfirmedBounded).
+		minReplies := uint64(RefreshReadsPerRoute) * (allocationRound(uint64(unsafe.Sizeof(channelLayout{})), true) +
+			allocationRound(nats.RequestChanLen*uint64(unsafe.Sizeof((*nats.Msg)(nil))), true) +
+			allocationRound(uint64(unsafe.Sizeof(nats.Subscription{})), true))
+		if got := byName["concurrent NATS client request bookkeeping"]; got <= minReplies {
+			t.Errorf("NATS request bookkeeping %d must cover %d subscriptions and reply channels of cap %d plus inbox strings", got, RefreshReadsPerRoute, nats.RequestChanLen)
 		}
 		minLate := uint64(RefreshReadsPerRoute) * allocationRound((encoded*4+2)/3+4096, false)
 		if got := byName["failed-scan late replies"]; got <= minLate {
@@ -157,13 +162,27 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 		// Direct Store.refreshRoute path (includeTimer=false) must charge both
 		// routes' fixed pool state and concurrent-read terms.
 		without := DeriveIndexMemory(nil, [2]int{}, false)
-		if got, want := without.RefreshBound(listed, encoded, materialized)-without.UpperBound(), 2*sum; got != want {
+		if got, want := without.RefreshBound(encoded, materialized)-without.UpperBound(), 2*sum; got != want {
 			t.Fatalf("direct refresh bound delta = %d, want 2 * route terms (%d)", got, want)
 		}
 		// Scaling check: +delta materialized per read adds 2*RefreshReadsPerRoute*delta.
 		const delta uint64 = 1024
-		if got, want := without.RefreshBound(listed, encoded, materialized+delta)-without.RefreshBound(listed, encoded, materialized), 2*uint64(RefreshReadsPerRoute)*delta; got != want {
+		if got, want := without.RefreshBound(encoded, materialized+delta)-without.RefreshBound(encoded, materialized), 2*uint64(RefreshReadsPerRoute)*delta; got != want {
 			t.Fatalf("materialized delta scaled by %d, want %d (2 * RefreshReadsPerRoute * delta)", got, want)
+		}
+	})
+	t.Run("the timer's layout charges the client maps a scan's reads grow", func(t *testing.T) {
+		terms := map[string]uint64{}
+		for _, term := range DeriveIndexMemory(nil, [2]int{}, true).Terms {
+			terms[term.Name] = term.Bytes
+		}
+		for name, want := range map[string]uint64{
+			"client response map retained at bounded refresh/page/control concurrency": responseMapBytes(2*RefreshReadsPerRoute + 4),
+			"client subscription map retained at bounded refresh concurrency":          subscriptionMapBytes(2*RefreshReadsPerRoute + 4),
+		} {
+			if got := terms[name]; got != want || got == 0 {
+				t.Errorf("%s = %d B, want %d B", name, got, want)
+			}
 		}
 	})
 }
@@ -574,8 +593,8 @@ func TestMaterializedBytesChargeOwnedDecodedTimeLocations(t *testing.T) {
 			}
 
 			layout := DeriveIndexMemory(nil, [2]int{}, false)
-			gotBoundDelta := layout.RefreshBound(1, uint64(len(stored)), materializedBytes(decoded)) -
-				layout.RefreshBound(1, uint64(len(stored)), materializedBytes(utcBaseline))
+			gotBoundDelta := layout.RefreshBound(uint64(len(stored)), materializedBytes(decoded)) -
+				layout.RefreshBound(uint64(len(stored)), materializedBytes(utcBaseline))
 			wantBoundDelta := 2 * uint64(RefreshReadsPerRoute) * (2 * wantPerLocation)
 			if gotBoundDelta != wantBoundDelta {
 				t.Errorf("RefreshBound delta for both owned locations = %d B, want %d B", gotBoundDelta, wantBoundDelta)

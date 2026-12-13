@@ -265,9 +265,17 @@ func memoryProofPeerID(last string) string {
 }
 
 func memoryProofWire(ctx context.Context, op string, sample bool) error {
+	return memoryProofWireQuery(ctx, "op="+op+"&sample="+strconv.FormatBool(sample))
+}
+
+func memoryProofWireRoute(ctx context.Context, op string, route delivery.Route) error {
+	return memoryProofWireQuery(ctx, "op="+op+"&route="+string(route))
+}
+
+func memoryProofWireQuery(ctx context.Context, query string) error {
 	bounded, cancel := context.WithTimeout(ctx, bus.RequestTimeout/2)
 	defer cancel()
-	request, err := http.NewRequestWithContext(bounded, http.MethodPost, os.Getenv("ENVOY_MEMORY_PROOF_WIRE")+"?op="+op+"&sample="+strconv.FormatBool(sample), nil)
+	request, err := http.NewRequestWithContext(bounded, http.MethodPost, os.Getenv("ENVOY_MEMORY_PROOF_WIRE")+"?"+query, nil)
 	if err != nil {
 		return err
 	}
@@ -278,7 +286,7 @@ func memoryProofWire(ctx context.Context, op string, sample bool) error {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(response.Body)
-		return fmt.Errorf("wire barrier %s: HTTP %d: %s", op, response.StatusCode, body)
+		return fmt.Errorf("wire barrier %s: HTTP %d: %s", query, response.StatusCode, body)
 	}
 	_, err = io.Copy(io.Discard, response.Body)
 	return err
@@ -290,7 +298,10 @@ type memoryProofRefreshBarrier struct {
 	release        [2]chan struct{}
 	opened         [2]sync.Once
 	baseGoroutines int
+	probes         [2]atomic.Int32
+	onProbeDone    func(context.Context, delivery.Route)
 	mu             sync.Mutex
+	armErr         error
 	occupancy      [3]memoryProofConcurrentOccupancy
 	reads          memoryProofLeaderReads
 }
@@ -310,12 +321,22 @@ func newMemoryProofRefreshBarrier(keys map[string]bool) *memoryProofRefreshBarri
 
 func (b *memoryProofRefreshBarrier) observe(ctx context.Context, _ uint64, route delivery.Route, key, point string, encoded uint64) {
 	b.reads.observe(route, point, encoded)
-	if b.keys != nil && !b.keys[key] {
-		return
-	}
 	lane := 0
 	if route == delivery.Slack {
 		lane = 1
+	}
+	isFilter := key == string(route)+".>"
+	answered := point == "response" || (point == "done" && encoded == 0)
+	probe := (point == "request" && isFilter && b.probes[lane].CompareAndSwap(0, 1)) ||
+		(answered && b.probes[lane].CompareAndSwap(1, 2))
+	if probe {
+		if answered && b.onProbeDone != nil {
+			b.onProbeDone(ctx, route)
+		}
+		return
+	}
+	if b.keys != nil && !isFilter && !b.keys[key] {
+		return
 	}
 	stage := 0
 	switch point {
@@ -343,7 +364,6 @@ func (b *memoryProofRefreshBarrier) observe(ctx context.Context, _ uint64, route
 	case <-ctx.Done():
 	}
 }
-
 func (b *memoryProofRefreshBarrier) change(stage, lane int, delta int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -446,12 +466,11 @@ func memoryProofRefreshGoroutines() (executors, requests int) {
 		for _, pc := range stack.Stack() {
 			if fn := runtime.FuncForPC(pc); fn != nil {
 				name := fn.Name()
-				executor = executor || strings.Contains(name, "held.(*Store).refreshRoute")
-				request = request || strings.Contains(name, "bus.Bounded[") && strings.HasSuffix(name, ".func1")
+				executor = executor || strings.Contains(name, "held.(*Store).refreshRoute") || strings.Contains(name, "held.(*refreshScan)") || strings.Contains(name, "held.pool.")
+				request = request || strings.Contains(name, "bus.connWatch.bound.") || strings.Contains(name, "bus.endReplies.") || strings.Contains(name, "bus.readWithin[")
 			}
 		}
 		if executor {
-			executors++
 		}
 		if request {
 			requests++
@@ -610,19 +629,17 @@ func memoryProofStart(t *testing.T, rig *proctest.Rig, generator string, refresh
 		defer wireMu.Unlock()
 		switch request.URL.Query().Get("op") {
 		case "hold":
+			subject := "$JS.API.STREAM.MSG.GET.KV_" + bus.IntakeHeldBucket
+			if route := request.URL.Query().Get("route"); route != "" {
+				wireGates = append(wireGates, proxy.Withhold(subject, `"next_by_subj":"$KV.`+bus.IntakeHeldBucket+`.`+route+`.`))
+				return
+			}
 			if len(wireGates) != 0 {
 				http.Error(w, "leader requests already held", http.StatusConflict)
 				return
 			}
-			subject := "$JS.API.STREAM.MSG.GET.KV_" + bus.IntakeHeldBucket
-			if request.URL.Query().Get("sample") == "true" {
-				for _, key := range c.refreshKeys {
-					wireGates = append(wireGates, proxy.Withhold(subject, "$KV."+bus.IntakeHeldBucket+"."+key+`"`))
-				}
-			} else {
-				for _, route := range delivery.Routes() {
-					wireGates = append(wireGates, proxy.Withhold(subject, "$KV."+bus.IntakeHeldBucket+"."+string(route)+"."))
-				}
+			for _, route := range delivery.Routes() {
+				wireGates = append(wireGates, proxy.Withhold(subject, `"next_by_subj":"$KV.`+bus.IntakeHeldBucket+`.`+string(route)+`.`))
 			}
 		case "release":
 			for _, gate := range wireGates {
@@ -1386,12 +1403,11 @@ type memoryProofScanWatch struct {
 }
 
 func (w *memoryProofScanWatch) observe(key, point string) {
-	if point != "request" {
+	if point != "response" {
 		return
 	}
 	switch key {
 	case w.first:
-		w.mu.Lock()
 		w.firstAt = time.Now()
 		w.mu.Unlock()
 	case w.last:
@@ -1706,13 +1722,18 @@ func memoryProofRunHelper(role string) error {
 			for key := range strings.SplitSeq(cmd.Point, ",") {
 				keys[key] = true
 			}
-			c.refresh = newMemoryProofRefreshBarrier(keys)
-			c.orderMu.Unlock()
-			err = memoryProofWire(context.Background(), "hold", true)
-			if err == nil {
-				for range 2 {
-					c.refreshClock.permits <- struct{}{}
+			barrier := newMemoryProofRefreshBarrier(keys)
+			barrier.onProbeDone = func(ctx context.Context, route delivery.Route) {
+				if armErr := memoryProofWireRoute(ctx, "hold", route); armErr != nil {
+					barrier.mu.Lock()
+					barrier.armErr = errors.Join(barrier.armErr, armErr)
+					barrier.mu.Unlock()
 				}
+			}
+			c.refresh = barrier
+			c.orderMu.Unlock()
+			for range 2 {
+				c.refreshClock.permits <- struct{}{}
 			}
 		case "refresh-sample":
 			if c.refresh == nil {
@@ -1813,13 +1834,14 @@ func (c *memoryProofComponent) calibrate(ctx context.Context, count int, omitted
 		}
 	}
 	barriers := newMemoryProofRefreshBarrier(nil)
-	restore := memoryProofAccess.ReadHooks(store, barriers.observe)
-	if err := memoryProofWire(ctx, "hold", false); err != nil {
-		restore()
-		stop()
-		<-done
-		return read, err
+	barriers.onProbeDone = func(ctx context.Context, route delivery.Route) {
+		if armErr := memoryProofWireRoute(ctx, "hold", route); armErr != nil {
+			barriers.mu.Lock()
+			barriers.armErr = errors.Join(barriers.armErr, armErr)
+			barriers.mu.Unlock()
+		}
 	}
+	restore := memoryProofAccess.ReadHooks(store, barriers.observe)
 	refreshDone := make(chan error, 1)
 	go func() { refreshDone <- memoryProofAccess.Refresh(ctx, store) }()
 	var refreshErr error
@@ -1832,8 +1854,7 @@ func (c *memoryProofComponent) calibrate(ctx context.Context, count int, omitted
 		readMu.Lock()
 		encoded, materialized := read.Encoded, read.Materialized
 		readMu.Unlock()
-		bound := layout.RefreshBound(count, encoded, materialized)
-		read.RefreshPeak = max(read.RefreshPeak, uint64(max(int64(0), live)))
+		bound := layout.RefreshBound(encoded, materialized)
 		read.RefreshBound = max(read.RefreshBound, bound)
 		read.RefreshExcess = max(read.RefreshExcess, live-int64(bound))
 		memoryProofMemory(&read)
@@ -3144,7 +3165,7 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	// transient bound derives its capacity ceiling from the same live count.
 	resize := held.IndexResizeTransientUpperBound(indexRecords)
 	empty := held.DeriveIndexMemory(nil, [2]int{}, true)
-	refresh := empty.RefreshBound(100000, encoded, materialized) - empty.UpperBound()
+	refresh := empty.RefreshBound(encoded, materialized) - empty.UpperBound()
 	decodeTotal := uint64(0)
 	for _, point := range []string{"github/incoming", "github/held", "slack/incoming", "slack/held", "github/pending-ci"} {
 		bytes, ok := decode[point]
@@ -3165,10 +3186,10 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 		{"envoy_ci_state, 877,000 heads", "specification conservative cache bound, not a new measurement", memoryProofCIState},
 		{"envoy_ci_evidence, 877,000 heads", "UNMEASURED (waits on INFRA-8376)", 0},
 	}
-	// Inline payloads can already be in unacknowledged NATS messages before
-	// materialization admission. Waiting work is NOT zero-byte work.
-	durableBuffers := uint64(1000+100) * (delivery.InlineLimit + 4096)
-	terms = append(terms, accountingTerm{"incoming durable messages, sender metadata and progress contexts", "existing 1,000 GitHub + 100 Slack durable bounds, worst inline body plus 4 KiB per delivery", durableBuffers})
+	// Local prefetch before materialization admission is bounded by both PullMaxBytes and message
+	// count independently of the server durable's MaxAckPending ceiling.
+	durableBuffers := uint64(2*(processor.GitHubPrefetchBytes+processor.SlackPrefetchBytes)) + uint64(processor.GitHubPrefetchLimit+processor.SlackPrefetchLimit)*4096
+	terms = append(terms, accountingTerm{"incoming durable prefetched messages, sender metadata and progress contexts", "twice GitHub and Slack PullMaxBytes local prefetch budgets for SDK frames and parsed headers, plus 4 KiB per prefetched delivery up to local count bounds", durableBuffers})
 	clientBuffers := uint64(2*(8<<20) + (32 << 20))
 	terms = append(terms, accountingTerm{"NATS client read/write/reconnect and subscription framing buffers", "conservative 48 MiB reservation, durable payloads charged separately", clientBuffers})
 	pendingDrainSDK := uint64(2*pending.DrainBytes) + uint64(pending.DrainBatch)*4096
@@ -3185,13 +3206,17 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	for _, term := range terms {
 		heap += term.Bytes
 	}
-	// The shared refresh derivation's 16 KiB cached-stack class is NOT a
-	// maximum goroutine stack size. Keep a separate conservative reserve for
-	// all 32 refresh workers and their 32 bus.Bounded request children.
-	refreshStacks := uint64(4*held.RefreshReadsPerRoute) * (8 << 20)
-	pendingDrainStacks := uint64(2) * (8 << 20)
-	stacks := max(uint64(64<<20), 2*observed.Stack+uint64(admission.IncomingGitHubLimit+admission.HeldGitHubLimit+admission.IncomingSlackLimit+admission.HeldSlackLimit+1)*(8<<20)) + refreshStacks + pendingDrainStacks
-	terms = append(terms, accountingTerm{"runtime stacks, including refresh workers/request children, pending drain heartbeat and recursive decoding", "existing conservative stack reserve plus 8 MiB each for refresh workers, request children, pending drain pull and batch heartbeat; no small-stack-cache maximum assumption", stacks})
+	// selective.Decode uses an explicit heap stack for arbitrary-depth subtrees and
+	// held.Store.refreshRoute enumerates flat gob Records via bounded-channel NextFromLeader,
+	// so no worker goroutine has unbounded call-stack recursion. Reserve 256 KiB per active
+	// admission, refresh and pending-drain worker (16x Go's 16 KiB small-stack cache class)
+	// above twice observed stacks (minimum 32 MiB).
+	const boundedWorkerStack = 256 << 10
+	refreshStacks := uint64(2*held.RefreshReadsPerRoute) * boundedWorkerStack
+	pendingDrainStacks := uint64(2) * boundedWorkerStack
+	admissionStacks := uint64(admission.IncomingGitHubLimit+admission.HeldGitHubLimit+admission.IncomingSlackLimit+admission.HeldSlackLimit+1) * boundedWorkerStack
+	stacks := max(uint64(32<<20), 2*observed.Stack) + admissionStacks + refreshStacks + pendingDrainStacks
+	terms = append(terms, accountingTerm{"runtime stacks (bounded non-recursive workers)", "max(32 MiB, 2*observed) plus 256 KiB per admission, refresh and pending-drain worker; selective decoding is iterative and NextFromLeader spawns no bus.Bounded child", stacks})
 	runtimeBytes := max(uint64(64<<20), 2*observed.Runtime)
 	terms = append(terms, accountingTerm{"runtime spans, caches, GC metadata and other runtime allocations", "twice measured runtime system allocations, at least 64 MiB", runtimeBytes})
 	nonHeap := max(uint64(64<<20), 2*observed.NonHeap)

@@ -348,6 +348,13 @@ type withheldOp struct {
 // the server has not received it.
 func (w *Withheld) Held() <-chan struct{} { return w.held }
 
+// Count returns how many publishes are currently held back by this Withhold.
+func (w *Withheld) Count() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.ops)
+}
+
 // Release ends the Withhold and sends each publish it held back on to the server, in the order it
 // held them, each on its own connection after whatever the proxy had already queued there, as a
 // network delivers a delayed message late; a publish whose connection has closed is dropped.

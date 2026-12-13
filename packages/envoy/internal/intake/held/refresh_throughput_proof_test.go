@@ -35,6 +35,16 @@ type countingLeaderKV struct {
 }
 
 func (c *countingLeaderKV) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	return c.count(func() (nats.KeyValueEntry, error) { return c.kv.NewestFromLeader(ctx, key) })
+}
+
+func (c *countingLeaderKV) NextFromLeader(ctx context.Context, filter string, seq uint64) (nats.KeyValueEntry, error) {
+	return c.count(func() (nats.KeyValueEntry, error) { return c.kv.NextFromLeader(ctx, filter, seq) })
+}
+
+// count counts read as in flight while it runs, and as completed when it
+// answers a message.
+func (c *countingLeaderKV) count(read func() (nats.KeyValueEntry, error)) (nats.KeyValueEntry, error) {
 	cur := c.active.Add(1)
 	for {
 		prev := c.peak.Load()
@@ -43,7 +53,7 @@ func (c *countingLeaderKV) NewestFromLeader(ctx context.Context, key string) (na
 		}
 	}
 	defer c.active.Add(-1)
-	entry, err := c.kv.NewestFromLeader(ctx, key)
+	entry, err := read()
 	if err == nil {
 		c.completed.Add(1)
 	}
@@ -113,7 +123,6 @@ func TestHeldRefreshThroughputAtCandidateLimits(t *testing.T) {
 		projObservedBaseline  = 2_413_815
 		projHoldCreateFloor   = 8_402_051
 		projReaderWideFloor   = 10_240_000
-		pageWalkSubjectCap    = 100_000
 		clusterFileStoreBytes = 4 << 30
 	)
 	candidateLimits := []int{1, 8, 16, 32, 64}
@@ -144,8 +153,8 @@ func TestHeldRefreshThroughputAtCandidateLimits(t *testing.T) {
 	encoded512K := uint64(len(encoded512KBytes))
 	materialized512K := materializedBytes(inlineRec)
 	emptyLayout := DeriveIndexMemory(nil, [2]int{}, true)
-	defaultRefreshTransient := emptyLayout.RefreshBound(pageWalkSubjectCap, encoded512K, materialized512K) - emptyLayout.UpperBound()
-	if got := 2 * refreshRouteBytesAt(uint64(RefreshReadsPerRoute), pageWalkSubjectCap, encoded512K, materialized512K); got != defaultRefreshTransient {
+	defaultRefreshTransient := emptyLayout.RefreshBound(encoded512K, materialized512K) - emptyLayout.UpperBound()
+	if got := 2 * refreshRouteBytesAt(uint64(RefreshReadsPerRoute), encoded512K, materialized512K); got != defaultRefreshTransient {
 		t.Fatalf("refreshRouteBytesAt(%d) = %d, want RefreshBound transient %d", RefreshReadsPerRoute, got, defaultRefreshTransient)
 	}
 
@@ -364,8 +373,10 @@ func TestHeldRefreshThroughputAtCandidateLimits(t *testing.T) {
 			}
 			completed := counter.completed.Load()
 			peak := counter.peak.Load()
-			if completed != int64(wantCount) {
-				t.Fatalf("L=%d %s leader reads completed = %d, want %d", limit, route, completed, wantCount)
+			// Each record is answered once, beside the probe of the route's
+			// first message and at most one read past each chunk's end.
+			if most := int64(wantCount + 1 + 4*limit); completed < int64(wantCount) || completed > most {
+				t.Fatalf("L=%d %s leader reads completed = %d, want %d to %d", limit, route, completed, wantCount, most)
 			}
 			if peak < 1 || peak > int64(limit) {
 				t.Fatalf("L=%d %s peak observed concurrency = %d, want in [1, %d]", limit, route, peak, limit)
@@ -402,7 +413,7 @@ func TestHeldRefreshThroughputAtCandidateLimits(t *testing.T) {
 			t.Fatalf("L=%d indexed entries = %d, want %d", limit, indexed, totalRecords)
 		}
 
-		refreshMem := 2 * refreshRouteBytesAt(uint64(limit), pageWalkSubjectCap, encoded512K, materialized512K)
+		refreshMem := 2 * refreshRouteBytesAt(uint64(limit), encoded512K, materialized512K)
 		projs := []populationProjection{
 			{
 				Label:                 "observed_baseline",

@@ -231,28 +231,26 @@ func (load *materializationRefreshLoad) start(t *testing.T) {
 		n := load.clock.waits.Load()
 		return n, n >= 2
 	})
-	type heldRequest struct {
-		key   string
+	type heldRoute struct {
+		route delivery.Route
 		lane  int
+		match string
 		gate  *testnats.Withheld
 		since time.Time
 	}
-	requests := make([]heldRequest, 0, len(load.keys))
 	subject := "$JS.API.STREAM.MSG.GET.KV_" + bus.IntakeHeldBucket
-	for key := range load.keys {
-		lane := 0
-		if strings.HasPrefix(key, "slack.") {
-			lane = 1
-		}
-		requests = append(requests, heldRequest{key: key, lane: lane, gate: load.proxy.Withhold(subject, "$KV."+bus.IntakeHeldBucket+"."+key+`"`)})
+	routes := make([]heldRoute, 0, len(delivery.Routes()))
+	for lane, route := range delivery.Routes() {
+		match := `"next_by_subj":"$KV.` + bus.IntakeHeldBucket + `.` + string(route) + `.`
+		routes = append(routes, heldRoute{route: route, lane: lane, match: match, gate: load.proxy.Withhold(subject, match)})
 	}
 	go func() {
 		defer close(load.done)
 		tick := time.NewTicker(5 * time.Millisecond)
 		defer tick.Stop()
 		defer func() {
-			for _, request := range requests {
-				request.gate.Release()
+			for _, r := range routes {
+				r.gate.Release()
 			}
 		}()
 		for {
@@ -267,27 +265,29 @@ func (load *materializationRefreshLoad) start(t *testing.T) {
 				return
 			case now := <-tick.C:
 				load.mu.Lock()
-				for i := range requests {
-					request := &requests[i]
-					if request.since.IsZero() {
-						select {
-						case <-request.gate.Held():
-							request.since = now
-							load.active[request.lane]++
-							load.peak[request.lane] = max(load.peak[request.lane], load.active[request.lane])
-						default:
-						}
+				for i := range routes {
+					r := &routes[i]
+					count := r.gate.Count()
+					load.active[r.lane] = count
+					if count > load.peak[r.lane] {
+						load.peak[r.lane] = count
 					}
-					// Every request completes after a bounded 100 ms dwell,
-					// well inside the real client's ten-second request limit.
-					// Arm its next gate before releasing this one: no pass
-					// can escape the background-key pacing between gates.
-					if !request.since.IsZero() && now.Sub(request.since) >= 100*time.Millisecond {
-						next := load.proxy.Withhold(subject, "$KV."+bus.IntakeHeldBucket+"."+request.key+`"`)
-						request.gate.Release()
-						request.gate, request.since = next, time.Time{}
-						load.active[request.lane]--
-						load.completed[request.lane]++
+					if count > 0 && r.since.IsZero() {
+						r.since = now
+					}
+					// Release a probe (count == 1) promptly so the 16 chunk workers start;
+					// dwell full batches for 100 ms so occupancy overlaps materialization
+					// well inside the ten-second request limit.
+					dwell := 100 * time.Millisecond
+					if count == 1 {
+						dwell = 10 * time.Millisecond
+					}
+					if !r.since.IsZero() && now.Sub(r.since) >= dwell {
+						next := load.proxy.Withhold(subject, r.match)
+						r.gate.Release()
+						r.gate, r.since = next, time.Time{}
+						load.active[r.lane] = 0
+						load.completed[r.lane] += count
 					}
 				}
 				load.mu.Unlock()

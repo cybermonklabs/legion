@@ -23,6 +23,8 @@ import (
 
 // The barrier wraps a REAL leader read, not a supplied record or publication.
 // Other keys, and all subsequent reads of this key, keep reaching the server.
+// It counts every read that answers its key: a refresh scan's
+// (NextFromLeader) and a reread's or an attempt's (NewestFromLeader) alike.
 type heldReadBarrier struct {
 	nats.KeyValue
 	kv      bus.KeyValue
@@ -35,10 +37,20 @@ type heldReadBarrier struct {
 
 func (b *heldReadBarrier) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	entry, err := b.kv.NewestFromLeader(ctx, key)
+	return b.pause(ctx, entry, err)
+}
+
+func (b *heldReadBarrier) NextFromLeader(ctx context.Context, filter string, seq uint64) (nats.KeyValueEntry, error) {
+	entry, err := b.kv.NextFromLeader(ctx, filter, seq)
+	return b.pause(ctx, entry, err)
+}
+
+// pause holds the nth read that answers the barrier's key until release.
+func (b *heldReadBarrier) pause(ctx context.Context, entry nats.KeyValueEntry, err error) (nats.KeyValueEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if key == b.key && b.reads.Add(1) == b.nth {
+	if entry.Key() == b.key && b.reads.Add(1) == b.nth {
 		close(b.entered)
 		select {
 		case <-b.release:

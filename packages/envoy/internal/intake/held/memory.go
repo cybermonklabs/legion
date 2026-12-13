@@ -230,6 +230,13 @@ type respMapGroupLayout struct {
 		ch    chan *nats.Msg
 	}
 }
+type subscriptionMapGroupLayout struct {
+	controls uint64
+	slots    [8]struct {
+		sid          int64
+		subscription *nats.Subscription
+	}
+}
 
 // Go 1.27 time/zoneinfo.go:zone and zoneTrans, allocated as one-element
 // backing arrays alongside time.Location by time.fixedZone.
@@ -254,11 +261,11 @@ const refreshWorkerStackBytes uint64 = 16 << 10
 // slots describes the fixed 512 shards; nil describes an empty index.
 // includeTimer adds the timer, its registrations in an initially empty
 // registry, its configured fixed pools' heap upper bound, live select waiters,
-// runtime sudog caches and the client response map as Terms. It adds as
-// Reserves the allocations the pools make only while a worker tries a record
-// or with an admission function. Unit calibration starts the real pools with
-// neither. Stacks, GC, other client caches and non-heap remain separate
-// resident-proof terms.
+// runtime sudog caches and the client's response and subscription maps as
+// Terms. It adds as Reserves the allocations the pools make only while a
+// worker tries a record or with an admission function. Unit calibration
+// starts the real pools with neither. Stacks, GC, other client caches and
+// non-heap remain separate resident-proof terms.
 func DeriveIndexMemory(slots []int, heaps [2]int, includeTimer bool) IndexMemoryLayout {
 	l := IndexMemoryLayout{Terms: []MemoryTerm{
 		{Name: "Store: index directory, epochs, write locks, fixed claims and slice headers", Bytes: allocationRound(uint64(unsafe.Sizeof(Store{})), true)},
@@ -325,7 +332,8 @@ func DeriveIndexMemory(slots []int, heaps [2]int, includeTimer bool) IndexMemory
 			MemoryTerm{Name: "configured route pools, channel buffers, closures, contexts and timers (fixed upper bound)", Bytes: pools},
 			MemoryTerm{Name: "live configured pool/root/lease select waiters", Bytes: live * waiter},
 			MemoryTerm{Name: "runtime per-P sudog caches (128 entries per actual P)", Bytes: uint64(runtime.GOMAXPROCS(0)) * 128 * waiter},
-			MemoryTerm{Name: "client response map retained at bounded refresh/page/control concurrency", Bytes: responseMapBytes(2*RefreshReadsPerRoute + 4)})
+			MemoryTerm{Name: "client response map retained at bounded refresh/page/control concurrency", Bytes: responseMapBytes(2*RefreshReadsPerRoute + 4)},
+			MemoryTerm{Name: "client subscription map retained at bounded refresh concurrency", Bytes: subscriptionMapBytes(2*RefreshReadsPerRoute + 4)})
 		// With an admission function, each route registers at most eight
 		// claims, each with a Ticket, ready channel and release method; each
 		// held gate keeps a bounded waiter heap, and the dispatcher also waits
@@ -413,44 +421,56 @@ func IndexResizeTransientUpperBound(records int) uint64 {
 	return max(slotShrink, heapShrink)
 }
 
-// RefreshBound covers two concurrent bounded page walks, the per-route refresh
-// worker pools (on both direct Store.refreshRoute and Timer paths), up to
-// RefreshReadsPerRoute concurrent leader reads and failed-scan late replies per
-// route, plus old shard/heap storage during growth, above the layout's
-// UpperBound. Encoded is the actual complete gob length; materialized includes
-// rounded strings, body and owned decoded time locations.
-func (l IndexMemoryLayout) RefreshBound(listed int, encoded, materialized uint64) uint64 {
-	return l.UpperBound() + l.Growth + 2*refreshRouteBytesAt(RefreshReadsPerRoute, listed, encoded, materialized)
+// RefreshBound covers both routes' refresh scans, each with its worker pool (on
+// both direct Store.refreshRoute and Timer paths), RefreshReadsPerRoute
+// concurrent leader reads with their confirmed-request bookkeeping, and
+// failed-scan late replies, plus old shard/heap storage during growth, above
+// the layout's UpperBound. No term scales with the population: each worker
+// holds one message at a time and the scan holds no listing. Encoded is the
+// actual complete gob length; materialized includes rounded strings, body and
+// owned decoded time locations.
+func (l IndexMemoryLayout) RefreshBound(encoded, materialized uint64) uint64 {
+	return l.UpperBound() + l.Growth + 2*refreshRouteBytesAt(RefreshReadsPerRoute, encoded, materialized)
 }
 
-func refreshRouteBytesAt(reads uint64, listed int, encoded, materialized uint64) uint64 {
-	return memoryTermBytes(refreshRouteTermsAt(reads, listed, encoded, materialized))
+func refreshRouteBytesAt(reads, encoded, materialized uint64) uint64 {
+	return memoryTermBytes(refreshRouteTermsAt(reads, encoded, materialized))
 }
 
 // refreshRouteTermsAt accounts for every allocation held by one route's bounded
 // refresh scan at the given read concurrency.
-func refreshRouteTermsAt(reads uint64, listed int, encoded, materialized uint64) []MemoryTerm {
+func refreshRouteTermsAt(reads, encoded, materialized uint64) []MemoryTerm {
 	header := allocationRound(uint64(unsafe.Sizeof(channelLayout{})), true)
+	signal := allocationRound(uint64(unsafe.Sizeof(channelLayout{})), false)
+	method := allocationRound(uint64(unsafe.Sizeof(methodLayout{})), true)
+	timer := allocationRound(uint64(unsafe.Sizeof(timeTimerLayout{})), true)
 	rawReply := allocationRound((encoded*4+2)/3+4096, false)
-	childGroup := uint64(unsafe.Sizeof(childMapGroupLayout{}))
-	workerClosure := allocationRound(uint64(unsafe.Sizeof(workerClosureLayout{})), true)
+	childGroup := allocationRound(uint64(unsafe.Sizeof(childMapGroupLayout{})), true)
+	closure := allocationRound(uint64(unsafe.Sizeof(workerClosureLayout{})), true)
 	goClosure := allocationRound(uint64(unsafe.Sizeof(waitGroupGoClosureLayout{})), true)
+	// A cancelCtx with its done channel, cancel func and its parent's
+	// child-map entry.
+	cancelContext := allocationRound(uint64(unsafe.Sizeof(cancelContextLayout{})), true) + header + method + childGroup
+	deadlineContext := allocationRound(uint64(unsafe.Sizeof(deadlineContextLayout{})), true) + timer + header + method + childGroup
 
-	// Per-call pool fixed state: unbuffered keys channel header, child
-	// cancelCtx (with done channel, cancel func and parent child-map entry),
-	// WaitGroup, first-error mutex/interface + recordErr closure, visit
-	// callback closure, and RefreshReadsPerRoute worker closures.
-	cancelCtxBytes := allocationRound(uint64(unsafe.Sizeof(cancelContextLayout{})), true) +
-		header + allocationRound(uint64(unsafe.Sizeof(methodLayout{})), true) +
-		allocationRound(childGroup, true)
-	firstErrBytes := allocationRound(uint64(unsafe.Sizeof(sync.Mutex{})+unsafe.Sizeof(error(nil))), true) + workerClosure
-	poolFixed := header + cancelCtxBytes +
+	// The scan's state and the one pool that runs at a time (the walk, the
+	// tail's walk, then the reconcile): its child context, WaitGroup, mutex
+	// and first error, each captured on its own, its work closure, chunk or
+	// shard cursor, the probe's read with its epochs, and each worker's
+	// closures.
+	poolFixed := allocationRound(uint64(unsafe.Sizeof(refreshScan{})), true) +
+		allocationRound(uint64(unsafe.Sizeof(routeRead{})), true) +
+		allocationRound(uint64(unsafe.Sizeof(chunkCursor{})), false) +
+		cancelContext +
 		allocationRound(uint64(unsafe.Sizeof(sync.WaitGroup{})), true) +
-		firstErrBytes + workerClosure + reads*(workerClosure+goClosure)
+		allocationRound(uint64(unsafe.Sizeof(sync.Mutex{})), false) +
+		allocationRound(uint64(unsafe.Sizeof(error(nil))), true) +
+		closure + reads*(closure+goClosure)
 
-	// Leader reply and headers structs per concurrent read: nats.Msg,
-	// nats.RawStreamMsg, storedMsg, bus leaderEntry, nats.Header map/group +
-	// header backing, per-read JSON request body and JetStream wrapper.
+	// Leader reply and headers structs per concurrent read: the reply's
+	// nats.Msg, the decoded answer and its message, subject and header block,
+	// nats.Header map/group and value backing, nats.RawStreamMsg and the boxed
+	// bus leaderEntry.
 	leaderStructs := allocationRound(uint64(unsafe.Sizeof(nats.Msg{})), true) +
 		allocationRound(uint64(unsafe.Sizeof(nats.RawStreamMsg{})), true) +
 		allocationRound(uint64(unsafe.Sizeof(leaderStoredMsgLayout{})), true) +
@@ -461,25 +481,38 @@ func refreshRouteTermsAt(reads uint64, listed int, encoded, materialized uint64)
 		allocationRound(uint64(unsafe.Sizeof([]string(nil))), true) +
 		allocationRound(128, false) + allocationRound(128, true)
 
-	// NATS client request bookkeeping (nats.go@v1.55.0 createNewRequestAndSend):
-	// each in-flight request creates make(chan *nats.Msg, nats.RequestChanLen)
-	// (RequestChanLen = 8), an inbox/token string (_INBOX.<22>.<8>, reserve
-	// 64 B), and an entry in Conn.respMap (map[string]chan *nats.Msg).
-	respChan := header + allocationRound(nats.RequestChanLen*uint64(unsafe.Sizeof((*nats.Msg)(nil))), true)
+	// The bus's confirmed request of each concurrent read
+	// (requestConfirmedBounded): its inbox string (reserve 64 B), its
+	// nats.Subscription and reply channel of nats.RequestChanLen slots, the
+	// JSON request body, request subject, the two outgoing nats.Msg values and
+	// the SUB and UNSUB protocol lines, the read's deadline context, the
+	// connection watch's context and goroutine closure, the flush's channel and
+	// timer, the two bounded reads of the connection's state with their
+	// channels and closures, and the raw send's count. The map of the
+	// connection's subscriptions it grows is DeriveIndexMemory's.
 	inboxString := allocationRound(64, false)
-	natsRequestBookkeeping := reads*(respChan+inboxString) + responseMapBytes(reads)
+	replyChannel := header + allocationRound(nats.RequestChanLen*uint64(unsafe.Sizeof((*nats.Msg)(nil))), true)
+	stateRead := header + allocationRound(64, true) + closure
+	confirmedRequest := inboxString + replyChannel +
+		allocationRound(uint64(unsafe.Sizeof(nats.Subscription{})), true) +
+		2*allocationRound(128, false) + allocationRound(64, false) +
+		2*allocationRound(uint64(unsafe.Sizeof(nats.Msg{})), true) +
+		2*allocationRound(128, false) +
+		deadlineContext + cancelContext + closure +
+		signal + timer +
+		2*stateRead +
+		allocationRound(64, true)
 
-	// Receipt identity representation held by a worker: compact identity
-	// ([16]byte + route + body) inside refreshKey plus key string, public
-	// delivery.Identity struct and its route/token/digest strings during
-	// checkRecord, and storedRecord/indexEntry merge state.
+	// Receipt identity representation held by a worker: the key string a
+	// reread builds from the compact identity, the public delivery.Identity
+	// struct and its route/token/digest strings during checkRecord, and
+	// storedRecord/indexEntry merge state.
 	keyBytes := allocationRound(uint64(len(delivery.GitHub)+1+2*len(identity{}.token)), false)
 	publicIdentity := allocationRound(uint64(unsafe.Sizeof(delivery.Identity{})), true) +
 		allocationRound(uint64(len(delivery.GitHub)), false) +
 		allocationRound(uint64(2*len(identity{}.token)), false) +
 		allocationRound(64, false)
-	receiptIdentity := allocationRound(uint64(unsafe.Sizeof(refreshKey{})), true) + keyBytes +
-		publicIdentity +
+	receiptIdentity := keyBytes + publicIdentity +
 		allocationRound(uint64(unsafe.Sizeof(storedRecord{})), true) +
 		allocationRound(uint64(unsafe.Sizeof(indexEntry{})), false)
 
@@ -489,15 +522,15 @@ func refreshRouteTermsAt(reads uint64, listed int, encoded, materialized uint64)
 	lateReply := allocationRound(uint64(unsafe.Sizeof(nats.Msg{})), true) + rawReply + inboxString
 
 	return []MemoryTerm{
-		{Name: "stored-key page walk", Bytes: StoredKeyPageMemoryBound(min(listed, 100000))},
-		{Name: "refresh pool fixed state: closures, WaitGroup, child context, unbuffered channel and first-error", Bytes: poolFixed},
+		{Name: "refresh pool fixed state: scan, probe read, cursor, closures, WaitGroup, child context and first-error", Bytes: poolFixed},
 		{Name: "concurrent raw base64 JSON replies", Bytes: reads * rawReply},
 		{Name: "concurrent decoded gob bytes", Bytes: reads * allocationRound(encoded, false)},
 		{Name: "concurrent materialized records", Bytes: reads * materialized},
 		{Name: "concurrent leader reply and header structs", Bytes: reads * leaderStructs},
-		{Name: "concurrent NATS client request bookkeeping", Bytes: natsRequestBookkeeping},
+		{Name: "concurrent NATS client request bookkeeping", Bytes: reads * confirmedRequest},
 		{Name: "concurrent receipt identity representations", Bytes: reads * receiptIdentity},
 		{Name: "refresh worker goroutine stacks", Bytes: reads * refreshWorkerStackBytes},
+		{Name: "connection-watch goroutine stacks", Bytes: reads * refreshWorkerStackBytes},
 		{Name: "failed-scan late replies", Bytes: reads * lateReply},
 		{Name: "refresh worker/request select waiters", Bytes: (4*reads + 5) * allocationRound(uint64(unsafe.Sizeof(sudogLayout{})), true)},
 	}
@@ -508,42 +541,39 @@ func refreshRouteTermsAt(reads uint64, listed int, encoded, materialized uint64)
 // request adds one entry; its reply, timeout or cancellation deletes it
 // (respHandler, newRequest, requestWithContext), but a request whose publish
 // fails keeps its entry until the connection closes or is forced to reconnect
-// (createNewRequestAndSend). On Go 1.27 (internal/runtime/maps), a map that
-// has held nine entries and has at most 1024 slots is its header, one table, a
-// one-entry directory and one group array that newGroups allocates whole, each
-// rounded as its own allocation. Growth replaces the table and its array, and
-// nothing shrinks them. groups holds reads entries at the 7/8 load; twice that
-// is charged because deletes from full groups leave tombstones. A table
+// (createNewRequestAndSend).
+func responseMapBytes(reads uint64) uint64 {
+	return retainedMapBytes(reads, uint64(unsafe.Sizeof(respMapGroupLayout{})))
+}
+
+// subscriptionMapBytes charges nats.Conn's subs (map[int64]*nats.Subscription,
+// nats.go@v1.55.0 subscribeLocked and removeSub), which lives as long as the
+// connection: each confirmed request a refresh read sends subscribes an inbox
+// of its own and unsubscribes it once its wait ends.
+func subscriptionMapBytes(subscriptions uint64) uint64 {
+	return retainedMapBytes(subscriptions, uint64(unsafe.Sizeof(subscriptionMapGroupLayout{})))
+}
+
+// retainedMapBytes is the most a connection's map that has held entries at once
+// retains, in groups of groupBytes. On Go 1.27 (internal/runtime/maps), a map
+// that has held nine entries and has at most 1024 slots is its header, one
+// table, a one-entry directory and one group array that newGroups allocates
+// whole, each rounded as its own allocation. Growth replaces the table and its
+// array, and nothing shrinks them. groups holds entries at the 7/8 load; twice
+// that is charged because deletes from full groups leave tombstones. A table
 // doubles once its growthLeft is spent and pruneTombstones cannot clear a
 // tenth of its slots, which depends on the tombstones that live keys' probe
 // paths cross. So twice is an allowance, not a ceiling the runtime source
 // proves over a long insert/delete history.
-func responseMapBytes(reads uint64) uint64 {
+func retainedMapBytes(entries, groupBytes uint64) uint64 {
 	groups := uint64(1)
-	for groups*7 < reads {
+	for groups*7 < entries {
 		groups *= 2
 	}
 	return allocationRound(uint64(unsafe.Sizeof(swissMapHeaderLayout{})), true) +
 		allocationRound(uint64(unsafe.Sizeof(swissTableLayout{})), true) +
 		allocationRound(uint64(unsafe.Sizeof(uintptr(0))), true) +
-		allocationRound(2*groups*uint64(unsafe.Sizeof(respMapGroupLayout{})), true)
-}
-
-// This page bound is for valid held-key subjects, not arbitrary legacy keys.
-// The decoder streams names into an explicitly doubled sorting slice; it never
-// builds a Subjects map, whose term is zero. 4096 reserves fixed response and
-// decoder framing. A resident proof must also count its server's actual cluster
-// metadata and any invalid/legacy subject lengths, rather than assume this
-// valid-held-record workload covers them.
-func StoredKeyPageMemoryBound(subjects int) uint64 {
-	n := uint64(subjects)
-	const subjectBytes uint64 = uint64(len("$KV.") + len(bus.IntakeHeldBucket) + 1 + len(delivery.GitHub) + 1 + 2*len(identity{}.token))
-	raw := allocationRound(n*(subjectBytes+24)+4096, false)
-	keys := n * allocationRound(subjectBytes, false)
-	// Both old and new sorting arrays can be live at a growth boundary.
-	sorted := allocationRound(3*max(n, 4)*uint64(unsafe.Sizeof("")), true)
-	last := allocationRound(subjectBytes, false)
-	return raw + keys + sorted + last
+		allocationRound(2*groups*groupBytes, true)
 }
 
 func materializedBytes(r Record) uint64 {

@@ -18,10 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// shardAbsenceBarrier holds the first leader reply for the live key until the
-// test releases it, and the deleted key's read until the live key's read has
-// begun, so the deleted key's absence is accepted while the live read is in
-// flight. Every later read of either key passes through.
+// shardAbsenceBarrier holds the scan's first answer of the live key until the
+// test releases it, and its answer of the deleted key's marker until the live
+// key's answer has come, so the deleted key's absence is accepted while the
+// live read is in flight. It counts every leader read that answers the live
+// key: the scan's, and each reread of it by key.
 type shardAbsenceBarrier struct {
 	nats.KeyValue
 	kv            bus.KeyValue
@@ -31,25 +32,34 @@ type shardAbsenceBarrier struct {
 	liveReads     atomic.Int32
 }
 
-func (b *shardAbsenceBarrier) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
-	switch key {
+func (b *shardAbsenceBarrier) NextFromLeader(ctx context.Context, filter string, seq uint64) (nats.KeyValueEntry, error) {
+	entry, err := b.kv.NextFromLeader(ctx, filter, seq)
+	if err != nil {
+		return entry, err
+	}
+	var wait <-chan struct{}
+	switch entry.Key() {
 	case b.live:
 		if b.liveReads.Add(1) == 1 {
 			close(b.liveBegan)
-			entry, err := b.kv.NewestFromLeader(ctx, key)
-			select {
-			case <-b.releaseLive:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-			return entry, err
+			wait = b.releaseLive
 		}
 	case b.deleted:
+		wait = b.liveBegan
+	}
+	if wait != nil {
 		select {
-		case <-b.liveBegan:
+		case <-wait:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
+	}
+	return entry, nil
+}
+
+func (b *shardAbsenceBarrier) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if key == b.live {
+		b.liveReads.Add(1)
 	}
 	return b.kv.NewestFromLeader(ctx, key)
 }
@@ -70,6 +80,7 @@ func TestAnAbsenceInAShardKeepsAConcurrentLiveKeyIndexed(t *testing.T) {
 	keyOf := func(d delivery.Delivery) string {
 		return Key(intaketest.Identity(t, d.Route, d.SenderID, d.Digest))
 	}
+	lead := intaketest.Delivery(delivery.GitHub, "shard-absence-lead", nil)
 	live := intaketest.Delivery(delivery.GitHub, "shard-absence-live", nil)
 	liveKey := keyOf(live)
 	liveID, _ := identify(liveKey)
@@ -86,13 +97,16 @@ func TestAnAbsenceInAShardKeepsAConcurrentLiveKeyIndexed(t *testing.T) {
 	goneKey := keyOf(gone)
 	goneID, _ := identify(goneKey)
 
-	// A peer writes both records and then deletes one, leaving its marker in
-	// the subject listing; the store under test makes no local write.
+	// A peer writes the three records and then deletes one, leaving its marker
+	// as that key's message; the store under test makes no local write. The
+	// lead record is the route's first message, which the scan reads alone
+	// before its workers start, so the live record and the marker are read by
+	// two workers at once.
 	peer, err := Open(kv, clk)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range []delivery.Delivery{live, gone} {
+	for _, d := range []delivery.Delivery{lead, live, gone} {
 		if written, err := peer.Hold(t.Context(), d, ReasonRefused); err != nil || !written {
 			t.Fatalf("peer hold of %s: written=%v, %v", d.SenderID, written, err)
 		}
