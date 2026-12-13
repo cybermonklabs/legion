@@ -34,8 +34,8 @@
 # Dispatch stores, as a result's role, the role its recording session holds on the issue, so the
 # run gives its own session the tester role of each issue it records a result on, as the Legion
 # daemon of PROJECT publishes it (`hold_roles`, lib.sh). The shared bearer may publish that only on
-# a server with DISPATCH_LEGION_STATUS_SCOPE off and a PROJECT with proven sessions off, as on the
-# local harness; elsewhere the write is refused 403 and the run fails there.
+# a PROJECT with proven sessions off, as on the local harness; elsewhere the write is refused 403
+# and the run fails there.
 #
 # The server must be a Dispatch release that lists `default_repo` on GET /api/v1/projects and
 # serves PUT /api/v1/projects/{key}/default-repository (dispatch://INFRA-4402). An earlier release

@@ -1062,7 +1062,7 @@ func readReferenceTables(t *testing.T, fixtures string) referenceTables {
 // the dashboard writes it and as its dispatch:// form, a paragraph each. shared holds the forms the
 // reader's own tables hold too - a text row whose body the reader's text table holds, a link whose
 // href its href table holds - and writerOnly the rest, the forms only the writer reads, or nothing
-// where the reader's tables hold every one. Three kinds of text row are left out, each logged:
+// where the reader's tables hold every one. Five kinds of text row are left out, each logged:
 //   - A row that names an origin of its own: its links are references only to a server at that
 //     origin, and both builds serve referenceServerURL here.
 //   - A row that opens a typed block (a line that starts with `:::`): the table holds the opening
@@ -1070,6 +1070,13 @@ func readReferenceTables(t *testing.T, fixtures string) referenceTables {
 //     the block, and the writer's manifest must declare the attribute. The row carries neither,
 //     so the writer refuses it as a document (`typed block "callout" is unclosed at document
 //     level`).
+//   - A row that nests blocks past the bound a document is held to (nestsPastTheBound): the
+//     server refuses such a document whole.
+//   - A row that starts with a byte order mark: a reader drops the one mark a whole text starts
+//     with, and only there, so written as a paragraph after the heading the mark is that
+//     paragraph's first character, and the row is not the form it holds as a body of its own.
+//     Behind such a mark a fence row's closing fence opens a block that nothing closes, which
+//     would swallow every row written after it.
 //   - A row the writer's table lists with no reference (a negative) and the reader's text table
 //     does not hold. A negative both tables hold stays in shared, where each build must read it as
 //     no reference. One only the writer holds is no form only the writer reads, which is what
@@ -1104,6 +1111,8 @@ func referencesMarkdown(t *testing.T, writer, reader string) (shared, writerOnly
 			t.Logf("left out the text row %q: it opens a typed block it does not close", row.Body)
 		case nestsPastTheBound(row.Body):
 			t.Logf("left out the text row %q: it nests blocks past the bound a document is held to", row.Body)
+		case strings.HasPrefix(row.Body, "\ufeff"):
+			t.Logf("left out the text row %q: it starts with a byte order mark, which a reader drops only at the start of a whole text", row.Body)
 		case bodies[row.Body]:
 			both = append(both, row.Body)
 		case len(row.Refs) == 0:
