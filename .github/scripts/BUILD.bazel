@@ -1391,6 +1391,25 @@ exports_files(
     ],
 )
 
+exports_files(
+    ["browser_container_probe.py"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+harness_test(
+    name = "browser_container_probe_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "browser_container_probe_test",
+    ],
+    data = [
+        "browser_container_probe.py",
+        "browser_container_probe_test.py",
+        "//:.github/workflows/dispatch-browser.yaml",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
