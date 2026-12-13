@@ -194,20 +194,27 @@ test("a first read does not take a sibling's answer while the refresh an event m
   }
 });
 
-test("a first read does not take a sibling's answer while an event's check waits on its fetch", async () => {
+test("a first read does not take a sibling's answer while an event's check waits on its cancelled fetch", async () => {
   const held = holdingEach();
   const { client, target, thread } = gatheredAskReads(held);
   const unsubscribe = new QueryObserver(client, thread).subscribe(() => undefined);
   try {
     const { refetch } = await refetchHeld(held, client, thread.queryKey);
     refreshQueries(client, [{ queryKey: ["ask-thread"], when: () => true }]);
-    const beforeTheEvent = client.getQueryData(thread.queryKey);
-    expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(false);
-    const answer = client.fetchQuery(target);
-    await afterTheLoadersTurn();
-    held.release();
-    expect(await answer).not.toEqual(beforeTheEvent);
+    // The check waits on the read that is out. Cancelling that read leaves the thread idle with
+    // its body from before the event, and no answer has judged the check.
+    await client.cancelQueries({ exact: true, queryKey: thread.queryKey });
     await refetch;
+    const beforeTheEvent = client.getQueryData<AskBody>(thread.queryKey);
+    expect(client.getQueryState(thread.queryKey)).toMatchObject({
+      fetchStatus: "idle",
+      isInvalidated: false,
+      status: "success",
+    });
+    const answer = client.fetchQuery(target);
+    await until("the ask's read is sent", () => held.sent.length === 3);
+    held.release();
+    expect<AskBody>(await answer).not.toEqual(beforeTheEvent);
   } finally {
     unsubscribe();
     held.release();
