@@ -34,17 +34,20 @@ const noDockerForLeftSettings = "no docker on PATH, so the test cannot start the
 
 // The test's two waits, which give a left timeout of 50 ms time to act inside a transaction of the
 // client, whose own statements end before one would. The admin holds the row of the case's session
-// FOR UPDATE for leftRowHold while the client's Append waits for it, which a left
-// statement_timeout or lock_timeout of 50 ms cancels; and the tracer waits leftPause, sending
-// nothing, before the second statement of the case's first Read transaction, in which a left
-// idle_in_transaction_session_timeout of 50 ms ends the connection.
+// FOR UPDATE while the client's Append waits for it, for leftRowHold from the moment the watcher
+// sees the Append wait (heldAppend), which a left statement_timeout or lock_timeout of 50 ms
+// cancels; and the tracer waits leftPause, sending nothing, before the second statement of the
+// case's first Read transaction, in which a left idle_in_transaction_session_timeout of 50 ms ends
+// the connection.
 const (
 	leftRowHold = 150 * time.Millisecond
 	leftPause   = 150 * time.Millisecond
 )
 
-// leftBound bounds each of the test's waits for a backend to leave pg_stat_activity once its
-// client's Terminate went, and for the server's log to hold a line the test's own statement wrote.
+// leftBound bounds each of the test's waits for the server to show what a backend did: for a
+// backend to leave pg_stat_activity once its client's Terminate went, for the server's log to hold
+// a line the test's own statement wrote, and for the client's Append to wait for the row the admin
+// holds.
 const leftBound = 10 * time.Second
 
 // leftServerPort is PostgreSQL 16's port, which names its unix socket in its directory:
@@ -925,7 +928,7 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 	}
 	watched := cmp.Or(inside, backend)
 	shown, err := r.heldAppend(ctx, client, path, watched, o)
-	if err != nil || shown == "" {
+	if err != nil {
 		o.fail(condApp, "pg_stat_activity never showed backend %d waiting for the row the admin held (%v)", watched, err)
 	} else if shown != clientName {
 		o.fail(condApp, "while it waited for the row, pg_stat_activity showed backend %d's application_name as %q, want %q", watched, shown, clientName)
@@ -949,9 +952,11 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 }
 
 // heldAppend runs the client's Append to the session at path while the admin holds its row FOR
-// UPDATE for leftRowHold, and answers the application_name the watcher read in pg_stat_activity for
-// backend while it waited for that row, "" where it never saw it wait, or why the admin could not
-// hold the row.
+// UPDATE, and answers the application_name the watcher read in pg_stat_activity for backend while
+// it waited for that row, or "" and why the watcher never saw it wait, or why the admin could not
+// hold the row. The admin holds the row until the watcher sees backend wait for it, and from then on
+// for leftRowHold, so the Append waits at least that long however late its statements reach the
+// server. The watcher stops at leftBound, or once the Append returned without being seen waiting.
 func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string, backend uint32, o *leftOutcome) (string, error) {
 	lock, err := r.admin.Begin(ctx)
 	if err != nil {
@@ -965,34 +970,48 @@ func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string
 		}
 		return "", fmt.Errorf("hold the session's row: %w", err)
 	}
-	held := time.Now()
 	done := make(chan error, 1)
 	go func() { done <- client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt) }()
-	shown := ""
-	for shown == "" && time.Since(held) < leftRowHold {
+	var appended, unseen, read error
+	returned, seen, shown := false, false, ""
+	for watching := time.Now(); !seen && !returned; {
+		if time.Since(watching) >= leftBound {
+			unseen = fmt.Errorf("the Append did not wait for the row within %s (the watcher's last read: %v)", leftBound, read)
+			break
+		}
 		var name string
 		var waiting bool
-		if err := r.watcher.QueryRow(ctx, "SELECT application_name, "+lockwaittest.Waiting+" FROM pg_catalog.pg_stat_activity WHERE pid = $1",
-			int64(backend)).Scan(&name, &waiting); err == nil && waiting {
-			shown = name
-		} else {
-			time.Sleep(5 * time.Millisecond)
+		read = r.watcher.QueryRow(ctx, "SELECT application_name, "+lockwaittest.Waiting+" FROM pg_catalog.pg_stat_activity WHERE pid = $1",
+			int64(backend)).Scan(&name, &waiting)
+		if read == nil && waiting {
+			seen, shown = true, name
+			continue
+		}
+		select {
+		case appended = <-done:
+			returned = true
+			unseen = errors.New("the Append returned before the watcher saw it wait for the row")
+		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	time.Sleep(time.Until(held.Add(leftRowHold)))
+	if seen {
+		time.Sleep(leftRowHold)
+	}
 	if err := lock.Commit(ctx); err != nil {
 		_ = lock.Rollback(ctx)
 		return shown, fmt.Errorf("release the session's row: %w", err)
 	}
-	select {
-	case err = <-done:
-	case <-time.After(leftBound):
-		err = fmt.Errorf("Append did not return within %s of the row's release", leftBound)
+	if !returned {
+		select {
+		case appended = <-done:
+		case <-time.After(leftBound):
+			appended = fmt.Errorf("Append did not return within %s of the row's release", leftBound)
+		}
 	}
-	if o.ran("Append", err) != nil {
-		o.fail(condOperations, "Append while the admin held the row for %s = %v", leftRowHold, err)
+	if o.ran("Append", appended) != nil {
+		o.fail(condOperations, "Append while the admin held the row = %v", appended)
 	}
-	return shown, nil
+	return shown, unseen
 }
 
 // entryCase runs c, a case of an entry (or the empty search_path, or the unrepairable server
