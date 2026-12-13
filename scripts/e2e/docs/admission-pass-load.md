@@ -267,6 +267,7 @@ A line whose minute starts at or after `<end>` is refused.
 Each line must name each `--consumers` name;
 with none given, it must name the `legion-go-<project>-dispatch`, `-github` and `-wake` groups of the one project the lines name, so another project's group fills nothing.
 Each consumer group must carry `applied`, a whole number; a group without it, or with another type, fails and is never read as 0.
+Each line must carry `exclusiveByType`, an object whose every value is a whole number (`{}` when no fact committed as an exclusive operation that minute); a line without it, or with another shape, fails naming its minute.
 In every whole hour `[<start> + k h, <start> + (k + 1) h)` each of those consumers must have applied something:
 the sum of its `applied` over the hour's lines above 0, else the judge fails naming the consumer and the hour.
 This sees a drift in GitHub's payload that leaves every message decoding to no fact, where the consumer still handles each one.
