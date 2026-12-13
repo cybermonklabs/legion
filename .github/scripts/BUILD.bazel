@@ -1657,7 +1657,7 @@ harness_test(
 )
 
 # The targets job's selection: each route's population, the classes, the slow, merge-group-placement,
-# merge-group-excluded and native-envoy-go exclusions, the release population, the bootstrap's dealt partition and
+# merge-group-excluded, native-envoy-go and graph-audit exclusions, the release population, the bootstrap's dealt partition and
 # the times table's packed one, each leg's flags and time limit, the manifest and the browser rows
 # it writes, the slow tags checked against the table's slow rows and each slow row to its evidence,
 # a pull_request row read above 600 s that is not slow, the placements that need no row, and
@@ -1669,6 +1669,32 @@ harness_test(
     data = [
         "ci-targets/impacted.sh",
         "ci-targets/targets.py",
+    ],
+)
+
+# Job test-arm64: graph-checks.sh, the one command of the graph checks, over stand-ins of the
+# programs it runs: their order, each ceiling, a failed and a stopped check, and the ExecutedByCI
+# file it hands the graph-input checker, given or asked of Bazel.
+harness_test(
+    name = "graph_checks_test",
+    src = "graph-checks.test.sh",
+    data = [
+        "graph-checks.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test-arm64: graph_inputs.py, the retained graph-input checker, over a scratch checkout and a
+# stand-in Bazel: an executed file no test reads, a directory file its reader does not hold, a pin,
+# bazel-diff's go.work answer, an ignored directory, the tree aggregates and a failed query.
+harness_test(
+    name = "graph_inputs_test",
+    src = "graph-inputs.test.sh",
+    data = [
+        "graph_inputs.py",
+        "test-lib.sh",
+        "//bazel:bazel_patterns.py",
+        "//bazel:tree_aggregates.py",
     ],
 )
 

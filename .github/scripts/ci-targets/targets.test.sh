@@ -5,7 +5,8 @@
 #
 # select: each route's population (a change to a file a run of ci.yaml executes selects every test
 # on pull_request and group, and no other file widens what the graph reaches; every route leaves out
-# native-envoy-go; pull_request leaves out
+# native-envoy-go and graph-audit; the scheduled full run places every other test but the inners in
+# exactly one class population; pull_request leaves out
 # slow and merge-group-placement, which every other route keeps; merge-group, train and manual
 # main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
 # fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
@@ -128,6 +129,8 @@ GRAPH = {
                                             "data": [E2E_DATA]},
     # A test whose tests a retained native leg job runs: no route selects it.
     "//packages/envoy/internal/cistore:cistore_test": {"kind": "go_test", "tags": ["native-envoy-go"]},
+    # A graph audit, which .github/scripts/graph-checks.sh runs itself: no route selects it.
+    "//a:graph_audit_test": {"kind": "sh_test", "tags": ["graph-audit"]},
 }
 ARM = ["//.github/scripts:disk_watch_test", "//a:api_test", "//a:arm2_test", "//a:arm_test", "//b:wrapped_test"]
 X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous",
@@ -350,6 +353,31 @@ class Routes(unittest.TestCase):
                                       for label in graph.labels(job)], route)
             if route != "named":
                 self.assertIn("//a:arm_test", graph.labels("test-arm64"), route)
+
+    def test_a_graph_audit_is_left_out_of_every_route(self):
+        audit = "//a:graph_audit_test"
+        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
+                              ("group", {"impacted": EVERYTHING, "event": "merge_group",
+                                         "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
+                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
+                              ("named", {"job": "test-arm64", "event": "workflow_dispatch", "ref": "refs/heads/feature"})):
+            graph = Graph()
+            self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
+            self.assertNotIn(audit, [label for job in ("test-arm64", "test-x86_64", "test-browser")
+                                     for label in graph.labels(job)], route)
+
+    def test_every_test_is_in_exactly_one_class_population(self):
+        # Every test that is neither ci-inner nor graph-audit is in exactly one class population,
+        # never two or none: the scheduled full run keeps every placement. A native-envoy-go test is
+        # the retained native legs' until those jobs move to Bazel, so it is in none either.
+        graph = Graph()
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
+        placed = [label for job in ("test-arm64", "test-x86_64", "test-browser") for label in graph.labels(job)]
+        left_out = {"ci-inner", "graph-audit", "native-envoy-go"}
+        tests = sorted(label for label, rule in GRAPH.items() if rule["kind"].endswith("_test")
+                       and not left_out & set(rule.get("tags", [])))
+        self.assertEqual(sorted(placed), tests)
+        self.assertEqual(len(placed), len(set(placed)))
 
     def test_a_change_to_what_the_run_executes_selects_every_test(self):
         # A change reaching only //a:arm_test through the graph selects every test the route can
