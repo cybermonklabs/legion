@@ -297,10 +297,14 @@ func (at TextblockAt) WrittenBy(inline []*Node) Written {
 
 // writtenMarks is the marks the renderer writes node under in the textblock (writtenMarks), in the
 // order it writes them: with the pipes of a table cell escaped as the renderer escapes them there,
-// and a www link written bare, as its first spelling writes one after a space.
+// and a www link written bare, as its first spelling writes one after a space. A document holding a
+// formula writes an address the angle brackets cannot hold as an explicit link (writtenAsAddress),
+// so the document is searched for a formula (holdsMath) only for such an address.
 func (at TextblockAt) writtenMarks(node *Node) []Mark {
 	cell := len(at.Ancestors) > 0 && (at.Ancestors[0].Type == "table_cell" || at.Ancestors[0].Type == "table_header")
-	return writtenMarks(node, cell, true, false)
+	formula := !angleAutolinkable(node.Text) && writtenAsAddress(node, node.Marks, cell, false) &&
+		len(at.Ancestors) > 0 && holdsMath(at.Ancestors[len(at.Ancestors)-1])
+	return writtenMarks(node, cell, true, formula)
 }
 
 // joinsSpan reports whether a written character the renderer writes under written joins a part of

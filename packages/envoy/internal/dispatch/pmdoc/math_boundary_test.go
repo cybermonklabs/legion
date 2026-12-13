@@ -548,3 +548,33 @@ func TestMathBoundaryVerbSplitKeepsTypingAndMarkPositions(t *testing.T) {
 		})
 	}
 }
+
+// TestWrittenByKeepsTheLinkOfAnAddressAFormulaDocumentWritesAsALink: a document holding a formula
+// writes an address the angle brackets cannot hold, one holding an ASCII control, as an explicit
+// link (writtenAsAddress), so the marks a replace's weighing reads for that text
+// (TextblockAt.WrittenBy) hold the link; a document with no formula writes the address as its text,
+// under no link of its own.
+func TestWrittenByKeepsTheLinkOfAnAddressAFormulaDocumentWritesAsALink(t *testing.T) {
+	t.Parallel()
+	const address = "https://e.example/a\u0001b"
+	for _, test := range []struct {
+		name    string
+		formula bool
+	}{{"holding a formula", true}, {"with no formula", false}} {
+		t.Run(test.name, func(t *testing.T) {
+			link := &Node{Type: "text", Text: address, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(address), Title: Null[string]()}}}}}
+			children := []*Node{{Type: "text", Text: "see "}, link}
+			if test.formula {
+				children = append([]*Node{{Type: "math_inline", Children: mathText("x")}, {Type: "text", Text: " "}}, children...)
+			}
+			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: children}}}
+			at, ok := ContainingTextblock(doc, 1)
+			if !ok {
+				t.Fatal("no textblock at 1")
+			}
+			if written := at.WrittenBy([]*Node{link}); containsMark(written.First, "link") != test.formula {
+				t.Fatalf("WrittenBy(%q).First = %+v, want the link held: %t", address, written.First, test.formula)
+			}
+		})
+	}
+}
