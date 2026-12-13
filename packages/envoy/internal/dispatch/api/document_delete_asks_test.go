@@ -1175,8 +1175,8 @@ func TestDocumentMarkRepairsAForeignHiddenAskAtomically(t *testing.T) {
 
 func TestHiddenDocumentAskRepairKeepsSessionSight(t *testing.T) {
 	t.Parallel()
-	for _, person := range []bool{false, true} {
-		t.Run(fmt.Sprintf("person_%t", person), func(t *testing.T) {
+	for _, row := range []struct{ person, closedOwner bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
+		t.Run(fmt.Sprintf("person_%t/closed_owner_%t", row.person, row.closedOwner), func(t *testing.T) {
 			t.Parallel()
 			w := newActsWorld(t, true)
 			document := uploadDocument(t, w.handler, "/api/v1/issues/"+w.issue[rlsOpen], "linked.md", "# Linked\n").Artifact
@@ -1212,7 +1212,7 @@ func TestHiddenDocumentAskRepairKeepsSessionSight(t *testing.T) {
 			}
 			call := func(method, path string) *httptest.ResponseRecorder {
 				t.Helper()
-				if !person {
+				if !row.person {
 					token := w.token("the-document-writers-token", actsPublic, rlsMember, rlsOpen)
 					return w.serve(t, w.caller.presenting(t, method, path, token, nil))
 				}
@@ -1234,7 +1234,7 @@ func TestHiddenDocumentAskRepairKeepsSessionSight(t *testing.T) {
 			}
 			requireWriter := func(what string, writer model.Actor) {
 				t.Helper()
-				if person {
+				if row.person {
 					if writer.Kind != "user" || writer.ID != rlsMember || writer.Act == nil || writer.Act.Session != actsPublic || !writer.Act.SessionProven {
 						t.Errorf("%s lost the proven person's act: %+v", what, writer)
 					}
@@ -1242,14 +1242,21 @@ func TestHiddenDocumentAskRepairKeepsSessionSight(t *testing.T) {
 					t.Errorf("%s lost the proven session: %+v", what, writer)
 				}
 			}
+			restoreEvent := "ask.opened"
+			if row.closedOwner {
+				restoreEvent = "ask.resolved"
+			}
 			requireSight("before the mark")
 			for _, step := range []struct {
 				method, path, event string
 				status              int
 			}{
 				{http.MethodDelete, "/api/v1/artifacts/" + document.ID, "ask.resolved", http.StatusNoContent},
-				{http.MethodPost, "/api/v2/artifacts/" + document.ID + "/restores", "ask.opened", http.StatusOK},
+				{http.MethodPost, "/api/v2/artifacts/" + document.ID + "/restores", restoreEvent, http.StatusOK},
 			} {
+				if step.method == http.MethodPost && row.closedOwner {
+					closeArtifactIssue(t, w.handler, w.issue[rlsHush])
+				}
 				answer := call(step.method, step.path)
 				if answer.Code != step.status {
 					t.Fatalf("%s = %d %s, want %d", step.method, answer.Code, answer.Body.String(), step.status)
@@ -1273,6 +1280,24 @@ func TestHiddenDocumentAskRepairKeepsSessionSight(t *testing.T) {
 				if step.method == http.MethodDelete {
 					ask := requireAskReads(t, w.handler, askID, "the real writer of the hidden resolution", "resolved", model.AskResolutionDocumentDeleted)
 					requireWriter("resolution", ask.Resolution.Actor)
+				} else if row.closedOwner {
+					ask := requireAskReads(t, w.handler, askID, "the hidden ask restored on its closed owner", "resolved", model.AskResolutionWithdrawn)
+					requireWriter("restore resolution", ask.Resolution.Actor)
+					if ask.Resolution.Reason != WithdrawnReason(w.issue[rlsHush]) {
+						t.Errorf("the hidden ask's restored resolution = %q, want %q", ask.Resolution.Reason, WithdrawnReason(w.issue[rlsHush]))
+					}
+					if count := askEventCount(t, w.database, askID, "ask.resolved"); count != 2 {
+						t.Errorf("the hidden ask has %d resolutions, want the delete and closed-owner restore", count)
+					}
+					if count := askEventCount(t, w.database, askID, "ask.opened"); count != 1 {
+						t.Errorf("the hidden ask has %d openings, want only its creation", count)
+					}
+					var quiet bool
+					if err := w.database.Pool.QueryRow(t.Context(), `select coalesce((payload->>'quiet')::boolean, false) from events
+						where type = 'ask.resolved' and payload->>'id' = $1 order by id desc limit 1`, askID).Scan(&quiet); err != nil || !quiet {
+						t.Errorf("the hidden ask's closed-owner restore is quiet=%t, %v; want true", quiet, err)
+					}
+					requireNewestResolvedThreadLoginsEmpty(t, w.database, askID, "the hidden ask's closed-owner restore")
 				} else {
 					requireAskReads(t, w.handler, askID, "the hidden ask after restore", "open", "")
 				}
