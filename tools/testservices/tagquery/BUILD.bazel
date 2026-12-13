@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# Throwaway: the c-pg-support query read of the tags on a service_test that also reads a job
+# service. It runs nothing.
+go_test(
+    name = "tagquery_test",
+    srcs = ["tagquery_test.go"],
+    job_services = ["postgres"],
+    services = ["seaweedfs"],
+    tags = ["no-sandbox"],
+)
