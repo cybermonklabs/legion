@@ -357,17 +357,33 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 // raised as itself, which net/http aborts without a log line; an error that wraps it is not that
 // sentinel to net/http, so it is raised as any other panic is. The panic names the read by its path
 // alone: the query its client wrote, which the access log leaves out, stays out of the line net/http
-// logs too. The single reads are stand-in routes, one of which panics on purpose.
+// logs too. A panic net/http logs is raised over an abort another member raised first: the last row
+// fills every worker slot with an exact abort before its panicking member, which errgroup starts
+// only once a slot is free, so after an abort was held. The single reads are stand-in routes, some
+// of which panic on purpose.
 func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	wrapped := fmt.Errorf("the member's read gave up: %w", http.ErrAbortHandler)
-	for _, panicked := range []any{"the member's read broke", http.ErrAbortHandler, wrapped} {
+	for _, c := range []struct {
+		panicked any
+		aborts   int
+	}{
+		{panicked: "the member's read broke"},
+		{panicked: http.ErrAbortHandler},
+		{panicked: wrapped},
+		{panicked: "the member's read broke", aborts: referenceReadsAtOnce},
+	} {
+		panicked := c.panicked
 		logged := captureDebugLog(t)
 		s := &server{}
 		var calmRead atomic.Bool
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /api/v1/comments/{id}", func(w http.ResponseWriter, r *http.Request) {
-			if r.PathValue("id") == "panics" {
+			id := r.PathValue("id")
+			if strings.HasPrefix(id, "aborts-") {
+				panic(http.ErrAbortHandler)
+			}
+			if id == "panics" {
 				panic(panicked)
 			}
 			calmRead.Store(true)
@@ -387,7 +403,12 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 			s.listReferenceReads(w, decoded)
 		})
 		caller := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}})
-		request := httptest.NewRequest(http.MethodGet, referenceReadsOf("v2", "/api/v1/comments/panics?as_of=query-marker", "/api/v1/comments/calm"), nil).WithContext(caller)
+		reads := make([]string, 0, c.aborts+2)
+		for index := range c.aborts {
+			reads = append(reads, fmt.Sprintf("/api/v1/comments/aborts-%d", index))
+		}
+		reads = append(reads, "/api/v1/comments/panics?as_of=query-marker", "/api/v1/comments/calm")
+		request := httptest.NewRequest(http.MethodGet, referenceReadsOf("v2", reads...), nil).WithContext(caller)
 		response := httptest.NewRecorder()
 		recovered := func() (value any) {
 			defer func() { value = recover() }()
@@ -402,7 +423,7 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		} else {
 			member, ok := recovered.(*memberPanic)
 			if !ok || member.path != "/api/v1/comments/panics" || member.value != panicked {
-				t.Fatalf("the request's goroutine recovered %#v, want the panic of /api/v1/comments/panics", recovered)
+				t.Fatalf("after %d aborts, the request's goroutine recovered %#v, want the panic of /api/v1/comments/panics", c.aborts, recovered)
 			}
 			message := member.Error()
 			if !strings.Contains(message, fmt.Sprint(panicked)) || !strings.Contains(message, "reference_reads_test.go") {
@@ -426,8 +447,8 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 
 // When several members panic, the request raises the first panic held, except that a panic net/http
 // logs replaces a held http.ErrAbortHandler, which net/http aborts without a log line and so would
-// hide the other member's fault. The members run at once, so which panics first is not this test's
-// to set through a request: it holds the panics in each order itself.
+// hide the other member's fault. A request sets only the order in which an abort is held first
+// (TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest): this holds the panics in each order itself.
 func TestAMemberPanicNetHTTPLogsIsRaisedOverAHeldAbort(t *testing.T) {
 	t.Parallel()
 	abort := &memberPanic{path: "/api/v1/comments/aborts", value: http.ErrAbortHandler}
