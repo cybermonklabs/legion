@@ -1028,8 +1028,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # After the release exists, so a failure here leaves the release whole. A failure before the
-      # tag write leaves no version tag; a failed read-back or digest comparison leaves the tag written.
+      # After the release exists, so a failure here leaves the release whole.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-envoy-image-carries-its-release-version
       - name: Tag the Envoy image with the release version
         if: ${{ !cancelled() && steps.release.outcome == 'success' }}

@@ -445,9 +445,10 @@ newer one that Determine latest picked, so `envoy:X.Y.Z` is the build of the com
 `legion-envoy-vX.Y.Z` names. The merge-window image gets no version tag: its pin follows the commit
 of the Dispatch release it is paired with, not a release order of its own. `latest` and its
 annotation stay as they are for their readers. A failure of this step leaves the release whole. A
-failure before the tag write (the attestation check or `imagetools create` itself) leaves the image
-with no version tag, so a reader of the version tags stays on the release before it; a failed
-read-back or digest comparison fails the job with the tag already written.
+failed attestation check comes before any registry write, so this attempt writes no version tag,
+though one that an earlier attempt of the same release wrote stays. From `imagetools create` on, a
+failure can leave the tag written: a client error after the registry accepted the write, a failed
+read-back, or a digest mismatch, which leaves the tag naming another digest.
 
 ## Why release_publish dispatches the Dispatch builds of ci-caches.yaml
 
