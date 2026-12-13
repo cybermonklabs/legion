@@ -548,7 +548,7 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsAmongManyFamiliesO
 // TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsBeforeItsIndexIsAnalyzed holds the
 // refresh sweep's delete to the bound of
 // TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100, on its families, in the
-// state a broker's table is in once migration 0061 commits: analyzed before
+// state a broker's table is in once migration 0063 commits: analyzed before
 // oauth_refresh_tokens_redeemable existed, so the planner holds none of the statistics of that
 // index's expression and prices its range by a default. The test reads the index's definition,
 // drops it, seeds and analyzes the table, and builds the index again from that definition; it holds
@@ -663,7 +663,7 @@ func requireTheFamilyCheckBounded(t *testing.T, ctx context.Context, pool *pgxpo
 // TestTheRefreshFamilyReadersReadTheTableThroughAnIndex holds the statements that read a refresh
 // token family by its request_id outside the sweep to reading oauth_refresh_tokens through an index
 // condition, on each of the three tables the sweep's block tests measure, under the custom and the
-// generic plan. Migration 0061 drops oauth_refresh_tokens_request, so oauth_refresh_tokens_redeemable
+// generic plan. Migration 0063 drops oauth_refresh_tokens_request, so oauth_refresh_tokens_redeemable
 // serves them, and it serves RevokeRefreshToken's read of a family's credentials only because it
 // holds every row: that read takes inactive rows too. Each statement is given a family of 100 rows,
 // since a family that holds most of a table is read fastest whole under any schema. The control is

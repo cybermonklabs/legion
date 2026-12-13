@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   The secrets broker's refresh-token sweep no longer reads every row of a refresh token's family
-  for each token it checks. Migration 0061 adds the index `oauth_refresh_tokens_redeemable` on
+  for each token it checks. Migration 0063 adds the index `oauth_refresh_tokens_redeemable` on
   each row's family, whether it is active, and the end of its grace, so the check reads only the
   family's active rows that were never rotated or are still in their grace, however often the
   family rotated or its client retried a refresh. It drops `oauth_refresh_tokens_request`, whose

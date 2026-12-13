@@ -280,8 +280,11 @@ test("option-ids marks memory-served reads holding the run's approval ask, never
 });
 
 // Catches the mark on the wrong route (approval requests), on a document the check does not hold,
-// or before Dispatch's check. Each positive is an HTTP request and asserts its own log row.
+// or before Dispatch's check. Each positive is an HTTP request and asserts its own log row. A
+// positive is marked only where the parser's Dispatch declares the check (refuseSpecWriter); this
+// repository's Dispatch declares none, so there each positive is answered unmarked.
 test("spec-writer marks writes reaching Dispatch's credential-dependent spec-writer checks", async () => {
+  const specWriter = parser.declares.specWriter;
   const run = await rig(capture({ labels: ["legion"] }));
   try {
     for (const [route, body, method, status] of [
@@ -300,7 +303,7 @@ test("spec-writer marks writes reaching Dispatch's credential-dependent spec-wri
       [issueRoute, { title: "Another title" }, "PATCH", 200],
     ] as const) {
       expect((await run.send(route, body, method)).status).toBe(status);
-      expect(marks(run.writes().at(-1))).toContain("spec-writer");
+      expect(marks(run.writes().at(-1)).includes("spec-writer")).toBe(specWriter);
     }
     const note = await run.send(uploadRoute, { name: "notes.md", content: "# Notes\n" });
     expect(marks(run.writes().at(-1))).not.toContain("spec-writer");

@@ -16,9 +16,9 @@ import (
 )
 
 // An independent reference keeps a selected subtest from supplying its own expected index.
-func TestMigration0061LeavesItsOwnValidIndexWhateverAnEarlierBuildLeft(t *testing.T) {
+func TestMigration0063LeavesItsOwnValidIndexWhateverAnEarlierBuildLeft(t *testing.T) {
 	st := storetest.Open(t)
-	want := migrate0061Over(t, st, "redeemable_reference", "", false, false)
+	want := migrate0063Over(t, st, "redeemable_reference", "", false, false)
 	for i, c := range []struct {
 		name, earlier string
 		earlierFails  bool
@@ -30,7 +30,7 @@ func TestMigration0061LeavesItsOwnValidIndexWhateverAnEarlierBuildLeft(t *testin
 			earlierFails: true,
 		},
 		{
-			name:         "a valid index of the name built with 0061's keys",
+			name:         "a valid index of the name built with 0063's keys",
 			earlier:      strings.Replace(want, "CREATE INDEX ", "CREATE INDEX CONCURRENTLY ", 1),
 			earlierValid: true,
 		},
@@ -41,14 +41,14 @@ func TestMigration0061LeavesItsOwnValidIndexWhateverAnEarlierBuildLeft(t *testin
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := migrate0061Over(t, st, fmt.Sprintf("redeemable_%d", i), c.earlier, c.earlierFails, c.earlierValid); got != want {
-				t.Errorf("after 0061, oauth_refresh_tokens_redeemable is %q; want 0061's own build, %q", got, want)
+			if got := migrate0063Over(t, st, fmt.Sprintf("redeemable_%d", i), c.earlier, c.earlierFails, c.earlierValid); got != want {
+				t.Errorf("after 0063, oauth_refresh_tokens_redeemable is %q; want 0063's own build, %q", got, want)
 			}
 		})
 	}
 }
 
-func migrate0061Over(t testing.TB, st *store.Store, schema, earlier string, earlierFails, earlierValid bool) string {
+func migrate0063Over(t testing.TB, st *store.Store, schema, earlier string, earlierFails, earlierValid bool) string {
 	t.Helper()
 	ctx := t.Context()
 	migrations, err := pgmigrate.Load(os.DirFS("."), "migrations")
@@ -71,16 +71,22 @@ func migrate0061Over(t testing.TB, st *store.Store, schema, earlier string, earl
 	})
 	applyThrough := func(version int) {
 		t.Helper()
-		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			for len(migrations) > 0 && migrations[0].Version <= version {
-				if _, err := tx.Exec(ctx, migrations[0].SQL); err != nil {
-					return fmt.Errorf("apply %s: %w", migrations[0].Name, err)
-				}
-				migrations = migrations[1:]
+		for len(migrations) > 0 && migrations[0].Version <= version {
+			migration := migrations[0]
+			var err error
+			if migration.NonTransactional {
+				// A concurrent build cannot run in a transaction block; the runner runs it alone.
+				_, err = conn.Exec(ctx, migration.SQL)
+			} else {
+				err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, migration.SQL)
+					return err
+				})
 			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
+			if err != nil {
+				t.Fatalf("apply %s: %v", migration.Name, err)
+			}
+			migrations = migrations[1:]
 		}
 	}
 	index := func() (exists, valid bool, definition string) {
@@ -97,7 +103,7 @@ func migrate0061Over(t testing.TB, st *store.Store, schema, earlier string, earl
 		return true, valid, strings.ReplaceAll(definition, schema+".", "")
 	}
 
-	applyThrough(60)
+	applyThrough(62)
 	if _, err := conn.Exec(ctx, `insert into oauth_refresh_tokens (signature, request_id, request, grace_until, expires_at) values
 		('family-old', 'family', '{}', now() - interval '1 second', now() + interval '1 day'),
 		('family-new', 'family', '{}', null, now() + interval '1 day')`); err != nil {
@@ -112,15 +118,15 @@ func migrate0061Over(t testing.TB, st *store.Store, schema, earlier string, earl
 				exists, valid, earlierValid)
 		}
 	}
-	applyThrough(61)
+	applyThrough(63)
 
 	exists, valid, definition := index()
 	if !exists || !valid {
-		t.Fatalf("after 0061, oauth_refresh_tokens_redeemable exists %t, valid %t; want a valid index", exists, valid)
+		t.Fatalf("after 0063, oauth_refresh_tokens_redeemable exists %t, valid %t; want a valid index", exists, valid)
 	}
 	var old int
 	if err := conn.QueryRow(ctx, `select count(*) from pg_class where relname = 'oauth_refresh_tokens_request' and relnamespace = $1::regnamespace`, schema).Scan(&old); err != nil || old != 0 {
-		t.Fatalf("after 0061, %d indexes named oauth_refresh_tokens_request (%v), want none", old, err)
+		t.Fatalf("after 0063, %d indexes named oauth_refresh_tokens_request (%v), want none", old, err)
 	}
 	return definition
 }

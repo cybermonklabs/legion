@@ -107,7 +107,7 @@ const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_
 // sweepRefreshDelete deletes those of the candidates $1 that are not redeemable on their own
 // terms (inactive, expired, or past their grace) and whose family (rows sharing request_id) has
 // no redeemable row: active, unexpired, and in its rotation's grace or never rotated. Its family
-// check reads 0061's oauth_refresh_tokens_redeemable in one range, the family's active rows never
+// check reads 0063's oauth_refresh_tokens_redeemable in one range, the family's active rows never
 // rotated or still in their grace, so it reads those few rows rather than every row the family's
 // rotations left active, and a family's retries, whose ended branches are inactive, add no rows to
 // it. It writes the grace test as that index's expression, which the planner matches only to the
@@ -895,7 +895,7 @@ func (s *Store) DeleteRefreshTokenSession(ctx context.Context, signature string)
 
 // The statements that read a refresh token family by its request_id outside the sweep:
 // RotateRefreshToken's end of an earlier branch, and RevokeRefreshToken's read of the family's
-// credentials and its revoke of the family. 0061's oauth_refresh_tokens_redeemable leads with
+// credentials and its revoke of the family. 0063's oauth_refresh_tokens_redeemable leads with
 // request_id and holds every row, inactive ones included, so it serves each of them.
 const (
 	refreshFamilyEndOtherBranches = `update oauth_refresh_tokens set active = false where request_id = $1 and signature <> $2 and active`

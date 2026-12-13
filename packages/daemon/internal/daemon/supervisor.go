@@ -694,6 +694,14 @@ func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration
 		if _, supervised := s.Machine(launch.Claim); !supervised {
 			return "", 0, false, false, nil
 		}
+		// Under a pane user, a shim of a pane an earlier daemon left waits until the runtime has
+		// read that its agent runs as that user, or replaced it (runtime.PaneUserHelloChecker):
+		// the error closes the connection unacked, and the shim redials.
+		if checker, ok := s.deps.Runtime.(runtime.PaneUserHelloChecker); ok {
+			if err := checker.CheckPaneUserHello(launch.Claim); err != nil {
+				return "", 0, false, false, err
+			}
+		}
 		return launch.Claim, launch.Generation, launch.Stale, true, nil
 	}
 }
@@ -717,7 +725,7 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 			ArgsBytes: ev.ArgsBytes, ArgsHash: ev.ArgsHash, End: ev.End, ConnSequence: ev.ConnSequence}, nil
 	case stream.PromptResult:
 		return supervise.StreamPromptResult{Claim: ev.Claim, DeliveryID: ev.DeliveryID,
-			AgentInvoked: ev.AgentInvoked, Error: ev.Error, Retryable: ev.Retryable,
+			AgentInvoked: ev.AgentInvoked, Status: ev.Status, Error: ev.Error, Retryable: ev.Retryable,
 			HTTPStatus: ev.HTTPStatus, Provider: ev.Provider, Model: ev.Model, Code: ev.Code, Outcome: ev.Outcome}, nil
 	case stream.LateRefusal:
 		return supervise.StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, Error: ev.Error, Outcome: ev.Outcome,

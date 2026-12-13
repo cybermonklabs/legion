@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // role_config_files reaches the runtime that launches each role, under either runtime, as the file
@@ -27,7 +28,7 @@ func TestRoleConfigFilesReachEitherRuntime(t *testing.T) {
 		claim.RoleController:  {"/etc/legion-operator/fallback.yml", "/etc/legion-operator/controller.yml"},
 	}
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, RoleConfigFiles: files}
-	if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).RoleConfigFiles; !reflect.DeepEqual(got, files) {
+	if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).RoleConfigFiles; !reflect.DeepEqual(got, files) {
 		t.Errorf("tmux RoleConfigFiles = %v, want %v", got, files)
 	}
 	k := kubernetesConfig(t, "https://127.0.0.1:1")
@@ -61,7 +62,7 @@ func TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	image := capabilities.Image{Launch: omp, Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
+	image := capabilities.Image{Launch: shellprefix.Word(omp), Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PiConfigFiles: []string{operator}}}}
 	checker := []config.Role{{Name: "checker", Type: "testing", PromptFile: filepath.Join(dir, "checker.md")}}
 	for _, tc := range []struct {
@@ -109,12 +110,12 @@ func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 	cfg := testConfig(t)
 	cfg.RoleConfigFiles = map[claim.Role][]string{claim.RoleMerger: {malformed}}
-	p, err := prepare(cfg, quietLogger(), overrides{environ: []string{}, getenv: func(name string) string {
+	p, err := prepare(cfg, quietLogger(), bootEnviron(cfg, overrides{getenv: func(name string) string {
 		if name == "LEGION_OMP_PATH" {
 			return omp
 		}
 		return os.Getenv(name)
-	}})
+	}}))
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
