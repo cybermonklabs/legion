@@ -1959,6 +1959,34 @@ test("the editor's repair made while a restored row is unanswered is sent in no 
   expect(shown(recovered)).toBe(shown(server));
 });
 
+// A page whose editor mounts or renders only after the server refused the restored row, as a
+// second tab can, repairs the block that row broke while the refusal waits on the store.
+test("the editor's repair made while the refusal of a restored row is handled is sent in no Update and left out of the recovery row", async () => {
+  const artifact = artifactId();
+  const server = serverWithRequirement("Edit the requirement body.");
+  const requirement = requirementOf(server);
+  const invalid = listInRequirement(7001, server);
+  await storedRow(artifact, 7001, invalid);
+  const { doc, sent, sync } = await retainingPage(artifact, server);
+  await admit(sync, false);
+  expect(sent).toEqual([invalid]);
+  sync.frameWritten(updateFrame(invalid));
+  await sync.frameReceived(syncStatusFrame(false));
+
+  const refusal = refuse(sync, [[7001, 0]]);
+  const repair = repairFirstBlock(doc);
+  expect(deletes(repair, requirement)).toBe(true);
+  expect(sync.filterOutgoing(updateFrame(repair))).toBeUndefined();
+  expect(await refusal).toEqual(outcome(1));
+  expect(sent).toEqual([invalid]);
+
+  const [recovery] = await recoveryRows(artifact);
+  expect(deletes(recovery?.update ?? Uint8Array.of(0, 0), requirement)).toBe(false);
+  const recovered = browserDoc(6002, server);
+  Y.applyUpdate(recovered, recovery?.update ?? Uint8Array.of(0, 0));
+  expect(shown(recovered)).toBe(shown(server));
+});
+
 test("the editor's repair kept while a restored row is unanswered is released and sent once the server answers the row 1", async () => {
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");

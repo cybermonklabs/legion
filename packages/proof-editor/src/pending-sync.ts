@@ -846,11 +846,17 @@ export function startPendingSync({
     origin: unknown,
     transaction: Y.Transaction
   ): "ignored" | "held" | "judged" | "recorded" | "repair" => {
-    if (destroyed || refusing || origin === remoteOrigin || origin === RECOVERY) {
+    if (destroyed || origin === remoteOrigin || origin === RECOVERY) {
       return "ignored";
     }
+    // A repair made while a refusal is handled, as the editor of a page that renders only after
+    // the refusal does, is kept too: the refusal's recovery row must leave its deletion out, and
+    // nothing is released once a refusal began.
     if (isEditorRepair(origin, transaction)) {
-      return holdsUnanswered() ? "repair" : "ignored";
+      return refusing || holdsUnanswered() ? "repair" : "ignored";
+    }
+    if (refusing) {
+      return "ignored";
     }
     if (changesOnlyDerived(transaction)) {
       return "held";
