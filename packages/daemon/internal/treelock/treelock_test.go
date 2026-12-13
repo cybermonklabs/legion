@@ -437,7 +437,7 @@ func TestRequireTreesWithoutHeldProjectRefusesWithoutTakingALock(t *testing.T) {
 	if got := count(); got != 0 {
 		t.Fatalf("refusal took %d advisory locks, want none", got)
 	}
-	if _, err := tx.Exec(ctx, `select legion_take_exclusive('')`); err != nil {
+	if _, err := tx.Exec(ctx, `select legion_take_exclusive('', '{}')`); err != nil {
 		t.Fatal(err)
 	}
 	if got := count(); got != 2 {
