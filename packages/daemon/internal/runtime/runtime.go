@@ -566,11 +566,12 @@ func (l PodLack) Names(slot claim.Agent, role claim.Role) string {
 // claim's agent (claim.Token.Slot) and the role of its step. An empty slot, a token that names no
 // agent, asks the role alone. It is the one decision of what a pod lacks: the outbox's start waits
 // on it before it creates a claim, and the Sandbox runtime refuses a launch into a kept pod on it,
-// each naming what it answers.
+// each naming what it answers. Each asks it of the role JudgedRole answers, so a role the issue's
+// plan defines is judged by its slot.
 func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) PodLack {
 	l := PodLack{Role: lacks(role)}
-	if claim.Role(slot) != role {
-		l.Slot = slot != "" && lacks(claim.Role(slot))
+	if OtherSlot(slot, role) {
+		l.Slot = lacks(claim.Role(slot))
 	}
 	return l
 }
@@ -608,13 +609,38 @@ type IssuePodTaskBranches interface {
 }
 
 // IssuePodMergedHeads answers whether the issue's Sandbox holds a live pod whose shim and launcher
-// ignore the merged heads of a workspace read (WorkspaceWork.MergedHeads), since the pod records a
-// maker below the first contract whose shim and launcher leave them out, or records none, and that
-// pod's uid; the image the pod runs decides nothing. The daemon gives such a pod a reason of
-// DriftMergedHeads where the issue's record names a merged head. A runtime with no pods (tmux)
-// does not implement it.
+// ignore merged heads of a workspace read, and that pod's uid.
+// The daemon gives such a pod DriftMergedHeads when the issue's record names a merged head.
 type IssuePodMergedHeads interface {
 	PodLacksMergedHeads(issue string) (pod string, lacks bool)
+}
+
+// JudgedRole is the role a pod is judged by (PodLacks) for a launch in slot on a step of role.
+// A plan role uses only its effective slot, including its own name or a numbered own-role name:
+// it takes no deployment overlays keyed by the role. A legacy or injected alias also judges
+// only the slot it actually names. Other roles additionally need their role's pod resources.
+// The outbox, pod-update walk and Sandbox launch share this rule.
+func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
+	if planned && OtherSlot(slot, role) {
+		return claim.Role(slot)
+	}
+	return role
+}
+
+// JudgedLack names a plan role's missing numbered or alias slot as the slot, not as the step's role.
+func JudgedLack(lack PodLack, judged, role claim.Role) PodLack {
+	if judged != role {
+		return PodLack{Slot: lack.Role}
+	}
+	return lack
+}
+
+// OtherSlot says whether a claim's slot has another name than its step's role, such as a
+// numbered own-role agent (`implementer-2`) or a legacy/injected cross-role alias.
+// New keyed steps on another role use that role's own claim (record.PlanStep.RunsAsAgent).
+// A role-named claim or an absent slot returns false.
+func OtherSlot(slot claim.Agent, role claim.Role) bool {
+	return slot != "" && claim.Role(slot) != role
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
@@ -772,6 +798,106 @@ type IssueReleaser interface {
 // (issuePods) needs it; one whose pods keep no volume answers false.
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
+}
+
+// GatewayClassWriter writes the gateway-class mark (the pod-template label
+// `legion.dev/gateway-class: high` and its fencing counter annotation) on one Sandbox's pod
+// template, and finds at a daemon's boot every Sandbox of the project whose mark differs from what
+// its target wants. The daemon's run of a gateway_class outbox row calls WriteGatewayClass and acts
+// on its answer in the transaction that finishes the row: a refused write queues a follow-up naming
+// the uid the write read, and an unpinned one a row naming the uid it read, so every patch of a row
+// is fenced to one Sandbox. The daemon's boot calls GatewayClassDifferences once its listing has
+// applied and queues one row per difference. The Sandbox runtime implements it; tmux, whose
+// processes run in no pod, implements nothing here, and under it a row finishes with no act.
+type GatewayClassWriter interface {
+	// WriteGatewayClass makes one write of target's mark: it reads target's Sandbox from the API
+	// server, then what target wants (the record of its issue, or the boot's id for the
+	// controller), and writes the mark that rule asks for in one patch fenced to the uid and the
+	// counter it read. It takes no pod turn. A target that names no uid makes no patch and
+	// answers GatewayClassUnpinned with the uid it read. The error is a read that failed (the
+	// Sandbox's or the record's), never Kubernetes' answer to the patch, which the answer carries.
+	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
+	// GatewayClassDifferences sets bootID as the running boot's id, the counter every write of the
+	// controller's mark carries from then on, and lists the project's Sandboxes and pods through
+	// the API server: it answers one target for each Sandbox whose template's mark differs from
+	// what its target wants, each naming the uid read, and logs each pod whose own label differs
+	// from its Sandbox template's. It writes nothing and raises no record's counter.
+	GatewayClassDifferences(ctx context.Context, bootID int64) ([]GatewayClassTarget, error)
+}
+
+// GatewayClassTarget is the Sandbox one write of the gateway-class mark is for: exactly one of an
+// issue key (the Sandbox its claims share, of this project's issue or of another project's, an
+// operator's spawn), the project controller's Sandbox, or a Sandbox named by its name (an issue
+// Sandbox that maps to no key, or a repository cache's or the image probe's). SandboxUID, where
+// set, is the uid of the Sandbox the target's writer read: a write finds a Sandbox of another uid
+// under the name gone, so a write prepared from one Sandbox never lands on its replacement.
+type GatewayClassTarget struct {
+	Issue      string
+	Controller bool
+	Sandbox    string
+	SandboxUID string
+}
+
+// Validate is an error unless t names exactly one target.
+func (t GatewayClassTarget) Validate() error {
+	named := 0
+	for _, set := range []bool{t.Issue != "", t.Controller, t.Sandbox != ""} {
+		if set {
+			named++
+		}
+	}
+	if named != 1 {
+		return fmt.Errorf("a gateway-class target names %d of an issue (%q), the controller (%t) and a Sandbox (%q), want exactly one",
+			named, t.Issue, t.Controller, t.Sandbox)
+	}
+	return nil
+}
+
+// GatewayClassOutcome is what one write of the gateway-class mark did (GatewayClassWrite), a closed
+// set the daemon's run of a row switches on.
+type GatewayClassOutcome int
+
+const (
+	// GatewayClassWritten is a write Kubernetes accepted: the template carries the mark its target
+	// wants.
+	GatewayClassWritten GatewayClassOutcome = iota + 1
+	// GatewayClassNothingToWrite is a template that already carried the mark its target wants, or a
+	// newer one: no patch was sent.
+	GatewayClassNothingToWrite
+	// GatewayClassGone is a target whose Sandbox is gone: none of its name, one being deleted, or
+	// one of another uid than the target names. Nothing was written.
+	GatewayClassGone
+	// GatewayClassRefused is a patch Kubernetes refused, or whose answer was lost: the write is
+	// still due, and the caller's follow-up, naming GatewayClassWrite.SandboxUID, is its fresh
+	// write.
+	GatewayClassRefused
+	// GatewayClassUnpinned is a target that named no uid: no patch was made, and the caller queues
+	// a write naming GatewayClassWrite.SandboxUID, the uid read.
+	GatewayClassUnpinned
+)
+
+func (o GatewayClassOutcome) String() string {
+	switch o {
+	case GatewayClassWritten:
+		return "written"
+	case GatewayClassNothingToWrite:
+		return "nothing to write"
+	case GatewayClassGone:
+		return "gone"
+	case GatewayClassRefused:
+		return "refused"
+	case GatewayClassUnpinned:
+		return "unpinned"
+	}
+	return fmt.Sprintf("GatewayClassOutcome(%d)", int(o))
+}
+
+// GatewayClassWrite is the answer of one write of the gateway-class mark: what it did, and the uid
+// of the Sandbox it read, which a refused or unpinned write's next row names. A gone write names
+// the uid the target named, the Sandbox it was for.
+type GatewayClassWrite struct {
+	Outcome    GatewayClassOutcome
+	SandboxUID string
 }
 
 // WorkspaceWorkReader asks one live claim's process whether the issue workspace every claim of the
@@ -1156,26 +1282,28 @@ func (k Known) Validate() error {
 // which each runtime sets itself): the claim's own issue when the project names its repository in
 // `commit_issue_trailer_repos` (which internal/daemon's specs reads); "" for a repository the
 // project does not name, for a launch with no repository, and for the controller, which works
-// neither. Backend is the harness the process runs (`worker_backends`,
-// Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the commits a reviewer's launch
-// is given: the head of the issue's pull request the daemon records and the pull request's base
-// tip read from the forge (internal/daemon's specs reads them, reviewCommits); "" for every other
-// role and for a launch with no repository. The Sandbox runtime tells a pod's reviewer them as
-// workspace.ReviewHeadEnv and workspace.ReviewBaseEnv, and its role-init fills any of them the
-// shared object store lacks before its shim starts (internal/launcher's prepareReviewObjects).
-// The tmux runtime ignores them: the daemon fills them itself and puts the variables in Env before
-// the launch (internal/daemon's reviewerEnvironment). Neither moves the issue workspace's
-// checkout. They are the commits of this launch alone: a reviewer whose record's head has moved
-// since is started again, on its session, at the new head (supervise's ReviewHeadMoved). Model
-// is the model the harness runs, the `model` the settings give a role of the deployment
-// (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
-// no model named to Claude Code. MergedHeads are the final heads of the issue's merged pull
-// requests that the issue's record names at the launch (internal/daemon's specs reads them from
-// internal/store's MergedHeads): the read a launch makes before its own replacement of the issue's
-// pod sends them (internal/runtime/sandbox's launchTaken, PodWorkspaceReader), so the
-// workspace-taken notice names no merged head as work the replacement took; nil where the record
-// names none. The daemon reads them only for a runtime that makes that read (PodWorkspaceReader),
-// so under any other, tmux's among them, which replaces no pod, a launch carries none.
+// neither. Backend is the harness the process runs (`worker_backends`, or Oh My Pi for a role
+// the plan of Issue defines; Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the
+// commits a reviewer's launch is given: the head of the issue's pull request the daemon records
+// and the pull request's base tip read from the forge (internal/daemon's specs reads them,
+// reviewCommits); "" for every other role and for a launch with no repository. The Sandbox runtime
+// tells a pod's reviewer them as workspace.ReviewHeadEnv and workspace.ReviewBaseEnv, and its
+// role-init fills any of them the shared object store lacks before its shim starts
+// (internal/launcher's prepareReviewObjects). The tmux runtime ignores them: the daemon fills them
+// itself and puts the variables in Env before the launch (internal/daemon's reviewerEnvironment).
+// Neither moves the issue workspace's checkout. They are the commits of this launch alone: a
+// reviewer whose record's head has moved since is started again, on its session, at the new head
+// (supervise's ReviewHeadMoved). Model is the model the harness runs, the `model` the settings
+// give a role of the deployment (`roles.<name>.model`), or the `model` a role of the plan of Issue
+// names; "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and no model named to
+// Claude Code. PlanRole is whether Role is a role the plan in force of Issue defines, which the
+// plan's definition decides even where the deployment defines a role of that name: such a launch
+// takes none of the settings the deployment keys by the role's name, so a runtime names none of
+// the overlays `role_config_files` names for it.
+// MergedHeads are the final heads of the issue's merged pull requests at launch.
+// A runtime.PodWorkspaceReader receives them before replacing the issue pod, so its
+// workspace-taken notice does not count merged heads as work taken by the replacement.
+// Other runtimes carry none.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -1202,6 +1330,7 @@ type SpawnSpec struct {
 	ReviewBase        string
 	Model             string
 	MergedHeads       []string
+	PlanRole          bool
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an
@@ -1226,6 +1355,17 @@ func (s SpawnSpec) OhMyPiModel() string {
 		return s.Model
 	}
 	return OhMyPiDefaultModel
+}
+
+// OwnConfigFiles is the overlays `role_config_files` names for the launch's role (byRole, a
+// runtime's copy of that setting): none for a role the plan in force of Issue defines (PlanRole),
+// which takes none of the settings the deployment keys by its name. Each runtime takes a launch's
+// own entries of PI_CONFIG_FILES from it.
+func (s SpawnSpec) OwnConfigFiles(byRole map[claim.Role][]string) []string {
+	if s.PlanRole {
+		return nil
+	}
+	return byRole[s.Role]
 }
 
 // RoleProfileVariable records the catalog a launch runs. The daemon always supplies rebuilt.

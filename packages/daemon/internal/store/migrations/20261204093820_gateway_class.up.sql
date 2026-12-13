@@ -1,0 +1,45 @@
+-- 20261204093820_gateway_class.up.sql — the fencing counter of each issue's gateway-class mark
+-- (issues.gateway_class_seq) and the one unfinished outbox row per issue and payload of the kind
+-- that writes the mark onto a Sandbox pod template (gateway_class).
+--
+-- Legion's daemon marks each controller pod and each pod of an issue that resolves to P0
+-- (record.Issue.StartsNow) with the pod-template label `legion.dev/gateway-class: high`, fenced by
+-- the counter annotation `legion.dev/gateway-class-seq`. Every recorded issue carries a counter of
+-- at least 1, so the default 1 gives every pre-existing record and every record inserted after
+-- this migration a counter above the 0 written for a Sandbox that maps to no record. Two writers
+-- raise it under the row's lock: record.Postgres.PutIssue when a write moves an issue's class, and
+-- store.Store.RaiseGatewayClass when a template carries a counter no write of the record put
+-- there. A daemon of an earlier release names the column in no write and leaves it as it stands.
+-- The column and the index are added only where they are missing, so this file applies again over
+-- its own column and index, as the store's test of its roll forward and way back,
+-- TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain, applies it.
+--
+-- The outbox kind `gateway_class` is the constant record.OutboxKindGatewayClass alone, as every
+-- kind is once 20261207062440_drop_outbox_kinds drops the table of kinds, and its rows run on their
+-- own lane (LaneGatewayClass) without waiting behind lifecycle work or project pauses. This
+-- migration names no table of kinds: a store that already applied 20261207062440 has none, and the
+-- daemon of this release queues no gateway_class row before every migration it embeds is applied.
+-- The unique partial index outbox_gateway_class_payload_unique holds gateway_class rows to one per
+-- issue and payload, including the target's Sandbox uid. Repeated triggers move that row's next_at
+-- to the earlier due time and mark a running lease queued again, instead of adding retry chains.
+-- The index is added only where it is missing, so applying this file again keeps the same schema.
+--
+-- There is no down file. This directory keeps none, so the way back is the one transaction that
+-- closes this header, its last paragraph (migrations.WayBack). Run it with every project's daemon
+-- on that database stopped and before the earlier image is pinned, in its place among the ways
+-- back of a rollback to a release that does not hold this migration ("The ways back a rollback
+-- runs" in docs/kubernetes.md), through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1. It deletes the queued gateway_class outbox rows first, which the release before
+-- decodes as no kind it knows, then drops outbox_gateway_class_payload_unique and
+-- issues.gateway_class_seq, and deletes this migration's schema_version row so a later roll
+-- forward applies this file again. Each statement runs again with no error.
+--
+-- begin;
+-- delete from outbox where kind = 'gateway_class';
+-- drop index if exists outbox_gateway_class_payload_unique;
+-- alter table issues drop column if exists gateway_class_seq;
+-- delete from schema_version where version = 20261204093820;
+-- commit;
+alter table issues add column if not exists gateway_class_seq bigint not null default 1;
+create unique index if not exists outbox_gateway_class_payload_unique
+  on outbox (issue, payload) where kind = 'gateway_class';

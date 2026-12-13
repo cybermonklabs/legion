@@ -63,6 +63,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [shared-review-kind.sh](docs/shared-review-kind.md)
 
+## [sandbox-patch-answers-kind.sh](docs/sandbox-patch-answers-kind.md)
+
+## [gateway-class-kind.sh](docs/gateway-class-kind.md)
+
 ## [cache-remake-kind.sh](docs/cache-remake-kind.md)
 
 ## [issue-pod-start-kind.sh](docs/issue-pod-start-kind.md)
@@ -86,6 +90,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
+
+## [whole-text-input-production.sh](docs/whole-text-input-production.md)
 
 ## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
 
@@ -137,6 +143,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [next-change-reasons.sh](docs/next-change-reasons.md)
+
+### [Released-image mode](docs/next-change-reasons.md#released-image-mode)
+
 ## [message-refused-rig.sh](docs/message-refused-rig.md)
 
 ## [mode-switch.sh](docs/mode-switch.md)
@@ -177,6 +187,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [step-records.sh](docs/step-records.md)
 
+## [plan-roles.sh](docs/plan-roles.md)
+
 ## [step-records-read.sh](docs/step-records-read.md)
 
 ## [plan-ratings.sh](docs/plan-ratings.md)
@@ -214,6 +226,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [roles.sh](docs/roles.md)
 
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
+
+## [composed-workflows.sh](docs/composed-workflows.md)
 
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 
