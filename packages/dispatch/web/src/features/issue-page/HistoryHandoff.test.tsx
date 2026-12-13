@@ -16,7 +16,9 @@ import type { DisplayTree, HandoffBodies, HandoffSummary, IssueDetails } from ".
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { StandaloneHistory as IssueHistory } from "./details-drawer-fixture";
 import capturedBodies from "./fixtures/handoff-bodies.json";
-import { useHandoffFold } from "./HistoryHandoff";
+import { HistoryHandoff, useHandoffFold } from "./HistoryHandoff";
+import { useHandoffBodies } from "./handoff-band";
+import { handoffBodyKey } from "./handoff-body-loader";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
 /**
@@ -152,6 +154,60 @@ function nesting(value: unknown): number {
   }
   return deepest;
 }
+
+test("drawn handoff fields share the body's cache observer and keep their elements as it answers", async () => {
+  const near = installIntersectionObserver();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(handoffBodyKey(LISTED.id), {
+    body: JSON.stringify({ summary: "The first answer." }),
+    id: LISTED.id,
+  });
+  function Fields(): ReactNode {
+    const bodies = useHandoffBodies(KEY, true).value;
+    return (
+      <>
+        {["first", "second", "third"].map((key) => (
+          <HistoryHandoff
+            bodies={bodies}
+            folded={false}
+            handoffId={LISTED.id}
+            key={key}
+            onFold={() => {}}
+          />
+        ))}
+      </>
+    );
+  }
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Fields />
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() => expect(view.container.querySelectorAll("dl")).toHaveLength(3));
+    expect(
+      client
+        .getQueryCache()
+        .find({ queryKey: handoffBodyKey(LISTED.id) })
+        ?.getObserversCount(),
+      "each drawn field built its own body observer"
+    ).toBe(1);
+    const first = view.container.querySelector("dl");
+    act(() => {
+      client.setQueryData(handoffBodyKey(LISTED.id), {
+        body: JSON.stringify({ summary: "The later answer." }),
+        id: LISTED.id,
+      });
+    });
+    await waitFor(() => expect(view.container.querySelectorAll("dl")).toHaveLength(3));
+    await waitFor(() => expect(first?.textContent).toContain("The later answer."));
+    expect(view.container.querySelector("dl")).toBe(first);
+  } finally {
+    view.unmount();
+    client.clear();
+    near.restore();
+  }
+});
 
 describe("a handoff's values are drawn as lists and keys", () => {
   test("H1: a list is one numbered entry for each item", async () => {

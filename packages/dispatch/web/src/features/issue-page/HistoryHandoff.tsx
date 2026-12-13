@@ -1,4 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -20,7 +19,7 @@ import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-cla
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import type { HandoffBodyReads } from "./handoff-band";
-import { type HandoffBodyLoader, handoffBodyQuery } from "./handoff-body-loader";
+import type { HandoffBodyLoader, HandoffBodyReader } from "./handoff-body-loader";
 import { handoffRows, jsonText } from "./handoff-rows";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, sentenceCase } from "./page-words";
@@ -142,7 +141,7 @@ export function HistoryHandoff({
 }): ReactNode {
   const fieldsId = useId();
   const expanded = !folded;
-  const { loader, watch } = bodies;
+  const { loader, reader, watch } = bodies;
   // The place of the fields, which the band watches while they are open.
   const place = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
@@ -164,7 +163,9 @@ export function HistoryHandoff({
       >
         {expanded ? CONTROL_LABELS.hide_fields : CONTROL_LABELS.show_fields}
       </button>
-      {expanded ? <HandoffFields handoffId={handoffId} id={fieldsId} loader={loader} /> : null}
+      {expanded ? (
+        <HandoffFields handoffId={handoffId} id={fieldsId} loader={loader} reader={reader} />
+      ) : null}
     </span>
   );
 }
@@ -175,20 +176,25 @@ function HandoffFields({
   handoffId,
   id,
   loader,
+  reader,
 }: {
   handoffId: string;
   id: string;
   loader: HandoffBodyLoader | undefined;
+  reader: HandoffBodyReader;
 }): ReactNode {
   const read = useSyncExternalStore(
     useCallback((listener: () => void) => loader?.subscribe(listener) ?? (() => {}), [loader]),
     () => loader?.state(handoffId)
   );
   const failures = read?.failures ?? 0;
-  // The body the loader set, kept while this query observes it and for the cache's 5 minutes
-  // after (`handoffBodyQuery`): this query never reads it itself.
-  const held = useQuery({ ...handoffBodyQuery(handoffId), staleTime: Number.POSITIVE_INFINITY });
-  const body = held.data;
+  const body = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) => reader.subscribe(handoffId, listener),
+      [handoffId, reader]
+    ),
+    () => reader.body(handoffId)
+  );
   // Once an answer's body or failure is drawn, start the loader's wait for the ids it left. The
   // wait can end before `IntersectionObserver` reports a heavy commit's layout. Before sending
   // the ids left, the loader's pure `eligibleLeft` filter checks their current layout
