@@ -1,11 +1,16 @@
 # Lines of the fallback census as fallback-census.sh hands them to fallback-census-judge.sh: the
 # line store.TransactScoped writes for each committed fact (its type, `shared` or `exclusive` for
-# the scope its first attempt asked for, and its fallbacks' reasons, comma-separated, or `-`),
-# after the package whose test binary wrote it. One string a line; run with jq -n -r.
+# the scope its first attempt asked for, its fallbacks' reasons, comma-separated, or `-`, and the
+# reason it began exclusive, or `-`), after the package whose test binary wrote it. One string a
+# line; run with jq -n -r. facts writes lines without the last field, which the judge reads as `-`.
 
 # $n facts of $type in $package that began $began and took the fallbacks $reasons.
 def facts($package; $type; $began; $reasons; $n):
   range($n) | [$package, $type, $began, $reasons] | join("\t");
+
+# $n facts of $type in $package that began exclusive for the reason $start, with no fallback.
+def started($package; $type; $start; $n):
+  range($n) | [$package, $type, "exclusive", "-", $start] | join("\t");
 
 # A census that passes: 323 facts of 25 types from the four packages. Every type the spec makes
 # exclusive began exclusive. ClaimReady fell back on 3 of 63 (4.8%), DispatchIssue on 2 of 52
