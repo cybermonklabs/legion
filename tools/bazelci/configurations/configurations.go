@@ -27,17 +27,26 @@ type File struct {
 // Configuration describes an invocation before its sorted labels are divided into dedicated legs.
 // Native configurations describe graph admission only; their existing workflow runs the command.
 type Configuration struct {
-	Name         string       `json:"name"`
-	Architecture string       `json:"architecture"`
-	Command      string       `json:"command"`
-	StartupFlags []string     `json:"startup_flags,omitempty"`
-	Flags        []string     `json:"flags"`
-	Tag          string       `json:"tag,omitempty"`
-	RunUnder     string       `json:"run_under,omitempty"`
-	Execution    string       `json:"execution"`
-	Profile      string       `json:"profile,omitempty"`
-	Executor     Executor     `json:"executor"`
-	PatternSets  []PatternSet `json:"pattern_sets"`
+	Name         string   `json:"name"`
+	Architecture string   `json:"architecture"`
+	Command      string   `json:"command"`
+	StartupFlags []string `json:"startup_flags,omitempty"`
+	Flags        []string `json:"flags"`
+	Tag          string   `json:"tag,omitempty"`
+	RunUnder     string   `json:"run_under,omitempty"`
+	Execution    string   `json:"execution"`
+	Profile      string   `json:"profile,omitempty"`
+	// WholeOnceSelected selects by executor job (workflow and job), not by configuration. Reach
+	// selects a flagged configuration as it selects any configuration: a reached label of it
+	// survives the leg filters, or its population runs whole (no base, a changed workflow, a
+	// reached steps target). Once reach selects one, every flagged configuration of the same
+	// executor job takes its whole share on every leg, not its reached subset; once it selects
+	// none, none of them runs. An unflagged configuration of the job keeps its own selection.
+	// A fixed-name proof job uses it so that, once selected, it runs every target it declares in
+	// every mode.
+	WholeOnceSelected bool         `json:"whole_once_selected,omitempty"`
+	Executor          Executor     `json:"executor"`
+	PatternSets       []PatternSet `json:"pattern_sets"`
 }
 
 // Executor names a literal source job and its concrete matrix coordinates in leg order.

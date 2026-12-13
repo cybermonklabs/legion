@@ -378,6 +378,136 @@ function renderOnPage(client: QueryClient, children: ReactNode) {
   );
 }
 
+test("pinned spec links batch their slug summaries with page reads and recover a failed summary on focus", async () => {
+  await warmMarkdownRenderer();
+  const client = appClient();
+  const pins = [
+    { block: "11111111-0000-4000-8000-000000000007", issue: "CORE-7" },
+    { block: "22222222-0000-4000-8000-000000000008", issue: "CORE-8" },
+  ].map(({ block, issue }) => ({
+    block,
+    graph: `/api/v1/references?${new URLSearchParams({ to: `dispatch://${issue}/spec#b-${block}@v3` })}`,
+    issue,
+    reference: `dispatch://${issue}/spec#b-${block}@v3`,
+    slug: `${issue.toLowerCase()}-md`,
+    summary: issueSummaryRead(issue),
+    title: `Pinned paragraph of ${issue}.`,
+  }));
+  const bodies: Record<string, unknown> = {};
+  for (const pin of pins) {
+    bodies[pin.summary] = {
+      ...bareIssueSummary(pin.issue, `The work of ${pin.issue}`),
+      documents: [
+        {
+          id: `doc-${pin.issue}`,
+          kind: "doc",
+          latest_version: 4,
+          name: "Spec",
+          primary: true,
+          slug: pin.slug,
+        },
+      ],
+    } satisfies IssueReferenceSummary;
+    bodies[pin.graph] = {
+      edges: [],
+      node: graphNode({
+        block_id: pin.block,
+        id: `${pin.issue}/spec#${pin.block}`,
+        kind: "block",
+        pin: { ref: pin.reference, state: "unchanged", text: pin.title, version: 3 },
+        text: `Current paragraph of ${pin.issue}.`,
+      }),
+    } satisfies GraphReferences;
+  }
+  const marginId = "pinned-margin";
+  const marginRead = `/api/v1/comments/${marginId}`;
+  bodies[marginRead] = {
+    comment: { ...comment, body: "A margin record.", id: marginId },
+    replies: [],
+  };
+  const held = Promise.withResolvers<void>();
+  let refuseSummary = true;
+  const failedSummary = issueSummaryRead("CORE-7");
+  const reads = spyOn(api, "getReferenceReads").mockImplementation(async (paths) => {
+    await held.promise;
+    return {
+      items: paths.map((read) => {
+        if (read === failedSummary && refuseSummary) {
+          refuseSummary = false;
+          return { body: BUSY, read, status: 503 };
+        }
+        if (!Object.hasOwn(bodies, read)) throw new Error(`no page answer for ${read}`);
+        return { body: bodies[read], read, status: 200 };
+      }),
+      limit: paths.length,
+      offset: 0,
+      total: paths.length,
+    } as never;
+  });
+  // The direct route answers too: a control that bypasses the loader fails on the request it
+  // sent, rather than on an unstubbed network read.
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
+    await held.promise;
+    return bodies[issueSummaryRead(key)] as IssueReferenceSummary;
+  });
+  const view = renderOnPage(
+    client,
+    <>
+      <MarkdownBody markdown={`See ${pins.map((pin) => pin.reference).join(" and ")}.`} />
+      <Record id={marginId} />
+    </>
+  );
+  const link = (reference: string) =>
+    view.container.querySelector(`a[data-dispatch-ref="${reference}"]`);
+  try {
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      for (const pin of pins) {
+        expect(link(pin.reference)).toHaveAttribute(
+          "href",
+          `/issues/${pin.issue}/spec#b-${pin.block}`
+        );
+      }
+    });
+    expect(getIssueSummary).not.toHaveBeenCalled();
+    expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+      [...pins.flatMap((pin) => [pin.graph, pin.summary]), marginRead].sort(),
+    ]);
+    await act(async () => held.resolve());
+    await waitFor(() => {
+      for (const pin of pins) expect(link(pin.reference)).toHaveTextContent(pin.title);
+      expect(view.getByLabelText(marginId)).toHaveTextContent("A margin record.");
+      expect(client.getQueryState(["issue-summary", "CORE-7"])?.status).toBe("error");
+      expect(link(pins[1]!.reference)).toHaveAttribute(
+        "href",
+        "/issues/CORE-8/artifacts/core-8-md?v=3"
+      );
+    });
+    const sent = reads.mock.calls.length;
+    await focusPastStaleness(client);
+    await waitFor(() => {
+      for (const pin of pins) {
+        expect(link(pin.reference)).toHaveAttribute(
+          "href",
+          `/issues/${pin.issue}/artifacts/${pin.slug}?v=3`
+        );
+        expect(link(pin.reference)).toHaveTextContent(pin.title);
+      }
+    });
+    expect(reads.mock.calls.slice(sent)).toEqual([[[failedSummary]]]);
+    expect(getIssueSummary).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => {
+      held.resolve();
+      view.unmount();
+    });
+    client.clear();
+    restoreWindowFocus();
+    reads.mockRestore();
+    getIssueSummary.mockRestore();
+  }
+});
+
 /** The body a member carries for a read its single read's route refused for a busy moment. */
 const BUSY = { code: "DATABASE_BUSY", error: "the database is busy" };
 
@@ -466,7 +596,7 @@ const Q2_BODIES = {
 test("a question map whose read failed is read again on a window focus through the page's reads and links its #id", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
-  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const source: TextSource = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" };
   const mapKey = ["references", "questions", "comment", "c-1"];
   const reads = refuseFirstRead(COMMENT_MAP_READ, Q2_BODIES);
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions");
@@ -592,7 +722,7 @@ const LATE_READ = `/api/v1/comments/${LATE_COMMENT}`;
 test("a read made while a text's question map is out waits, and goes in one request with the ask the map names", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
-  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const source: TextSource = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" };
   const bodies: { readonly [read: string]: unknown } = {
     ...Q2_BODIES,
     [LATE_READ]: {
@@ -665,7 +795,7 @@ function bareIssueSummary(key: string, title: string): IssueReferenceSummary {
  * the two issue summaries above (CORE-3 renamed) and the late comment.
  */
 function renderWhileMapIsOut(client: QueryClient) {
-  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const source: TextSource = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" };
   const bodies: { readonly [read: string]: unknown } = {
     ...Q2_BODIES,
     [HELD_ISSUE_SUMMARY_READ]: bareIssueSummary("CORE-3", "The work, renamed"),

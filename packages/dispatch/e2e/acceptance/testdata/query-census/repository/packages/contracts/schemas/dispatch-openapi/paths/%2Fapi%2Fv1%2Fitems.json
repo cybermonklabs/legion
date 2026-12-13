@@ -1,0 +1,13 @@
+{
+  "get": {
+    "parameters": [
+      {
+        "name": "kind",
+        "in": "query",
+        "schema": { "type": "array", "items": { "type": "string" } }
+      },
+      { "name": "limit", "in": "query", "schema": { "type": "integer" } }
+    ],
+    "responses": { "200": { "description": "Fixture items" } }
+  }
+}

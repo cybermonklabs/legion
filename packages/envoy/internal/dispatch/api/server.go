@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -187,6 +188,14 @@ type Deps struct {
 	// verifier stays non-nil while its issuer is undiscovered, so such a bearer
 	// is answered 503 then, never taken for a personal token.
 	OIDC ServiceTokenVerifier
+	// ActionsTokens verifies a CI job's own GitHub Actions OIDC token (actionsTokenActor): GitHub's
+	// issuer and keys, an audience cmd/dispatch's resultsAudiences gives it (the canonical server
+	// URL and currently served origins, never former origins), and the token's expiry. A
+	// JWT-shaped bearer whose iss names its issuer, on any request but a /api/v2 one, is sent to it
+	// before the service-token verifier (credentialOf), and one it accepts is a results-only
+	// credential that carries the run (model.Credential.Actions). Nil is the deployment with no
+	// canonical URL or served origin, where such a bearer is answered as it always was.
+	ActionsTokens *oidc.LazyVerifier
 	// BrokerTokens decides a caller presenting an access token the secrets broker issued, under
 	// the DPoP scheme (brokerTokenActor); nil is a deployment with no broker, which has no such
 	// credential kind and answers a DPoP presentation exactly as it always has.
@@ -473,6 +482,10 @@ type DepsInput struct {
 	App           *auth.AppConfig
 	GitHubAPIBase string
 	OIDC          ServiceTokenVerifier
+	// ActionsTokens is the GitHub Actions token verifier; see Deps.ActionsTokens. cmd/dispatch
+	// builds it (actionsTokenVerifier), and a test builds one of a stand-in issuer
+	// (oidc.NewLazyVerifier of oidctest's URL).
+	ActionsTokens *oidc.LazyVerifier
 	// GitHubRate is the process's one count of its calls to GitHub, which the GitHub client
 	// counts on (githubapp.WithRateCounter) and the rate reading reports; nil counts none.
 	GitHubRate *githubrate.Counter
@@ -629,6 +642,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
 		ConflictWorker:           input.ConflictWorker,
 		OIDC:                     input.OIDC,
+		ActionsTokens:            input.ActionsTokens,
 		BrokerTokens:             input.BrokerTokens,
 		AgentStream:              input.AgentStream,
 		AgentPublisher:           input.AgentPublisher,
@@ -1310,6 +1324,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
 		handler = s.readV2Query(decoder, handler)
 	}
+	// Outside the query decoder and the parameter check, so a repeated one-value or
+	// undeclared key is refused before either reads its first value. asOfGate further
+	// out keeps its own refusal of as_of.
+	handler = s.refuseRepeatedQueryKeys(route, decoder, handler)
 	if len(route.OAuthScopes) > 0 {
 		// Ahead of the keyed layer and the project and session checks, so the row's own
 		// scopes are the first thing a request is held to once the limited-token gate outside it
@@ -1362,6 +1380,53 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.drainBeforeAnswer(route, handler)
 	}
 	return handler
+}
+
+// refuseRepeatedQueryKeys allows repeats only for this route's accepted list parameters.
+// The list is read once at mount, from the authoritative decoder query for decoded routes, or
+// from the legacy shape's AcceptedParams override or Params. Every other key is single-valued.
+func (s *server) refuseRepeatedQueryKeys(route apiRoute, decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
+	var lists []string
+	if decoder != nil {
+		for _, field := range decoder.query.fields {
+			if field.kind == queryList {
+				lists = append(lists, field.key)
+			}
+		}
+	} else {
+		shape := route.shape()
+		params := shape.Params
+		if shape.AcceptedParams != nil {
+			params = shape.AcceptedParams
+		}
+		if params != nil {
+			oneValue := oneValueQueryKeys(params)
+			for _, key := range queryKeysOf(params) {
+				if !slices.Contains(oneValue, key) {
+					lists = append(lists, key)
+				}
+			}
+		}
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !strings.ContainsRune(r.URL.RawQuery, '&') {
+			handler(w, r)
+			return
+		}
+		query := r.URL.Query()
+		var keys []string
+		for key, values := range query {
+			if len(values) > 1 && !slices.Contains(lists, key) {
+				keys = append(keys, key)
+			}
+		}
+		slices.Sort(keys)
+		if err := repeatedQueryKey(query, keys); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		handler(w, r)
+	}
 }
 
 // liveSocketPattern is the path of the live socket, which register mounts beside the table: the
@@ -1558,10 +1623,9 @@ func errorf(code apicode.Code, format string, args ...any) *apiError {
 }
 
 // parseQueryInt reads one query parameter as an integer within [min, max]. present is false
-// when the caller did not supply the parameter at all; a parameter repeated, not an integer, or
-// outside the bound is present with valid false. issue_page.go's parseIssuePage and search.go's
-// handler each format their own code and message around a false valid, since the two routes
-// disagree on them.
+// when the parameter is absent; a repeat, non-integer or out-of-range value is present with
+// valid false. Routed repeats are refused before this parser runs; the multiplicity check
+// remains as defensive validation. Each caller formats its own code for an unreadable single value.
 func parseQueryInt(query url.Values, field string, min, max int) (value int, present, valid bool) {
 	values, ok := query[field]
 	if !ok {
@@ -1577,15 +1641,12 @@ func parseQueryInt(query url.Values, field string, min, max int) (value int, pre
 // parseQueryBool reads one query parameter as true or false, as parseQueryInt reads one as an
 // integer: present is false when the request carried no value the route reads, and a value that
 // is neither "true" nor "false" is present with valid false, so each route writes its own code
-// and message around it. Four handlers read such a parameter, in three ways: search's
-// ?keywords_only= (GET /api/v1/search and GET /api/v1/search/results), the ?keywords_only= of GET
-// /api/v1/projects/{key}/related, the ?planned_or_rated= of GET /api/v1/projects/{key}/plans, and
-// the /api/v1 document lists' ?include_deleted= (includeDeletedQuery). Every reading is carried
-// here rather than one being changed to match another: trim cuts the value's surrounding
-// whitespace before it is read, which search does and the related, plans and document-list routes
-// do not; readFirst reads the parameter as url.Values.Get does - the first value, however many
-// were sent, and a blank one as no value at all - which the related and plans routes do where
-// search and the document-list routes refuse a repeated or a blank one.
+// and message around it. The route layer refuses a repeated scalar key before any handler runs.
+// trim cuts the value's surrounding whitespace before it is read, which search's ?keywords_only=
+// does and the other readers do not. readFirst keeps the related and plans routes' Get-style
+// reading of a blank value as no value; without it a blank value is refused, as search and the
+// document lists' ?include_deleted= (includeDeletedQuery) refuse it, and the defensive
+// multiplicity check stays.
 func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value, present, valid bool) {
 	values, ok := query[field]
 	if !ok {
@@ -1650,7 +1711,7 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 // before anything reads a token: RFC 9449 Section 7.2 refuses a DPoP-bound token presented under
 // any other scheme, so a broker-issued token reaches Dispatch under DPoP alone and a DPoP
 // presentation is never retried as another kind. Which credential a request presents is
-// credentialOf's to say, which the read-only gate reads too (resolvePersonalToken). Each branch
+// credentialOf's to say, which the limited-token gate reads too (resolveLimitableBearer). Each branch
 // names that caller on the request's access-log line (accesslog.Note), which costs the line what
 // the authentication already resolved and never a lookup of its own.
 func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
@@ -1672,6 +1733,8 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		// A credential that holds no scope, not the absence of one: the deployment's one
 		// shared token is nobody's, so it acts as no person.
 		return model.Actor{Credential: scopelessCredential}, false, nil
+	case credentialActionsToken:
+		return s.actionsTokenActor(r, token)
 	case credentialServiceToken:
 		return s.serviceTokenActor(r, token)
 	case credentialPersonalToken:
@@ -1713,8 +1776,14 @@ const (
 	credentialNoBearer
 	// credentialSharedToken is the deployment's shared agent token (DISPATCH_AGENT_TOKEN).
 	credentialSharedToken
-	// credentialServiceToken is a bearer shaped as a JWT, where Dispatch verifies service-account
-	// tokens (Deps.OIDC).
+	// credentialActionsToken is a bearer shaped as a JWT, on any request but a /api/v2 one, whose
+	// unverified iss names GitHub Actions' issuer, where Dispatch verifies a CI job's own GitHub
+	// Actions token (Deps.ActionsTokens). /api/v2 serves no results route, and the codes of the
+	// token's refusals are /api/v1's alone, so such a bearer of a /api/v2 request is answered as it
+	// always was, as a service token or a personal token.
+	credentialActionsToken
+	// credentialServiceToken is any other bearer shaped as a JWT, where Dispatch verifies
+	// service-account tokens (Deps.OIDC).
 	credentialServiceToken
 	// credentialPersonalToken is every other bearer, which only a personal token can be
 	// (personalTokenActor).
@@ -1723,11 +1792,14 @@ const (
 
 // credentialOf names the credential r presents, with the bearer token it carries where
 // optionalActor reads one, in the order optionalActor resolves them. It is the one place that
-// order is written: optionalActor resolves a request by it, and the read-only gate resolves a
-// personal token before the route does by it too (resolvePersonalToken), so the two cannot
-// disagree about which request presents one. It reads r's Authorization header and compares its
-// bearer with the shared token's values (auth.MatchesSharedAgentToken, which logs a value on its
-// way out), and asks no store, no sign-in and no verifier.
+// order is written: optionalActor resolves a request by it, and the limited-token gate resolves a
+// personal token and a GitHub Actions token before the route does by it too
+// (resolveLimitableBearer), so the two cannot disagree about which request presents one. It reads
+// r's Authorization header and compares its bearer with the shared token's values
+// (auth.MatchesSharedAgentToken, which logs a value on its way out), and asks no store, no
+// sign-in and no verifier: a JWT's unverified iss picks the GitHub Actions verifier
+// (oidc.LazyVerifier.Issues, which reads nothing of the issuer), and the verifier it picks checks
+// the issuer again with everything else.
 func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 	if _, presented := ciphertoken.Presented(r); presented {
 		return credentialBrokerToken, ""
@@ -1740,6 +1812,8 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 		return credentialNoBearer, ""
 	case auth.MatchesSharedAgentToken(r, token, s.deps.AgentTokens):
 		return credentialSharedToken, ""
+	case s.deps.ActionsTokens != nil && oidc.LooksLikeJWT(token) && requestAPIVersion(r) == apiV1 && s.deps.ActionsTokens.Issues(token):
+		return credentialActionsToken, token
 	case s.deps.OIDC != nil && oidc.LooksLikeJWT(token):
 		return credentialServiceToken, token
 	}
@@ -2057,20 +2131,23 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 //     the request's DPoP proof twice, and a proof is single use.
 //   - A personal token is decided nowhere before the handler, so the gate resolves it once
 //     through optionalActor and carries the result on the context, its error included, as
-//     decideBrokerToken carries its own (resolvePersonalToken). It knows a personal token by the
+//     decideBrokerToken carries its own (resolveLimitableBearer). It knows a personal token by the
 //     classifier optionalActor resolves by (credentialOf), so it resolves every request
 //     optionalActor would resolve as one. Every layer behind it then reads that result rather
 //     than looking the token up again, so a token that did not resolve is answered by the layer
 //     that answers it today, with the same refusal.
-//   - A cookie, the deployment's shared token and a service-account JWT are never read-only, so
+//   - A CI job's own GitHub Actions token, results-only wherever it verifies, is resolved there
+//     the same way, by the same classifier (credentialActionsToken), so it is held to the routes
+//     that state ResultsScope as a broker's results token is.
+//   - A cookie, the deployment's shared token and a service-account JWT are never limited, so
 //     the gate resolves none of them: a cookie request costs it a context read and a look at an
 //     Authorization header it does not carry, and the gate writes no people row.
 //
-// A route that states CallerIntrospection runs next for every caller once the personal token is
+// A route that states CallerIntrospection runs next for every caller once the limitable bearer is
 // resolved, so its handler sees the caller as any route does and answers with no cut. On every
-// other route, a caller whose credential is results-only, which only a broker-issued token's is, is
-// answered 403 RESULTS_ONLY_TOKEN on every route that does not state ResultsScope
-// (apiRoute.ResultsScope), and one whose credential is approve-only, likewise a broker-issued
+// other route, a caller whose credential is results-only, a broker's results token or a GitHub
+// Actions token, is answered 403 RESULTS_ONLY_TOKEN on every route that does not state
+// ResultsScope (apiRoute.ResultsScope), and one whose credential is approve-only, a broker-issued
 // token's alone, 403 APPROVE_ONLY_TOKEN on every route the approve list does not name
 // (apiRoute.ApproveOnly), GET /ws/live among them for both, and next does not run. Then a caller
 // whose credential is read-only (readOnlyCredential, which a results read reads the caller by too)
@@ -2084,7 +2161,7 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // In each case next does not run. Other requests run next: whoami and GET /api/v2/me name the
 // token's cut, a row of kind answers answers as of it (asOfGate), and the reads of several records
 // leave each member's route to answer it. The broker's verifier marks a credential as at most one
-// of these three kinds (ciphertoken.shapeOf).
+// of these three kinds (ciphertoken.shapeOf), and a GitHub Actions token is results-only alone.
 //
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
@@ -2105,7 +2182,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	refusesACut := name == liveSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
 	noPastAnswer := "; " + name + " holds no past answer"
 	return func(w http.ResponseWriter, r *http.Request) {
-		r = s.resolvePersonalToken(r)
+		r = s.resolveLimitableBearer(r)
 		if route.CallerIntrospection {
 			next(w, r)
 			return
@@ -2151,11 +2228,14 @@ func writeCredentialNeedsBrowser(w http.ResponseWriter, r *http.Request) {
 		"this request presents a box sign-in token with approve; sign in to Dispatch in a browser to use this credential route")
 }
 
-// resultsOnlyRequest reports whether decideBrokerToken resolved r's caller to a results
-// credential (model.Credential.ResultsOnly), read as approveOnlyRequest reads an approve-only
-// one. The limited-token gate admits such a caller on routes that state ResultsScope or
-// CallerIntrospection (refuseLimitedToken). On a results write, the project check holds it to
-// the one project its run writes the results of (withinProjectScope).
+// resultsOnlyRequest reports whether decideBrokerToken, or the limited-token gate for a GitHub
+// Actions token (resolveLimitableBearer), resolved r's caller to a results credential
+// (model.Credential.ResultsOnly), read as approveOnlyRequest reads an approve-only one. The
+// limited-token gate admits such a caller on routes that state ResultsScope, and a broker's
+// results token on routes that state CallerIntrospection too (refuseLimitedToken): Dispatch reads
+// a GitHub Actions token only on /api/v1 (credentialOf), where no route states
+// CallerIntrospection. On a results write, the project check holds it to the one project its run
+// writes the results of (withinProjectScope).
 func resultsOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.ResultsOnly
@@ -2210,28 +2290,31 @@ func cutText(cut time.Time) string {
 	return cut.UTC().Format(time.RFC3339Nano)
 }
 
-// resolvePersonalToken is r with its personal token resolved through optionalActor and carried on
-// its context (resolvedCallerKey), its refusal included, where nothing has decided r's caller yet,
-// the server has a store, and r presents a personal token as optionalActor reads it
-// (credentialOf); any other r is answered as it is. optionalActor answers a later call with what
-// this carried, so the token is looked up once a request, as a DPoP proof is presented once. A
-// server with no store holds no personal token, so it resolves none here, and a row that takes no
-// credential answers as it did before the gate rather than reach for a store it lacks.
+// resolveLimitableBearer is r with its bearer resolved through optionalActor and carried on its
+// context (resolvedCallerKey), its refusal included, where nothing has decided r's caller yet and
+// r presents, as optionalActor reads it (credentialOf), a GitHub Actions token, or a personal
+// token on a server that has a store; any other r is answered as it is. optionalActor answers a
+// later call with what this carried, so the token is looked up or verified once a request, as a
+// DPoP proof is presented once. A server with no store holds no personal token, so it resolves
+// none here, and a row that takes no credential answers as it did before the gate rather than
+// reach for a store it lacks.
 //
 // It resolves no other credential, though optionalActor would resolve any: none other can be
-// read-only and undecided here, and resolving one would change the rows that take no credential
+// limited and undecided here, and resolving one would change the rows that take no credential
 // (GET /api/v1, GET /api/v1/schema/blocks, GET /api/v2, GET /api/v2/block-schema), which never
 // resolve their caller. A sign-in is read from the store, and some sign-ins record their person
 // (Deps.Identity); the shared token and a service-account token name their caller on the
-// access-log line, and the second is verified.
-func (s *server) resolvePersonalToken(r *http.Request) *http.Request {
-	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided || s.deps.Store == nil {
+// access-log line, and the second is verified. A GitHub Actions token, like a broker's results
+// token, is refused those rows too, since it is results-only.
+func (s *server) resolveLimitableBearer(r *http.Request) *http.Request {
+	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided {
 		return r
 	}
-	if presented, _ := s.credentialOf(r); presented != credentialPersonalToken {
-		return r
+	switch presented, _ := s.credentialOf(r); {
+	case presented == credentialActionsToken, presented == credentialPersonalToken && s.deps.Store != nil:
+		return s.withResolvedCaller(r)
 	}
-	return s.withResolvedCaller(r)
+	return r
 }
 
 // withResolvedCaller is r carrying its caller as optionalActor resolves it, its refusal included
@@ -2263,10 +2346,11 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // A row whose query the decoder reads (apiRoute.decoded: a /api/v2 row outside the INFRA-979
 // tree) declares its query keys, and as_of is none of them: /api/v2 stands at main's freeze,
 // which answered no read at a past time (dispatch://INFRA-4071/spec R2). So the layer reads no
-// as_of of such a row's query, and the decoder refuses one 400 QUERY_KEY_UNKNOWN as it refuses
-// every key the row does not declare (R4); both mounts of the read of several records
-// (asOfMemberReads) are such rows, at /api/v1 as at /api/v2. For every other caller on every
-// other row:
+// as_of of such a row's query. The decoder refuses an as_of named once 400 QUERY_KEY_UNKNOWN, as
+// it refuses every key the row does not declare (R4), and refuseRepeatedQueryKeys, outside the
+// decoder, refuses one named more than once 400 INVALID_QUERY. Both mounts of the read of several
+// records (asOfMemberReads) are such rows, at /api/v1 as at /api/v2. For every other caller on
+// every other row:
 //
 //   - A request sends as_of when a pair of its query names as_of: the pair's key, as sent or
 //     decoded, is as_of. That holds for a pair that url.ParseQuery cannot decode, which it and
@@ -2293,7 +2377,7 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 //     no cut on the context, where nothing has resolved it yet: a resolution can write the
 //     caller's own bookkeeping (the people row a sign-in records, a membership's confirmation),
 //     which is no write of the read. It carries the result on the context, its refusal included
-//     (resolvedCallerKey), as resolvePersonalToken does, and every layer behind it and the
+//     (resolvedCallerKey), as resolveLimitableBearer does, and every layer behind it and the
 //     handler read that result (optionalActor).
 func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern

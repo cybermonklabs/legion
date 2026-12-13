@@ -14,7 +14,9 @@ go_library(
         "bootreads.go",
         "capabilities.go",
         "catch_up_pacing.go",
+        "check_states_catchup.go",
         "claim_release.go",
+        "claim_role.go",
         "conflict_confirm.go",
         "conflict_notice.go",
         "controller.go",
@@ -69,6 +71,7 @@ go_library(
         "paneuserprobe.go",
         "parked_decision.go",
         "pause.go",
+        "plan_role_prompt.go",
         "podkeep.go",
         "podreplace.go",
         "podupdate.go",
@@ -330,6 +333,7 @@ go_test(
         "catch_up_settling_test.go",
         "catchup_duplicate_bus_test.go",
         "changes_request_delivery_test.go",
+        "check_states_catchup_test.go",
         "check_wake_test.go",
         "child_adoption_live_test.go",
         "child_architect_backlog_test.go",
@@ -364,6 +368,8 @@ go_test(
         "commit_outcome_test.go",
         "comparison_rows_test.go",
         "completion_record_snapshot_test.go",
+        "composed_workflows_capture_test.go",
+        "composed_workflows_live_test.go",
         "confirmation_tell_failure_test.go",
         "conflict_after_review_live_test.go",
         "conflict_live_test.go",
@@ -741,6 +747,11 @@ go_test(
         "plan_readmission_test.go",
         "plan_record_publish_test.go",
         "plan_restart_test.go",
+        "plan_role_app_test.go",
+        "plan_role_experiment_test.go",
+        "plan_role_prompt_test.go",
+        "plan_roles_live_test.go",
+        "plan_roles_test.go",
         "plan_second_group_test.go",
         "plugin_test.go",
         "pod_end_fact_test.go",
@@ -765,6 +776,7 @@ go_test(
         "podupdate_ownership_test.go",
         "podupdate_pause_live_test.go",
         "podupdate_pause_names_test.go",
+        "podupdate_plan_role_wait_test.go",
         "podupdate_podless_test.go",
         "podupdate_read_bound_test.go",
         "podupdate_ready_task_test.go",
@@ -936,6 +948,8 @@ go_test(
         "slots_reading_recovery_lifetime_test.go",
         "specs_review_test.go",
         "specs_test.go",
+        "stale_plugin_boot_test.go",
+        "stale_plugin_read_test.go",
         "stale_task_after_stop_test.go",
         "stall_stopped_test.go",
         "stallbackstop_test.go",
@@ -1208,6 +1222,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[1]),
+    ],
+)
+
+# The check-states job's race unit (daemon-go/check-states-race): the two catch-up tests a check
+# names that job for, under one name at every head. daemon_group2_test runs them too.
+# keep
+go_test_part(
+    name = "daemon_check_states_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed",
+            "TestTheCheckStatesCatchUpResumesPageByPage",
+        ]),
     ],
 )
 
