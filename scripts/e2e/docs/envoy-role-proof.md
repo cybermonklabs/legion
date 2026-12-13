@@ -99,10 +99,12 @@ A test reaches real NATS when it, or a helper it reaches, refers to `testnats.St
 
 ### clock
 
-A test that runs under `testing/synctest` and reaches a socket is a finding: a socket deadline test uses `clocktest.Fake`.
-A test runs under `testing/synctest` when it, or a helper it reaches, calls `synctest.Test` or `synctest.Run`, or a function of another package whose own body does, such as `testwait.Bubble`.
+A socket reached from a `testing/synctest` bubble's callback is a finding: a socket deadline test uses `clocktest.Fake`.
+The walk starts at the callback of `synctest.Test` or `synctest.Run` and follows its helpers, rather than combining a test's socket setup outside the bubble with its use of synctest.
+It also follows function parameters forwarded into a bubble by a helper, including `testwait.Bubble`; a wrapper's separate setup callback stays outside the bubble.
 It reaches a socket through `net.Dial*` and `net.Listen*`, `httptest.NewServer`, `NewTLSServer` and `NewUnstartedServer`, `http.Get`, `Post`, `Head`, `PostForm` and `ListenAndServe`, `http.DefaultClient`'s requests, and the requests and dials of an `http.Client`, `net.Dialer`, `net.ListenConfig`, `http.Server` or `http.Transport` that the same function builds.
 The inventory records each test's `clocktest.Fake` too: a reference to `clocktest.New`, `clocktest.Held` or `clocktest.Fake`.
+Each test keeps its whole-test `socket` and `synctest` evidence, and `synctest_socket` names the socket evidence reached from bubble callbacks that the clock row judges.
 
 ### engine
 
