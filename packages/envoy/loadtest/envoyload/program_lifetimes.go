@@ -1,10 +1,10 @@
 package envoyload
 
 // program_lifetimes.go is the map of every measured connection to its program generation (H10A;
-// COUNTERS.md, "Sources and lifetimes"). Each measured process generation has a NATS user of its
-// own and an inbox prefix of its own on every one of its connections, set before its first
-// request, so a request's reply subject and a connection's user each name one generation: the
-// request tap (taps.go) and the reply view (reply_tap.go) attribute by prefix, the denial
+// COUNTERS.md, "Sources and lifetimes"). Each measured process generation has registered NATS users
+// and inbox prefixes on every one of its connections, set before its first request. Each reply
+// subject and connection user names one generation. The request tap (taps.go) and reply view
+// (reply_tap.go) attribute by prefix, the denial
 // collector (denial_logs.go, AttributeDenials) by user, and a /connz?subs=1&auth=true read names
 // the generation of a connection that subscribes an inbox no prefix names. The harness's own
 // observers have users and prefixes of their own, and never absorb a program's connection or
@@ -55,24 +55,25 @@ func (l ServedLifetime) ID() string {
 
 // ProgramLifetime is one measured process generation and every identity its connections carry:
 // its program and generation ordinal (the ProgramGeneration AttributeDenials gives a denial), its
-// machine id, its instance id, its NATS user, the inbox prefixes its connections set
-// (ENVOY_INBOX_PREFIX, DISPATCH_NATS_INBOX_PREFIX, or the edge's natsgrant.EdgeInboxPrefix it
-// actually used), the connection names the servers saw from it, Started, the harness's host clock
-// read just before it started the process (host_before), and Lifetime, the lifetime it serves on
-// /metrics, nil until the harness has read it.
+// machine id, its instance id, its main NATS user and those of its other clients, the inbox prefixes
+// its connections set (ENVOY_INBOX_PREFIX, DISPATCH_NATS_INBOX_PREFIX, the operation client's prefix,
+// or the edge's natsgrant.EdgeInboxPrefix it actually used), the connection names the servers saw
+// from it, Started, the harness's host clock read just before it started the process (host_before),
+// and Lifetime, the lifetime it serves on /metrics, nil until the harness has read it.
 type ProgramLifetime struct {
 	ProgramGeneration
-	MachineID       string
-	InstanceID      string
-	NATSUser        string
-	InboxPrefixes   []string
-	ConnectionNames []string
-	Started         time.Time
-	Lifetime        *ServedLifetime
+	MachineID           string
+	InstanceID          string
+	NATSUser            string
+	AdditionalNATSUsers []string
+	InboxPrefixes       []string
+	ConnectionNames     []string
+	Started             time.Time
+	Lifetime            *ServedLifetime
 }
 
-// HarnessObserverIdentity is one of the harness's own observers: a name, a NATS user and the
-// inbox prefixes of its connections, none shared with a program generation.
+// HarnessObserverIdentity is a harness identity, including its driver and census reader: a name,
+// a NATS user and the inbox prefixes of its connections, none overlapping a program generation's.
 type HarnessObserverIdentity struct {
 	Name          string
 	NATSUser      string
@@ -138,7 +139,8 @@ type prefixOwner struct {
 // NewProgramLifetimes checks generations and observers and makes their map. Every generation
 // needs a program, an instance id of one word (authInstanceID) and unique, a program and
 // generation ordinal unique, a NATS user and at least one inbox prefix; every observer a name, a
-// user and a prefix. No user and no prefix is held twice, by generations or observers. A prefix
+// user and a prefix. No user and no prefix is held twice, by generations or observers. An
+// observer's prefix neither contains a generation's prefix nor lies inside one. A prefix
 // is literal tokens: neither empty nor ending in a dot, with no wildcard and no space, since a
 // reply belongs to prefix P when it begins with P and a dot. A served lifetime needs its start,
 // the host reading before the process started (Started) at or before that start, and an id no
@@ -161,7 +163,7 @@ func NewProgramLifetimes(generations []ProgramLifetime, observers []HarnessObser
 		}
 		return "observer " + m.observers[o.observer].Name
 	}
-	claim := func(who string, o prefixOwner, user string, prefixes []string) {
+	claimUser := func(who string, o prefixOwner, user string) {
 		if user == "" {
 			fail("%s has no NATS user", who)
 		} else if other, held := m.byUser[user]; held {
@@ -169,6 +171,9 @@ func NewProgramLifetimes(generations []ProgramLifetime, observers []HarnessObser
 		} else {
 			m.byUser[user] = o
 		}
+	}
+	claim := func(who string, o prefixOwner, user string, prefixes []string) {
+		claimUser(who, o, user)
 		if len(prefixes) == 0 {
 			fail("%s has no inbox prefix", who)
 		}
@@ -189,6 +194,7 @@ func NewProgramLifetimes(generations []ProgramLifetime, observers []HarnessObser
 	ordinals := map[ProgramGeneration]string{}
 	lifetimes := map[string]string{}
 	for i, g := range generations {
+		g.AdditionalNATSUsers = slices.Clone(g.AdditionalNATSUsers)
 		g.InboxPrefixes = slices.Clone(g.InboxPrefixes)
 		g.ConnectionNames = slices.Clone(g.ConnectionNames)
 		if g.Lifetime != nil {
@@ -212,6 +218,13 @@ func NewProgramLifetimes(generations []ProgramLifetime, observers []HarnessObser
 			ordinals[g.ProgramGeneration] = g.InstanceID
 		}
 		claim(who, prefixOwner{generation: i, observer: -1}, g.NATSUser, g.InboxPrefixes)
+		for _, user := range g.AdditionalNATSUsers {
+			if user == "" {
+				fail("%s has an empty NATS user for an auxiliary client", who)
+				continue
+			}
+			claimUser(who, prefixOwner{generation: i, observer: -1}, user)
+		}
 		if g.Lifetime == nil {
 			continue
 		}
@@ -239,6 +252,15 @@ func NewProgramLifetimes(generations []ProgramLifetime, observers []HarnessObser
 		}
 		names[o.Name] = true
 		claim(who, prefixOwner{generation: -1, observer: i}, o.NATSUser, o.InboxPrefixes)
+		for _, prefix := range o.InboxPrefixes {
+			for _, g := range m.generations {
+				for _, generationPrefix := range g.InboxPrefixes {
+					if strings.HasPrefix(prefix, generationPrefix+".") || strings.HasPrefix(generationPrefix, prefix+".") {
+						fail("%s's inbox prefix %q and generation %q's inbox prefix %q lie one inside the other", who, prefix, g.InstanceID, generationPrefix)
+					}
+				}
+			}
+		}
 	}
 	if len(problems) > 0 {
 		return nil, fmt.Errorf("envoyload: the program lifetime map: %w", errors.Join(problems...))
@@ -282,6 +304,7 @@ func (m *ProgramLifetimes) Observers() []HarnessObserverIdentity {
 // generation is generation i, detached from the map.
 func (m *ProgramLifetimes) generation(i int) ProgramLifetime {
 	g := m.generations[i]
+	g.AdditionalNATSUsers = slices.Clone(g.AdditionalNATSUsers)
 	g.InboxPrefixes = slices.Clone(g.InboxPrefixes)
 	g.ConnectionNames = slices.Clone(g.ConnectionNames)
 	if g.Lifetime != nil {
@@ -339,12 +362,14 @@ func (m *ProgramLifetimes) ByUser(user string) (ProgramLifetime, bool) {
 	return m.generation(owner.generation), true
 }
 
-// DenialPrograms is each generation's program and ordinal by its NATS user, the map
-// AttributeDenials takes.
+// DenialPrograms maps every generation's primary and auxiliary users to its program and ordinal
+// for AttributeDenials.
 func (m *ProgramLifetimes) DenialPrograms() map[string]ProgramGeneration {
-	out := make(map[string]ProgramGeneration, len(m.generations))
-	for _, g := range m.generations {
-		out[g.NATSUser] = g.ProgramGeneration
+	out := make(map[string]ProgramGeneration, len(m.byUser))
+	for user, owner := range m.byUser {
+		if owner.generation >= 0 {
+			out[user] = m.generations[owner.generation].ProgramGeneration
+		}
 	}
 	return out
 }
@@ -391,6 +416,21 @@ func (m *ProgramLifetimes) subscriberOf(inbox string, reads []ConnzRead) (int, O
 	case len(problems) > 0:
 		return -1, ObservedConnection{}, fmt.Errorf("the inbox %s: %s", inbox, strings.Join(problems, "; "))
 	case len(generations) == 0:
+		var observers []string
+		for _, read := range reads {
+			for _, c := range read.Connections {
+				owner, held := m.byUser[c.AuthorizedUser]
+				if held && owner.observer >= 0 && c.subscribes(inbox) {
+					label := fmt.Sprintf("server %s connection cid %d (%q)", read.ServerID, c.CID, c.Name)
+					if !slices.Contains(observers, label) {
+						observers = append(observers, label)
+					}
+				}
+			}
+		}
+		if len(observers) > 0 {
+			return -1, ObservedConnection{}, fmt.Errorf("no connection of a program generation subscribes the inbox %s. Only harness observer connections subscribe: %s. A harness request needs its registered inbox prefix", inbox, strings.Join(observers, "; "))
+		}
 		return -1, ObservedConnection{}, fmt.Errorf("no connection of a program generation subscribes the inbox %s", inbox)
 	case len(generations) > 1:
 		names := make([]string, len(generations))

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,36 +18,37 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram runs the request tap (the one jsapitap
-// core) and the reply view on a server whose users are a listener generation's, a Dispatch
-// generation's and the harness's own, started before any of the programs connects. The listener
-// asks the account's information and Dispatch a CONSUMER.NAMES page under their own prefixes, and
-// Dispatch a STREAM.INFO with a reply inbox no prefix names, which its own connection subscribes.
-// Each request is its generation's: the inbox no prefix names by the connection a /connz?subs=1&
-// auth=true read shows subscribing it, the NAMES page as an ordinary request of its program. The
-// harness's own stream create stays the harness's. Every generation is kept, envoy-mcp's with no
-// request and no connection, and every connection the read lists. Each answer the view takes on a
-// generation's prefix joins its request. A request whose inbox no prefix names and no
-// generation's connection subscribes, or only the harness's, is rejected by its reply's prefix.
-// The spike's raw captures keep the reply subject of each $JS.API copy (api-copies.wire), and its
-// /connz reads give the raw requester's inbox to its generation only with its user (auth=true).
 func TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram(t *testing.T) {
 	t.Parallel()
 	harnessSeed, harnessUser := testnats.User(t)
 	listenerSeed, listenerUser := testnats.User(t)
 	dispatchSeed, dispatchUser := testnats.User(t)
+	adminSeed, adminUser := testnats.User(t)
+	censusSeed, censusUser := testnats.User(t)
+	operationSeed, operationUser := testnats.User(t)
+	nestedOperationSeed, nestedOperationUser := testnats.User(t)
+	_, nestedUser := testnats.User(t)
 	_, mcpUser := testnats.User(t)
 	all := []string{">"}
 	server, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: harnessUser, Publish: all, Subscribe: all},
 		testnats.StaticUser{NKey: listenerUser, Publish: all, Subscribe: all},
 		testnats.StaticUser{NKey: dispatchUser, Publish: all, Subscribe: all},
+		testnats.StaticUser{NKey: adminUser, Publish: all, Subscribe: all},
+		testnats.StaticUser{NKey: censusUser, Publish: all, Subscribe: all},
+		testnats.StaticUser{NKey: operationUser, Publish: all, Subscribe: all},
+		testnats.StaticUser{NKey: nestedOperationUser, Publish: all, Subscribe: all},
 	), []string{"-js"}, false)
 	lifetimes, err := NewProgramLifetimes([]ProgramLifetime{
-		{ProgramGeneration: ProgramGeneration{Program: ProgramListener}, MachineID: "m-taps", InstanceID: "l0.g0", NATSUser: listenerUser, InboxPrefixes: []string{"_INBOX.l0g0"}, ConnectionNames: []string{"envoy-listener l0.g0"}},
+		{ProgramGeneration: ProgramGeneration{Program: ProgramListener}, MachineID: "m-taps", InstanceID: "l0.g0", NATSUser: listenerUser, AdditionalNATSUsers: []string{operationUser}, InboxPrefixes: []string{"_INBOX.l0g0", "_OPERATION.l0.g0"}, ConnectionNames: []string{"envoy-listener l0.g0"}},
+		{ProgramGeneration: ProgramGeneration{Program: ProgramListener, Generation: 1}, MachineID: "m-taps", InstanceID: "l0.g0.b", NATSUser: nestedUser, AdditionalNATSUsers: []string{nestedOperationUser}, InboxPrefixes: []string{"_INBOX.l0g0b", "_OPERATION.l0.g0.b"}, ConnectionNames: []string{"envoy-listener l0.g0.b"}},
 		{ProgramGeneration: ProgramGeneration{Program: ProgramDispatch}, MachineID: "m-taps", InstanceID: "d0.g0", NATSUser: dispatchUser, InboxPrefixes: []string{"_INBOX.d0g0"}, ConnectionNames: []string{"envoy-dispatch d0.g0"}},
 		{ProgramGeneration: ProgramGeneration{Program: "envoy-mcp"}, InstanceID: "m0.g0", NATSUser: mcpUser, InboxPrefixes: []string{"_INBOX.m0g0"}, ConnectionNames: []string{"envoy-mcp m0.g0"}},
-	}, []HarnessObserverIdentity{{Name: "harness", NATSUser: harnessUser, InboxPrefixes: []string{"_INBOX.harness"}}})
+	}, []HarnessObserverIdentity{
+		{Name: "harness", NATSUser: harnessUser, InboxPrefixes: []string{"_INBOX.harness"}},
+		{Name: "harness-admin", NATSUser: adminUser, InboxPrefixes: []string{"_INBOX.admin"}},
+		{Name: "harness-census", NATSUser: censusUser, InboxPrefixes: []string{"_INBOX.census"}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +77,17 @@ func TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram(t *testing.T) {
 	requireNoAPIError(t, "the harness's stream create", created, err)
 	listener := tapClient(t, uri, listenerSeed, "envoy-listener l0.g0", "_INBOX.l0g0")
 	dispatch := tapClient(t, uri, dispatchSeed, "envoy-dispatch d0.g0", "_INBOX.d0g0")
+	admin := tapClient(t, uri, adminSeed, "harness-admin", "_INBOX.admin")
+	for _, c := range []*nats.Conn{harness, admin} {
+		wide, err := c.SubscribeSync("elsewhere.>")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = wide.Unsubscribe() })
+		if err := c.FlushWithContext(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
 	info, err := listener.RequestWithContext(ctx, "$JS.API.INFO", nil)
 	requireNoAPIError(t, "the listener's account info", info, err)
 	names, err := dispatch.RequestWithContext(ctx, "$JS.API.CONSUMER.NAMES.TAPS", []byte(`{"offset":0}`))
@@ -88,13 +101,28 @@ func TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram(t *testing.T) {
 	}
 	streamInfo, err := elsewhere.NextMsgWithContext(ctx)
 	requireNoAPIError(t, "Dispatch's stream info on an inbox no prefix names", streamInfo, err)
+	adminInfo, err := admin.RequestWithContext(ctx, "$JS.API.STREAM.INFO.TAPS", nil)
+	requireNoAPIError(t, "the admin connection's stream info", adminInfo, err)
+	census := tapClient(t, uri, censusSeed, "harness-census", "_INBOX.census")
+	censusInfo, err := census.RequestWithContext(ctx, "$JS.API.STREAM.INFO.TAPS", nil)
+	requireNoAPIError(t, "the census reader's stream info", censusInfo, err)
+	census.Close()
+	for _, client := range []struct{ seed, prefix string }{{operationSeed, "_OPERATION.l0.g0"}, {nestedOperationSeed, "_OPERATION.l0.g0.b"}} {
+		operation := tapClient(t, uri, client.seed, "operation "+client.prefix, client.prefix)
+		answer, err := operation.RequestWithContext(ctx, "$JS.API.STREAM.INFO.TAPS", nil)
+		requireNoAPIError(t, "the operation client's stream info under "+client.prefix, answer, err)
+	}
 	if err := requests.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := replies.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	obs, err := requests.Observe([]ConnzRead{readConnz(t, server.MonitorURL())})
+	read := testwait.Until(t, "a /connz read that no longer lists the closed census reader", func() (ConnzRead, bool) {
+		read := readConnz(t, server.MonitorURL())
+		return read, !slices.ContainsFunc(read.Connections, func(c ConnzConnection) bool { return c.Name == "harness-census" })
+	})
+	obs, err := requests.Observe([]ConnzRead{read})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,10 +131,10 @@ func TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram(t *testing.T) {
 	for _, g := range obs.Generations {
 		generations = append(generations, g.InstanceID)
 	}
-	if want := []string{"l0.g0", "d0.g0", "m0.g0"}; !reflect.DeepEqual(generations, want) {
+	if want := []string{"l0.g0", "l0.g0.b", "d0.g0", "m0.g0"}; !reflect.DeepEqual(generations, want) {
 		t.Errorf("the observation keeps generations %v, want %v", generations, want)
 	}
-	if want := map[string]int{"l0.g0": 1, "d0.g0": 2, "m0.g0": 0}; !reflect.DeepEqual(obs.Q(), want) {
+	if want := map[string]int{"l0.g0": 2, "l0.g0.b": 1, "d0.g0": 2, "m0.g0": 0}; !reflect.DeepEqual(obs.Q(), want) {
 		t.Errorf("Q = %v, want %v", obs.Q(), want)
 	}
 	type row struct {
@@ -119,28 +147,46 @@ func TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram(t *testing.T) {
 	}
 	want := []row{
 		{"l0.g0", "$JS.API.INFO", "INFO", "_INBOX.l0g0", AttributedByPrefix},
+		{"l0.g0", "$JS.API.STREAM.INFO.TAPS", "STREAM.INFO", "_OPERATION.l0.g0", AttributedByPrefix},
+		{"l0.g0.b", "$JS.API.STREAM.INFO.TAPS", "STREAM.INFO", "_OPERATION.l0.g0.b", AttributedByPrefix},
 		{"d0.g0", "$JS.API.CONSUMER.NAMES.TAPS", "CONSUMER.NAMES", "_INBOX.d0g0", AttributedByPrefix},
 		{"d0.g0", "$JS.API.STREAM.INFO.TAPS", "STREAM.INFO", "", AttributedBySubscriber},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the requests are\n%+v\nwant\n%+v", got, want)
 	}
-	for _, r := range obs.Requests[:2] {
+	for _, r := range obs.Requests[:4] {
 		if !strings.HasPrefix(r.Reply, r.Prefix+".") || r.Subscriber != nil {
 			t.Errorf("%s keeps reply %q and subscriber %+v, want a reply under %s and no subscriber", r.Subject, r.Reply, r.Subscriber, r.Prefix)
 		}
 	}
-	if s := obs.Requests[2].Subscriber; obs.Requests[2].Reply != "elsewhere.d0g0" || s == nil || s.Name != "envoy-dispatch d0.g0" || s.AuthorizedUser != dispatchUser || s.ServerID == "" {
-		t.Errorf("the request on the inbox no prefix names keeps reply %q and subscriber %+v, want elsewhere.d0g0 and Dispatch's connection with its user and server", obs.Requests[2].Reply, s)
+	if s := obs.Requests[4].Subscriber; obs.Requests[4].Reply != "elsewhere.d0g0" || s == nil || s.Name != "envoy-dispatch d0.g0" || s.AuthorizedUser != dispatchUser || s.ServerID == "" {
+		t.Errorf("the request on the inbox no prefix names keeps reply %q and subscriber %+v, want elsewhere.d0g0 and Dispatch's connection with its user and server", obs.Requests[4].Reply, s)
 	}
-	if len(obs.ObserverRequests) != 1 || obs.ObserverRequests[0].Observer != "harness" || obs.ObserverRequests[0].Subject != "$JS.API.STREAM.CREATE.TAPS" || obs.ObserverRequests[0].InstanceID != "" {
-		t.Errorf("the observer requests are %+v, want the harness's stream create alone", obs.ObserverRequests)
+	type ownRow struct {
+		observer, subject, prefix string
+		by                        RequestAttribution
+	}
+	var own []ownRow
+	for _, r := range obs.ObserverRequests {
+		if r.InstanceID != "" || r.Subscriber != nil {
+			t.Errorf("the harness's request %s names generation %q and subscriber %+v, want neither", r.Subject, r.InstanceID, r.Subscriber)
+		}
+		own = append(own, ownRow{r.Observer, r.Subject, r.Prefix, r.Attribution})
+	}
+	wantOwn := []ownRow{
+		{"harness", "$JS.API.STREAM.CREATE.TAPS", "_INBOX.harness", AttributedByPrefix},
+		{"harness-admin", "$JS.API.STREAM.INFO.TAPS", "_INBOX.admin", AttributedByPrefix},
+		{"harness-census", "$JS.API.STREAM.INFO.TAPS", "_INBOX.census", AttributedByPrefix},
+	}
+	if !reflect.DeepEqual(own, wantOwn) {
+		t.Errorf("the harness's requests are\n%+v\nwant\n%+v", own, wantOwn)
 	}
 	users := map[string]string{}
 	for _, c := range obs.Connections {
 		users[c.Name] = c.AuthorizedUser
 	}
-	for name, user := range map[string]string{"harness": harnessUser, "envoy-listener l0.g0": listenerUser, "envoy-dispatch d0.g0": dispatchUser} {
+	for name, user := range map[string]string{"harness": harnessUser, "harness-admin": adminUser, "envoy-listener l0.g0": listenerUser, "envoy-dispatch d0.g0": dispatchUser} {
 		if users[name] != user {
 			t.Errorf("the observation keeps connection %q with user %q, want %q (kept: %v)", name, users[name], user, users)
 		}
@@ -156,6 +202,8 @@ func TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram(t *testing.T) {
 	}
 	wantP := map[ReplyCodeKey]int{
 		{InstanceID: "l0.g0", Family: "INFO", Code: "none", Provenance: ReplyJSONBody}:           1,
+		{InstanceID: "l0.g0", Family: "STREAM.INFO", Code: "none", Provenance: ReplyJSONBody}:    1,
+		{InstanceID: "l0.g0.b", Family: "STREAM.INFO", Code: "none", Provenance: ReplyJSONBody}:  1,
 		{InstanceID: "d0.g0", Family: "CONSUMER.NAMES", Code: "none", Provenance: ReplyJSONBody}: 1,
 	}
 	if !reflect.DeepEqual(view.P, wantP) {
@@ -165,30 +213,46 @@ func TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram(t *testing.T) {
 		t.Errorf("the view kept %d messages apart, want none: the taps publish nothing, and no program pulled", len(view.Excluded))
 	}
 
-	// A request whose inbox no prefix names and nothing subscribes, and one whose inbox only the
-	// harness's own connection subscribes.
-	harnessOnly, err := harness.SubscribeSync("harness.only")
-	if err != nil {
-		t.Fatal(err)
+	for _, sub := range []struct {
+		conn    *nats.Conn
+		subject string
+	}{{harness, "harness.only"}, {admin, "_INBOX.default.reply"}} {
+		s, err := sub.conn.SubscribeSync(sub.subject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Unsubscribe() })
+		if err := sub.conn.FlushWithContext(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
-	t.Cleanup(func() { _ = harnessOnly.Unsubscribe() })
-	if err := harness.FlushWithContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, reply := range []string{"nobody.listens", "harness.only"} {
+	for _, reply := range []string{"nobody.listens", "harness.only", "elsewhere.gone"} {
 		if err := listener.PublishRequest("$JS.API.INFO", reply, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := listener.FlushWithContext(ctx); err != nil {
+	if err := admin.PublishRequest("$JS.API.INFO", "_INBOX.default.reply", nil); err != nil {
 		t.Fatal(err)
+	}
+	for _, c := range []*nats.Conn{listener, admin} {
+		if err := c.FlushWithContext(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := requests.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
 	_, err = requests.Observe([]ConnzRead{readConnz(t, server.MonitorURL())})
-	if !errors.Is(err, ErrRequestUnattributed) || !strings.Contains(err.Error(), `reply prefix "nobody"`) || !strings.Contains(err.Error(), `reply prefix "harness"`) {
-		t.Errorf("the requests on inboxes no generation subscribes read as %v, want each rejected by its reply's prefix", err)
+	if !errors.Is(err, ErrRequestUnattributed) {
+		t.Fatalf("the requests on inboxes no generation subscribes read as %v, want each rejected", err)
+	}
+	for _, prefix := range []string{"nobody", "harness", "elsewhere", "_INBOX.default"} {
+		if !strings.Contains(err.Error(), `reply prefix "`+prefix+`"`) {
+			t.Errorf("the request on an inbox under %s was not rejected by its reply's prefix: %v", prefix, err)
+		}
+	}
+	if !strings.Contains(err.Error(), `("harness-admin")`) {
+		t.Errorf("the rejection of the inbox only the admin connection subscribes names no harness connection: %v", err)
 	}
 
 	for n := range tapServers {
@@ -250,13 +314,17 @@ func TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram(t *testing.T) {
 		t.Errorf("with capture-audit unregistered the inbox resolved with %v, want its connection, which subscribes >, rejected", err)
 	}
 
-	// The map gives a reply to the longest prefix it begins with and a dot, and a user to its
-	// generation; an observer's user is no generation's.
 	if g, ok := lifetimes.ByUser(dispatchUser); !ok || g.InstanceID != "d0.g0" {
 		t.Errorf("Dispatch's user belongs to %q, %v, want d0.g0", g.InstanceID, ok)
 	}
 	if g, ok := lifetimes.ByUser(harnessUser); ok {
 		t.Errorf("the harness's user belongs to generation %q, want none", g.InstanceID)
+	}
+	if g, ok := lifetimes.ByUser(nestedOperationUser); !ok || g.InstanceID != "l0.g0.b" {
+		t.Errorf("l0.g0.b's operation user belongs to %q, %v, want l0.g0.b", g.InstanceID, ok)
+	}
+	if got, want := lifetimes.DenialPrograms()[operationUser], (ProgramGeneration{Program: ProgramListener}); got != want {
+		t.Errorf("a denial of l0.g0's operation user goes to %+v, want l0.g0's %+v", got, want)
 	}
 	nested, err := NewProgramLifetimes([]ProgramLifetime{
 		{ProgramGeneration: ProgramGeneration{Program: ProgramListener}, InstanceID: "l0.g0", NATSUser: "outer", InboxPrefixes: []string{"_INBOX.l0"}},
@@ -285,6 +353,10 @@ func TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram(t *testing.T) {
 		}
 		return g
 	}
+	withUsers := func(g ProgramLifetime, users ...string) ProgramLifetime {
+		g.AdditionalNATSUsers = users
+		return g
+	}
 	for _, row := range []struct {
 		what        string
 		generations []ProgramLifetime
@@ -295,9 +367,17 @@ func TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram(t *testing.T) {
 		{"a generation with no prefix", []ProgramLifetime{generation("a", "ua", "", nil)}, `generation "a" has no inbox prefix`},
 		{"a lifetime two generations serve", []ProgramLifetime{generation("a", "ua", "_INBOX.a", &served), generation("b", "ub", "_INBOX.b", &served)}, "both serve lifetime " + served.ID()},
 		{"a lifetime started before the host's reading", []ProgramLifetime{generation("a", "ua", "_INBOX.a", &early)}, "before the host reading"},
+		{"a user one generation holds and another's other client holds", []ProgramLifetime{generation("a", "ua", "_INBOX.a", nil), withUsers(generation("b", "ub", "_INBOX.b", nil), "ua")}, `both hold NATS user "ua"`},
+		{"an empty user of a generation's other client", []ProgramLifetime{withUsers(generation("a", "ua", "_INBOX.a", nil), "")}, `generation "a" has an empty NATS user for an auxiliary client`},
 	} {
 		if _, err := NewProgramLifetimes(row.generations, nil); err == nil || !strings.Contains(err.Error(), row.want) {
 			t.Errorf("%s: the map was made with %v, want an error naming %q", row.what, err, row.want)
+		}
+	}
+	for _, row := range []struct{ generation, harness string }{{"_INBOX.l0", "_INBOX.l0.harness"}, {"_INBOX.harness.l0", "_INBOX.harness"}} {
+		observers := []HarnessObserverIdentity{{Name: "harness", NATSUser: "uh", InboxPrefixes: []string{row.harness}}}
+		if _, err := NewProgramLifetimes([]ProgramLifetime{generation("l0", "ul", row.generation, nil)}, observers); err == nil || !strings.Contains(err.Error(), "lie one inside the other") {
+			t.Errorf("generation prefix %s beside harness prefix %s made the map with %v, want both refused", row.generation, row.harness, err)
 		}
 	}
 }

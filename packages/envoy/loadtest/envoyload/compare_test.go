@@ -236,6 +236,80 @@ func TestEverySeriesTheHeadServesHasAComparatorRow(t *testing.T) {
 	}
 }
 
+func TestCompareSeriesUsesBaselineFamiliesWithoutHidingComparedSeries(t *testing.T) {
+	t.Parallel()
+	received := ServedSample{Program: cmdListener, InstanceID: "machine-0-a", Series: "envoy_messages_received_total", Type: "counter",
+		Labels: map[string]string{"source": "agent", "topic_prefix": "notifications.agent"}, Value: 10}
+	lifecycle := ServedSample{Program: cmdListener, InstanceID: "machine-0-a", Series: "envoy_sends_unresponsive_total", Type: "counter", Value: 11}
+	for _, tc := range []struct {
+		name     string
+		sample   ServedSample
+		baseline map[string][]string
+		harness  []HarnessValue
+		verdict  RowVerdict
+		refused  bool
+	}{
+		{name: "head-only listener uses the captured baseline family", sample: received},
+		{name: "another program's baseline does not displace the listener capture", sample: received,
+			baseline: map[string][]string{cmdDispatch: {}}},
+		{name: "head-only Dispatch uses its own captured baseline", sample: ServedSample{Program: cmdDispatch, InstanceID: "dispatch-a",
+			Series: "envoy_dispatch_question_blocks_cache_entries", Type: "gauge", Value: 10}},
+		{name: "baseline histogram parts use their family", sample: ServedSample{Program: cmdListener, InstanceID: "machine-0-a",
+			Series: "envoy_delivery_duration_seconds_bucket", Type: "histogram", Labels: map[string]string{"delivery_status": "delivered", "le": "1"}, Value: 10}},
+		{name: "the source-proved GitHub-only listener family is the baseline's", sample: ServedSample{Program: cmdListener, InstanceID: "machine-0-a",
+			Series: "envoy_ci_legacy_records_held", Type: "gauge", Value: 10}},
+		{name: "a supplied baseline without the GitHub-only family keeps it refused", sample: ServedSample{Program: cmdListener, InstanceID: "machine-0-a",
+			Series: "envoy_ci_legacy_records_held", Type: "gauge", Value: 10}, baseline: map[string][]string{cmdListener: {"envoy_active_sessions"}}, refused: true},
+		{name: "the GitHub-only declaration is the listener's alone", sample: ServedSample{Program: cmdDispatch, InstanceID: "dispatch-a",
+			Series: "envoy_ci_legacy_records_held", Type: "gauge", Value: 10}, refused: true},
+		{name: "an unprovenanced family beside the declared one is refused", sample: ServedSample{Program: cmdListener, InstanceID: "machine-0-a",
+			Series: "envoy_ci_legacy_records_held_total", Type: "counter", Value: 10}, refused: true},
+		{name: "supplied baseline is authoritative", sample: received,
+			baseline: map[string][]string{cmdListener: {"envoy_active_sessions"}}, refused: true},
+		{name: "supplied empty baseline is authoritative", sample: received,
+			baseline: map[string][]string{cmdListener: {}}, refused: true},
+		{name: "supplied baseline can exclude a family absent from the capture",
+			sample:   ServedSample{Program: cmdListener, InstanceID: "machine-0-a", Series: "envoy_baseline_only_total", Type: "counter", Value: 10},
+			baseline: map[string][]string{cmdListener: {"envoy_baseline_only_total"}}},
+		{name: "listener baseline does not exempt a Dispatch series",
+			sample: ServedSample{Program: cmdDispatch, InstanceID: "dispatch-a", Series: received.Series, Type: "counter", Labels: received.Labels, Value: 10}, refused: true},
+		{name: "unknown served family remains an error",
+			sample: ServedSample{Program: cmdListener, InstanceID: "machine-0-a", Series: "envoy_uninventoried_total", Type: "counter", Value: 10}, refused: true},
+		{name: "inventory wins over the captured baseline", sample: lifecycle,
+			harness: []HarnessValue{{Program: cmdListener, Series: lifecycle.Series, Value: f64(10)}}, verdict: RowFail},
+		{name: "inventory wins over the supplied baseline", sample: lifecycle,
+			baseline: map[string][]string{cmdListener: {lifecycle.Series}},
+			harness:  []HarnessValue{{Program: cmdListener, Series: lifecycle.Series, Value: f64(10)}}, verdict: RowFail},
+		{name: "baseline membership cannot replace missing harness evidence", sample: lifecycle, verdict: RowIncomplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rows, err := CompareSeries([]ServedSample{tc.sample}, tc.baseline, tc.harness)
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), seriesName(tc.sample.Series, tc.sample.Labels)) || !strings.Contains(err.Error(), "has no comparator row") {
+					t.Fatalf("the unknown sample reads %v, want its missing-row error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.verdict == "" {
+				if len(rows) != 0 {
+					t.Fatalf("a baseline-only family has comparison rows: %+v", rows)
+				}
+				return
+			}
+			if len(rows) != 1 || rows[0].Verdict != tc.verdict {
+				t.Fatalf("the compared sample reads %+v, want one %s row", rows, tc.verdict)
+			}
+			if rows[0].Source == "" || rows[0].Class != ClassOrdinaryCounter || rows[0].ProgramValue == nil || *rows[0].ProgramValue != 11 {
+				t.Fatalf("the comparison lost its source, class or measured value: %+v", rows[0])
+			}
+		})
+	}
+}
+
 func f64(v float64) *float64 { return new(v) }
 
 // Each class holds a row to its bound: at the bound it passes and beyond it fails, a missing value

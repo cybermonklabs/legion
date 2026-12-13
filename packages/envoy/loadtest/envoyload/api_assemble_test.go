@@ -1,7 +1,6 @@
 package envoyload
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -50,9 +49,9 @@ func apiHeldPublishEvidence(t *testing.T) APIOperationEvidence {
 // command gives at the harness commit. Three parts are derived, each labelled: the capture keeps no
 // record of the request tap, so each prefix holds as many requests as the recorder's last sample
 // counts; it keeps no reply view, so each lifetime's requests get as many JSON replies of each code
-// as its last cut counts answers of that code; and its denied fixture ran in api-a's process under
-// a NATS user of its own, while a harness generation has one user, so the logs name api-a's user in
-// its place.
+// as its last cut counts answers of that code; and its /connz reads list controlled connections
+// with the capture's server process id, including a generation's other clients, another
+// generation's and the observer's.
 func apiAssemblyInput(t *testing.T) (APIAssemblyInput, memoryStore) {
 	t.Helper()
 	captured := map[string]apiCapturedCut{}
@@ -62,7 +61,7 @@ func apiAssemblyInput(t *testing.T) (APIAssemblyInput, memoryStore) {
 	beforeExec := captured["api-lifetime-before"].hostAfter
 	generations := []ProgramLifetime{
 		{ProgramGeneration: ProgramGeneration{Program: cmdListener, Generation: 1}, MachineID: "contract-api", InstanceID: "api-a",
-			NATSUser: "envoy-listener-api-a", InboxPrefixes: apiLifetimePrefixes},
+			NATSUser: "envoy-listener-api-a", AdditionalNATSUsers: []string{"envoy-listener-denied"}, InboxPrefixes: apiLifetimePrefixes},
 		{ProgramGeneration: ProgramGeneration{Program: cmdListener, Generation: 2}, MachineID: "contract-api", InstanceID: "api-b",
 			NATSUser: "envoy-listener-api-b", InboxPrefixes: []string{"_INBOX.api-b"}, Started: beforeExec},
 	}
@@ -126,10 +125,16 @@ func apiAssemblyInput(t *testing.T) (APIAssemblyInput, memoryStore) {
 		}
 	}
 	in.Fence, in.RecordsReadAt = apiFence(end), end.Add(time.Second)
+	read := ConnzRead{ServerID: "NDXUVAGQW3M524SFSTZUYVGCQRB42E45ZOGCAW4KKLIEYGLF6TWFUGER", Now: end, Connections: []ConnzConnection{
+		{CID: 10, Name: "api-a-main", AuthorizedUser: "envoy-listener-api-a"},
+		{CID: 11, Name: "api-a-operation", AuthorizedUser: "envoy-listener-denied"},
+		{CID: 12, Name: "api-b-main", AuthorizedUser: "envoy-listener-api-b"},
+		{CID: 13, Name: "recorder", AuthorizedUser: "harness-audit"},
+	}}
+	in.Connz = []ConnzRead{read, read}
 
 	for _, server := range apiAssemblyServers {
 		log := capturedBytes(t, apiContract+"/servers/"+server+".log")
-		log = bytes.ReplaceAll(log, []byte(`"ENVOY/user:envoy-listener-denied"`), []byte(`"ENVOY/user:envoy-listener-api-a"`))
 		parts := logParts(server, "servers/"+server+".log", log, len(log)/3, 2*len(log)/3)
 		for i := range parts {
 			parts[i].ObjectGeneration = "1"
@@ -215,6 +220,18 @@ func TestARunsAPIEvidenceAssemblesASectionTheReadersJudge(t *testing.T) {
 	}
 	if parsed.Proof.SourceCommit != testHarnessCommit || parsed.Proof.Verdict != VerdictPass || parsed.Proof.CasesPassed != 10 {
 		t.Errorf("the proof reads %+v, want the head's pass of all ten cases", parsed.Proof)
+	}
+	for _, row := range []struct {
+		lifetime APILifetime
+		users    []string
+	}{{a, []string{"envoy-listener-api-a", "envoy-listener-denied"}}, {b, []string{"envoy-listener-api-b"}}} {
+		var got []string
+		for _, c := range row.lifetime.Connections {
+			got = append(got, c.NATSUser)
+		}
+		if !slices.Equal(got, row.users) {
+			t.Errorf("%s's connections use NATS users %v, want %v without the other generation's or observer's", row.lifetime.InstanceID, got, row.users)
+		}
 	}
 
 	_, committed := countersReport(t, "h-v-traffic", apiTrafficRecord(t, apiTrafficEvidence(t, testHarnessCommit)))

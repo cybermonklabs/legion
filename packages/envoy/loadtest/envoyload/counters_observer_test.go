@@ -38,6 +38,8 @@ import (
 type countersTestView struct {
 	mu          sync.Mutex
 	conn        *nats.Conn
+	operations  map[string]OperationIdentity
+	identities  []ObserverIdentity
 	servers     []string
 	generations []DriverGeneration
 	metrics     func(ctx context.Context, instance string) ([]byte, error)
@@ -53,8 +55,15 @@ type countersTestView struct {
 	logs        []ServerLog
 }
 
-func (v *countersTestView) ObserverIdentity() ObserverIdentity {
-	return ObserverIdentity{User: "harness", Account: AccountENVOY, InboxPrefix: "_INBOX.harness", ConnectionName: "harness"}
+func (v *countersTestView) HarnessIdentities() []ObserverIdentity {
+	if v.identities != nil {
+		return slices.Clone(v.identities)
+	}
+	return []ObserverIdentity{{User: "harness", Account: AccountENVOY, InboxPrefix: "_INBOX.harness", ConnectionName: "harness"}}
+}
+
+func (v *countersTestView) OperationIdentities() map[string]OperationIdentity {
+	return maps.Clone(v.operations)
 }
 
 func (v *countersTestView) ObserverConn(context.Context) (*nats.Conn, error) {
@@ -85,6 +94,8 @@ func (v *countersTestView) Metrics(ctx context.Context, instance string) ([]byte
 }
 
 func (v *countersTestView) Settle(context.Context) (DriverSettle, error) { return v.settle, nil }
+
+func (v *countersTestView) PauseRegistrations() (func(), error) { return func() {}, nil }
 
 func (v *countersTestView) StoredThrough(ctx context.Context, seq uint64) ([]StoredMessage, error) {
 	if v.stored != nil {
@@ -128,7 +139,7 @@ func (v *countersTestView) run(t *testing.T, ctx context.Context, a *countersAtt
 	t.Helper()
 	for _, moment := range moments {
 		m, phase := map[string]DriverMoment{"before": MomentServersServe, "after": MomentFirstGenerationsReady, "producers": MomentProducersStopped,
-			"end": MomentBeforeEndStop}[moment], ""
+			"end": MomentBeforeEndStop, "stopped": MomentProgramsStopped}[moment], ""
 		if name, ok := strings.CutPrefix(moment, "phase "); ok {
 			m, phase = MomentPhaseStart, name
 		}
@@ -303,11 +314,16 @@ func TestTheCountersObserverIsRegisteredAndItsRunFilesRender(t *testing.T) {
 func TestCountersPrepareStartsTheTapsAndReadersBeforeAnyProgram(t *testing.T) {
 	t.Parallel()
 	url, v := countersTestCluster(t)
+	v.identities = []ObserverIdentity{
+		{User: "harness", Account: AccountENVOY, InboxPrefix: "_INBOX.harness", ConnectionName: "harness"},
+		{User: "harness-admin", Account: AccountENVOY, InboxPrefix: "_HARNESS.admin", ConnectionName: "harness-admin"},
+	}
+	v.operations = map[string]OperationIdentity{"m0a": {NATSUser: "listener-m0a-operation", InboxPrefix: "_OPERATION.m0a"}}
 	o := &countersObserver{clock: clock.Real()}
 	rec := startedRecorder(t, newMemoryStore(), "counters-start-order", "pod-1", time.Now().UTC(), ExecutorLoad)
 	ctx := testwait.Context(t)
 	a, d := countersPrepare(t, o, countersTestRun([]string{"h-v-events"}, nil), rec)
-	if got, want := hookedMoments(t, d), []DriverMoment{MomentServersServe, MomentFirstGenerationsReady, MomentPhaseStart, MomentBeforeEndStop}; !slices.Equal(got, want) {
+	if got, want := hookedMoments(t, d), []DriverMoment{MomentServersServe, MomentFirstGenerationsReady, MomentPhaseStart, MomentBeforeEndStop, MomentProgramsStopped}; !slices.Equal(got, want) {
 		t.Fatalf("the observer registered its acts at %v, want %v", got, want)
 	}
 	if a.view != nil || a.requests != nil {
@@ -329,6 +345,17 @@ func TestCountersPrepareStartsTheTapsAndReadersBeforeAnyProgram(t *testing.T) {
 	if _, err := program.Request("$JS.API.STREAM.INFO."+bus.Stream, nil, 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
+	for _, prefix := range []string{"_HARNESS.admin", "_OPERATION.m0a"} {
+		conn, err := nats.Connect(url, nats.CustomInboxPrefix(prefix))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, requestErr := conn.Request("$JS.API.STREAM.INFO."+bus.Stream, nil, 10*time.Second)
+		conn.Close()
+		if requestErr != nil {
+			t.Fatal(requestErr)
+		}
+	}
 	if err := a.requests.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -336,18 +363,23 @@ func TestCountersPrepareStartsTheTapsAndReadersBeforeAnyProgram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if q := obs.Q(); q["m0a"] != 1 || len(q) != 1 {
-		t.Errorf("the request tap holds %v of the programs' requests, want the program's one request", q)
+	if q := obs.Q(); q["m0a"] != 2 || len(q) != 1 {
+		t.Errorf("the request tap holds %v of the programs' requests, want the listener's main and operation requests", q)
 	}
-	// The stream reader's and the binding reads' own requests, on the observer user's connection,
-	// are the observer's alone and never a measured program's load.
-	if len(obs.ObserverRequests) == 0 || len(obs.Requests) != 1 {
+	if len(obs.ObserverRequests) == 0 || len(obs.Requests) != 2 {
 		t.Errorf("the observer's requests %d and the programs' %d, want the readers' requests the observer's alone", len(obs.ObserverRequests), len(obs.Requests))
 	}
+	admin := 0
 	for _, r := range obs.ObserverRequests {
-		if r.Observer != "harness" || r.InstanceID != "" {
-			t.Errorf("the observer's request %s is attributed to %q of %q", r.Subject, r.Observer, r.InstanceID)
+		if r.Observer != "harness" && r.Observer != "harness-admin" || r.InstanceID != "" || r.Subscriber != nil {
+			t.Errorf("the observer's request %s is attributed to %q of %q through %+v", r.Subject, r.Observer, r.InstanceID, r.Subscriber)
 		}
+		if r.Observer == "harness-admin" {
+			admin++
+		}
+	}
+	if admin != 1 {
+		t.Errorf("the admin made %d recorded requests, want 1 even after its connection closed and without a connz read", admin)
 	}
 	readings := a.stream.Readings()
 	if len(readings) == 0 || !readings[0].StartedAt.Before(programStart) || readings[0].LastSeq == nil {
@@ -398,11 +430,87 @@ while :; do sleep 0.05; done`
 		return n, n > 0
 	})
 	v.run(t, ctx, a, "after", "phase one", "phase two", "end")
-	end, _, err := rec.FinalizeAndPublish(ctx, FinalizeConfig{Bound: time.Minute, LoadOffered: true, WorkloadCutAt: time.Now(), Load: load})
+	end, _, err := rec.FinalizeAndPublish(ctx, FinalizeConfig{Bound: time.Minute, LoadOffered: true, WorkloadCutAt: time.Now(), Load: load,
+		ShutdownEvidence: func(ctx context.Context, _ []ProcessOutput, _ *ExecutionRecord, _ *LoadSections) []FailureRecord {
+			v.run(t, ctx, a, "stopped")
+			v.conn.Close()
+			return nil
+		}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return end, o
+}
+
+func TestTheCountersTapCutKeepsShutdownMessagesAndRejectsEarlierLoss(t *testing.T) {
+	t.Parallel()
+	for _, loss := range []string{"none", "connection_closed", "flush_canceled"} {
+		t.Run(loss, func(t *testing.T) {
+			url, v := countersTestCluster(t)
+			v.metrics = capturedListenerMetrics(t)
+			store := newMemoryStore()
+			rec := startedRecorder(t, store, "counters-tap-cut", "pod-1", time.Now().UTC(), ExecutorLoad)
+			a, _ := countersPrepare(t, &countersObserver{clock: clock.Real()}, countersTestRun([]string{"h-v-events"}, nil), rec)
+			t.Cleanup(a.stop)
+			ctx := testwait.Context(t)
+			v.run(t, ctx, a, "before", "after", "end")
+			cut := time.Now()
+			program, err := nats.Connect(url, nats.CustomInboxPrefix("_INBOX.m0a"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer program.Close()
+			subject := ackSubjectPrefix + bus.Stream + ".s-shutdown.1.1.1.1.0"
+			if err := program.Publish(subject, []byte("+ACK")); err != nil {
+				t.Fatal(err)
+			}
+			if err := program.Publish("_INBOX.m0a.shutdown", []byte(`{"type":"shutdown"}`)); err != nil {
+				t.Fatal(err)
+			}
+			if err := program.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			if loss == "connection_closed" {
+				v.conn.Close()
+			}
+			cutContext := ctx
+			if loss == "flush_canceled" {
+				var cancel context.CancelFunc
+				cutContext, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			stopErr := a.act(cutContext, MomentProgramsStopped, "", v)
+			v.conn.Close()
+			fin := &FinalizationInput{RunID: rec.RunID, PodUID: rec.PodUID, Store: store, WorkloadCutAt: cut}
+			ev, _ := a.evidence(ctx, fin)
+			in, missing := a.apiInput(ctx, ev, fin)
+			if loss != "none" {
+				if stopErr != nil || !errors.Is(ev.AckErr, ErrTapIncomplete) ||
+					in.Fence.TransportDrainAt != nil || in.Fence.CallbackFenceAt != nil ||
+					!slices.ContainsFunc(missing, func(m string) bool { return strings.Contains(m, "last flush") }) {
+					t.Fatalf("loss before the cut: stop %v, ack %v, fence %+v, missing %v", stopErr, ev.AckErr, in.Fence, missing)
+				}
+				if loss == "connection_closed" && (!errors.Is(in.RequestsLost, ErrTapIncomplete) || !errors.Is(in.RepliesLost, ErrTapIncomplete)) {
+					t.Errorf("early connection loss disappeared from the frozen records: requests %v, replies %v", in.RequestsLost, in.RepliesLost)
+				}
+				return
+			}
+			if stopErr != nil || ev.AckErr != nil || ev.Acks == nil || len(ev.Acks.SessionAcks) != 1 || ev.Acks.SessionAcks[0].Subject != subject {
+				t.Fatalf("shutdown acknowledgement after the workload cut: stop %v, observation %+v, error %v", stopErr, ev.Acks, ev.AckErr)
+			}
+			if in.RequestsLost != nil || in.RepliesLost != nil || len(in.Replies) != 1 || in.Replies[0].Subject != "_INBOX.m0a.shutdown" {
+				t.Errorf("frozen API records after observer shutdown: requests %v, replies %+v, error %v", in.RequestsLost, in.Replies, in.RepliesLost)
+			}
+			for _, at := range []*time.Time{in.Fence.TransportDrainAt, in.Fence.CallbackFenceAt} {
+				if at == nil || at.Before(cut) {
+					t.Errorf("tap fence %+v does not follow workload cut %s", in.Fence, cut)
+				}
+			}
+			if err := a.act(ctx, MomentProgramsStopped, "", v); err != nil {
+				t.Errorf("repeated tap cut after the connection closed: %v", err)
+			}
+		})
+	}
 }
 
 // The observer's finalizers run in their order on the finalized evidence: the never-relayed
@@ -1168,9 +1276,10 @@ func TestTheSessionGapsAreReadFromSideAsRecord(t *testing.T) {
 // nothing; unknown from the start of a hold until a read names a state, which then holds until the
 // next read; unknown again from a read that got no answer, and a read whose answer names no state
 // changing that nothing; a hold's release changing nothing until the next accepted registration,
-// live again; a stop ending the registrations at its start, the session gone from the delete its
-// listener accepted, or unknown where the delete got no answer; a held session a read finds gone,
-// gone. A session no maker held is live from its first accepted registration on.
+// live again; a stop ending the registrations at its start, the session gone from a delete its
+// listener answered deleted:true, and unknown where the delete kept the registration or got no
+// answer; a held session a read finds gone, gone. A session no maker held is live from its first
+// accepted registration on.
 func TestTheRegistryStatesAreBuiltFromTheRunsRegistrationsHoldsReadsAndStops(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
@@ -1191,11 +1300,12 @@ func TestTheRegistryStatesAreBuiltFromTheRunsRegistrationsHoldsReadsAndStops(t *
 	}
 	load := &LoadSections{Phases: raw([]map[string]any{{"name": "one",
 		"registration_transcripts": []RegistrationTranscript{registration("ses_held", 0, 200), registration("ses_held", 3, 429),
-			registration("ses_stop_unanswered", 1, 200), registration("ses_reaped", 0, 200)},
-		"session_stops": []StopTranscript{{SessionID: "ses_stop_unanswered", ListenerInstance: "m0a", StartedAt: at(30), Delete: StopAnswer{Err: "the call got no answer"}}},
+			registration("ses_stop_unanswered", 1, 200), registration("ses_reaped", 0, 200), registration("ses_kept", 4, 200)},
+		"session_stops": []StopTranscript{{SessionID: "ses_stop_unanswered", ListenerInstance: "m0a", StartedAt: at(30), Delete: StopAnswer{Err: "the call got no answer"}},
+			{SessionID: "ses_kept", ListenerInstance: "m0a", StartedAt: at(35), Deleted: new(false), Delete: StopAnswer{Status: 200, AnsweredAt: at(36)}}},
 	}, {"name": "two",
 		"registration_transcripts": []RegistrationTranscript{registration("ses_held", 70, 200)},
-		"session_stops":            []StopTranscript{{SessionID: "ses_held", ListenerInstance: "m0a", StartedAt: at(80), Delete: StopAnswer{Status: 200, AnsweredAt: at(81)}}},
+		"session_stops":            []StopTranscript{{SessionID: "ses_held", ListenerInstance: "m0a", StartedAt: at(80), Deleted: new(true), Delete: StopAnswer{Status: 200, AnsweredAt: at(81)}}},
 	}})}
 	rec := DriverRecord{At: at(90), Registrations: []RegistrationTranscript{registration("ses_free", 2, 200)}}
 	held := heldRegistries{
@@ -1215,7 +1325,7 @@ func TestTheRegistryStatesAreBuiltFromTheRunsRegistrationsHoldsReadsAndStops(t *
 	const open = -1
 	want := []span{{"ses_free", registryLive, 2, open}, {"ses_held", registryLive, 0, 10}, {"ses_held", registryLive, 20, 40},
 		{"ses_held", registryUnresponsive, 40, 50}, {"ses_held", registryUnresponsive, 60, 70}, {"ses_held", registryLive, 70, 80},
-		{"ses_held", registryGone, 81, open}, {"ses_reaped", registryLive, 0, 10}, {"ses_reaped", registryGone, 20, open},
+		{"ses_held", registryGone, 81, open}, {"ses_kept", registryLive, 4, 35}, {"ses_reaped", registryLive, 0, 10}, {"ses_reaped", registryGone, 20, open},
 		{"ses_stop_unanswered", registryLive, 1, 30}}
 	if len(got.States) != len(want) {
 		t.Fatalf("the registry states %+v, want %+v", got.States, want)
@@ -1951,7 +2061,10 @@ func TestTheRecordsEachCausedEventMustCauseAreReadFromTheRun(t *testing.T) {
 }
 
 // A program the run file lists once for each machine, as a listener on two machines, numbers its
-// generations across those entries in the file's order: the lifetime map holds each one once.
+// generations across those entries in the file's order: the lifetime map holds each one once. A
+// listener generation's operation client is that generation's, by its user and prefix, and each
+// harness identity the driver registers keeps its own prefix, so none of their requests needs a
+// subscriber lookup.
 func TestTheRunsLifetimeMapNumbersAProgramsGenerationsAcrossItsMachines(t *testing.T) {
 	t.Parallel()
 	run := &EffectiveRun{Run: RunFile{Programs: []RunProgram{
@@ -1966,7 +2079,12 @@ func TestTheRunsLifetimeMapNumbersAProgramsGenerationsAcrossItsMachines(t *testi
 			{InstanceID: "dispatch-a", InboxPrefix: "_INBOX.dispatch-a", NATSUser: "dispatch-a"},
 		}},
 	}}}
-	lifetimes, err := runLifetimes(run, HarnessObserverIdentity{Name: "harness", NATSUser: "harness", InboxPrefixes: []string{"_INBOX.harness"}}, nil)
+	harness := []HarnessObserverIdentity{
+		{Name: "harness-observer", NATSUser: "harness-observer", InboxPrefixes: []string{"_OBSERVER"}},
+		{Name: "harness-admin", NATSUser: "harness-admin", InboxPrefixes: []string{"_HARNESS.admin"}},
+	}
+	operations := map[string]OperationIdentity{"machine-1-a": {NATSUser: "listener-machine-1-a-operation", InboxPrefix: "_OPERATION.machine-1-a"}}
+	lifetimes, err := runLifetimes(run, harness, operations, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1982,6 +2100,21 @@ func TestTheRunsLifetimeMapNumbersAProgramsGenerationsAcrossItsMachines(t *testi
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("the lifetime map numbers %v, want %v", got, want)
+	}
+	for _, g := range lifetimes.Generations() {
+		wantPrefixes, wantUsers := []string{"_INBOX." + g.InstanceID}, []string(nil)
+		if g.InstanceID == "machine-1-a" {
+			wantPrefixes, wantUsers = append(wantPrefixes, "_OPERATION.machine-1-a"), []string{"listener-machine-1-a-operation"}
+		}
+		if !slices.Equal(g.InboxPrefixes, wantPrefixes) || !slices.Equal(g.AdditionalNATSUsers, wantUsers) {
+			t.Errorf("%s holds prefixes %v and other users %v, want %v and %v", g.InstanceID, g.InboxPrefixes, g.AdditionalNATSUsers, wantPrefixes, wantUsers)
+		}
+	}
+	if got := lifetimes.Observers(); len(got) != 2 || got[1].Name != "harness-admin" || !slices.Equal(got[1].InboxPrefixes, []string{"_HARNESS.admin"}) {
+		t.Errorf("the harness identities are %+v, want the observer and the admin with their own prefixes", got)
+	}
+	if _, err := runLifetimes(run, append(harness, harness[0]), nil, nil); err == nil {
+		t.Error("a harness identity registered twice made a lifetime map")
 	}
 }
 
@@ -2347,25 +2480,32 @@ func TestTheAPISectionIsAssembledFromTheRunAndItsSameHeadProof(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := attempt.InsertOnce(ctx, resultsObject, "application/json", data); err != nil {
+		object := resultsObject
+		if end.Status == StatusFailed {
+			object = failedObject
+		}
+		if _, err := attempt.InsertOnce(ctx, object, "application/json", data); err != nil {
 			t.Fatal(err)
 		}
 	}
-	proof := func(run string, started time.Time, commit string) {
+	proof := func(run string, started time.Time, commit, mode string) {
 		attempt := bucket.at(AttemptPrefix(folder, run, "pod-1"))
 		ref, err := attempt.InsertOnce(ctx, apiProofObject, octetStream, archive)
 		if err != nil {
 			t.Fatal(err)
 		}
 		rec := apiProofRecordOfRun(native, commit)
-		rec.Archive = &ref
+		rec.Archive, rec.Mode = &ref, mode
 		end, _ := apiProofEnd(t, rec, commit, lines, nil)
+		end.Execution.ExternalTest.Mode = mode
 		end.RunID, end.Attempt.StartedAt, end.Attempt.PodUID, end.Harness.Commit = run, started, "pod-1", commit
 		writeEnd(attempt, end)
 	}
-	proof("api-old", now.Add(-2*time.Hour), testHarnessCommit)
-	proof("api-new", now.Add(-time.Hour), testHarnessCommit)
-	proof("api-other", now, strings.Repeat("c", 40))
+	proof("api-old", now.Add(-2*time.Hour), testHarnessCommit, apiProofModeNormal)
+	proof("api-new", now.Add(-time.Hour), testHarnessCommit, apiProofModeNormal)
+	proof("api-other", now, strings.Repeat("c", 40), apiProofModeNormal)
+	proof("api-control", now.Add(time.Hour), testHarnessCommit, apiProofModeSource)
+	proof("api-copy", now.Add(2*time.Hour), testHarnessCommit, apiProofModeInput)
 	writeEnd(bucket.at(AttemptPrefix(folder, "load", "pod-1")), &EndRecord{Schema: ResultsSchema, RunID: "load", Status: StatusComplete, Attempt: AttemptRecord{PodUID: "pod-1"},
 		Run: RunMeta{Checks: []string{trafficCheck}}, Harness: HarnessMeta{Commit: testHarnessCommit}})
 	startedRecorder(t, bucket.at(AttemptPrefix(folder, "running", "pod-1")), "running", "pod-1", now, ExecutorLoad)
@@ -2376,7 +2516,7 @@ func TestTheAPISectionIsAssembledFromTheRunAndItsSameHeadProof(t *testing.T) {
 	rec := startedRecorder(t, store, "counters-api", "pod-1", time.Now().UTC(), ExecutorLoad)
 	a, _ := countersPrepare(t, &countersObserver{clock: clock.Real()}, countersTestRun([]string{countersValuesCheck}, nil), rec)
 	t.Cleanup(a.stop)
-	v.run(t, ctx, a, "before", "after", "phase one", "phase two", "end")
+	v.run(t, ctx, a, "before", "after", "phase one", "phase two", "end", "stopped")
 	started := time.Now().Add(-time.Minute)
 	fin := &FinalizationInput{RunID: rec.RunID, PodUID: rec.PodUID, Store: store, Outputs: []ProcessOutput{{Program: programListener, InstanceID: "m0a", StartedAt: started}}}
 	ev, _ := a.evidence(ctx, fin)
@@ -2409,10 +2549,83 @@ func TestTheAPISectionIsAssembledFromTheRunAndItsSameHeadProof(t *testing.T) {
 		t.Errorf("the section's proof is of %s, run %s, with %v", section.Proof.SourceCommit, section.Proof.RunID, reasons)
 	}
 
+	for i, status := range []string{StatusFailed, StatusIncomplete} {
+		id := "api-normal-" + status
+		writeEnd(bucket.at(AttemptPrefix(folder, id, "pod-1")), &EndRecord{
+			Schema: ResultsSchema, RunID: id, Status: status, Attempt: AttemptRecord{StartedAt: now.Add(time.Duration(i+3) * time.Hour), PodUID: "pod-1"},
+			Run: RunMeta{Checks: []string{apiProofCheck}}, Harness: HarnessMeta{Commit: testHarnessCommit},
+			Execution: ExecutionRecord{Executor: ExecutorAPIAccounting, ExternalTest: &ExternalTestSpec{Mode: apiProofModeNormal}},
+		})
+		selected, problems := a.proofRun(ctx)
+		if len(problems) != 0 || selected == nil || selected.End.RunID != id || selected.End.Status != status {
+			t.Errorf("a newer %s normal proof selected %+v with problems %v, want %s rather than the older pass", status, selected, problems, id)
+		}
+	}
+	originalLogs := v.logs
+	v.logs = slices.Clone(v.logs)
+	v.logs[0].Lines = append(bytes.Clone(v.logs[0].Lines), '\n')
+	store.failInsert(fmt.Sprintf("api-server-logs/nats-0-%s.log", sha256Hex(v.logs[0].Lines)), errors.New("snapshot store refused"))
+	failedInput, failedMissing := a.apiInput(ctx, ev, fin)
+	if failedInput.Fence.LogEOFAt != nil || len(failedInput.LogParts) != 0 ||
+		!slices.ContainsFunc(failedMissing, func(m string) bool { return strings.Contains(m, "snapshot store refused") }) {
+		t.Errorf("a refused server-log snapshot has fence %+v, parts %+v and missing %v", failedInput.Fence, failedInput.LogParts, failedMissing)
+	}
+	v.logs = originalLogs
+
 	v.folder, v.folderErr = nil, errors.New("driver view: the attempt's store reads no bucket")
 	in, missing = a.apiInput(ctx, ev, fin)
 	if _, reasons := AssembleAPIEvidence(ctx, in); in.Proof != nil || !slices.ContainsFunc(missing, func(m string) bool { return strings.Contains(m, "the results folder") }) ||
 		!slices.ContainsFunc(reasons, func(r string) bool { return strings.Contains(r, "no h-v-api-accounting end record") }) {
 		t.Errorf("with no results folder: missing %v and reasons %v, want the proof named missing", missing, reasons)
 	}
+}
+
+func TestTheAPIServerLogSnapshotsKeepTheirStoredGenerations(t *testing.T) {
+	t.Parallel()
+	in, store := apiAssemblyInput(t)
+	a := &countersAttempt{store: store}
+	ctx := testwait.Context(t)
+	var logs []ServerLog
+	for _, server := range apiAssemblyServers {
+		logs = append(logs, ServerLog{Server: server, File: "servers/" + server + ".log", ReadAt: *in.Fence.LogEOFAt,
+			Lines: capturedBytes(t, apiContract+"/servers/"+server+".log")})
+	}
+	parts, at, missing := a.serverLogParts(ctx, logs)
+	if len(missing) != 0 || len(parts) != 3 || !at.Equal(*in.Fence.LogEOFAt) {
+		t.Fatalf("stored log snapshots: parts %d, at %s, missing %v", len(parts), at, missing)
+	}
+	for i, p := range parts {
+		if p.ObjectGeneration == "" || p.Object == logs[i].File {
+			t.Fatalf("%s snapshot has no durable reference: %+v", p.Server, p.OutputPart)
+		}
+		body, err := store.ReadObject(ctx, p.Object, p.ObjectGeneration)
+		if err != nil || !bytes.Equal(body, logs[i].Lines) || p.SHA256 != sha256Hex(body) {
+			t.Errorf("%s's stored snapshot differs: %v", p.Server, err)
+		}
+	}
+	again, _, missing := a.serverLogParts(ctx, logs)
+	if len(missing) != 0 || len(again) != 3 || again[0].OutputPart != parts[0].OutputPart {
+		t.Errorf("the same immutable snapshots were stored twice: %+v, missing %v", again, missing)
+	}
+	in.LogParts = parts
+	ev, _ := AssembleAPIEvidence(ctx, in)
+	if err := comparisonSchemaError(t, "#/$defs/api", ev); err != nil {
+		t.Fatalf("comparison-v1 refuses stored server-log references: %v", err)
+	}
+	changed := logs[0]
+	changed.Lines = append(bytes.Clone(changed.Lines), '\n')
+	updated, _, missing := a.serverLogParts(ctx, []ServerLog{changed})
+	if len(missing) != 0 || len(updated) != 1 || updated[0].Object == parts[0].Object {
+		t.Errorf("a changed snapshot reused the earlier bytes: %+v, missing %v", updated, missing)
+	}
+
+	t.Run("a refused store is incomplete", func(t *testing.T) {
+		refused := newMemoryStore()
+		refused.failInsert(parts[0].Object, errors.New("snapshot store refused"))
+		failed := &countersAttempt{store: refused}
+		got, _, missing := failed.serverLogParts(ctx, logs[:1])
+		if len(got) != 0 || len(missing) != 1 || !strings.Contains(missing[0], "snapshot store refused") {
+			t.Errorf("a refused log snapshot gave parts %+v and missing %v", got, missing)
+		}
+	})
 }
