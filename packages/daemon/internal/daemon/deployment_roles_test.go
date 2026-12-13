@@ -43,7 +43,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -83,24 +82,17 @@ const (
 func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	t.Parallel()
 	roles := deploymentRoles(t)
-	r := newDeploymentRolesRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), roles,
-		[]string{"Default walk lands its change", "Checker verifies widget output", "Reviewer precedes tester ordering",
-			"Prober answers without model", "Deleted rows bring planner", "Refusal names absent role"})
+	proof := newLiveProofOn(t, workflowNATS(t))
+	proof.cfg.Roles = roles
+	r := newOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 6, config.Project{})
 	byDefault, checked, reordered, unmodelled, rowsDeleted, refused := r.issues[0].key, r.issues[1].key, r.issues[2].key,
 		r.issues[3].key, r.issues[4].key, r.issues[5].key
 
 	r.on(byDefault)
-	if first := r.openGate(); first != phase.Planning {
+	if first := r.firstStep(); first != phase.Planning {
 		t.Fatalf("%s, given no plan, opened its gate at %s, want planning", byDefault, first)
 	}
-	r.plan()
-	r.implement()
-	r.test()
-	r.review("APPROVED", phase.Accepting)
-	r.accept()
-	r.awaitLaunch(r.token(claim.RoleMerger))
-	r.retro()
-	r.merge()
+	r.walkSteps(ownerStepsDefault)
 	r.waitSteps("the seven records of "+byDefault+", given no plan", func(got stepRecordsRead) error {
 		if err := stepsHold(got, stepRecordsSeven); err != nil {
 			return err
@@ -109,7 +101,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	})
 
 	r.on(checked)
-	r.givePlan("implementer", "checker")
+	r.giveDeploymentPlan("implementer", "checker")
 	if err := r.walkImplementerChecker(); err != nil {
 		t.Fatal(err)
 	}
@@ -121,11 +113,11 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	})
 
 	r.on(reordered)
-	r.givePlan("implementer", "reviewer", "tester")
-	if first := r.openGate(); first != phase.Implementing {
+	r.giveDeploymentPlan("implementer", "reviewer", "tester")
+	if first := r.firstStep(); first != phase.Implementing {
 		t.Fatalf("%s, given `implementer reviewer tester`, opened its gate at %s, want implementing", reordered, first)
 	}
-	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
+	r.runStep("implementer", answerPass, phase.Reviewing)
 	r.review("APPROVED", phase.Testing)
 	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), r.lastStepInto())
 	r.awaitLaunch(r.token(claim.RoleMerger))
@@ -141,11 +133,11 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 
 	t.Run("control 1: a role with no model", func(t *testing.T) {
 		r.on(unmodelled)
-		r.givePlan("implementer", "prober")
-		if first := r.openGate(); first != phase.Implementing {
+		r.giveDeploymentPlan("implementer", "prober")
+		if first := r.firstStep(); first != phase.Implementing {
 			t.Fatalf("%s, given `implementer prober`, opened its gate at %s, want implementing", unmodelled, first)
 		}
-		r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
+		r.runStep("implementer", answerPass, phase.Step)
 		prober := r.worker(deploymentProber)
 		if model := lastLaunch(t, r.rt, prober.token).Model; model != "" {
 			t.Fatalf("the prober's spawn spec names the model %q, want none: the settings give prober none", model)
@@ -165,7 +157,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 
 	t.Run("control 2: the plan rows deleted before the gate opens", func(t *testing.T) {
 		r.on(rowsDeleted)
-		r.givePlan("implementer", "checker")
+		r.giveDeploymentPlan("implementer", "checker")
 		r.deletePlanRows()
 		err := r.walkImplementerChecker()
 		if want := rowsDeleted + "'s gate opened and its first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
@@ -177,7 +169,10 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 
 	t.Run("control 3: checker taken out of the settings", func(t *testing.T) {
 		withoutChecker := slices.DeleteFunc(slices.Clone(roles), func(role config.Role) bool { return role.Name == deploymentChecker })
-		r.restartWith(withoutChecker, rowsDeleted, refused)
+		r.restartWith(func() {
+			r.cfg.Roles = withoutChecker
+			r.forgetAllBut(rowsDeleted, refused)
+		})
 		r.on(refused)
 		status, body := r.registerPlan(r.document("plan.md", deploymentPlanOf("implementer", "checker")), 1)
 		if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, "checker") {
@@ -192,12 +187,12 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 // implementer's report, and its pass starts the merger and the retro together; no planner and no
 // tester is launched. The merge proceeds before the retro completes and rates the plan.
 // The error names the first thing that does not hold.
-func (r *deploymentRolesRig) walkImplementerChecker() error {
+func (r *ownerStepsRig) walkImplementerChecker() error {
 	r.t.Helper()
-	if first := r.openGate(); first != phase.Implementing {
+	if first := r.firstStep(); first != phase.Implementing {
 		return fmt.Errorf("%s's gate opened and its first step is %s, want implementing, the first step of its plan", r.key, first)
 	}
-	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
+	r.runStep("implementer", answerPass, phase.Step)
 	checker := r.worker(deploymentChecker)
 	spec := lastLaunch(r.t, r.rt, checker.token)
 	if spec.Model != deploymentCheckerModel {
@@ -210,7 +205,7 @@ func (r *deploymentRolesRig) walkImplementerChecker() error {
 	if !strings.Contains(prompt, deploymentCheckerPrompt) {
 		return fmt.Errorf("the checker's launch prompt lacks its prompt file's text %q:\n%s", deploymentCheckerPrompt, prompt)
 	}
-	task := takeTask(checker)
+	task := checker.takeTask()
 	for _, want := range []string{r.key, deploymentTaskText, " Step 1 (implementer) reported:"} {
 		if !strings.Contains(task, want) {
 			return fmt.Errorf("the checker's task lacks %q:\n%s", want, task)
@@ -229,7 +224,7 @@ func (r *deploymentRolesRig) walkImplementerChecker() error {
 	}
 	retro.endTurn()
 	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleTester} {
-		if launches := r.launches(role); len(launches) != 0 {
+		if launches := r.launchesOfRole(role); len(launches) != 0 {
 			return fmt.Errorf("%s's %s was launched %v on the plan `implementer checker`, want never", r.key, role, launches)
 		}
 	}
@@ -432,226 +427,31 @@ func deploymentRoles(t *testing.T) []config.Role {
 	}
 }
 
-// deploymentRolesRig is the walk's rig over issues that stand at admitted with no design gate, so
-// nothing of an issue starts before its owner has given its plan (givePlan) and its gate opens
-// (openGate), with the id of each issue's spec, its primary document, by issue.
-type deploymentRolesRig struct {
-	*stepRecordsRig
-	specs map[string]string
-}
-
-// newDeploymentRolesRig sets up dispatch, a running Dispatch, with the run's project, whose
-// settings define roles, its repository mapping and one issue of each title, each created with a
-// spec; seeds the daemon's store of proof with each issue at admitted with no design gate, on an
-// open pull request of its own GitHub reports clean (seedAdmitted); boots the daemon at Dispatch;
-// and registers each tree's architect. The walk's steps act on the first issue until on moves them.
-func newDeploymentRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, roles []config.Role, titles []string) *deploymentRolesRig {
-	t.Helper()
-	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
-	// project, so the run's project is a short one of its own.
-	proof.cfg.Project = "DR" + randomSuffix(t)[:6]
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
-	proof.cfg.AdmissionCap = len(titles) + 2
-	proof.cfg.Roles = roles
-	var err error
-	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
-		t.Fatal(err)
-	}
-	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &deploymentRolesRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: newStepRecordsGitHub(t),
-		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}}
-	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the Dispatch token file: %v", err)
-	}
-	r.cfg.DispatchURL = r.dispatch.base
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Deployment roles"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	for place, title := range titles {
-		var created struct {
-			Key               string `json:"key"`
-			Rank              string `json:"rank"`
-			LastSeq           int64  `json:"last_seq"`
-			PrimaryArtifactID string `json:"primary_artifact_id"`
-		}
-		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title,
-			"spec": "The issue's change, as its owner states it.\n"}, http.StatusCreated, &created)
-		if created.PrimaryArtifactID == "" {
-			t.Fatalf("Dispatch created %s with no primary document", created.Key)
-		}
-		spec := created.PrimaryArtifactID
-		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &created)
-		r.specs[created.Key] = spec
-		r.issues = append(r.issues, walkIssue{key: created.Key, number: int(number) + 1 + place})
-		r.on(created.Key)
-		r.github.open("legion/"+r.key, r.number)
-		r.seedAdmitted(title, created.Rank, created.LastSeq)
-	}
-	r.boot()
-	for _, issue := range r.issues {
-		r.on(issue.key)
-		r.worker(claim.RoleArchitect)
-	}
-	r.on(r.issues[0].key)
-	return r
-}
-
-// seedAdmitted records the walk's issue as the daemon holds a root its architect has just begun:
-// handed to Legion at admitted, its lifecycle under the workflow, no design gate registered, its
-// pull request recorded open at stepRecordsHead, which GitHub reports clean, and its architect's
-// claim a launch a previous daemon began and never recorded, which the boot relaunches.
-func (r *deploymentRolesRig) seedAdmitted(title, rank string, seq int64) {
-	t := r.t
-	t.Helper()
-	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
-			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
-			Title: title, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-			Rank: rank, LastDispatchSeq: seq, HandedOver: true,
-		}, phase.Admitted); err != nil {
-			return err
-		}
-		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
-			State: record.PullRequestOpen, Issue: r.key, Repo: liveRepo, Number: r.number, Branch: "legion/" + r.key,
-			HeadSHA: stepRecordsHead, MergeState: record.MergeStateClean, Failing: []string{},
-		})
-	}); err != nil {
-		t.Fatalf("seed %s: %v", r.key, err)
-	}
-	ctx := context.Background()
-	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow); err != nil {
-		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
-	}
-	architect := r.token(claim.RoleArchitect)
-	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
-		Token: architect, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,
-		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
-	}); err != nil {
-		t.Fatalf("record the architect's unfinished launch on %s: %v", r.key, err)
-	}
-	writePrompt(t, r.cfg, architect)
-}
-
 // deploymentPlanOf is the text of a plan.md with one task a, whose steps attribute names steps and
 // whose text is deploymentTaskText.
 func deploymentPlanOf(steps ...string) string {
 	return ":::plan_task{#a steps=\"" + strings.Join(steps, " ") + "\"}\n" + deploymentTaskText + "\n:::\n"
 }
 
-// document uploads markdown as the document name onto the walk's issue, as a person through
-// Dispatch's route, and answers its id. Dispatch stores it at version 1.
-func (r *deploymentRolesRig) document(name, markdown string) string {
-	r.t.Helper()
-	var created struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}
-	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts", map[string]string{"name": name, "content": markdown}, http.StatusCreated, &created)
-	if created.Artifact.ID == "" {
-		r.t.Fatalf("Dispatch answered the upload of %s on %s with no artifact id", name, r.key)
-	}
-	return created.Artifact.ID
-}
-
-// registerPlan is the architect of the walk's issue giving Legion version of the document artifact
-// as the issue's plan (register_plan), answered as the daemon's status and body.
-func (r *deploymentRolesRig) registerPlan(artifact string, version int) (int, string) {
-	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, ArtifactID: artifact, Version: version}, false)
-	return status, string(body)
-}
-
-// givePlan writes plan.md on the walk's issue with one task a naming steps (deploymentPlanOf) and
-// has its architect give version 1 of it, which the daemon must take.
-func (r *deploymentRolesRig) givePlan(steps ...string) {
+// giveDeploymentPlan writes plan.md on the walk's issue with one task a naming steps
+// (deploymentPlanOf), whose text the checker's task must hold (walkImplementerChecker), and has its
+// architect give version 1 of it, which the daemon must take.
+func (r *ownerStepsRig) giveDeploymentPlan(steps ...string) {
 	r.t.Helper()
 	if status, body := r.registerPlan(r.document("plan.md", deploymentPlanOf(steps...)), 1); status != http.StatusOK {
 		r.t.Fatalf("register_plan of %s's plan %q = %d %s, want 200", r.key, strings.Join(steps, " "), status, body)
 	}
 }
 
-// openGate is a person approving the walk's issue's spec at version 1 and its architect registering
-// that version (register_gate), which carries the approval and so opens the issue's gate; the
-// waiting line then starts the issue's first step. It answers the phase the issue stands in once it
-// has left admitted.
-func (r *deploymentRolesRig) openGate() phase.Phase {
-	r.t.Helper()
-	spec := r.specs[r.key]
-	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, ArtifactID: spec, Version: 1}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
-	}
-	var stands string
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its gate opened", func() bool {
-		stands = string(r.d.state().Issues[r.key].Phase)
-		return stands != "" && stands != string(phase.Admitted)
-	})
-	return phase.Phase(stands)
-}
-
-// launches is every launch of role's claim on the walk's issue the daemon running now has made, as
-// its method, in order.
-func (r *deploymentRolesRig) launches(role claim.Role) []string {
-	token := r.token(role)
-	var methods []string
-	for _, call := range r.rt.Calls() {
-		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
-			methods = append(methods, call.Method)
-		}
-	}
-	return methods
-}
-
-// deletePlanRows deletes the walk's issue's rows from plan_steps, plan_tasks and issue_plans, at
-// every generation, from the daemon's store.
-func (r *deploymentRolesRig) deletePlanRows() {
-	r.t.Helper()
-	for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
-		if _, err := r.st.Pool().Exec(context.Background(), "delete from "+table+" where issue = $1", r.key); err != nil {
-			r.t.Fatalf("delete the %s rows of %s: %v", table, r.key, err)
-		}
-	}
-}
-
-// restartWith stops the daemon and boots it again on the same store, the same Dispatch and the
-// same ports, with the settings defining roles. The pane of each claim of the issues live names
-// outlives the daemon, as a tmux pane does, and its shim connects to the new daemon with the boot
-// token it has held since its launch; every other claimant is forgotten, its issue done.
-func (r *deploymentRolesRig) restartWith(roles []config.Role, live ...string) {
-	r.t.Helper()
-	r.d.stop()
-	rebindHeldPorts(r.t, &r.cfg)
-	r.cfg.Roles = roles
-	r.boot()
+// forgetAllBut forgets, before a restart (stepRecordsRig.restartWith), each claimant whose issue
+// live does not name: its issue is done, so its pane does not outlive the daemon, and the reboot
+// reconnects only the panes of the issues live names.
+func (r *ownerStepsRig) forgetAllBut(live ...string) {
 	for token, c := range r.claims {
 		if !slices.Contains(live, c.issue) {
 			delete(r.claims, token)
-			continue
 		}
-		c.reconnect()
 	}
-}
-
-// takeTask waits for the daemon's next task of c's claim, starts the turn that works it with its
-// model answering first, as stepClaimant.take does, and answers the task's text.
-func takeTask(c *stepClaimant) string {
-	c.r.t.Helper()
-	var prompt shimwire.Prompt
-	select {
-	case prompt = <-c.prompts:
-	case <-time.After(stepRecordsWait):
-		c.r.t.Fatalf("%s was prompted with no task within %s", c.token, stepRecordsWait)
-	}
-	c.answer()
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	c.waitState(supervise.StateWorking)
-	return prompt.Message
 }
 
 // deploymentStepWant is one record of a task's read: its kind, its place, its attempt (1 where it

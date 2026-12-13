@@ -338,9 +338,9 @@ func RunPhase(kind string, role claim.Role) (phase.Phase, bool) {
 // role definitions. An unknown, nonempty role runs as step.
 var stepRolePhasesSQL = builtSQL(func() string {
 	cases := " when '' then null when '" + string(claim.RoleArchitect) + "' then '" + string(phase.Accepting) + "'"
-	for _, name := range plan.BuiltinRoleNames() {
-		at, _ := RunPhase("step", claim.Role(name))
-		cases += " when '" + name + "' then '" + string(at) + "'"
+	for _, role := range plan.BuiltinRolesInOrder() {
+		at, _ := RunPhase("step", claim.Role(role.Name))
+		cases += " when '" + role.Name + "' then '" + string(at) + "'"
 	}
 	return cases + " else '" + string(phase.Step) + "' end"
 }())
@@ -360,10 +360,11 @@ func StepStandsSQL(issue, generation, token, current, taskMatches string) string
 }
 
 // QueuedStartClaimSQL is the claim the queued supervise row starts: its explicit claim, else the
-// role's own token under the issue key's project, as record.SuperviseRequest.ClaimOf resolves it.
+// role's own token under the row's project, as record.SuperviseRequest.ClaimOf resolves it. row is
+// an outbox row, whose project column is generated from its issue key's project.
 func QueuedStartClaimSQL(row string) string {
 	return `coalesce(nullif(` + row + `.payload->>'claim', ''),
-		'legion-' || lower(split_part(` + row + `.issue, '-', 1)) || '-' || lower(` + row + `.issue) || '-' || coalesce(` + row + `.payload->>'role', ''))`
+		'legion-' || lower(` + row + `.project) || '-' || lower(` + row + `.issue) || '-' || coalesce(` + row + `.payload->>'role', ''))`
 }
 
 // QueuedStartStandsSQL is StepStandsSQL for the queued row's selected task and actual claim, with

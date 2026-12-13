@@ -308,7 +308,6 @@ func TestACancelWhilePausedAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T)
 	const checker = claim.Role("checker")
 	ctx := context.Background()
 	st := migratedStore(t)
-	openRunningTree(t, st)
 	records := record.NewStore()
 	inTx(t, st, func(tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: rootIssue, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -332,8 +331,7 @@ func TestACancelWhilePausedAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T)
 			}})
 		return err
 	})
-	putRunIssue(t, st, record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: rootIssue,
-		Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1, Phase: phase.Step})
+	openRunningTreeAt(t, st, phase.Step)
 	servingReleasedClaim(t, st, claim.RoleImplementer)
 	servingReleasedClaim(t, st, checker)
 	markRelease(t, st, 18, 20, 22, 0, claim.RoleImplementer, checker)

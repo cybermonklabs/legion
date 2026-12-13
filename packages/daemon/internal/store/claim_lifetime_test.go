@@ -39,7 +39,7 @@ func TestHolderClaimsReadOnlyTheCurrentProcessAndStartLifetime(t *testing.T) {
 			if row.change != "" {
 				execAll(t, st, "update claims set "+row.change)
 				if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-					cs, err := record.NewStore().HolderClaims(ctx, tx, "acme")
+					cs, err := record.NewStore().HolderClaims(ctx, tx, "acme", "ACME")
 					if err == nil {
 						read = cs[0]
 					}

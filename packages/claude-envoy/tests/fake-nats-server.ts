@@ -117,6 +117,11 @@ export class FakeNatsServer {
     return this.clients.size
   }
 
+  /** The open connections `holdNext` holds: each waits for INFO until `release()`. */
+  get heldConnections(): number {
+    return (this.held ?? []).filter((socket) => this.clients.has(socket)).length
+  }
+
   get url(): string {
     return `nats://${this.listener.hostname}:${this.listener.port}`
   }

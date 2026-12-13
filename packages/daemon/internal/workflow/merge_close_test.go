@@ -568,9 +568,14 @@ func slottedIssues(t *testing.T, pool *pgxpool.Pool) []string {
 // sjawhar/legion#43.
 func seedMergingChild(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 	t.Helper()
+	seedMergingChildOn(t, pool, root, func(child record.Issue) { seedAt(t, pool, child, phase.Merging) })
+}
+
+func seedMergingChildOn(t *testing.T, pool *pgxpool.Pool, root record.Issue, seedChild func(record.Issue)) {
+	t.Helper()
 	seedAt(t, pool, root, root.Phase)
 	parent := root.Key
-	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root.Key, Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "V", LastDispatchSeq: 1}, phase.Merging)
+	seedChild(record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root.Key, Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "V", LastDispatchSeq: 1})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleMerger, Claim: "child-merger", HandoffCommit: "head-43"})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
 }

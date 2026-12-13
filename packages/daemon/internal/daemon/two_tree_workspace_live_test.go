@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -49,6 +50,10 @@ func (r *lateCompletionLive) initTwoTreeWorkspace(work string) {
 	}
 	r.run.Run(located.Clone, "jj", "git", "remote", "add", "origin", origin)
 	r.run.Run(located.Clone, "jj", "git", "fetch", "--remote", "origin")
+	// A clone the daemon makes names GitHub as its origin (workspace.GitHubURL), and the daemon's
+	// provision fetches that origin over https alone (workspace's GIT_ALLOW_PROTOCOL), which the
+	// loopback GitHub bootTwoTree starts serves from its mirror of this clone.
+	r.run.Run(located.Clone, "jj", "git", "remote", "set-url", "origin", workspace.GitHubURL(repo))
 	if err := os.MkdirAll(filepath.Dir(r.workspace), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +147,13 @@ func (r *lateCompletionLive) assertPaneBackend(role claim.Role) {
 		if got := values["ANTHROPIC_BASE_URL"]; got != "" {
 			r.t.Fatalf("pane-backend: %s OMP launch inherited Claude endpoint %q", token, got)
 		}
-		if want := strings.Join(r.overlays[token], ":"); want == "" || !strings.HasSuffix(values["PI_CONFIG_FILES"], want) {
+		// A real daemon composes every role's overlays (runtime.tmux.pi_config_files) before the
+		// role's own (role_config_files); the local runtime hands the pane its overlays as they are.
+		overlays := r.overlays[token]
+		if r.twoTree != nil && len(overlays) != 0 {
+			overlays = append(slices.Clone(r.spareOverlays), r.cfg.RoleConfigFiles[role]...)
+		}
+		if want := strings.Join(overlays, ":"); want == "" || !strings.HasSuffix(values["PI_CONFIG_FILES"], want) {
 			r.t.Fatalf("pane-backend: %s OMP overlays %q, want role overlays %q last", token, values["PI_CONFIG_FILES"], want)
 		}
 	}

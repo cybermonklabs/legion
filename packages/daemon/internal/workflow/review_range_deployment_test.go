@@ -44,7 +44,8 @@ func reportsAtEntry(t *testing.T, pool *pgxpool.Pool, engine *Engine, id, key st
 }
 
 // A clear folds the report into a row of no step; the stored run still identifies task a's step 2.
-func stepReviewedHead(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) string {
+// Only a read before promotion can use that detached report.
+func stepReviewedHead(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, detached bool) string {
 	t.Helper()
 	var head string
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -62,8 +63,8 @@ func stepReviewedHead(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 			return err
 		}
 		row, foundRow := record.StepRowOf(rows, role, run.Ref.Task().String(), run.Ref.Position())
-		if foundRow != record.RowOfTheStep && foundRow != record.RowOfNoStep {
-			t.Fatalf("the %s's run %+v has no stored report row among %+v", role, run.Ref, rows)
+		if foundRow != record.RowOfTheStep && !(detached && foundRow == record.RowOfNoStep) {
+			t.Fatalf("the %s's run %+v has no stored report row for detached=%t among %+v", role, run.Ref, detached, rows)
 		}
 		head = row.ReviewedHead
 		return nil
@@ -148,7 +149,7 @@ func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 		StepTask: "a", StepPlace: 2, ReviewedHead: stepCommitW})
 	before := seedStandingEntry(t, pool, "LEGION-208", "critic",
 		record.RunEntry{Entry: resetEntry, Task: "Continue child. Issue: LEGION-208. Phase: step."}, stepClock)
-	if head := stepReviewedHead(t, pool, "LEGION-208", "critic"); head != stepCommitW {
+	if head := stepReviewedHead(t, pool, "LEGION-208", "critic", false); head != stepCommitW {
 		t.Fatalf("the critic's report before the clear holds %q, want %q", head, stepCommitW)
 	}
 	engine := deploymentEngine()
@@ -160,7 +161,7 @@ func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 		t.Fatalf("the critic's run after the clear = %+v, want the same run %v at entry %d with no task",
 			after, before.Ref, resetEntry)
 	}
-	if head := stepReviewedHead(t, pool, "LEGION-208", "critic"); head != "" {
+	if head := stepReviewedHead(t, pool, "LEGION-208", "critic", true); head != "" {
 		t.Fatalf("the critic's row holds the commit %q right after the clear of its tree's generation, want none", head)
 	}
 	return pool, engine, *issueRecord(t, pool, "LEGION-208")
@@ -212,14 +213,14 @@ func TestACompletionOfTheEntryBeforeAResetMovesNoStepCommit(t *testing.T) {
 					t.Fatalf("the critic's fail of entry %d with entry %d standing: refusal %+v, %s stands in %s at the %q step; want HANDOFF_STALE_ENTRY and the critic's step",
 						tc.entry, resetEntry+1, result.Refusal, child.Key, got.Phase, role)
 				}
-				if head := stepReviewedHead(t, pool, child.Key, "critic"); head != "" {
+				if head := stepReviewedHead(t, pool, child.Key, "critic", false); head != "" {
 					t.Fatalf("the critic's step holds the commit %q after the refused completion of entry %d, want none", head, tc.entry)
 				}
 				return
 			}
 			reportsAtEntry(t, pool, engine, "critic-fail", child.Key, child.Generation, "critic", "fail", stepCommitX, tc.entry)
 
-			if head := stepReviewedHead(t, pool, child.Key, "critic"); head != tc.want {
+			if head := stepReviewedHead(t, pool, child.Key, "critic", !tc.promoted); head != tc.want {
 				t.Fatalf("the critic's step holds the commit %q after its completion of entry %d, want %q", head, tc.entry, tc.want)
 			}
 			reportsAtEntry(t, pool, engine, "impl-after", child.Key, child.Generation, claim.RoleImplementer, "", stepCommitY, 0)

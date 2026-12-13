@@ -1172,8 +1172,8 @@ func CatchUpBasisOf(basis GateBasis) *CatchUpBasis {
 }
 
 // CatchUpIssue is one issue of the tree as a catch-up lists it. StepRole is the role that runs the
-// issue's step where it stands at step (Issue.WorkerAt), a role the deployment defines, which the
-// phase alone does not name; it is absent at every other phase.
+// issue's step where it stands at step (Issue.RunWorkerAt over its open runs), a role the
+// deployment defines, which the phase alone does not name; it is absent at every other phase.
 type CatchUpIssue struct {
 	Key      string      `json:"key"`
 	Parent   string      `json:"parent,omitempty"`
@@ -2297,7 +2297,7 @@ type ConflictDelivery struct {
 // in the order the deployment gates it, empty for a deployment that gates nothing.
 //
 // The row belongs to no issue: its issue column holds Project itself, the bare key, which the
-// same split_part every reader scopes a row by answers. The daemon publishes at every boot and
+// generated project column used by the readers also holds. The daemon publishes at every boot and
 // keeps no record of what it last published, so the route is what decides whether anything
 // changed; a boot whose list matches the stored one writes no row there and appends no event.
 type GatedStepsPublish struct {

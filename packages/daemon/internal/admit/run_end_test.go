@@ -96,7 +96,8 @@ func appliedFactKinds(t *testing.T) []string {
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestSynchronized Push
 			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
-			SessionStoreFault SignOff TaskStopped VolumeNearFull WorkerBackgroundStalled WorkerSilent`,
+			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
+			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
 			LingerDeadline OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,

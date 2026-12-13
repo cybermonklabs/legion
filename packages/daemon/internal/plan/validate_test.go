@@ -567,25 +567,6 @@ func TestAStepThatReadsAPullRequestNamesARoleOfTheDeploymentThatNeedsNone(t *tes
 	}
 }
 
-// A role runs at most one step of a task: a role of the deployment named at two steps is refused
-// as Legion's own roles are, so neither an owner's plan (api's register_plan) nor a project's
-// default steps (config's checkDefaultSteps), the two writers of a task's steps, can name one. The
-// daemon reads the role of the step a task stands at as the step (record.Issue.HoldsQueued, the
-// phases row of a role), which holds only while this does. The control: the same deployment's
-// plan that names the role once, beside another role of the deployment, is taken.
-func TestARoleOfTheDeploymentAtTwoStepsIsRefused(t *testing.T) {
-	d := withRole("checker", TypeTesting)
-	d.Roles["linter"] = RoleDef{Name: "linter", Type: TypeTesting}
-	want := []Refusal{{Task: "a", Reason: "task a names the role checker at steps 2 and 4." + yet}}
-	if r := Supported(oneTask("a", "implementer checker linter checker"), d); !reflect.DeepEqual(r, want) {
-		t.Fatalf("Supported(implementer checker linter checker) =\n%+v\nwant\n%+v", r, want)
-	}
-	p := oneTask("a", "implementer checker linter")
-	if r := Refusals(p, d); len(r) != 0 {
-		t.Fatalf("Refusals(implementer checker linter) = %+v, want none", r)
-	}
-}
-
 // numbered is count words, prefix then a number of five digits from 1, so no word holds another.
 func numbered(prefix string, count int) []string {
 	words := make([]string, count)
@@ -1049,10 +1030,13 @@ func TestAReasonQuotesNoByteOfAURLsCredential(t *testing.T) {
 
 // Repeated roles keep one agent for a key and get separate agents without one.
 // Refusals takes a role named at two steps or more of one task, keyed or not, so a rule that
-// refuses such a role fails these plans.
+// refuses such a role fails these plans. The last case names two roles of the deployment once
+// each, so a refusal of the repeated checker is told apart from a refusal of the deployment's roles.
 func TestARoleCanStandAtTwoSteps(t *testing.T) {
 	t.Parallel()
 	checker := withRole("checker", TypeTesting)
+	checkerAndLinter := withRole("checker", TypeTesting)
+	checkerAndLinter.Roles["linter"] = RoleDef{Name: "linter", Type: TypeTesting}
 	for _, tc := range []struct {
 		steps string
 		d     Deployment
@@ -1067,6 +1051,7 @@ func TestARoleCanStandAtTwoSteps(t *testing.T) {
 		{"implementer reviewer:a tester:b reviewer", builtin},
 		{"implementer:a reviewer implementer:a tester implementer:b", builtin},
 		{"implementer checker reviewer checker", checker},
+		{"implementer checker linter", checkerAndLinter},
 	} {
 		if r := Refusals(oneTask("t", tc.steps), tc.d); len(r) != 0 {
 			t.Fatalf("%s refused: %+v", tc.steps, r)

@@ -14,9 +14,10 @@
 // on a database of its own on LEGION_TEST_PG_DSN's server. The daemon is the whole daemon (run,
 // through startDaemonWithin) with dispatch_url at that server, so register_plan reads the plan's
 // version from Dispatch with the daemon's own client, and each step record goes through the daemon's
-// outbox to the real route. The issues walk as the package's whole-daemon tests of a deployment's
-// roles walk them (deploymentRolesRig, deployment_roles_test.go). The reader is the real `dispatch`
-// CLI (packages/envoy-client/bin/dispatch.ts under bun), run as a person of the project with the
+// outbox to the real route. The issues walk on the owner's rig (ownerStepsRig) as the package's
+// whole-daemon tests of a deployment's roles walk them (walkImplementerChecker,
+// deployment_roles_test.go). The reader is the real `dispatch` CLI
+// (packages/envoy-client/bin/dispatch.ts under bun), run as a person of the project with the
 // personal token Dispatch minted for that person (stepRecordsLive.cli).
 //
 // What is stood in for lies outside the steps: GitHub's REST API (stepRecordsGitHub), the Apps'
@@ -70,7 +71,7 @@ nats_urls: [nats://127.0.0.1:4222]
 // rolesLive is one run of the proof: the rig over the run's issues, the person's CLI over the same
 // rig, and the directory of the settings file.
 type rolesLive struct {
-	*deploymentRolesRig
+	*ownerStepsRig
 	reads    *stepRecordsLive
 	settings string
 }
@@ -87,9 +88,9 @@ func TestRolesLive(t *testing.T) {
 	l := &rolesLive{settings: t.TempDir()}
 	var roles []config.Role
 	proof.step("checker-defined", func() { roles = l.checkerDefined(t) })
-	rig := newDeploymentRolesRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, roles,
-		[]string{"Checker verifies widget output", "Prober answers without model", "Refusal names absent role"})
-	l.deploymentRolesRig = rig
+	proof.cfg.Roles = roles
+	rig := newOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 3, config.Project{})
+	l.ownerStepsRig = rig
 	l.reads = &stepRecordsLive{stepRecordsRig: rig.stepRecordsRig, root: root, cliHome: t.TempDir()}
 	l.reads.mintReader("roles-reader")
 	checked, unmodelled, refused := l.issues[0].key, l.issues[1].key, l.issues[2].key
@@ -109,12 +110,15 @@ func TestRolesLive(t *testing.T) {
 	l.step("retro-rated", l.retroRated)
 	l.step("control-no-model", func() {
 		l.on(unmodelled)
-		l.givePlan("implementer", "prober")
+		l.giveDeploymentPlan("implementer", "prober")
 		l.walkProber()
 		l.stepRead(2, "prober", "testing", stepRecordsModel)
 	})
 	l.step("control-no-role", func() {
-		l.restartWith(l.loadSettings(t, "prober").Roles, refused)
+		l.restartWith(func() {
+			l.cfg.Roles = l.loadSettings(t, "prober").Roles
+			l.forgetAllBut(refused)
+		})
 		l.on(refused)
 		status, body := l.registerPlan(l.document("plan.md", deploymentPlanOf("implementer", "checker")), 1)
 		if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, "checker") {
@@ -211,10 +215,10 @@ func (l *rolesLive) planRegistered() {
 func (l *rolesLive) walkProber() {
 	t := l.t
 	t.Helper()
-	if first := l.openGate(); first != "implementing" {
+	if first := l.firstStep(); first != "implementing" {
 		t.Fatalf("%s, given `implementer prober`, opened its gate at %s, want implementing", l.key, first)
 	}
-	l.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, "step")
+	l.runStep("implementer", answerPass, "step")
 	prober := l.worker(deploymentProber)
 	if model := lastLaunch(t, l.rt, prober.token).Model; model != "" {
 		t.Fatalf("the prober's spawn spec names the model %q, want none: the settings give prober none", model)

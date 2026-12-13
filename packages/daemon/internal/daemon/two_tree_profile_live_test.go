@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -380,12 +381,24 @@ func (r *lateCompletionLive) bootTwoTree(work string, backend runtime.Backend, c
 	r.setGitHubPull(false)
 	proxy, ca := loopbackGitHub(t, gitRoot, r.head, r.proxyGitHub)
 	r.cfg.EnvoyURL = newPaneListener(t)
+	// The daemon refuses a role overlay that runtime.tmux.pi_config_files already gives every role,
+	// and any overlay for a role on another harness (config's checkRoleConfigFiles), so each Oh My
+	// Pi role names only the overlay it adds after those, and a Claude role names none.
 	r.cfg.RoleConfigFiles = map[claim.Role][]string{}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
-		r.cfg.RoleConfigFiles[role] = r.overlays[r.token(role)]
+		own := slices.DeleteFunc(slices.Clone(r.overlays[r.token(role)]), func(file string) bool {
+			return slices.Contains(r.spareOverlays, file)
+		})
+		if len(own) != 0 {
+			r.cfg.RoleConfigFiles[role] = own
+		}
 	}
 	r.cfg.Runtime = config.Runtime{Name: "tmux", Tmux: &config.Tmux{PiConfigFiles: r.spareOverlays}}
 	r.twoTree = newTwoTreeHarness(t, r.cfg, r.home, r.profile, proxy, ca)
+	r.twoTree.subcase = string(r.oldSubcase)
+	if r.rollbackSubcase != "" {
+		r.twoTree.subcase = r.rollbackSubcase
+	}
 	r.twoTree.claude = claude
 	r.twoTree.initialPause = true
 	r.d = r.twoTree.boot(server, helpers, nil)
@@ -408,7 +421,10 @@ func (h *twoTreeHarness) predictFreshRegistrations(server, client twoTreeBuild, 
 	}
 }
 
-func (h *twoTreeHarness) observeRegistration(token claim.Token) {
+// observeRegistration waits for token's claim to register at contract: the current launch helpers'
+// for a fresh pane, or the contract a pane still in the turn it began under an earlier daemon
+// loaded, whose claim is then the one already seen.
+func (h *twoTreeHarness) observeRegistration(token claim.Token, contract int) {
 	h.t.Helper()
 	var refusal map[string]any
 	predicted := "accept"
@@ -416,7 +432,7 @@ func (h *twoTreeHarness) observeRegistration(token claim.Token) {
 		predicted = "stale-refusal-relaunch"
 	}
 	h.await("the actual registration of "+string(token), func() bool {
-		lines := loggedMessages(h.t, h.logs.String(), "")
+		lines := daemonMessages(h.t, h.logs.String(), "")
 		for _, line := range lines {
 			if line["msg"] == "api: refused a claim request" && line["request"] == "register" &&
 				line["claim"] == string(token) && line["reason"] == claim.StalePluginContract(h.helper.Contract, h.currentServer.Contract).Message {
@@ -434,7 +450,7 @@ func (h *twoTreeHarness) observeRegistration(token claim.Token) {
 				h.t.Fatalf("fresh-registration-pairing: observed refusal %v and relaunch generation %d process %+v; server %s contract %d / client %s contract %d did not accept the required fresh pane",
 					refusal, c.Generation, c.Locator, h.currentServer.Commit, h.currentServer.Contract, h.helper.Commit, h.helper.Contract)
 			}
-			if c.PluginContract == h.helper.Contract && c.Session != "" &&
+			if c.PluginContract == contract && c.Session != "" &&
 				(c.State == string(supervise.StateWorking) || c.State == string(supervise.StateReady) || c.State == string(supervise.StateIdle)) {
 				if refusal != nil {
 					h.captureServerObservations()

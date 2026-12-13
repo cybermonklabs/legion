@@ -103,8 +103,9 @@ func seedStepStartPlan(t *testing.T, pool *store.Pool, records record.Store, at 
 // was queued, under the transition's lock, while the task stood at step 3. It waited on its row's
 // backoff (an operator's suspension of the claim, or a pod built before the role); meanwhile a
 // move back sent the work to the checker's step 2, and the task now stands there, still at the phase
-// step, with the linter's row on the same entry, so the generation, the phase and the entry all
-// pass. The outbox's fence reads the claim's open stored run (record.Store.StepStands) and finishes
+// step, with the checker's run open and the linter's ended, each holding its own entry, so the
+// start's generation, phase and entry all pass. The outbox's fence reads the claim's open stored
+// run (record.Store.StepStands) and finishes
 // the stale start without acting: no linter claim is created and no task
 // reaches it. The control is the same row with the task at the linter's own step 3, which starts
 // the linter.

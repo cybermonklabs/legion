@@ -415,19 +415,15 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 						t.Fatalf("%s changed the reviewer starts from %+v to %+v while b needs no repair", repair, before, starts)
 					}
 					if wantRepair {
-						// EnqueueStart may replace a stale start of this same task instead of
-						// adding a row. The surviving start must carry b's own current work.
+						// A level resume keeps the run's entry and asks for that entry to be sent again.
 						if len(starts) != 1 {
 							t.Fatalf("%s left reviewer starts %+v, want b's one current start", repair, starts)
 						}
 						start := starts[0]
 						worker, err := start.ClaimOf("legion", twoStepsKey)
-						entry := int64(5)
-						if tc.level {
-							entry = 0
-						}
+						const entry = 5
 						if err != nil || worker != token || start.PlanTask != "b" || start.Phase != phase.Reviewing ||
-							start.Entry != entry || start.ResumeTask != tc.level || !tc.level && !strings.Contains(start.Task, "Review b.") {
+							start.Entry != entry || start.ResumeTask != tc.level || start.ResendEntry != tc.level || !tc.level && !strings.Contains(start.Task, "Review b.") {
 							t.Fatalf("%s queued %+v on %s (%v), want b's reviewing work on %s at entry %d", repair, start, worker, err, token, entry)
 						}
 					}

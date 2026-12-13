@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -43,14 +45,21 @@ func TestABackstopWakesNoWorkerOfAnIssueThatWaitsForItsSlot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newWakeRig(t)
-			ctx := context.Background()
+			// At step the issue stands on its own plan `implementer checker`, at the checker's step,
+			// which the rig writes before any run of today's line starts (newWakeRigOn).
+			var ownPlan func(pool *pgxpool.Pool)
 			woken := claim.RoleImplementer
 			if tc.atStep {
-				standAtStep(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, false)
-				seedReleasedClaim(t, rig.pool, deploymentChecker, "session-checker")
+				ownPlan = func(pool *pgxpool.Pool) {
+					standAtStep(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+						Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, false)
+				}
 				woken = deploymentChecker
+			}
+			rig := newWakeRigOn(t, ownPlan)
+			ctx := context.Background()
+			if tc.atStep {
+				seedReleasedClaim(t, rig.pool, deploymentChecker, "session-checker")
 			}
 			if _, err := rig.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 				values ('supervise', 'LEGION-208', $1, 0, now(), '')`,

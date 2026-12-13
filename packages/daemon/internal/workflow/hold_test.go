@@ -475,8 +475,12 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 				BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}, CapTold: 3}
 			seedReturnCounts(t, pool, root, counted)
 			todo := func(seq int64, own bool) intake.DispatchIssue {
-				return intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
-					Title: "root", Rank: "U", HandedOver: true, DaemonActor: own, StatusMove: own}
+				fact := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
+					Title: "root", Rank: "U", HandedOver: true, DaemonActor: own}
+				if own {
+					fact.StatusMoveSeq = seq
+				}
+				return fact
 			}
 
 			apply("todo", todo(5, tc.own))

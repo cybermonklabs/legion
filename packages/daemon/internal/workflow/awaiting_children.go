@@ -439,10 +439,10 @@ func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s
 // samePhaseExempt says whether R9 leaves alone a start of the step s's task stands in that open
 // children would hold, because the role of that step stands on an entry a move out of retro or
 // merging raised (record.Run.AcceptedEntry), and answers the run of that role's entry, read on s's
-// walk (entryRunOn). The role is that of the step of s's own task (Walk.endingRole: the step at the
-// task's place on a task with plan rows, the phase's role on an issue with none), not the role of
-// the first step that runs at the phase s's task stands in, which at step, where every role of the
-// deployment runs, can be another task's.
+// walk (entryRunOn). The role is that of the step at s's task's place (Walk.endingRole: the step at
+// the task's place on a task with plan rows, the phase's role on an issue with none), not the role
+// the phase alone names, the first step at that phase on the task's line, which at step, where
+// every role of the deployment runs, can be an earlier step's.
 func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (record.Run, bool, error) {
 	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.at()))
 	if err != nil {

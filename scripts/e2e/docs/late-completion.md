@@ -9,7 +9,7 @@
   the tester completes testing naming its own test record and the issue moves to `reviewing`;
   the finished tester, given a second turn the same way, calls `handoff_complete` again, the tool names its own test record, and the call is refused `409 HANDOFF_NOT_CURRENT_PHASE` in one request;
   the reviewer the pass started, its turn held while its review App's approval moves the issue to `accepting`, then completes, the tool names its own review record, and the completion is taken, which `GET /legion/v1/state` shows on the reviewer's phases row, with the issue still in `accepting`;
-  and the architect signs off through its real tool, starting the merger, whose first completion is held until the merge moves the issue to `verifying`, then taken without a handoff record, clearing the owed mark and recording its actual run/entry receipt; a repeat is refused `409 HANDOFF_ALREADY_RECORDED`, and a different commit with no served run is refused `409 HANDOFF_NO_RUN`.
+  and the architect signs off through its real tool, starting the merger, whose first completion is held until the merge moves the issue to `verifying`, then taken without a handoff record, clearing the owed mark and recording its actual run/entry receipt; a repeat is refused `409 HANDOFF_ALREADY_RECORDED`, and a completion at another commit after the merger's step ended is refused `409 HANDOFF_NOT_CURRENT_PHASE`.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `jj`, `git` and `bun`, and under `--claude` a Claude Code (`LEGION_TEST_CLAUDE`); no cluster, no GitHub and no tmux, and with no argument no Claude Code, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run the default mode
 
 ```sh
@@ -90,7 +90,7 @@ Step 2 then puts the tester's commit on top of it, pushed nowhere.
 | `step4-the-finished-tester-calls-handoff-complete-again-and-one-request-reaches-the-daemon` | `legion claims deliver` gives the finished tester an operator's task, whose turn calls `handoff_complete` again with verdict `pass` | the tool's answer and the daemon's line for it, recorded for step 6; exactly one line for the tester's claim from the delivery to 3 s after the tool answered, so the plugin's retry, which runs only while the daemon gives no answer, sent nothing more |
 | `step5-the-reviewer-pane-completes-after-its-own-approval-moved-the-issue-to-accepting` | the reviewer the pass started takes its reviewing task, which names the test record, and its turn is held while the driver writes its `review` record as its session and publishes the review App's approval of the head, its Legion footer naming that session and head, as Envoy relays a GitHub review; once the issue is in `accepting` the turn calls `handoff_complete` | the issue in `accepting` before the call; the tool's answer and the daemon's one line for it, recorded for step 6; the issue still in `accepting` after it |
 | `step6-each-repeat-is-refused-not-current-phase-in-one-request-and-the-late-completion-is-taken-naming-the-review-record` | the three answers steps 2, 4 and 5 recorded, and `GET /legion/v1/state` | each repeat in one request, `409 HANDOFF_NOT_CURRENT_PHASE` naming the role's own record at the head that record names, the code in the tool's answer, the implementer's at its own head and not the tester's commit its workspace stands on; the late completion `200` naming the reviewer's own review record, which the state shows as the reviewer's `handoffRecord` |
-| `step7-the-merger-completes-after-the-merge-in-verifying` | the real OMP architect's `sign_off` starts the merger; its turn is held while a real Dispatch child holds the eventual close and the GitHub merge event moves the issue to `verifying`; the merger then calls `handoff_complete`, repeats it, and calls once more at a different commit with no served run | first completion: one `200` answer at the merge commit with no handoff id, the owed mark cleared, and a receipt matching the actual merging API `phaseEntry` and held delivery generation/entry; repeat: one `409 HANDOFF_ALREADY_RECORDED`; no-run commit: one `409 HANDOFF_NO_RUN`; unrelated issue/task records and the cleared owed mark remain unchanged |
+| `step7-the-merger-completes-after-the-merge-in-verifying` | the real OMP architect's `sign_off` starts the merger; its turn is held while a real Dispatch child holds the eventual close and the GitHub merge event moves the issue to `verifying`; the merger then calls `handoff_complete`, repeats it, and calls once more at another commit | first completion: one `200` answer at the merge commit with no handoff id, the owed mark cleared, and a receipt matching the actual merging API `phaseEntry` and held delivery generation/entry; repeat: one `409 HANDOFF_ALREADY_RECORDED`; other commit: one `409 HANDOFF_NOT_CURRENT_PHASE`; the receipt, unrelated issue/task records and the cleared owed mark remain unchanged |
 
 Steps 2, 4 and 5 judge no answer, and step 6 names every answer that is not this branch's in one failure, so a negative control's run reads every answer.
 In the historical six-step run with `packages/pi-shared/src/handoff-record.ts` at `9f1d4789`, whose tool holds every implementer completion to the commit its workspace stands on, steps 1 to 5 passed and step 6 failed on the implementer's repeat alone, which the tool refused itself, naming the push of the tester's commit and the rewrite of its record:
@@ -120,13 +120,20 @@ H/H rows intentionally use equal declarations; R/H declarations retain R's disti
 These requirements do not change the no-flag hosted invocation.
 
 ```sh
-bash scripts/e2e/late-completion.sh --server-ref "$R"
 bash scripts/e2e/late-completion.sh --server-ref "$H"
-bash scripts/e2e/late-completion.sh --server-ref "$R" --claude
 bash scripts/e2e/late-completion.sh --server-ref "$H" --claude
 bash scripts/e2e/late-completion.sh --server-ref "$H" --plugins-ref "$OLD"
 bash scripts/e2e/late-completion.sh --server-ref "$H" --plugins-ref "$OLD" --claude
 ```
+
+Canonical R/H support uses [completion-rollback.sh](completion-rollback.md), on both hosts, rather than requiring a fresh H pane to register on R.
+That driver retains actual H reviewer and merger turns across a coordinated return to R and separately proves idle-H refusal, R-owned replacement and full R-served record/completion/next-start behavior.
+The earlier `--server-ref "$R"` runs forced new H launches on R and remain historical fence evidence with their real failures.
+The option can still diagnose that unsupported pairing; a refusal is not relabelled a pass.
+The tmux rollback explicitly changes both the daemon and the future-launch bundle.
+It does not install that bundle automatically or establish whether a selected deployment uses Kubernetes+Claude's `noPluginInstall` branch or R's `!PluginRelaunchable` branch.
+R also keeps a fresh registration when it has no plugin pair to relaunch onto.
+The actual deployed backend selection and daemon plugin-pair presence govern those branches through the existing rollout qualification.
 
 The same `LEGION_OMP_PATH`, `LEGION_TEST_PG_DSN` and optional `LEGION_TEST_CLAUDE` inputs apply.
 The caller provisions both hosts before these commands.
@@ -170,21 +177,34 @@ The driver requires unchanged session, pane/helper/host processes and package pa
 
 Before hosts start, the proof records the conditional prediction for a fresh registration using those exact build contracts and tmux's source predicates.
 On tmux, differing contracts normally refuse registration and relaunch; Claude's Kubernetes no-plugin-install exemption does not apply.
-An observed refusal proves that fence, not the required fresh-pane acceptance.
+An observed refusal proves that fence, not acceptance of a fresh H pane.
 A fresh acceptance that contradicts the source prediction also fails; a retained claim is labelled separately and is not counted as fresh registration.
+The canonical R/H expectation is `retained-h-and-r-continuation`, whose complete rollback receipt the checker binds to the exact canonical build, host and original promise.
 An old pane already mid-turn at the daemon swap is a separate lifecycle observation: its real calls must demonstrate the mid-turn exemption, and its subsequent registration or relaunch is recorded separately.
 Neither a synthetic contract nor a synthetic exemption is used.
 
 With `--plugins-ref OLD`, OLD supplies the first daemon, plugins and helpers.
-The proof retains the actual panes across the stop of OLD and boot of the selected server, H by default, on that store.
-It records session ids, pane/helper/host PIDs, host process start time, launch-selected plugin file digests, registered contracts, requests, answers and state before and after the swap.
+The proof runs twice, each run on a store, issue and evidence directory of its own, and swaps OLD for the selected server, H by default, in each.
+The runs share the proof's one broker, which the second run empties before it creates its stream.
+So an OLD row installs nats-server v2.15.3, the oldest release whose stream delete a following create cannot race, and the reset refuses an older broker.
+OLD holds one claim's phase task while another claim of the issue is in a turn in the working copy they share, so the early retro and the merger are never mid-turn together.
+In `old-early-retro`, the implementer's early retro is held across the swap, and OLD's own log shows the merger's merging task held behind that turn.
+The retained OLD retro reports under the server's mid-turn exemption; the server relaunches the idle OLD merger, and the relaunched merger takes its merging task on the current plugin.
+In `old-held-merger`, OLD takes the early retro's report first; the merger's merging turn is held across the swap, and that OLD merger makes its first owed completion in verifying.
+Each run records the held pane's session id, pane/helper/host PIDs, host process start time, launch-selected plugin file digests, registered contract, requests, answers and state before and after the swap.
 Matching contracts require the observed no-relaunch path; mismatching contracts require the observed stale refusal and relaunch before the current plugin takes its next task.
 
 ## Receipts
 
 An explicit-tree run appends one receipt to `LATE_COMPLETION_RECEIPTS`, or to `receipts.jsonl` in the evidence directory, only after its behavior assertions pass.
+An OLD row's receipt is written once both of its runs have passed; a rollback row's receipt requires all four isolated traces.
+A row in which a required run skipped writes none.
 Its row is `server-ref:<ref>:omp|claude` or `plugins-ref:<ref>:omp|claude`; the rollback driver writes `rollback:<ref>:omp|claude`.
-The receipt holds the row's server, client and next-client builds, installed package records, independent `expectedBuilds`, and `observations` with schema version `1`.
+The receipt holds the row's server, client and next-client builds, independent `expectedBuilds`, each run's daemon log and package records under `runs`, and `observations` with schema version `1`.
+Every event of a multi-run row names its actual `subcase`.
+For rollback, `client` is retained H and top-level `nextClient` is R.
+Each run's own `nextClient` and `nextClientPackages` name the actual helpers at its final boot: H for the reapplication trace, R for the reviewer, merger and R-continuation traces.
+Each `daemon-boot` separately records its own `launchHelpers*` and `launchPackages`; neither field relabels a retained pane.
 The observations contain actual executable identities, daemon health contracts, exact registration/stale-lifecycle/completion log fields, claim snapshots, session/PID/helper/package observations and the checked real `read_build` result.
 It retains the loaded-byte evidence limit and any caller-supplied promise resolutions separately; those resolutions are not observations.
 See [the observation schema](lib/two-tree-completion.md#receipt-observations).

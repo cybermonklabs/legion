@@ -65,6 +65,18 @@ Neither surface reports a bundle digest or source commit, so exact loaded bundle
 The driver prints `loaded-bundle-sha256=unavailable` rather than inventing that evidence.
 The existing boot, worker stream and registration routes mint and redeem each pane's real credentials.
 
+Canonical R/H uses the existing rollback driver, not fresh H acceptance on R.
+Its four isolated traces retain the H reviewer and H merger, exercise an original idle-H re-registration refusal and R-owned replacement, complete real record/completion/next-start work while R serves it, and preserve the separate H → R → H reapplication path.
+Only the idle-refusal trace enables R's supported one-per-minute, burst-one wake pacing.
+The probe reads the original H launch's boot token privately and posts that same session, session file and observed contract to R's native registration route.
+It is labelled a driver re-registration probe, not an automatic host request or a new H launch.
+The native queued-wake or boot refresh-gate observation and unchanged idle identity precede the request; the exact 409 and queued native replacement precede the R launch.
+The request is made immediately after R boot readiness, and a queued due time must leave more than the existing HTTP request timeout for the probe.
+No source flag exempts the caller or changes stale-plugin policy.
+Tmux's future-launch bundle is explicitly selected with the daemon; the harness claims no automatic plugin installation.
+Kubernetes+Claude's `noPluginInstall` branch and R's `!PluginRelaunchable` keep branch remain governed by actual deployed backend and daemon plugin-pair facts, not an inference from committed project YAML.
+The existing rollout qualification records both facts.
+
 Before a passing receipt, the implementer's actual tool runs `read_build`.
 The driver records its raw result before parsing it and requires the same session, pane/helper/host processes and package paths/hashes on both sides of the call.
 It compares the reported package name, version and plugin contract with that process's launch-selected manifest and registered contract, and its daemon contract with the observed server contract.
@@ -76,12 +88,13 @@ This is runtime metadata evidence, not loaded-byte attestation.
 `observations.executables` contains the loader's actual version output, contract map, contract number and executable digest, beside explicitly labelled `sourceTree`, `sourceContract` and source-artifact identity.
 `observations.events` is ordered by capture.
 Every event has `kind`, `at`, `boot`, `serverCommit`, `serverPID` and `data`.
+Every event of an OLD or rollback row also has `subcase`, the isolated run that captured it.
 The event's `at` is capture time; a captured daemon log also retains its own `data.time`.
 
 | kind | observed data |
 | :--- | :--- |
 | `registration-prediction` | role/backend, actual build contract numbers, the tmux source predicates and the prediction for a fresh registration if attempted; no claim that a retained pane registered again |
-| `daemon-boot` | daemon PID and `/proc` executable digest, executable/source contract numbers, actual `/healthz` project/status and `Legion-Daemon-Contract` header; helper selection is labelled as selection |
+| `daemon-boot` | daemon PID and `/proc` executable digest, executable/source contract numbers, actual `/healthz` project/status and `Legion-Daemon-Contract` header, the launch helper commit/contract/digest (`launchHelpers*`), and that boot's actual `launchPackages`; a retained pane's separate build is read by its own `pane` events |
 | `registration-accepted`, `registration-refused` | selected fields from the daemon's exact registration log messages, not credentials or a claimed capture of its full HTTP response |
 | `registration-outcome` | safe claim snapshot, fresh prediction, observed acceptance or retained/refused lifecycle, and separate `freshAcceptanceRequired`/`freshAcceptanceObserved` flags |
 | `pane` | safe claim snapshot, pane/shim/bridge/host PIDs, host process start time, helper executable digests, canonical package paths, actual manifest/package provenance and rehashed installed-file digests |
@@ -89,11 +102,25 @@ The event's `at` is capture time; a captured daemon log also retains its own `da
 | `completion-answer` | the daemon's actual claim, role, record, commit, status/code, duration and next-start fields |
 | `read-build-result`, `runtime-build-identity` | raw real-tool result, then checked package/version/contracts associated with the unchanged implementer process and its actual selected manifest |
 | `claims-snapshot` | final safe API claim snapshots, including registered contracts, sessions, generations and locators |
+| `rollback-retained` | named checkpoint and separate before/after safe pane identities, including the original H reviewer or merger under R and the retained R tester after H reapplication |
+| `rollback-record` | actual record HTTP status, issue/generation/phase/`completionPhase`, claim identity and native run identity; the late review run is ended, while implementation/test continuations and the held merge are open |
+| `rollback-completion`, `rollback-reviewer-completion` | real tool error/result, exact daemon answer, actual Dispatch handoff id/version/head and resulting issue phase/handoff state |
+| `rollback-merger-owed`, `rollback-merger-completion` | original merging run generation/entry/commit, verifying with owed mark and no receipt, first completion and exact receipt, then repeat/ended-step refusals and unchanged owed/unrelated state |
+| `rollback-idle-h`, `rollback-idle-policy-window`, `rollback-idle-refusal` | actual idle H pane, observed native queue or boot refresh-gate hold, explicit same-session re-registration probe, actual 409/native message and unchanged original identity with its native paced replacement queued; no credential value |
+| `rollback-r-replacement` | original H identity and separately observed replacement incarnation, generation, processes, R helper/plugin identity and registration |
+| `rollback-next-start` | actual next claim, phase, delivery id, queued/acknowledged/confirmed times, bound to the turn and its separately observed pane |
+| `rollback-reapplication` | successful normal H reapplication, retained-run and discarded-selection assertions, original Dispatch record comparison and the R tester retained across that boot |
 
 Safe claim snapshots omit grants, boot tokens, secrets and task text.
 `loadedBundleSha256` stays `null` because no runtime surface supplies it.
 The receipt also retains `expectedBuilds` separately from observed values.
 Source predictions, installed files, daemon logs, claims and the real tool result remain distinct evidence sources.
+
+The rollback receipt keeps `client=H` and top-level `nextClient=R`.
+Each run's `nextClient`, `clientPackages` and `nextClientPackages` separately identify its original client and actual final launch helpers.
+The reapplication run ends on H; the reviewer, merger and full R-continuation runs end on R.
+The reader requires all four named traces and binds each operation to its actual server commit, PID, boot and subcase.
+It never uses setup acceptance at H to satisfy an R promise or calls an R replacement retained H.
 
 Any nonempty `TWO_TREE_CONTROL` or `COMPLETION_ROLLBACK_CONTROL` is retained in the input's `controls`.
 A control that reaches the receipt boundary fails `control-unexpected-pass` and writes no compatibility pass receipt, even if its environment marker was cleared after preparation.

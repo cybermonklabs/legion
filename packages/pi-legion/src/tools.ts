@@ -1039,8 +1039,11 @@ export function createLegionTool(deps: {
         "restart queues one notice. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
-        "Its `steps` names the roles in execution order: built-in step roles or roles the deployment defines. " +
-        "A task with no needs includes an implementation step; a task that " +
+        "Its `steps` lists the roles in execution order: built-in step roles or roles the deployment defines. A role may appear " +
+        "at more than one step. " +
+        "If a task has an `implementer` step, each other step of the type implementation comes before it, and each `tester`, " +
+        "`reviewer` or `acceptance:owner` step comes after it. A task with no needs, or with a step of the type implementation, " +
+        "includes an `implementer` step; a task that " +
         "tests or reviews other tasks may omit it. Such a task reads the pull request Legion opens from the joined work. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
         "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`; other roles " +

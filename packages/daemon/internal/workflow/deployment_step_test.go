@@ -1124,11 +1124,17 @@ func TestAHeldStepOfTheDeploymentNamesItsRole(t *testing.T) {
 	})
 
 	t.Run("HeldNotice", func(t *testing.T) {
-		issue := record.Issue{Key: "LEGION-208", Phase: phase.Held, Hold: &record.Hold{From: phase.Step},
-			Running: []record.RunningStep{{Task: "a", Place: stepPlace(2), Role: "checker", Phase: phase.Step, Agent: "checker"}}}
-		got, err := HeldNotice(context.Background(), record.NewStore(), nil, issue)
-		if err != nil || got.Role != "checker" || got.Phase != phase.Step {
-			t.Fatalf("HeldNotice of an issue held from step = %+v (%v), want the checker's, of step", got, err)
+		pool := migratedPool(t)
+		issue := standAtStep(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: 1, Status: "in_progress", Rank: "U"}, true)
+		var got record.Notice
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			var err error
+			got, err = HeldNotice(t.Context(), record.NewStore(), tx, issue)
+			return err
+		})
+		if got.Role != "checker" || got.Phase != phase.Step {
+			t.Fatalf("HeldNotice of an issue held from step = %+v, want the checker's, of step", got)
 		}
 	})
 
@@ -1341,13 +1347,15 @@ func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
 func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := closingTree(t, pool, "")
-	seedStepsPlan(t, pool, "LEGION-209", 7, "implementer")
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-209", 7, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+	engine := closingTreeOn(t, pool, "", func(child record.Issue) {
+		seedIssue(t, pool, child)
+		seedStepsPlan(t, pool, child.Key, child.Generation, "implementer")
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, child.Key, child.Generation, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+		})
+		standAsRows(t, pool, child.Key)
 	})
-	standAsRows(t, pool, "LEGION-209")
 
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 	readPassing(t, applyFacts(t, pool, engine), "LEGION-209")
@@ -1363,6 +1371,7 @@ func TestALingersEndClosesADeploymentRolesClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Merging)
+	seedAt(t, pool, root, phase.Merging)
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: "merger", HandoffCommit: "head"})
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "root-checker", Verdict: "pass"})
 	// No production check, which would hold the tree's close open past the linger.
@@ -1410,8 +1419,13 @@ func TestAStopReachesTheDeploymentRoleThatRuns(t *testing.T) {
 // answers an engine whose production check is checkRole ("" for none).
 func closingTree(t *testing.T, pool *pgxpool.Pool, checkRole claim.Role) *Engine {
 	t.Helper()
-	seedMergingChild(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+	return closingTreeOn(t, pool, checkRole, func(child record.Issue) { seedAt(t, pool, child, phase.Merging) })
+}
+
+func closingTreeOn(t *testing.T, pool *pgxpool.Pool, checkRole claim.Role, seedChild func(record.Issue)) *Engine {
+	t.Helper()
+	seedMergingChildOn(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, seedChild)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: "checker", Claim: "child-checker", Verdict: "pass"})
 	now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
 	return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: checkRole,

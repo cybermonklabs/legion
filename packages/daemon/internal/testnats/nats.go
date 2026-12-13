@@ -593,11 +593,7 @@ func readVersionRefusal(ctx context.Context, monitor string) (refused, err error
 }
 
 // versionRefusal answers nil for varz, a server's /varz body, when it reports nats-server
-// oldestServer or later, and an error naming the version it reports for any other: an older
-// release, a prerelease of oldestServer (2.15.3-RC.1), which comes before that release, and a body
-// with no version that can be read, since a server whose version is unknown is not known to leave
-// no removal of the account's directories for a create to race (CreateStream). It reads the
-// version with envoy's natsversion.Parse, as the daemon reads a connection's server version.
+// oldestServer or later, and an error naming the version it reports for any other (releaseRefusal).
 func versionRefusal(varz []byte) error {
 	var reported struct {
 		Version string `json:"version"`
@@ -605,15 +601,25 @@ func versionRefusal(varz []byte) error {
 	if err := json.Unmarshal(varz, &reported); err != nil {
 		return fmt.Errorf("decode the NATS server's version from its /varz: %w; the package's tests need nats-server %s or later", err, oldestServer)
 	}
-	major, minor, patch, prerelease, ok := natsversion.Parse(reported.Version)
+	return releaseRefusal(reported.Version)
+}
+
+// releaseRefusal answers nil for version, the release a nats-server reports, when it is
+// oldestServer or later, and an error naming it for any other: an older release, a prerelease of
+// oldestServer (2.15.3-RC.1), which comes before that release, and a version that cannot be read,
+// since a server whose version is unknown is not known to leave no removal of the account's
+// directories for a create to race (CreateStream). It reads the version with envoy's
+// natsversion.Parse, as the daemon reads a connection's server version.
+func releaseRefusal(version string) error {
+	major, minor, patch, prerelease, ok := natsversion.Parse(version)
 	if !ok {
-		return fmt.Errorf("the NATS server reports version %q, which cannot be read; the package's tests need nats-server %s or later, whose stream delete starts no cleanup of the account's directories after it answers", reported.Version, oldestServer)
+		return fmt.Errorf("the NATS server reports version %q, which cannot be read; the package's tests need nats-server %s or later, whose stream delete starts no cleanup of the account's directories after it answers", version, oldestServer)
 	}
 	release := [3]int{major, minor, patch}
 	if order := slices.Compare(release[:], oldestRelease[:]); order > 0 || (order == 0 && !prerelease) {
 		return nil
 	}
-	return fmt.Errorf("the NATS server is nats-server %s, older than %s: its stream delete can start a cleanup of the account's directories after it answers, and a create that comes before that cleanup has run can lose its stream's directory (CreateStream says how); run the package's tests on nats-server %s or later", reported.Version, oldestServer, oldestServer)
+	return fmt.Errorf("the NATS server is nats-server %s, older than %s: its stream delete can start a cleanup of the account's directories after it answers, and a create that comes before that cleanup has run can lose its stream's directory (CreateStream says how); run the package's tests on nats-server %s or later", version, oldestServer, oldestServer)
 }
 
 // JetStream returns a JetStream client of a server of the package's pool, as URL gives it to t.
@@ -643,6 +649,28 @@ func Connect(t testing.TB, url string, options ...nats.Option) *nats.Conn {
 		fixtureOpened(s, conn)
 	}
 	return conn
+}
+
+// Empty empties the server at url as URL empties a pool server before each test (empty): every
+// stream's consumers, then its messages, then the stream. It is for a broker a live proof starts
+// for itself, which no pool hands out, when the proof runs several cases on it: each case after
+// the first calls it once the case before has stopped every client of its own. Like URL, it
+// refuses a server older than oldestServer, on whose stream delete the next create can race.
+func Empty(t testing.TB, url string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), readinessTimeout)
+	defer cancel()
+	conn, js, err := dialReady(ctx, url, t.Name())
+	if err != nil {
+		t.Fatalf("connect to the NATS server at %s to empty it: %v", url, err)
+	}
+	defer conn.Close()
+	if err := releaseRefusal(conn.ConnectedServerVersion()); err != nil {
+		t.Fatalf("testnats: %v", err)
+	}
+	if err := empty(ctx, js); err != nil {
+		t.Fatalf("%v", err)
+	}
 }
 
 // CreateStream creates the stream config describes on js, a client of the server URL has emptied

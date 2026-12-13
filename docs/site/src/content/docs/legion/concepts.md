@@ -244,7 +244,7 @@ The table is the line of the **default steps**. Each architect of a tree, the ro
 sub-architect's, is an owner of each issue that stands in that tree now, and can give an issue a
 **plan** that picks which of these steps it runs and in what order: one task whose steps are
 some of `planner implementer tester reviewer acceptance:owner` and of the roles the deployment
-defines, each named once, in the order the owner names them,
+defines, including a role at more than one step, in the order the owner names them,
 with `implementer` among them and before each `tester`, `reviewer` and `acceptance:owner` step,
 since each of those reads the pull request the implementer opens,
 and after each other step of the type implementation,

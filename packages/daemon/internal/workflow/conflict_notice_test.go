@@ -391,13 +391,13 @@ const conflictChecker, conflictLinter claim.Role = "checker", "linter"
 func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest, record.RoleMessage) {
 	t.Helper()
 	const key = "LEGION-208"
-	pool := seedConflictIssue(t, phase.Step, "in_progress", settledGreen("ci"))
-	seedStepsPlan(t, pool, key, 1, "implementer", string(conflictChecker), string(conflictLinter))
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, "a"), stepPlace(2), record.TaskRunning)
+	pool := seedConflictIssueOn(t, phase.Step, "in_progress", settledGreen("ci"), func(pool *pgxpool.Pool) {
+		seedStepsPlan(t, pool, key, 1, "implementer", string(conflictChecker), string(conflictLinter))
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, "a"), stepPlace(2), record.TaskRunning)
+		})
 	})
-	standAsRows(t, pool, key)
 	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: conflictChecker, Claim: wakeTokenOf(t, key, conflictChecker), StepTask: "a", StepPlace: 2})
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 	pr := recordedPR(t, pool, key)

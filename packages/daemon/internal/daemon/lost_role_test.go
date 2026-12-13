@@ -4,9 +4,10 @@
 //
 // The test boots the whole daemon over the package's broker, the real store, the real outbox and
 // the real Dispatch of this package's tests, with the fake runtime and the fake GitHub, and walks
-// each issue as the whole-daemon tests of a deployment's roles walk it (deploymentRolesRig,
-// deployment_roles_test.go). The restart is the rig's: the same store, the same Dispatch and the
-// same ports, each pane outliving the daemon as a tmux pane does, with the settings' roles changed.
+// each issue on the owner's rig (ownerStepsRig) with the settings' roles of the whole-daemon tests
+// of a deployment's roles (deploymentRoles, deployment_roles_test.go). The restart is
+// stepRecordsRig.restartWith's: the same store, the same Dispatch and the same ports, each pane
+// outliving the daemon as a tmux pane does, with the settings' roles changed while no daemon runs.
 package daemon
 
 import (
@@ -43,34 +44,35 @@ import (
 func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 	t.Parallel()
 	roles := deploymentRoles(t)
-	r := newDeploymentRolesRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), roles,
-		[]string{"Running checker loses its role", "Implementer waits before dropped verifier", "Default walk finishes after restart"})
+	proof := newLiveProofOn(t, workflowNATS(t))
+	proof.cfg.Roles = roles
+	r := newOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 3, config.Project{})
 	running, waiting, byDefault := r.issues[0].key, r.issues[1].key, r.issues[2].key
 
 	r.on(running)
-	r.givePlan("implementer", "checker")
-	if first := r.openGate(); first != phase.Implementing {
+	r.giveDeploymentPlan("implementer", "checker")
+	if first := r.firstStep(); first != phase.Implementing {
 		t.Fatalf("%s, given `implementer checker`, opened its gate at %s, want implementing", running, first)
 	}
-	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
+	r.runStep("implementer", answerPass, phase.Step)
 	r.worker(deploymentChecker).take()
 
 	r.on(waiting)
-	r.givePlan("implementer", "checker")
-	if first := r.openGate(); first != phase.Implementing {
+	r.giveDeploymentPlan("implementer", "checker")
+	if first := r.firstStep(); first != phase.Implementing {
 		t.Fatalf("%s, given `implementer checker`, opened its gate at %s, want implementing", waiting, first)
 	}
 	r.worker(claim.RoleImplementer).take()
 
 	r.on(byDefault)
-	if first := r.openGate(); first != phase.Planning {
+	if first := r.firstStep(); first != phase.Planning {
 		t.Fatalf("%s, given no plan, opened its gate at %s, want planning", byDefault, first)
 	}
 	planner := r.worker(claim.RolePlanner)
 	planner.take()
 
 	withoutChecker := slices.DeleteFunc(slices.Clone(roles), func(role config.Role) bool { return role.Name == deploymentChecker })
-	r.restartWith(withoutChecker, running, waiting, byDefault)
+	r.restartWith(func() { r.cfg.Roles = withoutChecker })
 
 	const why = "step 2 names the role checker, which the deployment no longer defines"
 	for _, stopped := range []struct {
@@ -119,7 +121,7 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	planner.ownTurn()
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
-	r.implement()
+	r.runStep("implementer", answerPass, phase.Testing)
 	r.test()
 	r.review("APPROVED", phase.Accepting)
 	r.accept()
@@ -138,7 +140,7 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 
 // taskStoppedHolds waits for the walk's issue to stand held task-stopped from from, its task a
 // stopped with why in the daemon's store, and answers what does not hold once the wait runs out.
-func (r *deploymentRolesRig) taskStoppedHolds(from phase.Phase, why string) error {
+func (r *ownerStepsRig) taskStoppedHolds(from phase.Phase, why string) error {
 	r.t.Helper()
 	var last error
 	if testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
