@@ -6,12 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 )
+
+// roleMarkerCollector consumes the role reaper's completed scan; it adds no read of the bucket.
+type roleMarkerCollector struct {
+	log *slog.Logger
+	// clock bounds each purge request; the reaper context can end it sooner.
+	clock    clock.Clock
+	purgeAge time.Duration
+	// purgeRefused keeps a missing grant from adding a WARN on every later batch.
+	purgeRefused bool
+	batch        <-chan struct{}
+}
 
 // roleMarkerReport counts acknowledged coverage, not additional stream reads: another listener
 // may already have removed a marker or a later claim may have replaced it. Neither form
@@ -26,7 +38,7 @@ type roleMarkerReport struct {
 // startRoleBatch transfers this completed reaper scan to at most one background batch. The
 // loop alone owns batch; the batch alone owns purgeRefused. Closing batch publishes its final
 // log and cleanup before either a replacement batch or listener shutdown can proceed.
-func (c *markerCollector) startRoleBatch(ctx context.Context, kv bus.KeyValue, read1 bus.StreamState, records roleRecords) {
+func (c *roleMarkerCollector) startRoleBatch(ctx context.Context, kv bus.KeyValue, read1 bus.StreamState, records roleRecords) {
 	if c.batch != nil {
 		select {
 		case <-c.batch:
@@ -42,40 +54,52 @@ func (c *markerCollector) startRoleBatch(ctx context.Context, kv bus.KeyValue, r
 	c.batch = done
 	go func() {
 		defer close(done)
-		_, _ = c.collectRoleMarkers(ctx, kv, read1, records, nil)
+		_, _ = c.collectRoleMarkers(ctx, kv, read1, records)
 	}()
 }
 
-func (c *markerCollector) waitForBatch() {
+func (c *roleMarkerCollector) waitForBatch() {
 	if c.batch != nil {
 		<-c.batch
 	}
 }
 
-// The reasons markerStreamCheck returns. The interest pass compares them to pick its own refusal.
+type markerStreamChange uint8
+
 const (
-	markerStreamReplaced = "the stream identity changed"
-	markerStreamBackward = "the stream sequence space moved backward"
+	markerStreamSame markerStreamChange = iota
+	markerStreamReplaced
+	markerStreamBackward
 )
+
+func (change markerStreamChange) String() string {
+	switch change {
+	case markerStreamReplaced:
+		return "the stream identity changed"
+	case markerStreamBackward:
+		return "the stream sequence space moved backward"
+	default:
+		return ""
+	}
+}
 
 // markerStreamCheck is shared by both bucket forms. Native identity always refers to read 1;
 // sequence monotonicity refers to the immediately preceding read, including a skipped floor.
 // A successful check cannot fence the one request sent next: STREAM.PURGE has no expected-stream
 // precondition. Repeating it before every request keeps that residual to one request, not a batch.
-func markerStreamCheck(read1, previous, current bus.StreamState) string {
-	if !current.Created.Equal(read1.Created) || current.RaftGroup != read1.RaftGroup {
+func markerStreamCheck(read1, previous, current bus.StreamState) markerStreamChange {
+	if !current.SameIdentity(read1) {
 		return markerStreamReplaced
 	}
 	if current.FirstSeq < previous.FirstSeq || current.LastSeq < previous.LastSeq {
 		return markerStreamBackward
 	}
-	return ""
+	return markerStreamSame
 }
 
-// collectRoleMarkers uses only the reaper's completed scan and fresh stream infos. js is a
-// test purge transport, when supplied; the running reaper sends each purge on this scan's
-// connection with a separate cancellable request bound (purgeRoleMarkers).
-func (c *markerCollector) collectRoleMarkers(ctx context.Context, kv bus.KeyValue, read1 bus.StreamState, records roleRecords, js nats.JetStreamContext) (report roleMarkerReport, err error) {
+// collectRoleMarkers uses only the reaper's completed scan and fresh stream infos. Each purge is
+// the production request on the scan's connection (purgeRoleMarkers).
+func (c *roleMarkerCollector) collectRoleMarkers(ctx context.Context, kv bus.KeyValue, read1 bus.StreamState, records roleRecords) (report roleMarkerReport, err error) {
 	report = roleMarkerReport{found: len(records.markers), live: len(records.claims), floor: records.prefix + 1, deciding: "scan prefix plus one"}
 	for _, claim := range records.claims {
 		if claim.Claim.Revision < report.floor {
@@ -119,7 +143,8 @@ func (c *markerCollector) collectRoleMarkers(ctx context.Context, kv bus.KeyValu
 			report.reason = fmt.Sprintf("the stream check failed: %v", readErr)
 			return bus.StreamState{}, false
 		}
-		if report.reason = markerStreamCheck(read1, previous, current); report.reason != "" {
+		if change := markerStreamCheck(read1, previous, current); change != markerStreamSame {
+			report.reason = change.String()
 			return bus.StreamState{}, false
 		}
 		previous = current
@@ -160,7 +185,7 @@ func (c *markerCollector) collectRoleMarkers(ctx context.Context, kv bus.KeyValu
 				report.reason = "the fresh server time does not prove the floor markers' purge age"
 				return report, nil
 			}
-			if err = c.purgeRoleMarkers(ctx, kv, js, &nats.StreamPurgeRequest{Sequence: report.floor}); err != nil {
+			if err = c.purgeRoleMarkers(ctx, kv, &nats.StreamPurgeRequest{Sequence: report.floor}); err != nil {
 				report.reason = "the floor purge failed or was not answered"
 				return report, err
 			}
@@ -183,7 +208,7 @@ func (c *markerCollector) collectRoleMarkers(ctx context.Context, kv bus.KeyValu
 			report.reason = "the fresh server time does not prove the marker's purge age"
 			return report, nil
 		}
-		if err = c.purgeRoleMarkers(ctx, kv, js, &nats.StreamPurgeRequest{Subject: "$KV." + kv.Bucket() + "." + marker.key, Sequence: marker.revision + 1}); err != nil {
+		if err = c.purgeRoleMarkers(ctx, kv, &nats.StreamPurgeRequest{Subject: "$KV." + kv.Bucket() + "." + marker.key, Sequence: marker.revision + 1}); err != nil {
 			report.reason = "the subject purge failed or was not answered"
 			return report, err
 		}
@@ -195,20 +220,14 @@ func (c *markerCollector) collectRoleMarkers(ctx context.Context, kv bus.KeyValu
 // purgeRoleMarkers sends one request on the scan's connection, with no lookup: the caller's
 // immediately preceding STREAM.INFO is its only check. The request waits on a child of the
 // reaper's context whose bound runs on the collector's clock. Either end cancels an unanswered
-// request. Tests can supply js to record or hold a purge.
-func (c *markerCollector) purgeRoleMarkers(ctx context.Context, kv bus.KeyValue, js nats.JetStreamContext, request *nats.StreamPurgeRequest) error {
+// request.
+func (c *roleMarkerCollector) purgeRoleMarkers(ctx context.Context, kv bus.KeyValue, request *nats.StreamPurgeRequest) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	var err error
-	if js == nil {
-		bounded, cancel := clock.WithShownTimeout(c.clock, ctx, bus.RequestTimeout)
-		defer cancel()
-		err = requestMarkerPurge(bounded, kv, request)
-	} else {
-		err = js.PurgeStream("KV_"+kv.Bucket(), request)
-	}
-	if err != nil {
+	bounded, cancel := clock.WithShownTimeout(c.clock, ctx, bus.RequestTimeout)
+	defer cancel()
+	if err := requestMarkerPurge(bounded, kv, request); err != nil {
 		if !c.purgeRefused && ctx.Err() == nil {
 			c.purgeRefused = true
 			c.log.Warn("role marker collection could not purge the bucket", slog.String("error", err.Error()))

@@ -85,7 +85,7 @@
 // can read a peer behind the leader. The role floor is therefore capped at one above the highest
 // revision its scan delivered; subject purges stop at the scanned marker's revision. Each purge
 // also has a fresh leader stream-state check, which checks identity and sequence monotonicity
-// but does not certify the scan's contents (store's markerCollector).
+// but does not certify the scan's contents (store's roleMarkerCollector).
 
 package bus
 

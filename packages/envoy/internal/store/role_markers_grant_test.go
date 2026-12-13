@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -38,12 +39,12 @@ func testAdmittedRolePurges(t *testing.T) {
 				t.Fatalf("service admission: %v; %s", err, hub.ServiceLog())
 			}
 			t.Cleanup(conn.Close)
-			rig := markerRigOn(t, openRepairRig(t, conn, nil, WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0))))
+			rig := markerRigOn(t, openRepairRig(t, bustest.Fixture(conn), nil, WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0))))
 			rig.claim("floor")
 			rig.marker("released")
 			rig.server.Advance(2 * roleMarkerPurgeAge)
 			read, records := rig.scan()
-			report, err := rig.collector.collectRoleMarkers(t.Context(), rig.reg.roles(), read, records, nil)
+			report, err := rig.collector.collectRoleMarkers(t.Context(), rig.reg.roles(), read, records)
 			if err != nil || report.subjectPurged != 1 {
 				t.Fatalf("admitted %s purge: %+v, %v; %s", kind, report, err, hub.ServerLog())
 			}
@@ -71,7 +72,7 @@ func TestARolePurgeTheServerRefusesIsLoggedOnceAndTheListenerServesOn(t *testing
 		before := rig.streams.reads
 		returned := make(chan error, 1)
 		go func() {
-			_, err := rig.collector.collectRoleMarkers(t.Context(), rig.reg.roles(), read, records, nil)
+			_, err := rig.collector.collectRoleMarkers(t.Context(), rig.reg.roles(), read, records)
 			returned <- err
 		}()
 		rig.loop.AwaitArmedAt(t, "the unanswered purge's request bound", rig.loop.Now().Add(bus.RequestTimeout))

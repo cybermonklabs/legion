@@ -424,33 +424,24 @@ type RoleClaimSweep struct {
 // too: the reaper is the one caller handed the deployment's live window, and a failure older
 // than that window answers no reader of it (RenewalFailedWithin).
 func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool, sessionTTL, liveWindow time.Duration) (RoleClaimSweep, error) {
-	return r.reapRoleClaims(ctx, isAlive, sessionTTL, liveWindow, nil)
-}
-
-// reapRoleClaims keeps marker collection out of the public sweep result. The background reaper
-// supplies its one collector; callers that only reap get the public result and no background work.
-func (r *Registry) reapRoleClaims(ctx context.Context, isAlive func(string) bool, sessionTTL, liveWindow time.Duration, collector *markerCollector) (RoleClaimSweep, error) {
 	r.renewalFailures.prune(r.now(), liveWindow)
-	kv := r.roles()
-	var read1 bus.StreamState
-	if collector != nil {
-		var err error
-		read1, err = kv.ReadStreamState(ctx)
-		if err != nil {
-			return RoleClaimSweep{}, err
-		}
-	}
-	var stops kvwatch.ScanStops
-	records, err := r.roleRecordsUntil(stops.Context(ctx), kv)
-	stops.Wait()
+	records, err := r.scanRoleReap(ctx, r.roles())
 	if err != nil {
 		return RoleClaimSweep{}, err
 	}
-	if collector != nil {
-		defer collector.startRoleBatch(ctx, kv, read1, records)
-	}
+	return r.reapRoleClaims(ctx, isAlive, sessionTTL, liveWindow, records.claims)
+}
+
+func (r *Registry) scanRoleReap(ctx context.Context, kv bus.KeyValue) (roleRecords, error) {
+	var stops kvwatch.ScanStops
+	records, err := r.roleRecordsUntil(stops.Context(ctx), kv)
+	stops.Wait()
+	return records, err
+}
+
+func (r *Registry) reapRoleClaims(ctx context.Context, isAlive func(string) bool, sessionTTL, liveWindow time.Duration, claims []scannedRoleClaim) (RoleClaimSweep, error) {
 	var sweep RoleClaimSweep
-	for _, scanned := range records.claims {
+	for _, scanned := range claims {
 		role := scanned.Role
 		if roles := r.roles(); roles.RefusesRead(role) != nil {
 			_, _, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
@@ -569,10 +560,23 @@ func (r *Registry) StartReaper(ctx context.Context, live func(sessionID string) 
 // the next reap. The done channel waits for the batch's last request, report and cleanup before
 // the listener drains NATS. Neither the scan nor the collector fills the role copy.
 func (r *Registry) StartRoleClaimReaper(ctx context.Context, isAlive func(string) bool, interval, sessionTTL, liveWindow time.Duration) <-chan struct{} {
-	collector := &markerCollector{bucket: r.roles, log: r.logger(), clock: r.timerClock(),
-		purgeAge: roleMarkerPurgeAge}
+	collector := &roleMarkerCollector{log: r.logger(), clock: r.timerClock(), purgeAge: roleMarkerPurgeAge}
+	reap := func() (RoleClaimSweep, error) {
+		r.renewalFailures.prune(r.now(), liveWindow)
+		kv := r.roles()
+		read1, err := kv.ReadStreamState(ctx)
+		if err != nil {
+			return RoleClaimSweep{}, err
+		}
+		records, err := r.scanRoleReap(ctx, kv)
+		if err != nil {
+			return RoleClaimSweep{}, err
+		}
+		defer collector.startRoleBatch(ctx, kv, read1, records)
+		return r.reapRoleClaims(ctx, isAlive, sessionTTL, liveWindow, records.claims)
+	}
 	pass := func() {
-		sweep, err := r.reapRoleClaims(ctx, isAlive, sessionTTL, liveWindow, collector)
+		sweep, err := reap()
 		if err != nil {
 			if ctx.Err() != nil {
 				r.logger().Info("role claim reaper cycle ended with its loop",

@@ -784,7 +784,7 @@ func armedBound(ctx context.Context) (time.Duration, bool) {
 func boundRecordingConn(t *testing.T) *natsgo.Conn {
 	t.Helper()
 	recording := boundClock{Fake: bustest.MovedAtTheGiveUp(t, clocktest.New(time.Now()))}
-	return bustest.Client(t, testnats.URL(t), bustest.Answered(t, bus.WithClock(recording))...).Connection()
+	return bustest.Fixture(bustest.Client(t, testnats.URL(t), bustest.Answered(t, bus.WithClock(recording))...).Connection())
 }
 
 // missedChangeWait is the role claim watcher's missed-change wait, once a probe found the copy
@@ -1360,8 +1360,8 @@ func TestAResumedRoleReadIsNoRepair(t *testing.T) {
 // checks' own scans, one per interval, and the reaper's scan, whose pass runs on a consumer of its
 // own and is no read of the copy. The watcher arms every wait but a scan's idle wait on the loop's
 // own fake (kvwatch.WithAfterFunc), so the ten fake minutes run each wait the watcher arms in them
-// as their minutes pass: its stream probes, and a scheduled read, a missed change or a stop's
-// unrepaired wait wherever one is armed. Its scan idle waits stay on the wall clock
+// as their minutes pass: its stream probes, and a missed change or a stop's unrepaired wait
+// wherever one is armed. Its scan idle waits stay on the wall clock
 // (kvwatch.WithScanIdleAfterFunc), where a scan's stall happens.
 func TestNoWholeReadOfTheRoleBucketRunsWhileTheWatchFollows(t *testing.T) {
 	t.Parallel()
@@ -2703,8 +2703,8 @@ func newRoleRollbackRig(t *testing.T, options ...OpenOption) *roleRollbackRig {
 	t.Helper()
 	server, uri := testnats.Start(t)
 	connect := func(role string) *natsgo.Conn {
-		return bustest.Client(t, uri, bustest.AnsweredOnTheWallClock(t,
-			bus.WithName(t.Name()+" "+role), bus.WithReconnectWait(10*time.Millisecond))...).Connection()
+		return bustest.Fixture(bustest.Client(t, uri, bustest.AnsweredOnTheWallClock(t,
+			bus.WithName(t.Name()+" "+role), bus.WithReconnectWait(10*time.Millisecond))...).Connection())
 	}
 	admin, conn := connect("test"), connect("registry")
 	js, err := admin.JetStream(testnats.MaxWait(t))

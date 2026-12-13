@@ -223,13 +223,14 @@ func (rig *markerRig) collectWith(ctx context.Context, read bus.StreamState, rec
 		report, err := rig.collector.collectRoleMarkers(ctx, kv, read, records)
 		returned <- result{report: report, err: err}
 	}()
+	giveUp := testwait.Context(rig.t)
 	for {
 		select {
 		case incoming := <-requests:
 			incoming.reply <- purges.answer(rig, incoming.subject, incoming.body)
 		case result := <-returned:
 			return result.report, result.err
-		case <-testwait.Context(rig.t).Done():
+		case <-giveUp.Done():
 			rig.t.Fatal("the role marker collection did not return")
 		}
 	}
@@ -252,7 +253,6 @@ func (rig *markerRig) wantKeys(want ...string) {
 // The stand-in receives requestMarkerPurge's real request and forwards its bytes to JetStream.
 // Hooks run on the collecting test goroutine, before the real request or its reply is delivered.
 type markerPurges struct {
-	natsgo.JetStreamContext
 	requests []natsgo.StreamPurgeRequest
 	before   func(int, string, *natsgo.StreamPurgeRequest) error
 	after    func(int)
@@ -311,6 +311,24 @@ type markerHistory struct {
 func (k markerHistory) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
 	k.watches.Add(1)
 	return k.KeyValue.Watch(ctx, keys, append(opts, jetstream.IncludeHistory())...)
+}
+
+func TestEveryRoleScanKeepsOnlyTheNewestRecordOfAKey(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name           string
+		kept, revision uint64
+		held, replaces bool
+	}{
+		{name: "first delivery", revision: 7, replaces: true},
+		{name: "higher revision", kept: 7, held: true, revision: 8, replaces: true},
+		{name: "duplicate delivery", kept: 7, held: true, revision: 7},
+		{name: "older delivery", kept: 7, held: true, revision: 6},
+	} {
+		if got := newerRevision(row.kept, row.held, row.revision); got != row.replaces {
+			t.Errorf("%s: newerRevision(%d, %t, %d) = %t, want %t", row.name, row.kept, row.held, row.revision, got, row.replaces)
+		}
+	}
 }
 
 func TestTheRoleReapersScanReturnsEachMarkerBesideEachLiveClaim(t *testing.T) {
@@ -442,7 +460,7 @@ func TestAClaimThatReachesTheCopyBetweenTheScanAndThePurgeStays(t *testing.T) {
 	rig.claim("floor")
 	rig.marker("rewritten")
 	read, records := rig.scan("rewritten")
-	purges := &markerPurges{JetStreamContext: rig.js, before: func(_ int, _ string, _ *natsgo.StreamPurgeRequest) error {
+	purges := &markerPurges{before: func(_ int, _ string, _ *natsgo.StreamPurgeRequest) error {
 		rig.claim("rewritten")
 		rig.caughtUp()
 		if got := holderOf(rig.reg, "rewritten"); got != "ses_kept" {
@@ -515,7 +533,7 @@ func TestAPassWithNoLiveClaimPurgesEveryOldMarkerBelowTheFloorInOneRequest(t *te
 				rig.marker("young")
 			}
 			read, records := rig.scan("old_a", "old_b")
-			purges := &markerPurges{JetStreamContext: rig.js}
+			purges := &markerPurges{}
 			report := rig.collect(read, records, purges)
 			if len(purges.requests) != 1 || purges.requests[0].Subject != "" || report.floorPurged != 2 {
 				t.Fatalf("requests %v, report %+v", purges.requests, report)
@@ -537,7 +555,7 @@ func TestOldMarkersBelowARenewedClaimGoByTheFloorEveryPass(t *testing.T) {
 		rig.marker(key)
 		floor := rig.claim("renewed")
 		read, records := rig.scan(key)
-		purges := &markerPurges{JetStreamContext: rig.js}
+		purges := &markerPurges{}
 		report := rig.collect(read, records, purges)
 		if report.floor != floor || report.floorPurged != 1 || len(purges.requests) != 1 || purges.requests[0].Subject != "" {
 			t.Fatalf("pass %d: %+v, %v", pass, report, purges.requests)
@@ -554,7 +572,7 @@ func TestAYoungMarkerCapsTheFloorAndOldMarkersAboveItGoBySubject(t *testing.T) {
 	floor := rig.marker("young")
 	upper := rig.marker("above")
 	read, records := rig.scan("below", "above")
-	purges := &markerPurges{JetStreamContext: rig.js}
+	purges := &markerPurges{}
 	report := rig.collect(read, records, purges)
 	if report.floor != floor || report.deciding != "young marker" || report.floorPurged != 1 || report.subjectPurged != 1 || len(purges.requests) != 2 || purges.requests[1].Subject != "$KV.envoy_roles.above" || purges.requests[1].Sequence != upper+1 {
 		t.Fatalf("%+v, %v", report, purges.requests)
@@ -584,7 +602,7 @@ func TestAFloorThatDidNotRunPurgesEveryOldMarkerBySubject(t *testing.T) {
 				}
 			}
 			read, records := rig.scan("old_a", "old_b")
-			purges := &markerPurges{JetStreamContext: rig.js}
+			purges := &markerPurges{}
 			report := rig.collect(read, records, purges)
 			if report.floorPurged != 0 || report.subjectPurged != 2 || len(purges.requests) != 2 {
 				t.Fatalf("%+v, %v", report, purges.requests)
@@ -608,7 +626,7 @@ func TestAFloorThatDidNotRunPurgesEveryOldMarkerBySubject(t *testing.T) {
 		rig.claim("live")
 		read, records := rig.scan("old")
 		rig.streams.change = func(info *jetstream.StreamInfo) { info.Config.MaxMsgsPerSubject = 2 }
-		purges := &markerPurges{JetStreamContext: rig.js}
+		purges := &markerPurges{}
 		report := rig.collect(read, records, purges)
 		if len(purges.requests) != 0 || !strings.Contains(report.reason, "per-subject limit") {
 			t.Fatalf("%+v, %v", report, purges.requests)
@@ -659,7 +677,10 @@ func TestAPurgeWithoutAnAnswerEndsTheBatch(t *testing.T) {
 			if len(purges.requests) != 1 || report.floorPurged != 0 || report.subjectPurged != 0 {
 				t.Fatalf("%+v, %v, %v", report, err, purges.requests)
 			}
-			line := jsonRecord(t, rig.logs.String(), "role markers collected")
+			var line map[string]any
+			if err := json.Unmarshal([]byte(rig.logs.Lines(`"msg":"role markers collected"`)), &line); err != nil {
+				t.Fatalf("read the pass line: %v; %s", err, rig.logs.String())
+			}
 			if cause, ok := line["error"].(string); !ok || !strings.Contains(cause, want.Error()) {
 				t.Fatalf("the pass line lost its error %v: %v", want, line)
 			}
@@ -676,7 +697,7 @@ func TestAClaimWrittenAtTheFloorJustBeforeTheFloorPurgeStays(t *testing.T) {
 	rig := newMarkerRig(t)
 	rig.marker("old")
 	read, records := rig.scan("old")
-	purges := &markerPurges{JetStreamContext: rig.js, before: func(_ int, _ string, request *natsgo.StreamPurgeRequest) error {
+	purges := &markerPurges{before: func(_ int, _ string, request *natsgo.StreamPurgeRequest) error {
 		if revision := rig.claim("arrived"); revision != request.Sequence || revision != read.LastSeq+1 {
 			t.Fatalf("claim %d, floor %d", revision, request.Sequence)
 		}
@@ -712,7 +733,7 @@ func TestTheFirstPassPurgesTheBacklogBelowTheFloorInOneRequest(t *testing.T) {
 	rig.claim("live")
 	rig.server.Advance(2 * roleMarkerPurgeAge)
 	read, records := rig.scan()
-	purges := &markerPurges{JetStreamContext: rig.js}
+	purges := &markerPurges{}
 	report := rig.collect(read, records, purges)
 	if report.floorPurged != 5_000 || len(purges.requests) != 1 || purges.requests[0].Subject != "" {
 		t.Fatalf("%+v, %v", report, purges.requests)
@@ -764,7 +785,7 @@ func TestARoleMarkersAgeIsTheServersTimeOfThePassMinusItsStoredTime(t *testing.T
 		rig.marker("old")
 		read, records := rig.scan("old")
 		rig.server.Set(records.markers[0].created.Add(roleMarkerPurgeAge / 2))
-		purges := &markerPurges{JetStreamContext: rig.js}
+		purges := &markerPurges{}
 		report := rig.collect(read, records, purges)
 		if len(purges.requests) != 0 || !strings.Contains(report.reason, "fresh server time") {
 			t.Fatalf("%+v, %v", report, purges.requests)
@@ -797,7 +818,7 @@ func TestARoleMarkersAgeIsTheServersTimeOfThePassMinusItsStoredTime(t *testing.T
 				}
 				rig.streams.change = func(info *jetstream.StreamInfo) { info.TimeStamp = fresh }
 				before := bucketState(t, rig.js, bus.RoleClaimBucket)
-				purges := &markerPurges{JetStreamContext: rig.js}
+				purges := &markerPurges{}
 				report := rig.collect(read, records, purges)
 				floor := read.LastSeq + 1
 				deciding := "scan prefix plus one"
@@ -859,7 +880,7 @@ func TestARolePurgeSendsTheStreamPurgeSubjectItsGrantMustAllow(t *testing.T) {
 	before := rig.streams.reads
 	first := newRoleHold()
 	t.Cleanup(first.let)
-	purges := &markerPurges{JetStreamContext: rig.js, before: func(n int, name string, request *natsgo.StreamPurgeRequest) error {
+	purges := &markerPurges{before: func(n int, name string, request *natsgo.StreamPurgeRequest) error {
 		if name != "KV_envoy_roles" || request.Subject == "" || rig.streams.reads != before+n {
 			return fmt.Errorf("purge %d lacks its own single stream info: %s %+v, reads %d", n, name, request, rig.streams.reads-before)
 		}
@@ -904,7 +925,7 @@ func TestAPurgeBatchStopsOnARaftGroupChangeWithTheSameCreatedTime(t *testing.T) 
 	rig.marker("a")
 	rig.marker("b")
 	read, records := rig.scan("a", "b")
-	purges := &markerPurges{JetStreamContext: rig.js, after: func(int) {
+	purges := &markerPurges{after: func(int) {
 		rig.streams.change = func(info *jetstream.StreamInfo) { info.Cluster = &jetstream.ClusterInfo{RaftGroup: "replacement"} }
 	}}
 	report := rig.collect(read, records, purges)
@@ -921,7 +942,7 @@ func TestABucketRecreatedDuringABatchEndsItBeforeTheNextPurge(t *testing.T) {
 	rig.marker("a")
 	rig.marker("b")
 	read, records := rig.scan("a", "b")
-	purges := &markerPurges{JetStreamContext: rig.js, after: func(int) {
+	purges := &markerPurges{after: func(int) {
 		if err := rig.js.DeleteKeyValue(bus.RoleClaimBucket); err != nil {
 			t.Fatal(err)
 		}
@@ -949,7 +970,7 @@ func TestASequenceRollbackDuringABatchEndsIt(t *testing.T) {
 			rig.marker("a")
 			rig.marker("b")
 			read, records := rig.scan("below", "a", "b")
-			purges := &markerPurges{JetStreamContext: rig.js, after: func(n int) {
+			purges := &markerPurges{after: func(n int) {
 				if n == 2 {
 					if field == "failed stream check" {
 						rig.streams.failure = errRefusedByTheTest
@@ -1098,7 +1119,16 @@ func TestRoleReaperShutdownWaitsForItsPurgeBatch(t *testing.T) {
 		read, records := rig.scan("a", "b")
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		purges := &markerPurges{JetStreamContext: rig.js, after: func(int) { cancel() }}
+		// The cancel lands at the stream check before the second subject, after the first
+		// purge's answer reached the collector: cancelling while that answer is in flight would
+		// race the request's own context against the reply.
+		var purged atomic.Bool
+		rig.streams.before = func(context.Context) {
+			if purged.Load() {
+				cancel()
+			}
+		}
+		purges := &markerPurges{after: func(int) { purged.Store(true) }}
 		report, err := rig.collectWith(ctx, read, records, purges)
 		if err != nil || len(purges.requests) != 1 || report.subjectPurged != 1 || report.reason != "the reaper context ended" {
 			t.Fatalf("%+v, %v, %v", report, err, purges.requests)
@@ -1159,7 +1189,7 @@ func TestAMarkerBelowTheFreshFirstSequenceCostsNoSubjectRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := rig.streams.reads
-			purges := &markerPurges{JetStreamContext: rig.js}
+			purges := &markerPurges{}
 			report := rig.collect(read, records, purges)
 			if len(purges.requests) != 0 || rig.streams.reads != before+1 ||
 				report.floorPurged != 0 || report.subjectPurged != 0 {
@@ -1178,7 +1208,7 @@ func TestEachRolePassLineCarriesItsPurgeError(t *testing.T) {
 	read, records := rig.scan("released")
 	for _, reason := range []string{"first transport failure", "second transport failure"} {
 		failure := &natsgo.APIError{Code: 503, ErrorCode: 10007, Description: reason}
-		purges := &markerPurges{JetStreamContext: rig.js,
+		purges := &markerPurges{
 			before: func(int, string, *natsgo.StreamPurgeRequest) error { return failure }}
 		start := len(rig.logs.String())
 		_, err := rig.collectWith(t.Context(), read, records, purges)

@@ -15,7 +15,7 @@ import (
 )
 
 // interestMarkerPurgeAge is the youngest a delete marker may be when a pass purges it
-// (markerCollector). A marker is what refuses a late interest write: every interest write
+// (interestMarkerCollector). A marker is what refuses a late interest write: every interest write
 // is one Update at the revision its plan read (putInterestAt), and one planned over a key that
 // held no entry at all writes at revision 0, which the bucket refuses while the key's newest
 // message is a marker and takes once that marker is purged, storing again a row a delete after the
@@ -30,11 +30,8 @@ import (
 // the marker: a pass runs as each listener starts and every five minutes after.
 const interestMarkerPurgeAge = 10 * bus.RequestTimeout
 
-// markerCollector collects markers from one bucket with its own purge age. An interest pass
-// scans the bucket's metadata and ages markers against the newest live write; every paragraph
-// below is about the interest bucket and its pass (pass). A role pass consumes the reaper's
-// completed scan, ages markers on fresh server time and may also purge by subject; it is
-// described where it is implemented (collectRoleMarkers).
+// interestMarkerCollector collects interest markers from the stream rather than the cache:
+// an undecodable live record must protect its revision just like a readable one.
 //
 // Every delete path leaves a marker: a reaper delete, an unsubscribe-all, the admin delete. A stop
 // leaves none. The bucket has no MaxAge and keeps one message per subject, so a marker stays until
@@ -82,23 +79,16 @@ const interestMarkerPurgeAge = 10 * bus.RequestTimeout
 //
 // The purge is idempotent -- a repeat purges 0 -- so every listener runs this on its own cadence
 // with no lock and no leader.
-type markerCollector struct {
+type interestMarkerCollector struct {
 	bucket   func() bus.KeyValue
 	interval time.Duration
 	log      *slog.Logger
-	// clock is the registry's timer clock (Registry.timerClock): the interest pass's ticks and
-	// scan's idle bound run on it. Each role purge's RequestWithContext also ends at its bound
-	// on this clock or at the reaper's context ending, whichever comes first.
+	// clock carries the pass ticks and the scan's idle bound.
 	clock clock.Clock
-	// purgeAge is the bucket's youngest permitted marker age. Interest passes use their
-	// newest-live-write proxy; role passes use STREAM.INFO's fresh server timestamp.
+	// purgeAge is compared with the newest live write, the pass's server-time proxy.
 	purgeAge time.Duration
-	// purgeRefused reports a failed or unanswered purge once while the collector serves.
-	// The interest pass clears it after a successful purge; the role batch never clears it.
+	// purgeRefused is cleared after a successful purge, so a restored grant can warn again later.
 	purgeRefused bool
-	// batch is owned by the reaper loop. It closes after the asynchronous role batch's final
-	// report and cleanup, so the next pass never overlaps it and shutdown waits before NATS drains.
-	batch <-chan struct{}
 }
 
 // interestPass is what one pass has read so far: read 1 and read 2 (bus.KeyValue.ReadStreamState,
@@ -131,7 +121,7 @@ func (r *Registry) StartInterestMarkerCollector(ctx context.Context, js func() n
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		(&markerCollector{bucket: r.interests,
+		(&interestMarkerCollector{bucket: r.interests,
 			interval: interval, log: r.logger(), clock: r.timerClock(), purgeAge: interestMarkerPurgeAge}).run(ctx, js)
 	}()
 	return done
@@ -140,7 +130,7 @@ func (r *Registry) StartInterestMarkerCollector(ctx context.Context, js func() n
 // run runs the passes, the first at once and each after it at the next tick of the interval. The
 // tick after a pass is armed only once that pass has returned (clock.Ticker), so a test that sees it
 // armed on its fake knows the pass is done.
-func (c *markerCollector) run(ctx context.Context, js func() nats.JetStreamContext) {
+func (c *interestMarkerCollector) run(ctx context.Context, js func() nats.JetStreamContext) {
 	ticks := clock.NewTicker(c.clock, c.interval, true)
 	defer ticks.Stop()
 	// The first tick is the start's, on C at once, so the first pass runs whether or not ctx has
@@ -170,7 +160,7 @@ func (c *markerCollector) run(ctx context.Context, js func() nats.JetStreamConte
 // scan's Stop, the delete of the consumer nats.go made for the scan's watch, and waits for it right
 // after the scan, before it reads the scan's error or read 2 (kvwatch.ScanStops). The scan's
 // context never ends, so nats.go cannot unsubscribe the watch before that Stop.
-func (c *markerCollector) pass(js nats.JetStreamContext, afterScan func(*interestPass)) (uint64, error) {
+func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(*interestPass)) (uint64, error) {
 	kv := c.bucket()
 	var pass interestPass
 	read1, err := kv.ReadStreamState(context.Background())
@@ -274,14 +264,14 @@ func (c *markerCollector) pass(js nats.JetStreamContext, afterScan func(*interes
 // Everything else is WARN: a read of the stream that failed, a scan that did not complete, a
 // replaced stream, a sequence space that moved backward, and a floor above the stream's last
 // sequence.
-func (c *markerCollector) refuse(level slog.Level, reason string, pass *interestPass, extra ...slog.Attr) {
+func (c *interestMarkerCollector) refuse(level slog.Level, reason string, pass *interestPass, extra ...slog.Attr) {
 	c.logPass(level, "interest marker collection refused", pass, append([]slog.Attr{slog.String("reason", reason)}, extra...)...)
 }
 
 // logPass writes one line about a pass with every stream value it had read by then, so an
 // unexpected purge or refusal is diagnosable from the line alone. A read or scan the pass never
 // took is absent from the line rather than zero.
-func (c *markerCollector) logPass(level slog.Level, msg string, pass *interestPass, extra ...slog.Attr) {
+func (c *interestMarkerCollector) logPass(level slog.Level, msg string, pass *interestPass, extra ...slog.Attr) {
 	attrs := []slog.Attr{slog.String("bucket", c.bucket().Bucket())}
 	if pass.read1 != nil {
 		attrs = append(attrs,

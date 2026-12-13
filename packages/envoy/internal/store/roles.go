@@ -666,6 +666,12 @@ type scannedRoleClaim struct {
 	Err   error
 }
 
+// newerRevision is the one rule every role scan keeps a key's record by: an ordered consumer can
+// deliver a key again, and only a higher revision may replace what the scan holds.
+func newerRevision(kept uint64, held bool, revision uint64) bool {
+	return !held || revision > kept
+}
+
 // roleClaimsUntil lists every role claim the role bucket holds, sorted by role, from one scan of
 // its existing keys (kvwatch.ScanExistingKeysOn), which hands over no delete marker: nats.go's Keys
 // runs its legacy watcher (bus.KeyValue says why none may run). An empty bucket lists no claim. A
@@ -709,7 +715,7 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if scanned, ok := claims[entry.Key]; ok && scanned.Claim.Revision >= entry.Revision {
+		if scanned, ok := claims[entry.Key]; !newerRevision(scanned.Claim.Revision, ok, entry.Revision) {
 			return nil
 		}
 		claim, decodeErr := DecodeRoleClaim(entry.Value)
@@ -757,7 +763,7 @@ func (r *Registry) roleRecordsUntil(ctx context.Context, kv bus.KeyValue) (roleR
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if previous, ok := records[entry.Key]; ok && previous.marker.revision >= entry.Revision {
+		if previous, ok := records[entry.Key]; !newerRevision(previous.marker.revision, ok, entry.Revision) {
 			return nil
 		}
 		scanned := record{marker: roleMarker{key: entry.Key, revision: entry.Revision, created: entry.Created}, op: entry.Op}

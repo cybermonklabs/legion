@@ -26,10 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// roleCopyCheckInterval is how often the role copy's check runs (StartRoleCopyCheck), counted from
-// the start of one check to the start of the next. With one attempt's deadline
-// (roleCopyCheckDeadline), the whole read's scan idle timeout (kvwatch.ScanIdleTimeout) and one
-// retry of that read's setup (kvwatch.RereadDelay) it comes to 90 s, which leaves 30 s of
+// roleCopyCheckInterval is how often the role copy's check runs (StartRoleCopyCheck).
+// Later checks count from the preceding check's start; after an immediate first check the wait
+// counts from its end. With one attempt's deadline (roleCopyCheckDeadline), the whole read's scan
+// idle timeout (kvwatch.ScanIdleTimeout) and one setup retry (kvwatch.RereadDelay) it comes to 90 s,
+// which leaves 30 s of
 // RoleClaimRepairBound for the whole read's requests and delivery; a caught-up copy is shown
 // complete no longer than it and the deadline, 75 s, ago.
 const roleCopyCheckInterval = 65 * time.Second
@@ -308,8 +309,7 @@ func (o roleCheckOutcome) String() string {
 type roleCheckSeams struct {
 	// scanned is called once an attempt's scan has ended, before its second point is taken.
 	scanned func()
-	// compared is called once an attempt has compared the copy, before it publishes the copy's
-	// freshness or asks for a whole read: under holdersMu when it found the copy equal.
+	// compared is called under holdersMu before the attempt acts on its comparison.
 	compared func()
 	// attempted is called with what each attempt the loop makes found (runRoleCopyCheck).
 	attempted func(outcome roleCheckOutcome, err error)
@@ -457,6 +457,8 @@ func (r *Registry) roleReadCompleted(read kvwatch.Read) {
 // attempt whose deadline passed once it had compared fails and acts on nothing it found, so a
 // comparison that ran long neither moves the copy's freshness nor repairs it, and the loop tries
 // again with a point and a stream read of its own.
+// The attempt owns every scan Stop it starts and joins them before returning: StartRoleCopyCheck's
+// done precedes the listener's NATS drain, so no consumer delete may still be in flight.
 func (r *Registry) checkRoleCopy(ctx context.Context, clk clock.Clock) (roleCheckOutcome, error) {
 	w := r.roleWatcher
 	if w == nil {
@@ -483,7 +485,8 @@ func (r *Registry) checkRoleCopy(ctx context.Context, clk clock.Clock) (roleChec
 	if err != nil {
 		return roleCheckFailed, fmt.Errorf("%s: read the role bucket's stream: %w", roleCopyCheckName, err)
 	}
-	if !state.Created.Equal(first.Created) || state.RaftGroup != first.RaftGroup {
+	identity := bus.StreamState{Created: first.Created, RaftGroup: first.RaftGroup}
+	if !state.SameIdentity(identity) {
 		return roleCheckAbandoned, nil
 	}
 	if state.LastSeq < first.Through {
@@ -497,8 +500,13 @@ func (r *Registry) checkRoleCopy(ctx context.Context, clk clock.Clock) (roleChec
 		point := w.ReadPoint()
 		return func(state bus.StreamState) { w.ObserveRollback(point, state) }
 	})
-	scan, err := kvwatch.ScanExistingRecords(ctx, kv, jetstream.AllKeys, roleCopyCheckName, kvwatch.ScanIdleTimeout, clk, r.logger(), func(entry kvwatch.Entry) error {
-		if record, ok := scanned[entry.Key]; !ok || entry.Revision > record.revision {
+	var stops kvwatch.ScanStops
+	defer stops.Wait()
+	scan, err := kvwatch.ScanExistingRecords(stops.Context(ctx), kv, jetstream.AllKeys, roleCopyCheckName, kvwatch.ScanIdleTimeout, clk, r.logger(), func(entry kvwatch.Entry) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if record, ok := scanned[entry.Key]; newerRevision(record.revision, ok, entry.Revision) {
 			scanned[entry.Key] = roleRecord{revision: entry.Revision, live: entry.Op == kvwatch.OpPut}
 		}
 		return nil
@@ -509,7 +517,7 @@ func (r *Registry) checkRoleCopy(ctx context.Context, clk clock.Clock) (roleChec
 	// The scan's consumer can run on a copy of the stream behind its leader, whose first delivery
 	// ends below the stream read's last sequence, or holds a key whose delete marker the leader
 	// purged: only the scan's own certificate, covering that last sequence, makes it the bucket.
-	if !scan.Certified || !scan.Certificate.Covers(state) {
+	if !scan.Certificate.Covers(state) {
 		return roleCheckFailed, fmt.Errorf("%s: no certificate of the scan covers the role bucket's stream through %d", roleCopyCheckName, state.LastSeq)
 	}
 	if r.roleCheck.scanned != nil {
@@ -521,7 +529,7 @@ func (r *Registry) checkRoleCopy(ctx context.Context, clk clock.Clock) (roleChec
 		r.holdersMu.Lock()
 		point = w.ReadPoint()
 		if point.Generation != first.Generation || point.ProofGeneration != first.ProofGeneration || point.Epoch != first.Epoch ||
-			point.Following != first.Following || !point.Created.Equal(first.Created) || point.RaftGroup != first.RaftGroup {
+			point.Following != first.Following || !identity.SameIdentity(bus.StreamState{Created: point.Created, RaftGroup: point.RaftGroup}) {
 			r.holdersMu.Unlock()
 			return roleCheckAbandoned, nil
 		}
@@ -594,11 +602,9 @@ func (r *Registry) checkRoleCopy(ctx context.Context, clk clock.Clock) (roleChec
 		}
 		return roleCheckEqual, nil
 	}
-	r.holdersMu.Unlock()
 	if r.roleCheck.compared != nil {
 		r.roleCheck.compared()
 	}
-	r.holdersMu.Lock()
 	if err := ctx.Err(); err != nil {
 		r.holdersMu.Unlock()
 		return roleCheckFailed, roleCheckExpired(err)

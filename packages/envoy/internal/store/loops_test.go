@@ -272,7 +272,7 @@ func TestTheRoleCopyCheckJoinsEveryScanStopBeforeItEnds(t *testing.T) {
 					kvwatch.WithNow(timers.Now), kvwatch.WithStreamProbeInterval(0),
 					kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer { return timers.AfterFunc(d, f) }))
 				registry.roleWatcher.Start()
-				defer registry.roleWatcher.Stop()
+				defer registry.roleWatcher.End(context.Background())
 				synctest.Wait()
 				if !registry.roleWatcher.Following() || registry.RoleClaimRepair().Completed == 0 {
 					t.Fatal("the role copy did not finish its initial whole read")
@@ -281,10 +281,10 @@ func TestTheRoleCopyCheckJoinsEveryScanStopBeforeItEnds(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				done := registry.StartRoleCopyCheck(ctx, timers)
-				testwait.Receive(t, "the comparison's first discarded scan Stop", scans.entered)
+				testwait.Receive(t, "the comparison's scan Stop", scans.entered)
 				synctest.Wait()
-				if len(watches.contexts) < 2 {
-					t.Fatalf("the uncertified comparison created %d watches, want discarded candidates and a selected scan", len(watches.contexts))
+				if len(watches.contexts) == 0 {
+					t.Fatal("the comparison opened no scan watch")
 				}
 				if ending == "attempt deadline" {
 					timers.Advance(roleCopyCheckDeadline)
@@ -298,7 +298,7 @@ func TestTheRoleCopyCheckJoinsEveryScanStopBeforeItEnds(t *testing.T) {
 				}
 				select {
 				case <-done:
-					t.Fatal("the role copy check ended with discarded scan Stops still held")
+					t.Fatal("the role copy check ended with a scan Stop still held")
 				default:
 				}
 				scans.releaseStop()
