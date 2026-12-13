@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -37,7 +38,7 @@ func wantScopes() map[string][]scopeCase {
 	// not, which its handler reads again in its transaction.
 	ifRecorded := treelock.ForPullRequestIfRecorded(treelock.PullRequestRef{Repo: scopeRepo, Number: 7})
 	issue := treelock.ForIssues(scopeIssue)
-	issueIfRecordedWithKey := treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, IssueKeys: []string{scopeIssue}}
+	restingOnIssue := treelock.Scope{Kind: treelock.KindTrees, Issues: []string{scopeIssue}, Resting: &treelock.RestingRef{Issues: []string{scopeIssue}}}
 	exclusive := treelock.Exclusive()
 	one := func(fact Fact, want treelock.Scope) []scopeCase { return []scopeCase{{fact: fact, want: want}} }
 	return map[string][]scopeCase{
@@ -70,9 +71,9 @@ func wantScopes() map[string][]scopeCase {
 		// allows the read of the open pull requests based on it.
 		"Push": {
 			{name: "an issue's branch", fact: Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue}, want: treelock.ForOwnIssueIfRecorded(scopeIssue)},
-			{name: "a linked head", fact: Push{Repo: scopeRepo, Branch: "fix/foo"}, want: treelock.ForPullRequestHead(scopeRepo, "fix/foo", scopeRepo)},
+			{name: "a linked head", fact: Push{Repo: scopeRepo, Branch: "fix/foo"}, want: treelock.ForPullRequestHeadIfRecorded(scopeRepo, "fix/foo", scopeRepo)},
 			{name: "a linked head sent in another repository", fact: Push{Repo: scopeRepo, Branch: "fix/foo", BaseRepo: "acme/old-widgets"},
-				want: treelock.ForPullRequestHead(scopeRepo, "fix/foo", "acme/old-widgets")},
+				want: treelock.ForPullRequestHeadIfRecorded(scopeRepo, "fix/foo", "acme/old-widgets")},
 		},
 		"ListenerWake": {
 			{name: "a role message", fact: ListenerWake{Kind: ListenerWakeRole, Role: "role-token"}, want: treelock.ForClaims("role-token")},
@@ -92,17 +93,23 @@ func wantScopes() map[string][]scopeCase {
 		"Handover": one(Handover{Issue: scopeIssue}, exclusive),
 		// An update of an issue that carries the legion label takes its tree; an update of an
 		// issue without the label takes its tree where it is recorded and its own issue key, under
-		// which the leave cue's read of the steps resting on it is allowed (the ancestor guard).
+		// which the leave cue's read of the steps resting on it is allowed (the ancestor guard). An
+		// update that shows its issue leaving is a cue that writes onto the steps of other trees
+		// resting on it, so it holds their trees too (treelock.Scope.Resting).
 		"DispatchIssue": {
 			{name: "a labelled issue at work", fact: DispatchIssue{Key: scopeIssue, Status: "in_progress", HandedOver: true}, want: issue},
 			{name: "a labelled issue in todo", fact: DispatchIssue{Key: scopeIssue, Status: "todo", HandedOver: true}, want: issue},
-			{name: "an issue without the label", fact: DispatchIssue{Key: scopeIssue, Status: "in_progress"}, want: issueIfRecordedWithKey},
-			{name: "a labelled issue Dispatch shows done", fact: DispatchIssue{Key: scopeIssue, Status: "done", HandedOver: true}, want: issue},
-			{name: "a labelled issue Dispatch shows in retro", fact: DispatchIssue{Key: scopeIssue, Status: "retro", HandedOver: true}, want: issue},
+			{name: "an issue without the label", fact: DispatchIssue{Key: scopeIssue, Status: "in_progress"},
+				want: treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, IssueKeys: []string{scopeIssue},
+					Resting: &treelock.RestingRef{Issues: []string{scopeIssue}}}},
+			{name: "a labelled issue Dispatch shows done", fact: DispatchIssue{Key: scopeIssue, Status: "done", HandedOver: true}, want: restingOnIssue},
+			{name: "a labelled issue Dispatch shows in retro", fact: DispatchIssue{Key: scopeIssue, Status: "retro", HandedOver: true}, want: restingOnIssue},
 		},
 		// An artifact event reads the steps of other roots resting on the document, which the
-		// ancestor guard allows under the document's issue's key.
-		"DispatchArtifact":  one(DispatchArtifact{Key: scopeIssue}, issueIfRecordedWithKey),
+		// ancestor guard allows under the document's issue's key, and writes onto them.
+		"DispatchArtifact": one(DispatchArtifact{Key: scopeIssue, ArtifactID: "doc-1"},
+			treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, IssueKeys: []string{scopeIssue},
+				Resting: &treelock.RestingRef{Artifacts: []string{"doc-1"}}}),
 		"GateAboveDispatch": one(GateAboveDispatch{Read: DispatchArtifact{Key: scopeIssue}}, issue),
 		// The read of an ancestor's approval request ends or opens a step resting on that ancestor,
 		// so it holds the ancestor's key too: its tree where recorded, and its own issue key.
@@ -111,22 +118,34 @@ func wantScopes() map[string][]scopeCase {
 			{name: "a seed of an ancestor of another tree", fact: PendingBasisRead{Issue: scopeIssue, Ancestor: "ACME-9"},
 				want: treelock.Scope{Kind: treelock.KindTrees, Issues: []string{scopeIssue}, OptionalIssues: []string{"ACME-9"}, IssueKeys: []string{"ACME-9"}}},
 		},
-		"BasisChangesRead":          one(BasisChangesRead{Issue: scopeIssue}, issue),
-		"ReparentRead":              one(ReparentRead{Issue: scopeIssue}, exclusive),
-		"DispatchAskOpened":         one(DispatchAskOpened{Key: scopeIssue}, issue),
-		"DispatchAskRestored":       one(DispatchAskRestored{Key: scopeIssue}, issue),
-		"DispatchAskClosed":         one(DispatchAskClosed{Key: scopeIssue}, issue),
-		"DispatchAskReply":          one(DispatchAskReply{Key: scopeIssue}, issue),
-		"DispatchApprovalMoved":     one(DispatchApprovalMoved{Key: scopeIssue}, issue),
-		"DispatchClaim":             one(DispatchClaim{Key: scopeIssue}, issue),
-		"DispatchResultChanged":     one(DispatchResultChanged{Key: scopeIssue}, issue),
-		"MergeQueueReadDone":        one(MergeQueueReadDone{Issue: scopeIssue}, issue),
-		"CloseChecksRead":           one(CloseChecksRead{Issue: scopeIssue}, issue),
-		"MergeSnapshotRead":         one(MergeSnapshotRead{Issue: scopeIssue}, issue),
-		"ForwardMergeComputed":      one(ForwardMergeComputed{Issue: scopeIssue}, issue),
-		"MergeRead":                 one(MergeRead{Issue: scopeIssue}, issue),
-		"ConflictConfirmDone":       one(ConflictConfirmDone{Issue: scopeIssue}, issue),
-		"PullRequestLinkReadDone":   one(PullRequestLinkReadDone{Issue: scopeIssue}, issue),
+		"BasisChangesRead":    one(BasisChangesRead{Issue: scopeIssue}, issue),
+		"ReparentRead":        one(ReparentRead{Issue: scopeIssue}, exclusive),
+		"DispatchAskOpened":   one(DispatchAskOpened{Key: scopeIssue}, issue),
+		"DispatchAskRestored": one(DispatchAskRestored{Key: scopeIssue}, issue),
+		// A request's close writes onto the steps pending on it.
+		"DispatchAskClosed": one(DispatchAskClosed{Key: scopeIssue, Ask: "ask-1"},
+			treelock.Scope{Kind: treelock.KindTrees, Issues: []string{scopeIssue}, Resting: &treelock.RestingRef{Asks: []string{"ask-1"}}}),
+		"DispatchAskReply":      one(DispatchAskReply{Key: scopeIssue}, issue),
+		"DispatchApprovalMoved": one(DispatchApprovalMoved{Key: scopeIssue}, issue),
+		"DispatchClaim":         one(DispatchClaim{Key: scopeIssue}, issue),
+		"DispatchResultChanged": one(DispatchResultChanged{Key: scopeIssue}, issue),
+		"MergeQueueReadDone":    one(MergeQueueReadDone{Issue: scopeIssue}, issue),
+		"CloseChecksRead":       one(CloseChecksRead{Issue: scopeIssue}, issue),
+		"MergeSnapshotRead":     one(MergeSnapshotRead{Issue: scopeIssue}, issue),
+		"ForwardMergeComputed":  one(ForwardMergeComputed{Issue: scopeIssue}, issue),
+		"MergeRead":             one(MergeRead{Issue: scopeIssue}, issue),
+		"ConflictConfirmDone":   one(ConflictConfirmDone{Issue: scopeIssue}, issue),
+		// A link read that shows the linked pull request merged applies the merge (workflow's
+		// linkReadOf), so it takes the merge's scope beside its issue's tree.
+		"PullRequestLinkReadDone": {
+			{name: "a read of an open pull request", fact: PullRequestLinkReadDone{Issue: scopeIssue}, want: issue},
+			{name: "a read that shows the merge", fact: PullRequestLinkReadDone{Issue: scopeIssue, Repo: scopeRepo, Number: 7, State: record.PullRequestMerged, Base: "main"},
+				want: func() treelock.Scope {
+					scope := treelock.ForMergedPullRequest(scopeRepo, 7, "main")
+					scope.Issues = []string{scopeIssue}
+					return scope
+				}()},
+		},
 		"PullRequestBranchReadDone": one(PullRequestBranchReadDone{Issue: scopeIssue}, issue),
 		"PullRequestMissing":        one(PullRequestMissing{Issue: scopeIssue}, issue),
 		"HandoffComplete":           one(HandoffComplete{Issue: scopeIssue}, issue),
