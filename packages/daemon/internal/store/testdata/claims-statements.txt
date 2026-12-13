@@ -1,8 +1,10 @@
 # Every statement in packages/daemon that reads claims, one a line:
 # package, function, its order among that function's statements, whether the change under
-# measure wrote its texts (changed, or same: the same texts as claims-statements-at-main.txt holds
-# of it, the texts at its merge base; a statement whose text reads a local its function gives
-# several values sends a text for each, and that file holds a line for each text), and the read
+# measure wrote its texts (changed, or same: the same texts as its baseline holds of it, which is
+# claims-statements-at-main.txt, the texts at the measurement's merge base, or, for a reader that
+# incoming main added or rewrote since and this change leaves as incoming main wrote it,
+# claims-statements-at-incoming-main.txt; a statement whose text reads a local its function gives
+# several values sends a text for each, and each file holds a line for each text), and the read
 # it is (its kind). The kinds and their indexes
 # and bounds: token (claims_pkey, one row a token in each scan), upsert (claims_pkey as the
 # conflict arbiter), boot-hash (claims_boot_token_hash), issue (claims_issue, that issue's
@@ -16,7 +18,7 @@
 # internal/store and internal/record hold each of their lines but the migration's to its index and
 # bound. The internal/daemon line is the boot's replay of unapplied launches, which runs once a boot,
 # and no plan row holds it.
-internal/daemon workflowRuntime.replayLaunches 1 changed boot-database
+internal/daemon workflowRuntime.replayLaunches 1 same boot-database
 internal/record Postgres.ArchitectIssueOfSession 1 changed session
 internal/record Postgres.ArchitectLaunches 1 changed issues
 internal/record Postgres.ArchitectServed 1 changed issue
@@ -44,7 +46,7 @@ internal/store PodRecords.ClaimBySession 1 changed session
 internal/store PodRecords.ClaimByToken 1 same token
 internal/store PodRecords.ClaimInReleaseBySession 1 changed session
 internal/store PodRecords.ClaimInReleaseByToken 1 same token
-internal/store ReadPhaseCompletion 1 changed token
+internal/store ReadPhaseCompletion 1 same token
 internal/store ReleasedClaimsOf 1 same issue
 internal/store StoppingPauseTx 1 same issue
 internal/store Store.ClaimActivity 1 same token
@@ -56,7 +58,7 @@ internal/store Store.ClaimStatesIn 1 same issue
 internal/store Store.ClaimStep 1 same token
 internal/store Store.ClaimUnretired 1 same token
 internal/store Store.ClaimsPage 1 changed project-page
-internal/store Store.ConfirmPodRelease 1 changed issue
+internal/store Store.ConfirmPodRelease 1 same issue
 internal/store Store.EndLivePausePodHold 1 same issue
 internal/store Store.EveryClaimOfProjectTx 1 changed project
 internal/store Store.GrantClaim 1 changed issue
@@ -88,16 +90,16 @@ internal/store Store.UnownedPods 1 same issue-probe
 internal/store Store.apply 1 same migration
 internal/store Store.issueRelease 1 same issue
 internal/store Store.issueRelease 2 same issue
-internal/store advancePhaseWork 1 changed token
-internal/store advancePhaseWork 2 changed token
-internal/store confirmationHolds 1 changed issue
+internal/store advancePhaseWork 1 same token
+internal/store advancePhaseWork 2 same token
+internal/store confirmationHolds 1 same issue
 internal/store endTreePausePodHoldsTx 1 same tree
 internal/store foldDesignNews 1 same token
 internal/store holdKeptDecisions 1 same token
 internal/store holdKeptDecisions 2 same token
-internal/store issueStopFences 1 same issue
+internal/store issueStopFences 1 changed issue
 internal/store liveClaimsOf 1 changed live
-internal/store lockCompletionTarget 1 changed token
+internal/store lockCompletionTarget 1 same token
 internal/store lockedClaim 1 same token
 internal/store lockedClaim 2 same issue
 internal/store markClaimSignOffTx 1 same token
@@ -108,13 +110,13 @@ internal/store readIdleView 2 same issue
 internal/store readIdleView 3 same issue
 internal/store readIdleView 4 same issue
 internal/store readReleaseMark 1 same token
-internal/store recordDecline 1 changed issue
-internal/store recordDecline 2 changed issue
-internal/store recordDecline 3 changed issue
-internal/store recordDecline 4 changed issue
+internal/store recordDecline 1 same issue
+internal/store recordDecline 2 same issue
+internal/store recordDecline 3 same issue
+internal/store recordDecline 4 same issue
 internal/store recordedNames 1 same project
 internal/store releaseOvertaken 1 same issue
 internal/store stillReleasedClaims 1 same issue
 internal/store tellKeptDecisions 1 same token
 internal/store upsertClaim 1 changed upsert
-internal/store writePhaseCompletion 1 changed token
+internal/store writePhaseCompletion 1 same token

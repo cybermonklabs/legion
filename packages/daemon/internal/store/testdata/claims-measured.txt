@@ -7,7 +7,8 @@
 # identifiers there, each labelled with its source. A problem line is such a statement, by the
 # current code's read of the same answer where main no longer holds the text; a changed line is a
 # statement whose texts this change wrote, a set of texts other than main's (claims-statements.txt
-# marks it changed), measured in a form main's texts of it lack.
+# marks it changed), measured in a form main's texts of it lack. Every line keeps main's texts as
+# its baseline, never claims-statements-at-incoming-main.txt's.
 problem	internal/record Postgres.SessionClaimsTree 1	internal/record Postgres.SessionClaimsTree 1	pg_stat_statements 1107445273577531898
 problem	internal/record Postgres.ArchitectIssueOfSession 1	internal/record Postgres.ArchitectIssueOfSession 1	pg_stat_statements 1107445273577531898
 problem	internal/store Store.EveryClaimOfProjectTx 1	internal/store Store.Claims 1	pg_stat_statements -6680175974217491167, Query Insights 4833663105834479403
@@ -36,4 +37,5 @@ changed	internal/store Store.ReleasedOwnersWithNoBackstop 1	internal/store Store
 changed	internal/store Store.TreeLiveClaims 1	internal/store Store.Claims 1
 changed	internal/store liveClaimsOf 1	internal/store liveClaimsOf 1
 changed	internal/store pendingTreeClaims 1	internal/store pendingTreeClaims 1
+changed	internal/store issueStopFences 1	internal/store issueStopFences 1
 changed	internal/store upsertClaim 1	internal/store upsertClaim 1
