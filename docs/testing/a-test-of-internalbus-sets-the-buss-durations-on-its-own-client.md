@@ -370,9 +370,9 @@ The cancel-after-marker caller derives from that shared shown context, while its
 The already-cancelled no-write caller and hour-long cancel caller keep their original contexts.
 
 `TestABoundCreatesMarkerReadTakesTheCallersContext` constructs its own `withinBucket` client with the same options and captures that client's fake.
-Its caller deadline uses `UntilGiveUp(t)` plus the product's existing `noStreamMargin`, so `writtenWithin`'s real first-send backstop cannot precede the shared give-up.
+Its caller deadline uses `UntilGiveUp(t)` without an added margin, and a result at or after the read's reported real deadline cannot pass.
 After witnessing the held marker read and an armed client-clock deadline, the row moves only that client clock.
-Before the shared give-up, the read must report `context.DeadlineExceeded`, the caller must remain live and the Create must retain its `nats.ErrKeyExists` and CAS-conflict result.
+Before that real deadline, the read must report `context.DeadlineExceeded`, the caller must remain live and the Create must retain its `nats.ErrKeyExists` and CAS-conflict result.
 The parallel row also keeps the single-read, nonnil-context and reported-deadline assertions; failure cleanup releases the held read and joins the Create worker.
 
 `lostStreamRead` constructs its stream owner with a separate stationary `movedAtTheGiveUp(t, clocktest.New(time.Now()))` through `WithClock`.
