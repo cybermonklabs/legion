@@ -7,7 +7,7 @@ index ca41254..018d043 100644
 +	ctx = noteTurnHolder(ctx, source, eventID, fact)
  	joins := store.CommitScoped(ctx)
 @@ -3561,3 +3562,3 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
- 		result = applied
+ 		result.OutdatedBy = outdatedBy
 -		if err := settle(ctx, tx); err != nil {
 +		if err := noteSettle(ctx, func() error { return settle(ctx, tx) }); err != nil {
  			return err

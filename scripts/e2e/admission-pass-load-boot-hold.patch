@@ -1,0 +1,123 @@
+diff --git a/packages/daemon/internal/daemon/daemon.go b/packages/daemon/internal/daemon/daemon.go
+index ab695433ae..d577a1c5e9 100644
+--- a/packages/daemon/internal/daemon/daemon.go
++++ b/packages/daemon/internal/daemon/daemon.go
+@@ -1152,6 +1152,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
+ 			settling := store.WithTransactionTracking(intakeRun.ctx)
+ 			turn, _ := intake.HandlerLimitFor(cfg.WorkerRPCTimeout)
+ 			bounds := replayBounds{acquire: replayAcquire, write: programbound.Of(&bootTimeout), turn: turn}
++			if err := holdSettleForRig(settling); err != nil {
++				return err
++			}
+ 			if plan.beforeSettleStep != nil {
+ 				plan.beforeSettleStep(settling, settleCatchUps)
+ 			}
+diff --git a/packages/daemon/internal/daemon/rig_settle_hold.go b/packages/daemon/internal/daemon/rig_settle_hold.go
+new file mode 100644
+index 0000000000..54e173b986
+--- /dev/null
++++ b/packages/daemon/internal/daemon/rig_settle_hold.go
+@@ -0,0 +1,41 @@ func holdSettleForRig(ctx context.Context) error {
++package daemon
++
++import (
++	"context"
++	"fmt"
++	"os"
++	"time"
++)
++
++// rigSettleHoldUntil is the c-boot-intake rig's hold of the boot's settle: the settle starts no
++// step before this moment, read once from LEGION_RIG_SETTLE_HOLD_UNTIL (RFC 3339), and zero, holding
++// nothing, where unset. Only the rig's builds hold it: the rig applies
++// scripts/e2e/admission-pass-load-boot-hold.patch to the head's tree, and the daemon's own sources
++// never do.
++var rigSettleHoldUntil = func() time.Time {
++	raw := os.Getenv("LEGION_RIG_SETTLE_HOLD_UNTIL")
++	if raw == "" {
++		return time.Time{}
++	}
++	until, err := time.Parse(time.RFC3339Nano, raw)
++	if err != nil {
++		panic(fmt.Sprintf("LEGION_RIG_SETTLE_HOLD_UNTIL is %q, want an RFC 3339 time", raw))
++	}
++	return until
++}()
++
++// holdSettleForRig waits until rigSettleHoldUntil, or answers ctx's error where ctx ends first.
++func holdSettleForRig(ctx context.Context) error {
++	wait := time.Until(rigSettleHoldUntil)
++	if rigSettleHoldUntil.IsZero() || wait <= 0 {
++		return nil
++	}
++	timer := time.NewTimer(wait)
++	defer timer.Stop()
++	select {
++	case <-ctx.Done():
++		return fmt.Errorf("the settle's rig hold: %w", ctx.Err())
++	case <-timer.C:
++		return nil
++	}
++}
+diff --git a/packages/daemon/internal/workflow/engine.go b/packages/daemon/internal/workflow/engine.go
+index 263622485c..f269ffb5a6 100644
+--- a/packages/daemon/internal/workflow/engine.go
++++ b/packages/daemon/internal/workflow/engine.go
+@@ -458,6 +458,9 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
+ 	case intake.PullRequestMissing:
+ 		return e.pullRequestMissing(ctx, tx, fact)
+ 	case intake.ClaimLaunched:
++		if err := sleepLaunchFactForRig(ctx); err != nil {
++			return intake.Result{}, err
++		}
+ 		if fact.Issue == "" {
+ 			return intake.Result{}, nil
+ 		}
+diff --git a/packages/daemon/internal/workflow/rig_launch_delay.go b/packages/daemon/internal/workflow/rig_launch_delay.go
+new file mode 100644
+index 0000000000..0b197ce452
+--- /dev/null
++++ b/packages/daemon/internal/workflow/rig_launch_delay.go
+@@ -0,0 +1,42 @@ func sleepLaunchFactForRig(ctx context.Context) error {
++package workflow
++
++import (
++	"context"
++	"fmt"
++	"os"
++	"time"
++)
++
++// rigLaunchFactDelay is the c-boot-intake rig's cost of one launch fact at INFRA's size: how long
++// each intake.ClaimLaunched sleeps inside its fact's transaction, once it holds the fact lock, read
++// once from LEGION_RIG_REPLAY_FACT_DELAY (a Go duration), where unset or 0 sleeps nothing. It sits in
++// the handler, not in the replay's loop, so a build that applies every replayed launch in one
++// transaction still pays it per row. Only the rig's builds hold it: the rig applies
++// scripts/e2e/admission-pass-load-boot-hold.patch to the head's tree, and the daemon's own sources
++// never do.
++var rigLaunchFactDelay = func() time.Duration {
++	raw := os.Getenv("LEGION_RIG_REPLAY_FACT_DELAY")
++	if raw == "" {
++		return 0
++	}
++	delay, err := time.ParseDuration(raw)
++	if err != nil || delay < 0 {
++		panic(fmt.Sprintf("LEGION_RIG_REPLAY_FACT_DELAY is %q, want a Go duration of 0 or more", raw))
++	}
++	return delay
++}()
++
++// sleepLaunchFactForRig sleeps rigLaunchFactDelay, or answers ctx's error where ctx ends first.
++func sleepLaunchFactForRig(ctx context.Context) error {
++	if rigLaunchFactDelay <= 0 {
++		return nil
++	}
++	timer := time.NewTimer(rigLaunchFactDelay)
++	defer timer.Stop()
++	select {
++	case <-ctx.Done():
++		return fmt.Errorf("the launch fact's rig delay: %w", ctx.Err())
++	case <-timer.C:
++		return nil
++	}
++}
