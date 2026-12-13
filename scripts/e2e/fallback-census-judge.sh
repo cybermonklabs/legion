@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Judges the fallback census of INFRA-9065's c-exclusive-by-type check:
-#   fallback-census-judge.sh --results FILE < CENSUS
+#   fallback-census-judge.sh --mode pre-r6|kept-fact --migrations NAMES --results FILE < CENSUS
 # CENSUS holds one line for each fact that intake.ApplyFact committed in a test binary of
 # ./internal/daemon, ./internal/workflow, ./internal/admit or ./internal/api of packages/daemon:
 # the package, then the line store.TransactScoped writes (store/census.go): the fact's type,
@@ -17,9 +17,17 @@
 # its scope once more, so one `aborted` counts as a fallback. R2's own fallbacks are left out: a
 # PullRequestOpened that moved as `unrecorded`; a BasePush, PullRequestSynchronized,
 # PullRequestClosed or PullRequestDequeued that moved as `condition` (its in-transaction read found
-# an open recorded pull request based on its branch, or found its pull request recorded); and, at a
-# head that does not run the kept facts of R6 (this one), a PullRequestClosed or PullRequestDequeued
-# that moved as `unrecorded` (Verification v34).
+# an open recorded pull request based on its branch, or found its pull request recorded); and, in
+# the pre-r6 mode alone, a PullRequestClosed or PullRequestDequeued that moved as `unrecorded`
+# (Verification v34).
+#
+# The mode is the caller's, never the judge's guess (INFRA-6726's architect,
+# dispatch://INFRA-9065/comment/f1c9c3b7-b65f-4bc2-84be-054a8d1b163c point 4): `pre-r6` for a head
+# that does not run the kept facts of R6, `kept-fact` for one that does. NAMES lists the migration
+# files of the census's head, one a line; a head runs the kept facts when it holds the migration
+# `*_kept_pull_request_facts.up.sql`. Where that detection disagrees with the mode given, the
+# verdict is FAIL, naming both, rather than judging under the wrong exemptions. The first line
+# printed is the mode and the detection.
 #
 # The types the spec makes exclusive may begin exclusive: the admission pass and the facts that run
 # one (CatchUpApplied and ProjectUpdated among them), the moves and adoption of issues between
@@ -42,18 +50,26 @@
 # history://DesignC3Scope §2, 2026-12-12T04:00Z to 2026-12-13T04:00Z), and last one verdict line.
 # It exits 0 for PASS, 1 otherwise, and 2 for a usage error. Needs bash and jq.
 set -euo pipefail
-results=
+results= mode= migrations=
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || { echo 'FAIL: option requires a value' >&2; exit 2; }
   case "$1" in
     --results) results=$2 ;;
+    --mode) mode=$2 ;;
+    --migrations) migrations=$2 ;;
     *) echo "FAIL: unknown option $1" >&2; exit 2 ;;
   esac
   shift 2
 done
 [ -n "$results" ] || { echo 'FAIL: --results is required' >&2; exit 2; }
 [ -f "$results" ] || { echo "FAIL: no results file at $results" >&2; exit 2; }
-output=$(jq -R -n -r --rawfile results "$results" '
+case "$mode" in pre-r6|kept-fact) ;; *) echo 'FAIL: --mode must be pre-r6 or kept-fact' >&2; exit 2 ;; esac
+[ -n "$migrations" ] || { echo 'FAIL: --migrations is required' >&2; exit 2; }
+[ -s "$migrations" ] || { echo "FAIL: no migration names at $migrations" >&2; exit 2; }
+detected=pre-r6
+if awk '/_kept_pull_request_facts\.up\.sql$/ { found = 1 } END { exit !found }' "$migrations"; then detected=kept-fact; fi
+echo "MODE $mode (the head's migrations show $detected)"
+output=$(jq -R -n -r --rawfile results "$results" --arg mode "$mode" --arg detected "$detected" '
   def packages: ["./internal/daemon", "./internal/workflow", "./internal/admit", "./internal/api"];
   # The admission pass and the facts that run one.
   def admission: ["OwedPass", "ControllerTick", "DispatchConsumerPosition", "SignalDeadline", "P0BoundChanged",
@@ -65,9 +81,11 @@ output=$(jq -R -n -r --rawfile results "$results" '
     "CutoverMergerRepair"];
   # The one reason a type of no list may begin exclusive for: an approval that owes its issue'"'"'s slot.
   def starts: {PullRequestReview: "slot_owed"};
-  # R2'"'"'s own fallbacks: the reasons each such type moves for.
+  # R2'"'"'s own fallbacks: the reasons each such type moves for. A close or dequeue of an
+  # unrecorded pull request moves as unrecorded only at a head that does not run the kept facts.
+  def unrecorded_close: if $mode == "pre-r6" then ["unrecorded"] else [] end;
   def exempt: {PullRequestOpened: ["unrecorded"], BasePush: ["condition"], PullRequestSynchronized: ["condition"],
-    PullRequestClosed: ["condition", "unrecorded"], PullRequestDequeued: ["condition", "unrecorded"]};
+    PullRequestClosed: (["condition"] + unrecorded_close), PullRequestDequeued: (["condition"] + unrecorded_close)};
   # The reasons after which treelock.Next tries the same scope once more.
   def same_scope: ["placement", "deadlock"];
   # The daily count of each stream in C3'"'"'s measurement: wake reports, admission passes, Dispatch
@@ -133,7 +151,10 @@ output=$(jq -R -n -r --rawfile results "$results" '
     [$s, $day, $shared, $fell, share($fell; $shared),
      (if $shared == 0 then "-" else $fell * $day / $shared | round end)] | map(tostring) | join("\t")),
   "",
-  ([$types[] |
+  ([if $mode != $detected then
+      "the census was given the \($mode) mode, and the head'"'"'s migrations show \($detected) (a kept-fact head holds *_kept_pull_request_facts.up.sql)"
+    else empty end] +
+   [$types[] |
      (if .unexplained > 0 then
         "\(.type) began exclusive \(.unexplained) time\(if .unexplained == 1 then "" else "s" end) and is not exclusive by the spec"
       else empty end),
