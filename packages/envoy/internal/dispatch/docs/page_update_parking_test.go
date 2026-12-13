@@ -34,9 +34,9 @@ func openGuardedPageRoom(t *testing.T, invalid bool) (*Service, string, *statusF
 	service := newTestServiceOnTo(t, database, logger)
 	service.settle = time.Hour
 	server := newTestServer(t, service)
-	a := dialStatusFramePage(t, server.URL, room, writableStatusFramePage())
+	a := dialWritableStatusFramePage(t, server.URL, room)
 	a.handshake()
-	b := dialStatusFramePage(t, server.URL, room, writableStatusFramePage())
+	b := dialWritableStatusFramePage(t, server.URL, room)
 	b.handshake()
 	return service, room, a, b, f, logs
 }
@@ -67,9 +67,9 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 		}
 	})
 	server := newTestServer(t, service)
-	sender := dialStatusFramePage(t, server.URL, room, writableStatusFramePage())
+	sender := dialWritableStatusFramePage(t, server.URL, room)
 	sender.handshake()
-	predecessorPage := dialStatusFramePage(t, server.URL, room, writableStatusFramePage())
+	predecessorPage := dialWritableStatusFramePage(t, server.URL, room)
 	predecessorPage.handshake()
 	waitForLandedAppends(t, service, room)
 
@@ -261,7 +261,7 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 				s = newTestServiceOnTo(t, storetest.SecondProcess(t, s.store), logger)
 				s.settle = time.Hour
 				server := newTestServer(t, s)
-				b = dialStatusFramePage(t, server.URL, room, writableStatusFramePage())
+				b = dialWritableStatusFramePage(t, server.URL, room)
 				b.handshake()
 			}
 			done := make(chan error, 1)
@@ -317,7 +317,7 @@ func TestAResentRefusedPartIsRefusedAtOnce(t *testing.T) {
 		t.Fatal(e)
 	}
 	server := newTestServer(t, s)
-	page := dialStatusFramePage(t, server.URL, room, writableStatusFramePage())
+	page := dialWritableStatusFramePage(t, server.URL, room)
 	page.handshake()
 	page.sendSync(encodeSyncStep2Update(f.update))
 	page.readToTheEnd("reconnected page's refused SyncStep2")
@@ -336,7 +336,7 @@ func TestTheRefusedClientsLaterUpdateParksForGood(t *testing.T) {
 	s := newTestServiceOn(t, db)
 	s.settle = time.Hour
 	server := newTestServer(t, s)
-	page := dialStatusFramePage(t, server.URL, room, writableStatusFramePage())
+	page := dialWritableStatusFramePage(t, server.URL, room)
 	page.handshake()
 	page.sendSync(ygsync.EncodeUpdate(f.later))
 	page.readUntil("dependent suffix's acknowledgement", func() bool { return len(page.statuses) == 2 })

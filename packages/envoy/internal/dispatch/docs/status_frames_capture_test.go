@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +53,7 @@ var fullCommitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // provider/websocket/server.go).
 const (
 	hocuspocusSyncType           = 0
+	hocuspocusAuthType           = 2
 	hocuspocusQueryAwarenessType = 3
 	hocuspocusStatelessType      = 5
 	hocuspocusSyncStatusType     = 8
@@ -362,6 +364,8 @@ type statusFramePage struct {
 	updates   int
 	awareness int
 	answered  int
+	// tokenAnswers counts the room's answers to the page's token (dialWritableStatusFramePage).
+	tokenAnswers int
 	// stateless is the payload of each stateless message the page read, in order.
 	stateless []string
 	// holdStep1, set before the page asks for the document, has it keep the room's SyncStep1 in
@@ -385,6 +389,18 @@ func dialStatusFramePage(t *testing.T, serverURL, artifactID string, query url.V
 		artifactID: artifactID,
 		doc:        crdt.New(),
 	}
+}
+
+// dialWritableStatusFramePage opens a page's socket as dialStatusFramePage does, presenting this
+// build's schema versions, and sends its token as the editor's provider does as its socket opens,
+// reading until the room answers it: a socket joins its room read-only, and that answer is what
+// makes it writable (Service.authorizeSchemaVersion).
+func dialWritableStatusFramePage(t *testing.T, serverURL, artifactID string) *statusFramePage {
+	t.Helper()
+	page := dialStatusFramePage(t, serverURL, artifactID, writableStatusFramePage())
+	page.send(hocuspocusTokenMessage(artifactID, strconv.Itoa(pmdoc.SchemaVersion())))
+	page.readUntil("the room's answer to the page's token", func() bool { return page.tokenAnswers == 1 })
+	return page
 }
 
 // send writes message to the room and records it.
@@ -536,6 +552,8 @@ func (s *statusFramePage) readOne(what string) {
 		}
 	case hocuspocusAwareness:
 		s.awareness++
+	case hocuspocusAuthType:
+		s.tokenAnswers++
 	case hocuspocusStatelessType:
 		payload, err := encoding.NewDecoder(message[read:]).ReadVarString()
 		if err != nil {

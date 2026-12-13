@@ -196,9 +196,9 @@ func pageCheckRoomJudged(t *testing.T, seed string, judged func(crdt.InsertedIte
 	s.settle = time.Hour
 	s.pageCheckJudged = judged
 	server := newTestServer(t, s)
-	a := dialStatusFramePage(t, server.URL, room, writableStatusFramePage())
+	a := dialWritableStatusFramePage(t, server.URL, room)
 	a.handshake()
-	b := dialStatusFramePage(t, server.URL, room, writableStatusFramePage())
+	b := dialWritableStatusFramePage(t, server.URL, room)
 	b.handshake()
 	waitForLandedAppends(t, s, room)
 	return s, room, a, b, logs

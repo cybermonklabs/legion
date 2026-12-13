@@ -158,6 +158,9 @@ export interface PendingSyncOptions {
   send(update: Uint8Array): void;
   /** Opening IndexedDB must not delay constructing the provider. */
   store: Promise<PendingEdits | undefined>;
+  /** The count of the document's deletes the connection carries, which the rows kept in memory,
+   *  where `store` gives none, are held to as `store`'s rows are (`memoryPendingEdits`). */
+  deleteCount?: number;
 }
 
 /** The origin a recovery row is applied with: an update of this page's to send, never to record. */
@@ -612,6 +615,7 @@ export function startPendingSync({
   remoteOrigin,
   send,
   store,
+  deleteCount,
 }: PendingSyncOptions): PendingSync {
   let destroyed = false;
   // Whether the current socket's admission is read-only, from its authentication on.
@@ -669,7 +673,7 @@ export function startPendingSync({
     })
     .then((edits) => {
       durable = edits !== undefined;
-      return edits ?? memoryPendingEdits(artifactId, doc.clientID);
+      return edits ?? memoryPendingEdits(artifactId, doc.clientID, deleteCount);
     });
   const report = (): Promise<void> => {
     if (reporting !== undefined) {
