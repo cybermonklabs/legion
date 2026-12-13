@@ -15,8 +15,10 @@ import (
 )
 
 // TestARouteBatchCountsEveryAnswerApartFromItsFirstRequest: the first request is recorded alone,
-// and the batch counts each of its n answers by status, so a 304 a tagged poll answers is told from
-// a 200. Against a server that is gone, every request of the batch counts as no answer.
+// and the route's batches count each of their answers by status, so a 304 a tagged poll answers
+// is told from a 200. The batches number their requests on from the first one's, each index sent
+// once, so a write that needs a fresh fixture per request gets one in every batch. Against a
+// server that is gone, every request of the batch counts as no answer.
 func TestARouteBatchCountsEveryAnswerApartFromItsFirstRequest(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("If-None-Match") == `"tag"` {
@@ -28,33 +30,96 @@ func TestARouteBatchCountsEveryAnswerApartFromItsFirstRequest(t *testing.T) {
 	}))
 	r := &elRun{base: server.URL, client: server.Client(), pid: os.Getpid(), lg: log.New(io.Discard, "", 0)}
 	doc := elDocument{Name: "routes-1", Bytes: 1}
+	sent := map[int]int{}
 	send := func(ctx context.Context, i int) elAnswer {
+		sent[i]++
 		var headers map[string]string
 		if i%2 == 0 {
 			headers = map[string]string{"If-None-Match": `"tag"`}
 		}
 		return r.request(ctx, http.MethodGet, "/api/v1/references/questions?kind=artifact&id=a", "person-0", nil, headers)
 	}
-	r.routeCost(context.Background(), doc, elRoute{"GET /api/v1/references/questions", "mixed", send}, 4)
+	r.routeCost(context.Background(), doc, elRoute{"GET /api/v1/references/questions", "mixed", send}, 4, 3)
 	if len(r.file.Routes) != 1 {
-		t.Fatalf("recorded %d route batches, want 1", len(r.file.Routes))
+		t.Fatalf("recorded %d routes, want 1", len(r.file.Routes))
 	}
 	got := r.file.Routes[0]
-	if got.N != 4 || got.Statuses["200"] != 2 || got.Statuses["304"] != 2 || got.First.Status != http.StatusNotModified {
-		t.Errorf("the batch recorded n %d, answers %v and a first request of %d; want 4, two 200 and two 304, and a first 304",
-			got.N, got.Statuses, got.First.Status)
+	if got.N != 4 || got.Repeats != 3 || len(got.Batches) != 3 || got.Statuses["200"] != 6 || got.Statuses["304"] != 6 || got.First.Status != http.StatusNotModified {
+		t.Errorf("the route recorded n %d, %d repeats, %d batches, answers %v and a first request of %d; want 4, 3, 3, six 200 and six 304, and a first 304",
+			got.N, got.Repeats, len(got.Batches), got.Statuses, got.First.Status)
 	}
-	if markdown := elMarkdown(r.file); !strings.Contains(markdown, "| GET /api/v1/references/questions | mixed | routes-1 | 1 | 4 | 200 ×2, 304 ×2 |") {
-		t.Errorf("the route table holds no row of the batch:\n%s", markdown)
+	for i := 0; i <= 12; i++ {
+		if sent[i] != 1 {
+			t.Errorf("request index %d was sent %d times, want once (sent %v)", i, sent[i], sent)
+		}
+	}
+	if len(sent) != 13 {
+		t.Errorf("sent indices %v, want 0 to 12", sent)
+	}
+	if markdown := elMarkdown(r.file); !strings.Contains(markdown, "| GET /api/v1/references/questions | mixed | routes-1 | 1 | 4 | 3 | 200 ×6, 304 ×6 |") {
+		t.Errorf("the route table holds no row of the batches:\n%s", markdown)
 	}
 
 	server.Close()
 	gone := &elRun{base: server.URL, client: server.Client(), pid: os.Getpid(), lg: log.New(io.Discard, "", 0)}
 	gone.routeCost(context.Background(), doc, elRoute{"GET /api/v1/whoami", "", func(ctx context.Context, _ int) elAnswer {
 		return gone.request(ctx, http.MethodGet, "/api/v1/whoami", "", nil, nil)
-	}}, 3)
+	}}, 3, 1)
 	if answers := gone.file.Routes[0].Statuses; answers["no answer"] != 3 || len(answers) != 1 {
 		t.Errorf("a batch against a closed server recorded %v, want 3 with no answer", answers)
+	}
+}
+
+// TestARouteKeepsItsOwnEngineCallsAndEveryBatch: a route that calls the engine on every request
+// shows those calls in every batch, so its engine calls per request are its own floor, never the
+// 0 of a route that makes none; a background pass's calls landing in one batch raise that batch's
+// figure and its request's count, which the record keeps, and leave the floor where it was.
+func TestARouteKeepsItsOwnEngineCallsAndEveryBatch(t *testing.T) {
+	var calls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/metrics" {
+			_, _ = io.WriteString(w, "envoy_dispatch_markdown_engine_calls "+strconv.FormatInt(calls.Load(), 10)+"\n")
+			return
+		}
+		calls.Add(2)
+		if req.URL.Query().Get("i") == "5" {
+			calls.Add(9)
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer server.Close()
+	r := &elRun{base: server.URL, client: server.Client(), lg: log.New(io.Discard, "", 0)}
+	r.routeCost(context.Background(), elDocument{Name: "routes-1", Bytes: 1}, elRoute{"POST /api/v1/markdown/round-trip", "", func(ctx context.Context, i int) elAnswer {
+		return r.request(ctx, http.MethodPost, "/api/v1/markdown/round-trip?i="+strconv.Itoa(i), "", map[string]string{"markdown": "x"}, nil)
+	}}, 3, 3)
+	got := r.file.Routes[0]
+	want := []float64{2, 5, 2}
+	if len(got.Batches) != len(want) {
+		t.Fatalf("recorded %d batches, want %d", len(got.Batches), len(want))
+	}
+	for index, batch := range got.Batches {
+		if batch.EngineCallsPerRequest == nil || *batch.EngineCallsPerRequest != want[index] {
+			t.Errorf("batch %d recorded %s engine calls per request, want %v", index+1, elCalls(batch.EngineCallsPerRequest), want[index])
+		}
+	}
+	if got.EngineCallsPerRequest == nil || *got.EngineCallsPerRequest != 2 {
+		t.Errorf("the route recorded %s engine calls per request, want its own 2", elCalls(got.EngineCallsPerRequest))
+	}
+	if len(got.EngineCalls) != 9 || got.EngineCalls[4] == nil || *got.EngineCalls[4] != 11 {
+		t.Errorf("the requests recorded %v engine calls, want 9 counts with request 5's 11", got.EngineCalls)
+	}
+}
+
+// TestTheLeastAndTheMedianTakeOnlyTheBatchesRead: a batch that never reached quiet carries no CPU
+// and enters neither figure; with no batch read, both are unknown.
+func TestTheLeastAndTheMedianTakeOnlyTheBatchesRead(t *testing.T) {
+	five, three, nine := 5.0, 3.0, 9.0
+	least, median := elLeastAndMedian([]*float64{nil, &five, &three, &nine})
+	if least == nil || median == nil || *least != 3 || *median != 5 {
+		t.Errorf("least %s and median %s of [-, 5, 3, 9], want 3 and 5", elCalls(least), elCalls(median))
+	}
+	if least, median := elLeastAndMedian([]*float64{nil, nil}); least != nil || median != nil {
+		t.Errorf("no batch read gave least %s and median %s, want both unknown", elCalls(least), elCalls(median))
 	}
 }
 
@@ -84,10 +149,10 @@ func TestARouteBatchReadsEachRequestsEngineCalls(t *testing.T) {
 			return r.request(ctx, http.MethodPost, path, "", map[string]string{"markdown": "x"}, nil)
 		}
 	}
-	r.routeCost(context.Background(), doc, elRoute{"POST /api/v1/markdown/round-trip", "", send("/api/v1/markdown/round-trip")}, 3)
-	r.routeCost(context.Background(), doc, elRoute{"GET /api/v1/whoami", "", send("/api/v1/whoami")}, 2)
+	r.routeCost(context.Background(), doc, elRoute{"POST /api/v1/markdown/round-trip", "", send("/api/v1/markdown/round-trip")}, 3, 1)
+	r.routeCost(context.Background(), doc, elRoute{"GET /api/v1/whoami", "", send("/api/v1/whoami")}, 2, 1)
 	sample.Store(false)
-	r.routeCost(context.Background(), doc, elRoute{"POST /api/v1/markdown/round-trip", "no sample", send("/api/v1/markdown/round-trip")}, 1)
+	r.routeCost(context.Background(), doc, elRoute{"POST /api/v1/markdown/round-trip", "no sample", send("/api/v1/markdown/round-trip")}, 1, 1)
 	trip, whoami, unknown := r.file.Routes[0], r.file.Routes[1], r.file.Routes[2]
 	if trip.FirstEngineCalls == nil || *trip.FirstEngineCalls != 2 || trip.EngineCallsPerRequest == nil || *trip.EngineCallsPerRequest != 2 {
 		t.Errorf("the round trip recorded first %s and %s calls per request, want 2 and 2", elCalls(trip.FirstEngineCalls), elCalls(trip.EngineCallsPerRequest))
@@ -143,11 +208,11 @@ func TestTheRouteDriveMeasuresTheCensusEngineReads(t *testing.T) {
 	}))
 	defer server.Close()
 	r := &elRun{base: server.URL, client: server.Client(), project: "ELM", lg: log.New(io.Discard, "", 0)}
-	if err := r.routeDocument(context.Background(), 25_600, 1, 1); err != nil {
+	if err := r.routeDocument(context.Background(), 25_600, 1, 1, 2); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range r.file.Routes {
-		if !strings.HasPrefix(row.Route, "GET ") && (row.First.Status != http.StatusOK || row.Statuses["200"] != row.N) {
+		if !strings.HasPrefix(row.Route, "GET ") && (row.First.Status != http.StatusOK || row.Statuses["200"] != row.N*row.Repeats) {
 			t.Errorf("%s answered first %d and %v, want every write taken", row.Route, row.First.Status, row.Statuses)
 		}
 	}
