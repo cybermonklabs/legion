@@ -1620,8 +1620,8 @@ test("an owner's session keeps its service logs where cmd_run put them, and a su
     path.join(sub, "sub-owner.json"),
     JSON.stringify({ issue: "INFRA-6680", task: "build" })
   );
-  const task = path.join(fresh("replay"), "task.txt");
-  writeFileSync(task, TASK);
+  const catchUp = path.join(fresh("replay"), "catch-up-record.json");
+  writeFileSync(catchUp, JSON.stringify(CATCH_UP));
   const script = [
     "set -euo pipefail",
     defs("fail", "run_logs_dir", "cmd_owner_cases_session"),
@@ -1637,7 +1637,7 @@ test("an owner's session keeps its service logs where cmd_run put them, and a su
     SKILL_SCENARIOS_REPLAY_RUN: "/replay/run",
     SKILL_SCENARIOS_REPLAY_CHECKOUT: "/replay/checkout",
     SKILL_SCENARIOS_REPLAY_SESSION_ID: REPLAY_SESSION,
-    SKILL_SCENARIOS_REPLAY_TASK_FILE: task,
+    SKILL_SCENARIOS_REPLAY_CATCH_UP: catchUp,
   };
   expect(bash(script, [work], replay)).toEqual({
     code: 0,

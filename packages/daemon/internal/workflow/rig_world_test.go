@@ -151,6 +151,14 @@ func TestRigWorld(t *testing.T) {
 			name  string
 			gates []record.CatchUpGate
 		}{
+			{"unregistered spec before criteria", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Open: false},
+				{Step: record.DesignStepCriteria, Gated: true, Unregistered: true, Open: false},
+			}},
+			{"unregistered criteria before spec", []record.CatchUpGate{
+				{Step: record.DesignStepCriteria, Gated: true, Unregistered: true, Open: false},
+				{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Open: false},
+			}},
 			{"criteria beside spec", []record.CatchUpGate{
 				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 2, Approved: 2, Open: true},
 				{Step: record.DesignStepCriteria, Gated: true, Artifact: "rig-criteria", Version: 4, Open: false},
@@ -396,7 +404,7 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	if len(req.Gates) > 0 {
 		engine.cfg.Steps = nil
 		for _, gate := range req.Gates {
-			if gate.Gated && !record.JoinsByRegistration(engine.cfg.Steps, gate.Step) {
+			if gate.Gated && !slices.Contains(engine.cfg.Steps, gate.Step) {
 				engine.cfg.Steps = append(engine.cfg.Steps, gate.Step)
 			}
 		}
