@@ -579,11 +579,15 @@ Their head comments name each step, and `e2e/nesting-layout.ts` holds their read
 They and `e2e/margin-ask-layout.e2e.ts` run in `chromium-layout` alone, which the full lane's layout job runs beside the regular shards (.github/ci-notes/dispatch-browser.md#layout-job), each step or document under a deadline the row holds.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
 The shape comparisons keep heading levels and container boundaries, so replacing a heading level or merging sibling items changes the verdict.
-The room measurement omits undrawn text, but the stored-tree and block-box comparisons still include it.
-After typing, the caret reading requires editor focus and a collapsed DOM selection at the model's target, as well as a caret inside the visible column.
+The deep rows compare drawn blocks and visible text, so hiding a required block fails step 0 even when `visibility: hidden` preserves its rectangle.
+One visibility-control row rejects hidden headings while retaining visible descendants of boxless wrappers and drawn empty or zero-width blocks.
+Room measurements omit undrawn text; shallow stored-tree and block-box comparisons retain those nodes and their visibility.
+After typing, the caret reading requires editor focus and a collapsed DOM selection synchronized with the model at the target's end.
+It measures that DOM range's own visible rectangle inside the column.
 `e2e/deep-layout.e2e.ts` also holds two independently selectable ask rows: `an open ask in a 33-deep list keeps twenty characters of room` and `an open ask in 60 nested quotes keeps twenty characters of room`.
 Both take their Markdown and expected parsed shape from the shared fixture table.
 The first reads `ask`, `ask-in-list-nested-8-deep` and `ask-in-list-nested-33-deep`; the second reads `ask-in-quotes-nested-60-deep`.
+The closed ask rows compare their full authored structural DOM, including folded source-option lists, and separately require the question's text to be drawn.
 All four cases check the question's room, and both narrow cases put back a frame gate that counts its left side alone as a negative control.
 The top-level and 8-deep cases also compare the frame's geometry with the base, and the 33-deep case checks that removing the nesting gates reports the editor's page-scroll.
 The nested-ask corpus documents remain in the shallow rows' selection too.
