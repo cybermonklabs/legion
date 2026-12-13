@@ -713,6 +713,14 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		}
 		return a.issuePass(ctx, tx, reparents)
 	}
+	// An unrecorded issue's event at or below the newest issue fact of it the daemon applied
+	// (intake.DispatchIssue.OutdatedBy) shows the issue as Dispatch held it before that fact, so
+	// nothing below runs for it, as nothing of a recorded issue's record moves for its older event
+	// (applyObservation): it records no root, queues no handover, wakes nobody and refreshes no held
+	// summary. Its pass follows the pass rule as any observation's does.
+	if observation.OutdatedBy != 0 {
+		return a.issuePass(ctx, tx, reparents)
+	}
 	handed := observation.HandedOver
 	// A root in triage handed to Legion is queued by the daemon when a person set the label
 	// (observation.LabelSetter, read from the issue's event log when the fact was prepared): a
@@ -1941,20 +1949,20 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 //
 // Compare the applied sequence, not dispatch_seq: blockers.Mirror raises it only for an issue fact
 // (an event or a view intake accepted), in the fact's own transaction. Listings and tick reads do
-// not move it. Both callers of applySummary hold the fact lock; intake.settleObserved uses the
-// same sequence for views. A summary without a sequence cannot be ordered.
+// not move it. Both callers of applySummary hold the fact lock; intake.settleObserved holds events
+// of an unrecorded issue to the same sequence by the same rule (record.Outdated), under which a
+// summary is a read: older only below the sequence. A view's zero case differs, as settleObserved
+// says: a summary with no sequence is never outdated (record.Outdated's zero clause), unlike a view
+// in intake.settleObserved, which applies nothing once any issue fact applied.
 //
 // Reconcile returns stale keys so recovery retains them for a later listing. A child's event can
 // record nothing because its parent is not yet recorded, without leaving a recovery note.
 func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue) (bool, error) {
-	if summary.Seq <= 0 {
-		return false, nil
-	}
 	applied, err := a.store.DispatchIssueApplied(ctx, tx, summary.Key)
 	if err != nil {
 		return false, fmt.Errorf("read how far the daemon has applied the issue facts of %s: %w", summary.Key, err)
 	}
-	if applied <= summary.Seq {
+	if !record.Outdated(record.ReadSeq, applied, summary.Seq) {
 		return false, nil
 	}
 	a.log.Debug("admission: the listing is older than an issue fact of the issue the daemon applied; it records nothing",

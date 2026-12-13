@@ -154,11 +154,12 @@ func resetUnfinishedWorkspace(ctx context.Context, run Runner, workspace Workspa
 // resetUnfinishedWorkspace so the caller re-creates it from nothing and later deletes its aside
 // directory. It returns whether the workspace still needs a checkout, whether it was reset
 // (so it no longer exists at its path and its aside directory awaits deletion), and any error.
-// steps, when non-nil, records the "checkout-check" and "workspace-reset" steps.
-func prepareCheckoutMarker(ctx context.Context, run Runner, workspace Workspace, exists bool, steps *Steps) (needCheckout, reset bool, err error) {
+// steps, when not nil, records the "checkout-check" and "workspace-reset" steps (StepsOf).
+func prepareCheckoutMarker(ctx context.Context, run Runner, workspace Workspace, exists bool, steps Steps) (needCheckout, reset bool, err error) {
 	if !exists {
 		return true, false, nil
 	}
+	steps = StepsOf(steps)
 	steps.Begin("checkout-check")
 	whole, err := CheckedOut(ctx, run, workspace)
 	if err != nil {
@@ -218,12 +219,12 @@ func finishCheckout(ctx context.Context, run Runner, workspace Workspace, bound 
 // clearStaleAside deletes any removal-in-progress directory left at removingPath(dir) by an
 // interrupted reset or Remove before Provision takes the store lock or ProvisionTask the clone's
 // lock. It uses Lstat so a symlink left at the aside path is found and removed rather than
-// followed. steps, when non-nil, begins the "workspace-delete" step when an aside directory is
-// present.
-func clearStaleAside(dir string, steps *Steps) error {
+// followed. steps, when not nil, begins the "workspace-delete" step when an aside directory is
+// present (StepsOf).
+func clearStaleAside(dir string, steps Steps) error {
 	aside := removingPath(dir)
 	if _, err := os.Lstat(aside); err == nil {
-		steps.Begin("workspace-delete")
+		StepsOf(steps).Begin("workspace-delete")
 		if err := rolefile.RemoveTree(aside); err != nil {
 			return fmt.Errorf("provision workspace %s: clear a stale removal-in-progress directory: %w", dir, err)
 		}
@@ -235,10 +236,10 @@ func clearStaleAside(dir string, steps *Steps) error {
 
 // deleteResetAside deletes the directory resetUnfinishedWorkspace renamed aside for dir once
 // Provision has let the store lock go or ProvisionTask the clone's lock, so the space it held is
-// free before the checkout writes the new tree. steps, when non-nil, begins the "workspace-delete"
-// step.
-func deleteResetAside(dir string, steps *Steps) error {
-	steps.Begin("workspace-delete")
+// free before the checkout writes the new tree. steps, when not nil, begins the "workspace-delete"
+// step (StepsOf).
+func deleteResetAside(dir string, steps Steps) error {
+	StepsOf(steps).Begin("workspace-delete")
 	if err := rolefile.RemoveTree(removingPath(dir)); err != nil {
 		return fmt.Errorf("reset workspace %s: remove its directory: %w", dir, err)
 	}

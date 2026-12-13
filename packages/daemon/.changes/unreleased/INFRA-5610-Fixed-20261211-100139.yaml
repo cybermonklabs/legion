@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An issue's close no longer waits for a person's approval when a check block approved
+  with subject or program only gains the other mark. Each mark held at approval must
+  stay unchanged. A changed or removed mark, changed words or another changed attribute
+  still holds the close for approval.
+time: 2026-12-11T10:01:39Z
+custom:
+    Issue: INFRA-5610
