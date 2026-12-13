@@ -113,9 +113,9 @@ func TestTheTreeFenceMigrationWaitsOutAWriterWithinItsBudget(t *testing.T) {
 
 // The tree fence migration gives up when its budget is spent: beside a writer that never lets
 // listener_reports go, it fails with lock_timeout's SQLSTATE 55P03 after treeFenceLockBudget and at
-// most one more try's 500 ms lock wait, and creates no trigger, so the boot returns its error and the daemon's restart tries again; once
-// the writer ends, the next run creates all 68 triggers. The control is the migration with one
-// try, which fails after 500 ms, long before its budget.
+// most one more try's 500 ms lock wait, and creates no trigger, so the boot returns its error and
+// the daemon's restart tries again; once the writer ends, the next run creates all 68 triggers. The
+// control is the migration with one try, which fails after 500 ms, long before its budget.
 func TestTheTreeFenceMigrationGivesUpWhenItsBudgetIsSpent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

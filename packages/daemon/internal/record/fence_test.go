@@ -307,8 +307,7 @@ create trigger fence_orphans_tree_fence after insert or update or delete on fenc
 	for each row execute function legion_tree_fence('issue', 'issue')`
 
 // cycleTables are two scratch tables of the issue class whose cascading keys name each other, with
-// an orphan row of an issue with no record in each: a cycle the cascade check must not walk round
-// (Thermo9278Deep's plant).
+// an orphan row of an issue with no record in each: a cycle the cascade check must not walk round.
 const cycleTables = `create table fence_cycle_a (issue text not null primary key);
 create table fence_cycle_b (issue text not null primary key);
 insert into fence_cycle_a (issue) values ('Z-7');
@@ -325,7 +324,7 @@ create trigger fence_cycle_b_tree_fence after insert or update or delete on fenc
 // fence_arg_leaf's key cascades from fence_arg_mid's column, so the leaf's row passes only where
 // the cascade check reads fence_arg_mid's trigger as holding the issue class over column. A
 // column whose name ends in 0 or a backslash is one a trim of the trigger's rendered arguments
-// read as another (Review9278's and Thermo9278Deep's finding).
+// read as another.
 func argumentTables(column string) string {
 	quoted := `"` + column + `"`
 	return `create table fence_arg_mid (` + quoted + ` text not null primary key references issues (key) on delete cascade);
@@ -387,16 +386,15 @@ func cascadeVerdict(err error, write cascadeWrite) string {
 // class and is refused. An outbox row of an issue with no record is refused: the outbox has no key
 // to issues. A plan task or a plan step of an issue with no record is refused, under a tree scope
 // and under None(): its chain of keys ends at issue_plans, which has no key to issues, so no row
-// on the chain names a tree (Review9278's and Thermo9278Deep's plant). An orphan of a key added
-// NOT VALID is refused on its own delete. A rename of A's pull request is refused on its settled
-// head, whose key cascades the update: the head's old row names a pull request the rename has
-// moved, and the rule takes deletes only, so a rename under a tree scope falls back to exclusive
-// (the rename pass runs exclusive). A chain through a fenced table passes only where that
-// table's trigger holds the class over exactly the columns the key maps onto: one whose column
-// ends in 0 or a backslash passes, and one onto col1 of a table whose trigger judges col10 is
-// refused on the leaf. The control replaces legion_fence_cascades, in the write's own
-// transaction, with one that answers false: each held-tree cascade is then refused, so the
-// verdicts this test asserts fail.
+// on the chain names a tree. An orphan of a key added NOT VALID is refused on its own delete. A
+// rename of A's pull request is refused on its settled head, whose key cascades the update: the
+// head's old row names a pull request the rename has moved, and the rule takes deletes only, so a
+// rename under a tree scope falls back to exclusive (the rename pass runs exclusive). A chain
+// through a fenced table passes only where that table's trigger holds the class over exactly the
+// columns the key maps onto: one whose column ends in 0 or a backslash passes, and one onto col1
+// of a table whose trigger judges col10 is refused on the leaf. The control replaces
+// legion_fence_cascades, in the write's own transaction, with one that answers false: each
+// held-tree cascade is then refused, so the verdicts this test asserts fail.
 func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -758,8 +756,7 @@ var fencedByName = map[string]string{
 }
 
 // listedFencedReads are the other functions the plan names as project reads of tree state, which
-// the walk must class as such or the list has lost one: the plan's ten and the seven a review
-// found, less those fenced by name.
+// the walk must class as such or the list has lost one, less those fenced by name.
 var listedFencedReads = []string{
 	"internal/record Postgres.ControllerNoticePending",
 	"internal/record Postgres.Issues", "internal/record Postgres.LiveIssues", "internal/record Postgres.QueuedRootsUnder",
@@ -956,11 +953,11 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 // in a transaction it opens, as `s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error { … })`,
 // the read runs under the literal's context, which carries the transaction's held record, so the
 // guard is the literal's first statement, on its context; a guard on the caller's context reads a
-// record no take of this read's transaction writes (Review9278 planted that one, and its read ran
-// under ForTrees("A") unrefused). A guarded literal guards no read outside it: a read in the
-// function's own body beside a guarded transaction is unguarded (Review9278's second plant). Each
-// plant marks its reads `// read`, and is guarded where every one of them is (guardedAt). The
-// control is that the guard every fenced function holds reads as one, in either place.
+// record no take of this read's transaction writes, so its read runs under ForTrees("A")
+// unrefused. A guarded literal guards no read outside it: a read in the function's own body beside
+// a guarded transaction is unguarded. Each plant marks its reads `// read`, and is guarded where
+// every one of them is (guardedAt). The control is that the guard every fenced function holds
+// reads as one, in either place.
 func TestTheGuardIsOnTheContextTheReadRunsUnder(t *testing.T) {
 	t.Parallel()
 	const guard = "if err := treelock.ProjectRead(ctx); err != nil {\n\treturn nil, err\n}\n"
