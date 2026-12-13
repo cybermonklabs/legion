@@ -127,6 +127,9 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
       readonly controls?: AgentStreamControl[];
       readonly periods?: NativePeriods;
       readonly roleReads?: NativeRoleReads;
+      /** Awaited after each flush of the session's connection has been answered: a row holds the
+       *  session's confirmation of its subscription with it. */
+      readonly afterFlush?: () => Promise<void>;
     } = {}
   ) {
     const clock = drivenClock(START_MS);
@@ -139,9 +142,17 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
         clock,
         host,
         periods: options.periods ?? periods,
-        connect: async (options) => {
-          const connection = await connect(options);
+        connect: async (connectOptions) => {
+          const connection = await connect(connectOptions);
           connections.push(connection);
+          const { afterFlush } = options;
+          if (afterFlush !== undefined) {
+            const flush = connection.flush.bind(connection);
+            connection.flush = async () => {
+              await flush();
+              await afterFlush();
+            };
+          }
           return connection;
         },
         ...(options.controls === undefined ? {} : { controls: options.controls }),
@@ -175,7 +186,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
     expect(session.counters().frames).toMatchObject({ other_identity: 0, buffer_full: 0 });
   });
 
-  test("(2) after a reconnect, live frames wait for a tail answer asked on the new connection; a lost one is asked again once R has passed", async () => {
+  test("(2) after a reconnect, live frames wait for a tail answer asked on the new connection once its subscription is confirmed, not for the identity the lost one held; a lost answer is asked again once R has passed", async () => {
     const controls: AgentStreamControl[] = [];
     const urls = cluster.urls;
     // The session dials server 0 through a proxy whose close cuts its connection, and then moves
@@ -185,10 +196,19 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
     // No heartbeat within R, so only the lost answer's own wait asks the tail again.
     const answerWaitMs = periods.catchupAnswerWaitMs;
     const slow = nativePeriods({ heartbeatMs: 2 * answerWaitMs });
+    // From the cut on, the session's confirmation of its subscription waits for the row.
+    let holding = false;
+    let confirming = false;
+    const confirmed = Promise.withResolvers<void>();
     const { clock, host, session } = await begin(RECONNECT, {
       controls,
       servers: [proxy.url, urls[1] as string],
       periods: slow,
+      afterFlush: async () => {
+        if (!holding) return;
+        confirming = true;
+        await confirmed.promise;
+      },
     });
     const before = await storeCopy(cluster, harness, RECONNECT, { label: "before" });
     await until("the first copy delivered", () => shown(host, RECONNECT.sid).length === 1);
@@ -199,25 +219,45 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
     const tails = catchup.requestsOf("tail", RECONNECT).length;
     // The tail check the reconnect asks gets no answer, as an answer lost on its way gets none.
     catchup.dropAnswer("tail");
-    await proxy.close();
+    holding = true;
+    const seen = await observe(cluster, open, RECONNECT);
+    const after = [];
+    const publisher = await cluster.connectStore("harness", {
+      servers: [urls[1] as string],
+      noRandomize: true,
+    });
+    connections.push(publisher);
+    try {
+      await proxy.close();
+      await until("the reconnect confirming its subscription", () => confirming);
+      // Stored while the new connection's subscription is not yet confirmed: it waits, and the
+      // tail check is asked only once the confirmation comes.
+      after.push(
+        await until("copy after one stored", () =>
+          storeCopy(cluster, harness, RECONNECT, { label: "after one" }).catch(() => undefined)
+        )
+      );
+      await until("the copy on the live subject", () => seen.length === 1);
+      await fence(publisher, RECONNECT.sid, controls);
+      expect(shown(host, RECONNECT.sid)).toEqual([before.digest]);
+      expect(catchup.requestsOf("tail", RECONNECT)).toHaveLength(tails);
+    } finally {
+      confirmed.resolve();
+    }
     await until(
       "the tail check after the reconnect",
       () => catchup.requestsOf("tail", RECONNECT).length === tails + 1
     );
-    const seen = await observe(cluster, open, RECONNECT);
-    const after = [];
-    for (const label of ["after one", "after two"]) {
-      after.push(
-        await until(`copy ${label} stored`, () =>
-          storeCopy(cluster, harness, RECONNECT, { label }).catch(() => undefined)
-        )
-      );
-    }
+    after.push(
+      await until("copy after two stored", () =>
+        storeCopy(cluster, harness, RECONNECT, { label: "after two" }).catch(() => undefined)
+      )
+    );
     await until("the frames on the live subject", () => seen.length === 2);
-    await fence(harness, RECONNECT.sid, controls);
+    await fence(publisher, RECONNECT.sid, controls);
     expect(shown(host, RECONNECT.sid)).toEqual([before.digest]);
     clock.advance(answerWaitMs - 1);
-    await fence(harness, RECONNECT.sid, controls);
+    await fence(publisher, RECONNECT.sid, controls);
     expect(shown(host, RECONNECT.sid)).toEqual([before.digest]);
     expect(catchup.requestsOf("tail", RECONNECT)).toHaveLength(tails + 1);
     clock.advance(1);

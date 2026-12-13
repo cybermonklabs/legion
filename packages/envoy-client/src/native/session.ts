@@ -706,7 +706,11 @@ class Session implements NativeSession {
     });
     for await (const status of connection.status()) {
       if (this.stopped) return;
-      if (status.type === "reconnect") {
+      if (status.type === "disconnect") {
+        // nats.js reports the loss before it dials again, so no frame of the next connection
+        // reaches the acceptance machine while it still holds this connection's identity.
+        this.acceptance?.disconnected();
+      } else if (status.type === "reconnect") {
         // nats.js has subscribed again; the flush confirms it before a tail answer may decide a
         // frame.
         connection

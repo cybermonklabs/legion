@@ -356,6 +356,16 @@ export class FrameAcceptance {
     return [{ type: "start_tail_read" }];
   }
 
+  /** The connection was lost: until the next one's subscription is confirmed (`connected`), the
+   *  context holds no identity and no tail request decides a frame, so a frame the next connection
+   *  takes waits for a tail answer asked on it. */
+  disconnected(): void {
+    this.confirmed = false;
+    this.held = undefined;
+    this.tails = [];
+    this.tailOwed = false;
+  }
+
   /** The session sent tail request `requestId`. A request sent before the subscription was
    *  confirmed decides nothing, so its answer is stale. */
   tailSent(requestId: string): void {
