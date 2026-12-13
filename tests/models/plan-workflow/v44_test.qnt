@@ -480,6 +480,15 @@ module v44_test {
     .then(fixFail::runFix(0)).then(fixFail::report(2, false)).then(fixFail::report(3, false))
     .then(fixFail::failFix(0, true, -1)).then(fixFail::afterFix(0)).expect(fixFailStopped)
   run failedFixNoCommitDrainedStopsTest = fixFailedDrained(false).then(fixFail::settle(0)).expect(fixFailStopped)
+  // R25, default-common-head: only a drained fix whose settle returns or stops the task skips the common head. At the
+  // replay's last state, the same drained fix with no commit, no failure, no held step and no report taken would let
+  // the settle go on to the next group, so the reviewer's report at 11 against the task's head 11 and 12 holds it.
+  run drainedFixGoingOnNeedsCommonHeadTest = fixFailedDrained(true).then(fixFail::ciResult(0, "pass")).expect({
+    val s = fixFail::state
+    val goingOn = s.fix.get(0).with("pushed", false).with("failed", false)
+    s.fix.get(0).gotRep == false and s.fix.get(0).held < 0 and fixFail::settles(s, 0) and
+      not(fixFail::settles(s.with("fix", s.fix.set(0, goingOn)), 0))
+  })
 
   // R13, R22, R23 and the Design: after task 0 merged, the agreed check fails and the production look ends with no
   // observation. Legion tells the owner at once and again at its periodic turn. Once the merger ended, the next change

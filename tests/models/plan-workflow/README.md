@@ -665,7 +665,7 @@ Of the first table below, the rows `new-work-request`, `defect-returned`, `defec
 | --- | --- | --- |
 | `session-resubstitute` | `lostSessionReviewGetsIndependentAgentTest` | completion / resubstitute-current |
 | `ci-two-checks` | `twoChecksFixedByOneCommitTest`, `noCommitRerunKeepsChecksApartTest`, `ownerReturnBesideUntoldFailureTest` | oneFixPerHead, measureDecreases / fix-delivers |
-| `fix-failure` | `failedFixReturnsToNamedStepTest`, `failedPushedFixDrainedStopsTest`, `failedPushedFixAfterGroupStopsTest`, `failedFixNoCommitDrainedStopsTest` | returnAccounting / fix-failure |
+| `fix-failure` | `failedFixReturnsToNamedStepTest`, `failedPushedFixDrainedStopsTest`, `failedPushedFixAfterGroupStopsTest`, `failedFixNoCommitDrainedStopsTest`, `drainedFixGoingOnNeedsCommonHeadTest` | returnAccounting / fix-failure |
 | `returns-counted` | `joinedReturnCountsOnceTest` | returnAccounting / return-counts, returns-never-stop |
 | `evidence-lifecycle` | `failedCheckAfterMergeRunsNextChangeTest`, `nextChangeEndsWhenItsCauseIsGoneTest`, `invalidatedPassHoldsCloseTest`, `failedProductionLookStartsNextChangeTest`, `failedResultAfterCloseTellsControllerTest` | verificationLifecycle / check-failure-next, evidence-invalidates, production-look, post-close-notifies, next-change-work, next-change-done |
 | `new-work-request` | `newWorkRequestRunsOneNextChangeTest` | verificationLifecycle / next-change-work |
@@ -2522,10 +2522,10 @@ The settle of the drained fix would also have returned the task to the step afte
 
 The model now reads R7a's first way "as R7 says": a failed fix that names no step leaves no earlier step to return to, with or without new commits, so the task stops with its owner told once no other step runs, in both orders (`fixStops`).
 That reading is the root architect's (dispatch://INFRA-3570/comment/e5739f1d-7666-436b-9812-5787bff6287f).
-A drained fix is exempt from `default-common-head`, since its settle returns or stops the task and starts no next group.
+A drained fix that pushed, took a report, holds a step or failed is exempt from `default-common-head`, since its settle returns or stops the task and starts no next group; any other drained settle goes on to the next group and still needs every report at the task's head (`drainedFixGoingOnNeedsCommonHeadTest`).
 `failedPushedFixDrainedStopsTest` in `v44_test.qnt` replays the 17 acts and ends in that stop, `failedPushedFixAfterGroupStopsTest` holds the order where the group reports first, and `failedFixNoCommitDrainedStopsTest` the drained fix with no new commit.
 The first breaks `completion` on the model before the change.
-The report and the decision are dispatch://INFRA-6542/comment/0b906cba-fa3c-4a29-acee-a9dafeee61ba and dispatch://INFRA-6542/comment/9a891b65-4205-4065-86ee-6cd1ea6bb6a6.
+The report and the decisions are dispatch://INFRA-6542/comment/0b906cba-fa3c-4a29-acee-a9dafeee61ba, dispatch://INFRA-6542/comment/9a891b65-4205-4065-86ee-6cd1ea6bb6a6 and dispatch://INFRA-6542/comment/f97f0100-140f-4a27-b128-a7a077b5ec23.
 The family module binds no CI failure, so no family state holds a fix; only setups with a CI failure reach this path.
 
 

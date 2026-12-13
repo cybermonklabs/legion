@@ -3717,7 +3717,7 @@ The last column gives the sum of the same checker steps' times in each of the tw
 | `model-plan-workflow-tests (rules)` | workflow_rules_test.qnt | 90 | 23 | 10 | no leg; 90 |
 | `model-plan-workflow-tests (faults)` | faults_test.qnt | 191 | 34 | 7 | 191; 188 |
 | `model-plan-workflow-tests (setup-groups)` | setup_groups_test.qnt | not measured | not measured | 10 | no leg in either |
-| `model-plan-workflow-composition-tests (workflow)` | v44_test.qnt, 80 tests: the first 76 of the module of 144 it was split from, and four added since | 152 | 41 | 10 | 192 and 264 of the module before its split |
+| `model-plan-workflow-composition-tests (workflow)` | v44_test.qnt, 81 tests: the first 76 of the module of 144 it was split from, and five added since | 152 | 41 | 10 | 192 and 264 of the module before its split |
 | `model-plan-workflow-composition-tests (continuation)` | v44_continuation_test.qnt, 72 tests: the other 68 of that module, and four added since | 148 | 41 | 10 | no leg in either |
 | `model-plan-workflow-composition-tests (faults)` | faults_v44_test.qnt | 148 | 33 | 6 | 148; 147 |
 | `model-plan-workflow-witnesses (1)` | didMerge, didAddPart, didStopNoReturn, didConfirm | 52 + 60 + 56 + 56 = 224 | 67 | 10 | 223; 220 |

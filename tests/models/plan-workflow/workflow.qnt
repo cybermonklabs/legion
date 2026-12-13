@@ -1436,11 +1436,14 @@ module workflow {
   pure def acceptableSettlement(w, t) = {
     val failed = failedIn(w, t)
     val first = implPos(w, firstOf(w, t))
-    w.fix.get(t).st != "ended" and (not(openFix(w, t)) or failed == Set() or
+    val f = w.fix.get(t)
+    // A drained fix that pushed, took a report, holds a step or failed returns or stops t at its settle, so a report
+    // at the head before the fix starts no next group there; requiring a common head would leave that drain with no
+    // act. Any other drained settle goes on to the next group and needs the common head.
+    val drainReturns = f.st == "drain" and (f.pushed or f.gotRep or f.held >= 0 or fixFailed(w, f))
+    f.st != "ended" and (not(openFix(w, t)) or failed == Set() or
       (first >= 0 and failed.forall(s => localReturn(w, s) == first))) and
-      // A drained fix's settle returns or stops t, so a report it holds at the head before the fix starts no next
-      // group; requiring a common head there would leave the drain with no act.
-      rule(w, "default-common-head", not(defaultBarrier(w, t)) or failed != Set() or w.fix.get(t).st == "drain" or
+      rule(w, "default-common-head", not(defaultBarrier(w, t)) or failed != Set() or drainReturns or
         w.probe.get(t) != Set() or current(w, t).forall(s => w.rep.get(s).rd == readHead(w, t)))
   }
 

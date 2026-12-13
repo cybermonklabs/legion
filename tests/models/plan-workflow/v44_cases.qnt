@@ -43,6 +43,7 @@ module v44_cases {
   def closed(i) = w::issueClosed(w::state, i)
   def canStart(t) = w::canStartTask(w::state, t)
   def canSettle(t) = w::canSettle(w::state, t)
+  pure def settles(s, t) = w::canSettle(s, t)
   def canStartFix(t) = w::canStartFix(w::state, t)
   val canNextChange = w::canNextChange(w::state, 0)
   val canEndNextChange = w::canEndNextChange(w::state, 0)
