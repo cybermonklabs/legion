@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { link, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import {
   type Cleanup,
   messageStream,
@@ -534,7 +535,15 @@ test.skipIf(omp === undefined && !onActions)(
   async () => {
     if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
     const { home, workspace, sessions, root } = await ompRoot(omp, "plugin-lifetime-omp-", cleanup);
-    await symlink(path.resolve(import.meta.dir, "../.."), path.join(root, "packages"), "dir");
+    // Both entries locate checkout skills relative to their package's extensions directory.
+    const fixturePackage = path.join(root, "packages", "pi-legion");
+    const extensionDirectory = path.join(fixturePackage, "extensions");
+    await mkdir(extensionDirectory, { recursive: true });
+    await symlink(
+      path.resolve(import.meta.dir, "../../contracts"),
+      path.join(root, "packages", "contracts"),
+      "dir"
+    );
     await symlink(
       path.resolve(import.meta.dir, "../../../skills"),
       path.join(root, "skills"),
@@ -546,7 +555,9 @@ test.skipIf(omp === undefined && !onActions)(
     await mkdir(evidence, { recursive: true });
     const entry = path.join(root, "lifetime-entry.js");
     await writeFile(entry, lifetimeEntry());
-    const extensions = ["first", "later", "failing"].map((copy) => path.join(root, `${copy}.js`));
+    const extensions = ["first", "later", "failing"].map((copy) =>
+      path.join(extensionDirectory, `${copy}.js`)
+    );
     const bundles = [];
     for (const outfile of extensions) {
       const built = await Bun.build({
@@ -681,12 +692,7 @@ test.skipIf(omp === undefined && !onActions)(
       [collection],
       [collection],
     ]);
-    const rows = JSON.parse(
-      await readFile(path.resolve(import.meta.dir, "../../pi-shared/src/role-skills.json"), "utf8")
-    ) as Record<string, { readonly legion?: readonly string[] }>;
-    const expectedSkills = [
-      ...new Set(Object.values(rows).flatMap((row) => row.legion ?? [])),
-    ].sort();
+    const expectedSkills = [...everyRowSkills().legion].sort();
     expect(readdirSync(collection).sort()).toEqual(expectedSkills);
     const targets = expectedSkills.map((name) => {
       expect(lstatSync(path.join(collection, name)).isSymbolicLink()).toBe(true);
