@@ -62,7 +62,8 @@ var parentDepthCapSQL = strconv.Itoa(parentDepthCap)
 // Labels keep the case they were typed in and are only de-duplicated where strings.EqualFold
 // matches them (labelKey), so `Legion` is a real stored value and the match is on lower(label)
 // in the collation "C". In "C", lower() changes only A-Z, which for the six ASCII letters of
-// legion is exactly what strings.EqualFold matches, so the walk and holdsLegionLabel agree on
+// legion is exactly what strings.EqualFold matches, so the walk and the Legion daemon, which reads
+// the label by strings.EqualFold (packages/daemon's CarriesLegionLabel), agree on
 // every database. In a glibc collation such as en_US.UTF-8, lower() also changes U+0130 (İ) to
 // i, and the walk would read LEGİON as legion. The walk starts at the issue itself, so one query
 // answers both its own labels and its ancestors'. A chain deeper than the cap answers false. A
@@ -78,13 +79,7 @@ var legionManagedStatusSQL = legionWalkSQL(`select i.key, i.parent_key, i.labels
 // are the same.
 var legionManagedStatusOfRowSQL = legionWalkSQL(`select null::text as key, $1::text as parent_key, $2::text[] as labels, $3::text as project_key, 0 as depth`)
 
-// legionManagedStatusWithLabelsSQL is legionManagedStatusSQL that answers the stored labels and
-// project of the issue keyed by $1 too, in the same statement: its labels, its project, then
-// whether it is a Legion issue. R26's refusal reads all three from the row as it is stored under
-// the caller's owner locks (legion_status_scope.go).
-var legionManagedStatusWithLabelsSQL = `select i.labels, i.project_key, (` + legionManagedStatusSQL + `) from issues i where i.key = $1`
-
-// issueChainSQL builds the chain used by the label, status-writer and document-writer checks.
+// issueChainSQL builds the chain the legion-label walk reads (legionWalkSQL).
 // start selects the key, parent, labels, project and depth of the subject row. The chain stays
 // in the subject's project and stops at parentDepthCap links. Set the same collation on both
 // recursive terms: the seed can take labels from a parameter with a different collation.
@@ -114,9 +109,7 @@ const legionOnChainSQL = `exists (
 // legionManagedStatus runs legionManagedStatusSQL inside the caller's transaction. That keeps the
 // issue's own row as the caller locked it, and nothing more: an ancestor's labels, and a reparent
 // above the issue, are read as they stand. Claim and write advice use the answer as advice.
-// The status guard checks the stored row and the proposed row (legion_status_scope.go).
-// The document-writer guard also checks whether a write takes the issue out of Legion
-// (spec_writer.go). Neither check locks the ancestors' labels.
+// No read here locks the ancestors' labels.
 func legionManagedStatus(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	return legionManagedStatusBy(ctx, tx, legionManagedStatusSQL, key)
 }
@@ -134,8 +127,7 @@ func legionManagedStatusBy(ctx context.Context, tx pgx.Tx, walk, key string) (bo
 
 // legionManagedStatusOfRow is legionManagedStatus for key's row with its parent, labels and
 // project given rather than read (legionManagedStatusOfRowSQL): the row as a write leaves it,
-// before the write writes it (writeAdviceBefore), or the row after a call that R26's refusal
-// judges (legion_status_scope.go).
+// before the write writes it (writeAdviceBefore).
 func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project string, parent *string, labels []string) (bool, error) {
 	var managed bool
 	if err := tx.QueryRow(ctx, legionManagedStatusOfRowSQL, parent, labels, project).Scan(&managed); err != nil {

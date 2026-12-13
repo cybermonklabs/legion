@@ -260,7 +260,6 @@ test("checking: a 409 that names the parent offers to move the parents into work
 /** The refusals of a dry run that are not the rule's: each one as the real server wrote it where
  *  a fixture holds it, and the route's own words for a status it does not know. */
 const otherRefusals: readonly [string, () => ApiError][] = [
-  ["403 BROWSER_SIGN_IN_REQUIRED", () => fixtureRefusal("browser-only")],
   ["409 ISSUE_CHANGED", () => fixtureRefusal("stale")],
   [
     "400 INVALID_STATUS",
@@ -722,7 +721,7 @@ test("writing: answered 409 PARENT_STATUS_CONFLICT with what changed, the questi
 });
 
 test("writing: answered another refusal, the question shows it, writes nothing more, and Cancel closes it", async () => {
-  const refusal = fixtureRefusal("browser-only");
+  const refusal = fixtureRefusal("stale");
   const statusChanges = answerBy({
     "dry run of done with no option": refuse(fixtureRefusal("conflict")),
     "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
