@@ -26,6 +26,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -223,7 +224,7 @@ func newEpochClusterRig(t *testing.T) *epochClusterRig {
 		t.Fatalf("connect the listener to the cluster: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(3))
+	registry, err := store.Open(t.Context(), bustest.Fixture(client.Conn), store.WithReplicas(3))
 	if err != nil {
 		t.Fatalf("open the listener's registry on the cluster: %v", err)
 	}

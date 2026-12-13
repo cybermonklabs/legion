@@ -175,6 +175,8 @@ role_proof_notice_capture() {
   # own: a go.work above a TMPDIR inside a checkout would otherwise take the tree for no module.
   role_proof_logged build-natsd env GOWORK=off GOFLAGS= go -C "$envoy" build -buildvcs=false -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
     fail "the head's ./internal/testnats/cmd/natsd did not build (logs/build-natsd.err)"
+  role_proof_logged build-fixturebuckets env GOWORK=off GOFLAGS= go -C "$envoy" build -buildvcs=false -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+    fail "the head's ./internal/testnats/cmd/fixturebuckets did not build (logs/build-fixturebuckets.err)"
   role_proof_logged build-listener env GOWORK=off GOFLAGS= go -C "$envoy" build -buildvcs=false -o "$work/bin/envoy-listener" ./cmd/listener ||
     fail "the head's ./cmd/listener did not build (logs/build-listener.err)"
   role_proof_logged build-probe env GOWORK=off GOFLAGS= go -C "$envoy" build -buildvcs=false -o "$work/bin/role-notice-probe" ./cmd/role-notice-probe ||
@@ -193,7 +195,7 @@ role_proof_notice_capture() {
     [ "$fault_sum" != "$probe_sum" ] ||
       fail "the $fault probe is the head's own probe byte for byte ($probe_sum): its patch changed nothing the probe builds"
   done
-  note "built natsd, the listener, the probe, the relay receiver and the probes of ${role_proof_notice_builds[*]:1} from $head"
+  note "built natsd, fixturebuckets, the listener, the probe, the relay receiver and the probes of ${role_proof_notice_builds[*]:1} from $head"
 
   # ---- the services -----------------------------------------------------------------------------
   local sid agent relay nats_address
@@ -205,6 +207,9 @@ role_proof_notice_capture() {
   nats_address=$(report_address "$evidence/logs/natsd.log" 'Listening for client connections on ') ||
     fail "natsd logged no client address (logs/natsd.log)"
   role_proof_nats_url=nats://$nats_address
+  # No listener creates a bucket it copies: the capture provisions its own server with them
+  # before the listener starts.
+  provision_fixture_buckets "$work/bin/fixturebuckets" "$role_proof_nats_url" "$evidence/logs/fixturebuckets.log"
   (
     umask 077
     od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/envoy-token"

@@ -10,6 +10,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
@@ -95,7 +96,7 @@ type replayer struct {
 }
 
 func replayTrace(t *testing.T, url string, states []decodedState, taken map[string]int) {
-	conn := testnats.Connect(t, url)
+	conn := bustest.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
 	if err != nil {

@@ -137,7 +137,7 @@ The walk reads syntax, not types: a helper reached through an interface, a funct
 ### What it builds and starts
 
 It takes the head's `packages/envoy` with `git archive` into a `mktemp -d` directory under `${TMPDIR:-/tmp}`, and never reads the working tree.
-Each `go build` runs there with `GOWORK=off`, as the Envoy image builds the module: `natsd` (`internal/testnats/cmd/natsd`), the unmodified listener (`cmd/listener`), the probe (`cmd/role-notice-probe`), and the relay receiver, `lib/role-proof/relay-receiver.go.txt`, which the capture copies into its scratch directory and builds against the head's NATS client.
+Each `go build` runs there with `GOWORK=off`, as the Envoy image builds the module: `natsd` (`internal/testnats/cmd/natsd`), `fixturebuckets` (`internal/testnats/cmd/fixturebuckets`), the unmodified listener (`cmd/listener`), the probe (`cmd/role-notice-probe`), and the relay receiver, `lib/role-proof/relay-receiver.go.txt`, which the capture copies into its scratch directory and builds against the head's NATS client.
 It then builds the probe twice more, once for each control patch, `lib/role-proof/lost-as-expiry.patch` and `lib/role-proof/read-state-ignored.patch`.
 `git apply --numstat` must name only files under `packages/envoy/internal/rolenotice/`, the patch is applied to a scratch copy of those files, and `go build -overlay` builds the probe over the copy.
 The head's tree stays as `git archive` gave it, and the listener never builds over a copy.
@@ -147,7 +147,7 @@ A control probe that is byte for byte the head's own probe is a failed setup.
 
 - `read-state-ignored`: the summary and the text ignore a present read state and give the wording of a drop with none, while the letter still carries `read_state`.
 
-It starts `natsd` with JetStream and a store of its own on a loopback port the kernel chose (`-p -1`), and the listener on `127.0.0.1` port 0 with a bearer token the run mints, which reaches the listener through its environment (`start_with_settings`, `lib/rig.sh`).
+It starts `natsd` with JetStream and a store of its own on a loopback port the kernel chose (`-p -1`), provisions it with the buckets a listener copies (`fixturebuckets`, `provision_fixture_buckets` in `lib/rig.sh`), since no listener creates one, and then starts the listener on `127.0.0.1` port 0 with a bearer token the run mints, which reaches the listener through its environment (`start_with_settings`, `lib/rig.sh`).
 It needs no Postgres, no deployed service, no role service, no retention wait and no lease.
 The relay receiver subscribes the sender session's relay subject, `notifications.envoy.deliver.<session id>`, before the capture registers that session through `POST /v1/interests/subscribe` as a plugin does: `self_subscribed`, `delivery: {consumer: true, epoch}`, and its agent subject among its topics.
 The answer must name consumer delivery on that relay subject.

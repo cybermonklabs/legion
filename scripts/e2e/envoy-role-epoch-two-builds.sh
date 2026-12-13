@@ -3,7 +3,9 @@
 # listener builds write one role bucket, as a rolling release runs them.
 # Two real `envoy-listener` binaries serve one NATS
 # (internal/testnats/cmd/natsd): the one built from the commit `--base-commit` names, a build
-# before the holder epoch, and the one built from this checkout.
+# before the holder epoch, and the one built from this checkout. This checkout's fixturebuckets
+# (internal/testnats/cmd/fixturebuckets) provisions that NATS with the buckets a listener copies
+# before either listener starts, as envoy-infra provisions them before a release.
 #
 #   bash scripts/e2e/envoy-role-epoch-two-builds.sh --base-commit <rev>
 #
@@ -211,6 +213,8 @@ go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener-head" ./cmd/list
   fail "this checkout's ./cmd/listener did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "this checkout's ./internal/testnats/cmd/natsd did not build"
+go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  fail "this checkout's ./internal/testnats/cmd/fixturebuckets did not build"
 
 # rolerecord reads and writes the envoy_roles bucket as it is stored, with the NATS client the
 # head's module already depends on. Only the bucket's public layout is read: the stream KV_<bucket>
@@ -375,7 +379,7 @@ func fail(format string, args ...any) {
 GO
 go -C "$root/packages/envoy" build -o "$work/bin/rolerecord" "$work/rolerecord/main.go" ||
   fail "the bucket reader rolerecord did not build from this checkout's packages/envoy"
-note "built the base build's listener from $base_sha, and this checkout's listener, natsd and rolerecord"
+note "built the base build's listener from $base_sha, and this checkout's listener, natsd, fixturebuckets and rolerecord"
 
 run_step services
 start_process natsd "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
@@ -384,6 +388,9 @@ nats_address=$(report_address "$work/logs/natsd.log" 'Listening for client conne
   fail "natsd logged no client address; see its log"
 nats_url=nats://$nats_address
 note "NATS on $nats_url"
+# No listener creates a bucket it copies: the run provisions its own server with them before
+# either listener starts.
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
 
 (
   umask 077

@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -2009,7 +2010,7 @@ func TestTwoClaimsAtOnceNeverShareAnEpoch(t *testing.T) {
 
 	openMember := func(member int) *Registry {
 		t.Helper()
-		conn := testnats.Connect(t, cluster.Servers[member].URL())
+		conn := bustest.Connect(t, cluster.Servers[member].URL())
 		t.Cleanup(conn.Close)
 		reg, err := Open(t.Context(), conn, WithReplicas(3), WithClock(clk.Now))
 		if err != nil {
