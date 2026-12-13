@@ -452,7 +452,7 @@ func runtimeRecovery(t *testing.T) {
 				h.assert(fmt.Sprintf("cancel-is-restarted-in-its-observing-step-%d", p.N), "c-recovery", nil, jobReads == 1, jobReads)
 			}
 			h.assert("next-poll-recovery", "c-recovery", nil, s.Pushes[1].IntendedAt.Sub(s.Pushes[0].SentAt) < 15*time.Second, s.Pushes)
-			h.assert("each-cancelled-or-failed-work-counts-thrice", "c-recovery", nil, s.Cancels["shard (x86-64-3)"] == 3 && s.Cancels["browser (arm64-1)"] == 3, s.Cancels)
+			h.assert("each-cancelled-or-failed-work-counts-thrice", "c-recovery", nil, s.Cancels["test-x86_64 (2)"] == 3 && s.Cancels["test-browser (1)"] == 3, s.Cancels)
 			left, err := mergebotstore.New(h.database.Pool).DayStagingLeft(t.Context(), runtimeRepo, s.StartedAt)
 			if err != nil {
 				t.Fatal(err)
@@ -461,7 +461,7 @@ func runtimeRecovery(t *testing.T) {
 			for _, l := range left {
 				if l.Staging == s.ID {
 					matched++
-					h.assert("third-cancel-names-work", "c-recovery", []string{"missing-cause"}, l.Reason == mergebot.LeftCancelledThrice && l.Run == s.Pushes[2].Run && strings.Contains(l.Test, "browser (arm64-1)") && strings.Contains(l.Test, "shard (x86-64-3)"), l)
+					h.assert("third-cancel-names-work", "c-recovery", []string{"missing-cause"}, l.Reason == mergebot.LeftCancelledThrice && l.Run == s.Pushes[2].Run && strings.Contains(l.Test, "test-browser (1)") && strings.Contains(l.Test, "test-x86_64 (2)"), l)
 				}
 			}
 			h.assert("third-cancel-tells-all", "c-recovery", nil, matched == 3, matched)
