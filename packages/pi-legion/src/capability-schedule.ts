@@ -6,9 +6,9 @@ import { budgetLabel } from "./capability-report";
 
 /**
  * INFRA-927: a capability check that loses the boot-time race stayed reported open for the
- * session's whole life, so the measurement left the boot and rides the session's own 5 s interval
- * (`SESSION_ACTIVITY_PERIOD_MS`, extensions/legion.ts) while the session is idle, for at most
- * `CAPABILITY_ATTEMPTS` measurements, until every row of one report is present.
+ * session's whole life, so the measurement left the boot and rides a 5 s managed interval of the
+ * session's own (`CAPABILITY_TICK_MS`, armed in extensions/legion.ts) while the session is idle,
+ * for at most `CAPABILITY_ATTEMPTS` measurements, until every row of one report is present.
  *
  * Three things the code below does not show:
  *
@@ -36,6 +36,11 @@ import { budgetLabel } from "./capability-report";
  * own clock.
  */
 
+/** How far apart the schedule's ticks are: 5 s, the step every tick count below is read in. The
+ * session arms this period for the schedule alone, apart from the period it reads its background
+ * work on (`LEGION_SESSION_ACTIVITY_PERIOD_MS`, extensions/legion.ts), so a pane that reads its
+ * work faster still measures at the same seconds. */
+export const CAPABILITY_TICK_MS = 5_000;
 /** The earliest tick at which the architect measures: 30 s after the interval was registered,
  * which leaves the boot and the first task well clear. */
 export const CAPABILITY_FIRST_DUE_TICK = 6;

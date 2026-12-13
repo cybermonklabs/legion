@@ -1,11 +1,8 @@
-package store_test
+package store
 
 import (
 	"context"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/reporename"
 )
 
 // projectsDefaultRepoVersion adds projects.default_repo and copies into it the repository of each
@@ -13,8 +10,8 @@ import (
 const projectsDefaultRepoVersion = 20261119000230
 
 // issueRepoTerms is the base's refs.IssueRepoTerms over every issue, held here letter for letter
-// with 32 for refs.IssueDepthCap. It is a copy and not the package's constants, which would move
-// with the rule they are to be compared with.
+// with 32 for refs.IssueDepthCap. It is a copy and not the package's constants, which this package
+// cannot import and which would move with the rule they are to be compared with.
 const issueRepoTerms = `
 	with recursive subjects as (select key from issues), repo_chain as (
 		select s.key as start, i.parent_key, i.repo, 0 as depth
@@ -55,14 +52,12 @@ const headIssueRepoRead = issueRepoTerms + `
 //
 // After it, each default is on its project and on no other project, each
 // issue resolves to the repository it resolved to before, and every row of repo_projects, every
-// column projects had, and every stored event are as they were. The boot's pass then writes the
-// pair's new name in each field that held the old one, and still writes no row of the mapping and
-// appends no event.
-func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWritesTheNewName(t *testing.T) {
+// column projects had, and every stored event are as they were.
+func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := store.OpenMigratedTestStoreForTest(t, projectsDefaultRepoVersion-1)
-	if _, err := database.Pool.Exec(ctx, `
+	store := openMigratedTestStore(t, projectsDefaultRepoVersion-1)
+	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values
 			('INFRA', 'Infra', 'alice'), ('BETA', 'Beta', 'alice'), ('GAMMA', 'Gamma', 'alice');
 		insert into repo_projects (repo, project, created_by, is_default, renamed_to) values
@@ -82,13 +77,6 @@ func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWrit
 			('BETA-3', 'BETA', 3, 'Has none', null, null, '{"kind":"user","id":"alice"}', 'U3'),
 			('GAMMA-1', 'GAMMA', 1, 'Has none', null, null, '{"kind":"user","id":"alice"}', 'U1'),
 			('GAMMA-2', 'GAMMA', 2, 'Owns one', null, 'acme/elsewhere', '{"kind":"user","id":"alice"}', 'U2');
-		insert into issue_external_links (issue_key, url, kind) values
-			('INFRA-1', 'https://github.com/SJawhar/Legion/issues/1955', 'github_issue');
-		insert into pull_request_heads (repo, number, head_sha, state, issue_key, url) values
-			('sjawhar/legion', 7, 'a7', 'merged', 'INFRA-1', 'https://github.com/sjawhar/legion/pull/7');
-		insert into branch_commits (repo, branch, sha, on_branch) values ('sjawhar/legion', 'main', 'c1', true);
-		insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values
-			('INFRA', 'sjawhar/legion', 'main', 1, '{"kind":"user","id":"alice"}');
 		insert into events (project_key, seq, type, actor, payload, notify) values
 			('INFRA', 1, 'settings.repo_project.updated', '{"kind":"user","id":"alice"}',
 				'{"repo":"cybermonklabs/legion","project":"INFRA","is_default":true}', false),
@@ -100,60 +88,46 @@ func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWrit
 
 	const wantResolved = "BETA-1=acme/widgets BETA-2=acme/widgets BETA-3=none GAMMA-1=none GAMMA-2=acme/elsewhere " +
 		"INFRA-1=sjawhar/legion INFRA-2=sjawhar/legion INFRA-3=cybermonklabs/legion INFRA-4=cybermonklabs/legion INFRA-5=sjawhar/dotfiles"
-	resolved := store.ReadText(t, database, baseIssueRepoRead)
+	resolved := readText(t, store, baseIssueRepoRead)
 	if resolved != wantResolved {
 		t.Fatalf("the resolved repositories at %d = %s, want %s", projectsDefaultRepoVersion-1, resolved, wantResolved)
 	}
 	const mappingRows = `select jsonb_agg(to_jsonb(r) order by r.repo)::text from repo_projects r`
 	const storedEvents = `select jsonb_agg(to_jsonb(e) order by e.id)::text from events e`
-	mapping := store.ReadText(t, database, mappingRows)
-	events := store.ReadText(t, database, storedEvents)
-	projects := store.ReadText(t, database, `select jsonb_agg(to_jsonb(p) order by p.key)::text from projects p`)
+	mapping := readText(t, store, mappingRows)
+	events := readText(t, store, storedEvents)
+	projects := readText(t, store, `select jsonb_agg(to_jsonb(p) order by p.key)::text from projects p`)
 
-	if err := database.MigrateSet(ctx, store.MigrationsThrough(t, projectsDefaultRepoVersion)); err != nil {
+	if err := store.migrate(ctx, migrationsThrough(t, projectsDefaultRepoVersion)); err != nil {
 		t.Fatalf("migrate to %d: %v", projectsDefaultRepoVersion, err)
 	}
 
-	if got := store.ReadText(t, database, `select string_agg(key || '=' || coalesce(default_repo, 'none'), ' ' order by key) from projects`); got != "BETA=none GAMMA=none INFRA=cybermonklabs/legion" {
+	if got := readText(t, store, `select string_agg(key || '=' || coalesce(default_repo, 'none'), ' ' order by key) from projects`); got != "BETA=none GAMMA=none INFRA=cybermonklabs/legion" {
 		t.Errorf("the defaults after %d = %s, want INFRA's on INFRA and none elsewhere", projectsDefaultRepoVersion, got)
 	}
-	if got := store.ReadText(t, database, headIssueRepoRead); got != resolved {
+	if got := readText(t, store, headIssueRepoRead); got != resolved {
 		t.Errorf("the resolved repositories after %d = %s, want the %s they were", projectsDefaultRepoVersion, got, resolved)
 	}
-	if got := store.ReadText(t, database, mappingRows); got != mapping {
+	if got := readText(t, store, mappingRows); got != mapping {
 		t.Errorf("repo_projects after %d:\n%s\nwant it as it was:\n%s", projectsDefaultRepoVersion, got, mapping)
 	}
-	if got := store.ReadText(t, database, `select jsonb_agg(to_jsonb(p) - 'default_repo' order by p.key)::text from projects p`); got != projects {
+	if got := readText(t, store, `select jsonb_agg(to_jsonb(p) - 'default_repo' order by p.key)::text from projects p`); got != projects {
 		t.Errorf("projects' columns but default_repo after %d:\n%s\nwant them as they were:\n%s", projectsDefaultRepoVersion, got, projects)
 	}
-	if got := store.ReadText(t, database, storedEvents); got != events {
+	if got := readText(t, store, storedEvents); got != events {
 		t.Errorf("the events after %d:\n%s\nwant them as they were:\n%s", projectsDefaultRepoVersion, got, events)
 	}
+}
 
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate to the head: %v", err)
+// readText answers query's one text value.
+func readText(t *testing.T, store *Store, query string) string {
+	t.Helper()
+	var value *string
+	if err := store.Pool.QueryRow(context.Background(), query).Scan(&value); err != nil {
+		t.Fatalf("%s: %v", query, err)
 	}
-	pairs, err := store.ReadRepoRenames(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("read the pairs: %v", err)
+	if value == nil {
+		return "null"
 	}
-	if pass := reporename.RewriteRenamedRepositories(ctx, database.Pool, pairs); pass.Pairs != 1 || pass.Failures != 0 || pass.Left != (reporename.RepoRenamesLeft{Counted: true}) {
-		t.Fatalf("the pass = %+v, want one pair, no failure and nothing left", pass)
-	}
-	for query, want := range map[string]string{
-		headIssueRepoRead: "BETA-1=acme/widgets BETA-2=acme/widgets BETA-3=none GAMMA-1=none GAMMA-2=acme/elsewhere " +
-			"INFRA-1=cybermonklabs/legion INFRA-2=cybermonklabs/legion INFRA-3=cybermonklabs/legion INFRA-4=cybermonklabs/legion INFRA-5=sjawhar/dotfiles",
-		`select string_agg(key || '=' || coalesce(repo, 'none'), ' ' order by key) from issues where project_key = 'INFRA'`: "INFRA-1=cybermonklabs/legion INFRA-2=none INFRA-3=none INFRA-4=none INFRA-5=sjawhar/dotfiles",
-		`select url from issue_external_links`:                                                            "https://github.com/cybermonklabs/legion/issues/1955",
-		`select repo || ' ' || url from pull_request_heads`:                                               "cybermonklabs/legion https://github.com/cybermonklabs/legion/pull/7",
-		`select repo from branch_commits`:                                                                 "cybermonklabs/legion",
-		`select repo from architecture_sources`:                                                           "cybermonklabs/legion",
-		`select string_agg(key || '=' || coalesce(default_repo, 'none'), ' ' order by key) from projects`: "BETA=none GAMMA=none INFRA=cybermonklabs/legion",
-		mappingRows:  mapping,
-		storedEvents: events,
-	} {
-		if got := store.ReadText(t, database, query); got != want {
-			t.Errorf("after the pass, %s\n= %s\nwant %s", query, got, want)
-		}
-	}
+	return *value
 }

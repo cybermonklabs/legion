@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -585,7 +586,7 @@ func TestGitWrapperInstallsAPanesTrailers(t *testing.T) {
 	log := filepath.Join(host, "calls")
 	writeTrailerScript(t, filepath.Join(host, "git"), trailerLogging(log)+"exec "+shellprefix.Literal(git)+" \"$@\"\n")
 	root := t.TempDir()
-	if err := workerbin.Install(root, legion, host+":"+filepath.Dir(git)); err != nil {
+	if err := workerbin.Install(root, legion, host+":"+filepath.Dir(git), paneuser.Modes{}); err != nil {
 		t.Fatalf("workerbin.Install: %v", err)
 	}
 	path := workerbin.LauncherDir(root) + ":" + host + ":" + trailerPath(git)

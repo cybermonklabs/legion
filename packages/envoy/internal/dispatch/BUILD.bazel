@@ -134,7 +134,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/dpopreplay:all_files",
         "//packages/envoy/internal/dispatch/store/peoplestore:all_files",
         "//packages/envoy/internal/dispatch/store/projectowners:all_files",
-        "//packages/envoy/internal/dispatch/store/reporename:all_files",
         "//packages/envoy/internal/dispatch/store/searchtest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
