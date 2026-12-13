@@ -15,49 +15,25 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// What opening one thread costs as the rest of its owner grows (LINUX-3826, R3): the comment
-// read of a thread's root, of a reply an older build stored, and of a document thread's root, and
-// the read of an issue message thread. Each request's statements are recorded as the server sends
-// them (dismissedScaleTrace) and each read among them is counted by Postgres's own count
-// (countDismissedScale, speedWork), once with the owners' other threads at a base size and once at
-// ten times it. Counts rather than times, for the reason a14 gives (inbox_dismissed_scale_test.go):
-// a busy box makes the same plan take longer, never do more work.
+// Count work rather than elapsed time: contention can slow the same plan without increasing
+// the rows it visits. The owner-wide control proves that these counts detect history growth.
 //
 // The requests carry no Dispatch-Trees header: the trees read is answered first from a cache the
 // whole test process shares (pmdoc.HeldDisplayTree), so whether it sends a statement at all would
 // depend on what the tests beside this one read, not on this owner.
 
 const (
-	// The issue's other comment threads and message threads at the base. At ten times it each
-	// table holds ten thousand of the issue's rows, so a plan that scans one, or reads the issue's
-	// rows to find a thread's, reads thousands of rows the thread does not need.
-	threadScaleIssueThreads = 250
-	// The document's other comment threads at the base, written through its comment route, which
-	// admits each write against the document's margin; ten times it stays a few hundred short
-	// comments, none of them anchored, so none of them is projected into that margin.
+	threadScaleIssueThreads    = 250
 	threadScaleDocumentThreads = 12
 	threadScaleGrowth          = 10
-	// A seeded issue thread is a root and three replies.
-	threadScaleRowsPerThread = 4
-	threadScaleReader        = "alice"
+	threadScaleRowsPerThread   = 4
+	threadScaleReader          = "alice"
 )
 
-// threadScaleSlack is how many rows, and how many buffer accesses, a read of the thread's tables
-// may count at ten times the history above its count at the base. With the thread and the plan
-// unchanged a count repeats exactly, since the thread's rows are written once before either size
-// is counted; what moves it is the indexes growing around the thread's entries, where a descent
-// can meet its key one leaf page further on or one level deeper, and a plan that takes the same
-// rows by a bitmap rather than an index scan, which counts each row twice. That is at most one
-// access, or one row, for each descent and each row of the thread, about twenty for the largest
-// walk here. A read of the history moves the count by hundreds or thousands: ten times the
-// history is 9,000 more comments and 9,000 more messages on the issue, and 324 more comments on
-// the document.
+// Allow index-depth changes and an index-to-bitmap switch around an unchanged small thread.
+// Scanning unrelated history adds hundreds of rows, well above this allowance.
 const threadScaleSlack = 32
 
-// threadScaleControlGrowth is the least the issue's whole comment list may grow between the two
-// sizes, in rows and in buffer accesses, under each plan. It reads every comment of the issue,
-// 1,009 at the base and 10,009 at ten times, so a measurement that saw it grow less than four
-// times could not see the history, and the holds of the thread reads would prove nothing.
 const threadScaleControlGrowth = 4
 
 // threadScaleTables are the tables a thread's comments or messages are selected and hydrated
@@ -66,8 +42,6 @@ const threadScaleControlGrowth = 4
 // read more as an owner grows, and is reported by the tables it read.
 var threadScaleTables = []string{"comments", "comment_mentions", "comment_deliveries", "messages", "message_deliveries"}
 
-// threadScaleShape is the server the reads go to, the trace of what a marked request sends, and
-// the two owners whose other threads grow, with how many each holds now.
 type threadScaleShape struct {
 	handler         http.Handler
 	database        *store.Store
@@ -78,23 +52,18 @@ type threadScaleShape struct {
 	documentThreads int
 }
 
-// threadScaleSize is one size of the owners' other threads.
 type threadScaleSize struct {
 	name            string
 	issueThreads    int
 	documentThreads int
 }
 
-// threadScaleRead is one request the test counts, and the check of its answer at a size.
 type threadScaleRead struct {
 	name   string
 	target string
 	answer func(t *testing.T, name string, response *httptest.ResponseRecorder, size threadScaleSize)
 }
 
-// threadScaleCounted is one read a request sent, counted at one size: the tables its plan read,
-// whether it is held, its work under both plans, and, for a held read, the plan made for its
-// arguments, which a failed hold prints.
 type threadScaleCounted struct {
 	sql     string
 	tables  []string
@@ -104,7 +73,6 @@ type threadScaleCounted struct {
 	plan    string
 }
 
-// threadScaleTree is one comment thread: its root, B, and the comments a read of each answers.
 type threadScaleTree struct {
 	root    string
 	b       string
@@ -190,11 +158,7 @@ func threadScaleInput(body, replyTo string) map[string]any {
 	return input
 }
 
-// seedThreadScaleTree writes one thread on post's owner. B, C, E and F are stored as a build
-// before replies climbed to the head of their thread stored every reply - reply_to the comment
-// it answers, answers null - which no route writes now: B and E answer the root, C answers B and
-// F answers E. The rest go through the route: a first answer and an answer to it, and D and G,
-// today's answers to B and C, which climb to the root and keep what they answer in answers.
+// Only SQL can reproduce reply_to chains written before replies climbed to the root.
 func seedThreadScaleTree(t *testing.T, shape *threadScaleShape, post func(body, replyTo, login string) model.Comment) threadScaleTree {
 	t.Helper()
 	root := post("The thread the Inbox opens.", "", "alice")
@@ -219,13 +183,11 @@ func seedThreadScaleTree(t *testing.T, shape *threadScaleShape, post func(body, 
 	}
 	return threadScaleTree{
 		root: root.ID, b: b,
-		replies: []string{first.ID, second.ID, b, c, d, e, f, g},
-		underB:  []string{c, d, g},
+		replies: []string{first.ID, second.ID, b, c, d.ID, e, f, g.ID},
+		underB:  []string{c, d.ID, g.ID},
 	}
 }
 
-// threadScaleOlderReply stores one reply on the root's owner, a moment after the root, with
-// reply_to naming the comment it answers and no answers.
 func threadScaleOlderReply(t *testing.T, shape *threadScaleShape, root, replyTo, body, login string, moment int) string {
 	t.Helper()
 	var id string
@@ -241,8 +203,6 @@ func threadScaleOlderReply(t *testing.T, shape *threadScaleShape, root, replyTo,
 	return id
 }
 
-// seedThreadScaleConversation writes one issue message thread through the route: a root, a reply
-// to it, a reply to that reply, and a second reply to the root.
 func seedThreadScaleConversation(t *testing.T, shape *threadScaleShape) (string, []string) {
 	t.Helper()
 	post := func(body, inReplyTo, login string) string {
@@ -259,9 +219,6 @@ func seedThreadScaleConversation(t *testing.T, shape *threadScaleShape) (string,
 	return root, []string{first, nested, beside}
 }
 
-// grow writes the owners' other threads up to size, by other authors than the selected threads':
-// the issue's in SQL, as a14's seed writes its pile, and the document's through its comment route.
-// Every table is then vacuumed and analysed, so each size is counted on statistics of its own.
 func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 	t.Helper()
 	ctx := context.Background()
@@ -291,9 +248,6 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 	}
 }
 
-// threadScaleIssueComments writes the issue's comment threads $2 to $3, each a root and three
-// replies: two as today's writer stores them, under the root and naming what they answer, and one
-// as an older build stored it, under the comment it answers.
 const threadScaleIssueComments = `
 	with roots as (
 		insert into comments (issue_key, author, body, created_at)
@@ -319,8 +273,6 @@ const threadScaleIssueComments = `
 	)
 	select (select count(*) from roots) + (select count(*) from answered) + (select count(*) from nested) + (select count(*) from older)`
 
-// threadScaleIssueMessages writes the issue's message threads $2 to $3, each a root, a reply to
-// it, a reply to that reply and a second reply to the root.
 const threadScaleIssueMessages = `
 	with roots as (
 		insert into messages (issue_key, author, body, created_at)
@@ -350,15 +302,12 @@ type threadScalePost struct {
 	ID string `json:"id"`
 }
 
-// threadScaleThread is a thread read's answer: the post it was asked for, under the member its
-// route names it by, and every reply under it.
 type threadScaleThread struct {
 	Comment *threadScalePost  `json:"comment"`
 	Message *threadScalePost  `json:"message"`
 	Replies []threadScalePost `json:"replies"`
 }
 
-// threadScaleMembers checks that a thread read answers selected and exactly replies under it.
 func threadScaleMembers(selected string, replies []string) func(*testing.T, string, *httptest.ResponseRecorder, threadScaleSize) {
 	want := slices.Clone(replies)
 	slices.Sort(want)
@@ -383,8 +332,6 @@ func threadScaleMembers(selected string, replies []string) func(*testing.T, stri
 	}
 }
 
-// threadScaleListed checks that the issue's comment list answers every comment of the issue:
-// the selected thread's and the other threads'.
 func threadScaleListed(selected int) func(*testing.T, string, *httptest.ResponseRecorder, threadScaleSize) {
 	return func(t *testing.T, name string, response *httptest.ResponseRecorder, size threadScaleSize) {
 		t.Helper()
@@ -395,8 +342,6 @@ func threadScaleListed(selected int) func(*testing.T, string, *httptest.Response
 	}
 }
 
-// measureThreadScaleRead sends read once with its statements recorded, checks its answer, and
-// counts each read it sent under both plans, on a connection the trace does not record.
 func measureThreadScaleRead(t *testing.T, shape *threadScaleShape, read threadScaleRead, size threadScaleSize) []threadScaleCounted {
 	t.Helper()
 	shape.trace.take()
@@ -459,7 +404,6 @@ func measureThreadScaleRead(t *testing.T, shape *threadScaleShape, read threadSc
 	return counted
 }
 
-// threadScaleRelations is every table an analysed plan reads, by name.
 func threadScaleRelations(t *testing.T, plan json.RawMessage) []string {
 	t.Helper()
 	tables := []string{}
@@ -472,9 +416,6 @@ func threadScaleRelations(t *testing.T, plan json.RawMessage) []string {
 	return tables
 }
 
-// holdThreadScaleRead holds each held read a request sent at ten times the history to the same
-// read at the base, matched by its text and its place among the reads of that text, under each
-// plan.
 func holdThreadScaleRead(t *testing.T, base, grown []threadScaleCounted) {
 	t.Helper()
 	for _, generic := range []bool{false, true} {
@@ -512,9 +453,6 @@ func holdThreadScaleRead(t *testing.T, base, grown []threadScaleCounted) {
 	}
 }
 
-// holdThreadScaleControl holds the issue's whole comment list to growing at least
-// threadScaleControlGrowth times between the two sizes, in rows and in buffer accesses, under
-// each plan.
 func holdThreadScaleControl(t *testing.T, base, grown []threadScaleCounted) {
 	t.Helper()
 	for _, generic := range []bool{false, true} {
@@ -532,7 +470,6 @@ func holdThreadScaleControl(t *testing.T, base, grown []threadScaleCounted) {
 	}
 }
 
-// threadScaleTotal is the work of every held read under one plan, summed.
 func threadScaleTotal(counted []threadScaleCounted, generic bool) dismissedScaleCount {
 	var total dismissedScaleCount
 	for _, read := range counted {
