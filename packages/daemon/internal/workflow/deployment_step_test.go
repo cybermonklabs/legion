@@ -198,7 +198,8 @@ func TestEveryEarlierDeploymentStepReportReachesALaterStep(t *testing.T) {
 
 	for _, resumed := range []bool{false, true} {
 		if resumed {
-			before := len(roleStartsOf(t, pool, root.Key, claim.RoleReviewer))
+			forward := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+			before := forward[len(forward)-1]
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				issue, err := engine.store.Issue(ctx, tx, root.Key)
 				if err != nil {
@@ -206,8 +207,12 @@ func TestEveryEarlierDeploymentStepReportReachesALaterStep(t *testing.T) {
 				}
 				return engine.startPromotedOn(ctx, tx, *issue, claim.RoleReviewer)
 			})
-			if after := len(roleStartsOf(t, pool, root.Key, claim.RoleReviewer)); after != before+1 {
-				t.Fatalf("the reviewer's starts after the resume = %d, want one more than %d: the resume wrote no start of its own", after, before)
+			// The resume's start takes the place of the forward start the task still owes
+			// (Store.EnqueueStart), so it is the newest start, a resume task at the entry it raised.
+			starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+			if after := starts[len(starts)-1]; !after.ResumeTask || after.Entry <= before.Entry {
+				t.Fatalf("the reviewer's newest start after the resume is entry %d, resume task %t; want a resume task above entry %d: the resume wrote no start of its own",
+					after.Entry, after.ResumeTask, before.Entry)
 			}
 		}
 		told := lastStart(t, pool, root.Key, claim.RoleReviewer)
