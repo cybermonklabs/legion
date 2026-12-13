@@ -15,8 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			" The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one " +
 			"that does not exist, both decided before the body is stored to disk or parsed; the body is still read and " +
 			"discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead. " +
-			specWriterDocumentText("an upload of its spec or Verification document, a file under the name verification.md among them,") +
-			" A JSON upload takes {name, content, summary?, actor?, precondition?}. An SVG remains a file under its declared type. " +
+			"A JSON upload takes {name, content, summary?, actor?, precondition?}. An SVG remains a file under its declared type. " +
 			"An image's version mime is the type detected from its bytes, so a JPEG declared image/png stores image/jpeg. " +
 			"Matching a name or slug, such as plan-md for plan.md, creates the same artifact's next version. " +
 			"An issue has at most one document in each role. Later uploads keep that role on the same artifact. " +
@@ -56,7 +55,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Replay:             replayKeptOrRecovered(s, s.replayUpload(s.uploadBodyV2)),
 		RefusesClosedOwner: true,
 		Refusals: documentContentRefusals(
-			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal, specWriterNotArchitectRefusal)...,
+			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal)...,
 		),
 	}
 })

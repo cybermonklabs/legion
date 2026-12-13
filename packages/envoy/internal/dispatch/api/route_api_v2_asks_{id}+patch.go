@@ -42,8 +42,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"recorded as the person the credential acts for. A body naming both reword fields and asked_of, or " +
 			"neither, is 400 INVALID_ASK. Answers the ask as GET /api/v2/asks/{id} reads it. An ask that is not " +
 			"open is 409 ASK_NOT_OPEN, an approval request's wording 409 ASK_KIND_FIXED, an ask on a closed issue " +
-			"409 ISSUE_CLOSED, 404 ASK_NOT_FOUND. " +
-			specWriterDocumentText("a reword of a block ask in its spec or Verification document"),
+			"409 ISSUE_CLOSED, 404 ASK_NOT_FOUND.",
 		Handler:  s.editAskV2,
 		Resource: "asks", Kind: kindItem, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: editAskV2Input{}},
@@ -58,7 +57,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.AskNotOpenToEdit, Code: apicode.AskNotOpen},
 			apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed},
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},
-			specWriterNotArchitectRefusal,
 		),
 	}
 })
