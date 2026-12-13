@@ -4150,8 +4150,8 @@ type MessageDelivery struct {
 	WriteReceiptExpiredAt *time.Time `json:"write_receipt_expired_at,omitempty"`
 	// WithdrawnAt records that a stop removed this message from the attempt's session queue.
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
-	HeldReason  *string    `json:"held_reason,omitempty" enum:"record_unsaved,behind_undecided"`
-	HeldAt      *time.Time `json:"held_at,omitempty"`
+	HeldReason  *string    `json:"held_reason" enum:"record_unsaved,behind_undecided"`
+	HeldAt      *time.Time `json:"held_at"`
 }
 
 // connectedOnlyMark is the one value message_deliveries.connected_only holds beside null

@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"reflect"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 func heldAttemptRead(t *testing.T, world *writeReceiptWorld) map[string]any {
@@ -33,6 +36,12 @@ func TestAttemptHeldWriteReadClear(t *testing.T) {
 		}
 		for _, got := range []map[string]any{decodeBody[map[string]any](t, r), heldAttemptRead(t, world)} {
 			if reason == "" {
+				if _, present := got["held_reason"]; !present {
+					t.Fatalf("cleared held_reason is absent, want JSON null: %+v", got)
+				}
+				if _, present := got["held_at"]; !present {
+					t.Fatalf("cleared held_at is absent, want JSON null: %+v", got)
+				}
 				if got["held_reason"] != nil || got["held_at"] != nil {
 					t.Fatalf("hold not cleared: %+v", got)
 				}
@@ -42,6 +51,23 @@ func TestAttemptHeldWriteReadClear(t *testing.T) {
 			if got["write_receipt"] != "pending" || got["state"] != "sent" {
 				t.Fatalf("hold changed delivery evidence: %+v", got)
 			}
+		}
+	}
+	for _, reason := range []*string{new("record_unsaved"), new("behind_undecided"), nil} {
+		var cut time.Time
+		if err := world.database.Pool.QueryRow(t.Context(), `select created_at from events
+			where type = 'message.delivery' and payload->>'message_id' = $1
+			and payload->>'held_reason' is not distinct from $2::text order by id desc limit 1`,
+			world.message.ID, reason).Scan(&cut); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := world.server.loadMessageDeliveries(asof.WithCut(t.Context(), asof.CutAt(cut)), world.database.Pool, []string{world.message.ID})
+		if err != nil {
+			t.Fatalf("read held state at %v: %v", cut, err)
+		}
+		attempts := rows[world.message.ID]
+		if len(attempts) != 1 || deref(attempts[0].HeldReason) != deref(reason) || (attempts[0].HeldAt == nil) != (reason == nil) {
+			t.Fatalf("held state at %v = %+v, want reason %v", cut, attempts, reason)
 		}
 	}
 }
@@ -76,6 +102,14 @@ func heldAgentRead(t *testing.T, world *writeReceiptWorld) map[string]any {
 			items := decodeBody[struct {
 				Items []map[string]any `json:"items"`
 			}](t, states).Items
+			if _, present := row["held_reason"]; !present {
+				t.Fatalf("agent held_reason is absent, want JSON null: %+v", row)
+			}
+			if len(items) == 1 {
+				if _, present := items[0]["held_reason"]; !present {
+					t.Fatalf("agent-state held_reason is absent, want JSON null: %+v", items[0])
+				}
+			}
 			if len(items) != 1 || items[0]["held_count"] != row["held_count"] || items[0]["held_reason"] != row["held_reason"] {
 				t.Fatalf("live view state differs from agents: states=%+v agent=%+v", items, row)
 			}
@@ -99,6 +133,9 @@ func TestSessionHeldCountWriteReadClear(t *testing.T) {
 			t.Fatalf("held count %d: %d %s", count, r.Code, r.Body.String())
 		}
 		for _, got := range []map[string]any{decodeBody[map[string]any](t, r), heldAgentRead(t, world)} {
+			if _, present := got["held_reason"]; !present {
+				t.Fatalf("session held_reason is absent, want JSON null: %+v", got)
+			}
 			if got["held_count"] != float64(count) || (count == 0 && got["held_reason"] != nil) || (count != 0 && got["held_reason"] != "record_unsaved") {
 				t.Fatalf("session hold not readable: %+v", got)
 			}

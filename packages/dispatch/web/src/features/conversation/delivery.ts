@@ -184,6 +184,7 @@ export interface DeliveryOutcome {
   readonly replyId?: MessageDelivery["reply_id"];
   readonly withdrawnAt?: MessageDelivery["withdrawn_at"];
   readonly heldReason?: MessageDelivery["held_reason"];
+  readonly sessionGone?: boolean;
 }
 
 /** Legacy failed rows use the envelope-based error interpretation for outcomes and retry guidance.
@@ -253,6 +254,8 @@ export function attemptOutcome(
         | "writeReceiptExpiredAt"
         | "replyId"
         | "withdrawnAt"
+        | "heldReason"
+        | "sessionGone"
       >
     | undefined
 ): AttemptOutcome {
@@ -268,6 +271,7 @@ export function attemptOutcome(
     return "refused";
   if (latest.withdrawnAt != null) return "withdrawn";
   if (latest.writeReceipt === "written") return "written";
+  if (latest.heldReason != null && latest.sessionGone === true) return "unconfirmed";
   // With no receipt or envelope-backed error reply, the older plugin's acceptance still means
   // delivered: a later listener failure cannot undo the session's claim that it took the Send.
   if (latest.acceptedAs === "user_turn" && latest.writeReceipt == null) return "legacy-accepted";
