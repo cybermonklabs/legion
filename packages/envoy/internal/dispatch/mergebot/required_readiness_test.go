@@ -57,13 +57,19 @@ func TestReadyAddsNoRepositoryListForAnotherRepository(t *testing.T) {
 	pull := readyPull(1, 1)
 	pull.SuccessfulChecks = []string{"ci-ok"}
 	in := botInput([]mergewindow.PullRequest{pull}, 4)
-	in.Snapshot.RequiredChecks = []string{"ci-ok"}
+	in.Snapshot.RequiredChecks = nil
 	in.Repo = "theorem-labs/agent-infra"
 	in.Snapshot.Repo = in.Repo
 	got := mergebot.Build(in)
 	if len(got.Members) != 1 {
 		t.Fatalf("other repository with its required checks: %+v", got.LeftOut)
 	}
+	in.Snapshot.PullRequests[0].SuccessfulChecks = nil
+	got = mergebot.Build(in)
+	if len(got.LeftOut) != 1 || got.LeftOut[0].Reason != mergebot.LeftOutCIOKNotPassed {
+		t.Fatalf("other repository without ci-ok: %+v", got.LeftOut)
+	}
+	in.Snapshot.PullRequests[0].SuccessfulChecks = []string{"ci-ok"}
 	in.Repo = "cybermonklabs/legion"
 	in.Snapshot.Repo = in.Repo
 	got = mergebot.Build(in)
