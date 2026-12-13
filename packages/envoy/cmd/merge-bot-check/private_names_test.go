@@ -413,3 +413,35 @@ func TestPrivateNamesCountsOmissionsAcrossForcePushIndependently(t *testing.T) {
 		t.Fatalf("force-pushed omissions: %+v; want two wrong omissions", out)
 	}
 }
+
+func TestPrivateNamesDoesNotReadLaterDaysWhenLastGroupNeedsNoBound(t *testing.T) {
+	r := readFixture[privateNamesRecord](t, "private-names", "static-group-should-admit")
+	var days []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.URL.Path == "/api/v2/merge-bot/groups":
+			day := req.URL.Query().Get("day")
+			days = append(days, day)
+			if day != r.Day {
+				http.Error(w, "unexpected later day", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"groups": r.Groups})
+		case req.URL.Path == "/repos/cybermonklabs/legion":
+			_, _ = fmt.Fprint(w, `{"default_branch":"main"}`)
+		case req.URL.Path == "/graphql":
+			_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"baseRefName":"main","timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}`)
+		case strings.HasSuffix(req.URL.Path, "/check-runs"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": r.CheckRuns["aaa"]})
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DISPATCH_URL", server.URL)
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"private-names", "--day", r.Day, "--github-api", server.URL}, &stdout, &stderr)
+	if code != 1 || len(days) != 1 || days[0] != r.Day {
+		t.Fatalf("exit=%d days=%v stdout=%s stderr=%s; want one day and the detected omission", code, days, &stdout, &stderr)
+	}
+}

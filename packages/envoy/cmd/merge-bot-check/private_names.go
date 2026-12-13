@@ -90,8 +90,8 @@ func collectPrivateNames(ctx context.Context, c *apiClient, o options, r *privat
 		return err
 	}
 	hasPrivateRow := false
-	for _, group := range r.Groups {
-		for _, row := range group.LeftOut {
+	if len(r.Groups) > 0 {
+		for _, row := range r.Groups[len(r.Groups)-1].LeftOut {
 			if row.Reason == string(mergebot.LeftOutCheckNotPassed) && row.Check == mergebot.PrivateNamesCheck {
 				hasPrivateRow = true
 			}
