@@ -4,19 +4,20 @@ name: CI job text-checks
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so each sub-job's `if:` reads only its unit's
 # presence in `bazel_units`, and the caller's fail-open term, a `changes` whose result is not
-# success, which runs the unit whole
+# success, which admits the sub-job; `.github/actions/bazel-test` then runs the configured plan's
+# labels, or fails when `changes` wrote no plan
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
-# What runs here is the tests whose subject is text: a guide's wording against the code it
-# pins, a file copied from one tree to another, the imports a package may have, the Dispatch
-# API's static source checks - its source guards and one_expression_guard_test.go -
-# which read the module's own source, and the two pure pins of the daemon's supervise table,
+# This job runs static source and credential checks: a file copied from one tree to another,
+# the imports a package may have, the Dispatch API's static source checks - its source guards
+# and one_expression_guard_test.go - which read the module's own source, and the two pure pins
+# of the daemon's supervise table,
 # which read that package's own source and, with it, the source of every package it imports,
 # since their type-check resolves imports from source (`packages/daemon/internal/supervise/table_test.go#readSealedSet`). None of them starts a
 # server, a container or a database, so none of them belongs in a Postgres-backed product
@@ -37,10 +38,9 @@ name: CI job text-checks
 # packages/envoy/infra is bound in the root go.work beside packages/daemon, packages/envoy and
 # tools, so all three modules' text checks run from the root workspace.
 #
-# A reached test runs when a file it reads changed: these tests read files outside their own
-# modules - a guide under docs/, a skill under skills/, the committed extract beside the code it
-# pins - and each one's target names those files in its data, so a change to one of them reaches
-# the test and changes its inputs, and Bazel runs it rather than reuse a cached pass.
+# A reached test runs when a file it reads changed: Bazel reaches tests through their declared
+# file inputs, including files named in a target's data, so a change to one of them reaches the
+# test and changes its inputs, and Bazel runs it rather than reuse a cached pass.
 #
 # The job's checks run at the same time: each is a target of the one unit, and bazel test runs the
 # reached targets beside each other, so no step here queues through .github/scripts/harness-pool.sh
@@ -48,13 +48,22 @@ name: CI job text-checks
 #
 # setup-bazel restores the repository cache ci-caches.yaml's bazel-repository job fills and the disk
 # cache its bazel job fills for this job's units (bazel/cache-fill.sh), and setup-go caches nothing
-# (`cache: false`), as in every job of ci.yaml.
+# (`cache: false`), as in every job of ci.yaml. The host go that the daemon's no-sandbox tests run
+# reads go-daemon, restored in a step of its own below, as typecheck reads it.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -91,38 +100,46 @@ jobs:
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: text-checks/text-checks
-      BAZEL_TARGETS: >-
-        //packages/envoy/internal/textcheck:textcheck_test
-        //packages/envoy/internal/textcheck:textcheck_go_list_test
-        //packages/envoy/internal/textcheck:textcheck_packages_walk_test
-        //packages/envoy/infra/internal/textcheck:textcheck_test
-        //packages/daemon/internal/textcheck:textcheck_test
-        //packages/daemon/internal/textcheck:textcheck_go_list_test
-        //packages/daemon/internal/textcheck:textcheck_claims_walk_test
-        //packages/daemon/internal/textcheck:textcheck_repository_walk_test
-        //tools/...
-        //packages/envoy/internal/dispatch/api:api_source_guards_test
-        //packages/envoy/internal/dispatch/api:api_repository_walk_test
-        //packages/daemon/internal/supervise:supervise_table_pins_test
-        //packages/daemon/internal/api:api_census_test
-        //.github/ci/jobs:text-checks_steps
+      CONFIGURED_GROUP: text-checks/text-checks
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # All three modules pin the same Go in their go.mod, so one install serves the three
       # directories below; packages/envoy's is the one this reads.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # go-daemon, typecheck's family, on this job's runner (ubuntu-24.04-arm). The daemon's
+      # no-sandbox tests run the host go in the checkout: textcheck_claims_walk_test and
+      # textcheck_go_list_test load the daemon module with packages.Load, which type-checks its
+      # packages against the export data `go list -export` compiles for every package they import,
+      # and the family's arm64 leg compiles that data with typecheck's `go vet -tags e2e ./...`.
+      # On an empty build cache each load compiled the module's whole closure: the claims walk took
+      # 333 s at the median and the go list target 227 s, of the Bazel step's 465 s, on 40
+      # pull-request runs. Go keys each object by its inputs, so an older entry
+      # holds the objects of each package that did not change, and the load compiles the rest.
+      # Before setup-bazel, whose export-go-env runs `go env`, and before the module download
+      # below, since go makes the module files it writes read-only and tar cannot replace them.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: text-checks
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # legion-carry's TestASignalEndsTheCommandThroughItsDeferredCalls
       # (//tools/moves/cmd/legion-carry:legion-carry_test) builds the command with the host go and
@@ -173,7 +190,6 @@ jobs:
           job: text-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: text-checks
-          flags: --test_timeout=900
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

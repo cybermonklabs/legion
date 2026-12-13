@@ -20,7 +20,7 @@ import (
 
 // personNodeTitleRunes is how much of a row's text the page shows: its first line, cut here so
 // the answer carries a title and not a whole comment, by refs.FirstLineWithin, which moves the cut
-// back before a reference that crosses it, except where text.HeadRefs says the cut by length
+// back before a reference that crosses it, except where mentions.HeadRefs says the cut by length
 // stands.
 const personNodeTitleRunes = 240
 

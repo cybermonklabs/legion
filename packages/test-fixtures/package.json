@@ -9,6 +9,10 @@
       "types": "./src/bun-child-environment.ts",
       "bun": "./src/bun-child-environment.ts"
     },
+    "./bun-module-root": {
+      "types": "./src/bun-module-root.ts",
+      "bun": "./src/bun-module-root.ts"
+    },
     "./deadline": {
       "types": "./src/deadline.ts",
       "bun": "./src/deadline.ts"
@@ -119,6 +123,9 @@
       "bun": "./src/wait.ts"
     }
   },
+  "//": [
+    "row-clock.test.ts's row 'a larger row limit governs sync and async processes, counts earlier work, and restores the file clock' runs past 30000, so it keeps a guard of its own, 80000 (LARGER_ROW_GUARD_MS). It took 36,096.35 ms in a build-cluster pod (gVisor) on 2026-12-08, in a run of `bun test --timeout 30000 --preload ./src/row-deadline.ts ./src/row-clock.test.ts ./src/temporary-directories.test.ts` from packages/test-fixtures. The 80000 ms guard exceeds twice that reading (72,192.70 ms)."
+  ],
   "scripts": {
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test --timeout 30000 --preload @legion/test-fixtures/row-deadline",

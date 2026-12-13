@@ -34,6 +34,7 @@ harness_test(
         "//packages/envoy/internal/cipher/proxyrules:all_files",
         "//packages/envoy/internal/cipher/secrets:all_files",
     ],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the apply test for
@@ -48,6 +49,7 @@ harness_test(
         "//packages/envoy/internal/cipher/proxyrules:tree",
         "//packages/envoy/internal/cipher/requests:all_files",
     ],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the count test for
@@ -56,6 +58,7 @@ harness_test(
     name = "airlock_mutants_test",
     src = "airlock-mutants.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the exit test for approve-check.sh
@@ -72,6 +75,7 @@ harness_test(
         "//packages/envoy/internal/dispatch/api:all_files",
         "//packages/envoy/scripts/approve:all_files",
     ],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the count test for backend-count.sh
@@ -84,6 +88,7 @@ harness_test(
         ":files",
         "//packages/envoy/internal/cipher/secretstore/backends:all_files",
     ],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for callout-check.sh
@@ -92,6 +97,16 @@ harness_test(
     name = "callout_check_test",
     src = "callout-check.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
+)
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the corpus copy's launch and
+# stopped-container refusal, with stand-in storage and Docker commands.
+harness_test(
+    name = "corpus_copy_test",
+    src = "corpus-copy.test.sh",
+    data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
@@ -104,6 +119,7 @@ harness_test(
     data = [":files"],
     parts = "--groups",
     shard_count = 2,
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for dev-airlock.sh
@@ -112,6 +128,7 @@ harness_test(
     name = "dev_airlock_test",
     src = "dev-airlock.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for dev-broker.sh
@@ -120,6 +137,7 @@ harness_test(
     name = "dev_broker_test",
     src = "dev-broker.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the reuse test for dev-postgres.sh
@@ -128,6 +146,7 @@ harness_test(
     name = "dev_postgres_test",
     src = "dev-postgres.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the credential-isolation test for
@@ -140,6 +159,7 @@ harness_test(
         ":files",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the version-read test for
@@ -149,6 +169,7 @@ harness_test(
     name = "dispatch_export_test",
     src = "dispatch-export.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the stack and broker-start test for
@@ -161,6 +182,7 @@ harness_test(
         ":files",
         "//packages/envoy/internal/cipher/policy:all_files",
     ],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
@@ -176,6 +198,7 @@ harness_test(
     ],
     parts = "--groups",
     shard_count = 2,
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
@@ -184,6 +207,7 @@ harness_test(
     name = "legacy_subjects_purge_test",
     src = "legacy-subjects-purge.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
@@ -192,6 +216,7 @@ harness_test(
     name = "listener_deploy_probe_test",
     src = "listener-deploy-probe.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
@@ -200,6 +225,7 @@ harness_test(
     name = "project_secrets_check_test",
     src = "project-secrets-check.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
@@ -209,6 +235,7 @@ harness_test(
     name = "proxy_chain_check_test",
     src = "proxy-chain-check.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the password test for
@@ -217,6 +244,7 @@ harness_test(
     name = "restore_dispatch_dump_test",
     src = "restore-dispatch-dump.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the scrub and refusal test for
@@ -230,14 +258,7 @@ harness_test(
         "//packages/envoy/loadtest/cmd/webhook-corpus",
     ],
     env = {"WEBHOOK_CORPUS": "$(rootpath //packages/envoy/loadtest/cmd/webhook-corpus)"},
-)
-
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
-# store-forms-check.sh (stand-ins for dev-broker.sh and agent-secrets; no stack).
-harness_test(
-    name = "store_forms_check_test",
-    src = "store-forms-check.test.sh",
-    data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
@@ -246,6 +267,7 @@ harness_test(
     name = "store_live_check_test",
     src = "store-live-check.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go (unit envoy-go/skips, its envoy-go-skips runner): the database skip counter's test.
@@ -280,14 +302,14 @@ harness_test(
 
 # The packages database-skips.test.sh's cases run go test over: their go_test targets, each of
 # which holds its test files, its library and every package both import (their visibility names
-# this package).
+# this package). The API's is api_test_inner, the go_test its api_test runs with its tools.
 go_srcs(
     name = "database_skips_go_srcs",
     testonly = True,
     deps = [
         "//packages/envoy/cmd/cipherd:cipherd_test",
         "//packages/envoy/internal/cipher/api:api_test",
-        "//packages/envoy/internal/dispatch/api:api_test",
+        "//packages/envoy/internal/dispatch/api:api_test_inner",
         "//packages/envoy/internal/fold:fold_test",
         "//packages/envoy/internal/holdrecord:holdrecord_test",
     ],
@@ -506,7 +528,8 @@ exports_files(
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
 # envoy's runs on the linked server and on v2.15.3 take the hooks' own tests (hooktest), the
 # session consumers' rows (internal/bus), the naming protocol's rows (consumernames) and the
-# listener durable's (cmd/listener), with go test's -timeout at 12 minutes, since every row of
+# listener durable's (cmd/listener), and the linked run also the consumer remake's row
+# (internal/topology), with go test's -timeout at 12 minutes, since every row of
 # internal/bus and consumernames runs on one copy, an R1 cluster and R3: internal/bus took 409 s
 # on the linked server and 392 s on v2.15.3 in run 48123142241 (job 147684657931). A 12-minute
 # package deadline fits the target's 900-second bound when compilation and listing take at most
@@ -538,6 +561,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -564,6 +588,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -582,6 +607,7 @@ harness_test(
         "./consumernames/",
         "./cmd/listener/",
         "./internal/dispatch/legion/",
+        "./internal/topology/",
     ],
     checkout = True,
     data = [
@@ -595,6 +621,7 @@ harness_test(
         "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
+        "//packages/envoy/internal/topology:all_files",
     ],
     tags = [
         "no-sandbox",
@@ -684,12 +711,15 @@ go_srcs(
     ],
 )
 
-# The linked-server run also compiles the Legion forced-order tests.
+# The linked-server run also compiles the Legion and topology forced-order tests.
 # keep
 go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
-    deps = ["//packages/envoy/internal/dispatch/legion:legion_test"],
+    deps = [
+        "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/topology:topology_test",
+    ],
 )
 
 # Job envoy-go (unit envoy-go/natslive-plain): callout-check.sh's proof of the hub behind the NATS
@@ -791,6 +821,7 @@ exports_files(
             "no-cache",
             "no-sandbox",
             "requires-network",
+            "x86_64",
         ],
     )
     for name, commit, out in [

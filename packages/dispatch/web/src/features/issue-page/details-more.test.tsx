@@ -54,7 +54,7 @@ import type {
 } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery";
+import { answeredWithErrorGuidance, keptForRoleWait, queuedWait } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import {
   DESKTOP_WIDTH,
@@ -2059,6 +2059,37 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
   }
 });
 
+// A queued mention of a role that names no session is one Dispatch kept for the role's first
+// session, so its line says it was kept for the role, naming the role by its address, and who
+// gets it within the keep window rather than calling the role a stopped session. A queued mention
+// that names the role's holder is still one stored for that stopped session.
+test("a queued mention kept for a role reads as kept for the role's next session", async () => {
+  const facts = drawCommentFacts(
+    bobsComment("comment-2", {
+      deliveries: [
+        attempt("role:legion-p-core-1-reviewer", { state: "queued" }),
+        attempt("role:legion-p-core-1-tester", { session_id: "tester-7", state: "queued" }),
+      ],
+    })
+  );
+  try {
+    await facts.landed();
+    await waitFor(() =>
+      expect(document.querySelectorAll("[data-deliveries] > li")).toHaveLength(2)
+    );
+    const [kept, stored] = [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")];
+    expect(kept?.textContent).toContain(
+      `Kept for role:legion-p-core-1-reviewer: ${keptForRoleWait}`
+    );
+    expect(kept?.textContent).not.toContain(queuedWait);
+    expect(stored?.textContent).toContain(`Queued: `);
+    expect(stored?.textContent).toContain(queuedWait);
+    expect(stored?.textContent).not.toContain(keptForRoleWait);
+  } finally {
+    facts.unmount();
+  }
+});
+
 /** A claim of the issue, which the history draws as one line, made `10 - seq` seconds ago, so a
  *  higher sequence is newer and each is today's. */
 function claim(seq: number): DispatchEvent {
@@ -2216,6 +2247,7 @@ function legionAnswer(revision: number): LegionIssueResponse {
     runs_revision: revision,
     state: {
       blocked_by: [],
+      needs: [],
       phase: "implementing",
       phase_since: "2026-11-19T10:00:00Z",
       phase_start_seen: true,
