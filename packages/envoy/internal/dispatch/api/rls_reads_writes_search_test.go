@@ -418,6 +418,23 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 				hush.priority, bobs, alices)
 		}
 	})
+	// An issue's message route reads the message by its id under its issue's key, so a hidden
+	// message answers as a missing one under a hidden issue and under one bob sees. state=inbox
+	// runs a statement of its own, beside the unread list above.
+	t.Run("an_issue_message_and_the_inbox_answer_no_hidden_message_or_reply", func(t *testing.T) {
+		missing := missingUUID()
+		for _, issue := range []string{hush.issue, open.issue} {
+			answeredAsMissing(t, "bob's read of a hidden message under "+issue,
+				bob(t, http.MethodGet, "/api/v1/issues/"+issue+"/messages/"+hush.message, nil),
+				bob(t, http.MethodGet, "/api/v1/issues/"+issue+"/messages/"+missing, nil), hush.message, missing)
+		}
+		inbox := bob(t, http.MethodGet, "/api/v1/me/replies?state=inbox", nil)
+		if inbox.Code != http.StatusOK {
+			t.Fatalf("bob's GET /api/v1/me/replies?state=inbox: status=%d body=%s", inbox.Code, cutBody(inbox.Body.String()))
+		}
+		requireNothingHidden(t, "bob's inbox replies", inbox.Body.String(), hidden)
+		requireHolds(t, "bob's inbox replies", inbox.Body.String(), open.reply)
+	})
 	t.Run("counts_hold_no_hidden_row", func(t *testing.T) {
 		var visible int
 		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from issues where project_key = any($1)`,
