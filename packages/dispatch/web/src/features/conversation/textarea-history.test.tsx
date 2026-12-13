@@ -821,7 +821,7 @@ for (const direction of ["forward", "none", "backward"] as const) {
 // a list key's edit stays the browser's own there, as at `main`: without it the key goes on to
 // the browser's Tab and the focus leaves the box. The row gives the page the browser's
 // `insertText` command.
-test("a list Tab in a box whose page takes the host's write is still the browser's own edit and one undo step", async () => {
+test("a list Tab in a box whose page takes the host's write is still the browser's own edit and one undo step that redo gives back", async () => {
   await withInsertText(async () => {
     const user = userEvent.setup();
     render(
@@ -838,6 +838,8 @@ test("a list Tab in a box whose page takes the host's write is still the browser
 
     await user.keyboard(UNDO);
     expect([field.value, ...selection(field)]).toEqual(["- one\n- two", 11, 11]);
+    await user.keyboard(REDO);
+    expect([field.value, ...selection(field)]).toEqual(["- one\n  - two", 13, 13]);
   });
 });
 

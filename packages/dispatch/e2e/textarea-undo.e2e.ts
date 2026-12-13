@@ -1282,9 +1282,9 @@ test("staged row's ask answer: an attachment append after a press on the box mov
 // A list key in an ask's answer box drawn in a row's document editor is the browser's own edit,
 // as at `main` (`textarea-edit.ts`'s `replaceNatively`), though the box takes its host's write for
 // its other edits: a key the box does not answer goes on to the browser's Tab, which takes the
-// focus out of the row and ends its editing. Each key is one undo step, and the focus stays in the
-// box throughout. Firefox alone: Chromium's row editor takes a press on the box back, and WebKit
-// types no letter into it, both as at `main`. Native textarea editing and undo.
+// focus out of the row and ends its editing. Each key is one undo step that redo gives back, and
+// the focus stays in the box throughout. Firefox alone: Chromium's row editor takes a press on the
+// box back, and WebKit types no letter into it, both as at `main`. Native textarea editing and undo.
 // SLOW(>=2s): opens a requirement row's editor in the outline and types a list into its box.
 test("staged row's ask answer: Tab and Shift+Tab in a list indent in place and keep the focus @firefox", async ({
   browserName,
@@ -1293,7 +1293,7 @@ test("staged row's ask answer: Tab and Shift+Tab in a list indent in place and k
   test.skip(browserName === "chromium", "Chromium's row editor takes the press on the box back");
   const field = await stagedAnswerBox(page);
   await expect(field).toBeFocused();
-  const { undo } = await chords(page);
+  const { redo, undo } = await chords(page);
   await page.keyboard.type("- a");
   await page.keyboard.press("Enter");
   await page.keyboard.type("- b");
@@ -1314,6 +1314,10 @@ test("staged row's ask answer: Tab and Shift+Tab in a list indent in place and k
   await page.keyboard.press(undo);
   expect(await reading(field)).toEqual(at("- a\n  - b"));
   await page.keyboard.press(undo);
+  expect(await reading(field)).toEqual(at("- a\n- b"));
+  await page.keyboard.press(redo);
+  expect(await reading(field)).toEqual(at("- a\n  - b"));
+  await page.keyboard.press(redo);
   expect(await reading(field)).toEqual(at("- a\n- b"));
   expect(
     await focus.evaluate((seen) => ({

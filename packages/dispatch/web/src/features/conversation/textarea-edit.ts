@@ -168,8 +168,9 @@ export function replaceInTextarea(
   text: string,
   settled?: TextRange
 ): TextareaEdit {
-  if (refusesTyping(field)) return "refused";
-  if (field.closest(`[${HOST_WRITES_ATTRIBUTE}]`) !== null) return "unavailable";
+  if (field.closest(`[${HOST_WRITES_ATTRIBUTE}]`) !== null) {
+    return refusesTyping(field) ? "refused" : "unavailable";
+  }
   return replaceNatively(field, start, end, text, settled);
 }
 
