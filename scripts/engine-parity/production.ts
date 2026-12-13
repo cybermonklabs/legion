@@ -458,6 +458,8 @@ function identity(): Record<string, string> {
         "table-row-line.ts",
         "autolink-ends.ts",
         "block-cuts.ts",
+        "list-spacing.ts",
+        "data-proof.ts",
       ])
     ),
     limits: `${CHUNK_BYTES}/${PAGE_BYTES}/${TEXT_ROWS}`,

@@ -13,6 +13,7 @@ import {
   QUOTE_MARKER_LINE_CLASS,
 } from "./autolink-ends.ts";
 import { BLOCK_CUT_CLASS, type BlockCuts, TRAILING_CODE_LINES_CLASS } from "./block-cuts.ts";
+import { DATA_PROOF_CLASS, type DataProof } from "./data-proof.ts";
 import {
   HTML_AFTER_BREAK_CLASS,
   HTML_BLOCK_LINE_CLASS,
@@ -23,6 +24,7 @@ import {
   type ReplacementConsequence,
   type TagAlone,
 } from "./html-paragraph.ts";
+import { type HeadAnswer, LIST_SPACING_CLASS, type MainAnswer } from "./list-spacing.ts";
 import { BOUNDARY_MARKS, type BoundaryRange } from "./nel-boundary.ts";
 import { TABLE_ROW_LINE_CLASS, type TableRowLine } from "./table-row-line.ts";
 
@@ -52,6 +54,10 @@ export interface RecordResult {
   /** "A paragraph read as code, a table, a list, a quote or a heading": a line right after a
    *  table's last row. */
   tableRowLine?: TableRowLine;
+  /** Written authored, flagged or approved tags, read as inline HTML or as marks. */
+  dataProof?: { reading: DataProof; kinds: ("authored" | "flagged" | "approved")[] };
+  /** An empty list item followed by a blank line inside another list item: each field's answer. */
+  listSpacing?: [string, MainAnswer, HeadAnswer][];
   blockCuts?: BlockCuts;
 }
 
@@ -109,6 +115,13 @@ export class Counts {
   tagAlone: Record<string, Record<TagAlone | "texts", number>> = {};
   brReplacements: Record<string, Partial<Record<ReplacementConsequence, number>>> = {};
   tableRowLine: Record<string, Record<TableRowLine | "texts", number>> = {};
+  dataProof: Record<
+    string,
+    Record<DataProof | "texts" | "authored" | "flagged" | "approved", number>
+  > = {};
+  dataProofOutcomes: Record<string, number> = {};
+  listSpacingTexts: Record<string, number> = {};
+  listSpacingFields: Record<string, number> = {};
   blockCuts: Record<string, BlockCuts & { texts: number; trailingWhitespaceTexts: number }> = {};
   autolink: Record<string, Record<string, Presence>> = {
     [AUTOLINK_BREAK_CLASS]: {},
@@ -153,6 +166,21 @@ export class Counts {
       if (result.blockCuts.trailingWhitespaceCodeLines > 0) row.trailingWhitespaceTexts++;
       for (const key of Object.keys(result.blockCuts) as (keyof BlockCuts)[])
         row[key] += result.blockCuts[key];
+    }
+    // Every class of texts gets a row, so a class that holds none prints zero.
+    if (result.text && !result.operation) this.listSpacingTexts[group] ??= 0;
+    if (result.listSpacing) {
+      this.listSpacingTexts[group] = (this.listSpacingTexts[group] ?? 0) + 1;
+      for (const [field, main, head] of result.listSpacing) {
+        const key = `${group}\t${field}\t${main}\t${head}`;
+        this.listSpacingFields[key] = (this.listSpacingFields[key] ?? 0) + 1;
+      }
+    }
+    if (result.dataProof) {
+      for (const [field, kind] of result.outcomes) {
+        const key = `${group}\t${field}\t${kind}`;
+        this.dataProofOutcomes[key] = (this.dataProofOutcomes[key] ?? 0) + 1;
+      }
     }
     if (result.nel) this.addTrees(group, result);
   }
@@ -224,6 +252,21 @@ export class Counts {
       this.tableRowLine[group].texts++;
       this.tableRowLine[group][result.tableRowLine]++;
     }
+    this.dataProof[group] ??= {
+      texts: 0,
+      pmdocHtmlEngineMark: 0,
+      bothMark: 0,
+      bothHtml: 0,
+      other: 0,
+      authored: 0,
+      flagged: 0,
+      approved: 0,
+    };
+    if (result.dataProof) {
+      this.dataProof[group].texts++;
+      this.dataProof[group][result.dataProof.reading]++;
+      for (const kind of result.dataProof.kinds) this.dataProof[group][kind]++;
+    }
   }
 
   /** The printed tables: the kinds and the table of input class and field, then in a counts-only
@@ -247,6 +290,16 @@ export class Counts {
     if (countsOnly) {
       lines.push("", "input class\tfield\tkind\tdifference\tcount");
       for (const [key, count] of byKey(this.labels)) lines.push(`${key}\t${count}`);
+    }
+    if (Object.keys(this.listSpacingTexts).length > 0) {
+      lines.push(
+        "",
+        `${LIST_SPACING_CLASS}: an empty list item followed by a blank line inside another list item`,
+        "input class\ttexts"
+      );
+      for (const [group, texts] of byKey(this.listSpacingTexts)) lines.push(`${group}\t${texts}`);
+      lines.push("", "input class\tfield\tmain\thead\ttexts");
+      for (const [key, texts] of byKey(this.listSpacingFields)) lines.push(`${key}\t${texts}`);
     }
     if (!this.browser) return lines;
     const presenceRow = (group: string, counts: Presence) =>
@@ -341,6 +394,20 @@ export class Counts {
     lines.push("", TRAILING_CODE_LINES_CLASS, "input class\ttexts\tcuts");
     for (const [group, row] of byKey(this.blockCuts)) {
       lines.push(`${group}\t${row.trailingWhitespaceTexts}\t${row.trailingWhitespaceCodeLines}`);
+    }
+    lines.push(
+      "",
+      `${DATA_PROOF_CLASS}: literal data-proof authored, flagged or approved tags in stored text`,
+      "input class\ttexts\tmain HTML, engine mark\tboth mark\tboth HTML\tother\tauthored\tflagged\tapproved"
+    );
+    for (const [group, row] of byKey(this.dataProof)) {
+      lines.push(
+        `${group}\t${row.texts}\t${row.pmdocHtmlEngineMark}\t${row.bothMark}\t${row.bothHtml}\t${row.other}\t${row.authored}\t${row.flagged}\t${row.approved}`
+      );
+    }
+    if (Object.keys(this.dataProofOutcomes).length > 0) {
+      lines.push("", `${DATA_PROOF_CLASS}: caller outcomes`, "input class\tfield\tkind\ttexts");
+      for (const [key, texts] of byKey(this.dataProofOutcomes)) lines.push(`${key}\t${texts}`);
     }
     return lines;
   }
