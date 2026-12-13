@@ -269,14 +269,6 @@ export function AskBody({
   thread,
 }: AskBodyProps): ReactNode {
   const identifier = useInboxOpenElementTiming();
-  const controlText = (text: string, control: string): ReactNode =>
-    identifier === undefined ? (
-      text
-    ) : (
-      <span key={`${identifier}:${control}`} {...{ elementtiming: `${identifier}:${control}` }}>
-        {text}
-      </span>
-    );
   // Every state the body draws is the form's, which lives as long as the form does: the card
   // draws one body for the form and another for its record, and each draws what the one before it
   // left. The body holds nothing of its own but its handles on the elements it draws.
@@ -505,10 +497,7 @@ export function AskBody({
           type="button"
           {...marks?.pageChrome}
         >
-          {controlText(
-            questionBackOut ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead,
-            "ask-back-instead"
-          )}
+          {questionBackOut ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
         </button>
         <RefusableButton
           busy={
@@ -530,7 +519,7 @@ export function AskBody({
             "data-timing-submit": "",
           }}
         >
-          {controlText(ASK_FORM_WORDS.answer_anyway, "answer-anyway")}
+          {ASK_FORM_WORDS.answer_anyway}
         </RefusableButton>
       </fieldset>
     ) : changing ? (
@@ -551,7 +540,7 @@ export function AskBody({
             "data-timing-submit": "",
           }}
         >
-          {controlText(ASK_FORM_WORDS.save_answer, "save")}
+          {ASK_FORM_WORDS.save_answer}
         </RefusableButton>
         <button
           aria-disabled={refusedWhileOut}
@@ -566,7 +555,7 @@ export function AskBody({
           type="button"
           {...marks?.pageChrome}
         >
-          {controlText(ASK_FORM_WORDS.cancel, "cancel")}
+          {ASK_FORM_WORDS.cancel}
         </button>
       </div>
     ) : (
@@ -773,7 +762,6 @@ export function AskBody({
       className="mt-3 space-y-3"
       data-ask-answer-at={displayedAsk.answer?.at}
       data-ask-answer-form={displayedAsk.id}
-      {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
       key="answer"
       onClickCapture={(event) => {
         if (inInbox) ARM_ON_PRESS.onClickCapture(event);

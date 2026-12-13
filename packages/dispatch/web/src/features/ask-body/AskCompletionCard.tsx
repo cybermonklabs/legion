@@ -435,13 +435,7 @@ function AnsweredAsk({
             onClick={onChangeAnswer}
             type="button"
           >
-            {identifier === undefined ? (
-              ASK_RECORD_WORDS.change_answer
-            ) : (
-              <span key={identifier} {...{ elementtiming: `${identifier}:change` }}>
-                {ASK_RECORD_WORDS.change_answer}
-              </span>
-            )}
+            {ASK_RECORD_WORDS.change_answer}
           </button>
         )}
       </div>

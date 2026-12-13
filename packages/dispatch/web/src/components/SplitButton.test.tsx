@@ -274,28 +274,21 @@ test("the menu is placed under the whole split button rather than beside its che
   }
 });
 
-test("a new selected result renews only the timed action text and keeps the focused button", () => {
-  const draw = (actionElementTiming: string) => (
-    <SharedSplitButton
-      action="Answer"
-      actionElementTiming={actionElementTiming}
-      groups={[]}
-      menuOpen={false}
-      onMenuOpenChange={() => {}}
-    />
+test("changing the action keeps the focused button without timing its control label", () => {
+  const draw = (action: string) => (
+    <SharedSplitButton action={action} groups={[]} menuOpen={false} onMenuOpenChange={() => {}} />
   );
-  const view = render(draw("inbox-open:first:answer"));
+  const view = render(draw("Answer"));
   try {
     const button = view.getByRole("button", { name: "Answer" });
-    const first = button.firstElementChild;
-    expect(first).toHaveAttribute("elementtiming", "inbox-open:first:answer");
+    expect(button.querySelector("[elementtiming]")).toBeNull();
     button.focus();
-    view.rerender(draw("inbox-open:second:answer"));
-    expect(view.getByRole("button", { name: "Answer" })).toBe(button);
+    view.rerender(draw("Ask back"));
+    expect(view.getByRole("button", { name: "Ask back" })).toBe(button);
     expect(button).toHaveFocus();
-    expect(button.firstElementChild).not.toBe(first);
-    expect(button.firstElementChild).toHaveAttribute("elementtiming", "inbox-open:second:answer");
-    expect(button.textContent).toBe("Answer");
+    expect(button).not.toHaveAttribute("elementtiming");
+    expect(button.querySelector("[elementtiming]")).toBeNull();
+    expect(button.textContent).toBe("Ask back");
   } finally {
     view.unmount();
   }

@@ -13,7 +13,7 @@ beforeAll(warmMarkdownRenderer);
 installAskCardApiMocks();
 
 for (const kind of ["question", "approval"] as const) {
-  test(`an Inbox ${kind} marks the question and real control text, never its heading`, async () => {
+  test(`an Inbox ${kind} marks authored content, not control labels or its heading`, async () => {
     const ask = answeredAsk({
       answer: null,
       kind,
@@ -32,11 +32,10 @@ for (const kind of ["question", "approval"] as const) {
       expect(card).not.toHaveAttribute("elementtiming");
       expect(question).toHaveAttribute("data-inbox-open-body", "");
       expect(question).not.toHaveAttribute("elementtiming");
-      expect(form).toHaveAttribute("data-inbox-open-body", "");
+      expect(form).not.toHaveAttribute("data-inbox-open-body");
       const action = view.container.querySelector<HTMLElement>("[data-ask-action]");
-      expect(action?.firstElementChild?.getAttribute("elementtiming")).toStartWith(
-        "inbox-open:ask-1:"
-      );
+      expect(action).not.toHaveAttribute("elementtiming");
+      expect(action?.querySelector("[elementtiming]")).toBeNull();
       expect(action?.textContent).toBe(kind === "approval" ? "Ask back" : "Answer");
       await waitFor(() =>
         expect(question?.querySelector('[elementtiming^="inbox-open:ask-1:"]')?.textContent).toBe(
@@ -56,7 +55,7 @@ for (const kind of ["question", "approval"] as const) {
   });
 }
 
-test("an answered Inbox ask tags its question, answer and Change answer without remounting the form", async () => {
+test("an answered Inbox ask tags its question and answer but not the Change answer control", async () => {
   const ask = answeredAsk();
   const { view } = renderCard(
     <InboxOpenPaintScope threadId={ask.id}>
@@ -67,9 +66,8 @@ test("an answered Inbox ask tags its question, answer and Change answer without 
     const record = view.container.querySelector("[data-ask-record]");
     expect(record).not.toHaveAttribute("elementtiming");
     const change = await view.findByRole("button", { name: "Change answer" });
-    expect(change.firstElementChild?.getAttribute("elementtiming")).toStartWith(
-      "inbox-open:ask-1:"
-    );
+    expect(change).not.toHaveAttribute("elementtiming");
+    expect(change.querySelector("[elementtiming]")).toBeNull();
     expect(change.closest("[data-inbox-open-body]")).not.toBeNull();
     const witnesses = Array.from(
       view.container.querySelectorAll('[elementtiming^="inbox-open:ask-1:"]')
@@ -141,6 +139,21 @@ test("an inline full answered result gives its question, record and unread reply
         body.querySelector('[elementtiming^="inbox-open:ask-1:"]')?.textContent?.trim()
       ).toBeTruthy();
     }
+    const inlineWitnesses = Array.from(
+      view.container.querySelectorAll<HTMLElement>('[elementtiming^="inbox-open:ask-1:"]')
+    ).filter(
+      (element) =>
+        element.tagName === "SPAN" &&
+        !element.matches(".block, .inline-block") &&
+        !element.parentElement?.matches(".flex, .inline-flex, .grid, .inline-grid")
+    );
+    expect(
+      inlineWitnesses.map((element) => ({
+        tag: element.tagName,
+        parent: element.parentElement?.tagName,
+        text: element.textContent,
+      }))
+    ).toEqual([]);
     const replyText = Array.from(
       view.container.querySelectorAll('[elementtiming^="inbox-open:ask-1:"]')
     ).find((element) => element.textContent === reply.body);
