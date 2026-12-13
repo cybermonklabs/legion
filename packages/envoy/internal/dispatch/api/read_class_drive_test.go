@@ -245,6 +245,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/me/asks/waiting-count": {target: "/api/v1/me/asks/waiting-count", statement: inboxCountsStatement},
 	"GET /api/v1/me/asks/by-session":    {target: "/api/v1/me/asks/by-session", statement: inboxCountsStatement},
 	"GET /api/v1/me/answers":            {target: "/api/v1/me/answers", statement: statementOf(`\bwith\s+answered\s+as\b`)},
+	"GET /api/v1/me/agreements":         {target: "/api/v1/me/agreements", statement: statementOf(`\bfrom\s+answer_agreements\s+g\b`)},
 	"GET /api/v1/me/reviews":            {target: "/api/v1/me/reviews", statement: statementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
 	"GET /api/v1/projects/{key}/asks/waiting-count": {target: "/api/v1/projects/$project/asks/waiting-count",
 		statement: inboxCountsStatement},

@@ -154,6 +154,8 @@ export const issueFields = {
   // kept for one release: compat-objects
   decisions_artifact_id: z.string().optional(),
   last_seq: z.number().int(),
+  /** Revision of the issue's delivery-rank inputs; absent from an older Dispatch. */
+  rank_revision: z.number().int().nonnegative().optional(),
 };
 
 export const IssueSchema = z.strictObject(issueFields).readonly();
@@ -240,6 +242,8 @@ export const issueEventChangesFields = {
    *  other write does. A Dispatch older than the route sends no member, and the bus's reading
    *  (`IssueEventPayloadSchema`) drops it. */
   write_id: z.uuid().optional(),
+  /** Revision of this issue's delivery-rank inputs at the event. */
+  rank_revision: z.number().int().nonnegative().optional(),
 };
 
 export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();
@@ -269,6 +273,7 @@ export const IssueEventPayloadSchema = z.object({
   priority_from: issueFields.priority_from,
   rank: issueFields.rank.optional(),
   route: issueFields.route.optional(),
+  rank_revision: issueEventChangesFields.rank_revision,
   changed: issueEventChangesFields.changed,
   ancestors: issueEventChangesFields.ancestors,
   thread_logins: issueEventChangesFields.thread_logins,
@@ -324,12 +329,13 @@ export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>
  * `issue.role_holders_changed`: the Legion daemon's publication of an issue's role holders
  * (`PUT /api/v1/issues/{key}/role-holders`) changed the fold, one session per role. `holders` is
  * the fold it stored and `previous_holders` the fold it replaced, each in the route's order
- * (Legion's six in workflow order, then each role the deployment defines by name); the event's
- * actor is the daemon's session and its `created_at` the time of the write, so the issue's log says
- * which session held each role at a past time. A publication that leaves the fold as it stands
- * appends none, and the log holds no change made before the release that writes the event. Quiet: it
- * wakes nobody. Strict: the Go writer (`issueRoleHoldersChange` in
- * `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits exactly these three fields.
+ * (Legion's six in workflow order, then each other role by name, a role the deployment or the
+ * issue's plan defines); the event's actor is the daemon's session and its `created_at` the time of
+ * the write, so the issue's log says which session held each role at a past time. A publication
+ * that leaves the fold as it stands appends none, and the log holds no change made before the
+ * release that writes the event. Quiet: it wakes nobody. Strict: the Go writer
+ * (`issueRoleHoldersChange` in `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits
+ * exactly these three fields.
  */
 export const IssueRoleHoldersChangedEventPayloadSchema = z
   .strictObject({

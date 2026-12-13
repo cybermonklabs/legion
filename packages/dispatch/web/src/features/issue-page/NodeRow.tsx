@@ -329,7 +329,6 @@ export function NodeRow({
         <span
           aria-hidden="true"
           className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
-          // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
           key={guide}
           style={{ "--guide": guide } as CSSProperties}
         />
@@ -1116,7 +1115,7 @@ export function RowActs({
  * What they wrote is drawn as the row draws its node's words (`RowText`): by the renderer, from
  * the server's reading of it, and where the read sent none from the page's own parse of it. What
  * they chose is drawn by the renderer from the reading of each option's name the answer carries,
- * as the Answers page draws it (the reading list's `answers-chosen-options`).
+ * as Done's record of the reader's answers draws it (the reading list's `answers-chosen-options`).
  */
 export function AskAnswer({
   answerer,

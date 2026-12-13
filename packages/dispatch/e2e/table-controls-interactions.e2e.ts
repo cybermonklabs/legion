@@ -1190,9 +1190,9 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
       );
     }
 
-    // Move to Inbox, from the dismissed view: the thread leaves that view with the bar, so the
-    // focus goes to the item after it there, or to the view's empty message when none is left.
-    await page.goto("/?show=dismissed");
+    // Move to Inbox, from Done: the thread leaves that view with the bar, so the focus goes to the
+    // item after it there, or to the view's empty message when none is left.
+    await page.goto("/?show=done");
     const back = main.locator(`[data-inbox-row="${thread}"]`);
     await expect(back, `${where}: the dismissed thread is not listed`).toHaveCount(1);
     const target = await handOffFrom(thread);
@@ -1205,7 +1205,7 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
     await page.keyboard.press("Enter");
     await expect(back).toHaveCount(0);
     await expect(bar, `${where}: Move to Inbox left the bar up`).toHaveCount(0);
-    await expect(rows, `${where}: the dismissed view still lists a thread`).toHaveCount(0);
+    await expect(rows, `${where}: Done still lists a thread`).toHaveCount(0);
     const afterRestore = await settled(target);
     if (afterRestore !== target) {
       wrong.push(
@@ -3706,7 +3706,10 @@ test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at 
       const where = `Inbox at ${size.width}x${size.height}, ${count} thread${count === 1 ? "" : "s"} dismissed`;
       await page.goto("/?group=none");
       await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(30);
-      // One read of the order: the poll above found the list drawn, and nothing moves it before the marks.
+      // The asks alone pass the poll above: the thread rows draw only once the thread read,
+      // which starts after the sign-in read, answers (`Inbox.tsx`).
+      await expect(page.locator('[data-inbox-row^="reply:"]').first()).toBeAttached();
+      // One read of the order: both reads are drawn, and nothing moves the list before the marks.
       const order = await rows.evaluateAll((nodes) =>
         nodes.map((node) => node.getAttribute("data-inbox-row") ?? "")
       );
