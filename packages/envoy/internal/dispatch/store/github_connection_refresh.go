@@ -152,12 +152,15 @@ func (s *GitHubConnections) commitRefresh(ctx context.Context, claimed GitHubCon
 	defer cancel()
 	wrote, err := s.writeRefresh(record, claimed, claimant, access, refresh, tokens)
 	if errors.Is(err, errRefreshCommit) {
-		stands, readErr := s.refreshStands(record, principal, access)
+		// A COMMIT whose answer never comes can spend all of record's deadline.
+		settle, cancelSettle := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
+		defer cancelSettle()
+		stands, readErr := s.refreshStands(settle, principal, access)
 		if readErr != nil {
 			return claimed, fmt.Errorf("%w; read its outcome: %w", err, readErr)
 		}
 		if stands {
-			return s.Get(record, principal)
+			return s.Get(settle, principal)
 		}
 	}
 	if err != nil {

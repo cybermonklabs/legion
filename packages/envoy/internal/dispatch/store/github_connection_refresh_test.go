@@ -201,9 +201,10 @@ func TestAnUnlinkDefeatsAHeldRefresh(t *testing.T) {
 // connection connected under the next token generation with the rotated pair, which nothing
 // revokes; a commit Postgres never got writes nothing, so the rotated access token, which no row
 // holds, is revoked and the connection is reconnect_required; a commit held while the refresh reads
-// its outcome is waited for, and stands; an unlink or a relink that lands after the commit wins and
-// keeps its connection; and where the outcome cannot be read, nothing is revoked. The fault finds
-// the refresh's write by its text, which a cached statement does not send, so the pool sends each
+// its outcome is waited for, and stands; an unlink, a revocation or a relink that lands after the
+// commit wins and keeps its connection, and only the rotated access token, which no row then holds,
+// is revoked; and where the outcome cannot be read, nothing is revoked. The fault finds the
+// refresh's write by its text, which a cached statement does not send, so the pool sends each
 // statement with its text; each case shows the fault met the write.
 func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	t.Parallel()
@@ -220,14 +221,15 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	fault.AfterCommit = func() { committed.Store(true) }
 	// refresh refreshes alice's expired connection to GitHub's rotation, with the fault armed with
 	// mode on its write, and answers the connection it began from, its answer, its GitHub and its
-	// error.
+	// error. The refresh runs on a tracked context, as a request's does, so a transaction of its
+	// still open when it next asks the pool for a connection is refused.
 	refresh := func(t *testing.T, mode commitfault.Mode) (GitHubConnection, GitHubConnection, *heldProvider, error) {
 		t.Helper()
 		refreshing, c := expiredConnection(t, database)
 		provider := &heldProvider{answer: rotatedPair}
 		committed.Store(false)
 		fault.Arm(mode, write)
-		next, err := refreshing.Refresh(t.Context(), c, provider)
+		next, err := refreshing.Refresh(WithTransactionTracking(t.Context()), c, provider)
 		return c, next, provider, err
 	}
 	// stored is alice's connection as the database holds it, the access token it opens to, and
@@ -290,7 +292,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 		answered := make(chan error, 1)
 		fault.Arm(commitfault.Held, write)
 		go func() {
-			_, err := refreshing.Refresh(t.Context(), c, provider)
+			_, err := refreshing.Refresh(WithTransactionTracking(t.Context()), c, provider)
 			answered <- err
 		}()
 		held := testwait.Receive(t, "the refresh's held commit", fault.Held)
@@ -331,7 +333,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 			}
 		}
 		defer func() { fault.AfterCommit = func() { committed.Store(true) } }()
-		c, next, _, err := refresh(t, commitfault.LostAnswer)
+		c, next, provider, err := refresh(t, commitfault.LostAnswer)
 		if !committed.Load() {
 			t.Fatalf("the fault met no commit of the refresh's write: %+v, %v", next, err)
 		}
@@ -346,6 +348,48 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 		}
 		if err == nil || next.State != GitHubUnlinked || next.ConnectionGeneration != held.ConnectionGeneration {
 			t.Errorf("the refresh answered %+v, %v; want the unlinked connection and its error", next, err)
+		}
+		if _, revoked := provider.seen(); !slices.Equal(revoked, []string{rotated}) {
+			t.Errorf("revoked %q at GitHub, want the rotated access token, which no row holds", revoked)
+		}
+	})
+
+	t.Run("revocation after commit", func(t *testing.T) {
+		fault.AfterCommit = func() {
+			committed.Store(true)
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Errorf("the revocation after the commit: %v", err)
+				return
+			}
+			defer tx.Rollback(t.Context())
+			if _, err := EndGitHubAuthority(t.Context(), tx, GitHubAuthorityChange{GitHubUserID: 10}); err != nil {
+				t.Errorf("the revocation after the commit: %v", err)
+				return
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Errorf("the revocation after the commit: %v", err)
+			}
+		}
+		defer func() { fault.AfterCommit = func() { committed.Store(true) } }()
+		_, next, provider, err := refresh(t, commitfault.LostAnswer)
+		if !committed.Load() {
+			t.Fatalf("the fault met no commit of the refresh's write: %+v, %v", next, err)
+		}
+		held, _, claimed := stored(t)
+		var tokens bool
+		if err := database.Pool.QueryRow(t.Context(), `select access_token is not null or refresh_token is not null from github_connections
+			where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject).Scan(&tokens); err != nil || tokens {
+			t.Errorf("the revoked connection holds a token: %t, %v", tokens, err)
+		}
+		if held.State != GitHubReconnectRequired || claimed {
+			t.Errorf("the database holds %+v, claim held %t; want the revocation's reconnect_required and no claim", held, claimed)
+		}
+		if _, revoked := provider.seen(); !slices.Equal(revoked, []string{rotated}) {
+			t.Errorf("revoked %q at GitHub, want the rotated access token, which no row holds", revoked)
+		}
+		if err == nil || next.State != GitHubReconnectRequired {
+			t.Errorf("the refresh answered %+v, %v; want the revoked connection and its error", next, err)
 		}
 	})
 
@@ -367,7 +411,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 			}
 		}
 		defer func() { fault.AfterCommit = func() { committed.Store(true) } }()
-		c, next, _, err := refresh(t, commitfault.LostAnswer)
+		c, next, provider, err := refresh(t, commitfault.LostAnswer)
 		if !committed.Load() {
 			t.Fatalf("the fault met no commit of the refresh's write: %+v, %v", next, err)
 		}
@@ -377,6 +421,9 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 		}
 		if err == nil || next.ConnectionGeneration != held.ConnectionGeneration {
 			t.Errorf("the refresh answered %+v, %v; want the relink's connection and its error", next, err)
+		}
+		if _, revoked := provider.seen(); !slices.Equal(revoked, []string{rotated}) {
+			t.Errorf("revoked %q at GitHub, want the rotated access token alone, never the relink's", revoked)
 		}
 	})
 
