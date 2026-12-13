@@ -237,7 +237,7 @@ class Driver:
         wrong_targets = {target: contracts[target] for target in (PREFIX + "/go:go_wrapped", bun_target)}
         self.test("wrong-input", list(wrong_targets), wrong_targets, wrong=True)
         if self.mode == "baseline":
-            self.query("explicit-data", r"multiple values for keyword argument ['\"]data['\"]")
+            self.query("explicit-data", r"multiple values for parameter ['\"]data['\"]")
             self.query("bun-tools", r"no such attribute ['\"]tools['\"] in ['\"]sh_test['\"] rule")
         self.summary["outcome"] = "EXPECTED_BASELINE" if self.mode == "baseline" else "PASS"
 
