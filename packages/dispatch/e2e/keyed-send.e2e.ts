@@ -211,8 +211,9 @@ test("a send held through a reload is resumed under its key, and delivered once 
 // A broadcast is keyed too, and the same loss of an answer is the same outcome: Dispatch made the
 // broadcast and sent every recipient their copy, and the repeat under that key is answered with it
 // rather than making a second one.
-// @pr: An idempotent repeat: a broadcast whose answer is lost is answered the original, so each agent hears it once.
-test("a broadcast whose answer is lost is tried again under its key, and each agent hears it once @pr", async ({
+// This row carries no `@pr` tag: the pull-request lane is at its row budget, and on that lane the
+// lost-answer send above and broadcast.e2e.ts's identical second send each prove half of it.
+test("a broadcast whose answer is lost is tried again under its key, and each agent hears it once", async ({
   browser,
 }) => {
   await seedAgents();

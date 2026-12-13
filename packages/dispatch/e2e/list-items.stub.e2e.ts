@@ -1,10 +1,10 @@
-/** `listItems` (`e2e/list-items.ts`) reads pages this file writes into the browser with
+/** `listItems` (`e2e/list-items.ts`) reads a page this file writes into the browser with
  *  `page.setContent`: editor roots drawn as the app draws a document, with lists of the app's own
- *  in the non-editable slots of typed blocks beside the document's lists. The rows need no answer
+ *  in the non-editable slots of typed blocks beside the document's lists. The row needs no answer
  *  at all - no recording, no server, no seed (packages/dispatch/e2e/stub/README.md, "The stubbed
  *  layer").
- *  @stack stub the rows read only pages they write into the browser themselves */
-import { expect, type Page } from "@playwright/test";
+ *  @stack stub the row reads only a page it writes into the browser itself */
+import { expect } from "@playwright/test";
 
 import { type Item, listItems } from "./list-items";
 import { stubbed } from "./stub/stub-test";
@@ -62,29 +62,25 @@ function editorRoot(testId: string, editable: boolean): string {
   );
 }
 
-async function drawRoots(page: Page) {
+// One row, not one per root or scope: each row of this file runs on the pull-request lane in two
+// projects, and the lane holds a row budget (e2e/__tests__/pull-request-lane.test.ts).
+test("listItems reads a document's items and no list of a block's slots, editable or read-only, whole or in a block @pr", async ({
+  page,
+}) => {
   await page.setContent(
     `<!doctype html><html><body>${editorRoot("editable", true)}${editorRoot("read-only", false)}</body></html>`
   );
-  return { editable: page.getByTestId("editable"), readOnly: page.getByTestId("read-only") };
-}
-
-const inCallout: Item[] = [
-  ["Callout item", null],
-  ["Callout child", "Callout item"],
-  ["Yes: go on", null],
-  ["No: stop here", null],
-];
-const options: Item[] = [
-  ["First option", null],
-  ["Second option", null],
-];
-
-test("listItems reads a document's items and no list of a block's slots, editable or read-only", async ({
-  page,
-}) => {
-  const roots = await drawRoots(page);
-  for (const root of [roots.editable, roots.readOnly]) {
+  const inCallout: Item[] = [
+    ["Callout item", null],
+    ["Callout child", "Callout item"],
+    ["Yes: go on", null],
+    ["No: stop here", null],
+  ];
+  const options: Item[] = [
+    ["First option", null],
+    ["Second option", null],
+  ];
+  for (const root of [page.getByTestId("editable"), page.getByTestId("read-only")]) {
     // What the page draws, asserted so the reading below has these to leave out and keep: nine
     // list items in the blocks' slots, and the decisions' own options out of sight.
     const slots =
@@ -106,17 +102,8 @@ test("listItems reads a document's items and no list of a block's slots, editabl
       ["Editable view item", null],
       ...options,
     ]);
-  }
-});
-
-test("listItems scoped to a block reads its own items, whatever the editor root says", async ({
-  page,
-}) => {
-  const roots = await drawRoots(page);
-  for (const root of [roots.editable, roots.readOnly]) {
-    const callout = root.locator('[data-proof-block-type="callout"]');
     const outer = root.locator('[data-proof-block-type="ask"]', { hasText: "Outer question?" });
-    expect(await listItems(callout)).toEqual(inCallout);
+    expect(await listItems(root.locator('[data-proof-block-type="callout"]'))).toEqual(inCallout);
     expect(await listItems(outer)).toEqual(options);
   }
 });
