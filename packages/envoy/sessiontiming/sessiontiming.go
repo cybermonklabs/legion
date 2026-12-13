@@ -20,14 +20,16 @@ import "github.com/sjawhar/envoy/internal/contracts"
 // registration keeps it live to the listener, and ClaimStale is the shared claim-staleness
 // duration exported for a caller outside this module. Listener freshness instead comes from
 // session.StateOf (packages/envoy/internal/session/state.go) with the session registry's live/gone
-// windows. CallTimeout is how long one listener call attempt waits, CallRetryDelay the pause
-// before the next attempt, and CallAttempts how many attempts one call makes. Each is the
-// generated contracts constant itself. No production code of this repository reads them.
+// windows. CallTimeout is how long one listener call attempt waits, CallRetryDelay the longest
+// pause before the next attempt, which envoy-client draws uniformly from half of it to all of it,
+// and CallAttempts how many attempts one call makes. Each is the generated contracts constant
+// itself. No production code of this repository reads them.
 // Tests of the daemon's module read all but ClaimStale: the test that holds the rule - three
 // refreshes and one whole call strictly inside the live window
 // (packages/daemon/internal/daemon/session_timing_test.go) - reads Heartbeat, LiveWindow and the
-// three call numbers, and the idle rig's role process pauses CallRetryDelay before it makes a
-// registration call again (postListener in packages/daemon/internal/daemon/idle_rig_agent_test.go).
+// three call numbers, and the idle rig's role process pauses the whole CallRetryDelay before it
+// makes a registration call again (postListener in
+// packages/daemon/internal/daemon/idle_rig_agent_test.go).
 const (
 	Heartbeat      = contracts.SessionHeartbeat
 	LiveWindow     = contracts.SessionLiveWindow
