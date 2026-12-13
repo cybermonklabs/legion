@@ -43,8 +43,8 @@ import (
 //     whose query has a word to rank by reads the issue and the present row only of the posts that
 //     can take one of their kind's places, ranked by the keyword table's columns first
 //     (searchAsOfBoundedPosts).
-//   - The document keyword arm reads each document's newest version at the cut
-//     (searchAsOfDocumentLegs).
+//   - The document keyword arm reads each document's newest version at the cut, and leaves out a
+//     document its delete marked at the cut (searchAsOfDocumentLegs).
 //   - The issue arms read the issues shadow, and every row filter reads the state at the cut.
 //   - The issue, ask and message meaning arms walk their windows nearest first and keep a window
 //     only when its item did not change after the cut, and only a window embedded at or before
@@ -523,7 +523,10 @@ const searchAsOfAskDocumentSession = `(
 // of artifact_versions_artifact_id_number_key and 1.6 s of the first run of the keyword-only
 // statement for `issue` at the newest event of a copy of production's event log, to find the
 // documents whose newest version came later, of which that cut has none. Both arms carry the
-// present arm's columns, filters and rank.
+// present arm's columns, filters and rank, and its rule for a document its delete marked, read as
+// of the cut: artifact_deletions is the shadow there, whose deleted_at is the mark the document
+// held at the cut (asof.artifactDeletionsShadow), so a document deleted after the cut is found and
+// one deleted at the cut is not.
 func searchAsOfDocumentLegs(cut string) string {
 	columns := `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -535,7 +538,8 @@ func searchAsOfDocumentLegs(cut string) string {
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut +
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `
@@ -546,7 +550,8 @@ func searchAsOfDocumentLegs(cut string) string {
                          order by n.number desc limit 1) v
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") +
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince)
 }
 
@@ -691,7 +696,7 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 // columns come from present rows, and edited_at is read only inside the updated_since filter
 // (searchAsOfWrittenSince), from a shadow. The page reads ask documents and ask blocks from the
 // shadows (searchAsOfShown); the ask's project filter reads its shadow only when its issue does not
-// decide the project. Delete marks are always present values, as in store.TextVersions.SQL.
+// decide the project. A post's delete marks are always present values, as in store.TextVersions.SQL.
 //
 // The keyword legs are the ones at the cut (searchAsOfKeywordLegs, whose reading of the posts
 // ranksFirst chooses), over every kind the search ranks, documents and comments among them; the
