@@ -709,19 +709,17 @@ test(CARET_CONTROL_TITLE, async ({ browser }, testInfo) => {
     record.range = range;
     expect(range.problems).toContain("the DOM selection is not one collapsed range");
 
-    await editor.evaluate((dom) => {
-      const first = dom.querySelector("p");
-      if (first === null) throw new Error("the control draws no first paragraph");
-      const range = document.createRange();
-      range.selectNodeContents(first);
-      range.collapse(true);
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-    });
-    const moved = await caretPlace(editor, target);
-    record.moved = moved;
-    expect(moved.problems).toContain("the DOM selection is outside the last/deepest target block");
+    await page.keyboard.press("Control+Home");
+    await expect
+      .poll(async () => {
+        const moved = await caretPlace(editor, target);
+        record.moved = moved;
+        return moved.problems;
+      })
+      .toEqual([
+        "the DOM selection is outside the last/deepest target block",
+        "the model selection is not at the end of the last/deepest target block",
+      ]);
   } finally {
     await attachRecord(testInfo, CARET_CONTROL_TITLE, record);
     await context.close();
