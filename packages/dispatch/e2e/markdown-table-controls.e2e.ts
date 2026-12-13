@@ -2299,6 +2299,28 @@ test("the table menu's control covers no words of a short row or a header, at re
     ).toEqual(["0px 0px", "0px 0px"]);
   }
   const one = short.locator("th").first();
+  const shortFrame = frameOf(short);
+  const sortOne = shortFrame.getByRole("button", { exact: true, name: "Sort by One" });
+  await sortOne.click();
+  await expect(shortFrame).toHaveAttribute("data-markdown-table-active", "true");
+  await expect(page.getByRole("menu", { exact: true, name: "Edit table" })).toHaveCount(0);
+  await bringToView(one, "rest");
+  await expect
+    .poll(() => controlBesideRow(one), {
+      message: "short table, no selection change: the closed control follows the shown header",
+    })
+    .toEqual(CONTROL_CLEAR);
+  await sortOne.click();
+  await expect(one).toHaveAttribute("aria-sort", "descending");
+  await sortOne.click();
+  await expect(shortFrame).toHaveAttribute("data-markdown-table-active", "false");
+  await bringToView(a, "rest");
+  await expect
+    .poll(() => controlBesideRow(a), {
+      message: "short table, no selection change: the closed control returns to its short row",
+    })
+    .toEqual(CONTROL_CLEAR);
+  expect(await tablesPlace(page), "the closed menu's freeze and thaw cycle").toEqual(rest);
   await placeCaret(page, "before", "One", headerText(short, 0));
   await bringToView(one, "rest");
   await expect.soft
@@ -2339,12 +2361,6 @@ test("the table menu's control covers no words of a short row or a header, at re
   await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
   await frame.getByRole("button", { exact: true, name: "Clear" }).click();
   await expect(frame).toHaveAttribute("data-markdown-table-active", "false");
-  await bringToView(ready, "rest");
-  await expect
-    .poll(() => controlBesideRow(ready), {
-      message: "cleared, with no selection change: the closed control returns to the caret's row",
-    })
-    .toEqual(CONTROL_CLEAR);
   await frame.getByRole("searchbox", { name: "Search this table" }).fill("middle");
   await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
   expect((await tablesPlace(page)).frames, "searched").toEqual(rest.frames);
