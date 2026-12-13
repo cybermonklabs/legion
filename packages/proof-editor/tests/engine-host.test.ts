@@ -728,7 +728,7 @@ test("syntax content runs preserve every dense start and column across UTF-8 and
         }
         for (const child of node.children ?? []) collect(child);
       };
-      collect(editor.parseSyntax(markdown) as unknown as SourceNode);
+      collect(editor.parseSyntax(markdown, "space", "refuse", "none") as unknown as SourceNode);
       const result = answered(
         host.call({
           op: "read",
