@@ -556,6 +556,20 @@ export function AskBody({
       // own button, which a picture still uploading disables; a write of the form holds it with
       // the focus kept (`aria-disabled`), on every page.
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex items-center gap-2">
+        <button
+          aria-disabled={(refusedWhileOut === true && !uploading) || undefined}
+          className={refusableLook("card", tooltips)}
+          disabled={uploading}
+          form={answerFormId}
+          onClick={() => {
+            if (!refusing) sendClarification();
+          }}
+          ref={focusAskBackInstead}
+          type="button"
+          {...marks?.pageChrome}
+        >
+          {questionBackOut ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
+        </button>
         <RefusableButton
           busy={
             refusing && answerOut
@@ -579,20 +593,6 @@ export function AskBody({
         >
           {ASK_FORM_WORDS.answer_anyway}
         </RefusableButton>
-        <button
-          aria-disabled={(refusedWhileOut === true && !uploading) || undefined}
-          className={refusableLook("card", tooltips)}
-          disabled={uploading}
-          form={answerFormId}
-          onClick={() => {
-            if (!refusing) sendClarification();
-          }}
-          ref={focusAskBackInstead}
-          type="button"
-          {...marks?.pageChrome}
-        >
-          {questionBackOut ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
-        </button>
       </fieldset>
     ) : (
       <div className="flex items-center gap-2">
