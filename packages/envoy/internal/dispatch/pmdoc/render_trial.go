@@ -28,7 +28,16 @@ import (
 // a literal backtick and an opener of n, while its closer search counts all n+1. A span's fences
 // take the shortest length their own relations allow (runTrial.finish), so that runs of code text,
 // which only the fence of their own span is read against, lengthen no other fence.
+//
+// goldmark's link parser also reads how far apart brackets stand: it refuses a link whose open
+// brackets stand more than 998 bytes apart (linkLabelStateLength) and a reference label of more
+// than 999 bytes. So a trial keeps each distance between two brackets shorter than bracketReach as
+// it is, and each other at bracketReach or more (runTrial.keepBrackets).
 const trialFenceFloor = 16
+
+// bracketReach is the distance between two brackets of a writing from which a trial need keep it
+// only at bracketReach or more, past both of goldmark's bracket rules.
+const bracketReach = 1024
 
 // runTrialAttempts is how many maps a run is searched under before it is searched at its true
 // lengths: a writing can join runs into a length the map was not made with (runTrial.missed), and
@@ -71,10 +80,23 @@ type runTrial struct {
 	runs    []trialRun
 	// missed is each true length a writing held that lengths lacks.
 	missed []int
+	// pins is each true length the map takes to itself, or to bracketReach or more from it on
+	// (keepBrackets), shared by every map of a run; repinned is set by a writing that pinned one.
+	// spanFences holds the fence lengths whose spans take the map rather than spanLength.
+	pins, spanFences map[int]bool
+	repinned         bool
+	// spans is each span of the writing being finished whose fences stand alone, and earlier the
+	// runs before it that can open a code span and still be unpaired (spanLengths).
+	spans   []trialSpan
+	earlier []earlierRun
 	// escapePipes is whether the run is in a table cell, where a link whose text holds a pipe is
 	// not written as an autolink (isAngleURLLink).
 	escapePipes bool
 	scratch     []byte
+	// avoided marks each trial length the span spanLength sizes must not take: those whose entry
+	// holds avoiding, which each call takes anew, so one slice serves every span uncleared.
+	avoided  []int
+	avoiding int
 	// shortened counts the spans whose fences a writing wrote shorter than they are, for tests.
 	shortened int
 }
@@ -89,8 +111,10 @@ type trialFence struct {
 // (an autolink's text, inline HTML, an image's alt, source and title, a footnote label, a link's
 // destination and title), the runs of the code text of each stretch of code nodes one span writes,
 // every fence the writer sizes (the suffix of each code node and the node alone), each with the
-// length one more for an escaped backtick before it, and extra.
-func newRunTrial(nodes []*Node, escapePipes bool, extra []int) *runTrial {
+// length one more for an escaped backtick before it, extra, and each of pins, which the map takes
+// to itself below bracketReach and to bracketReach or more from it on: a stretch of lengths one
+// apart moves up together, so each stays one more than the one below it.
+func newRunTrial(nodes []*Node, escapePipes bool, extra []int, pins, spanFences map[int]bool) *runTrial {
 	held := map[int]bool{}
 	add := func(length int) {
 		if length > 3 {
@@ -161,16 +185,31 @@ func newRunTrial(nodes []*Node, escapePipes bool, extra []int) *runTrial {
 	for _, length := range extra {
 		add(length)
 	}
-	t := &runTrial{escapePipes: escapePipes}
-	last, mapped := 3, 3
+	for length := range pins {
+		add(length)
+	}
+	t := &runTrial{escapePipes: escapePipes, pins: pins, spanFences: spanFences}
 	for length := range held {
 		t.lengths = append(t.lengths, length)
 	}
 	slices.Sort(t.lengths)
-	for _, length := range t.lengths {
-		mapped += min(length-last, 2)
-		last = length
-		t.trial = append(t.trial, mapped)
+	last, mapped := 3, 3
+	for first := 0; first < len(t.lengths); {
+		end := first + 1
+		for end < len(t.lengths) && t.lengths[end] == t.lengths[end-1]+1 {
+			end++
+		}
+		start := mapped + min(t.lengths[first]-last, 2)
+		for _, length := range t.lengths[first:end] {
+			if pins[length] {
+				start = max(start, min(length, bracketReach)-(length-t.lengths[first]))
+			}
+		}
+		for _, length := range t.lengths[first:end] {
+			t.trial = append(t.trial, start+length-t.lengths[first])
+		}
+		mapped, last = t.trial[end-1], t.lengths[end-1]
+		first = end
 	}
 	return t
 }
@@ -406,6 +445,7 @@ func (t *runTrial) finish(r *renderer, from int) {
 	}
 	t.runs = runs
 	lengths := t.spanLengths(runs)
+	t.keepBrackets(written, runs, lengths)
 	out := t.scratch[:0]
 	// moves is, for each run whose length changed, where it ends in written and how many bytes the
 	// rewriting has moved what follows it by.
@@ -447,8 +487,9 @@ func (t *runTrial) finish(r *renderer, from int) {
 }
 
 // spanLengths is the trial length of each of runs: the map's for each run but the fences of a span
-// that stands alone (spanLength). earlier holds each run before the one being given its length that
-// can open a code span and still be unpaired, by its true length.
+// that stands alone (spanLength), unless spanFences holds its length. earlier holds each run before
+// the one being given its length that can open a code span and still be unpaired, by its true
+// length. It records the spans it sizes in t.spans.
 func (t *runTrial) spanLengths(runs []trialRun) []int {
 	lengths := make([]int, len(runs))
 	fenceRun := map[int]int{}
@@ -457,21 +498,23 @@ func (t *runTrial) spanLengths(runs []trialRun) []int {
 			fenceRun[run.fence] = index
 		}
 	}
-	earlier := map[int]int{}
+	// earlier is each true length among them once, with its trial length, and held which it holds.
+	earlier := t.earlier[:0]
+	held := map[int]bool{}
+	t.spans = t.spans[:0]
 	given := make([]bool, len(runs))
 	for index, run := range runs {
 		if given[index] {
 			continue
 		}
-		if run.fence >= 0 && t.fences[run.fence].open {
+		if run.fence >= 0 && t.fences[run.fence].open && !t.spanFences[t.fences[run.fence].length] {
 			if closing, found := fenceRun[run.fence+1]; found && closing > index {
-				fence := t.fences[run.fence].length
-				if length, ok := t.spanLength(fence, run.escaped, runs[index+1:closing], earlier); ok {
-					lengths[index], lengths[closing], given[closing] = length, length, true
-					if run.escaped {
-						lengths[index]++
-					}
-					if length < fence {
+				span := trialSpan{open: index, close: closing, length: t.fences[run.fence].length, escaped: run.escaped, earlier: len(earlier)}
+				if length, ok := t.spanLength(span.length, run.escaped, runs[index+1:closing], earlier, 0); ok {
+					span.set(lengths, length)
+					given[closing] = true
+					t.spans = append(t.spans, span)
+					if length < span.length {
 						t.shortened++
 					}
 					continue
@@ -480,19 +523,150 @@ func (t *runTrial) spanLengths(runs []trialRun) []int {
 		}
 		lengths[index] = t.lengthOf(run.length)
 		if run.opener || run.joined || run.fence >= 0 {
-			earlier[run.length] = lengths[index]
+			if !held[run.length] {
+				held[run.length] = true
+				earlier = append(earlier, earlierRun{length: run.length, trial: lengths[index]})
+			}
 		}
 	}
+	t.earlier = earlier
 	return lengths
+}
+
+// trialSpan is a span of a writing whose fences stand alone: the runs of its opening and closing
+// fences, their true length, whether an escaped backtick stands before the opening one, and how
+// many of the earlier runs (spanLengths) stand before it.
+type trialSpan struct {
+	open, close, length int
+	escaped             bool
+	earlier             int
+}
+
+// set gives the span's fences trial length length in lengths.
+func (s trialSpan) set(lengths []int, length int) {
+	lengths[s.open], lengths[s.close] = length, length
+	if s.escaped {
+		lengths[s.open]++
+	}
+}
+
+// keepBrackets keeps the distances between the brackets of written, the writing being finished,
+// as bracketReach says, where lengths, the trial length of each of its runs, would change one: in
+// a gap between two brackets shorter than bracketReach each run takes its true length, and in a
+// longer gap the trial takes bracketReach or more. A bracket in the text of a span whose fences
+// stand alone is code text to the parser, and is passed over. A span whose fences stand alone is
+// sized again in place; a run of the map has its true length pinned, and the run is searched again
+// under a map that holds it (searchInTrials).
+func (t *runTrial) keepBrackets(written []byte, runs []trialRun, lengths []int) {
+	run, span := 0, 0
+	trueShift, trialShift := 0, 0
+	gapRun, gapTrue, gapTrial, open := 0, 0, 0, false
+	for at := 0; at < len(written); at++ {
+		next := bytes.IndexAny(written[at:], "[]")
+		if next < 0 {
+			return
+		}
+		at += next
+		for run < len(runs) && runs[run].end <= at {
+			trueShift += runs[run].length - (runs[run].end - runs[run].start)
+			trialShift += lengths[run] - (runs[run].end - runs[run].start)
+			run++
+		}
+		for span < len(t.spans) && runs[t.spans[span].close].start < at {
+			span++
+		}
+		if span < len(t.spans) && runs[t.spans[span].open].end <= at {
+			continue
+		}
+		trueAt, trialAt := at+trueShift, at+trialShift
+		if open {
+			gap, trial := trueAt-gapTrue, trialAt-gapTrial
+			if gap < bracketReach && trial != gap || gap >= bracketReach && trial < bracketReach {
+				trialShift += t.fillGap(runs, lengths, gapRun, run, gap, trial)
+				trialAt = at + trialShift
+			}
+		}
+		gapRun, gapTrue, gapTrial, open = run, trueAt, trialAt, true
+	}
+}
+
+// fillGap keeps the gap of gap true bytes and trial trial bytes between two brackets, whose runs
+// are runs[from:to], as keepBrackets says, and answers how many bytes its trial grew by.
+func (t *runTrial) fillGap(runs []trialRun, lengths []int, from, to, gap, trial int) int {
+	spans := t.spansIn(from, to)
+	if gap >= bracketReach {
+		for _, span := range spans {
+			was := lengths[span.close]
+			least := was + (bracketReach-trial+1)/2
+			if length, ok := t.spanLength(span.length, span.escaped, runs[span.open+1:span.close], t.earlier[:span.earlier], least); ok {
+				span.set(lengths, length)
+				return 2 * (length - was)
+			}
+		}
+		longest := -1
+		for index := from; index < to; index++ {
+			if !t.standingFence(index, spans) && runs[index].length >= bracketReach && (longest < 0 || runs[index].length > runs[longest].length) {
+				longest = index
+			}
+		}
+		if longest >= 0 {
+			t.pin(runs[longest].length)
+			return 0
+		}
+	}
+	grew := 0
+	for _, span := range spans {
+		if lengths[span.close] == span.length {
+			continue
+		}
+		was := lengths[span.close]
+		if length, ok := t.spanLength(span.length, span.escaped, runs[span.open+1:span.close], t.earlier[:span.earlier], span.length); ok && length == span.length {
+			span.set(lengths, length)
+			grew += 2 * (length - was)
+			continue
+		}
+		t.pin(span.length)
+		t.spanFences[span.length] = true
+	}
+	for index := from; index < to; index++ {
+		if !t.standingFence(index, spans) && lengths[index] != runs[index].length {
+			t.pin(runs[index].length)
+		}
+	}
+	return grew
+}
+
+// spansIn is the spans of t.spans whose fences are both among runs[from:to].
+func (t *runTrial) spansIn(from, to int) []trialSpan {
+	var spans []trialSpan
+	for _, span := range t.spans {
+		if span.open >= from && span.close < to {
+			spans = append(spans, span)
+		}
+	}
+	return spans
+}
+
+// standingFence reports whether runs[index] is a fence of one of spans.
+func (t *runTrial) standingFence(index int, spans []trialSpan) bool {
+	return slices.ContainsFunc(spans, func(span trialSpan) bool { return span.open == index || span.close == index })
+}
+
+// pin pins length for the run's next map, which the run is then searched under.
+func (t *runTrial) pin(length int) {
+	if !t.pins[length] {
+		t.pins[length] = true
+		t.repinned = true
+	}
 }
 
 // spanLength is the trial length of the fences of a span whose fences stand alone, length long,
 // the opening one after an escaped backtick where escaped says so, whose text holds text and after
-// earlier: the shortest at or above 4 (or length itself, up to 3) that equals the map's length of
-// each run among them as long as it, and of each earlier run one longer where escaped (which reads
-// as an opener of length and a run of length+1), and no other. It reports false where no length
-// keeps all of those.
-func (t *runTrial) spanLength(length int, escaped bool, text []trialRun, earlier map[int]int) (int, bool) {
+// earlier: the shortest at or above 4 and least (or length itself, up to 3) that equals the map's
+// length of each run among them as long as it, and of each earlier run one longer where escaped
+// (which reads as an opener of length and a run of length+1), and no other. It reports false where
+// no length keeps all of those.
+func (t *runTrial) spanLength(length int, escaped bool, text []trialRun, earlier []earlierRun, least int) (int, bool) {
 	forced := 0
 	force := func(trial int) bool {
 		if forced != 0 && forced != trial {
@@ -501,41 +675,56 @@ func (t *runTrial) spanLength(length int, escaped bool, text []trialRun, earlier
 		forced = trial
 		return true
 	}
-	avoid := map[int]bool{}
+	t.avoiding++
+	avoid := func(trial int) {
+		if trial >= len(t.avoided) {
+			t.avoided = append(t.avoided, make([]int, trial+1-len(t.avoided))...)
+		}
+		t.avoided[trial] = t.avoiding
+	}
+	avoided := func(trial int) bool {
+		return trial < len(t.avoided) && t.avoided[trial] == t.avoiding
+	}
 	for _, run := range text {
 		if trial := t.lengthOf(run.length); run.length == length {
 			if !force(trial) {
 				return 0, false
 			}
 		} else {
-			avoid[trial] = true
+			avoid(trial)
 		}
 	}
-	for earlierLength, trial := range earlier {
-		if earlierLength == length && !force(trial) {
+	for _, run := range earlier {
+		if run.length == length && !force(run.trial) {
 			return 0, false
 		}
-		if earlierLength != length {
-			avoid[trial] = true
+		if run.length != length {
+			avoid(run.trial)
 		}
-		if escaped && earlierLength == length+1 && !force(trial-1) {
+		if escaped && run.length == length+1 && !force(run.trial-1) {
 			return 0, false
 		}
-		if escaped && earlierLength != length+1 {
-			avoid[trial-1] = true
+		if escaped && run.length != length+1 {
+			avoid(run.trial - 1)
 		}
 	}
 	switch {
 	case length <= 3:
-		return length, (forced == 0 || forced == length) && !avoid[length]
+		return length, (forced == 0 || forced == length) && !avoided(length) && length >= least
 	case forced != 0:
-		return forced, forced >= 4 && !avoid[forced]
+		return forced, forced >= 4 && !avoided(forced) && forced >= least
 	}
-	trial := 4
-	for avoid[trial] {
+	trial := max(4, least)
+	for avoided(trial) {
 		trial++
 	}
 	return trial, true
+}
+
+// earlierRun is a run before a span that can open a code span and still be unpaired, by its true
+// length and its trial length (spanLengths).
+type earlierRun struct {
+	length, trial int
 }
 
 // trialMove is where a run a trial rewrote ends in the writing as it was written, and how far the

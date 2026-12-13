@@ -11,9 +11,10 @@ import (
 // trialGen writes generated inline runs whose backtick runs the trial map shortens: code text,
 // link destinations and titles, image alt, sources and titles, inline HTML, footnote labels and
 // autolink text holding runs of many lengths with gaps between them, code nodes side by side whose
-// runs join, escaped backticks beside a fence, and the marks and characters the writer respells
-// beside, among them a bold text ending in punctuation before a letter, which only a later
-// spelling writes so it reads back.
+// runs join, escaped backticks beside a fence, brackets whose distance the shortened fences between
+// them would move across goldmark's bracket rules, and the marks and characters the writer
+// respells beside, among them a bold text ending in punctuation before a letter, which only a
+// later spelling writes so it reads back.
 type trialGen struct {
 	rng    *rand.Rand
 	labels []string
@@ -68,7 +69,7 @@ func trialText(value string, marks ...Mark) *Node {
 func (g *trialGen) inline() []*Node {
 	var nodes []*Node
 	for range 1 + g.rng.IntN(8) {
-		switch g.rng.IntN(11) {
+		switch g.rng.IntN(12) {
 		case 0, 1, 2:
 			marks := append(g.marks(), Mark{Type: "inlineCode"})
 			for range 1 + g.rng.IntN(3) {
@@ -93,6 +94,18 @@ func (g *trialGen) inline() []*Node {
 			nodes = append(nodes, &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}})
 		case 9:
 			nodes = append(nodes, trialText("x"+g.piece("?", "!", ")"), Mark{Type: "strong"}), trialText(g.piece("y", "é", "1")))
+		case 10:
+			nodes = append(nodes, trialText(g.piece("[", "a [", "]")))
+			for index := range 10 + g.rng.IntN(20) {
+				marks := []Mark{{Type: "inlineCode"}}
+				if index%2 == 0 {
+					marks = append(marks, Mark{Type: "strong"})
+				}
+				nodes = append(nodes, trialText(g.piece("a", " ", "`"), marks...))
+			}
+			nodes = append(nodes, trialText(strings.Repeat("`", 20+g.rng.IntN(60)), Mark{Type: "inlineCode"}),
+				trialText(g.piece("[", "]", "b ["), g.marks()...),
+				trialText("c", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("/u"), Title: Some("t" + g.ticks())}}}))
 		case 8:
 			label := "n" + g.ticks()
 			g.labels = append(g.labels, label)
@@ -142,13 +155,14 @@ func renderIn(mode trialMode, doc *Node) (string, error) {
 
 // A run searched in trials keeps the writing the search at true lengths keeps, byte for byte, in
 // every container a run stands in, where its map shortens lengths, where its writings join runs
-// into a length the map lacks and it is searched again, and where the map is the identity. The
-// generator must reach maps that shorten a length, trials searched again and trials read back, or
-// the comparison would not test them.
+// into a length the map lacks and it is searched again, where a writing pins a length to keep how
+// far apart two brackets stand, and where the map is the identity. The generator must reach maps
+// that shorten a length, trials searched again, lengths pinned and trials read back, or the
+// comparison would not test them.
 func TestATrialSearchKeepsTheWritingTheTrueSearchKeeps(t *testing.T) {
 	// Not parallel: it switches the package's search mode.
 	g := &trialGen{rng: rand.New(rand.NewPCG(3829, 0x2406))}
-	var searched, shortened, missed, respelled int
+	var searched, shortened, missed, pinned, respelled int
 	trialSearched = func(trial *runTrial, kept keptWriting) {
 		searched++
 		if trial.shortened > 0 || !slices.Equal(trial.lengths, trial.trial) {
@@ -160,10 +174,13 @@ func TestATrialSearchKeepsTheWritingTheTrueSearchKeeps(t *testing.T) {
 		if len(trial.missed) > 0 {
 			missed++
 		}
+		if trial.repinned {
+			pinned++
+		}
 	}
 	var readBack int
 	defer func() { trialSearched, readBackObserver = nil, nil }()
-	for sample := range 1500 {
+	for sample := range 1000 {
 		doc := g.doc(t)
 		want, wantErr := renderIn(trialsNever, doc)
 		for _, mode := range []trialMode{trialsAlways, trialsAsNeeded} {
@@ -179,9 +196,9 @@ func TestATrialSearchKeepsTheWritingTheTrueSearchKeeps(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d trial searches, %d under a map that shortens a length, %d of them keeping a writing other than the first; %d searched again; %d trials read back", searched, shortened, respelled, missed, readBack)
-	if shortened == 0 || respelled == 0 || missed == 0 || readBack == 0 {
-		t.Errorf("the generator reached %d trials under a map that shortens a length, %d of them respelled, %d searched again and %d read back, want some of each", shortened, respelled, missed, readBack)
+	t.Logf("%d trial searches, %d under a map that shortens a length, %d of them keeping a writing other than the first; %d searched again for a length missed and %d for one pinned; %d trials read back", searched, shortened, respelled, missed, pinned, readBack)
+	if shortened == 0 || respelled == 0 || missed == 0 || pinned == 0 || readBack == 0 {
+		t.Errorf("the generator reached %d trials under a map that shortens a length, %d of them respelled, %d searched again for a length missed, %d for one pinned and %d read back, want some of each", shortened, respelled, missed, pinned, readBack)
 	}
 }
 

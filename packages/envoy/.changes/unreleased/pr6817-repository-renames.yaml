@@ -1,0 +1,24 @@
+kind: Removed
+body: |-
+  Dispatch no longer rewrites a renamed repository's old name to its new name. The boot runs no rename pass, and it logs no `dispatch: rewrote renamed repositories' old names` line. Dispatch reads no rename pair now. No read maps an old repository name to its new name, and no write stores the new name in place of the old name. Each of these uses a repository name as it is stored or given:
+  - `GET /api/v1/issues/resolve`.
+  - The issue URLs that a pull request's body cites.
+  - The attribution of pull requests.
+  - The external link that gives a merge-window pull request its issue when attribution names none.
+  - The key of a stored pull request head.
+  - The repository that the results read asks GitHub about.
+  - The check that a CI run's repository is its project's default repository, for a result a CI job writes and for Dispatch's read of a CI-results run.
+  - The repository that a check's `ci_repo` names, whose pull requests a check CI proves is read at.
+  - The write of an issue's repository and of its links.
+  - The write of a project's default repository.
+  - The write of the delivery settings' repositories.
+  - The write of an architecture source's repository.
+
+  The repository mapping table `repo_projects`, with its rows, and its index `events_repo_project` stay in the schema, and no code reads or writes them. This release adds no migration. dispatch://INFRA-8501 drops the table and the index in a later release. Each project's `default_repo` and the stored `settings.repo_project.updated` events stay as they are.
+
+  A rollback to the release before this one needs no restore of data: that release finds the table as it left it, and its boot runs the rename pass again.
+
+  The listener's `ENVOY_GITHUB_REPOSITORY_RENAMES` does not change. For each pair, the listener publishes each GitHub event of the current repository a second time, under the former name. This copy goes to the sessions that subscribed under the former name. Dispatch does not read these pairs. Its GitHub intake ignores the copy, because the copy's subject names a repository other than the one its payload names. Dispatch stores each event under the repository that its payload names, which is the name GitHub uses now. A stored row or a write that names the former name keeps it, so Dispatch reads the former name and the current name as two repositories.
+time: 2026-12-02T10:16:32.000000000Z
+custom:
+  Issue: pr6817

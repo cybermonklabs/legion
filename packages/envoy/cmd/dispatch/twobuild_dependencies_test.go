@@ -21,7 +21,7 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 	previous.createProject(t, project, "Two-build dependencies")
 	target, _ := previous.createIssueIn(t, project, "The dependency target", "The work to finish first.")
 	want := []string{target}
-	cli := currentCLI(t)
+	cli := builds.currentCLI(t)
 
 	requireDependency := func(t *testing.T, answerer, issue string, answer []byte) {
 		t.Helper()

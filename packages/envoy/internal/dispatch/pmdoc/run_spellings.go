@@ -82,10 +82,20 @@ import (
 // is read whole only where every group reads back under inlineMarkdown, and a group whose bytes an
 // earlier writing wrote is not read again.
 //
-// Last, where no writing reads back under inlineMarkdown, the run is written in a spelling for each
-// of its segments, each chosen as the search would choose it for that segment alone
-// (spellBySegment), and kept where that reads back under inlineMarkdown. Where it does not, or the
-// run holds no space it can be cut at, the first writing is kept.
+// Next, where no writing reads back under inlineMarkdown, the run is written in a spelling for
+// each of its segments, each chosen as the search would choose it for that segment alone
+// (spellBySegment), and kept where that reads back under inlineMarkdown.
+//
+// Last, where none of those reads back under inlineMarkdown and the first writing wrote a strong
+// or emphasis mark whose whole span holds spaces or tabs alone with `__` or `_` beside a `*` run
+// (chooseDelimiters), the run is written again with every such mark written with `*`
+// (starredSpaces): first that writing alone, then runSpellings, lastResorts and finalResorts of
+// the needs it has, each searched as above. An underscore run right before or after an asterisk
+// run lets that run open and close in micromark's reading, so the rule of three can refuse a pair
+// the asterisk run needs: `_&#32;_***d****!*` leaves the `**` the fused `****` has left after
+// the bold as text. The underscores are given up only where no writing with them reads back, so
+// a run that reads back with them keeps its bytes. Where nothing reads back, the first writing
+// is kept.
 //
 // A run whose search writes a fence longer than trialFenceFloor is searched again in trials, and
 // the writing it keeps is written at its true lengths (runTrial). The writings a search makes are
@@ -128,14 +138,15 @@ func (r *renderer) searchBeforeTrials(nodes []*Node, prefix string, context inli
 }
 
 // searchInTrials searches the run in trials and writes the writing kept at its true lengths,
-// bounded by limit. A trial whose writings join runs into a length its map lacks is searched again
-// under a map that holds them, and after runTrialAttempts maps the run is searched at its true
-// lengths.
+// bounded by limit. A trial whose writings join runs into a length its map lacks, or pin a length
+// to keep a distance between brackets (keepBrackets), is searched again under a map that holds
+// them, and after runTrialAttempts maps the run is searched at its true lengths.
 func (r *renderer) searchInTrials(nodes []*Node, prefix string, context inlineContext, limit int) {
 	from := r.b.Len()
 	var missed []int
+	pins, spanFences := map[int]bool{}, map[int]bool{}
 	for range runTrialAttempts {
-		trial := newRunTrial(nodes, context.tableCell, missed)
+		trial := newRunTrial(nodes, context.tableCell, missed, pins, spanFences)
 		r.trial = trial
 		kept := r.searchSpellings(nodes, prefix, context)
 		r.trial = nil
@@ -143,7 +154,7 @@ func (r *renderer) searchInTrials(nodes []*Node, prefix string, context inlineCo
 			trialSearched(trial, kept)
 		}
 		r.b.Truncate(from)
-		if len(trial.missed) == 0 {
+		if len(trial.missed) == 0 && !trial.repinned {
 			r.byteLimit = limit
 			r.writeKept(nodes, prefix, context, kept)
 			return
@@ -257,9 +268,36 @@ func (r *renderer) searchSpellings(nodes []*Node, prefix string, context inlineC
 			return keptWriting{spelling: bySegment[0], segments: segments, segmentSpellings: bySegment}
 		}
 	}
+	if firstReads == 0 {
+		r.b.Truncate(from)
+		starred := runSpelling{starredSpaces: true}
+		starredFused := r.writeInlineRun(nodes, prefix, context, starred)
+		// The writing differs from the first only where that one wrote underscores.
+		if r.err == nil && string(r.b.Bytes()[from:]) != written {
+			starredNeeds := runNeedsOf(nodes, context, starredFused, r.misflanked(from))
+			// This search reads each writing whole, as a run's with no cut: segments.read records
+			// what each group read back as for spellBySegment, which has run, and nothing after
+			// this writes the run by segments.
+			segments = nil
+			starredSpellings := starSpaces(runSpellings(starredNeeds))
+			if keepsDeeper(append([]runSpelling{starred}, starredSpellings...)) ||
+				keepsDeeper(starSpaces(lastResorts(starredNeeds, starredSpellings))) ||
+				keepsDeeper(starSpaces(finalResorts(starredNeeds, nestsMarks(nodes)))) {
+				return kept
+			}
+		}
+	}
 	r.b.Truncate(from)
 	r.writeText(written)
 	return keptWriting{}
+}
+
+// starSpaces is spellings, a list built for one search, each with starredSpaces set.
+func starSpaces(spellings []runSpelling) []runSpelling {
+	for index := range spellings {
+		spellings[index].starredSpaces = true
+	}
+	return spellings
 }
 
 // runNeeds is what a run's first writing and its text call for beyond the escape rules, each a
@@ -344,7 +382,9 @@ const readBackReaderCount = 3
 // character reference, the writing kept though it fuses (flankingFused), whether every letter or
 // digit beside a delimiter run a mark writes is one (flankingAll), and whether each code span's
 // fence and padding are sized to its own text (codeAlone, openInlineMark); finalResorts sets the
-// last three.
+// last three. starredSpaces writes each strong or emphasis mark whose whole span holds spaces or
+// tabs alone with `*`, as every other such mark, where the run would write it with `__` or `_`
+// beside a `*` run (chooseDelimiters); only inlineWithEscapes' last search sets it.
 type runSpelling struct {
 	escapes                               delimiterEscapes
 	angleURLs, schemeColons, wwwDots, ats bool
@@ -354,6 +394,7 @@ type runSpelling struct {
 	bareEmails                            bool
 	pairBackslash, tildeBackslash         bool
 	flankingFused, flankingAll, codeAlone bool
+	starredSpaces                         bool
 }
 
 // discardsFused reports whether a writing in s that fused a delimiter run is thrown away: a
@@ -547,7 +588,7 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 // is ordered with next as the marks written open before it, so next is ordered first, and each
 // order moves a code span's mark innermost itself (codeInnermost), since the ordering after it
 // reads its result that way.
-func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
+func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling, reach *markReach) ([]Mark, []Mark) {
 	var following []Mark
 	if index+1 < len(nodes) {
 		following = spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling)
@@ -563,9 +604,9 @@ func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwB
 			following = keepingOpen(next, following, after)
 		}
 	case marksByReach:
-		next = byReach(active, next, nodes, index, escapePipes, wwwBare, spelling)
+		next = byReach(active, next, index, reach)
 		if index+1 < len(nodes) {
-			following = byReach(next, following, nodes, index+1, escapePipes, wwwBare, spelling)
+			following = byReach(next, following, index+1, reach)
 		}
 	case marksReopened:
 		next = reopening(active, next)
@@ -607,34 +648,76 @@ func sharedOpenMarks(active, marks []Mark) int {
 // active, the marks written open before it, from the outermost, whose every mark it carries comes
 // first, as active holds them; then its other marks, the one carried over the most texts in a row
 // outermost, ties in their written order; and a code span's mark innermost (codeInnermost).
-func byReach(active, marks []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
+func byReach(active, marks []Mark, index int, reach *markReach) []Mark {
 	kept := sharedOpenMarks(active, marks)
 	ordered := append(make([]Mark, 0, len(marks)), active[:kept]...)
-	type reach struct {
+	type carried struct {
 		mark  Mark
 		texts int
 	}
-	rest := make([]reach, 0, len(marks))
+	rest := make([]carried, 0, len(marks))
 	for _, mark := range marks {
 		if !containsSameMark(active[:kept], mark) {
-			rest = append(rest, reach{mark: mark, texts: 1})
+			rest = append(rest, carried{mark: mark, texts: 1 + reach.texts(index+1, mark)})
 		}
 	}
-	for texts, reaching := 1, len(rest); reaching > 0 && index+texts < len(nodes); texts++ {
-		later := spelledMarks(nodes[index+texts], escapePipes, wwwBare, spelling)
-		reaching = 0
-		for at := range rest {
-			if rest[at].texts == texts && containsSameMark(later, rest[at].mark) {
-				rest[at].texts++
-				reaching++
-			}
-		}
-	}
-	slices.SortStableFunc(rest, func(a, b reach) int { return cmp.Compare(b.texts, a.texts) })
-	for _, carried := range rest {
-		ordered = append(ordered, carried.mark)
+	slices.SortStableFunc(rest, func(a, b carried) int { return cmp.Compare(b.texts, a.texts) })
+	for _, mark := range rest {
+		ordered = append(ordered, mark.mark)
 	}
 	return codeInnermost(ordered)
+}
+
+// markReach counts, for byReach in one writing of a run, how many texts in a row carry each mark,
+// as the writing spells the texts' marks (spelledMarks). Each count is made once and kept, so a
+// mark carried over N texts is counted in N steps for the whole writing, not N at each text.
+type markReach struct {
+	nodes                []*Node
+	escapePipes, wwwBare bool
+	spelling             runSpelling
+	// marks is each node's spelled marks once read (spelled), and reach how many texts in a row
+	// from that node on carry each of them, 0 until counted.
+	marks [][]Mark
+	read  []bool
+	reach [][]int
+	path  [][2]int
+}
+
+func newMarkReach(nodes []*Node, escapePipes, wwwBare bool, spelling runSpelling) *markReach {
+	return &markReach{nodes: nodes, escapePipes: escapePipes, wwwBare: wwwBare, spelling: spelling,
+		marks: make([][]Mark, len(nodes)), read: make([]bool, len(nodes)), reach: make([][]int, len(nodes))}
+}
+
+func (m *markReach) spelled(index int) []Mark {
+	if !m.read[index] {
+		m.marks[index] = spelledMarks(m.nodes[index], m.escapePipes, m.wwwBare, m.spelling)
+		m.reach[index] = make([]int, len(m.marks[index]))
+		m.read[index] = true
+	}
+	return m.marks[index]
+}
+
+// texts is how many texts in a row from nodes[from] on carry mark, 0 where nodes[from] does not or
+// from is past the run.
+func (m *markReach) texts(from int, mark Mark) int {
+	count := 0
+	m.path = m.path[:0]
+	for index := from; index < len(m.nodes); index++ {
+		at := slices.IndexFunc(m.spelled(index), func(other Mark) bool { return sameMark(other, mark) })
+		if at < 0 {
+			break
+		}
+		if known := m.reach[index][at]; known > 0 {
+			count = known
+			break
+		}
+		m.path = append(m.path, [2]int{index, at})
+	}
+	for step := len(m.path) - 1; step >= 0; step-- {
+		count++
+		m.reach[m.path[step][0]][m.path[step][1]] = count
+	}
+	return count
 }
 
 // reopening orders marks, the marks a text is written under, so that none of active, the marks
