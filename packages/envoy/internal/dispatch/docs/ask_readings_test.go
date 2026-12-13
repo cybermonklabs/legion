@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -86,6 +87,232 @@ func TestAReadingInAnAskWithNoAnswerIsRefused(t *testing.T) {
 	answerBlockAs(t, service, artifactID, "ship", "alice", []string{"Ship"})
 	if _, err := joinedReplaceText(service, artifactID, shipAskWithReading("ship"), actor); err != nil {
 		t.Fatalf("a new version holding a reading in the answered ask = %v, want it taken", err)
+	}
+}
+
+func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
+	t.Parallel()
+	for _, path := range []struct {
+		name    string
+		guarded bool
+		table   bool
+	}{
+		{name: "unguarded"},
+		{name: "guarded", guarded: true},
+		{name: "guarded_table_prevalidation", guarded: true, table: true},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			for _, answered := range []bool{false, true} {
+				name := "unanswered"
+				if answered {
+					name = "answered"
+				}
+				t.Run(name, func(t *testing.T) {
+					service, artifactID := seedIndexedShipAsk(t, "a2")
+					actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+					const freeAsk = ":::ask{#a2 urgency=\"med\" multiple=\"false\"}\nShould we ship?\n:::\n"
+					markdown := freeAsk
+					if path.table {
+						markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
+					}
+					if _, err := joinedReplaceText(service, artifactID, markdown, actor); err != nil {
+						t.Fatalf("prepare the free-text ask: %v", err)
+					}
+					settleCurrentGeneration(t, service, artifactID)
+					editLiveTree(t, service, artifactID, appendToAsk(readingNode()))
+					settleCurrentGeneration(t, service, artifactID)
+					if ask := blockAskOn(t, service, artifactID, "a2"); ask.State != asks.StateOpen || ask.Answer != nil {
+						t.Fatalf("the browser fixture's ask = %+v, want open with no answer", ask)
+					}
+					ask := firstAsk(liveTree(t, service, artifactID))
+					if readings := closingReadings(ask); !slices.Equal(readings, []askReading{{ask: "a2", reading: "r1", kind: "reading"}}) {
+						t.Fatalf("the browser fixture's closing readings = %+v, want r1", readings)
+					}
+					if answered {
+						person := model.Actor{Kind: "user", ID: "alice"}
+						at, words := time.Now().UTC(), "Ship on Friday."
+						change := asks.Answered(model.AskAnswer{User: person.ID, Text: &words, At: at})
+						change.Who, change.At = person, at
+						settleAskAs(t, service, artifactID, "a2", blockAskOn(t, service, artifactID, "a2").ID, person, change)
+						settleCurrentGeneration(t, service, artifactID)
+					}
+					beforeTree := liveTree(t, service, artifactID)
+					before, err := renderTree(beforeTree)
+					if err != nil {
+						t.Fatal(err)
+					}
+					beforeAsk := blockAskOn(t, service, artifactID, "a2")
+					requireUnchanged := func(t *testing.T) {
+						t.Helper()
+						if after := liveTree(t, service, artifactID); !after.Equal(beforeTree) {
+							got, err := renderTree(after)
+							t.Fatalf("a refused batch changed the document from %q to %q (%v)", before, got, err)
+						}
+						if after := blockAskOn(t, service, artifactID, "a2"); !reflect.DeepEqual(after, beforeAsk) {
+							t.Fatalf("a refused batch changed the ask from %+v to %+v", beforeAsk, after)
+						}
+					}
+					const tentative = "Tentative batch context."
+					ops := []model.EditOp{{Op: "insert", After: "end", Markdown: tentative}}
+					if path.table {
+						if beforeTree.Children[0].Type != "table" {
+							t.Fatal("the table prevalidation fixture has no leading table")
+						}
+						ops = append(ops, model.EditOp{Op: "delete_row", Block: beforeTree.Children[0].ID(), Index: []byte("1")})
+					}
+					const fragment = "More context.\n\n:::reading{#r9}\nThe agent reads it as Friday.\n:::"
+					index := len(ops)
+					ops = append(ops, model.EditOp{Op: "insert", After: "block:r1", Markdown: fragment})
+					var precondition *model.EditPrecondition
+					if path.guarded {
+						precondition = liveDocumentToken(t, service, artifactID)
+					}
+					_, err = joinedApplyOps(service, artifactID, ops, actor, precondition)
+					var refusal *ErrInsertDoesNotFit
+					if !errors.As(err, &refusal) {
+						t.Fatalf("the first edit = %T %v, want the placement refusal", err, err)
+					}
+					if refusal.operation == nil || *refusal.operation != index || refusal.Op != "insert" ||
+						refusal.Field != "after" || refusal.Anchor != "block:r1" || refusal.ReadingID != "r1" {
+						t.Fatalf("the placement refusal = %+v, want insert after r1 at operation %d", refusal, index)
+					}
+					if !strings.Contains(err.Error(), fmt.Sprintf("operation %d:", index)) {
+						t.Fatalf("the emitted refusal lost operation %d: %v", index, err)
+					}
+					if refusal.aheadTree != nil {
+						t.Fatal("the returned placement refusal retains its candidate tree")
+					}
+					requireUnchanged(t)
+					const retryAnchor = `(before: "block:r1")`
+					if answered {
+						if refusal.AheadRefused != nil || !strings.Contains(err.Error(), retryAnchor) {
+							t.Fatalf("the answered ask lost its admitted retry: %v", err)
+						}
+					} else {
+						var admission *ErrInvalidAskBlock
+						if !errors.As(refusal.AheadRefused, &admission) {
+							t.Fatalf("the retry's refusal = %T %v, want the ask admission refusal", refusal.AheadRefused, refusal.AheadRefused)
+						}
+						if strings.Contains(err.Error(), retryAnchor) || !strings.Contains(err.Error(), admission.Error()) {
+							t.Fatalf("the emitted refusal recommends a rejected retry or omits its cause: %v", err)
+						}
+					}
+					retry := slices.Clone(ops)
+					retry[index].After, retry[index].Before = "", "block:"+refusal.ReadingID
+					_, err = joinedApplyOps(service, artifactID, retry, actor, precondition)
+					if !answered {
+						var admission *ErrInvalidAskBlock
+						if !errors.As(err, &admission) {
+							t.Fatalf("the direct before-reading write = %T %v, want the final admission guard's refusal", err, err)
+						}
+						requireUnchanged(t)
+					} else {
+						if err != nil {
+							t.Fatalf("the identical batch on the offered anchor was refused: %v", err)
+						}
+						afterTree, err := service.storedTree(context.Background(), artifactID)
+						if err != nil {
+							t.Fatalf("read the admitted batch from the store: %v", err)
+						}
+						after, err := renderTree(afterTree)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if !strings.Contains(after, tentative) || !strings.Contains(after, "More context.") ||
+							!strings.Contains(after, "The agent reads it as Friday.") ||
+							!slices.Equal(closingReadings(firstAsk(afterTree)), []askReading{
+								{ask: "a2", reading: "r9", kind: "reading"},
+								{ask: "a2", reading: "r1", kind: "reading"},
+							}) {
+							t.Fatalf("the admitted batch did not store its paragraph and reading: %q", after)
+						}
+						if path.table && strings.Contains(after, "| delete ") {
+							t.Fatalf("the admitted full batch did not delete its table row: %q", after)
+						}
+					}
+					if !path.guarded && !answered {
+						t.Run("read_error", func(t *testing.T) {
+							_, placementErr := applyBatch(newBatchTree(beforeTree), ops, nil, "")
+							var placement *ErrInsertDoesNotFit
+							if !errors.As(placementErr, &placement) || placement.aheadTree == nil {
+								t.Fatalf("prepare a retry candidate: %v", placementErr)
+							}
+							ctx := context.Background()
+							tx, err := service.store.Pool.Begin(ctx)
+							if err != nil {
+								t.Fatal(err)
+							}
+							if err := tx.Rollback(ctx); err != nil {
+								t.Fatal(err)
+							}
+							err = qualifyReadingRetry(ctx, tx, artifactID, beforeTree, placementErr)
+							var admission *ErrInvalidAskBlock
+							var refused *ErrInsertDoesNotFit
+							if !errors.Is(err, pgx.ErrTxClosed) || errors.As(err, &admission) || errors.As(err, &refused) {
+								t.Fatalf("the candidate's failed admission read = %T %v, want the transaction read error", err, err)
+							}
+							if placement.aheadTree != nil {
+								t.Fatal("a failed admission read retained the candidate tree")
+							}
+						})
+					}
+					if !answered {
+						t.Run("nested_ask_reading", func(t *testing.T) {
+							const decision = "::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#r7}\nThe agent reads it as Friday.\n:::\n::::"
+							if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: decision}}, actor, nil); err != nil {
+								t.Fatalf("prepare a decision holding a reading: %v", err)
+							}
+							beforeNested := liveTree(t, service, artifactID)
+							const nestedAsk = "::::ask{#nested urgency=\"med\" multiple=\"false\"}\nWhat happens next?\n\n:::reading{#r9}\nThe agent reads the next step.\n:::\n::::"
+							nestedOps := slices.Clone(ops)
+							nestedOps[index].After, nestedOps[index].Markdown = "block:r7", nestedAsk
+							if path.guarded {
+								precondition = liveDocumentToken(t, service, artifactID)
+							}
+							_, err := joinedApplyOps(service, artifactID, nestedOps, actor, precondition)
+							var placement *ErrInsertDoesNotFit
+							if !errors.As(err, &placement) || placement.operation == nil || *placement.operation != index ||
+								placement.ReadingID != "r7" || placement.HolderID != "d1" || placement.StandsInside != "" {
+								t.Fatalf("the nested ask's placement refusal = %T %v, want operation %d in d1 without a parent-only block", err, err, index)
+							}
+							var admission *ErrInvalidAskBlock
+							if !errors.As(placement.AheadRefused, &admission) {
+								t.Fatalf("the nested ask's retry refusal = %T %v, want the admission cause", placement.AheadRefused, placement.AheadRefused)
+							}
+							if strings.Contains(err.Error(), `(before: "block:r7")`) ||
+								strings.Contains(err.Error(), `(after: "block:d1")`) || !strings.Contains(err.Error(), admission.Error()) {
+								t.Fatalf("the emitted refusal offers an anchor the nested ask's admission cause also rejects: %v", err)
+							}
+							requireNestedUnchanged := func() {
+								t.Helper()
+								if !liveTree(t, service, artifactID).Equal(beforeNested) {
+									t.Fatal("the refused nested ask batch changed the document")
+								}
+								if after := blockAskOn(t, service, artifactID, "a2"); !reflect.DeepEqual(after, beforeAsk) {
+									t.Fatalf("the refused nested ask batch changed the original ask from %+v to %+v", beforeAsk, after)
+								}
+								if count := asksOn(t, service, artifactID); count != 1 {
+									t.Fatalf("the refused nested ask batch left %d asks, want only the original ask", count)
+								}
+							}
+							requireNestedUnchanged()
+							for _, anchor := range []struct{ before, after string }{
+								{before: "block:r7"},
+								{after: "block:d1"},
+							} {
+								retry := slices.Clone(nestedOps)
+								retry[index].Before, retry[index].After = anchor.before, anchor.after
+								_, err := joinedApplyOps(service, artifactID, retry, actor, precondition)
+								if !errors.As(err, &admission) {
+									t.Fatalf("the nested ask batch at %+v = %T %v, want admission refusal", anchor, err, err)
+								}
+								requireNestedUnchanged()
+							}
+						})
+					}
+				})
+			}
+		})
 	}
 }
 

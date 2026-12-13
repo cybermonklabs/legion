@@ -421,7 +421,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		return mutate(fork, before, func(inner func(*crdt.Transaction)) { fork.Transact(inner) })
 	})
 	if mutateErr != nil {
-		return joinedSchemaError(mutateErr, start)
+		return joinedSchemaError(qualifyReadingRetry(ctx, op.tx, artifactID, before.Node(), mutateErr), start)
 	}
 	// A write whose transactions changed nothing made no update and writes nothing. Appended, an
 	// empty update would refresh the anchors and mark the document owing a settlement again
@@ -533,6 +533,27 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		mergeInto(&op.write.addedAskBlockIDs, added)
 	}
 	return nil
+}
+
+// A retry that fits the tree can still introduce a reading whose ask holds no answer. The tree
+// is needed only for that admission check, not for the refusal the caller keeps.
+func qualifyReadingRetry(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, err error) error {
+	var refusal *ErrInsertDoesNotFit
+	if !errors.As(err, &refusal) || refusal.aheadTree == nil {
+		return err
+	}
+	candidate := refusal.aheadTree
+	refusal.aheadTree = nil
+	admissionErr := refuseReadingsWithoutAnswers(ctx, tx, artifactID, candidate, before)
+	if admissionErr == nil {
+		return err
+	}
+	var invalid *ErrInvalidAskBlock
+	if !errors.As(admissionErr, &invalid) {
+		return admissionErr
+	}
+	refusal.AheadRefused = admissionErr
+	return refusal
 }
 
 // excusedBlocksLogged is how many lines one write logs for the blocks its stored-text check
@@ -2196,7 +2217,12 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID stri
 	if err != nil {
 		return nil, err
 	}
-	return s.prevalidateOperations(ctx, artifactID, tree, ops)
+	snapshots, err := s.prevalidateOperations(ctx, artifactID, tree, ops)
+	if err != nil {
+		tx, _ := txFromContext(ctx)
+		return nil, qualifyReadingRetry(ctx, tx, artifactID, tree, err)
+	}
+	return snapshots, nil
 }
 
 // prevalidationTree is the tree a conditional edit's table check reads. The check waits on rows

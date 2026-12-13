@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch's INSERT_DOES_NOT_FIT refusal no longer suggests retrying an insert or move before
+  an ask's readings when that retry would introduce a reading in an ask with no answer. The
+  refusal keeps the placement error and operation index, explains why the retry is refused,
+  and omits other anchors that the same admission cause would also reject.
+  An answered ask keeps the same retry advice.
+time: 2026-12-13T03:37:20Z
+custom:
+  Issue: pr9300

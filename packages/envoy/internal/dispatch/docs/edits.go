@@ -576,6 +576,9 @@ type ErrInsertDoesNotFit struct {
 	// writes it ahead of the readings (aheadOfReadings), such as an ask over its length limit
 	// there. The refusal names that anchor only where AheadRefused is nil.
 	AheadRefused error
+	// The store must admit the retry before its anchor can be offered. Only a trial that passes
+	// the tree checks retains its result, until the service qualifies the refusal.
+	aheadTree *pmdoc.Node
 	// StandsInside is the type of a block of the markdown that stands only inside the block it
 	// lands in, after that block's content (pmdoc.AdmitsAfterContent): a reading of a decision or
 	// an ask. The refusal names no anchor outside that block where it is set.
@@ -610,7 +613,10 @@ func (e *ErrInsertDoesNotFit) Error() string {
 		}
 	case e.ReadingType != "":
 		fix = fmt.Sprintf("ahead of them, %v", e.AheadRefused)
-		if e.StandsInside == "" {
+		var admission *ErrInvalidAskBlock
+		// Without a parent-only block, anchoring outside preserves the ask/reading pairs, so a
+		// store admission denial rules out that anchor too.
+		if e.StandsInside == "" && !errors.As(e.AheadRefused, &admission) {
 			fix += "; " + itself
 		}
 	case e.OuterType != "":
@@ -658,7 +664,7 @@ func insertDoesNotFit(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, fragme
 		StandsInside: standsInside(holder, fragment),
 	}
 	if refusal.ReadingID != "" {
-		refusal.AheadRefused = aheadOfReadings(valid, refusal.ReadingID, func(target pmdoc.Range) (*pmdoc.Node, error) {
+		refusal.aheadTree, refusal.AheadRefused = aheadOfReadings(valid, refusal.ReadingID, func(target pmdoc.Range) (*pmdoc.Node, error) {
 			ahead, err := valid.BlockBoundary(target, false)
 			if err != nil {
 				return nil, err
@@ -669,21 +675,22 @@ func insertDoesNotFit(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, fragme
 	return refusal
 }
 
-// aheadOfReadings is why the edit a refusal of it would send on the anchor before readingID, the
-// first of the readings a block closes with (pmdoc.RuleBreak), is refused there: by write, the
-// edit's own write on that reading's range over valid with every check that write runs, or by the
-// ask check the route runs over the tree that write leaves (validateEditedAskBlocks), which holds
-// an ask to its length limit. It is nil where both take it.
-func aheadOfReadings(valid pmdoc.ValidDocument, readingID string, write func(target pmdoc.Range) (*pmdoc.Node, error)) error {
+// aheadOfReadings tries the edit on the first reading a block closes with, through its own write
+// and the ask check the route runs. The service needs the successful tree to check whether the
+// store would admit the retry too.
+func aheadOfReadings(valid pmdoc.ValidDocument, readingID string, write func(target pmdoc.Range) (*pmdoc.Node, error)) (*pmdoc.Node, error) {
 	target, err := valid.BlockRange(readingID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	out, err := write(target)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return validateEditedAskBlocks(valid.Node(), out)
+	if err := validateEditedAskBlocks(valid.Node(), out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // standsInside is the type of the first of fragment's blocks that stands only inside holder, the
@@ -2557,7 +2564,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 				Op: "move", Field: field, Anchor: anchor, RuleBreak: doesNotFit.RuleBreak, OuterBlock: doesNotFit.OuterBlock,
 			}
 			if refusal.ReadingID != "" {
-				refusal.AheadRefused = aheadOfReadings(valid, refusal.ReadingID, func(target pmdoc.Range) (*pmdoc.Node, error) {
+				refusal.aheadTree, refusal.AheadRefused = aheadOfReadings(valid, refusal.ReadingID, func(target pmdoc.Range) (*pmdoc.Node, error) {
 					return valid.MoveBlock(op.Block, target, false)
 				})
 			}
