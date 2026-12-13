@@ -275,15 +275,18 @@ func (p *liveProof) publishMergeOf(number int, issue, head, base string) string 
 // livePullRequestEvent is one GitHub event of a pull request as a live proof publishes it: its
 // action, the pull request numbered number from issue's branch into base, titled title, at head,
 // GitHub's clock of it (updated), for a "closed" event that merged it, the merge commit (merge, ""
-// for any other event), and, for a synchronize made by a named account, that account (sender) and
-// the head the move left (before), both "" for an event that names no sender, as Envoy's relay
-// named none before it relayed one.
+// for any other event) and GitHub's merged_at of that merge, which the daemon's merge snapshot
+// keeps as the time a close waits since (mergedAt, zero for an event that carries none), and, for
+// a synchronize made by a named account, that account (sender) and the head the move left
+// (before), both "" for an event that names no sender, as Envoy's relay named none before it
+// relayed one.
 type livePullRequestEvent struct {
 	action                   string
 	number                   int
 	issue, head, base, title string
 	updated                  time.Time
 	merge                    string
+	mergedAt                 time.Time
 	before, sender           string
 }
 
@@ -301,6 +304,9 @@ func (p *liveProof) publishPullRequest(event livePullRequestEvent, eventID strin
 	}
 	if event.merge != "" {
 		fields["merged"], fields["merge_commit_sha"] = "true", event.merge
+	}
+	if !event.mergedAt.IsZero() {
+		fields["merged_at"] = event.mergedAt.Format(time.RFC3339)
 	}
 	if event.sender != "" {
 		fields["before"], fields["sender"] = event.before, event.sender
