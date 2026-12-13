@@ -3,18 +3,18 @@
 package wirerecord
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/consumernames"
 )
 
 // StoreSnapshot is a read of every stream of a store and of every durable consumer of each, each
@@ -23,41 +23,24 @@ type StoreSnapshot struct {
 	Streams []StreamSnapshot `json:"streams"`
 }
 
-// StreamSnapshot is one stream's identity and the durables on it: the fields CompareSnapshots
-// compares, and the stream's whole info as JetStream answered it (Info), its config among it.
+// StreamSnapshot retains the complete server response beside the durable consumer responses.
 type StreamSnapshot struct {
-	Name string `json:"name"`
-	// ID is the identity the stream's metadata names (consumernames.StreamIdentityMetadataKey,
-	// which internal/bus's StreamIDMetadataKey is), empty where it names none.
-	ID        string             `json:"id"`
-	Created   time.Time          `json:"created"`
-	Subjects  []string           `json:"subjects"`
-	FirstSeq  uint64             `json:"first_seq"`
-	LastSeq   uint64             `json:"last_seq"`
-	Config    json.RawMessage    `json:"config"`
+	Name      string             `json:"name"`
 	Info      json.RawMessage    `json:"info"`
 	Consumers []ConsumerSnapshot `json:"consumers"`
 }
 
-// ConsumerSnapshot is one durable consumer's settings and position, with its whole info as
-// JetStream answered it (Info). An ephemeral consumer, whose config names no durable, is no part of
-// a snapshot: it has a name of its own each time a program makes it, and goes with the program.
+// ConsumerSnapshot is one durable consumer as JetStream answered for it (Info: its config, the
+// deliver subject among it, its creation time, its delivered position, ack floor and pending
+// count). An ephemeral consumer, whose config names no durable, is no part of a snapshot: it has a
+// name of its own each time a program makes it, and goes with the program.
 type ConsumerSnapshot struct {
-	Name          string   `json:"name"`
-	Filters       []string `json:"filters"`
-	AckPolicy     string   `json:"ack_policy"`
-	DeliverPolicy string   `json:"deliver_policy"`
-	// Delivered is the stream sequence the consumer has delivered through, AckFloor the one every
-	// message up to which is acknowledged, and Pending how many messages of its filters it has
-	// still to deliver.
-	Delivered uint64          `json:"delivered"`
-	AckFloor  uint64          `json:"ack_floor"`
-	Pending   uint64          `json:"pending"`
-	Config    json.RawMessage `json:"config"`
-	Info      json.RawMessage `json:"info"`
+	Name string          `json:"name"`
+	Info json.RawMessage `json:"info"`
 }
 
-// Snapshot reads every stream of the account conn reaches and every durable consumer of each.
+// Snapshot reads every stream of the account conn reaches
+// and every durable consumer of each.
 func Snapshot(ctx context.Context, conn *natsgo.Conn) (StoreSnapshot, error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
@@ -79,16 +62,8 @@ func Snapshot(ctx context.Context, conn *natsgo.Conn) (StoreSnapshot, error) {
 			return StoreSnapshot{}, fmt.Errorf("read the stream %s: %w", name, err)
 		}
 		info := stream.CachedInfo()
-		read := StreamSnapshot{
-			Name:      name,
-			ID:        info.Config.Metadata[consumernames.StreamIdentityMetadataKey],
-			Created:   info.Created,
-			Subjects:  slices.Clone(info.Config.Subjects),
-			FirstSeq:  info.State.FirstSeq,
-			LastSeq:   info.State.LastSeq,
-			Consumers: []ConsumerSnapshot{},
-		}
-		if read.Config, read.Info, err = encoded(info.Config, info); err != nil {
+		read := StreamSnapshot{Name: name, Consumers: []ConsumerSnapshot{}}
+		if read.Info, err = json.Marshal(info); err != nil {
 			return StoreSnapshot{}, fmt.Errorf("write the info of %s: %w", name, err)
 		}
 		consumers := stream.ListConsumers(ctx)
@@ -96,20 +71,8 @@ func Snapshot(ctx context.Context, conn *natsgo.Conn) (StoreSnapshot, error) {
 			if consumer.Config.Durable == "" {
 				continue
 			}
-			filters := slices.Clone(consumer.Config.FilterSubjects)
-			if consumer.Config.FilterSubject != "" {
-				filters = append([]string{consumer.Config.FilterSubject}, filters...)
-			}
-			durable := ConsumerSnapshot{
-				Name:          consumer.Name,
-				Filters:       filters,
-				AckPolicy:     consumer.Config.AckPolicy.String(),
-				DeliverPolicy: consumer.Config.DeliverPolicy.String(),
-				Delivered:     consumer.Delivered.Stream,
-				AckFloor:      consumer.AckFloor.Stream,
-				Pending:       consumer.NumPending,
-			}
-			if durable.Config, durable.Info, err = encoded(consumer.Config, consumer); err != nil {
+			durable := ConsumerSnapshot{Name: consumer.Name}
+			if durable.Info, err = json.Marshal(consumer); err != nil {
 				return StoreSnapshot{}, fmt.Errorf("write the info of %s/%s: %w", name, consumer.Name, err)
 			}
 			read.Consumers = append(read.Consumers, durable)
@@ -123,134 +86,317 @@ func Snapshot(ctx context.Context, conn *natsgo.Conn) (StoreSnapshot, error) {
 	return snapshot, nil
 }
 
-// encoded is config and info written as JSON.
-func encoded(config, info any) (json.RawMessage, json.RawMessage, error) {
-	configJSON, err := json.Marshal(config)
-	if err != nil {
-		return nil, nil, err
+// ProjectionPaths lists response observations, not stored configuration. These paths alone are
+// omitted; creation times and generated inboxes use their separate run-local renaming rules.
+func ProjectionPaths() map[string][]string {
+	return map[string][]string{
+		"STREAM.INFO":   {"ts", "cluster", "state.first_ts", "state.last_ts"},
+		"CONSUMER.INFO": {"ts", "cluster", "delivered.last_active", "ack_floor.last_active"},
 	}
-	infoJSON, err := json.Marshal(info)
-	return configJSON, infoJSON, err
 }
 
-// CompareSnapshots answers how after, a later read of one store, differs from before, or nothing
-// where it differs in no way the store's identity and its consumers' positions forbid:
-//   - the same streams, each with the same identity, creation time, subjects and config, and a first
-//     sequence no lower;
-//   - on each stream the same durables, each with the same filters, acknowledgement policy, deliver
-//     policy and config, and a delivered sequence and an acknowledgement floor no lower.
+// CompareStore answers how three reads of one store differ in ways a restart may not make, or
+// nothing: before (x0), the store before the base programs stopped; base (xb), a copy of that store
+// after the base programs started again on it; and head (x1), the store after the head programs
+// started on it, with starts, the restart transcripts and the leader's reads past xb's last sequence.
 //
-// A position may move on, since a program delivers at its start what its predecessor left pending,
-// so a reset floor is a difference and a floor that moved forward is none; a renamed durable is one
-// gone and one new. A stream's last sequence and a durable's pending count are read and not
-// compared: a program's start writes its leases, its registrations and Dispatch's server.started
-// whatever its build. A push durable's deliver subject is no part of its compared config: each bind
-// takes a fresh inbox there, a run-local token as Normalize's inbox is.
-func CompareSnapshots(before, after StoreSnapshot) []Difference {
-	var differences []Difference
+// x1 must equal xb except ProjectionPaths, consistently renamed creation times and bound delivery
+// inboxes, and the head commit's own announcement proven by both transcripts and a leader read.
+// Every durable the base keeps must still keep x0's settings, creation time and stream identity;
+// its delivered position and ack floor may pass only sequences the head delivered and +ACKed.
+func CompareStore(before, base, head StoreSnapshot, starts StoreStarts) []Difference {
+	start := starts.Head
+	differences := compareBindings(head, start)
 	differ := func(where, format string, args ...any) {
 		differences = append(differences, Difference{Where: where, What: fmt.Sprintf(format, args...)})
 	}
-	later := map[string]StreamSnapshot{}
-	for _, stream := range after.Streams {
-		later[stream.Name] = stream
+	bound := recordedDeliverInboxes(head, start)
+	baseView, headView, beforeView := storeView(base, bound), storeView(head, bound), storeView(before, bound)
+	deliveries := deliveriesIn(start)
+	announcement, refusals := accountedAnnouncement(base, head, starts)
+	differences = append(differences, refusals...)
+	accounted := announcement.expect(baseView, base, deliveries)
+	for _, where := range unionKeys(baseView, headView) {
+		b, inBase := baseView[where]
+		h, inHead := headView[where]
+		switch {
+		case !inHead:
+			differ(where, "is in xb and not in x1")
+		case !inBase:
+			differ(where, "is in x1 and not in xb")
+		default:
+			for _, path := range differingPaths("", b, h) {
+				if original, ok := accounted[where][path.name]; ok {
+					differ(where, "%s: xb %s and the accounted announcement make %s, x1 %s", path.name, original, path.base, path.head)
+				} else {
+					differ(where, "%s: xb %s, x1 %s", path.name, path.base, path.head)
+				}
+			}
+		}
 	}
+	baseStreams, headStreams := streamsByName(base), streamsByName(head)
 	for _, earlier := range before.Streams {
-		where := "stream " + earlier.Name
-		stream, ok := later[earlier.Name]
-		if !ok {
-			differ(where, "is gone")
+		stream, present := headStreams[earlier.Name]
+		if !present {
+			differ("stream "+earlier.Name, "is in x0 and not in x1")
 			continue
 		}
-		delete(later, earlier.Name)
-		if stream.ID != earlier.ID {
-			differ(where, "identity %q became %q", earlier.ID, stream.ID)
+		wasStream, nowStream := streamInfo(earlier), streamInfo(stream)
+		if !wasStream.Created.Equal(nowStream.Created) {
+			differ("stream "+earlier.Name, "creation time changed from x0: %s became %s", wasStream.Created, nowStream.Created)
 		}
-		if !stream.Created.Equal(earlier.Created) {
-			differ(where, "creation time %s became %s", earlier.Created.Format(time.RFC3339Nano), stream.Created.Format(time.RFC3339Nano))
+		for _, path := range differingPaths("config", field(earlier.Info, "config"), field(stream.Info, "config")) {
+			differ("stream "+earlier.Name, "%s: x0 %s, x1 %s", path.name, path.base, path.head)
 		}
-		if !slices.Equal(stream.Subjects, earlier.Subjects) {
-			differ(where, "subjects %q became %q", earlier.Subjects, stream.Subjects)
+		if nowStream.State.FirstSeq < wasStream.State.FirstSeq {
+			differ("stream "+earlier.Name, "first sequence %d went back to %d", wasStream.State.FirstSeq, nowStream.State.FirstSeq)
 		}
-		if !sameConfig(earlier.Config, stream.Config) {
-			differ(where, "config %s became %s", earlier.Config, stream.Config)
+		for _, consumer := range earlier.Consumers {
+			where := "consumer " + earlier.Name + "/" + consumer.Name
+			was := consumerInfo(consumer)
+			baseConsumer, ok := findConsumer(baseStreams, earlier.Name, consumer.Name)
+			if !ok {
+				continue
+			}
+			headConsumer, inHead := findConsumer(headStreams, earlier.Name, consumer.Name)
+			if !consumerInfo(baseConsumer).Created.Equal(was.Created) {
+				if inHead && consumerInfo(headConsumer).Created.Equal(was.Created) {
+					differ(where, "the base creates it again at its start, and the head keeps it")
+				}
+				continue
+			}
+			if !inHead {
+				differ(where, "the base keeps it, and x1 does not hold it")
+				continue
+			}
+			now := consumerInfo(headConsumer)
+			if !now.Created.Equal(was.Created) {
+				differ(where, "created again by the head, which the base keeps: created %s, then %s", was.Created, now.Created)
+			}
+			for _, path := range differingPaths("config", beforeView[where].(map[string]any)["config"], headView[where].(map[string]any)["config"]) {
+				differ(where, "%s: x0 %s, x1 %s", path.name, path.base, path.head)
+			}
+			if now.Delivered.Stream < was.Delivered.Stream {
+				differ(where, "delivered sequence %d went back to %d", was.Delivered.Stream, now.Delivered.Stream)
+			}
+			if now.AckFloor.Stream < was.AckFloor.Stream {
+				differ(where, "ack floor %d went back to %d", was.AckFloor.Stream, now.AckFloor.Stream)
+			}
+			for _, check := range []struct {
+				what     string
+				from, to uint64
+			}{{"delivered position", was.Delivered.Stream, now.Delivered.Stream}, {"ack floor", was.AckFloor.Stream, now.AckFloor.Stream}} {
+				for seq := check.from + 1; seq > check.from && seq <= check.to; seq++ {
+					if !deliveries[earlier.Name+"/"+consumer.Name][seq] {
+						differ(where, "the %s passes message %d, which the head's transcript shows no delivery and +ACK of", check.what, seq)
+					}
+				}
+			}
 		}
-		if stream.FirstSeq < earlier.FirstSeq {
-			differ(where, "first sequence %d went back to %d", earlier.FirstSeq, stream.FirstSeq)
-		}
-		differences = append(differences, compareConsumers(earlier, stream)...)
-	}
-	for _, name := range sortedNames(later) {
-		differ("stream "+name, "is new")
 	}
 	return differences
 }
 
-// compareConsumers is CompareSnapshots' answer for the durables of before and after, two reads of
-// one stream.
-func compareConsumers(before, after StreamSnapshot) []Difference {
-	var differences []Difference
-	differ := func(where, format string, args ...any) {
-		differences = append(differences, Difference{Where: where, What: fmt.Sprintf(format, args...)})
+// Only root creation fields share the creation-time renaming. Configuration and metadata literals
+// are not run-local merely because their spelling resembles a timestamp or an inbox.
+func storeView(snapshot StoreSnapshot, bound map[string]bool) map[string]any {
+	view := map[string]any{}
+	creations, inboxes := map[string]string{}, map[string]string{}
+	project := func(raw json.RawMessage, paths []string) map[string]any {
+		value, _ := withoutLocal("", decodedJSON(raw), paths).(map[string]any)
+		if created, ok := value["created"].(string); ok {
+			if _, seen := creations[created]; !seen {
+				creations[created] = "<created#" + strconv.Itoa(len(creations)+1) + ">"
+			}
+			value["created"] = creations[created]
+		}
+		return value
 	}
-	later := map[string]ConsumerSnapshot{}
-	for _, consumer := range after.Consumers {
-		later[consumer.Name] = consumer
+	paths := ProjectionPaths()
+	for _, stream := range snapshot.Streams {
+		view["stream "+stream.Name] = project(stream.Info, paths["STREAM.INFO"])
+		for _, consumer := range stream.Consumers {
+			key := "consumer " + stream.Name + "/" + consumer.Name
+			info := project(consumer.Info, paths["CONSUMER.INFO"])
+			if config, ok := info["config"].(map[string]any); ok && bound[key] {
+				if subject, ok := config["deliver_subject"].(string); ok && strings.HasPrefix(subject, "_INBOX.") {
+					config["deliver_subject"] = renamedDeliveryInbox(subject, inboxes)
+				}
+			}
+			view[key] = info
+		}
 	}
-	for _, earlier := range before.Consumers {
-		where := "consumer " + before.Name + "/" + earlier.Name
-		consumer, ok := later[earlier.Name]
-		if !ok {
-			differ(where, "is gone")
+	return view
+}
+
+func decodedJSON(raw json.RawMessage) any {
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return string(raw)
+	}
+	return value
+}
+
+func field(raw json.RawMessage, name string) any {
+	value, _ := decodedJSON(raw).(map[string]any)
+	return value[name]
+}
+
+func withoutLocal(prefix string, value any, omitted []string) any {
+	object, ok := value.(map[string]any)
+	if !ok {
+		return value
+	}
+	kept := map[string]any{}
+	for name, each := range object {
+		path := name
+		if prefix != "" {
+			path = prefix + "." + name
+		}
+		if !slices.Contains(omitted, path) {
+			kept[name] = withoutLocal(path, each, omitted)
+		}
+	}
+	return kept
+}
+
+func renamedDeliveryInbox(subject string, renaming map[string]string) string {
+	tokens := strings.Split(subject, ".")
+	for i := 1; i < len(tokens); i++ {
+		token := tokens[i]
+		if token == "*" || token == ">" {
 			continue
 		}
-		delete(later, earlier.Name)
-		if !slices.Equal(consumer.Filters, earlier.Filters) {
-			differ(where, "filters %q became %q", earlier.Filters, consumer.Filters)
+		if _, ok := renaming[token]; !ok {
+			renaming[token] = "<inbox#" + strconv.Itoa(len(renaming)+1) + ">"
 		}
-		if consumer.AckPolicy != earlier.AckPolicy {
-			differ(where, "ack policy %s became %s", earlier.AckPolicy, consumer.AckPolicy)
-		}
-		if consumer.DeliverPolicy != earlier.DeliverPolicy {
-			differ(where, "deliver policy %s became %s", earlier.DeliverPolicy, consumer.DeliverPolicy)
-		}
-		if !sameConfig(earlier.Config, consumer.Config, "deliver_subject") {
-			differ(where, "config %s became %s", earlier.Config, consumer.Config)
-		}
-		if consumer.Delivered < earlier.Delivered {
-			differ(where, "delivered sequence %d went back to %d", earlier.Delivered, consumer.Delivered)
-		}
-		if consumer.AckFloor < earlier.AckFloor {
-			differ(where, "ack floor %d went back to %d", earlier.AckFloor, consumer.AckFloor)
-		}
+		tokens[i] = renaming[token]
 	}
-	for _, name := range sortedNames(later) {
-		differ("consumer "+after.Name+"/"+name, "is new")
-	}
-	return differences
+	return strings.Join(tokens, ".")
 }
 
-// sameConfig reports whether before and after, two configs as Snapshot writes them, hold the same
-// fields and values but for the fields ignored names.
-func sameConfig(before, after json.RawMessage, ignored ...string) bool {
-	fields := func(config json.RawMessage) map[string]any {
-		var read map[string]any
-		if json.Unmarshal(config, &read) != nil {
-			return nil
-		}
-		for _, name := range ignored {
-			delete(read, name)
-		}
-		return read
-	}
-	return reflect.DeepEqual(fields(before), fields(after))
+type differingPath struct {
+	name, base, head string
 }
 
-func sortedNames[T any](set map[string]T) []string {
-	names := make([]string, 0, len(set))
-	for name := range set {
-		names = append(names, name)
+// differingPaths are the paths below name at which before and after hold different values.
+func differingPaths(name string, before, after any) []differingPath {
+	beforeObject, beforeIsObject := before.(map[string]any)
+	afterObject, afterIsObject := after.(map[string]any)
+	if beforeIsObject && afterIsObject {
+		var paths []differingPath
+		for _, key := range unionKeys(beforeObject, afterObject) {
+			path := key
+			if name != "" {
+				path = name + "." + key
+			}
+			paths = append(paths, differingPaths(path, beforeObject[key], afterObject[key])...)
+		}
+		return paths
 	}
-	slices.Sort(names)
-	return names
+	if reflect.DeepEqual(before, after) {
+		return nil
+	}
+	return []differingPath{{name: name, base: encodedValue(before), head: encodedValue(after)}}
+}
+
+func encodedValue(value any) string {
+	if value == nil {
+		return "absent"
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Sprint(value)
+	}
+	return string(encoded)
+}
+
+func streamsByName(snapshot StoreSnapshot) map[string]StreamSnapshot {
+	streams := make(map[string]StreamSnapshot, len(snapshot.Streams))
+	for _, stream := range snapshot.Streams {
+		streams[stream.Name] = stream
+	}
+	return streams
+}
+
+func findConsumer(streams map[string]StreamSnapshot, stream, name string) (ConsumerSnapshot, bool) {
+	for _, consumer := range streams[stream].Consumers {
+		if consumer.Name == name {
+			return consumer, true
+		}
+	}
+	return ConsumerSnapshot{}, false
+}
+
+func consumerInfo(consumer ConsumerSnapshot) jetstream.ConsumerInfo {
+	var info jetstream.ConsumerInfo
+	_ = json.Unmarshal(consumer.Info, &info)
+	return info
+}
+
+func streamInfo(stream StreamSnapshot) jetstream.StreamInfo {
+	var info jetstream.StreamInfo
+	_ = json.Unmarshal(stream.Info, &info)
+	return info
+}
+
+// deliveries are the messages a transcript shows JetStream delivered to each durable, by
+// "<stream>/<durable>" and stream sequence, each with whether the program acknowledged it.
+type deliveries map[string]map[uint64]bool
+
+// A sequence is proven only by a delivery and its own +ACK in the same program's transcript.
+func deliveriesIn(capture Capture) deliveries {
+	delivered := deliveries{}
+	replies := map[string]struct {
+		key string
+		seq uint64
+	}{}
+	for program, operations := range capture.Programs {
+		for _, operation := range operations {
+			if operation.Direction != "server" || !strings.HasPrefix(operation.Reply, "$JS.ACK.") {
+				continue
+			}
+			tokens := strings.Split(operation.Reply, ".")
+			if len(tokens) != 9 {
+				continue
+			}
+			seq, err := strconv.ParseUint(tokens[5], 10, 64)
+			if err != nil {
+				continue
+			}
+			key := tokens[2] + "/" + tokens[3]
+			if delivered[key] == nil {
+				delivered[key] = map[uint64]bool{}
+			}
+			if _, ok := delivered[key][seq]; !ok {
+				delivered[key][seq] = false
+			}
+			replies[program+"\x00"+operationKey(operation.Connection, operation.Reply)] = struct {
+				key string
+				seq uint64
+			}{key, seq}
+		}
+	}
+	for program, operations := range capture.Programs {
+		for _, operation := range operations {
+			reply, ok := replies[program+"\x00"+operationKey(operation.Connection, operation.Subject)]
+			if operation.Direction == "client" && ok && operation.Payload == "+ACK" {
+				delivered[reply.key][reply.seq] = true
+			}
+		}
+	}
+	return delivered
+}
+
+func unionKeys[T any](a, b map[string]T) []string {
+	keys := map[string]bool{}
+	for key := range a {
+		keys[key] = true
+	}
+	for key := range b {
+		keys[key] = true
+	}
+	return slices.Sorted(maps.Keys(keys))
 }

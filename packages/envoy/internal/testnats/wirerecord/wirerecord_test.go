@@ -4,10 +4,13 @@ package wirerecord_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -232,7 +235,7 @@ func TestCompareAllowsOnlyADeclaredDelta(t *testing.T) {
 
 // Dispatch's delayed hand-back writes -NAK with the delay to the delivered message's reply
 // subject: a head whose delay differs is a difference, while one whose acknowledgement subject
-// differs only in the stream's sequences, the time and the pending count is none.
+// differs only in its time is none.
 func TestCompareFailsOnAChangedNakDelay(t *testing.T) {
 	t.Parallel()
 	handBack := func(subject, payload string) wirerecord.Capture {
@@ -241,9 +244,9 @@ func TestCompareFailsOnAChangedNakDelay(t *testing.T) {
 		}}}
 	}
 	base := handBack("$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-intake.1.17.3.1797000000000000000.0", `-NAK {"delay": 10000000000}`)
-	moved := handBack("$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-intake.1.19.4.1797000000123456789.2", `-NAK {"delay": 10000000000}`)
-	if differences := wirerecord.Compare(base, moved, wirerecord.Deltas{}); len(differences) != 0 {
-		t.Fatalf("a hand-back at other positions compared as %v, want no difference", differences)
+	later := handBack("$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-intake.1.17.3.1797000000123456789.0", `-NAK {"delay": 10000000000}`)
+	if differences := wirerecord.Compare(base, later, wirerecord.Deltas{}); len(differences) != 0 {
+		t.Fatalf("a hand-back at another time compared as %v, want no difference", differences)
 	}
 	delayed := handBack("$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-intake.1.17.3.1797000000000000000.0", `-NAK {"delay": 20000000000}`)
 	differences := wirerecord.Compare(base, delayed, wirerecord.Deltas{})
@@ -252,9 +255,7 @@ func TestCompareFailsOnAChangedNakDelay(t *testing.T) {
 	}
 }
 
-// A durable made again under its name starts its floor over: two reads of the store before it
-// agree, and the read after it differs in the durable's delivered sequence and ack floor.
-func TestSnapshotCompareFailsOnAResetFloor(t *testing.T) {
+func TestCompareStoreFailsOnAResetFloor(t *testing.T) {
 	t.Parallel()
 	ctx, conn, js := snapshotStore(t)
 	config := jetstream.ConsumerConfig{Durable: "wire-intake", FilterSubject: "wire.>", AckPolicy: jetstream.AckExplicitPolicy}
@@ -262,7 +263,123 @@ func TestSnapshotCompareFailsOnAResetFloor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}
-	batch, err := consumer.FetchNoWait(3)
+	acknowledge(t, ctx, consumer, 3)
+	before := snapshot(t, ctx, conn)
+	base := snapshot(t, ctx, conn)
+	if err := js.DeleteConsumer(ctx, "WIRE", "wire-intake"); err != nil {
+		t.Fatalf("delete the durable: %v", err)
+	}
+	if _, err := js.CreateConsumer(ctx, "WIRE", config); err != nil {
+		t.Fatalf("create the durable again: %v", err)
+	}
+	differences := wirerecord.CompareStore(before, base, snapshot(t, ctx, conn), wirerecord.StoreStarts{})
+	for _, want := range []string{"created again by the head", "delivered sequence 3 went back to 0", "ack floor 3 went back to 0"} {
+		if !hasDifference(differences, "consumer WIRE/wire-intake", want) {
+			t.Fatalf("a reset floor compared as %v, want %q", differences, want)
+		}
+	}
+}
+
+func TestCompareStoreAllowsStartTrafficAboveTheFloors(t *testing.T) {
+	t.Parallel()
+	ctx, conn, js := snapshotStore(t)
+	consumer, err := js.CreateConsumer(ctx, "WIRE", jetstream.ConsumerConfig{Durable: "wire-intake", FilterSubject: "wire.>", AckPolicy: jetstream.AckExplicitPolicy})
+	if err != nil {
+		t.Fatalf("create the durable: %v", err)
+	}
+	acknowledge(t, ctx, consumer, 3)
+	before := snapshot(t, ctx, conn)
+	if _, err := js.Publish(ctx, "wire.four", []byte("wire.four")); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	base, head := snapshot(t, ctx, conn), snapshot(t, ctx, conn)
+	if differences := wirerecord.CompareStore(before, base, head, wirerecord.StoreStarts{}); len(differences) != 0 {
+		t.Fatalf("start traffic above the floors compared as %v, want no difference", differences)
+	}
+}
+
+func TestCompareStoreFailsOnARenamedDurable(t *testing.T) {
+	t.Parallel()
+	ctx, conn, js := snapshotStore(t)
+	config := jetstream.ConsumerConfig{Durable: "wire-intake", FilterSubject: "wire.>", AckPolicy: jetstream.AckExplicitPolicy}
+	if _, err := js.CreateConsumer(ctx, "WIRE", config); err != nil {
+		t.Fatalf("create the durable: %v", err)
+	}
+	before := snapshot(t, ctx, conn)
+	base := snapshot(t, ctx, conn)
+	if err := js.DeleteConsumer(ctx, "WIRE", "wire-intake"); err != nil {
+		t.Fatalf("delete the durable: %v", err)
+	}
+	config.Durable = "wire-intake-v2"
+	if _, err := js.CreateConsumer(ctx, "WIRE", config); err != nil {
+		t.Fatalf("create the renamed durable: %v", err)
+	}
+	differences := wirerecord.CompareStore(before, base, snapshot(t, ctx, conn), wirerecord.StoreStarts{})
+	if !hasDifference(differences, "consumer WIRE/wire-intake", "is in xb and not in x1") || !hasDifference(differences, "consumer WIRE/wire-intake-v2", "is in x1 and not in xb") {
+		t.Fatalf("a renamed durable compared as %v, want the old name gone and the new one new", differences)
+	}
+}
+
+func TestCompareStorePassesADurableBothBuildsCreateAgainAlike(t *testing.T) {
+	t.Parallel()
+	before := syntheticStore(syntheticConsumer("delivery-events", time.Unix(10, 0), 2, "_INBOX.Before", 13, 13))
+	base := syntheticStore(syntheticConsumer("delivery-events", time.Unix(20, 0), 14, "_INBOX.Base", 13, 13))
+	head := syntheticStore(syntheticConsumer("delivery-events", time.Unix(30, 0), 14, "_INBOX.Head", 13, 13))
+	if differences := wirerecord.CompareStore(before, base, head, wirerecord.StoreStarts{Head: captureWithInboxes("_INBOX.Head")}); len(differences) != 0 {
+		t.Fatalf("a durable both builds create again alike compared as %v, want no difference", differences)
+	}
+}
+
+func TestCompareStoreFailsOnAHeadThatCreatesAgainADurableTheBaseKeeps(t *testing.T) {
+	t.Parallel()
+	before := syntheticStore(syntheticConsumer("delivery-events", time.Unix(10, 0), 2, "_INBOX.Before", 13, 13))
+	base := syntheticStore(syntheticConsumer("delivery-events", time.Unix(10, 0), 2, "_INBOX.Before", 13, 13))
+	head := syntheticStore(syntheticConsumer("delivery-events", time.Unix(30, 0), 2, "_INBOX.Before", 13, 13))
+	differences := wirerecord.CompareStore(before, base, head, wirerecord.StoreStarts{})
+	if !hasDifference(differences, "consumer WIRE/delivery-events", "created again by the head") {
+		t.Fatalf("a head that creates again a kept durable compared as %v", differences)
+	}
+}
+
+func TestCompareStoreFailsOnADurableCreatedAgainAtAnotherStartSequence(t *testing.T) {
+	t.Parallel()
+	before := syntheticStore(syntheticConsumer("delivery-events", time.Unix(10, 0), 2, "_INBOX.Before", 13, 13))
+	base := syntheticStore(syntheticConsumer("delivery-events", time.Unix(20, 0), 14, "_INBOX.Base", 13, 13))
+	head := syntheticStore(syntheticConsumer("delivery-events", time.Unix(30, 0), 2, "_INBOX.Head", 13, 13))
+	differences := wirerecord.CompareStore(before, base, head, wirerecord.StoreStarts{})
+	if !hasDifference(differences, "consumer WIRE/delivery-events", "config.opt_start_seq") {
+		t.Fatalf("a durable created again at another start sequence compared as %v", differences)
+	}
+}
+
+func TestCompareStoreFailsOnAFloorPastAnUndeliveredMessage(t *testing.T) {
+	t.Parallel()
+	before := syntheticStore(syntheticConsumer("wire-intake", time.Unix(10, 0), 1, "", 1, 1))
+	base := syntheticStore(syntheticConsumer("wire-intake", time.Unix(10, 0), 1, "", 3, 3))
+	head := syntheticStore(syntheticConsumer("wire-intake", time.Unix(10, 0), 1, "", 3, 3))
+	deliveries := func(sequences ...uint64) wirerecord.Capture {
+		var operations []wirerecord.Operation
+		for _, sequence := range sequences {
+			reply := fmt.Sprintf("$JS.ACK.WIRE.wire-intake.1.%d.%d.1797000000000000000.0", sequence, sequence)
+			operations = append(operations,
+				wirerecord.Operation{Direction: "server", Verb: "MSG", Subject: fmt.Sprintf("wire.%d", sequence), Reply: reply, Payload: "message"},
+				wirerecord.Operation{Direction: "client", Verb: "PUB", Subject: reply, Payload: "+ACK"},
+			)
+		}
+		return wirerecord.Capture{Programs: map[string][]wirerecord.Operation{"program": operations}}
+	}
+	if differences := wirerecord.CompareStore(before, base, head, wirerecord.StoreStarts{Head: deliveries(2, 3)}); len(differences) != 0 {
+		t.Fatalf("a floor past delivered and acknowledged messages compared as %v", differences)
+	}
+	differences := wirerecord.CompareStore(before, base, head, wirerecord.StoreStarts{Head: deliveries(2)})
+	if !hasDifference(differences, "consumer WIRE/wire-intake", "message 3") {
+		t.Fatalf("a floor past an undelivered message compared as %v", differences)
+	}
+}
+
+func acknowledge(t *testing.T, ctx context.Context, consumer jetstream.Consumer, count int) {
+	t.Helper()
+	batch, err := consumer.FetchNoWait(count)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
@@ -273,97 +390,40 @@ func TestSnapshotCompareFailsOnAResetFloor(t *testing.T) {
 		}
 		acked++
 	}
-	if acked != 3 {
-		t.Fatalf("acknowledged %d messages, want 3", acked)
-	}
-	before := snapshot(t, ctx, conn)
-	if differences := wirerecord.CompareSnapshots(before, snapshot(t, ctx, conn)); len(differences) != 0 {
-		t.Fatalf("two reads of an unchanged store differ: %v", differences)
-	}
-
-	if err := js.DeleteConsumer(ctx, "WIRE", "wire-intake"); err != nil {
-		t.Fatalf("delete the durable: %v", err)
-	}
-	if _, err := js.CreateConsumer(ctx, "WIRE", config); err != nil {
-		t.Fatalf("create the durable again: %v", err)
-	}
-	differences := wirerecord.CompareSnapshots(before, snapshot(t, ctx, conn))
-	want := []wirerecord.Difference{
-		{Where: "consumer WIRE/wire-intake", What: "delivered sequence 3 went back to 0"},
-		{Where: "consumer WIRE/wire-intake", What: "ack floor 3 went back to 0"},
-	}
-	if !reflect.DeepEqual(differences, want) {
-		t.Fatalf("a reset floor compared as %v, want %v", differences, want)
+	if acked != count {
+		t.Fatalf("acknowledged %d messages, want %d", acked, count)
 	}
 }
 
-// A durable whose floor moved forward, as a program's start delivers what its predecessor left
-// pending, and a stream whose last sequence moved on, as a program's start records, compare equal:
-// only a position that went back is a difference.
-func TestSnapshotCompareAllowsAFloorThatMovedForward(t *testing.T) {
-	t.Parallel()
-	ctx, conn, js := snapshotStore(t)
-	consumer, err := js.CreateConsumer(ctx, "WIRE", jetstream.ConsumerConfig{Durable: "wire-intake", FilterSubject: "wire.>", AckPolicy: jetstream.AckExplicitPolicy})
-	if err != nil {
-		t.Fatalf("create the durable: %v", err)
-	}
-	acknowledge := func(count int) {
-		t.Helper()
-		batch, err := consumer.FetchNoWait(count)
-		if err != nil {
-			t.Fatalf("fetch: %v", err)
-		}
-		acked := 0
-		for msg := range batch.Messages() {
-			if err := msg.DoubleAck(ctx); err != nil {
-				t.Fatalf("acknowledge: %v", err)
-			}
-			acked++
-		}
-		if acked != count {
-			t.Fatalf("acknowledged %d messages, want %d", acked, count)
-		}
-	}
-	acknowledge(1)
-	before := snapshot(t, ctx, conn)
-	if _, err := js.Publish(ctx, "wire.four", []byte("wire.four")); err != nil {
-		t.Fatalf("publish: %v", err)
-	}
-	acknowledge(3)
-	after := snapshot(t, ctx, conn)
-	if moved := after.Streams[0].Consumers[0]; moved.AckFloor != 4 || after.Streams[0].LastSeq != 4 {
-		t.Fatalf("the later read holds the floor %d and the last sequence %d, want both moved to 4", moved.AckFloor, after.Streams[0].LastSeq)
-	}
-	if differences := wirerecord.CompareSnapshots(before, after); len(differences) != 0 {
-		t.Fatalf("a floor that moved forward compared as %v, want no difference", differences)
-	}
+func syntheticStore(consumer wirerecord.ConsumerSnapshot) wirerecord.StoreSnapshot {
+	info, _ := json.Marshal(jetstream.StreamInfo{
+		Config:  jetstream.StreamConfig{Name: "WIRE", Subjects: []string{"wire.>"}, Metadata: map[string]string{"envoy_stream_id": "wire-stream"}},
+		Created: time.Unix(1, 0).UTC(),
+		State:   jetstream.StreamState{Msgs: 3, FirstSeq: 1, LastSeq: 3},
+	})
+	return wirerecord.StoreSnapshot{Streams: []wirerecord.StreamSnapshot{{
+		Name: "WIRE", Info: info,
+		Consumers: []wirerecord.ConsumerSnapshot{consumer},
+	}}}
 }
 
-// A durable made under another name, with every setting the same, is the old name gone and a new
-// one, not the same consumer.
-func TestSnapshotCompareFailsOnARenamedDurable(t *testing.T) {
-	t.Parallel()
-	ctx, conn, js := snapshotStore(t)
-	config := jetstream.ConsumerConfig{Durable: "wire-intake", FilterSubject: "wire.>", AckPolicy: jetstream.AckExplicitPolicy}
-	if _, err := js.CreateConsumer(ctx, "WIRE", config); err != nil {
-		t.Fatalf("create the durable: %v", err)
-	}
-	before := snapshot(t, ctx, conn)
-	if err := js.DeleteConsumer(ctx, "WIRE", "wire-intake"); err != nil {
-		t.Fatalf("delete the durable: %v", err)
-	}
-	config.Durable = "wire-intake-v2"
-	if _, err := js.CreateConsumer(ctx, "WIRE", config); err != nil {
-		t.Fatalf("create the renamed durable: %v", err)
-	}
-	differences := wirerecord.CompareSnapshots(before, snapshot(t, ctx, conn))
-	want := []wirerecord.Difference{
-		{Where: "consumer WIRE/wire-intake", What: "is gone"},
-		{Where: "consumer WIRE/wire-intake-v2", What: "is new"},
-	}
-	if !reflect.DeepEqual(differences, want) {
-		t.Fatalf("a renamed durable compared as %v, want %v", differences, want)
-	}
+func syntheticConsumer(name string, created time.Time, start uint64, deliver string, delivered, floor uint64) wirerecord.ConsumerSnapshot {
+	info, _ := json.Marshal(jetstream.ConsumerInfo{
+		Stream: "WIRE", Name: name, Created: created.UTC(),
+		Config: jetstream.ConsumerConfig{
+			Durable: name, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: start,
+			AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: "wire.>", DeliverSubject: deliver,
+		},
+		Delivered: jetstream.SequenceInfo{Stream: delivered},
+		AckFloor:  jetstream.SequenceInfo{Stream: floor},
+	})
+	return wirerecord.ConsumerSnapshot{Name: name, Info: info}
+}
+
+func hasDifference(differences []wirerecord.Difference, where, what string) bool {
+	return slices.ContainsFunc(differences, func(difference wirerecord.Difference) bool {
+		return difference.Where == where && strings.Contains(difference.What, what)
+	})
 }
 
 // snapshotStore is a server of the test's own with the stream WIRE holding three messages on
@@ -395,8 +455,97 @@ func snapshot(t *testing.T, ctx context.Context, conn *natsgo.Conn) wirerecord.S
 	if err != nil {
 		t.Fatalf("read the store: %v", err)
 	}
-	if len(read.Streams) != 1 || read.Streams[0].ID != "wire-stream" || read.Streams[0].LastSeq < 3 {
+	if len(read.Streams) != 1 || read.Streams[0].Name != "WIRE" {
 		t.Fatalf("the store reads as %+v, want the stream WIRE with its identity and its messages", read)
 	}
+	var info jetstream.StreamInfo
+	if err := json.Unmarshal(read.Streams[0].Info, &info); err != nil {
+		t.Fatalf("decode stream info: %v", err)
+	}
+	if info.Config.Metadata["envoy_stream_id"] != "wire-stream" || info.State.Msgs < 3 {
+		t.Fatalf("snapshot lost the stream identity or messages: %s", read.Streams[0].Info)
+	}
 	return read
+}
+
+// One step's publication sent twice is a difference, though each copy has the form the base sent.
+func TestCompareFailsOnADuplicatedStepPublication(t *testing.T) {
+	t.Parallel()
+	operation := wirerecord.Operation{Step: "step 07 publish", Direction: "client", Verb: "PUB", Subject: "notifications.team.wire", Payload: `{"event_id":"wire-fixed"}`}
+	base := wirerecord.Capture{Programs: map[string][]wirerecord.Operation{"envoy-listener": {operation}}}
+	head := wirerecord.Capture{Programs: map[string][]wirerecord.Operation{"envoy-listener": {operation, operation}}}
+	if differences := wirerecord.Compare(base, base, wirerecord.Deltas{}); len(differences) != 0 {
+		t.Fatalf("a capture differs from itself: %v", differences)
+	}
+	differences := wirerecord.Compare(base, head, wirerecord.Deltas{})
+	if len(differences) != 1 || differences[0].Where != "envoy-listener (step 07 publish)" || !strings.Contains(differences[0].What, "head holds 2, the other side 1") {
+		t.Fatalf("a duplicated step publication compared as %v, want the step's publication counted twice", differences)
+	}
+}
+
+// Two operations that shared one id now carry two, or the reverse: with a fixed id of the fixture
+// the payload itself differs, and with a run-local id the placeholders relate otherwise.
+func TestCompareFailsOnAChangedIDRelationship(t *testing.T) {
+	t.Parallel()
+	const (
+		fixed      = "5a1c0d3e9b7f42688e0f6a2b4c1d3e5f"
+		otherFixed = "6b2d1e4f0c8a53799f1a7b3c5d2e4f60"
+		local      = "0123456789abcdef0123456789abcdef"
+		otherLocal = "fedcba9876543210fedcba9876543210"
+	)
+	capture := func(first, second string) wirerecord.Capture {
+		return wirerecord.Capture{FixedValues: []string{fixed, otherFixed}, Programs: map[string][]wirerecord.Operation{"envoy-listener": {
+			{Step: "step 06 send", Direction: "client", Verb: "PUB", Subject: "wire.one", Payload: `{"event_id":"` + first + `"}`},
+			{Step: "step 06 send", Direction: "client", Verb: "PUB", Subject: "wire.two", Payload: `{"source_event_id":"` + second + `"}`},
+		}}}
+	}
+	for _, each := range []struct {
+		name       string
+		base, head wirerecord.Capture
+	}{
+		{"a fixed id now two", capture(fixed, fixed), capture(fixed, otherFixed)},
+		{"a run-local id now two", capture(local, local), capture(local, otherLocal)},
+		{"two run-local ids now one", capture(local, otherLocal), capture(local, local)},
+	} {
+		if differences := wirerecord.Compare(each.base, each.base, wirerecord.Deltas{}); len(differences) != 0 {
+			t.Fatalf("%s: an unchanged capture differs: %v", each.name, differences)
+		}
+		if differences := wirerecord.Compare(each.base, each.head, wirerecord.Deltas{}); len(differences) == 0 {
+			t.Errorf("%s compared equal", each.name)
+		}
+	}
+	renamed := capture(otherLocal, otherLocal)
+	if differences := wirerecord.Compare(capture(local, local), renamed, wirerecord.Deltas{}); len(differences) != 0 {
+		t.Fatalf("one run-local id renamed alike in both operations compared as %v, want no difference", differences)
+	}
+}
+
+// A generated deliver inbox renamed the same way at each of its occurrences is no difference, and
+// one renamed two ways is.
+
+func TestCompareRenamesADeliverInboxConsistently(t *testing.T) {
+	t.Parallel()
+	capture := func(deliver, subscription string) wirerecord.Capture {
+		return wirerecord.Capture{Programs: map[string][]wirerecord.Operation{"dispatch": {
+			{Connection: 1, Direction: "client", Verb: "PUB", Subject: "$JS.API.CONSUMER.CREATE.WIRE.intake", Reply: "_INBOX.Mux.reply", Payload: `{"config":{"deliver_subject":"` + deliver + `"}}`},
+			{Connection: 1, Direction: "client", Verb: "SUB", Subject: subscription, SID: "1"},
+			{Connection: 1, Direction: "server", Verb: "MSG", Subject: subscription, SID: "1", Reply: "$JS.ACK.WIRE.intake.1.1.1.1797000000000000000.0", Payload: "one"},
+			{Connection: 1, Direction: "client", Verb: "PUB", Subject: "$JS.ACK.WIRE.intake.1.1.1.1797000000000000000.0", Payload: "+ACK"},
+		}}}
+	}
+	base := capture("_INBOX.First", "_INBOX.First")
+	if differences := wirerecord.Compare(base, capture("_INBOX.Second", "_INBOX.Second"), wirerecord.Deltas{}); len(differences) != 0 {
+		t.Fatalf("a consistent inbox rename differs: %v", differences)
+	}
+	if differences := wirerecord.Compare(base, capture("_INBOX.Second", "_INBOX.Third"), wirerecord.Deltas{}); len(differences) == 0 {
+		t.Fatal("one deliver inbox renamed two ways compared equal")
+	}
+}
+
+func captureWithInboxes(subjects ...string) wirerecord.Capture {
+	operations := make([]wirerecord.Operation, 0, len(subjects))
+	for i, subject := range subjects {
+		operations = append(operations, wirerecord.Operation{Connection: 1, Direction: "client", Verb: "SUB", Subject: subject, SID: fmt.Sprint(i + 1)})
+	}
+	return wirerecord.Capture{Programs: map[string][]wirerecord.Operation{"program": operations}}
 }

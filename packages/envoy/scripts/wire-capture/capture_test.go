@@ -6,9 +6,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"maps"
@@ -20,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,18 +36,21 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/wirerecord"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The environment the capture reads: the directories wire-capture.sh builds each commit's programs
 // into, and the directory every file of the capture is written to.
 const (
-	baseBinsVariable = "WIRE_CAPTURE_BASE_BINS"
-	headBinsVariable = "WIRE_CAPTURE_HEAD_BINS"
-	outVariable      = "WIRE_CAPTURE_OUT"
-	postgresVariable = "LEGION_TEST_PG_DSN"
+	baseBinsVariable   = "WIRE_CAPTURE_BASE_BINS"
+	headBinsVariable   = "WIRE_CAPTURE_HEAD_BINS"
+	headCommitVariable = "WIRE_CAPTURE_HEAD_COMMIT"
+	outVariable        = "WIRE_CAPTURE_OUT"
+	postgresVariable   = "LEGION_TEST_PG_DSN"
 )
 
 // The programs, by the names packages/envoy/docker/Dockerfile builds them under. A capture runs
@@ -85,15 +93,9 @@ const (
 	maybeStored   = "maybe_stored"
 )
 
-// TestWireCapture runs the programs of the baseline (WIRE_CAPTURE_BASE_BINS) and of the head
-// (WIRE_CAPTURE_HEAD_BINS) on the fixture, each program through a recording proxy of its own, and
-// fails on every difference that deltas.json does not declare. The base programs run every step on
-// a fresh store S1, a NATS server and a Dispatch database of its own (base.json), and S1 is read
-// (x0.json); the base programs stop, the head programs start on S1, and S1 is read again before any
-// step (x1.json, restart.json for their start's record); the head programs then run every step on a
-// fresh store S2 (head.json). x0 and x1 must agree (wirerecord.CompareSnapshots), and base.json and
-// head.json must be equal but for deltas.json (wirerecord.Compare). Every file goes to
-// WIRE_CAPTURE_OUT, each program's output among them.
+// Both restart paths begin from the same stopped NATS store and PostgreSQL database. A restart
+// that the base itself makes (including re-creating an intake durable) is therefore measured
+// rather than guessed. Raw transcripts and raw snapshots remain available when comparison fails.
 func TestWireCapture(t *testing.T) {
 	out := outDir(t)
 	base := programsIn(t, os.Getenv(baseBinsVariable), baseBinsVariable)
@@ -101,26 +103,54 @@ func TestWireCapture(t *testing.T) {
 	if base.catchup != "" && head.catchup == "" {
 		t.Fatalf("%s holds %s and %s does not: the head must run what the baseline carries", baseBinsVariable, catchupProgram, headBinsVariable)
 	}
+	headCommit := os.Getenv(headCommitVariable)
+	if headCommit == "" {
+		t.Fatalf("%s names no head commit: run scripts/wire-capture.sh", headCommitVariable)
+	}
 	fixture, deltas := readInputs(t), readDeltas(t)
 
 	first := newStore(t, "S1", fixture, base.catchup != "")
 	baseRun := startStack(t, "base", base, first, fixture, out)
 	baseRun.run(t)
 	x0 := first.snapshot(t)
+	writeFile(t, out, "x0.json", x0)
 	baseCapture := baseRun.stop(t)
+	writeFile(t, out, "base.raw.json", baseCapture)
+
+	copy := first.copy(t, "S1b", fixture)
+	reference := startStack(t, "base-restart", base, copy, fixture, out)
+	reference.startPoint(t)
+	referenceCapture := reference.capture(t)
+	xb := copy.snapshot(t)
+	writeFile(t, out, "xb.json", xb)
+	writeFile(t, out, "base-restart.raw.json", referenceCapture)
+	writeFile(t, out, "base-restart.json", wirerecord.Normalize(referenceCapture))
+	reference.stop(t)
 
 	restart := startStack(t, "head-restart", head, first, fixture, out)
+	restart.startPoint(t)
+	restartCapture := restart.capture(t)
 	x1 := first.snapshot(t)
-	writeFile(t, out, "restart.json", wirerecord.Normalize(restart.stop(t)))
+	writeFile(t, out, "x1.json", x1)
+	leaderReads, err := wirerecord.ReadStoredPast(testnats.Context(t), first.conn, xb.Envoy, x1.Envoy)
+	if err != nil {
+		t.Fatalf("read the messages S1 holds past xb: %v", err)
+	}
+	writeFile(t, out, "announcements.json", struct {
+		HeadCommit string `json:"head_commit"`
+		wirerecord.LeaderReads
+	}{headCommit, leaderReads})
+	writeFile(t, out, "restart.raw.json", restartCapture)
+	writeFile(t, out, "restart.json", wirerecord.Normalize(restartCapture))
+	restart.stop(t)
 
 	second := newStore(t, "S2", fixture, base.catchup != "")
 	headRun := startStack(t, "head", head, second, fixture, out)
 	headRun.run(t)
 	headCapture := headRun.stop(t)
 
-	writeFile(t, out, "x0.json", x0)
-	writeFile(t, out, "x1.json", x1)
-	verdict(t, out, baseCapture, headCapture, &storeReads{before: x0, after: x1}, deltas)
+	starts := wirerecord.StoreStarts{HeadCommit: headCommit, Base: referenceCapture, Head: restartCapture, Reads: leaderReads}
+	verdict(t, out, baseCapture, headCapture, &storeReads{before: x0, reference: xb, after: x1, starts: starts}, deltas)
 }
 
 // The capture's comparison fails where no base program ran: the head's programs start and stop on
@@ -134,7 +164,7 @@ func TestWireCaptureFailsWithNoBaseline(t *testing.T) {
 	run := startStack(t, "head", head, store, fixture, t.TempDir())
 	headCapture := run.stop(t)
 
-	differences := differencesOf(wirerecord.Capture{Programs: map[string][]wirerecord.Operation{}}, headCapture, nil, wirerecord.Deltas{})
+	differences := differencesOf(wirerecord.Capture{Programs: map[string][]wirerecord.Operation{}}, headCapture, nil, wirerecord.Deltas{}, fixtureSelections(t))
 	for _, program := range run.programs() {
 		if !slices.ContainsFunc(differences, func(d wirerecord.Difference) bool {
 			return d.Where == program && strings.Contains(d.What, "base capture holds no record")
@@ -199,6 +229,8 @@ type store struct {
 	databaseURL  string
 	conn         *natsgo.Conn
 	catchup      *testnats.CatchupCluster
+	server       *testnats.Server
+	config       string
 }
 
 // newStore makes a fresh store, with a session stand-in on its server and a catch-up cluster where
@@ -210,7 +242,10 @@ func newStore(t *testing.T, name string, fixture inputs, withCatchup bool) *stor
 		t.Fatalf("%s names no PostgreSQL server for envoy-dispatch's database", postgresVariable)
 	}
 	seed, public := testnats.User(t)
-	url := testnats.StartNkeyDenied(t, public, fixture.stepOf(t, "publish_denied").Topic)
+	_, adminUser := testnats.User(t)
+	config := fmt.Sprintf("jetstream {}\nauthorization {\n users = [{nkey: %q, permissions: {publish: {deny: [%q]}}}, {nkey: %q}]\n}\nno_auth_user: %q\n",
+		public, fixture.stepOf(t, "publish_denied").Topic, adminUser, adminUser)
+	server, url := testnats.StartConfig(t, config, []string{"-js"}, true)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	s := &store{
@@ -219,12 +254,17 @@ func newStore(t *testing.T, name string, fixture inputs, withCatchup bool) *stor
 		listenerSeed: seed,
 		databaseURL:  testdb.DatabaseOn(t, admin, "", "wire_capture"),
 		conn:         conn,
+		server:       server,
+		config:       config,
 	}
 	s.standIn(t)
 	if withCatchup {
+		// The cluster's response threshold is the program's own default (listenerwire's), since the
+		// capture sets no ENVOY_CATCHUP_RESPONSE_THRESHOLD of its own.
 		s.catchup = testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
-			SessionIDs:   []string{fixture.Catchup.Session},
-			DaemonTokens: []string{fixture.Catchup.DaemonToken},
+			ResponseThreshold: time.Duration(listenerwire.CatchupResponseThresholdDefaultMs) * time.Millisecond,
+			SessionIDs:        []string{fixture.Catchup.Session},
+			DaemonTokens:      []string{fixture.Catchup.DaemonToken},
 		})
 		catchuptest.CreateStores(t, s.catchup)
 	}
@@ -252,10 +292,11 @@ func (s *store) standIn(t *testing.T) {
 	}
 }
 
-// storeReads are the two reads of S1, before the base programs stopped and after the head programs
-// started.
+// storeReads holds the original store and its two restarts from the same stopped-store state, with
+// the records of the two starts CompareStore reads beside them.
 type storeReads struct {
-	before, after storeRead
+	before, reference, after storeRead
+	starts                   wirerecord.StoreStarts
 }
 
 // storeRead is one read of a store: the programs' server, and the catch-up cluster's store account
@@ -312,6 +353,7 @@ type process struct {
 func startStack(t *testing.T, label string, bins programs, s *store, fixture inputs, out string) *stack {
 	t.Helper()
 	recorder := wirerecord.NewRecorder()
+	recorder.Step("startup")
 	st := &stack{
 		label:         label,
 		bins:          bins,
@@ -390,6 +432,10 @@ func (st *stack) startListener(t *testing.T) {
 		"NATS_NKEY_SEED="+st.store.listenerSeed,
 		"ENVOY_WEBHOOKS=github",
 		"ENVOY_GITHUB_WEBHOOK_SECRET="+st.fixture.WebhookSecret,
+		// The listener refuses to take GitHub webhooks without a verdict App; 2 is an App no
+		// fixture names, as scripts/e2e-local.sh gives it.
+		"ENVOY_VERDICT_APP_ID=2",
+		"ENVOY_SESSION_REAP_INTERVAL=1h",
 	)
 	listener := st.start(t, listenerProgram, cmd)
 	var addr string
@@ -423,6 +469,9 @@ func listeningAddress(output string) string {
 	return ""
 }
 
+// startDispatch starts envoy-dispatch with a GitHub App of the capture's own (appKey) whose GitHub
+// is the capture's stand-in (fakeGitHub): without an App key Dispatch leaves its delivery intakes
+// idle, and those are the intake the fixture's intake steps drive.
 func (st *stack) startDispatch(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
@@ -438,6 +487,12 @@ func (st *stack) startDispatch(t *testing.T) {
 		"DISPATCH_LISTEN_HOST=127.0.0.1",
 		"DISPATCH_PORT="+strconv.Itoa(held.Port),
 		"DISPATCH_WEB_DIST="+home,
+		"DISPATCH_APP_CLIENT_ID=Iv1.wire-capture",
+		"DISPATCH_APP_ID=1",
+		"DISPATCH_APP_PEM_B64="+appKey(t),
+		"DISPATCH_GITHUB_API_BASE="+fakeGitHub(t),
+		"DISPATCH_TEST_HOOKS=1",
+		"DISPATCH_TEST_REDELIVERY_INTERVAL=1h",
 	)
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	dispatch := st.start(t, dispatchProgram, cmd)
@@ -489,6 +544,45 @@ func (st *stack) startCatchup(t *testing.T) {
 	})
 }
 
+// appPEM is the private key of the capture's GitHub App, made once for the whole run.
+var appPEM = sync.OnceValues(func() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
+})
+
+// appKey is the capture's GitHub App private key as PEM.
+func appKey(t *testing.T) string {
+	t.Helper()
+	key, err := appPEM()
+	if err != nil {
+		t.Fatalf("make the GitHub App key: %v", err)
+	}
+	return key
+}
+
+// fakeGitHub is a GitHub of the capture's own for Dispatch's App, so no request reaches
+// api.github.com: the App and its webhook deliveries, no installation, and 404 for any other read,
+// which every reader of Dispatch takes as a read that found nothing or failed. A pull request's
+// head is then written from its envelope alone, as Dispatch writes it when its commit messages
+// cannot be read.
+func fakeGitHub(t *testing.T) string {
+	t.Helper()
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/app":
+			_, _ = io.WriteString(w, `{"id":1,"slug":"wire-capture","name":"Wire capture","client_id":"Iv1.wire-capture"}`)
+		case "/app/installations", "/app/hook/deliveries":
+			_, _ = io.WriteString(w, `[]`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		}
+	}})
+}
+
 // freePort is a loopback port no socket held when it was read, for a program that opens its port
 // itself and takes no socket it inherits.
 func freePort(t *testing.T) int {
@@ -505,6 +599,7 @@ func freePort(t *testing.T) int {
 // exit, killing one that outlives stopBound; it returns what the stack's proxies recorded.
 func (st *stack) stop(t *testing.T) wirerecord.Capture {
 	t.Helper()
+	st.recorder.Step("shutdown")
 	for _, p := range slices.Backward(st.processes) {
 		if p.exited() {
 			t.Logf("%s: %s had exited before the stop", st.label, p.name)
@@ -520,62 +615,77 @@ func (st *stack) stop(t *testing.T) wirerecord.Capture {
 		}
 	}
 	st.writeLogs()
-	return st.recorder.Capture()
+	return st.capture(t)
 }
 
 // writeLogs writes each program's output to its log, at the stop and again when the test ends, so
 // a failure in a step leaves the output too.
 func (st *stack) writeLogs() {
+	if encoded, err := json.MarshalIndent(st.recorder.Capture(), "", "  "); err == nil {
+		_ = os.WriteFile(filepath.Join(st.out, st.label+"-"+st.store.name+".raw.json"), encoded, 0o644)
+	}
 	for _, p := range st.processes {
 		_ = os.WriteFile(p.log, []byte(p.Output.String()), 0o644)
 	}
 }
 
 // run takes each step of the fixture in order, each waiting for its own effect before the next.
+// Each step is a subtest of its own, so a step whose effect never comes fails by its name and the
+// steps after it still run, and the capture still compares what they recorded.
 func (st *stack) run(t *testing.T) {
 	t.Helper()
 	for i, step := range st.fixture.Steps {
-		t.Logf("%s on %s: step %d, %s: %s", st.label, st.store.name, i+1, step.Kind, step.Name)
-		switch step.Kind {
-		case "dispatch_started":
-			st.dispatchStarted(t)
-		case "register":
-			st.register(t, step)
-		case "github_webhook":
-			st.githubWebhook(t, step)
-		case "send":
-			st.expectSuccess(t, step, st.send(t, step))
-		case "publish":
-			st.expectSuccess(t, step, st.publish(t, step))
-		case "role_claim":
-			st.expect(t, step, st.listener(t, http.MethodPost, "/v1/roles/set", map[string]string{"session_id": step.Session, "role": step.Role}), http.StatusOK)
-		case "role_lane_forward":
-			st.roleLane(t, step, clientPublish(agentSubjects+step.Session))
-		case "role_lane_refused":
-			st.roleRefused(t, step)
-		case "role_lane_malformed":
-			st.roleLaneMalformed(t, step)
-		case "takeover_claim":
-			st.takeoverClaim(t, step)
-		case "dispatch_write":
-			st.dispatchWrite(t, step)
-		case "intake_acknowledged":
-			st.awaitCount(t, dispatchProgram, "envoy-dispatch's intake to acknowledge a delivery", intakeAnswer(acknowledged), 1)
-		case "intake_handback":
-			st.intakeHandback(t, step)
-		case "natstail":
-			st.natstail(t, step)
-		case "publish_denied":
-			st.publishDenied(t, step)
-		case "send_unacknowledged":
-			st.sendUnacknowledged(t, step)
-		case "send_undeployed":
-			st.sendUndeployed(t, step)
-		case "catchup_endpoints":
-			st.catchupEndpoints(t)
-		default:
-			t.Fatalf("step %d is of the kind %q, which the capture does not run", i+1, step.Kind)
-		}
+		t.Run(fmt.Sprintf("%s_on_%s_step_%02d_%s", st.label, st.store.name, i+1, step.Kind), func(t *testing.T) {
+			st.recorder.Step(fmt.Sprintf("step %02d %s", i+1, step.Kind))
+			st.step(t, i, step)
+			st.settle(t)
+		})
+	}
+}
+
+// step takes step, the fixture's step i, and waits for its effect.
+func (st *stack) step(t *testing.T, i int, step step) {
+	t.Helper()
+	t.Logf("%s on %s: step %d, %s: %s", st.label, st.store.name, i+1, step.Kind, step.Name)
+	switch step.Kind {
+	case "dispatch_started":
+		st.dispatchStarted(t)
+	case "register":
+		st.register(t, step)
+	case "github_webhook":
+		st.githubWebhook(t, step)
+	case "send":
+		st.expectSuccess(t, step, st.send(t, step))
+	case "publish":
+		st.expectSuccess(t, step, st.publish(t, step))
+	case "role_claim":
+		st.expect(t, step, st.listener(t, http.MethodPost, "/v1/roles/set", map[string]string{"session_id": step.Session, "role": step.Role}), http.StatusOK)
+	case "role_lane_forward":
+		st.roleLane(t, step, clientPublish(agentSubjects+step.Session))
+	case "role_lane_refused":
+		st.roleRefused(t, step)
+	case "role_lane_malformed":
+		st.roleLaneMalformed(t, step)
+	case "takeover_claim":
+		st.takeoverClaim(t, step)
+	case "dispatch_write":
+		st.dispatchWrite(t, step)
+	case "intake_acknowledged":
+		st.awaitCount(t, dispatchProgram, "envoy-dispatch's intake to acknowledge a delivery", intakeAnswer(acknowledged), 1)
+	case "intake_handback":
+		st.intakeHandback(t, step)
+	case "natstail":
+		st.natstail(t, step)
+	case "publish_denied":
+		st.publishDenied(t, step)
+	case "send_unacknowledged":
+		st.sendUnacknowledged(t, step)
+	case "send_undeployed":
+		st.sendUndeployed(t, step)
+	case "catchup_endpoints":
+		st.catchupEndpoints(t)
+	default:
+		t.Fatalf("step %d is of the kind %q, which the capture does not run", i+1, step.Kind)
 	}
 }
 
@@ -880,9 +990,35 @@ func (st *stack) sendUndeployed(t *testing.T, step step) {
 		t.Fatalf("open JetStream on %s: %v", st.store.name, err)
 	}
 	subject := agentSubjects + step.Session
-	read := st.recorder.Count(listenerProgram, serverPayload(narrowedMark))
+	connection := 0
+	for _, operation := range st.recorder.Capture().Programs[listenerProgram] {
+		if operation.Verb != "CONNECT" {
+			continue
+		}
+		var connect struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal([]byte(operation.Payload), &connect) == nil && strings.HasPrefix(connect.Name, listenerProgram+" ") {
+			connection = operation.Connection
+			break
+		}
+	}
+	if connection == 0 {
+		t.Fatal("the listener's owning connection was not recorded")
+	}
+	narrowed := func(operation wirerecord.Operation) bool {
+		return operation.Connection == connection && serverPayload(narrowedMark)(operation)
+	}
+	read := st.recorder.Count(listenerProgram, narrowed)
 	original := bustest.NarrowStream(t, js, func(captured string) bool { return !covers(captured, subject) })
-	st.awaitCount(t, listenerProgram, "the listener to read the narrowed subjects", serverPayload(narrowedMark), read+1)
+	narrowedAt := time.Now()
+	// The keeper issues the same read on this connection. One observed response is therefore not
+	// evidence that the deployed-subject cache has refreshed; allow its full sixty-second period.
+	await(t, stepBound, "a complete deployed-subject refresh interval and an owning-connection read", func() (string, bool) {
+		count := st.recorder.Count(listenerProgram, narrowed)
+		elapsed := time.Since(narrowedAt)
+		return fmt.Sprintf("%d narrowed reads, elapsed %s", count-read, elapsed), count > read && elapsed >= 65*time.Second
+	})
 	sent := st.recorder.Count(listenerProgram, clientPublish(subject))
 	got := st.send(t, step)
 	if _, err := js.UpdateStream(&original); err != nil {
@@ -1052,11 +1188,9 @@ func request(method, url string, body any, header http.Header) (int, []byte, err
 	return response.StatusCode, read, err
 }
 
-// differencesOf is the capture's verdict on base and head, two captures of the programs' runs on
-// the fixture, and on reads, S1's two reads, where they were made: each program a capture recorded
-// no operation of, each difference wirerecord.Compare answers, and each difference
-// wirerecord.CompareSnapshots answers for each store of reads.
-func differencesOf(base, head wirerecord.Capture, reads *storeReads, deltas wirerecord.Deltas) []wirerecord.Difference {
+// A missing program is not an empty successful capture; it remains a difference even if the
+// fixture happens to produce no publication for another program.
+func differencesOf(base, head wirerecord.Capture, reads *storeReads, deltas wirerecord.Deltas, steps []wirerecord.StepSelection) []wirerecord.Difference {
 	var differences []wirerecord.Difference
 	for _, side := range []struct {
 		name    string
@@ -1068,18 +1202,18 @@ func differencesOf(base, head wirerecord.Capture, reads *storeReads, deltas wire
 			}
 		}
 	}
-	differences = append(differences, wirerecord.Compare(base, head, deltas)...)
+	differences = append(differences, wirerecord.CompareSteps(base, head, steps, deltas)...)
 	if reads != nil {
-		for _, d := range wirerecord.CompareSnapshots(reads.before.Envoy, reads.after.Envoy) {
+		for _, d := range wirerecord.CompareStore(reads.before.Envoy, reads.reference.Envoy, reads.after.Envoy, reads.starts) {
 			differences = append(differences, wirerecord.Difference{Where: "S1 " + d.Where, What: d.What})
 		}
-		switch before, after := reads.before.Catchup, reads.after.Catchup; {
-		case before != nil && after != nil:
-			for _, d := range wirerecord.CompareSnapshots(*before, *after) {
+		switch before, reference, after := reads.before.Catchup, reads.reference.Catchup, reads.after.Catchup; {
+		case before != nil && reference != nil && after != nil:
+			for _, d := range wirerecord.CompareStore(*before, *reference, *after, reads.starts) {
 				differences = append(differences, wirerecord.Difference{Where: "S1 catch-up " + d.Where, What: d.What})
 			}
-		case before != nil || after != nil:
-			differences = append(differences, wirerecord.Difference{Where: "S1 catch-up", What: "only one of the two reads holds the catch-up cluster"})
+		case before != nil || reference != nil || after != nil:
+			differences = append(differences, wirerecord.Difference{Where: "S1 catch-up", What: "one of the three reads lacks the catch-up cluster"})
 		}
 	}
 	return differences
@@ -1089,9 +1223,20 @@ func differencesOf(base, head wirerecord.Capture, reads *storeReads, deltas wire
 // differences.json, and fails t on each difference differencesOf answers, logging it.
 func verdict(t *testing.T, out string, base, head wirerecord.Capture, reads *storeReads, deltas wirerecord.Deltas) {
 	t.Helper()
+	writeFile(t, out, "base.raw.json", base)
+	writeFile(t, out, "head.raw.json", head)
+	writeFile(t, out, "base.timers.json", wirerecord.TimerTraffic(base))
+	writeFile(t, out, "head.timers.json", wirerecord.TimerTraffic(head))
+	writeFile(t, out, "snapshot-omitted-paths.json", wirerecord.ProjectionPaths())
 	writeFile(t, out, "base.json", wirerecord.Normalize(base))
 	writeFile(t, out, "head.json", wirerecord.Normalize(head))
-	differences := differencesOf(base, head, reads, deltas)
+	steps := fixtureSelections(t)
+	writeFile(t, out, "capture-selection.json", steps)
+	writeFile(t, out, "base.selected.json", wirerecord.Normalize(wirerecord.Select(base, steps)))
+	writeFile(t, out, "head.selected.json", wirerecord.Normalize(wirerecord.Select(head, steps)))
+	writeFile(t, out, "base.excluded.json", wirerecord.Excluded(base, steps))
+	writeFile(t, out, "head.excluded.json", wirerecord.Excluded(head, steps))
+	differences := differencesOf(base, head, reads, deltas, steps)
 	writeFile(t, out, "differences.json", append([]wirerecord.Difference{}, differences...))
 	for _, d := range differences {
 		t.Errorf("%s", d)

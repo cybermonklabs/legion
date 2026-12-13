@@ -2813,32 +2813,71 @@ as above, and the pull request body names each such merge.
 
 ## wire-capture.sh
 
-`scripts/wire-capture.sh --base <commit> --head <commit> --out <dir>` records what each program sends to NATS and receives from it at two commits on one fixed input, and compares the two records, with the store each run leaves.
-It builds `envoy-listener`, `envoy-dispatch` and `natstail` at each commit, and `envoy-catchup` at both commits where the base carries `packages/envoy/cmd/catchup`, each commit in a worktree of its own under `$TMPDIR` and each program stamped with its commit as `packages/envoy/docker/Dockerfile` stamps it.
-It then runs `go test -tags wirecapture -count=1 -run '^TestWireCapture$' ./scripts/wire-capture/` from the checkout it is in, with `WIRE_CAPTURE_BASE_BINS`, `WIRE_CAPTURE_HEAD_BINS` and `WIRE_CAPTURE_OUT` set.
+`scripts/wire-capture.sh --base <commit> --head <commit> --out <dir>` records and compares each program's NATS operations on fixed input.
+It builds `envoy-listener`, `envoy-dispatch` and `natstail` at both commits, and `envoy-catchup` at both where the baseline contains it.
+Each build has its own worktree under `$TMPDIR` and its real commit stamp.
+Each program uses its own recording proxy; no capture seam is added to a program.
 
-The test runs each program through a recording proxy of its own (`internal/testnats/wirerecord`, on `testnats.WithOperationRecorder`) and takes the steps of `scripts/wire-capture/inputs.json` in order:
+The tagged `TestWireCapture` runs `wire-capture/inputs.json` on fresh stores for each build.
+Causal roots come from fixed fixture tokens, session-consumer connections during registration, and the natstail process.
+Request/reply and per-request subscription chains join those roots.
+Selection uses one capture and the fixture, never differences between two captures.
+Selected operations keep their counts, including delayed duplicates.
+Fixed identities and times stay literal; generated values require consistent one-to-one renaming across inboxes, subscriptions, replies and message ids.
+Independent goroutine order is not compared.
+`deltas.json` declares allowed header differences and is empty.
+Unknown traffic keeps its whole-run counts in the `unclassified` comparison group.
+Every excluded operation is retained with its index and classification.
 
-1. The base programs run every step on a fresh store S1, a NATS server of the test's own and a Dispatch database of its own on the server `LEGION_TEST_PG_DSN` names (`base.json`); S1 is read (`x0.json`).
-2. The base programs stop, the head programs start on S1, and S1 is read again before any step (`x1.json`; the head programs' start is in `restart.json`).
-3. The head programs run every step on a fresh store S2 (`head.json`).
+The same-store comparison reads three snapshots:
 
-`x0` and `x1` must hold each stream's identity, creation time, subjects and config, and each durable's name, filters, policies and config, as they were, with no first sequence, delivered sequence or ack floor gone back; a stream's last sequence and a durable's pending count may move with the programs' own start writes.
-`base.json` and `head.json` must hold the same operation forms (`wirerecord.Compare`), but for the differences `scripts/wire-capture/deltas.json` declares.
-Every difference goes to `differences.json` and to the test's output.
+1. `x0`: the store after the base programs run the fixture.
+2. `xb`: stop NATS, copy its store and clone Dispatch's database, restart the base programs on those copies, then read after the intake binds and a quiet interval.
+3. `x1`: start the head programs on the original state and read at the same startup point.
 
-The script writes the test's output to `<dir>/go-test.log`, prints it and every file of `<dir>`, each program's log among them, and ends with `wire-capture: PASS` (exit 0) or `wire-capture: FAIL` (exit 1).
-A commit the clone lacks is fetched by its whole id, from the remote `github` where the clone has one and from `origin` otherwise.
+The restarts must agree on every stream and consumer setting, sequence and count, except the independently proved announcement below.
+A consumer the base keeps also keeps its original creation time and settings.
+Its delivered position and ack floor advance only over sequences the head-start transcript shows delivered and acknowledged with `+ACK`.
+Generated delivery inboxes keep consistent renaming and must match recorded subscriptions.
 
-It needs PostgreSQL beside it, so it runs in a builds Job:
+At most one head-commit `notifications.dispatch.server.started` message is accounted between `xb` and `x1`.
+The head-start transcript must show Dispatch publishing event id `dispatch-server-started-<head commit>-<n>`, where `WIRE_CAPTURE_HEAD_COMMIT` supplies the complete head commit.
+The base-restart transcript must show no announcement, and a leader read by sequence must find that exact subject, header and data immediately after `xb`'s last sequence.
+This requires file storage and the capture connection's server INFO version `2.15.1`.
+Its message count and last sequence add one to `xb`; its bytes add v2.15.1's file-store size calculated from the leader read: `30 + subject + data` without headers, or `34 + subject + headers + data` with headers, using byte lengths after base64 transport decoding only.
+No size comes from subtracting snapshots.
+A matching consumer advances by exactly one only with delivery and `+ACK` in the transcript; otherwise only its pending count grows by one.
+`state.num_subjects` and every other field remain strict.
 
+Only these response observation paths are omitted from equality, never from raw evidence:
+
+| Response | Paths |
+| --- | --- |
+| `STREAM.INFO` | `.ts`, `.cluster`, `.state.first_ts`, `.state.last_ts` |
+| `CONSUMER.INFO` | `.ts`, `.cluster`, `.delivered.last_active`, `.ack_floor.last_active` |
+
+Creation times use the separate restart rules.
+The projection never removes a matching name inside `.config`.
+Both builds receive `ENVOY_SESSION_REAP_INTERVAL=1h`, `DISPATCH_TEST_HOOKS=1` and `DISPATCH_TEST_REDELIVERY_INTERVAL=1h`; every other Dispatch test hook is unset.
+The undeployed-send step allows the deployed-subject cache's full sixty-second refresh interval.
+
+Output includes complete `base.raw.json` and `head.raw.json` transcripts, normalized and selected forms, timer subsets, indexed exclusions, selection rules, both restart transcripts, `x0.json`, `xb.json`, `x1.json`, exact projection paths, `differences.json`, program logs and `go-test.log`.
+`announcements.json` retains the head commit, the complete leader GET request/response and its connection's server INFO version.
+Failed steps also retain per-stack raw transcripts.
+CONNECT credentials are removed.
+A successful run ends with `wire-capture: PASS` and an empty `differences.json`; a failure ends with `wire-capture: FAIL`.
+A commit the clone lacks is fetched by whole id from `github`, if configured, or `origin`.
+
+Run the capture in a builds Job, never the issue pod.
+PostgreSQL databases belong to the test on `LEGION_TEST_PG_DSN`'s server; NATS stores also belong to the test.
+
+```sh
+legion-remote-test.sh --ref <harness-commit> --title infra-8588-wire --out <log> --mem 8Gi \
+  --sh 'packages/envoy/scripts/wire-capture.sh --base <baseline> --head <target> --out "$RUNNER_TEMP/wire"'
 ```
-legion-remote-test.sh --ref <head> --title infra-8588-wire --out <log> \
-  --sh 'packages/envoy/scripts/wire-capture.sh --base <baseline> --head <commit> --out "$RUNNER_TEMP/wire"'
-```
 
-`TestWireCaptureFailsWithNoBaseline` is the comparison's missing-surface control: with `WIRE_CAPTURE_HEAD_BINS` set, it starts the head programs on a store of their own and requires the comparison with a base capture of no program to fail.
-`TestTheFixtureHoldsEachStepKind`, untagged, holds `inputs.json` to the closed list of step kinds `fixture_test.go` declares.
+`TestWireCaptureFailsWithNoBaseline` exercises the missing-baseline control against real programs.
+`TestTheFixtureHoldsEachStepKind` and the untagged `wirerecord` controls run without building the program stack.
 
 ## consumer-snapshot.sh
 
