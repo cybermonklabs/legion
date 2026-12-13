@@ -327,7 +327,7 @@ func (m *proofManifest) validate() error {
 				return fmt.Errorf("an input exception names its reports and input keys")
 			}
 			for _, k := range e.Keys {
-				if k != "as-pull-request-labels" && k != "migration-base" {
+				if k != "job" && k != "migration-base" {
 					return fmt.Errorf("input %q may not differ between base and head", k)
 				}
 			}

@@ -183,10 +183,13 @@ jobs:
       - name: Record the actual event identity
         id: event
         timeout-minutes: 1
+        env:
+          SELECTED_JOB: ${{ steps.scope.outputs.job }}
         run: |
           mkdir -p "$RUNNER_TEMP/event-fields"
           jq --arg event "$GITHUB_EVENT_NAME" --arg ref "$GITHUB_REF" --arg sha "$GITHUB_SHA" \
-            '{event_name:$event,ref:$ref,sha:$sha,selects_as_pull_request:($event=="pull_request"),pull_request:.pull_request,merge_group:.merge_group,inputs:.inputs}' \
+            --arg selected_job "$SELECTED_JOB" \
+            '{event_name:$event,ref:$ref,sha:$sha,selects_as_pull_request:($event=="pull_request"),selected_job:$selected_job,pull_request:.pull_request,merge_group:.merge_group,inputs:.inputs}' \
             "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/event-fields/event-fields.json"
           [ "$GITHUB_EVENT_NAME" != pull_request ] || echo pull_request=true >> "$GITHUB_OUTPUT"
       - name: Set up the native configured planner

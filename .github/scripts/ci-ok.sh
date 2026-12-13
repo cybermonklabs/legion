@@ -176,8 +176,12 @@ if [ -n "$refusal" ] || [ -n "$same_head_run" ]; then
     special_status=1
   fi
   if [ -n "$refusal" ]; then
+    changes_result=$(jq -r '.changes.result' <<<"$NEEDS")
     train_refusal="^attempt ([0-9]+) of the owner's merge train, started by ([^,]+), is refused$"
-    if [[ $refusal =~ $train_refusal ]] && [ "${BASH_REMATCH[1]}" -lt "${GITHUB_RUN_ATTEMPT:-0}" ]; then
+    if [ "$changes_result" != success ]; then
+      # A step that fails while it writes GITHUB_OUTPUT can leave part of the refusal line.
+      echo "::error::changes ended $changes_result, so its refusal output is no recorded refusal; a re-run of all jobs runs changes again"
+    elif [[ $refusal =~ $train_refusal ]] && [ "${BASH_REMATCH[1]}" -lt "${GITHUB_RUN_ATTEMPT:-0}" ]; then
       echo "::error::recorded dispatch refusal: $refusal; that attempt selected no train work. This attempt re-ran only part of the run; an owner's re-run of all jobs plans the train again."
     else
       echo "::error::dispatch refusal: $refusal"
