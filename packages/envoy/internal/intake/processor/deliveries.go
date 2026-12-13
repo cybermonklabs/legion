@@ -189,6 +189,10 @@ func (p *Processor) pullFrom(ctx, work context.Context, route delivery.Route, ci
 	if err != nil {
 		return false, fmt.Errorf("read the durable %s: %w", durable, err)
 	}
+	pull, err := bus.BindPull(p.config.Bus.Connection(), info, delivery.Filter(route))
+	if err != nil {
+		return false, fmt.Errorf("bind the durable %s: %w", durable, err)
+	}
 	ackWait := info.Config.AckWait
 	if ackWait <= 0 {
 		ackWait = stores.AckWait
@@ -207,7 +211,7 @@ func (p *Processor) pullFrom(ctx, work context.Context, route delivery.Route, ci
 			return progressed, err
 		}
 		waiting, cancel := context.WithTimeout(ctx, pullWait)
-		msgs, err := stores.FetchPull(waiting, p.config.Bus.Connection(), bus.IntakeDeliveriesStream, durable, asked, byteBudget)
+		msgs, err := pull.Fetch(waiting, asked, byteBudget)
 		cancel()
 		sizes := budget.settle(asked, byteBudget, msgs)
 		if len(msgs) > 0 {

@@ -1,4 +1,8 @@
-package stores
+// A pull of one durable pull consumer's messages with pull requests of its own (BindPull,
+// DurablePull.Fetch): the pull webhook intake's processor makes of its delivery and pending
+// durables.
+
+package bus
 
 import (
 	"context"
@@ -13,27 +17,53 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-type pullRequest struct {
+type durablePullRequest struct {
 	Expires  time.Duration `json:"expires,omitempty"`
 	Batch    int           `json:"batch"`
 	MaxBytes int           `json:"max_bytes,omitempty"`
 	NoWait   bool          `json:"no_wait,omitempty"`
 }
 
-const pendingMsgsHeader = "Nats-Pending-Messages"
+// pendingMessagesHeader is the header of a pull request's 409 status that counts the messages of
+// its batch the server will not deliver.
+const pendingMessagesHeader = "Nats-Pending-Messages"
 
-// FetchPull pulls up to batch messages within maxBytes from stream's durable consumer using a fresh
-// reply inbox per request. On replicated JetStream consumers (Replicas > 1), nats-server queues
-// user deliveries behind Raft quorum before writing them to the inbox, but writes 409 Batch
-// Completed and 409 Message Size Exceeds MaxBytes immediately ahead of those replicated deliveries.
-// Legacy nats.go Subscription.Fetch aborts on that early 409 with zero messages and discards the
-// in-flight batch, and its shared wildcard inbox also lets a trailing 409 leak across fetches.
-// FetchPull isolates each request's inbox and uses Nats-Pending-Msgs to keep reading until every
-// assigned delivery arrives.
-func FetchPull(ctx context.Context, nc *nats.Conn, stream, durable string, batch, maxBytes int) ([]*nats.Msg, error) {
-	if nc == nil {
-		return nil, nats.ErrBadSubscription
+// DurablePull is a pull of one durable pull consumer's messages through pull requests of its own,
+// `$JS.API.CONSUMER.MSG.NEXT.<stream>.<durable>`, each answered on a reply inbox of its own
+// (Fetch). BindPull binds it from the consumer's info.
+type DurablePull struct {
+	conn *nats.Conn
+	next string
+}
+
+// BindPull binds a pull on conn of the durable consumer info describes, for subject, the subject
+// its caller takes from the consumer. The stream and the durable are info's, which the caller has
+// read, so the bind sends nothing. It refuses, before any pull request, the two durables nats.go's
+// PullSubscribe refuses to bind from the same info (nats.go@v1.55.0 js.go, processConsInfo): one
+// whose filter is not empty and is not subject, nats.ErrSubjectMismatch, and a push consumer, one
+// with a deliver subject, nats.ErrPullSubscribeToPushConsumer.
+func BindPull(conn *nats.Conn, info *nats.ConsumerInfo, subject string) (DurablePull, error) {
+	if conn == nil {
+		return DurablePull{}, nats.ErrBadSubscription
 	}
+	if filter := info.Config.FilterSubject; filter != "" && filter != subject {
+		return DurablePull{}, fmt.Errorf("%w: the durable %s of %s filters %s, not %s", nats.ErrSubjectMismatch, info.Name, info.Stream, filter, subject)
+	}
+	if deliver := info.Config.DeliverSubject; deliver != "" {
+		return DurablePull{}, fmt.Errorf("%w: the durable %s of %s delivers to %s", nats.ErrPullSubscribeToPushConsumer, info.Name, info.Stream, deliver)
+	}
+	return DurablePull{conn: conn, next: jsAPI("CONSUMER.MSG.NEXT", info.Stream, info.Name)}, nil
+}
+
+// Fetch pulls up to batch messages within maxBytes from the durable using a fresh reply inbox per
+// request. On replicated JetStream consumers (Replicas > 1), nats-server queues user deliveries
+// behind Raft quorum before writing them to the inbox, but writes 409 Batch Completed and 409
+// Message Size Exceeds MaxBytes immediately ahead of those replicated deliveries. Legacy nats.go
+// Subscription.Fetch aborts on that early 409 with zero messages and discards the in-flight batch,
+// and its shared wildcard inbox also lets a trailing 409 leak across fetches. Fetch isolates each
+// request's inbox and uses Nats-Pending-Messages to keep reading until every assigned delivery
+// arrives.
+func (p DurablePull) Fetch(ctx context.Context, batch, maxBytes int) ([]*nats.Msg, error) {
 	if batch < 1 || maxBytes < 0 {
 		return nil, nats.ErrInvalidArg
 	}
@@ -45,7 +75,7 @@ func FetchPull(ctx context.Context, nc *nats.Conn, stream, durable string, batch
 	defer cancelWait()
 
 	var disconnected atomic.Bool
-	statusChanged := nc.StatusChanged()
+	statusChanged := p.conn.StatusChanged()
 	go func() {
 		select {
 		case <-waitCtx.Done():
@@ -53,15 +83,13 @@ func FetchPull(ctx context.Context, nc *nats.Conn, stream, durable string, batch
 			disconnected.Store(true)
 			cancelWait()
 		}
-		nc.RemoveStatusListener(statusChanged)
+		p.conn.RemoveStatusListener(statusChanged)
 	}()
 
-	nextSubject := "$JS.API.CONSUMER.MSG.NEXT." + stream + "." + durable
-
 	attempt := func(noWait bool) ([]*nats.Msg, bool, error) {
-		inbox := nc.NewInbox()
+		inbox := p.conn.NewInbox()
 		ch := make(chan *nats.Msg, batch+4)
-		sub, err := nc.ChanSubscribe(inbox, ch)
+		sub, err := p.conn.ChanSubscribe(inbox, ch)
 		if err != nil {
 			return nil, false, err
 		}
@@ -80,7 +108,7 @@ func FetchPull(ctx context.Context, nc *nats.Conn, stream, durable string, batch
 			}
 		}
 
-		req, err := json.Marshal(pullRequest{
+		req, err := json.Marshal(durablePullRequest{
 			Expires:  expires,
 			Batch:    batch,
 			MaxBytes: maxBytes,
@@ -89,7 +117,7 @@ func FetchPull(ctx context.Context, nc *nats.Conn, stream, durable string, batch
 		if err != nil {
 			return nil, false, err
 		}
-		if err := nc.PublishRequest(nextSubject, inbox, req); err != nil {
+		if err := p.conn.PublishRequest(p.next, inbox, req); err != nil {
 			return nil, false, err
 		}
 
@@ -179,8 +207,10 @@ func FetchPull(ctx context.Context, nc *nats.Conn, stream, durable string, batch
 	return nil, err
 }
 
+// assignedCount is how many of batch's messages a 409 status says the server assigned the request,
+// batch less the Nats-Pending-Messages it names, and false where it names none it can read.
 func assignedCount(msg *nats.Msg, batch int) (int, bool) {
-	raw := msg.Header.Get(pendingMsgsHeader)
+	raw := msg.Header.Get(pendingMessagesHeader)
 	if raw == "" {
 		return 0, false
 	}

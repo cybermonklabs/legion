@@ -710,6 +710,7 @@ The first SIGINT or SIGTERM degrades readiness at once.
 The stop closes the admin listener, drains the processor, then shuts down the metrics HTTP server, in that order.
 It attempts every stage even if an earlier one fails, within the same thirty-second bound, and returns all cleanup failures.
 During the processor drain, it stops pulling from its three durables, processes each delivery and pending copy in hand to its acknowledgement, stops its summary loop and the fold's watch, gives up its leases, and drains NATS.
+A failed CI lane is the one exception: its next try waits on the probe's pace, so it releases the pending copies it holds, in stored order (a negative acknowledgement each), for a replacement processor to take at once.
 A delivery it has not acknowledged by the limit comes back after its durable's thirty-second wait.
 The whole drain is bounded by thirty seconds (`processor.DrainLimit`) through `serviceboot.Run`.
 A successful drain exits zero; a deadline or drain error exits nonzero without another wait.

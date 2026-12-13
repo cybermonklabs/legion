@@ -3,10 +3,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "stores",
-    srcs = [
-        "pull.go",
-        "stores.go",
-    ],
+    srcs = ["stores.go"],
     importpath = "github.com/sjawhar/envoy/internal/intake/stores",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -24,7 +21,6 @@ go_test(
         "full_test.go",
         "main_test.go",
         "provision_test.go",
-        "pull_test.go",
     ],
     data = glob(["testdata/**"]) + [
         ":provision_go_srcs",  # keep

@@ -64,6 +64,10 @@ func (l *Lane) pull(ctx, work context.Context) (bool, error) {
 		return false, fmt.Errorf("read the durable %s: %w", bus.IntakeCIPendingDurable, err)
 	}
 	l.durableAbsent.Store(false)
+	pull, err := bus.BindPull(l.config.Bus.Connection(), info, stores.PendingFilter)
+	if err != nil {
+		return false, fmt.Errorf("bind the durable %s: %w", bus.IntakeCIPendingDurable, err)
+	}
 	ackWait := info.Config.AckWait
 	if ackWait <= 0 {
 		ackWait = stores.AckWait
@@ -82,7 +86,7 @@ func (l *Lane) pull(ctx, work context.Context) (bool, error) {
 		}
 		l.mu.Unlock()
 		waiting, cancel := context.WithTimeout(ctx, fetchWait)
-		msgs, err := stores.FetchPull(waiting, l.config.Bus.Connection(), bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable, batch, DrainBytes)
+		msgs, err := pull.Fetch(waiting, batch, DrainBytes)
 		cancel()
 		if len(msgs) > 0 {
 			progressed = true
@@ -109,6 +113,8 @@ func (l *Lane) pull(ctx, work context.Context) (bool, error) {
 // publication in place at the probe's pace, so later copies remain protected behind it and never
 // publish first. An error leaves the unacknowledged suffix to the durable. Progress is sent in
 // stored order, so the suffix's acknowledgement waits also expire in that order after release.
+// Once ctx ends (Drain), a working or draining lane still completes every copy it holds, and only
+// a failed lane, whose next try waits on the probe's pace, releases its unacknowledged suffix.
 func (l *Lane) takeBatch(ctx, work context.Context, msgs []*nats.Msg, ackWait time.Duration) error {
 	if len(msgs) == 0 {
 		return nil
@@ -116,9 +122,9 @@ func (l *Lane) takeBatch(ctx, work context.Context, msgs []*nats.Msg, ackWait ti
 	progress := startProgress(msgs, ackWait)
 	defer progress.stop()
 	for i, msg := range msgs {
-		// On Drain while the lane is failed, release the unacknowledged suffix in stored order
-		// via Nak so a replacement processor preserves order without waiting out AckWait.
-		if ctx.Err() != nil && l.copying() {
+		// The suffix is released in stored order via Nak so a replacement processor preserves
+		// order without waiting out AckWait.
+		if ctx.Err() != nil && l.failing() {
 			if work.Err() == nil {
 				for _, tail := range msgs[i:] {
 					_ = tail.Nak()
@@ -127,7 +133,7 @@ func (l *Lane) takeBatch(ctx, work context.Context, msgs []*nats.Msg, ackWait ti
 			return ctx.Err()
 		}
 		if err := l.take(ctx, work, msg); err != nil {
-			if ctx.Err() != nil && work.Err() == nil {
+			if ctx.Err() != nil && work.Err() == nil && l.failing() {
 				for _, tail := range msgs[i:] {
 					_ = tail.Nak()
 				}
@@ -269,6 +275,14 @@ func (l *Lane) probed() {
 	if l.state == failed {
 		l.state = draining
 	}
+}
+
+// failing reports whether the lane is failed: no probe has published since its last failure, so
+// its next try waits on the probe's pace (awaitProbe).
+func (l *Lane) failing() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.state == failed
 }
 
 // acknowledge acknowledges msg, a copy of d, waiting for the durable's answer, and then deletes
