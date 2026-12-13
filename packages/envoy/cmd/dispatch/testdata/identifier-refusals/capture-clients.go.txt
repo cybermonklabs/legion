@@ -140,6 +140,8 @@ func TestCaptureIdentifierClientsOnce(t *testing.T) {
 	captureSave(t, "cli-warning-health.json", healthBytes)
 	server.createProject(t, "CLIC", "Synthetic client captures")
 	issue, _ := server.createIssueIn(t, "CLIC", "Synthetic upload captures", "A synthetic fixture.\n")
+	server.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+		`{"name":"cli-refusal-held.md","content":"A synthetic held document.\n"}`, http.StatusCreated)
 	entry, err := filepath.Abs("../../../envoy-client/bin/dispatch.ts")
 	if err != nil {
 		t.Fatal(err)
@@ -178,6 +180,7 @@ func TestCaptureIdentifierClientsOnce(t *testing.T) {
 		{"cli-json", []string{"artifact", "--issue", issue, "--name", "CLIJAA\rCLIJBB.md", "--content", "A synthetic document.\n", "--force"}, false},
 		{"cli-multipart", []string{"artifact", "--issue", issue, "--name", "CLIMAA\rCLIMBB.txt", "--path", plainFile, "--force"}, false},
 		{"cli-picture", []string{"comment", "--issue", issue, "--body", "A synthetic picture.", "--image", pictureFile}, false},
+		{"cli-refusal", []string{"artifact", "--issue", issue, "--name", "cli-refusal-held.md"}, false},
 		{"cli-unsettled", []string{"artifact", "--issue", issue, "--name", "unsettled.md", "--content", "A synthetic unsettled upload.\n", "--force"}, true},
 	}
 	for _, row := range rows {
@@ -321,6 +324,15 @@ func TestCaptureIdentifierClientsOnce(t *testing.T) {
 				"proxy_operation": "request body and Content-Type preserved; response compression disabled; no path rewrite",
 				"fault":           map[string]any{"first_accepted_answer_dropped_whole": row.drop, "later_upload_connections_closed_without_forwarding": row.drop},
 			}
+			if row.name == "cli-refusal" {
+				metadata["expected_cli_outcome"] = map[string]any{
+					"exit": 1, "stdout": "ARTIFACT_INPUT refusal text followed by LF", "stderr": "empty",
+					"upload_attempts": 1, "status": 400, "code": "ARTIFACT_INPUT",
+					"native_boundary": "blankWriteToADocumentThatExists",
+					"setup":           "issue document cli-refusal-held.md holds nonempty content",
+					"ruling":          "plan v26",
+				}
+			}
 			captureJSON(t, row.name+".metadata.json", metadata)
 			if !keysEqual || !bodiesEqual {
 				t.Error("upload attempts did not retain one nonempty key and identical request bytes")
@@ -328,6 +340,19 @@ func TestCaptureIdentifierClientsOnce(t *testing.T) {
 			if row.drop {
 				if exit != 1 || len(requests) <= 1 || !strings.Contains(stdout.String()+stderr.String(), "may or may not") {
 					t.Errorf("lost-answer outcome exit=%d attempts=%d did not have the expected unsettled shape", exit, len(requests))
+				}
+			} else if row.name == "cli-refusal" {
+				refused := false
+				for _, exchange := range exchanges {
+					if exchange["upload"] == true && exchange["status"] == http.StatusBadRequest &&
+						exchange["code"] == "ARTIFACT_INPUT" && exchange["key_echo_equal"] == true {
+						refused = true
+					}
+				}
+				if exit != 1 || len(requests) != 1 || !refused ||
+					!strings.Contains(stdout.String(), "ARTIFACT_INPUT:") || stderr.Len() != 0 {
+					t.Errorf("native keyed refusal exit=%d attempts=%d refusal=%t stdout_sha256=%s stderr_sha256=%s",
+						exit, len(requests), refused, captureDigest(stdout.Bytes()), captureDigest(stderr.Bytes()))
 				}
 			} else if exit != 0 || len(requests) != 1 {
 				t.Errorf("ordinary upload exit=%d attempts=%d, want 0 and 1", exit, len(requests))
