@@ -120,8 +120,8 @@ func TestTheProbeStoresTheBuildersLetterUnderItsCompleteID(t *testing.T) {
 }
 
 // The probe refuses a document that does not hold every fact a letter needs, whole, before it
-// stores anything: a key it does not read, no case, a case with no name or named twice, and a case
-// missing its notice id, its key, its times or its copy's sender.
+// stores anything: a key it does not read, no case, a case with no name or named twice, a case
+// missing its notice id, its key, its times or its copy's sender, and any input after the document.
 func TestTheProbeRefusesIncompleteFacts(t *testing.T) {
 	t.Parallel()
 	const whole = `"notice_id":"role-expired:p:n","role":"r","reason":"lost","key":"k","kept_at":"2026-11-30T09:00:00Z","dropped_at":"2026-12-03T09:00:00Z","copy":{"event_id":"e","source":"agent","source_session":"s"}`
@@ -135,6 +135,8 @@ func TestTheProbeRefusesIncompleteFacts(t *testing.T) {
 		{"a case with no drop time", `{"cases":[{"name":"a",` + strings.Replace(whole, `"dropped_at":"2026-12-03T09:00:00Z",`, "", 1) + `}]}`},
 		{"a copy with no sender", `{"cases":[{"name":"a",` + strings.Replace(whole, `,"source_session":"s"`, "", 1) + `}]}`},
 		{"two documents", `{"cases":[{"name":"a",` + whole + `}]}{}`},
+		{"a stray closing bracket after the document", `{"cases":[{"name":"a",` + whole + `}]}]`},
+		{"a stray closing brace after the document", `{"cases":[{"name":"a",` + whole + `}]}}`},
 	} {
 		if cases, err := readFacts(strings.NewReader(tc.document)); err == nil {
 			t.Errorf("%s: read %d cases, want the document refused", tc.name, len(cases))

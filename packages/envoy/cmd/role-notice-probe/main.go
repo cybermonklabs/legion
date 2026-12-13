@@ -159,8 +159,13 @@ func readFacts(in io.Reader) ([]probeCase, error) {
 	if err := decoder.Decode(&facts); err != nil {
 		return nil, fmt.Errorf("read the facts: %w", err)
 	}
-	if decoder.More() {
-		return nil, errors.New("read the facts: the document holds more than one JSON value")
+	// More is false before a stray ] or }, so only a second read to the input's end refuses
+	// everything after the document.
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("read the facts: the document holds more than one JSON value")
+		}
+		return nil, fmt.Errorf("read the facts: after the document: %w", err)
 	}
 	if len(facts.Cases) == 0 {
 		return nil, errors.New("the facts hold no case")
