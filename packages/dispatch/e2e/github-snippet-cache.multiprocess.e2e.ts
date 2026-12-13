@@ -345,7 +345,97 @@ test("another private reader needs one repository proof", async ({ page }) => {
   }
 });
 
-// SLOW(>=2s): holds the recheck of an expired decision while both processes ask for it.
+/** Reads lines 10 to 12 of `source` at its pinned commit through Dispatch A and B at once (A
+ *  through `apis[0]`, B through `apis[1]`) while the fake GitHub holds the repository's
+ *  authority read, whichever transport carries it, and answers both reads, `[A's, B's]`, once
+ *  the hold is released. The decision both reads stand on has run out, so while one process's
+ *  recheck is held, with both reads at their processes, neither may have answered lines; a null,
+ *  which serves nothing, may come at any time. After the release, the lines either answers stand
+ *  on the decision that recheck made, nearly a day of validity, never on the expired one, which
+ *  has none left. */
+async function readsAcrossHeldRecheck(
+  context: BrowserContext,
+  source: Source,
+  apis: readonly [1 | 2, 1 | 2],
+  what: string
+) {
+  const query = { blob: blobOf(source.commit, source.paths[0]), from: 10, to: 12 };
+  const recheck = await holdFakeGithub({ kind: "repository", repo: source.repo });
+  await resetProxyRequests();
+  const answered: { process: string; lines: readonly string[] | null }[] = [];
+  const reads = (["a", "b"] as const).map((process, at) =>
+    readSnippet(context, source.repo, query, { process, version: apis[at] }).then((read) => {
+      answered.push({ lines: read.lines, process });
+      return read;
+    })
+  );
+  try {
+    await expect
+      .poll(
+        async () => (await snippetUpstreams()).sort(),
+        `${what}: the processes the reads reached`
+      )
+      .toEqual(["a", "b"]);
+    await expect.poll(() => recheck.arrived(), `${what}: the recheck that reached GitHub`).toBe(1);
+    expect(
+      answered.filter(({ lines }) => lines !== null),
+      `${what}: lines answered while the recheck is held`
+    ).toEqual([]);
+    // The other process waits for the held recheck rather than asking GitHub again.
+    expect(await recheck.arrived(), `${what}: rechecks at GitHub while one is held`).toBe(1);
+  } finally {
+    await recheck.release();
+    await Promise.allSettled(reads);
+  }
+  const [a, b] = await Promise.all(reads);
+  if (a === undefined || b === undefined) throw new Error("two processes answer two reads");
+  const both = [
+    ["A", a, apis[0]],
+    ["B", b, apis[1]],
+  ] as const;
+  for (const [name, read, api] of both)
+    expect(read.status, `${what}: the snippet route on Dispatch ${name}, /api/v${api}`).toBe(200);
+  expect(
+    both.flatMap(([name, read]) =>
+      read.lines !== null && (read.validityMs ?? 0) <= hours(23)
+        ? [{ process: name, validityMs: read.validityMs }]
+        : []
+    ),
+    `${what}: lines answered on the expired decision rather than the rechecked one`
+  ).toEqual([]);
+  return [a, b] as const;
+}
+
+/** Whether `page`'s current document draws a snippet of `href` at any moment from now on: one
+ *  drawn now counts, and so does one drawn and withdrawn again before the reader is asked. Unlike
+ *  `watchDrawnSnippets`, it starts in a document that drew `href` before, so a later draw counts.
+ *  Answers a reader that also stops the observer. */
+async function watchDrawsOf(page: Page, href: string): Promise<() => Promise<boolean>> {
+  await page.evaluate((wanted) => {
+    // The helper's own slot on the page's global object, which the reader below reads back.
+    const slot = window as unknown as { __drawsOf?: { drawn: boolean; stop: () => void } };
+    slot.__drawsOf?.stop();
+    const seen = { drawn: false, stop: () => {} };
+    const look = () => {
+      for (const figure of document.querySelectorAll("figure[data-github-snippet]")) {
+        if (figure.querySelector("figcaption a")?.getAttribute("href") === wanted)
+          seen.drawn = true;
+      }
+    };
+    look();
+    const observer = new MutationObserver(look);
+    observer.observe(document, { childList: true, subtree: true });
+    seen.stop = () => observer.disconnect();
+    slot.__drawsOf = seen;
+  }, href);
+  return () =>
+    page.evaluate(() => {
+      const slot = window as unknown as { __drawsOf?: { drawn: boolean; stop: () => void } };
+      slot.__drawsOf?.stop();
+      return slot.__drawsOf?.drawn === true;
+    });
+}
+
 test("expired authority shares one recheck across replicas", async ({ page }) => {
   const [source] = await seedSources([{ label: "recheck", visibility: "PUBLIC" }]);
   if (source === undefined) throw new Error("one source seeded");
@@ -358,19 +448,12 @@ test("expired authority shares one recheck across replicas", async ({ page }) =>
   });
 
   const counter = await previewCounter(source.repo);
-  // The hold takes the repository's authority read whichever transport carries it.
-  const recheck = await holdFakeGithub({ kind: "repository", repo: source.repo });
-  const query = { blob: blobOf(source.commit, source.paths[0]), from: 10, to: 12 };
-  const reads = Promise.all([
-    readSnippet(page.context(), source.repo, query, { process: "a", version: 1 }),
-    readSnippet(page.context(), source.repo, query, { process: "b", version: 2 }),
-  ]);
-  await expect.poll(() => recheck.arrived(), "the recheck that reached GitHub").toBe(1);
-  // While one process's recheck is held, the other waits for it rather than asking GitHub again.
-  await page.waitForTimeout(1_000);
-  expect(await recheck.arrived(), "rechecks at GitHub while one is held").toBe(1);
-  await recheck.release();
-  const [a, b] = await reads;
+  const [a, b] = await readsAcrossHeldRecheck(
+    page.context(),
+    source,
+    [1, 2],
+    "the expired decision"
+  );
   expect([a.lines, b.lines], "both processes after the shared recheck").toEqual([
     tenToTwelve,
     tenToTwelve,
@@ -513,14 +596,11 @@ test("visibility expires at twenty-four hours with and without event coverage", 
       repository: source.repo,
     });
     const after = await previewCounter(source.repo);
-    // Alice links no GitHub account: once GitHub says PRIVATE she reads nothing.
-    await expectBoth(
-      page.context(),
-      source,
-      version,
-      "none",
-      `the ${coverage} decision a minute past its bound`
-    );
+    // Alice links no GitHub account: once GitHub says PRIVATE she reads nothing, and while that
+    // answer's recheck is held neither process serves her the expired PUBLIC decision's lines.
+    const what = `the ${coverage} decision a minute past its bound`;
+    const [a, b] = await readsAcrossHeldRecheck(page.context(), source, [version, version], what);
+    expect([a.lines, b.lines], `${what}, /api/v${version}`).toEqual([null, null]);
     expect(
       (await after.reads()).map(({ token }) => token),
       `the one shared recheck of the expired ${coverage} decision`
@@ -729,6 +809,7 @@ test("browser gets only remaining lifetime", async ({ page }) => {
     expect(read.validityMs ?? 0).toBeGreaterThan(minutes(3));
   }
 
+  await watchSnippetAnswers(page.context());
   await page.clock.install();
   for (const [index, source] of [pageV1, pageV2].entries()) {
     const version = versions[index];
@@ -740,22 +821,46 @@ test("browser gets only remaining lifetime", async ({ page }) => {
       await resetProxyRequests();
       const asked = snippetRequests(page, source.repo);
       const href = linkOf(source);
+      const figure = `figure[data-github-snippet] figcaption a[href="${href}"]`;
       const drawn = await drawLinks(page, projects[3 + index] ?? "", [href]);
       expect(asked.length, "the page's first read").toBe(1);
-      const redraw = async () => {
-        const card = await redrawComment(page, drawn);
-        await expect(
-          card.locator(`figure[data-github-snippet] figcaption a[href="${href}"]`)
-        ).toHaveCount(1);
-      };
       await page.clock.fastForward(minutes(58));
-      await redraw();
+      await expect((await redrawComment(page, drawn)).locator(figure)).toHaveCount(1);
       expect(asked.length, "reads of a kept answer inside its remaining hour").toBe(1);
       await page.clock.fastForward(minutes(3));
-      await redraw();
-      expect
-        .soft(asked.length, `reads once the remaining hour has passed, /api/v${version}`)
-        .toBe(2);
+      // The read the redraw starts once the remaining hour has passed is held before it reaches
+      // Dispatch, and the card is looked at while it is held: a page that drew the expired answer
+      // as it asked again would show it here.
+      const gate = Promise.withResolvers<void>();
+      let held = 0;
+      const sourceRoute = (url: URL) =>
+        url.pathname.endsWith(`/repositories/${source.repo}/snippet`);
+      const hold = async (route: Route) => {
+        held += 1;
+        await gate.promise;
+        await route.fallback();
+      };
+      await page.route(sourceRoute, hold);
+      const card = await redrawComment(page, drawn);
+      const drawnWhileHeld = await watchDrawsOf(page, href);
+      try {
+        await expect
+          .poll(() => asked.length, `reads once the remaining hour has passed, /api/v${version}`)
+          .toBe(2);
+        await expect
+          .poll(() => held, "the page's read held once the remaining hour has passed")
+          .toBe(1);
+        await expect(card.locator("figure[data-github-snippet]")).toHaveCount(0);
+        await expect(card.locator(`a[href="${href}"]`)).toBeVisible();
+        expect(await drawnWhileHeld(), "a snippet of the link drawn while its read is held").toBe(
+          false
+        );
+      } finally {
+        gate.resolve();
+      }
+      await snippetAnswersHandled(page);
+      await page.unroute(sourceRoute, hold);
+      await expect(card.locator(figure)).toHaveCount(1);
       await expectForwardedThrough(source.repo, version, asked.length);
     });
   }
@@ -865,6 +970,8 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       );
       const drawn = await drawLinks(page, own[0] ?? "", [linkOf(bare)], "unchecked");
       await answered;
+      // Until the page has handled the answer its read is still out, and a redraw would join it.
+      await snippetAnswersHandled(page);
       expect(asked.length, "the page's read of the bare answer").toBe(1);
       await redrawComment(page, drawn);
       await expect
@@ -979,6 +1086,9 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
         "the link generation after the change"
       ).toBeGreaterThan(BigInt(before.connection_generation));
       await changeFakeGithubUser(alice.login, withReads(alice, []));
+      // While the in-flight answer is still held, this page has taken the change in: the retained
+      // answer's figure is withdrawn, so the held answer is let through after the change.
+      await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
       const delivered = page.waitForResponse((response) =>
         response.url().includes(`/repositories/${inFlight.repo}/snippet`)
       );
@@ -988,13 +1098,14 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       // server, and none is left in a handler when the test ends.
       await page.unroute(inFlightRoute);
       await snippetAnswersHandled(page);
-      // Neither the answer the page retained nor the one that arrived after the change draws.
-      await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
-      for (const href of [retainedHref, inFlightHref])
-        await expect(drawn.scope.locator(`a[href="${href}"]`)).toBeVisible();
+      // Neither the answer the page retained nor the one that arrived after the change draws, and
+      // the observer saw no figure of the held answer at any moment, not even one withdrawn again.
       expect(await drawnSnippets(), "snippets the page drew at any moment").not.toContain(
         inFlightHref
       );
+      await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
+      for (const href of [retainedHref, inFlightHref])
+        await expect(drawn.scope.locator(`a[href="${href}"]`)).toBeVisible();
       const asked = snippetRequests(page, retained.repo);
       const card = await redrawComment(page, drawn);
       await expect
