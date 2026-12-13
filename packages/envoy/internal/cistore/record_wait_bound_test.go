@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The ten read and request sites besides update arm RecordWait on the store's clock. Each call
-// stays pending a nanosecond before four seconds and takes its timeout path at four seconds.
+// Each bounded read, request and guarded write stays pending a nanosecond before RecordWait
+// and takes its timeout path when the store's clock reaches that bound.
 // The proxy holds the site's request in flight. Bus-owned request limits use a separate fake
 // which never advances, and ReadRequests reports the test's deadline to its legacy watch, so
 // those subordinate limits cannot end the held call before its store-clock bound is inspected.
@@ -131,6 +131,51 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		held := r.withhold(streamInfo, "")
 		r.bound("MarkVerified", held, func() error {
 			_, err := r.writer.MarkVerified(context.Background(), ciHead, 1, 1)
+			return err
+		})
+	})
+
+	t.Run("RetireVerify", func(t *testing.T) {
+		r := newBoundRig(t)
+		st, _ := r.put(h, func(st *State) {
+			st.Claim = &SettlementClaim{
+				ID: "held-retirement", Hash: st.Hash(), Generation: st.Generation,
+				ClaimedAt: r.fake.Now().UnixMilli(), Verify: true,
+			}
+		})
+		revision, err := r.listener.requestVerify(testnats.Context(t), ciHead, st.Generation, st.Claim.ID)
+		if err != nil {
+			t.Fatalf("write the claim's verify request: %v", err)
+		}
+		request := contracts.CIVerifyRequest{
+			Head: ciHead, Revision: revision, Episode: st.Generation,
+			Stream: streamOf(t, r.writer), ClaimID: st.Claim.ID,
+		}
+		// The caller owns retirement's write deadline; the shown parent deadline keeps
+		// nats.go's wall-clock default off this fake-clock wait.
+		ctx, cancel := r.fake.WithDeadline(testnats.Context(t), r.start.Add(RecordWait))
+		defer cancel()
+		held := r.withhold(kvSubject(h.key()), "")
+		r.bound("RetireVerify", held, func() error {
+			_, _, err := r.writer.RetireVerify(ctx, request)
+			return err
+		})
+	})
+
+	t.Run("ClearVerifyStop", func(t *testing.T) {
+		r := newBoundRig(t)
+		st, revision := r.put(h, func(st *State) {
+			st.VerifyStopped, st.VerifyStops = st.Hash(), 1
+			st.VerifyRetryAt = r.fake.Now().Add(time.Minute).UnixMilli()
+		})
+		stop := stopOf(st, revision)
+		stream := streamOf(t, r.writer)
+		// No caller deadline on the fake: ClearVerifyStop's own RecordWait bounds its write. The
+		// far deadline keeps nats.go's own wall-clock default off the held write.
+		ctx := testnats.Context(t)
+		held := r.withhold(kvSubject(h.key()), "")
+		r.bound("ClearVerifyStop", held, func() error {
+			_, err := r.writer.ClearVerifyStop(ctx, ciHead, stop, stream)
 			return err
 		})
 	})
@@ -301,7 +346,22 @@ func (r *boundRig) bound(site string, inFlight func(), call func() error) {
 		t.Fatalf("%s's bound is %v past its start a nanosecond before its RecordWait, want it still pending at %v", site, armed, want)
 	}
 	r.fake.Advance(time.Nanosecond)
-	if err := testwait.Receive(t, site+" to end at its RecordWait", done); err == nil || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
+	// Only local cancellation remains: the proxy still holds the request, so waiting until
+	// testwait's give-up would hide an ignored context behind the binary's hang guard.
+	const completionWait = 5 * time.Second
+	completion := time.NewTimer(completionWait)
+	defer completion.Stop()
+	var err error
+	select {
+	case err = <-done:
+	case <-completion.C:
+		select {
+		case err = <-done:
+		default:
+			t.Fatalf("%s did not end at its bound within %s after its store's clock reached RecordWait", site, completionWait)
+		}
+	}
+	if err == nil || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
 		t.Fatalf("%s at its RecordWait answered %v, want its bound's %v", site, err, context.DeadlineExceeded)
 	}
 }

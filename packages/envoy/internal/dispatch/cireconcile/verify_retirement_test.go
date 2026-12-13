@@ -27,6 +27,9 @@ func TestObsoleteRunningSuiteSuccessorsKeepTheFullStopCadence(t *testing.T) {
 		readAt := h.ciClock.Now()
 		h.verifyPass()
 		stopped := h.requireProofStop(request)
+		if failed, ok := h.reconciler.verifyFailed[verifyHeadKey(request.Head)]; ok {
+			t.Fatalf("stop %d left a verifyFailed entry for the retired head, with suite run IDs %v", index+1, failed.suiteRuns)
+		}
 		if stopped.VerifyStops != index+1 || stopped.VerifyStopped != before.Claim.Hash || stopped.Hash() != before.Hash() ||
 			stopped.VerifyRetryAt != readAt.Add(backoff).UnixMilli() {
 			t.Fatalf("stop %d did not preserve the snapshot and %s backoff: before %+v, after %+v", index+1, backoff, before, stopped)
