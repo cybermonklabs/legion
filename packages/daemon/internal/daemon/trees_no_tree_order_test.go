@@ -232,21 +232,16 @@ func (g *noTreeGitHub) settle(r *treesRig, what string) {
 // merge forward is asked by a second read conflictConfirmWait (a minute) after the first
 // conflicting read (workflow's mergeability), so the record also holds that first read, which the
 // row keeps (conflict_read), and the second read queued for the issue (record.ConflictConfirm),
-// beside the ask the row holds once one was made. A dequeue changes none of the row: what it writes
-// is the issue's merge-queue read and, once that read finds no merge, the merger's message
-// (record.MergeQueueRead, MergeQueueRemoval), so the record holds those outbox rows of the issue
-// too, or the run that loses a dequeue would read as equal.
+// beside the ask the row holds once one was made.
 func (r *treesRig) noTreeRecord(number int) string {
 	r.t.Helper()
 	var record string
 	if err := r.pool.QueryRow(context.Background(), `select coalesce((select format('head %s, base %s, %s, base moved %s, merge state %s, '
-		|| 'conflict read %s, second reads queued %s, merge forward %s, merge queue rows [%s]',
+		|| 'conflict read %s, second reads queued %s, merge forward %s',
 		p.head_sha, p.base, p.state, coalesce(p.base_moved, ''), coalesce(p.merge_state::text, ''),
 		coalesce(p.conflict_read->>'head', '') || ' on ' || coalesce(p.conflict_read->>'base', ''),
 		(select count(*) from outbox o where o.issue = p.issue and o.kind = 'conflict_confirm'),
-		coalesce(p.merge_forward->>'head', '') || ' to ' || coalesce(p.merge_forward->>'role', ''),
-		(select coalesce(string_agg(o.kind, ',' order by o.id), '') from outbox o
-			where o.issue = p.issue and o.kind in ('merge_queue_read', 'merge_queue_removal')))
+		coalesce(p.merge_forward->>'head', '') || ' to ' || coalesce(p.merge_forward->>'role', ''))
 		from pull_requests p where lower(p.repo) = lower($1) and p.number = $2), 'no pull request')`, liveRepo, number).Scan(&record); err != nil {
 		r.t.Fatalf("read the record of #%d: %v", number, err)
 	}
@@ -514,16 +509,16 @@ func TestASharedBasePushAndABasedOpenedEndAsStreamOrder(t *testing.T) {
 	})
 }
 
-// The interleaving of the synchronize, the close and the dequeue of a pull request the daemon does
-// not record, each with the opened fact of that pull request. GitHub shows the pull request at the
-// synchronize's new head, closed, or open as it was, once each happened. Each stream order's final
-// record is that of the two applied one at a time in that order, in both commit orders, so no head
-// and no close is lost.
+// The interleaving of the synchronize of a pull request the daemon does not record with the opened
+// fact of that pull request. GitHub shows the pull request at the synchronize's new head once it
+// happened. Each stream order's final record is that of the two applied one at a time in that
+// order, in both commit orders, so no head is lost. A close and a dequeue of an unrecorded pull
+// request run exclusive in C3 (TestACloseAndADequeueOfAnUnrecordedPullRequestRunExclusive), so
+// they are not pairs here.
 //
-// Control (c-no-tree-order): give these facts their condition from a read before their
-// transactions and skip the read in them, and in the opened-first stream, with the opened
-// committing first, the synchronize or close writes nothing, the record keeps the opened's head
-// and state, and the run fails.
+// Control (c-no-tree-order): give the synchronize its condition from a read before its transaction
+// and skip the read in it, and in the opened-first stream, with the opened committing first, the
+// synchronize writes nothing, the record keeps the opened's head, and the run fails.
 func TestAnUnrecordedPullRequestsEventAndItsOpenedEndAsStreamOrder(t *testing.T) {
 	// Not parallel: treelock.UseHooks and a daemon's boot set the process's state.
 	t.Run("synchronize", func(t *testing.T) {
@@ -535,25 +530,6 @@ func TestAnUnrecordedPullRequestsEventAndItsOpenedEndAsStreamOrder(t *testing.T)
 				Sender: "author", HeadSHA: head, Base: "main", UpdatedAt: syncAt.UTC().Truncate(time.Second)},
 				pullView{state: "open", head: head, base: "main", updated: syncAt, clean: true})
 			return sync, openedOf(a, "main", a.head, openedAt)
-		})
-	})
-	t.Run("close", func(t *testing.T) {
-		runNoTreeOrder(t, phase.Merging, func(a treesRoot, first, second time.Time, noTreeFirst bool) (noTreeMessage, noTreeMessage) {
-			closeAt, openedAt := clocksOf(first, second, noTreeFirst)
-			event := pullEvent{action: "closed", number: a.number, branch: claim.IssueBranch(a.key), base: "main", head: a.head, updated: closeAt}
-			closed := pullEventMessage(a, event, intake.PullRequestClosed{Repo: liveRepo, Number: a.number, HeadSHA: a.head,
-				UpdatedAt: closeAt.UTC().Truncate(time.Second)},
-				pullView{state: "closed", head: a.head, base: "main", updated: closeAt, clean: true})
-			return closed, openedOf(a, "main", a.head, openedAt)
-		})
-	})
-	t.Run("dequeue", func(t *testing.T) {
-		runNoTreeOrder(t, phase.Merging, func(a treesRoot, first, second time.Time, noTreeFirst bool) (noTreeMessage, noTreeMessage) {
-			dequeueAt, openedAt := clocksOf(first, second, noTreeFirst)
-			event := pullEvent{action: "dequeued", number: a.number, branch: claim.IssueBranch(a.key), base: "main", head: a.head, updated: dequeueAt}
-			dequeued := pullEventMessage(a, event, intake.PullRequestDequeued{Repo: liveRepo, Number: a.number, HeadSHA: a.head},
-				pullView{state: "open", head: a.head, base: "main", updated: openedAt, clean: true})
-			return dequeued, openedOf(a, "main", a.head, openedAt)
 		})
 	})
 }
