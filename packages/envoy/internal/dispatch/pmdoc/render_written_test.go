@@ -390,8 +390,8 @@ func TestRenderAndReadBackLeaveTheirInputUntouched(t *testing.T) {
 			{"Render", func() { _, _ = Render(tree) }},
 			{"RenderWithBlockOffsets", func() { _, _, _ = RenderWithBlockOffsets(tree) }},
 			{"ReadBack", func() { _, _ = ReadBack(tree) }},
-			{"NewMisread", func() { _, _ = NewMisread(tree, variant) }},
-			{"NewMisread of the variant", func() { _, _ = NewMisread(variant, tree) }},
+			{"NewMisread", func() { _, _ = NewMisread(tree, variant, nil) }},
+			{"NewMisread of the variant", func() { _, _ = NewMisread(variant, tree, nil) }},
 			{"RefuseMisreadDocument", func() { _ = RefuseMisreadDocument(tree) }},
 		} {
 			step.run()

@@ -61,7 +61,7 @@ func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error
 }
 
 func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, true)
+	r, err := renderDocument(doc, maxSpanCells, validate, true, nil)
 	if err != nil {
 		return "", nil, nil, err
 	}

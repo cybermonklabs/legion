@@ -458,7 +458,7 @@ func TestMoveBlockLandsWhereAnInsertAnchoredThereLands(t *testing.T) {
 			}
 			// What is stored is the rendering, so the tree the move writes must be the one its
 			// markdown reads back as, a list item's spread included.
-			if err := RefuseMisreadWrite(doc, out); err != nil {
+			if err := RefuseMisreadWrite(doc, out, nil); err != nil {
 				t.Errorf("the moved tree reads back otherwise: %v", err)
 			}
 		})

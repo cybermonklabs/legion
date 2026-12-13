@@ -2471,7 +2471,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		if backs == nil {
 			return out, nil
 		}
-		if err := pmdoc.RefuseMisreadWrite(tree.node, out); err != nil {
+		if err := pmdoc.RefuseMisreadWrite(tree.node, out, budget); err != nil {
 			return nil, invalidSchemaOp("markdown", err)
 		}
 		return out, nil
@@ -2838,7 +2838,7 @@ func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.
 	if backs == nil {
 		return out, nil
 	}
-	if err := pmdoc.RefuseMisreadWrite(tree.node, out); err != nil {
+	if err := pmdoc.RefuseMisreadWrite(tree.node, out, budget); err != nil {
 		return nil, invalidSchemaOp("markdown", err)
 	}
 	return out, nil
@@ -3546,12 +3546,18 @@ func insertTarget(tree *batchTree, op model.EditOp, field, anchor string, occurr
 // holds a line feed is written as it is, so where its first line opens an HTML block, as `<div`
 // does for `<div\nclass="x">x</div>` there, the document holds a block the Proof schema does not
 // carry, and the replace is refused. The same HTML inside a line, a table cell or an ATX heading,
-// or on the line a hard break opens, is inline HTML and is kept. A block that was already
-// unreadable, or another block that is, is no reason to refuse this replace. backs holds the
-// read-back of each block it reads, which the replace's other check of the same blocks shares
-// (blockReadBacks).
-func refuseUnreadableReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, backs blockReadBacks) error {
+// or on the line a hard break opens, is inline HTML and is kept. A paragraph a `with` of blocks
+// opens with such a node, with no empty link right before it in that markdown, is read as written
+// without the empty link too (pmdoc.WriteBudget.ReadBackUnguardedBlock, on budget, the write's):
+// the reader read that line as no block only by leaving part of it out, and the replace is refused
+// where that writing opens a block. A block that was already unreadable, or another block that is,
+// is no reason to refuse this replace. backs holds the read-back of each block it reads, which the
+// replace's other check of the same blocks shares (blockReadBacks).
+func refuseUnreadableReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, backs blockReadBacks, budget *pmdoc.WriteBudget) error {
 	_, unreadable, err := replacementBroke(before.Node(), after, found, backs.read)
+	if err == nil && unreadable == nil {
+		_, unreadable, err = replacementBroke(before.Node(), after, found, budget.ReadBackUnguardedBlock)
+	}
 	if err != nil || unreadable == nil {
 		return err
 	}
@@ -3772,7 +3778,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 	// box was set on: the settlement removes children and moves every position after them,
 	// so nothing that reads a position may run after it.
 	if blocks {
-		next = settleBlockReplacement(valid, next, found, at, r, removed, with, op.With)
+		next = settleBlockReplacement(valid, next, found, at, r, removed, with, op.With, budget)
 	}
 	// The checks below judge what the replace wrote, which a run that judges nothing (nil backs)
 	// leaves to the run that did. The two read-back checks read the blocks this replace changed,
@@ -3789,7 +3795,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 	if err := refuseCodePipeInTableCell(valid, next, found, "with", "with", op.With, ""); err != nil {
 		return nil, err
 	}
-	if err := refuseUnreadableReplacement(valid, next, found, op.With, backs); err != nil {
+	if err := refuseUnreadableReplacement(valid, next, found, op.With, backs, budget); err != nil {
 		return nil, err
 	}
 	if err := refuseReshapedReplacement(valid, next, found, op.With, backs); err != nil {
@@ -3798,7 +3804,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 	if !blocks {
 		return next, nil
 	}
-	return next, refuseWrittenBlocks(tree.node, next, with)
+	return next, refuseWrittenBlocks(tree.node, next, with, budget)
 }
 
 // markInlineReplacement carries onto with, the text an inline replacement writes over r, the match
@@ -4036,18 +4042,19 @@ func holdsTextRun(node *pmdoc.Node) bool {
 // refuseWrittenBlocks runs over what the block path wrote the two guards every other path that
 // writes blocks runs (the insert arm, an accepted suggestion). `with` reaches the document through
 // the parse an insert's markdown reaches it through, so it can name a typed block's id, and it
-// lands blocks beside blocks they are rendered and read back with.
+// lands blocks beside blocks they are rendered and read back with. budget is the write's, whose
+// parse of `with` the read-back check reads (pmdoc.RefuseMisreadWrite).
 //
 // A `with` that rewrites the typed block it lands in under that block's own id names one block of
 // the document still, so it passes both, as the fit and the third refusal of blockReplacement
 // leave it standing.
-func refuseWrittenBlocks(before, next, fragment *pmdoc.Node) error {
+func refuseWrittenBlocks(before, next, fragment *pmdoc.Node, budget *pmdoc.WriteBudget) error {
 	if err := pmdoc.RepeatedBlockID(before, next, fragment); err != nil {
 		return &ErrInvalidOp{Field: "with", Reason: err.Error()}
 	}
 	// What is stored is the document's rendering, so a write that leaves it reading back
 	// otherwise would store another document than the one it wrote.
-	return invalidSchemaOp("with", pmdoc.RefuseMisreadWrite(before, next))
+	return invalidSchemaOp("with", pmdoc.RefuseMisreadWrite(before, next, budget))
 }
 
 // settleBlockReplacement settles what the block path wrote over the match and carries the block
@@ -4064,12 +4071,12 @@ func refuseWrittenBlocks(before, next, fragment *pmdoc.Node) error {
 // taking the rule it already follows.
 //
 // The ids follow the settlement, which drops an unwritten half only while that half carries no id
-// of its own (carryReplacedBlockIDs).
-func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string) *pmdoc.Node {
+// of its own (carryReplacedBlockIDs), and budget, the write's, follows the ids.
+func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string, budget *pmdoc.WriteBudget) *pmdoc.Node {
 	held := at.Node.ID()
 	trimSplitEdges(splitHalves(next, found, held), r, removed)
 	next = settleAccepted(valid, next, found, with)
-	carryReplacedBlockIDs(next, found, held, fragment)
+	carryReplacedBlockIDs(next, found, held, fragment, budget)
 	return next
 }
 
@@ -4172,8 +4179,9 @@ func trimTextStart(textblock *pmdoc.Node, units int) {
 // Both halves of a split carry held until this runs, and a paragraph written over a whole
 // textblock's text comes with an id of its own: over `Here is the plan.`, a `with` of
 // "Here is the plan:\n\n- first\n- second" left a minted id where the document held the
-// paragraph's, measured on 2026-11-11.
-func carryReplacedBlockIDs(next *pmdoc.Node, found matchBlocks, held string, fragment *pmdoc.Node) {
+// paragraph's, measured on 2026-11-11. The write's budget follows that paragraph to held
+// (pmdoc.WriteBudget.RenamedBlock), since its checks find the blocks its parse read by their ids.
+func carryReplacedBlockIDs(next *pmdoc.Node, found matchBlocks, held string, fragment *pmdoc.Node, budget *pmdoc.WriteBudget) {
 	if held == "" {
 		return
 	}
@@ -4188,6 +4196,7 @@ func carryReplacedBlockIDs(next *pmdoc.Node, found matchBlocks, held string, fra
 		return
 	}
 	if written := blockWithID(next, fragment.Children[0].ID(), "paragraph"); written != nil {
+		budget.RenamedBlock(written.ID(), held)
 		written.SetID(held)
 	}
 }

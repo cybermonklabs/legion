@@ -300,14 +300,14 @@ func TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn(t *testing.T)
 	paragraph := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New."}}}
 	shortRow := spanTable([][2]int{{1, 1}, {1, 1}}, [][2]int{{1, 1}})
 	spanned := documentBesideSpannedTable(100, 60)
-	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, paragraph)); err != nil {
+	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, paragraph), nil); err != nil {
 		t.Errorf("a paragraph beside a table spanning 5,940 cells: %v, want it stored", err)
 	}
-	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, shortRow)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "reads back otherwise") {
+	if err := RefuseMisreadWrite(spanned, documentAdding(spanned, shortRow), nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "reads back otherwise") {
 		t.Errorf("a short-rowed table beside a table spanning 5,940 cells: %v, want it refused as reading back otherwise", err)
 	}
 	past := documentBesideSpannedTable(1000, 101)
-	if err := RefuseMisreadWrite(past, documentAdding(past, paragraph)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "limit 100000") {
+	if err := RefuseMisreadWrite(past, documentAdding(past, paragraph), nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "limit 100000") {
 		t.Errorf("a paragraph beside a table spanning 100,899 cells: %v, want it refused naming the read-back limit", err)
 	}
 }
@@ -489,5 +489,65 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
 	}
 	if want := []StoredMisread{{Block: browserAligned.ID(), Kind: "table_cell alignment"}}; !slices.Equal(verdict.Excused, want) {
 		t.Errorf("excused %+v, want only the old alignment %+v", verdict.Excused, want)
+	}
+}
+
+// A whole text a caller writes, whose paragraph opens with an html node no empty link `[]()`
+// stands right before, is read back as it is written with no empty link before that node as well
+// (withholdsGuard). Where Go's reader read the line as no block only by leaving part of it out - a
+// tab after `</kbd>`, or a `<span data-proof>` before `<i>`, which it takes as a mark's opening -
+// that writing opens a block of HTML, and the text is refused rather than stored without that part,
+// by ParseWritten and ParseWrittenAsReplacement alike. With the empty link written right before
+// the node, the text is checked as the writer writes it: `[]()</kbd>` and a tab is stored as the
+// tree both readers read, an html node `</kbd>`. An empty link before a span the reader takes as a
+// mark's opening stands before no node the reader keeps, so it keeps none after the span.
+func TestAWriteReadsHTMLItsMarkdownOpensAParagraphWithAsWrittenWithoutTheEmptyLinkToo(t *testing.T) {
+	t.Parallel()
+	html := func(value string) *Node {
+		return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+	}
+	after := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "After"}}}
+	for _, test := range []struct {
+		name, markdown string
+		// want is the tree the write stores, nil where it is refused.
+		want *Node
+	}{
+		{name: "a tab after a closing tag", markdown: "</kbd>\t\n\nAfter\n"},
+		{name: "a span the reader takes as a mark before a tag, in a list item", markdown: "- Alpha\n- <span data-proof=\"comment\"><i>\n  - Bravo\n- Charlie\n"},
+		{name: "an empty link before a span the reader takes as a mark", markdown: "- Alpha\n- []()<span data-proof=\"comment\"><i>\n  - Bravo\n- Charlie\n"},
+		{
+			name: "an empty link before a closing tag and a tab", markdown: "[]()</kbd>\t\n\nAfter\n",
+			want: &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{html("</kbd>")}}, after}},
+		},
+		{
+			name: "an empty link before a closing tag", markdown: "[]()</kbd>\n\nAfter\n",
+			want: &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{html("</kbd>")}}, after}},
+		},
+	} {
+		for _, write := range []struct {
+			name  string
+			parse func(string) (*Node, WrittenReadBack, error)
+		}{
+			{"ParseWritten", func(markdown string) (*Node, WrittenReadBack, error) { return ParseWritten(markdown, nil) }},
+			{"ParseWrittenAsReplacement", ParseWrittenAsReplacement},
+		} {
+			doc, read, err := write.parse(test.markdown)
+			if test.want == nil {
+				if !errors.Is(err, ErrRenderingRefused) || !errors.Is(err, ErrBlockHTML) {
+					t.Errorf("%s, %s: %s = %v, want it refused as block HTML its rendering cannot read back", test.name, test.markdown, write.name, err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s, %s: %s = %v, want it stored", test.name, test.markdown, write.name, err)
+				continue
+			}
+			if !doc.Equal(test.want) {
+				t.Errorf("%s, %s: %s stores the tree rendered %q, want the tree rendered %q", test.name, test.markdown, write.name, renderedMarkdown(t, doc), renderedMarkdown(t, test.want))
+			}
+			if rendered := renderedMarkdown(t, doc); read.Markdown != rendered || !strings.HasPrefix(rendered, "[]()</kbd>\n") {
+				t.Errorf("%s, %s: %s read back %q, and the write stores %q, want both opening []()</kbd>", test.name, test.markdown, write.name, read.Markdown, rendered)
+			}
+		}
 	}
 }

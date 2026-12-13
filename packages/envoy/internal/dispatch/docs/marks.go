@@ -489,7 +489,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			return err
 		}
 		if !insideAsk(at) {
-			if err := refuseUnreadableAccept(valid, next, found, range_, at, with, replacement, backs); err != nil {
+			if err := refuseUnreadableAccept(valid, next, found, range_, at, with, replacement, backs, budget); err != nil {
 				return err
 			}
 			if err := refuseReshapedAccept(valid, next, found, range_, at, with, replacement, backs); err != nil {
@@ -502,7 +502,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		if err := refuseBrokenAsks(tree, next); err != nil {
 			return err
 		}
-		if err := refuseMisreadAccept(tree, next, with); err != nil {
+		if err := refuseMisreadAccept(tree, next, with, budget); err != nil {
 			return err
 		}
 		return write(next)

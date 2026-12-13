@@ -90,8 +90,15 @@ func insideAsk(at pmdoc.TextblockAt) bool {
 	return false
 }
 
-func refuseUnreadableAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
-	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.read)
+// refuseUnreadableAccept refuses an accept that leaves a document-level block it changed
+// unreadable (refuseAcceptBy), each block read as written and then, for a paragraph the
+// replacement's markdown opens with an html node no empty link stands right before, as written
+// without the empty link (pmdoc.WriteBudget.ReadBackUnguardedBlock, on budget, the accept's).
+func refuseUnreadableAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks, budget *pmdoc.WriteBudget) error {
+	if err := refuseAcceptBy(before, after, found, match, at, with, replacement, backs.read); err != nil {
+		return err
+	}
+	return refuseAcceptBy(before, after, found, match, at, with, replacement, budget.ReadBackUnguardedBlock)
 }
 
 func refuseReshapedAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
@@ -112,9 +119,10 @@ func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBl
 // the same way before the accept, the one it changed included, is not the accept's. The checks
 // before it read one block at a time; this one reads the blocks beside each other. The refusal
 // names what reads back and advises rejecting. An error reading the document back that is no
-// refusal, a panic (pmdoc.ErrPanic) among them, is pmdoc's bug, and is its error.
-func refuseMisreadAccept(before, after *pmdoc.Node, with string) error {
-	misread, err := pmdoc.NewMisread(before, after)
+// refusal, a panic (pmdoc.ErrPanic) among them, is pmdoc's bug, and is its error. budget is the
+// accept's, whose parse of the replacement the check reads.
+func refuseMisreadAccept(before, after *pmdoc.Node, with string, budget *pmdoc.WriteBudget) error {
+	misread, err := pmdoc.NewMisread(before, after, budget)
 	if err != nil {
 		return err
 	}

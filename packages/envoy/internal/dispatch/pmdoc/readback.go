@@ -41,7 +41,7 @@ type WrittenReadBack struct {
 }
 
 func ReadBack(doc *Node) (*Node, error) {
-	written, err := readBackWritten(doc, maxSpanCells)
+	written, err := readBackWritten(doc, maxSpanCells, nil)
 	return written.Tree, err
 }
 
@@ -137,15 +137,15 @@ func OtherRenderer(stamp *int) bool {
 	return stamp == nil || *stamp != RendererVersion
 }
 
-func readBack(doc *Node, spanCells int) (*Node, error) {
-	written, err := readBackWritten(doc, spanCells)
+func readBack(doc *Node, spanCells int, unguarded map[string]bool) (*Node, error) {
+	written, err := readBackWritten(doc, spanCells, unguarded)
 	return written.Tree, err
 }
 
 // readBackWritten is readBack with the markdown it read back, so a caller that stores that
-// markdown shares this reading of it.
-func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
-	r, err := render(doc, spanCells)
+// markdown shares this reading of it. unguarded is the renderer's (renderDocument).
+func readBackWritten(doc *Node, spanCells int, unguarded map[string]bool) (WrittenReadBack, error) {
+	r, err := renderDocument(doc, spanCells, true, false, unguarded)
 	if err != nil {
 		return WrittenReadBack{}, err
 	}
@@ -172,15 +172,19 @@ func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
 // such document, and is the verdict: its markdown reads, so a write into it is refused rather than
 // stored unjudged. Only a refusal (ErrSchema) reading either back is a verdict; any other error, a
 // panic (ErrPanic) among them, is this package's bug, not a misread, and is the error.
-func NewMisread(before, after *Node) (string, error) {
-	found, err := newMisread(before, after, maxSpanCells)
+// The write's own checks read after back without the empty link before its unguarded blocks' first
+// html node as well (writtenMisread): written is the write's budget, nil for a write that parsed no
+// markdown.
+func NewMisread(before, after *Node, written *WriteBudget) (string, error) {
+	found, err := writtenMisread(before, after, maxSpanCells, written)
 	return found.reason, err
 }
 
 // newMisread is NewMisread reading before and after back with their tables' spans adding at most
-// spanCells cells each, returning the zero misread when there is none.
-func newMisread(before, after *Node, spanCells int) (misread, error) {
-	backAfter, err := readBack(after, spanCells)
+// spanCells cells each, and with unguarded the renderer's (renderDocument), returning the zero
+// misread when there is none.
+func newMisread(before, after *Node, spanCells int, unguarded map[string]bool) (misread, error) {
+	backAfter, err := readBack(after, spanCells, unguarded)
 	if err != nil && !errors.Is(err, ErrSchema) {
 		return misread{}, err
 	}
@@ -188,7 +192,7 @@ func newMisread(before, after *Node, spanCells int) (misread, error) {
 	if err == nil && readDifference(written, backAfter, skip{}) == "" {
 		return misread{}, nil
 	}
-	backBefore, beforeErr := readBack(before, spanCells)
+	backBefore, beforeErr := readBack(before, spanCells, unguarded)
 	if beforeErr != nil && !errors.Is(beforeErr, ErrSchema) {
 		return misread{}, beforeErr
 	}
@@ -227,8 +231,8 @@ func refusedMisread(refused error) misread {
 // turns into ErrRenderingRefused. Only a refusal (ErrSchema) is a verdict; any other error is the
 // error. It answers the read-back it judged as well, which is the zero value where it made none,
 // so a write that stores that rendering shares the one parse of it (WrittenReadBack).
-func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
-	r, err := render(doc, maxSpanCells)
+func documentMisread(doc *Node, unguarded map[string]bool) (read WrittenReadBack, found misread, refused error, err error) {
+	r, err := renderDocument(doc, maxSpanCells, true, false, unguarded)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return WrittenReadBack{}, misread{}, err, nil
@@ -249,7 +253,7 @@ type sameMisread struct{ id, differs string }
 // them reads, and every one of them is logged. Any other error reading it back, a panic (ErrPanic)
 // among them, is the error.
 func RefuseMisreadDocument(doc *Node) error {
-	_, misread, refused, err := documentMisread(doc)
+	_, misread, refused, err := documentMisread(doc, nil)
 	return refuseMisread(misread, refused, err)
 }
 
@@ -263,9 +267,11 @@ func RefuseMisreadDocument(doc *Node) error {
 // before and after it under the same block ids: a table that reads back otherwise does so in
 // both, and NewMisread's filter of misreads before already held, which keys on the block id, sets
 // it aside either way. Spanless, a render writes no more than the cells the tables hold, and its
-// parse pads the rows a span leaves short on the read-back's own budget (ParseRendering).
-func RefuseMisreadWrite(before, after *Node) error {
-	misread, err := newMisread(before, after, 0)
+// parse pads the rows a span leaves short on the read-back's own budget (ParseRendering). written is
+// the write's budget, whose unguarded blocks the check reads back with no empty link as well
+// (writtenMisread); nil for a write that parsed no markdown.
+func RefuseMisreadWrite(before, after *Node, written *WriteBudget) error {
+	misread, err := writtenMisread(before, after, 0, written)
 	return refuseMisread(misread, nil, err)
 }
 

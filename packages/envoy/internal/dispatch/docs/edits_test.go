@@ -1566,6 +1566,62 @@ func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T
 	}
 }
 
+// An insert or a replacement of whole blocks, whose markdown opens a paragraph with an html node no
+// empty link `[]()` stands right before, is read back as the document is written with no empty
+// link before that node as well (pmdoc.RefuseMisreadWrite). Where Go's reader read the line as no
+// block only by leaving part of it out - a tab after `</kbd>`, or a `<span data-proof>` before
+// `<i>`, which it takes as a mark's opening - that writing opens a block of HTML, and the write is
+// refused rather than stored without that part. With the empty link written right before the node
+// the write is stored as the writer writes it. The check finds the paragraph by its block id, which
+// a list item's spread (pmdoc.AgreeWithReadBack) and a replacement of a whole textblock's text
+// (carryReplacedBlockIDs) move with it.
+func TestWritesReadHTMLTheirMarkdownOpensAParagraphWithAsWrittenWithoutTheEmptyLinkToo(t *testing.T) {
+	t.Parallel()
+	const span = `<span data-proof="comment"><i>`
+	// The refusal of an insert is the document's read-back (pmdoc.RefuseMisreadWrite), and the
+	// refusal of a replacement the block's own, which names the HTML and advises keeping it inside a
+	// line (unreadableReason).
+	const insertRefusal, replaceRefusal = "block HTML is not accepted by Proof", "is HTML that opens a block where it lands"
+	for _, test := range []struct {
+		name, document string
+		op             model.EditOp
+		// writes is the document the write stores; where it is "", the write is refused on field,
+		// with a reason that says says.
+		writes, field, says string
+	}{
+		{name: "an insert of a closing tag and a tab", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "insert", After: "Intro.", Markdown: "</kbd>\t"}, field: "markdown", says: insertRefusal},
+		{name: "an insert of a mark's span before a tag", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "insert", After: "Intro.", Markdown: span}, field: "markdown", says: insertRefusal},
+		{name: "an insert of an empty link before a mark's span and a tag", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "insert", After: "Intro.", Markdown: "[]()" + span}, field: "markdown", says: insertRefusal},
+		{name: "an insert of an empty link before a closing tag and a tab", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "insert", After: "Intro.", Markdown: "[]()</kbd>\t"}, writes: "Intro.\n\n[]()</kbd>\n\nBody.\n"},
+		{name: "an insert into a list item of a closing tag and a tab", document: "- Alpha\n- Bravo\n", op: model.EditOp{Op: "insert", After: "Alpha", Markdown: "</kbd>\t"}, field: "markdown", says: insertRefusal},
+		{name: "an insert into a list item of an empty link before a closing tag", document: "- Alpha\n- Bravo\n", op: model.EditOp{Op: "insert", After: "Alpha", Markdown: "[]()</kbd>"}, writes: "- Alpha\n\n  []()</kbd>\n- Bravo\n"},
+		{name: "a replacement of a paragraph's text by a closing tag and a tab, and a paragraph", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "replace", Find: "Body.", With: "</kbd>\t\n\nAfter"}, field: "with", says: replaceRefusal},
+		{name: "a replacement of a paragraph's text by a mark's span before a tag, and a paragraph", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "replace", Find: "Body.", With: span + "\n\nAfter"}, field: "with", says: replaceRefusal},
+		{name: "a replacement of a paragraph's text by an empty link before a closing tag and a tab, and a paragraph", document: "Intro.\n\nBody.\n", op: model.EditOp{Op: "replace", Find: "Body.", With: "[]()</kbd>\t\n\nAfter"}, writes: "Intro.\n\n[]()</kbd>\n\nAfter\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(test.document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := applyAlone(tree, test.op)
+			if test.writes == "" {
+				var invalid *ErrInvalidOp
+				if !errors.As(err, &invalid) || invalid.Field != test.field || !strings.Contains(invalid.Reason, test.says) {
+					t.Fatalf("%+v over %q = %v, want it refused on %s saying %q", test.op, test.document, err, test.field, test.says)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("%+v over %q = %v, want it stored", test.op, test.document, err)
+			}
+			if markdown, err := renderTree(out); err != nil || markdown != test.writes {
+				t.Fatalf("%+v over %q stores %q (%v), want %q", test.op, test.document, markdown, err, test.writes)
+			}
+		})
+	}
+}
+
 // The id stays the caller's to keep when the block that had it goes first: a delete earlier in
 // the batch frees it, so a typed block can be put back in its own place under its own id.
 func TestApplyOperationsInsertKeepsAnIDADeleteEarlierInTheBatchFreed(t *testing.T) {

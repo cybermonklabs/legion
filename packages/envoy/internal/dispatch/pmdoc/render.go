@@ -95,6 +95,13 @@ type renderer struct {
 	// with an html node an empty link keeps there, at textFrom, until that line ends
 	// (keepFirstLineHTML).
 	firstLineHTML bool
+	// unguardedBlocks is the block id of each paragraph and heading whose first html node this
+	// render writes with no empty link before it (WriteBudget.unguardedBlocks), firstLineUnguarded
+	// whether the inline run being written opens such a block, and withheldGuard whether the render
+	// left out an empty link it would write there (keepFirstLineHTML).
+	unguardedBlocks    map[string]bool
+	firstLineUnguarded bool
+	withheldGuard      bool
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
@@ -199,7 +206,7 @@ func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
 }
 
 func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, false)
+	r, err := renderDocument(doc, maxSpanCells, validate, false, nil)
 	if err != nil {
 		return "", nil, err
 	}
@@ -207,14 +214,16 @@ func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, er
 }
 
 func render(doc *Node, spanCells int) (*renderer, error) {
-	return renderDocument(doc, spanCells, true, false)
+	return renderDocument(doc, spanCells, true, false, nil)
 }
 
 // renderDocument is render, validating doc first only when validate says so and recording the
 // renderer's layout as well when recordLayout says so: ValidDocument's rendering passes false for
 // the tree it validated once already. A nil or non-doc tree is refused either way, every refusal
-// of the renderer's own runs either way, and a panic is an ErrPanic either way.
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+// of the renderer's own runs either way, and a panic is an ErrPanic either way. unguarded is the
+// renderer's unguardedBlocks: nil for every rendering a write stores, and a write's for the
+// rendering its checks read back as well (withholdsGuard).
+func renderDocument(doc *Node, spanCells int, validate, recordLayout bool, unguarded map[string]bool) (r *renderer, err error) {
 	// The renderer reads back what it writes (blockKinds, parseInlineWithDefinitions).
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
@@ -243,14 +252,14 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, true, false, spanCells, recordLayout)
+	r = renderBlocks(doc, labels, breakLineHTML, true, false, spanCells, recordLayout, unguarded)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, true, spanCells, recordLayout)
+		r = renderBlocks(doc, labels, breakLineHTML, true, true, spanCells, recordLayout, unguarded)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -262,9 +271,10 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 }
 
 // renderBlocks writes doc's blocks with a renderer of its own. keepsFirstLineHTML is the
-// renderer's (firstLineInline): true for the canonical writers, false for the node exchange's.
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, keepsFirstLineHTML, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, keepsFirstLineHTML: keepsFirstLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+// renderer's (firstLineInline): true for the canonical writers, false for the node exchange's, and
+// unguarded its unguardedBlocks.
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, keepsFirstLineHTML, bareEmptyCode bool, spanCells int, recordLayout bool, unguarded map[string]bool) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, keepsFirstLineHTML: keepsFirstLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, unguardedBlocks: unguarded}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -435,7 +445,7 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 	switch n.Type {
 	case "paragraph":
-		r.paragraphInline(n.Children, prefix)
+		r.paragraphInline(n, prefix)
 	case "heading":
 		r.heading(n, prefix)
 	case "blockquote":
@@ -614,7 +624,7 @@ func (r *renderer) heading(n *Node, prefix string) {
 		if level == 1 {
 			underline = "==="
 		}
-		r.setextInline(n.Children, prefix)
+		r.setextInline(n, prefix)
 		r.writeSyntax("\n" + prefix + underline)
 	default:
 		r.writeSyntax(strings.Repeat("#", level) + " ")

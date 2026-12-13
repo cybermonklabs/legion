@@ -245,11 +245,12 @@ func ParseForWrite(markdown string, live *Node) (*Node, error) {
 // for its blocks - shares this parse rather than making a second one of the same markdown. A
 // refused parse answers the zero read-back.
 func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
-	doc, err := parseForWrite(markdown, live, NewWriteBudget())
+	budget := NewWriteBudget()
+	doc, err := parseForWrite(markdown, live, budget)
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
-	return withWrittenReadBack(doc)
+	return withWrittenReadBack(doc, budget)
 }
 
 // ParseWrittenAsReplacement is ParseWritten of markdown as the most permissive replacement of a
@@ -265,19 +266,28 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 // onto a block the markdown leaves unchanged (carryBlockIDs), and a block naming none is minted
 // one, as a new document's is.
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
-	doc, err := parseUnstamped(LineFeeds(markdown), NewWriteBudget())
+	budget := NewWriteBudget()
+	var unguarded map[*Node]bool
+	doc, err := parseUnstamped(LineFeeds(markdown), budget, readingUnguardedHTML(&unguarded))
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
 	EnsureBlockIDs(doc)
-	return withWrittenReadBack(doc)
+	budget.recordUnguardedBlocks(doc, unguarded)
+	return withWrittenReadBack(doc, budget)
 }
 
 // withWrittenReadBack is doc, the tree a write parsed, with the read-back of the markdown it is
 // stored as (WrittenReadBack), or the refusal of a document that reads back otherwise
-// (RefuseMisreadDocument), which ParseWritten and ParseWrittenAsReplacement share.
-func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
-	read, misread, refused, err := documentMisread(doc)
+// (RefuseMisreadDocument), which ParseWritten and ParseWrittenAsReplacement share. Where the
+// parse read unguarded paragraphs or headings (written.unguardedBlocks) that are written otherwise
+// with no empty link, that writing is read back too (withholdsGuard), and its refusal or misread
+// refuses the write.
+func withWrittenReadBack(doc *Node, written *WriteBudget) (*Node, WrittenReadBack, error) {
+	read, misread, refused, err := documentMisread(doc, nil)
+	if err == nil && refused == nil && misread.reason == "" && written.withholdsGuard(doc, maxSpanCells) {
+		_, misread, refused, err = documentMisread(doc, written.unguardedBlocks)
+	}
 	if err := refuseMisread(misread, refused, err); err != nil {
 		return nil, WrittenReadBack{}, err
 	}
@@ -336,7 +346,8 @@ func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, err
 // one (leadingMark). within is the type of the block whose children the markdown's blocks are, ""
 // for a document's (validateWithin).
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (*Node, error) {
-	doc, err := parseMarkdown(blockReader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, nil)
+	var unguarded map[*Node]bool
+	doc, err := parseMarkdown(blockReader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, readingUnguardedHTML(&unguarded))
 	if err != nil {
 		return nil, err
 	}
@@ -352,6 +363,7 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	}
 	carryBlockIDs(doc, live)
 	EnsureBlockIDs(doc)
+	budget.recordUnguardedBlocks(doc, unguarded)
 	return doc, nil
 }
 
@@ -427,9 +439,10 @@ func LineFeedAttrs(attrs map[string]any) map[string]any {
 // parseUnstamped is Parse before EnsureBlockIDs of markdown, a whole text read from its start:
 // blocks keep the ids their markdown names, and a block that names none has none yet. A closed
 // front-matter block opening it is front matter, a refusal's line number counts from its first
-// line, and the byte order mark it may start with is dropped (dropLeadingMark).
-func parseUnstamped(markdown string, budget *WriteBudget) (*Node, error) {
-	return parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", budget, nil)
+// line, and the byte order mark it may start with is dropped (dropLeadingMark). read is
+// parseMarkdown's.
+func parseUnstamped(markdown string, budget *WriteBudget, read func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets)) (*Node, error) {
+	return parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", budget, read)
 }
 
 // leadingMark is what a parse makes of a U+FEFF its markdown starts with. A whole text read from
@@ -1678,7 +1691,9 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 					continue
 				}
 			}
-			children = append(children, &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}})
+			html := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+			current.SetAttribute(parsedHTMLAttr, html)
+			children = append(children, html)
 		default:
 			return nil, nil, fmt.Errorf("%w: unsupported markdown inline %s", ErrSchema, child.Kind())
 		}

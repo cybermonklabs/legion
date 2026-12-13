@@ -27,18 +27,20 @@ type inlineContext struct {
 	// editor's reading refuses where it reads as a directive (paragraphDirectiveReason).
 	paragraph bool
 	// firstLineHTML reports whether the run opens its textblock's first line with an html node an
-	// empty link keeps there (firstLineInline), whose line endLine judges (keepFirstLineHTML).
-	firstLineHTML bool
+	// empty link keeps there (firstLineInline), whose line endLine judges (keepFirstLineHTML), and
+	// firstLineUnguarded whether that textblock is one of the renderer's unguardedBlocks.
+	firstLineHTML      bool
+	firstLineUnguarded bool
 }
 
 // setextInline writes a setext heading's children, each line of which may open a block.
-func (r *renderer) setextInline(nodes []*Node, prefix string) {
-	r.firstLineInline(nodes, prefix, inlineContext{startsLine: true})
+func (r *renderer) setextInline(heading *Node, prefix string) {
+	r.firstLineInline(heading, prefix, inlineContext{startsLine: true})
 }
 
 // paragraphInline writes a paragraph's children.
-func (r *renderer) paragraphInline(nodes []*Node, prefix string) {
-	r.firstLineInline(nodes, prefix, inlineContext{startsLine: true, paragraph: true})
+func (r *renderer) paragraphInline(paragraph *Node, prefix string) {
+	r.firstLineInline(paragraph, prefix, inlineContext{startsLine: true, paragraph: true})
 }
 
 // emptyLink is the link of no text and no destination that firstLineInline writes before an html
@@ -58,15 +60,17 @@ const emptyLink = "[]()"
 // the empty link `[]()` is written right before it once the line ends (keepFirstLineHTML). Both
 // readers read the empty link as nothing, and a line that opens with a link opens no block, so the
 // node and everything after it stay the textblock's. A line that opens no block, and every other
-// value, is written as it is.
+// value, is written as it is. In a textblock of the renderer's unguardedBlocks the empty link is
+// left out too, and the render reports that it left it out (withheldGuard).
 //
 // Only the canonical writers judge a first line: the node exchange writes such a node as it is
 // (renderBlocks).
-func (r *renderer) firstLineInline(nodes []*Node, prefix string, context inlineContext) {
-	if value, opens := r.firstLineHTMLValue(nodes); opens && firstLineHTMLKept(value) {
+func (r *renderer) firstLineInline(block *Node, prefix string, context inlineContext) {
+	if value, opens := r.firstLineHTMLValue(block.Children); opens && firstLineHTMLKept(value) {
 		context.firstLineHTML = true
+		context.firstLineUnguarded = r.unguardedBlocks[block.ID()]
 	}
-	r.inlineWithEscapes(nodes, prefix, context)
+	r.inlineWithEscapes(block.Children, prefix, context)
 }
 
 // firstLineHTMLValue is the value of the html node nodes open with, where the renderer judges first
@@ -130,10 +134,11 @@ func (r *renderer) endHTMLLine() {
 // keepFirstLineHTML ends the first line of a run that opens with an html node an empty link keeps
 // (firstLineHTML), the node at textFrom: where the line, from the node to the end of the markdown
 // written or the first line feed in it, opens a block of HTML (opensHTMLBlockAlone), the empty link
-// is written right before the node, and each offset recorded past it (shiftOffsets) moves with it.
-// It runs at the first end of a line after the node (endLine), before any later line is judged, so
-// each later line is read after the line as written; no text character starts the line, so no line
-// start is held on it (heldLineStart).
+// is written right before the node, and each offset recorded past it (shiftOffsets) moves with it,
+// except in a textblock of the renderer's unguardedBlocks, where the render only records that it
+// left the empty link out (withheldGuard). It runs at the first end of a line after the node
+// (endLine), before any later line is judged, so each later line is read after the line as
+// written; no text character starts the line, so no line start is held on it (heldLineStart).
 func (r *renderer) keepFirstLineHTML() {
 	if !r.firstLineHTML {
 		return
@@ -141,6 +146,10 @@ func (r *renderer) keepFirstLineHTML() {
 	r.firstLineHTML = false
 	at := r.textFrom
 	if !opensHTMLBlockAlone(firstLineOf(r.b.Bytes()[at:])) {
+		return
+	}
+	if r.firstLineUnguarded {
+		r.withheldGuard = true
 		return
 	}
 	r.writeSyntax(emptyLink)
@@ -684,6 +693,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	escapePipes := context.tableCell
 	r.htmlLine = 0
 	r.firstLineHTML = context.firstLineHTML
+	r.firstLineUnguarded = context.firstLineUnguarded
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	segment := 0

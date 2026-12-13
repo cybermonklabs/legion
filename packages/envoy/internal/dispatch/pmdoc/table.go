@@ -105,12 +105,18 @@ func (p tablePadding) cells() int {
 // takes one (NewWriteBudget) and spends it on every parse of the markdown it sends and every table
 // it pads, so the elements and cells it costs are bounded however many operations carry them.
 // Reading back a rendering spends a budget of its own (readBackBudget), which counts no elements.
+// It also holds what the write's checks read back besides its rendering (unguardedBlocks).
 type WriteBudget struct {
 	cells    int
 	tables   int
 	limit    int
 	scope    string
 	elements elementCount
+	// unguardedBlocks is the block id of each paragraph and heading a parse of the write's markdown
+	// read opening with an html node no empty link `[]()` stands right before in that markdown
+	// (recordUnguardedBlocks): the checks of the write read the document back as it is written with
+	// no empty link before those nodes too (withholdsGuard).
+	unguardedBlocks map[string]bool
 }
 
 func NewWriteBudget() *WriteBudget {

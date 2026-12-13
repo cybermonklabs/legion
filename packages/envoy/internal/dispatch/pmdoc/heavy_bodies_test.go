@@ -245,7 +245,7 @@ func prepareHeavyWrite(t *testing.T, what, body string, whole bool) func() count
 			// Use ParseWritten's steps, but do not count elements against the write budget.
 			tree, err = parseForWrite(body, nil, wholeWriteBudget())
 			if err == nil {
-				_, misread, refused, readErr := documentMisread(tree)
+				_, misread, refused, readErr := documentMisread(tree, nil)
 				err = refuseMisread(misread, refused, readErr)
 			}
 		} else {

@@ -1257,7 +1257,7 @@ func TestAMoveLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
 			if want := strings.Replace(rest, test.old, test.new, 1); markdown != want {
 				t.Fatalf("after the move = %q, want %q", markdown, want)
 			}
-			if err := pmdoc.RefuseMisreadWrite(tree, out); err != nil {
+			if err := pmdoc.RefuseMisreadWrite(tree, out, nil); err != nil {
 				t.Fatalf("the moved document reads back otherwise: %v", err)
 			}
 		})
@@ -1313,7 +1313,7 @@ func TestAMoveOutOfASpreadListItemStoresWhatItsMarkdownReadsBack(t *testing.T) {
 			if markdown, err := renderTree(out); err != nil || markdown != test.want {
 				t.Fatalf("after the move = %q, %v; want %q", markdown, err, test.want)
 			}
-			if err := pmdoc.RefuseMisreadWrite(tree, out); err != nil {
+			if err := pmdoc.RefuseMisreadWrite(tree, out, nil); err != nil {
 				t.Fatalf("the moved document reads back otherwise: %v", err)
 			}
 		})

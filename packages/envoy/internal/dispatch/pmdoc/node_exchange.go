@@ -265,7 +265,7 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 		// link before it (keepsFirstLineHTML): the canonical writers' judgement of a first line
 		// does not reach the exchange's bodies.
 		paragraph := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: block.Children}}}
-		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, false, 0, false)
+		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, false, 0, false, nil)
 		if r.err != nil {
 			return "", r.err
 		}
