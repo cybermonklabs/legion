@@ -101,18 +101,18 @@ type KeyValue struct {
 // whatever MaxWait the legacy handle carries. A start that sends a request again because the
 // server left it unanswered takes that bound once per send (sentAgain, wrapKeyValue for a
 // start's caller), so the bound is one send's and not one step's: what a step of EnsureKeyValue
-// costs is counted in that function's doc. A deadline the bus arms from it runs on the clock of
-// the client that owns the connection (WithClock, clientOwning), through clock.WithShownTimeout so
-// nats.go still reads a deadline, and on the wall clock for a connection no client owns. A client
-// that set WithBucketReadTimeout bounds each such send by that bound instead
-// (ownBucketReadTimeout). The one exception is the span a write no stream took is sent again over
-// (noStreamWait, writtenOn), which RequestTimeout sets too: the bus arms it on the wall clock,
-// where the legacy handle's own wait runs, whatever clock the owning client holds.
+// costs is counted in that function's doc. A deadline the bus arms from it uses the owning client's
+// clock (WithClock, clientOwning) through clock.WithShownTimeout so nats.go still reads a deadline.
+// When no client owns the connection, wrapKeyValue and ReadStreamState can use the private clock
+// of that operation's context; other unowned calls keep the wall clock. A client that set
+// WithBucketReadTimeout uses that bound instead (ownBucketReadTimeout).
+// The span for retrying a write no stream took (noStreamWait, writtenOn) also uses RequestTimeout,
+// but stays on the wall clock, where the legacy handle's wait runs, whatever clock the owner holds.
 const RequestTimeout = 10 * time.Second
 
-// WithBucketReadTimeout sets the bound the bus arms itself, on the client's clock, in place of
-// RequestTimeout, for a bucket read on the client's connection whose caller holds no deadline of
-// its own. The bound is one send's for a handle's open (wrapKeyValue), ReadStreamState, a read from
+// WithBucketReadTimeout selects the bound the bus arms for bucket reads on the client's clock
+// in place of RequestTimeout. An earlier parent deadline or cancellation still ends the call.
+// The bound is one send's for a handle's open (wrapKeyValue), ReadStreamState, a read from
 // the stream's leader (leaderMessage) and the stream read behind a too-large write (tooLarge). It is
 // the whole read's for the listing of a bucket's keys and entries (StoredKeys, HeldEntries), whose
 // sends share it. A d of zero or less keeps RequestTimeout. It is for a test build of a program
@@ -121,6 +121,7 @@ const RequestTimeout = 10 * time.Second
 // empty in every deployed build. A test's own client holds that bound on its clock instead
 // (WithClock), and one that must keep the real clock, as a client whose server the row stops and
 // starts must, sets the time left to its give-up here.
+// Handle opens and ReadStreamState keep their own request bound when the parent has a later deadline.
 // No deployment sets it, and production keeps RequestTimeout's 10 s.
 func WithBucketReadTimeout(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = d })

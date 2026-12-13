@@ -281,6 +281,20 @@ This permission covers only these three waits in this row, not the conditional p
 Configurable native limits and watcher and keeper clocks keep their separate ownership and source records.
 Re-read the scenario and SDK paths when the dependency changes.
 
+The same concurrent-hook row keeps two unasserted native protocol mechanisms at their defaults.
+In nats.go v1.55.0, `scheduleHeartbeatCheck` and `activityCheck` use the ordered consumer's five-second heartbeat and ten-second activity check.
+`tryResetOrderedConsumer` and `resetOrderedConsumer` can recreate consumers and start unjoined deletes; their legacy create/delete requests keep the private five-second default selected through `getJSContextOpts`.
+Some reset timeout and availability errors return silently, so the clean-log assertion is not observation of every outcome.
+The embedded nats-server v2.15.1 fixture uses `updateInactiveThreshold` and `updateDeliveryInterest` to arm `deleteNotActive` after delivery interest is lost, followed by local deletion.
+Its unset ephemeral threshold is five seconds plus 100–999 ms of jitter.
+These state/error paths can affect the consumer and no-WARN/ERROR assertions; they are neither test-clock-owned nor proven unreachable or expiry-independent.
+Every original input, assertion and join remains, and the client fake stays stationary even at give-up.
+A failure is investigated at its cause, not retried until green, skipped, quarantined, filtered or hidden by a downgraded warning.
+No heartbeat, activity interval or server threshold is changed to steady the row.
+A warning caused solely by prior server deletion needs product-handling analysis, not an assumed benign-error exception.
+The separate conditional 100 ms `checkDrained` pending-message sleep stays unchanged as unasserted native fact polling, not an expiring bound or a joined worker.
+Re-read these two mechanisms on either dependency's upgrade; they introduce no new check or permission for another timer or test.
+
 A client whose requests, start, bucket reads, core subscriptions and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`).
 With a test give-up, `answered` samples the time left once for its request wait, start guard, bucket-read bound and core subscription-confirmation wait.
 Each later call reuses that duration, so it can run past the original give-up.
