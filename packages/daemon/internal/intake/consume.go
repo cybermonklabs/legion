@@ -29,6 +29,17 @@ import (
 
 const notificationStream = "ENVOY_NOTIFICATIONS"
 
+type settlingKey struct{}
+
+func WithSettling(ctx context.Context, flag *atomic.Bool) context.Context {
+	return context.WithValue(ctx, settlingKey{}, flag)
+}
+
+func settling(ctx context.Context) bool {
+	flag, _ := ctx.Value(settlingKey{}).(*atomic.Bool)
+	return flag != nil && flag.Load()
+}
+
 const (
 	defaultAckWait  = 30 * time.Second
 	defaultNakDelay = 30 * time.Second
@@ -1531,7 +1542,7 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 	if err != nil {
 		return decoded, nakOutcome("read whether the Dispatch fact is applied", "nak the Dispatch fact's applied read", err), true
 	}
-	if applied[decoded.EventID] {
+	if applied[decoded.EventID] && !settling(work) {
 		duplicate, err := recordDuplicate(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID)
 		if err != nil {
 			return decoded, nakOutcome("record the Dispatch fact applied already", "nak the Dispatch fact applied already", err), true
