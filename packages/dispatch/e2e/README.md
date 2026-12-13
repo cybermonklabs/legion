@@ -722,7 +722,7 @@ Only a measured baseline loss belongs in `knownLoss`, with its record's link; su
 The main-results table for compatibility and negative controls is separate (`witness/expectations.ts`), so it never skips a fixed case.
 
 The judge finds each word wherever a surface holds it, so a word carried into the wrong cell, text whose words changed places, and the header cell `AA1` that two promotions both wrote read as no loss.
-A case whose step replaces the block a word is typed in (a header-row delete, a Tab, a Shift-Tab, a list's retype or a Markdown replace) therefore also names, for each order it runs in, where that word must stand once the run ends (`placement` in `e2e/witness/cases.ts`), and each of its writer-alone controls names where its writer alone leaves it.
+A case whose step replaces the block a word is typed in (a header-row delete, the promotion table repair makes after a delete that promotes no row, a Tab, a Shift-Tab, a list's retype or a Markdown replace) therefore also names, for each order it runs in, where that word must stand once the run ends (`placement` in `e2e/witness/cases.ts`), and each of its writer-alone controls names where its writer alone leaves it.
 `placementOf` (`e2e/witness/placement.ts`) reads one tree against one placement.
 A placement names its target, a table cell by its row and column or a list item by the text its first paragraph starts with, which no step changes.
 It requires the target to stand once, to read exactly the expected text, to carry on each character of each of its words exactly the formatting marks that word names, and, for an item, to hold the expected box.
@@ -890,8 +890,8 @@ DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=
 
 Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
 `webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
-The preservation witness inventory is 383 rows on one process, 658 on two of one build, and 766 across builds: the latter adds 108 rollback rows.
-Two-process variants add 194 rows to the 464 defaults.
+The preservation witness inventory is 477 rows on one process, 759 on two of one build, and 870 across builds: the latter adds 111 rollback rows.
+Two-process variants add 200 rows to the 559 defaults.
 Observer/store-gate controls are included in those totals and must pass before collection.
 The two-process file also defines ten reporter rows in witness mode, described below.
 They skip with an explicit restriction in cross-build and merge-base collections; they do not change the preservation inventory's orders or topologies.

@@ -655,7 +655,8 @@ const tableCases: WitnessCase[] = [
       },
       typeKeptInFirstBodyCell,
     ],
-    false
+    false,
+    promotedHeader(keptA1)
   ),
 ];
 
@@ -1677,6 +1678,7 @@ const alonePlacements: Readonly<Partial<Record<string, WriterPlacements>>> = {
   },
   "T-api-delete-row": { api: promotedHeader(strongA1), B: typedBelowHeader },
   "T-menu-delete-type": { A: promotedHeader(strongA1), B: typedBelowHeader },
+  "T-repair-promote-type": { A: promotedHeader(strongA1), B: typedBelowHeader },
   "T-two-header-deletes": { A: promotedHeader(strongA1), B: promotedHeader(strongA1) },
   ...Object.fromEntries(scenarios.map((scenario) => [scenario.case.id, scenario.alone])),
 };

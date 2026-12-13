@@ -243,7 +243,7 @@ test("merge-base mode separates recorded loss, doubled headers, deliberate delet
   }
   expect(classification(markers.id, "api-while-held").class).toBe("recorded only");
   expect(classification("K-tab-strong", "a-first").class).toBe("recorded only");
-  expect(mainResults.size).toBe(33);
+  expect(mainResults.size).toBe(38);
   expect(mainResults.get("K-tab b-offline 2")).toBeUndefined();
 });
 
@@ -383,7 +383,7 @@ test("the witness inventory runs every structural order in its applicable topolo
     controls: 256,
     one: 219,
     two: 301,
-    variants: 194,
-    rollback: 108,
+    variants: 200,
+    rollback: 111,
   });
 });

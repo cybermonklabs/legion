@@ -52,6 +52,8 @@ const LISTS_TWO_LATER = "witness-list-kind-and-tab-two-processes-2-md";
 const TABLES_ONE = "witness-tables-one-process-md";
 const TABLES_TWO = "witness-tables-two-processes-1-md";
 const TABLES_TWO_LATER = "witness-tables-two-processes-2-md";
+const REPAIR_ONE = "witness-repair-promotion-47db6179-one-process-md";
+const REPAIR_TWO = "witness-repair-promotion-47db6179-two-processes-md";
 
 /** Each case of these classes the witness child recorded, in each order it recorded: every order
  *  lost the word the page typed on every surface, and the two header deletes left `AA1` and `AA2`
@@ -112,6 +114,15 @@ const recorded: readonly Recorded[] = [
       },
     },
     id: "T-menu-delete-type",
+    lost: [KEPT],
+  },
+  {
+    documents: {
+      1: { "a-first": REPAIR_ONE, "b-first": REPAIR_ONE },
+      2: { "a-first": REPAIR_TWO, "b-first": REPAIR_TWO, "both-local": REPAIR_TWO },
+    },
+    heading: " — programmatic (A: programmatic-header-row-delete)",
+    id: "T-repair-promote-type",
     lost: [KEPT],
   },
   {

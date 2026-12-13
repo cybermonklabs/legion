@@ -493,11 +493,12 @@ test("known losses name measured cases and link their baseline record; controls 
   }
 });
 
-/** The cases whose step replaces the block a word is typed in: a header-row delete, a Tab, a
- *  Shift-Tab, a list's retype and a Markdown replace. */
+/** The cases whose step replaces the block a word is typed in: a header-row delete, the
+ *  promotion table repair makes, a Tab, a Shift-Tab, a list's retype and a Markdown replace. */
 const STRUCTURAL = [
   "T-api-delete-row",
   "T-menu-delete-type",
+  "T-repair-promote-type",
   "T-two-header-deletes",
   "K-tab",
   "K-shift-tab",

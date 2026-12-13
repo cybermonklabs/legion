@@ -183,8 +183,4 @@ export const knownLoss: ReadonlyMap<string, string> = new Map([
     "L-unchecked-table-siblings",
     "dispatch://LINUX-3300/artifact/witness-list-items-one-process-8-md, under the heading `L-unchecked-table-siblings a-first, 1 process(es)`",
   ],
-  [
-    "T-repair-promote-type",
-    "dispatch://LINUX-3300/artifact/witness-repair-promotion-47db6179-one-process-md, under the heading `T-repair-promote-type a-first, 1 process(es) — programmatic (A: programmatic-header-row-delete)`",
-  ],
 ]);

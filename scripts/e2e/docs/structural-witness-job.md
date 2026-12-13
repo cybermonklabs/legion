@@ -5,7 +5,7 @@
   the Job driver of the structural witness checks, `c-structural`, whose Jobs run it before a merge, and `c-production`, which runs it again after the merge at the commit production serves:
   it builds a commit of this repository in Kubernetes Jobs, each with an isolated database, the browser harness's own PostgreSQL, and runs there every case and variant of `c-structural` in witness mode (`packages/dispatch/e2e/README.md`, "The concurrent-edit witness"):
   the rows of both witness files that the driver's `check_rows` selects, on one Dispatch process and on two, in every order and topology they hold, at the commit and at its merge base, which is the negative control.
-  `check_rows` takes the header-row deletes and T-two-header-deletes, every list case (the K- rows), each with its variants and writer-alone controls, and the deliberate-delete report rows (`c-report:`).
+  `check_rows` takes the header-row deletes (the table menu's, the API's, and the promotion table repair makes after a delete that promotes no row) and T-two-header-deletes, every list case (the K- rows), each with its variants, every single-writer control of the table and list classes (`control:T-` and `control:K-`, which `c-ordinary` compares with the merge base's), and the deliberate-delete report rows (`c-report:`).
   The witness's other classes hold losses that other changes measure and fix, so their rows would fail whatever this change does; a smoke run's `--grep` narrows this selection further.
 
   - The Jobs.

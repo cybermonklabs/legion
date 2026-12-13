@@ -4,12 +4,13 @@
 # a commit of this repository in Kubernetes Jobs, each with an isolated database (the browser
 # harness's own PostgreSQL, started from a copy of the image's binaries), and runs there every case
 # and variant of c-structural in witness mode (packages/dispatch/e2e/README.md, "The concurrent-edit
-# witness"): the rows of both witness files that `check_rows` below selects, with their writer-alone
-# controls and the deliberate-delete report rows, on one Dispatch process and on two, in every order
-# and topology they hold, at the commit and at its merge base, the merge base being the negative
-# control. The witness's other classes hold losses that other changes measure and fix, so a row of
-# theirs fails here whatever this change does. It then compares the two sides' controls with that
-# README's compare-controls.ts and judges the run from what each Job uploaded.
+# witness"): the rows of both witness files that `check_rows` below selects, with every
+# single-writer control of the table and list classes and the deliberate-delete report rows, on one
+# Dispatch process and on two, in every order and topology they hold, at the commit and at its
+# merge base, the merge base being the negative control. The witness's other classes hold losses
+# that other changes measure and fix, so a row of theirs fails here whatever this change does. It
+# then compares the two sides' controls with that README's compare-controls.ts and judges the run
+# from what each Job uploaded.
 #
 # Each side and process count is split into shards by Playwright's own `--fully-parallel --shard
 # <i>/<n>`, one Job a shard, and each Job runs the commands of the README's "Merge-base controls and
@@ -200,11 +201,12 @@ shards_one=3
 shards_two=6
 sides=head,base
 # The rows c-structural runs, by their titles: the header-row deletes (T-api-delete-row,
-# T-menu-delete-type and the deliberate deletes of the last body row) and T-two-header-deletes,
-# every list case (K-tab, K-shift-tab, K-set-markup, K-markdown-replace, their moves, retypes and
-# deliberate deletes), each with its variants and writer-alone controls, and the deliberate-delete
-# report rows (c-report).
-check_rows='witness (control:)?(T-(api-delete|menu-delete|two-header)|K-|c-report:)'
+# T-menu-delete-type, the promotion table repair makes after a delete that promotes no row, and the
+# deliberate deletes of the last body row) and T-two-header-deletes, and every list case (K-tab,
+# K-shift-tab, K-set-markup, K-markdown-replace, their moves, retypes and deliberate deletes), each
+# with its variants; every single-writer control of the table and list classes, which c-ordinary
+# compares with the merge base's; and the deliberate-delete report rows (c-report).
+check_rows='witness (control:T-|control:K-|T-(api-delete|menu-delete|two-header|repair-promote)|K-|c-report:)'
 grep_rows=""
 grep_given=0
 dry_run=0
