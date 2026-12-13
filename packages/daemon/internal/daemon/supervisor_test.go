@@ -422,7 +422,7 @@ func (h *paneUserHellos) confirm(token claim.Token) {
 func TestHelloResolverHoldsAShimThePaneUserRuntimeHasNotConfirmed(t *testing.T) {
 	t.Parallel()
 	store := fixedClaimStore{found: true, claim: supervise.Claim{Token: claim.Token("a-claim"), Generation: 1}}
-	sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
 	sup.members.Store(claim.Token("a-claim"), &member{})
 	hellos := &paneUserHellos{Runtime: fake.NewRuntime(), held: map[claim.Token]bool{"a-claim": true}}
 	sup.deps.Runtime = hellos
