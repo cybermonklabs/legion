@@ -1,19 +1,20 @@
 diff --git a/dev/lib/create-tokenizer.js b/dev/lib/create-tokenizer.js
 --- a/dev/lib/create-tokenizer.js
 +++ b/dev/lib/create-tokenizer.js
-@@ -151,6 +151,8 @@
- 
+@@ -152,6 +152,8 @@
      // Otherwise, resolve, and exit.
      context.events = resolveAll(resolveAllConstructs, context.events, context)
-+
-+    finish(context, chunks, now(), initialize)
  
++    finish(context, chunks, now(), initialize)
++
      return context.events
    }
-@@ -600,6 +602,111 @@
+ 
+@@ -599,6 +601,111 @@
+   }
  }
  
- /**
++/**
 + * @typedef {object} FinishedStream
 + * @property {ReadonlyArray<Chunk>} chunks
 + * @property {TokenizeContext['sliceStream']} sliceStream
@@ -118,10 +119,9 @@ diff --git a/dev/lib/create-tokenizer.js b/dev/lib/create-tokenizer.js
 +  throw new Error('micromark: a tokenizer that read its last chunk takes no more')
 +}
 +
-+/**
+ /**
   * Get the chunks from a slice of chunks in the range of a token.
   *
-  * @param {ReadonlyArray<Chunk>} chunks
 diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
 --- a/dev/lib/initialize/document.js
 +++ b/dev/lib/initialize/document.js
@@ -170,13 +170,14 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
      // Try another.
      return documentContinued(code)
    }
-@@ -231,4 +262,4 @@
+@@ -230,13 +261,21 @@
+   /** @type {State} */
    function flowStart(code) {
      if (code === codes.eof) {
 -      if (childFlow) closeFlow()
 +      if (childFlow) closeFlow(true)
        exitContainers(0)
-@@ -236,7 +267,15 @@
+       effects.consume(code)
        return
      }
  
@@ -277,10 +278,15 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
        }
  
        // Note: this algorithm for moving events around is similar to the
-@@ -412,1 +495,1 @@
+@@ -409,17 +492,39 @@
+     stack.length = size
+   }
+ 
 -  function closeFlow() {
 +  function closeFlow(endOfFile) {
-@@ -416,7 +499,29 @@
+     assert(
+       self.containerState,
+       'expected `containerState` to be defined when closing flow'
      )
      assert(childFlow, 'expected `childFlow` to be defined when closing it')
      childFlow.write([codes.eof])
@@ -310,6 +316,9 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
 +      })
 +    }
 +  }
+ }
+ 
+ /**
 diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
 --- a/dev/lib/initialize/text.js
 +++ b/dev/lib/initialize/text.js
@@ -363,7 +372,7 @@ diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
  
      // A rather boring computation (to merge adjacent `data` events) which
      // improves mm performance by 29%.
-@@ -123,19 +142,25 @@
+@@ -123,20 +142,26 @@
        if (enter === undefined) {
          if (events[index] && events[index][1].type === types.data) {
            enter = index
@@ -384,16 +393,15 @@ diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
          }
  
          enter = undefined
--      }
--    }
 +        if (index < events.length) events[kept++] = events[index]
-+      }
-+    }
-+
-+    events.length = kept
+       }
+     }
  
++    events.length = kept
++
      return extraResolver ? extraResolver(events, context) : events
    }
+ }
 @@ -154,6 +179,17 @@
   */
  function resolveAllLineSuffixes(events, context) {
@@ -412,7 +420,7 @@ diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
  
    while (++eventIndex <= events.length) {
      if (
-@@ -223,20 +259,38 @@
+@@ -223,16 +259,21 @@
  
          data.end = {...token.start}
  
@@ -441,10 +449,10 @@ diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
          }
        }
  
-       eventIndex++
-+    }
-+  }
-+
+@@ -240,5 +281,18 @@
+     }
+   }
+ 
 +  if (suffixes.length > 0) {
 +    let read = events.length - 1
 +    let write = read + 2 * suffixes.length
@@ -455,9 +463,11 @@ diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
 +      while (read >= places[suffix]) events[write--] = events[read--]
 +      events[write--] = ['exit', suffixes[suffix], context]
 +      events[write--] = ['enter', suffixes[suffix], context]
-     }
-   }
- 
++    }
++  }
++
+   return events
+ }
 diff --git a/lib/create-tokenizer.js b/lib/create-tokenizer.js
 --- a/lib/create-tokenizer.js
 +++ b/lib/create-tokenizer.js
@@ -469,10 +479,11 @@ diff --git a/lib/create-tokenizer.js b/lib/create-tokenizer.js
      return context.events;
    }
  
-@@ -511,6 +512,119 @@
+@@ -510,6 +511,119 @@
+   }
  }
  
- /**
++/**
 + * @typedef {object} FinishedStream
 + * @property {ReadonlyArray<Chunk>} chunks
 + * @property {TokenizeContext['sliceStream']} sliceStream
@@ -585,10 +596,9 @@ diff --git a/lib/create-tokenizer.js b/lib/create-tokenizer.js
 +  throw new Error('micromark: a tokenizer that read its last chunk takes no more');
 +}
 +
-+/**
+ /**
   * Get the chunks from a slice of chunks in the range of a token.
   *
-  * @param {ReadonlyArray<Chunk>} chunks
 diff --git a/lib/initialize/document.js b/lib/initialize/document.js
 --- a/lib/initialize/document.js
 +++ b/lib/initialize/document.js
@@ -630,13 +640,13 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
      // Try another.
      return documentContinued(code);
    }
-@@ -187,4 +211,4 @@
+@@ -186,12 +210,18 @@
+   /** @type {State} */
    function flowStart(code) {
      if (code === null) {
 -      if (childFlow) closeFlow();
 +      if (childFlow) closeFlow(true);
        exitContainers(0);
-@@ -191,7 +215,13 @@
        effects.consume(code);
        return;
      }
@@ -723,7 +733,9 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
        }
  
        // Note: this algorithm for moving events around is similar to the
-@@ -343,7 +409,29 @@
+@@ -341,12 +407,34 @@
+     }
+     stack.length = size;
    }
 -  function closeFlow() {
 +  function closeFlow(endOfFile) {
@@ -754,6 +766,9 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
 +      });
 +    }
 +  }
+ }
+ 
+ /**
 diff --git a/lib/initialize/text.js b/lib/initialize/text.js
 --- a/lib/initialize/text.js
 +++ b/lib/initialize/text.js
@@ -826,11 +841,9 @@ diff --git a/lib/initialize/text.js b/lib/initialize/text.js
 +          first.end = events[index - 1][1].end;
          }
          enter = undefined;
--      }
--    }
 +        if (index < events.length) events[kept++] = events[index];
-+      }
-+    }
+       }
+     }
 +    events.length = kept;
      return extraResolver ? extraResolver(events, context) : events;
    }
@@ -854,7 +867,7 @@ diff --git a/lib/initialize/text.js b/lib/initialize/text.js
    while (++eventIndex <= events.length) {
      if ((eventIndex === events.length || events[eventIndex][1].type === "lineEnding") && events[eventIndex - 1][1].type === "data") {
        const data = events[eventIndex - 1][1];
-@@ -198,14 +232,30 @@
+@@ -198,15 +232,31 @@
          data.end = {
            ...token.start
          };
@@ -873,8 +886,8 @@ diff --git a/lib/initialize/text.js b/lib/initialize/text.js
          }
        }
        eventIndex++;
-+    }
-+  }
+     }
+   }
 +  if (suffixes.length > 0) {
 +    let read = events.length - 1;
 +    let write = read + 2 * suffixes.length;
@@ -884,6 +897,8 @@ diff --git a/lib/initialize/text.js b/lib/initialize/text.js
 +      while (read >= places[suffix]) events[write--] = events[read--];
 +      events[write--] = ['exit', suffixes[suffix], context];
 +      events[write--] = ['enter', suffixes[suffix], context];
-     }
-   }
++    }
++  }
    return events;
+ }
+\ No newline at end of file
