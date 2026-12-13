@@ -2633,7 +2633,7 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 		t.Fatalf("open session registry connection: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, routeClient) })
-	sessions, err := session.OpenSessionRegistry(t.Context(), routeClient.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(routeClient.Conn), session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -3485,6 +3485,7 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(func() { bustest.Close(t, client) })
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
@@ -4127,6 +4128,65 @@ func TestSubscribeHandlerStoresAndListsThePluginAndItsVersion(t *testing.T) {
 	}
 	if got := decodeSessionInfo(t, answer); got.Plugin != "@sjawhar/pi-envoy" || got.PluginVersion != "11.0.0" {
 		t.Fatalf("the route answered %#v, want plugin @sjawhar/pi-envoy at 11.0.0", got)
+	}
+}
+
+// The "listener subscribe" line is written for a registration the listener answers 200 and for
+// no other, and names, beside the session, the host the registration says the session runs on and
+// the client instance that sent it, so a reader of the log can place a session on its host and
+// tell one client instance from another after the session has left the registry. The session's
+// first registration names serving port 1, which the route refuses before it touches any store,
+// and writes no line; its second names none and is answered 200, and the log then holds exactly
+// one line, the second's.
+func TestSubscribeHandlerLogsTheRegistrationsHostAndClientInstance(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	state := onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
+	logs := &logtest.Buffer{}
+	handler := subscribeHandler(state, "test-machine", logging.NewWithWriter("test", logs))
+	register := func(port string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(
+			`{"session_id":"ses_placed",`+port+`"topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"e"},"host":"box-a.example","client_instance_id":"0123456789abcdef0123456789abcdef"}`)))
+		return recorder
+	}
+	placed := func(record map[string]any) bool { return record["session_id"] == "ses_placed" }
+	if refused := register(`"port":1,`); refused.Code != http.StatusBadRequest {
+		t.Fatalf("a registration naming port 1 answered %d %s, want its 400", refused.Code, refused.Body.String())
+	}
+	if lines := logRecords(logs.String(), "listener subscribe", placed); lines != 0 {
+		t.Errorf("the registration refused for its serving port logged %d \"listener subscribe\" lines, want none:\n%s", lines, logs.String())
+	}
+	if accepted := register(""); accepted.Code != http.StatusOK {
+		t.Fatalf("a registration naming no port answered %d %s, want 200", accepted.Code, accepted.Body.String())
+	}
+	wantRecord(t, logs.String(), "listener subscribe", map[string]any{
+		"session_id":         "ses_placed",
+		"port":               float64(0),
+		"host":               "box-a.example",
+		"client_instance_id": "0123456789abcdef0123456789abcdef",
+	})
+}
+
+// A registration the edge refuses for a topic of none of its token's projects writes no
+// "listener subscribe" line: the route refuses it 403 topic_not_in_project after its session check
+// and before anything is stored, and logs the refusal alone. The refusal's own WARN line is the
+// control that the log read is the route's.
+func TestSubscribeHandlerLogsNoLineForARegistrationTheEdgeRefuses(t *testing.T) {
+	t.Parallel()
+	// The rig serves PRIV whatever ENVOY_EDGE_PROJECTS says (edgeTestProjects reads it), since a
+	// listener in no edge mode takes the topic and answers 200.
+	rig := newEdgeRigServing(t, []string{"PRIV"})
+	const sessionID = "ses_edge_refused_line"
+	token := rig.personToken(sessionID, "PRIV")
+	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, "notifications.slack.>"), "topic_not_in_project", "notifications.slack.>")
+	logs := rig.harness.logs.String()
+	refused := func(record map[string]any) bool { return record["session_id"] == sessionID }
+	if warnings := logRecords(logs, "edge listener refused a registration", refused); warnings != 1 {
+		t.Fatalf("the edge logged %d \"edge listener refused a registration\" lines for %s, want one:\n%s", warnings, sessionID, logs)
+	}
+	if lines := logRecords(logs, "listener subscribe", refused); lines != 0 {
+		t.Errorf("the registration the edge refused logged %d \"listener subscribe\" lines, want none:\n%s", lines, logs)
 	}
 }
 

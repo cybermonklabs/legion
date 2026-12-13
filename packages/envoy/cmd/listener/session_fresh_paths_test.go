@@ -85,6 +85,16 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	if _, err := pull.Release(pullCtx); err != nil {
 		t.Fatal(err)
 	}
+	// Ack only publishes; a restart before the server applies it can reset the current to the first message.
+	waitFor(t, "the server to apply the first message's ack before the relay restarts", func() bool {
+		info, err := delivery.consumers.Info(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("read the consumer of %s before the relay restarts: %v", sessionID, err)
+		}
+		t.Logf("before the relay restarts, consumer %s of session %s has ack floor %d; want %d",
+			info.Name, sessionID, info.AckFloor.Stream, seqs[0])
+		return info.AckFloor.Stream == seqs[0]
+	})
 	var start bus.SessionConsumerStart
 	waitFor(t, "the relay's restart to keep the current at the second message", func() bool {
 		start, err = delivery.consumers.RestartAtFloor(ctx, sessionID, []string{subject})

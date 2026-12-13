@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // growCounterRecords grows both records by the union of several registrations, not by sending
@@ -731,4 +732,47 @@ func TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce(t *testing.
 		t.Fatalf("the unchanged registration's entry write must draw no response from stream once and be stored when sent again: dropped %v, sends %d, entry outcomes %v", dropped.Load(), w.sent(0), outcomes[0])
 	}
 	w.require(t, map[string]int64{`Registrations{path="unchanged"}`: 1})
+}
+
+// A principal clear is counted full when it begins (KnownSessions.AdmitRegistration). When the
+// known-session bucket is deleted under that clear, the registration goes on without the bucket,
+// and the full path must not count the same registration a second time.
+func TestARegistrationWhosePrincipalClearLosesItsBucketCountsOnce(t *testing.T) {
+	t.Parallel()
+	r := newCounterTermRig(t, true)
+	const id = "ses_counter_clear_bucket_lost"
+	topics := []string{"notifications.team.counter"}
+	r.request(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(id, "counter", topics...))
+	counterOtherPrincipal(t, r, id)
+	fullBefore, unchangedBefore := registrationsOn(t, r.met)
+	var deleted atomic.Bool
+	r.knownWrites.beforeSend = func(kind, key string) error {
+		if kind != "Update" || key != id || !deleted.CompareAndSwap(false, true) {
+			return nil
+		}
+		if err := r.client.JS().DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+			t.Errorf("delete the known bucket during the principal clear: %v", err)
+			return err
+		}
+		return errors.New("the known bucket was deleted before the principal clear")
+	}
+	answer := counterRegister(t, r, id, topics)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("registration = %d %.400s, want 200 over the missing optional bucket", answer.Code, answer.Body.String())
+	}
+	var body listenerwire.SubscribeResponse
+	if err := json.Unmarshal(answer.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !deleted.Load() || !slices.Contains(body.Warnings, knownBucketNotOpenWarning) {
+		t.Fatalf("registration did not reach the deleted-bucket exception: deleted %t, warnings %v", deleted.Load(), body.Warnings)
+	}
+	fullAfter, unchangedAfter := registrationsOn(t, r.met)
+	if fullAfter-fullBefore != 1 || unchangedAfter != unchangedBefore {
+		t.Errorf("registration counters moved full by %d and unchanged by %d, want 1 and 0: the admission already counted its clear",
+			fullAfter-fullBefore, unchangedAfter-unchangedBefore)
+	}
+	if _, err := r.client.JS().StreamInfo("KV_" + bus.KnownSessionBucket); !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Errorf("known bucket after the registration = %v, want it still missing", err)
+	}
 }
