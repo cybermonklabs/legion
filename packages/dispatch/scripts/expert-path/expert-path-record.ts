@@ -1,5 +1,5 @@
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
-import { stamp, TimingError, timestamp } from "./expert-path-inputs";
+import { stamp, TimingError, timestamp, type Window } from "./expert-path-inputs";
 import {
   BOUND,
   BUILD_UNKNOWN,
@@ -11,6 +11,7 @@ import {
   DELIVERY_SPLIT_PARTS,
   DISPLAY_PARTS,
   DRAW_BOUND_PART,
+  deploymentSpan,
   type Figure,
   figureRank,
   MINIMUM,
@@ -21,11 +22,13 @@ import {
   PRESS_STEPS,
   PRESS_TIMING_FIELDS,
   PRIMARY,
+  perBuildLabel,
   REQUEST_PARTS,
   type ReportRow,
   type ReviewedCause,
   rowKey,
   SEND_PARTS,
+  type Selection,
   STEP_IDS,
   STEPS,
   type Step,
@@ -47,7 +50,7 @@ const BOUND_RUNS_PATTERN = new RegExp(` · ${BOUND_RUNS} (\\d+)\\.$`);
 const PENDING_PRESS_NOTE = `A mark over the bound whose request had not answered by then needs no request log line, and its browser request reads as press to the ${BOUND} bound.`;
 const CLAIMED_PRESS_NOTE =
   "Missing, mismatched or duplicate evidence for a claimed timing ID gives no named timing, and neither does a retry answered with no timing ID and no replay.";
-const PRESS_RUNS_NOTE = `In the named press notes, a counted run is a mark that was not excluded. A run that names a retry names more than one request attempt: its whole step runs from the original press, and its browser request and server part are those of the attempt that answered. A mark at the ${BOUND} bound names no attempt count, so it never counts as a retry. A run answered by a replay with no timing ID counts its whole step and its browser request, and has no server part. The runs with no server part are requestless Inbox opens, requests still out at the bound, and replays with no timing ID. One run can be in more than one of these counts, and each is also one of the observed, estimated or over-the-bound marks.`;
+const PRESS_RUNS_NOTE = `In the named press notes, a counted run is a mark that was not excluded. A run that names a retry names more than one request attempt: its whole step runs from the original press, and its browser request and any server part are those of the attempt that answered. A mark at the ${BOUND} bound names no attempt count, so it never counts as a retry. A run answered by a replay with no timing ID counts its whole step and its browser request, and has no server part. An otherwise valid press whose unique timing ID matches a read request line set aside only for an unmapped pod outside the selected window in the join margin keeps its browser timings but no server part. A mark claiming a missing, mismatched or duplicate request line is still excluded. The runs with no server part are requestless Inbox opens, requests still out at the bound, replays with no timing ID, and presses validated only by those set-aside lines. One run can be in more than one of these counts, and each is also one of the observed, estimated or over-the-bound marks.`;
 
 export function md(value: string): string {
   return value
@@ -333,11 +336,6 @@ function requiredBuildRows(
   }
 }
 
-// The per-build rows of a record of several deployments split the row before them: one row for
-// each server build the record names and one for lines and events whose build cannot be read,
-// each in that row's window, with counts and runs over the bound that add up to that row's.
-// `listed` holds the builds the record's deployment list names; a record without one names
-// its builds only in the per-build rows.
 function validateBuildShares(
   rows: readonly CheckedRow[],
   format: RecordFormat,
@@ -356,7 +354,7 @@ function validateBuildShares(
   const wholes = rows.filter((row) => !isBuildShare(row.build));
   const seen = new Set<string>();
   for (const whole of wholes) {
-    const title = format.steps[whole.step]?.title ?? "Timing table";
+    const title = format.steps[whole.step]?.title;
     const key = rowKey({ ...whole, build: "" });
     if (seen.has(key)) {
       throw new TimingError(`${title}: two ${whole.part} rows split by build.`);
@@ -545,8 +543,58 @@ const FORMAT = `${FORMAT_PREFIX} 5.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";
-// The deployment list that a post-roll record's prelude gives, one line for each server build.
-const DEPLOYMENT_LINE = /^- Server build ([0-9a-f]{40}), browser asset ([^\s:]+): /;
+const DEPLOYMENT_PREFIX = "- Server build ";
+const DEPLOYMENT_LINE = new RegExp(
+  String.raw`^${DEPLOYMENT_PREFIX}([0-9a-f]{40}), browser asset ([^\s:]+): `
+);
+
+export function deploymentLines(
+  { deployments, listenerImages }: Selection,
+  merge: string,
+  window: Window
+): string[] {
+  const now = Date.now();
+  return [
+    `Each server build below contains merge ${merge}, as \`git merge-base --is-ancestor\` showed on the runner. Each deployment runs from its first serving process to its last one's deregistration, as production's metadata gives them.`,
+    "",
+    ...deployments.map((deployment) => {
+      const { server, browser, since, until, recordedAt, proof, rumEvidence } = deployment;
+      const recorded =
+        recordedAt === undefined
+          ? "Deploy record time unknown."
+          : `Deploy recorded at ${stamp(recordedAt)}.`;
+      const rum =
+        rumEvidence === undefined
+          ? "No evidence is given of whether its serving intervals had RUM's settings; this record cannot answer the production-day check."
+          : `[Evidence of whether its serving intervals had RUM's settings](<${rumEvidence}>), which names each setting's presence and no value.`;
+      const clippedFrom = Math.max(since, window.from);
+      const clippedTo = Math.min(until ?? now, window.to);
+      const serving =
+        clippedFrom < clippedTo
+          ? `in the selected window from ${stamp(clippedFrom)} to ${stamp(clippedTo)}`
+          : "no serving interval inside the selected window; its pod identities still attribute draining requests";
+      return `${DEPLOYMENT_PREFIX}${server}, browser asset ${md(browser)}: served from ${deploymentSpan(deployment)}; ${serving}. ${recorded} [Release and serving proof](<${proof}>). ${rum}`;
+    }),
+    ...(listenerImages.length === 0
+      ? [
+          "No listener image provenance is given; this record cannot answer the production-day check.",
+        ]
+      : [
+          "",
+          "Listener image metadata is provenance only. Listener lines contribute times, never a listener build's attribution.",
+          ...listenerImages.map(
+            ({ image, commit, proof }) =>
+              `- Listener image ${md(image)}, commit ${commit}. [Listener provenance](<${proof}>).`
+          ),
+        ]),
+    "",
+    ...(deployments.length > 1
+      ? [
+          `Each row is followed by its share for each server build, and by the share of events and lines whose build cannot be read (${UNATTRIBUTED_BUILD}). A RUM event counts for the deployment of its browser asset. A server line counts for the Dispatch build of the pod that wrote it, as the deployment file's pod map gives it. The five delivery-log parts and the Send estimate's whole and server parts count for the Dispatch pod that served the Send. The "${DATABASE_PART}" and "${TURN_PART}" parts count as ${UNATTRIBUTED_BUILD} because their journal and transcript rows name no pod. Listener lines contribute times alone. No row counts by its time alone.`,
+        ]
+      : []),
+  ];
+}
 
 export function renderReport(
   summary: Summary,
@@ -620,7 +668,11 @@ export function checkRecord(markdown: string): void {
   }
   const listed = prelude.flatMap((line) => {
     const deployment = DEPLOYMENT_LINE.exec(line.trim());
-    return deployment === null ? [] : [`Server ${deployment[1]}, asset ${deployment[2]}`];
+    const server = deployment?.[1];
+    const browser = deployment?.[2];
+    return server === undefined || browser === undefined
+      ? []
+      : [perBuildLabel({ server, browser })];
   });
   const rows: CheckedRow[] = [];
   for (let i = header + 2; lines[i]?.trimStart().startsWith("|"); ++i) {

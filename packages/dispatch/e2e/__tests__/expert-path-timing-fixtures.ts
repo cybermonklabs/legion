@@ -48,6 +48,7 @@ export const selection: Selection = {
     },
   ],
   podBuilds: new Map(),
+  listenerImages: [],
 };
 export const live = AGENT_LIVE_PATH;
 export const issue = ISSUE_PATH;
@@ -389,6 +390,8 @@ export function allSteps() {
 export const otherBuild = "/assets/index-Second.js";
 export const servers = ["a".repeat(40), "b".repeat(40)] as const;
 export const pods = ["dispatch-5d4f8c7b9-first", "dispatch-6e5a9d8c1-second"] as const;
+export const firstBuild = `Server ${servers[0]}, asset ${build}`;
+export const secondBuild = `Server ${servers[1]}, asset ${otherBuild}`;
 
 type Span = Pick<Deployment, "since" | "until">;
 
@@ -419,6 +422,7 @@ export function twoBuilds([first, later]: readonly [Span, Span], second: (n: num
         [pods[0], servers[0]],
         [pods[1], servers[1]],
       ]),
+      listenerImages: [],
     },
     marks: input.marks.map((mark) => (picked(mark.at) ? { ...mark, build: otherBuild } : mark)),
     requests: input.requests.map((row) =>
@@ -433,10 +437,17 @@ export function figures(
   rows: readonly ReportRow[],
   step: Step,
   cohort: "all" | "configured",
-  part = "Whole step"
+  part = "Whole step",
+  build?: string
 ) {
   const { count, median, p90, max } = required(
-    rows.find((row) => row.step === step && row.part === part && row.cohort === cohort)
+    rows.find(
+      (row) =>
+        row.step === step &&
+        row.part === part &&
+        row.cohort === cohort &&
+        (build === undefined || row.build === build)
+    )
   );
   return { count, median, p90, max };
 }

@@ -49,6 +49,7 @@ import {
   type Window,
 } from "./expert-path-inputs";
 import { validEvidence } from "./expert-path-record";
+import { admittedRequests } from "./expert-path-report";
 import {
   type Deployment,
   deploymentSpan,
@@ -58,6 +59,7 @@ import {
   type RequestDelivery,
   type ReviewedCause,
   type Selection,
+  selectionAssets,
   type Transcript,
 } from "./expert-path-schema";
 
@@ -220,42 +222,37 @@ function childEnvironment(command: string): Record<string, string> {
   return env;
 }
 
-async function readCommand(argv: string[], source: string, keepWarnings = false) {
+async function runCommand(argv: string[], captureOutput = false, keepWarnings = false) {
   try {
     const proc = Bun.spawn(argv, {
       stdin: "ignore",
-      stdout: "pipe",
+      stdout: captureOutput ? "pipe" : "ignore",
       stderr: keepWarnings ? "pipe" : "ignore",
       env: childEnvironment(argv[0] ?? ""),
       signal: AbortSignal.timeout(120_000),
     });
     const [out, warnings, exit] = await Promise.all([
-      new Response(proc.stdout).text(),
+      captureOutput ? new Response(proc.stdout).text() : "",
       keepWarnings ? new Response(proc.stderr).text() : "",
       proc.exited,
     ]);
-    if (exit === 0) return { out, warnings };
+    return { out, warnings, exit };
   } catch {
     // Tool output and runtime exceptions may contain private arguments.
+    return { out: "", warnings: "", exit: undefined };
   }
+}
+
+async function readCommand(argv: string[], source: string, keepWarnings = false) {
+  const { out, warnings, exit } = await runCommand(argv, true, keepWarnings);
+  if (exit === 0) return { out, warnings };
   return fail(`${source} failed. Check the tool and its read access.`);
 }
 
 // Exit 1 is git's answer that the merge is not an ancestor; any other failure leaves it unknown.
 async function holdsMerge(merge: string, deployment: Deployment): Promise<void> {
   const { server } = deployment;
-  let exit: number | undefined;
-  try {
-    exit = await Bun.spawn(["git", "merge-base", "--is-ancestor", merge, server], {
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
-      env: childEnvironment("git"),
-      signal: AbortSignal.timeout(120_000),
-    }).exited;
-  } catch {
-    // The refusal below names the build, never the tool's output.
-  }
+  const { exit } = await runCommand(["git", "merge-base", "--is-ancestor", merge, server]);
   if (exit === 1) {
     fail(
       `Server build ${server}, which served from ${deploymentSpan(deployment)}, does not contain merge ${merge}.`
@@ -296,7 +293,7 @@ const LISTENER_ID_BATCH = 50;
 const LISTENER_LOG_CAP = 100;
 const LISTENER_READ_CAP = 128;
 const LISTENER_FORMAT =
-  "--format=json(timestamp,insertId,resource.labels.pod_name,jsonPayload.time,jsonPayload.msg,jsonPayload.event_id,jsonPayload.target_session,jsonPayload.source,jsonPayload.outcome,jsonPayload.status)";
+  "--format=json(timestamp,insertId,jsonPayload.time,jsonPayload.msg,jsonPayload.event_id,jsonPayload.target_session,jsonPayload.source,jsonPayload.outcome,jsonPayload.status)";
 const PAGE = 1000;
 const OVERLAP = 600_000;
 function logWindow({ from, to }: Window): string {
@@ -918,8 +915,7 @@ async function readCauses(path?: string): Promise<ReviewedCause[]> {
 
 interface SourceInputs {
   input: Inputs;
-  // A post-roll read matches its pairs in makeReport, once lines from builds not given are refused.
-  pairs: RequestDelivery[] | undefined;
+  pairs: RequestDelivery[];
   queries: string[];
   requestReadWindow: Window;
   fleet: FleetAnnouncement | undefined;
@@ -942,6 +938,7 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
         };
   let requests: Iterable<RequestRow>;
   let deliveryRequests: Iterable<RequestRow>;
+  let unmappedMarginRequests: readonly RequestRow[] | undefined;
   let listeners: ListenerRow[] = [];
   const mayReadAskLists = opts.rum === undefined && opts.origin !== undefined;
   let hasAskAnswer = false;
@@ -994,10 +991,14 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
       mayReadAskLists &&
       collected.some((row) => row.askId !== undefined && inWindow(row.at, opts.requestWindow));
   } else return fail("Select a request log source.");
-  const assets =
-    opts.provenance === undefined
-      ? undefined
-      : new Set(opts.provenance.selection.deployments.map(({ browser }) => browser));
+  const selection = opts.provenance?.selection;
+  if (selection !== undefined) {
+    const admitted = admittedRequests({ requests, window: opts.window }, selection);
+    requests = admitted.requests;
+    deliveryRequests = admitted.requests;
+    unmappedMarginRequests = admitted.unmappedMarginRequests;
+  }
+  const assets = selection === undefined ? undefined : selectionAssets(selection);
   const pairs = matchDeliveryRequests(deliveryRequests, opts.requestWindow, assets);
   if (opts.logging !== undefined) {
     // A listener can log completion after the acceptance request starts or the Send exits.
@@ -1039,8 +1040,9 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
       requestWindow: opts.requestWindow,
       login: opts.login,
       issues: opts.issues,
-      selection: opts.provenance?.selection,
+      selection,
       requests,
+      unmappedMarginRequests,
       askIssues,
       listeners,
       events,
@@ -1050,7 +1052,7 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
       sources: evidenceSources(opts),
       reviewed,
     },
-    pairs: opts.provenance === undefined ? pairs : undefined,
+    pairs,
     queries,
     requestReadWindow,
     fleet,

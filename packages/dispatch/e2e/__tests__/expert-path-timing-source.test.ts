@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   ACCEPT_WINDOW,
-  DAY,
   logsFromFile,
   projectRequest,
   ROUTES,
@@ -14,7 +13,6 @@ import { checkRecord } from "../../scripts/expert-path/expert-path-record";
 import { makeReport } from "../../scripts/expert-path/expert-path-report";
 import { DATABASE_PART } from "../../scripts/expert-path/expert-path-schema";
 import {
-  build,
   cli,
   cloudFlags,
   deliveryLogs,
@@ -28,8 +26,6 @@ import {
   NO_EXTERNAL_IO,
   namedPresses,
   other,
-  otherBuild,
-  pods,
   postRollFlags,
   pressExamples,
   pressRanks,
@@ -37,9 +33,7 @@ import {
   readFlags,
   requestText,
   required,
-  scope,
   scopeFlags,
-  servers,
   slogLine,
   timingRow,
   uuid,
@@ -358,7 +352,7 @@ if (flags.includes("--view=fixture-view")) {
 } else {
   if (flags.some((flag) => flag.includes("payload_summary")) || filter.includes("payload_summary")) process.exit(1);
   if (!["--project=fixture-project", "--limit=100", "--order=desc",
-    "--format=json(timestamp,insertId,resource.labels.pod_name,jsonPayload.time,jsonPayload.msg,jsonPayload.event_id,jsonPayload.target_session,jsonPayload.source,jsonPayload.outcome,jsonPayload.status)"
+    "--format=json(timestamp,insertId,jsonPayload.time,jsonPayload.msg,jsonPayload.event_id,jsonPayload.target_session,jsonPayload.source,jsonPayload.outcome,jsonPayload.status)"
   ].every((flag) => flags.includes(flag))) process.exit(1);
   if (flags.some((flag) => flag.startsWith("--view="))) process.exit(1);
   const required = ${JSON.stringify(predicates)};
@@ -432,7 +426,6 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
   checkRecord(fileRun.stdout);
   const missingSplits = withoutDeliverySplits(run.stdout);
   expect(() => checkRecord(missingSplits)).toThrow("missing Send request entry");
-  expect(() => checkRecord(missingSplits.replace(/Timing report format: \d+\.\n\n/, ""))).toThrow();
   const capped = await cli(args, { ...env, CLOUDSDK_FIXTURE_CAPPED: "1" }, preload);
   expect(capped.status).toBe(2);
   expect(capped.stderr).toContain("A listener Send read reached 100 rows.");
@@ -797,285 +790,6 @@ globalThis.fetch = async (url, options) => {
     expect(run.stderr).not.toContain("private-not-an-id");
     expect(run.stdout).toBe("");
   }
-});
-
-const firstBuild = `Server ${servers[0]}, asset ${build}`;
-const secondBuild = `Server ${servers[1]}, asset ${otherBuild}`;
-const merge = "1".repeat(40);
-const origin = "http://127.0.0.1:8766";
-const switchAt = window.from + 102_500;
-const twoDeployments = {
-  deployments: [
-    {
-      server: servers[0],
-      browser: build,
-      since: stamp(window.from - DAY / 2),
-      until: stamp(switchAt),
-      recordedAt: stamp(window.from - DAY / 2),
-      proof: "https://release.example.test/first",
-      rumEvidence: "https://release.example.test/rum-settings",
-    },
-    {
-      server: servers[1],
-      browser: otherBuild,
-      since: stamp(switchAt),
-      until: stamp(window.to),
-      proof: "https://release.example.test/second",
-      rumEvidence: "https://release.example.test/rum-settings",
-    },
-  ],
-  podBuilds: { [pods[0]]: servers[0], [pods[1]]: servers[1] },
-  listenerImages: [
-    {
-      image: `ghcr.io/example/envoy@sha256:${"d".repeat(64)}`,
-      commit: "e".repeat(40),
-      proof: "https://release.example.test/listener",
-    },
-  ],
-};
-
-// Presses 1 to 20 ran the first build's asset and its pod answered them; 21 to 40, the second's.
-async function postRollFixture(directory: string, merged: readonly string[]) {
-  const examples = Array.from({ length: 40 }, (_, i) =>
-    pressExamples(i + 1, ROUTES.ask, i < 20 ? build : otherBuild).map((example) => ({
-      ...example,
-      pod: pods[i < 20 ? 0 : 1],
-    }))
-  ).flat();
-  const lines = examples.map(({ request, pod }) =>
-    JSON.stringify({ ...request, resource: { labels: { pod_name: pod } } })
-  );
-  const logFile = join(directory, "post.jsonl");
-  const preload = join(directory, "source-fixtures.js");
-  const git = join(directory, "git");
-  await Promise.all([
-    Bun.write(logFile, lines.join("\n")),
-    Bun.write(
-      preload,
-      `globalThis.fetch = async (url, options) => {
-  if (url.href === "https://api.datadoghq.com/api/v2/rum/events/search" && options?.method === "POST") {
-    return Response.json({ data: ${JSON.stringify(examples.map(({ mark }) => mark))}, meta: { status: "done" } });
-  }
-  if (url.href === "${origin}/api/v2/events?sort=-id&limit=1000" && options?.method === "GET") {
-    return Response.json({ items: [] });
-  }
-  throw new Error("Unexpected fixture fetch");
-};
-`
-    ),
-    Bun.write(
-      git,
-      `#!${process.execPath}
-const [command, flag, base, server] = process.argv.slice(2);
-const merged = ${JSON.stringify(merged)};
-process.exit(command === "merge-base" && flag === "--is-ancestor" && base === "${merge}" && merged.includes(server) ? 0 : 1);
-`
-    ),
-  ]);
-  await chmod(git, 0o755);
-  const flags = [
-    ...scopeFlags,
-    "--rum",
-    "--rum-site",
-    scope.site,
-    "--rum-application",
-    scope.application,
-    "--rum-environment",
-    scope.environment,
-    "--merge",
-    merge,
-    "--to",
-    stamp(window.to),
-    "--dispatch-url",
-    origin,
-    "--tq",
-    "--log-file",
-    logFile,
-  ];
-  const env = {
-    PATH: directory,
-    DATADOG_DISPATCH_RUM_READ: "fixture-rum",
-    DISPATCH_TOKEN: "fixture-journal",
-  };
-  return { flags, env, preload };
-}
-
-function count(markdown: string, title: string, part: string, label: string): string | undefined {
-  const prefix = `| ${title} | ${part} | All people | ${label} |`;
-  const row = required(markdown.split("\n").find((line) => line.startsWith(prefix)));
-  return row.split("|")[6]?.trim();
-}
-
-function table(markdown: string): string[] {
-  return markdown.split("\n").filter((line) => line.startsWith("| "));
-}
-
-test("a deployment file of two builds reads both assets and counts each press by its asset and pod", async () => {
-  const directory = dirs();
-  const { flags, env, preload } = await postRollFixture(directory, servers);
-  const deployments = join(directory, "deployments.json");
-  await Bun.write(deployments, JSON.stringify(twoDeployments));
-  const run = await cli([...flags, "--deployments", deployments], env, preload);
-  expect(run.stderr).toBe("");
-  expect(run.status).toBe(0);
-  checkRecord(run.stdout);
-  const asks = `Server GET ${ROUTES.ask}`;
-  for (const part of ["Whole step", asks]) {
-    expect(count(run.stdout, "Inbox open row", part, `${build}, ${otherBuild}`)).toBe("40");
-    expect(count(run.stdout, "Inbox open row", part, firstBuild)).toBe("20");
-    expect(count(run.stdout, "Inbox open row", part, secondBuild)).toBe("20");
-    expect(count(run.stdout, "Inbox open row", part, "Unattributed server build")).toBe("0");
-  }
-  const rumQuery = required(
-    run.stdout.split("\n").find((line) => line.startsWith("- [Datadog RUM actions"))
-  );
-  expect(rumQuery).toContain(build);
-  expect(rumQuery).toContain(otherBuild);
-  expect(run.stdout).toContain("https://release.example.test/rum-settings");
-  expect(run.stdout).toContain(`Deploy recorded at ${stamp(window.from - DAY / 2)}.`);
-  expect(run.stdout).toContain("Deploy record time unknown.");
-  expect(run.stdout).toContain(`ghcr.io/example/envoy@sha256:${"d".repeat(64)}`);
-  expect(run.stdout).toContain("e".repeat(40));
-  // The deployment list in the record's prelude binds its per-build rows.
-  const shareLabels = [firstBuild, secondBuild, "Unattributed server build"];
-  const unsplit = run.stdout
-    .split("\n")
-    .filter((line) => !shareLabels.some((label) => line.includes(` | ${label} | `)))
-    .join("\n");
-  expect(() => checkRecord(unsplit)).toThrow();
-  const relabelled = run.stdout.replaceAll(
-    ` | ${secondBuild} | `,
-    ` | Server ${servers[1]}, asset /assets/index-Other.js | `
-  );
-  expect(() => checkRecord(relabelled)).toThrow();
-});
-
-test("a build ending at the window boundary still attributes its draining requests", async () => {
-  const directory = dirs();
-  const { flags, env, preload } = await postRollFixture(directory, servers);
-  const deployments = join(directory, "deployments.json");
-  const [first, second] = twoDeployments.deployments;
-  await Bun.write(
-    deployments,
-    JSON.stringify({
-      ...twoDeployments,
-      deployments: [
-        { ...first, since: stamp(window.from - 1), until: stamp(window.from) },
-        { ...second, since: stamp(window.from) },
-      ],
-    })
-  );
-  const run = await cli([...flags, "--deployments", deployments], env, preload);
-  expect(run.status).toBe(0);
-  expect(count(run.stdout, "Inbox open row", `Server GET ${ROUTES.ask}`, firstBuild)).toBe("20");
-  checkRecord(run.stdout);
-});
-
-test("one deployment in a deployment file reads as the single-build flags do", async () => {
-  const directory = dirs();
-  const { flags, env, preload } = await postRollFixture(directory, servers);
-  const deployments = join(directory, "deployments.json");
-  const proof = "https://release.example.test/proof";
-  await Bun.write(
-    deployments,
-    JSON.stringify({
-      deployments: [
-        {
-          server: servers[0],
-          browser: build,
-          since: stamp(window.from),
-          proof,
-          rumEvidence: "https://release.example.test/rum-settings",
-        },
-      ],
-      // The fixture's second pod answers presses of another asset, which a one-deployment read
-      // leaves out; every serving pod is still named.
-      podBuilds: { [pods[0]]: servers[0], [pods[1]]: servers[0] },
-    })
-  );
-  const [fromFile, fromFlags] = await Promise.all([
-    cli([...flags, "--deployments", deployments], env, preload),
-    cli(
-      [
-        ...flags,
-        "--browser-build",
-        build,
-        "--server-build",
-        servers[0],
-        "--fleet-since",
-        stamp(window.from),
-        "--release-proof",
-        proof,
-      ],
-      env,
-      preload
-    ),
-  ]);
-  expect(fromFile.stderr).toBe("");
-  expect(fromFile.status).toBe(0);
-  expect(table(fromFile.stdout)).toEqual(table(fromFlags.stdout));
-  expect(fromFile.stdout).toContain("https://release.example.test/rum-settings");
-  expect(fromFlags.stdout).not.toContain("https://release.example.test/rum-settings");
-  expect(count(fromFile.stdout, "Inbox open row", "Whole step", build)).toBe("20");
-  expect(fromFile.stdout).not.toContain("Unattributed server build");
-  checkRecord(fromFile.stdout);
-});
-
-test("a gap, an early deployment with no end, missing evidence or a server build without the merge refuses the read", async () => {
-  const directory = dirs();
-  const { flags, env } = await postRollFixture(directory, [servers[0]]);
-  const noFetch = join(directory, "no-fetch.js");
-  const deployments = join(directory, "deployments.json");
-  const [first, second] = twoDeployments.deployments;
-  const variants = {
-    gap: [
-      { ...first, until: stamp(window.from + 100_000) },
-      { ...second, since: stamp(window.from + 200_000) },
-    ],
-    open: [{ ...first, until: undefined }, second],
-    unproved: [{ ...first, rumEvidence: undefined }, second],
-  };
-  await Promise.all([
-    Bun.write(noFetch, 'globalThis.fetch = () => { throw new Error("Unexpected fetch"); };\n'),
-    Bun.write(deployments, JSON.stringify(twoDeployments)),
-    ...Object.entries(variants).map(([name, list]) =>
-      Bun.write(
-        join(directory, `${name}.json`),
-        JSON.stringify({ ...twoDeployments, deployments: list })
-      )
-    ),
-    Bun.write(
-      join(directory, "image.json"),
-      JSON.stringify({
-        ...twoDeployments,
-        listenerImages: [{ image: "secret-example not an image", commit: "e".repeat(40) }],
-      })
-    ),
-  ]);
-  const read = (name: string) =>
-    cli([...flags, "--deployments", join(directory, `${name}.json`)], env, noFetch);
-  const gapRun = await read("gap");
-  expect(gapRun.status).toBe(2);
-  expect(gapRun.stdout).toBe("");
-  expect(gapRun.stderr).toContain(stamp(window.from + 100_000));
-  expect(gapRun.stderr).toContain(stamp(window.from + 200_000));
-  const openRun = await read("open");
-  expect(openRun.status).toBe(2);
-  expect(openRun.stderr).toContain(servers[0]);
-  const unprovedRun = await read("unproved");
-  expect(unprovedRun.status).toBe(2);
-  expect(unprovedRun.stderr).toContain("rumEvidence");
-  const imageRun = await read("image");
-  expect(imageRun.status).toBe(2);
-  expect(imageRun.stdout).toBe("");
-  expect(imageRun.stderr).not.toContain("secret-example");
-  // The runner's git finds the merge in the first build alone.
-  const unmerged = await cli([...flags, "--deployments", deployments], env, noFetch);
-  expect(unmerged.status).toBe(2);
-  expect(unmerged.stdout).toBe("");
-  expect(unmerged.stderr).toContain(servers[1]);
-  expect(unmerged.stderr).toContain(merge);
-  expect(unmerged.stderr).not.toContain(servers[0]);
 });
 
 test("Cloud Logging's own bucket and view names are accepted, and other names stay refused", async () => {

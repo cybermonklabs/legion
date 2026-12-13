@@ -618,7 +618,7 @@ A deployment that still serves gives no `until`, and only the latest-starting de
 Each deployment must give `rumEvidence`, an HTTPS link to the evidence of whether its serving intervals had RUM's settings, from the merge's first serving process through the first day read; it names each setting's presence and never its value.
 The file may also give `listenerImages`, a list of objects with `image`, `commit` and `proof`.
 Each `image` is a registry reference pinned by `@sha256:<64 hex digits>`, such as `ghcr.io/example/envoy@sha256:<digest>`, `commit` is its 40-digit commit, and `proof` an HTTPS link.
-The record names these listener images as provenance only: listener lines contribute times, never a listener build's attribution, and the telemetry merge changes no listener code.
+The record names these listener images as provenance only: listener lines contribute times, never a listener build's attribution.
 Without listener image provenance, the record states that it cannot answer the production-day check.
 Run after the last day of the window ends:
 
@@ -631,7 +631,8 @@ agent-secrets --ttl 900s --reason "Read Dispatch RUM timings for $TRACKING_ISSUE
 ```
 
 One deployment can still be given with `--browser-build`, `--server-build`, `--fleet-since`, `--release-proof` and, when another build replaced it, `--fleet-until`.
-These flags give no pod map and no RUM-settings evidence, so the record counts server lines as unattributed and says it cannot answer the production-day check.
+These flags give no pod map, no RUM-settings evidence and no per-build split.
+The record says it cannot answer the production-day check.
 
 The window starts at the first completed UTC day the deployments cover.
 Each step's window grows one completed UTC day at a time, up to seven, until the step's whole step holds 20 events of each cohort.
@@ -645,9 +646,14 @@ A line from a given build's pod counts for it even outside its serving span: spa
 A request line naming no pod, such as a plain slog line, and a RUM event whose asset two deployments name count in the whole row and as unattributed.
 A request inside the window from a pod that `podBuilds` does not name refuses the record, naming the pod and the time and asking for its build from production's metadata.
 A request from a pod mapped to a build the file does not give also refuses the record inside the window, naming the pod, the build and the time.
-Outside the window, in the extra seconds the reader reads to join a press or an accept, such a request is left out.
+Outside the window, in the extra seconds the reader reads to join a press or an accept, such a request supplies no server or delivery sample.
+A named press can still use such a request to validate its RUM timings when its timing ID matches an actually read line set aside solely because its pod is absent from `podBuilds` outside the selected window in the join margin.
+The line must still pass the unique-ID, route, method, login, browser asset, issue and timing checks.
+That run contributes no server timing, including no unattributed server timing; its browser timings still count for its asset.
+A missing or mismatched line, or an ID duplicated across admitted and set-aside lines, still excludes the press.
 All five delivery-log parts and the Send estimate's whole and server parts count for the Dispatch pod that served the Send, even when the accept runs on another given build or an old browser asset sent it.
 The accept's build is still checked independently.
+The "Database creation to attempt 1 accept" and "Accept to transcript user turn" parts count as unattributed because their journal and transcript rows name no pod.
 The browser-only press-to-request part counts for its browser asset.
 Listener lines contribute times alone: they are never refused or attributed by their listener build.
 
@@ -711,7 +717,7 @@ The mark's request fields depend on how the run ends:
 2. An Inbox open whose read fails and whose retry answers and draws the result names the
    answering attempt's `request_id`, `request_route` and `request_ms`, and `request_attempts`, the
    number of attempts the read took. Its whole step runs from the original press; its browser
-   request and server part are those of the attempt that answered.
+   request and any server part are those of the attempt that answered.
 3. An Inbox open whose result still waits at the bound for its thread's own read, while that read
    is out, sends its mark at the bound with `request_pending: true` and that read's
    `request_route`. Its own read is the ask, the comment list, the message list or the session's
@@ -799,7 +805,7 @@ A p90 over the bound is above every target, so it needs a reviewed cause,
 with that run's RUM action, and its request log line when it joined one, as the ranked sample.
 A press over the bound whose request answered joins its request log line by the rules above,
 with the 15 s standing in for the draw.
-It then adds its server and browser request samples, and a failed join excludes it.
+It adds its browser request sample and, only for an admitted request line, its server sample; a failed join excludes it.
 A press over the bound answered by a replay with no timing ID needs no log line: it adds the
 answering attempt's `request_ms` as its browser request sample, and no server sample.
 A press whose request had not answered adds a browser request sample over the bound,
@@ -816,7 +822,8 @@ excluded marks; each mark is in exactly one of these four counts.
 For each step and cohort, the note also counts three kinds of run among the marks not excluded:
 runs that name a retry (`request_attempts` above 1), runs answered by a replay, and runs with no
 server part. A run with no server part is a requestless Inbox open, a request still out at the
-bound, or a replay with no timing ID. One run can be in more than one of these three counts.
+bound, a replay with no timing ID, or a press validated only by an otherwise valid request line set aside for an unmapped pod in the join margin.
+One run can be in more than one of these three counts.
 
 The distinct `dispatch.send` action times the press to the Send request, not the saved turn
 becoming visible. It keeps the live route of the press even when the browser has moved.
@@ -830,7 +837,7 @@ The request log parts do not need a transcript match. They reconstruct each requ
 A keyed replay returns the original message and contributes no delivery timing: nothing runs
 again, and the delivery belongs to the original Send. This rule covers the delivery parts only.
 The replayed press's own named mark still counts its whole step and browser request in the named
-press rows, as rule 7 says. Only a replay with no timing ID adds no server sample; one that names
+press rows, as rule 7 says. A replay with no timing ID adds no server sample; one that names
 a valid timing ID joins its log line by the rules above, as any request does.
 
 - Send request entry to accept request entry: the difference between the two reconstructed entries.
@@ -932,7 +939,8 @@ Format 4 records hold no per-build rows.
 Format 3 has one answer row and one comment row for both issues, `Issue answer ask` and `Issue post comment`.
 A record with no format line is the first record: it has no press server parts and no delivery split, and times `Inbox Filter`, `Issue A Details`, `Issue B Details` and `Agent live Help`.
 Each record must hold every row its own format requires.
-In format 5, when the prelude lists two or more `- Server build <commit>, browser asset <asset>` deployments, every row must be followed by per-build rows labelled exactly by those builds and assets plus the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's; a record with its per-build rows removed fails.
+In format 5, when the prelude lists two or more `- Server build <commit>, browser asset <asset>` deployments, every row must have per-build rows labelled exactly by those builds and assets plus the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's; a record with its per-build rows removed fails.
+The checker matches these shares by step, part and cohort, not by physical row order.
 The per-build rows need no reviewed cause: a cause is owed only where their whole row's p90 is over its target.
 It reads an `over 15 s` figure, an `at least <n> ms` median and the count of runs over the bound,
 and a row without that count counts none, so a record written before the bound marks still validates.

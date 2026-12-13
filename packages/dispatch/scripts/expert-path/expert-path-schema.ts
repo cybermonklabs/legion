@@ -169,13 +169,13 @@ export interface ListenerImage {
 export interface Selection {
   deployments: readonly Deployment[];
   podBuilds: ReadonlyMap<string, string> | undefined;
-  listenerImages?: readonly ListenerImage[] | undefined;
+  listenerImages: readonly ListenerImage[];
 }
 
 export const UNATTRIBUTED_BUILD = "Unattributed server build";
 export const PER_BUILD_LABEL = /^Server [0-9a-f]{40}, asset \S+$/;
 
-export function perBuildLabel({ server, browser }: Deployment): string {
+export function perBuildLabel({ server, browser }: Pick<Deployment, "server" | "browser">): string {
   return `Server ${server}, asset ${browser}`;
 }
 
@@ -184,9 +184,13 @@ export function deploymentSpan({ since, until }: Deployment): string {
   return `${stamp(since)} to ${until === undefined ? "the time of the read" : stamp(until)}`;
 }
 
+export function selectionAssets({ deployments }: Selection): ReadonlySet<string> {
+  return new Set(deployments.map(({ browser }) => browser));
+}
+
 /** The Browser asset cell of a post-roll row that counts every selected deployment. */
-export function selectionLabel({ deployments }: Selection): string {
-  return [...new Set(deployments.map(({ browser }) => browser))].join(", ");
+export function selectionLabel(selection: Selection): string {
+  return [...selectionAssets(selection)].join(", ");
 }
 
 /** A RUM event counts for the deployment of its browser asset, and for none when two
@@ -211,6 +215,8 @@ export interface Inputs {
   selection?: Selection | undefined;
   // Collectors may scan requests more than once.
   requests: Iterable<RequestRow>;
+  /** Read lines excluded only for an unmapped pod in the join margin; no server samples use them. */
+  unmappedMarginRequests?: readonly RequestRow[] | undefined;
   askIssues?: ReadonlyMap<string, string> | undefined;
   listeners: readonly ListenerRow[];
   events: readonly JournalEvent[];
@@ -283,10 +289,6 @@ export function boundRows(kind: StepKind, part: string): boolean {
     : part === PRESS_REQUEST_PART && kind === "press";
 }
 
-export function holdsBoundRuns(step: Step, part: string): boolean {
-  return boundRows(stepKind(step), part);
-}
-
 export type Collect = (
   step: Step,
   part: string,
@@ -325,8 +327,8 @@ export function rowKey(row: { step: string; part: string; cohort: Cohort; build:
  *  each mark is in exactly one of them. The last three count marks that were not excluded, and one
  *  mark can be in several of them: `retried`, a mark that names more than one request attempt;
  *  `replayed`, a mark whose request was answered by a replay; `withoutServer`, a run with no
- *  server part (a requestless Inbox open, a request still out at the bound, or a replay with no
- *  timing ID). */
+ *  server part (a requestless Inbox open, a request still out at the bound, a replay with no
+ *  timing ID, or an otherwise valid request from an unmapped pod in the join margin). */
 export interface PressCounts {
   marks: number;
   observed: number;

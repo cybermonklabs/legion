@@ -17,16 +17,21 @@ import {
   uuidPattern,
   type Window,
 } from "./expert-path-inputs";
-import { checkRecord, md, renderReport, validEvidence } from "./expert-path-record";
-import { makeReport } from "./expert-path-report";
+import {
+  checkRecord,
+  deploymentLines,
+  md,
+  renderReport,
+  validEvidence,
+} from "./expert-path-record";
+import { makeAdmittedReport } from "./expert-path-report";
 import {
   type Deployment,
-  deploymentSpan,
   HISTORICAL_MODE,
   type ListenerImage,
   MINIMUM,
   type Selection,
-  UNATTRIBUTED_BUILD,
+  selectionAssets,
 } from "./expert-path-schema";
 import {
   file,
@@ -227,54 +232,6 @@ function checkCoverage({ deployments }: Selection, { from, to }: Window, now: nu
   }
 }
 
-function deploymentLines(
-  { deployments, listenerImages = [] }: Selection,
-  merge: string,
-  window: Window
-): string[] {
-  const now = Date.now();
-  return [
-    `Each server build below contains merge ${merge}, as \`git merge-base --is-ancestor\` showed on the runner. Each deployment runs from its first serving process to its last one's deregistration, as production's metadata gives them.`,
-    "",
-    ...deployments.map((deployment) => {
-      const { server, browser, since, until, recordedAt, proof, rumEvidence } = deployment;
-      const recorded =
-        recordedAt === undefined
-          ? "Deploy record time unknown."
-          : `Deploy recorded at ${stamp(recordedAt)}.`;
-      const rum =
-        rumEvidence === undefined
-          ? "No evidence is given of whether its serving intervals had RUM's settings; this record cannot answer the production-day check."
-          : `[Evidence of whether its serving intervals had RUM's settings](<${rumEvidence}>), which names each setting's presence and no value.`;
-      const clippedFrom = Math.max(since, window.from);
-      const clippedTo = Math.min(until ?? now, window.to);
-      const serving =
-        clippedFrom < clippedTo
-          ? `in the selected window from ${stamp(clippedFrom)} to ${stamp(clippedTo)}`
-          : "no serving interval inside the selected window; its pod identities still attribute draining requests";
-      return `- Server build ${server}, browser asset ${md(browser)}: served from ${deploymentSpan(deployment)}; ${serving}. ${recorded} [Release and serving proof](<${proof}>). ${rum}`;
-    }),
-    ...(listenerImages.length === 0
-      ? [
-          "No listener image provenance is given; this record cannot answer the production-day check.",
-        ]
-      : [
-          "",
-          `Listener image metadata is provenance only. Listener lines contribute times, never a listener build's attribution. Merge ${merge} changes no listener code.`,
-          ...listenerImages.map(
-            ({ image, commit, proof }) =>
-              `- Listener image ${md(image)}, commit ${commit}. [Listener provenance](<${proof}>).`
-          ),
-        ]),
-    "",
-    ...(deployments.length > 1
-      ? [
-          `Each row is followed by its share for each server build, and by the share of events and lines whose build cannot be read (${UNATTRIBUTED_BUILD}). A RUM event counts for the deployment of its browser asset. A server line counts for the Dispatch build of the pod that wrote it, as the deployment file's pod map gives it. Delivery parts count for the Dispatch pod that served the Send; listener lines contribute times alone. No row counts by its time alone.`,
-        ]
-      : []),
-  ];
-}
-
 async function args(
   argv: string[],
   now: number
@@ -388,13 +345,14 @@ async function args(
           },
         ],
         podBuilds: undefined,
+        listenerImages: [],
       };
     }
     rum = {
       site,
       application: need("rum-application", uuidPattern),
       environment: need("rum-environment", /^[a-z0-9][a-z0-9_.-]*$/),
-      builds: [...new Set(selection.deployments.map(({ browser }) => browser))],
+      builds: [...selectionAssets(selection)],
     };
     provenance = { merge: need("merge", commitPattern), selection };
     const { deployments } = selection;
@@ -453,7 +411,7 @@ async function run(argv: string[]): Promise<string> {
     return "The expert-path timing record passes validation.\n";
   }
   const { input, pairs, queries, requestReadWindow, fleet } = await readSourceInputs(opts);
-  const summary = makeReport(input, pairs);
+  const summary = makeAdmittedReport(input, pairs);
   const context = [
     `Selected UTC window: ${stamp(opts.window.from)} to ${stamp(opts.window.to)} (end exclusive).`,
     `Request-log reading window: ${stamp(requestReadWindow.from)} to ${stamp(requestReadWindow.to)} (end exclusive).`,

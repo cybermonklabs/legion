@@ -10,7 +10,7 @@ import {
 } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord, renderReport } from "../../scripts/expert-path/expert-path-record";
 import { makeReport } from "../../scripts/expert-path/expert-path-report";
-import type { ReportRow, Step } from "../../scripts/expert-path/expert-path-schema";
+import { UNATTRIBUTED_BUILD } from "../../scripts/expert-path/expert-path-schema";
 import {
   allSteps,
   build,
@@ -18,17 +18,17 @@ import {
   deliveryParts,
   deliveryRow,
   figures,
+  firstBuild,
   firstScreens,
   login,
   markEnvelope,
   NO_EXTERNAL_IO,
-  otherBuild,
   pods,
   readFlags,
   requestText,
   required,
   scope,
-  servers,
+  secondBuild,
   timingRow,
   twoBuilds,
   window,
@@ -153,10 +153,6 @@ test("the current historical validator requires named press rows, enough events 
   ] as const) {
     expect(() => checkRecord(canonical(invalid))).toThrow(error);
   }
-  // Without its format line, a current record reads as the first record's format and fails it.
-  expect(() =>
-    checkRecord(canonical(markdown.replace(/Timing report format: \d+\.\n\n/, "")))
-  ).toThrow();
   for (const [title, route] of [
     ["Issue A answer ask", ROUTES.askAnswer],
     ["Issue A post comment", ROUTES.issueComments],
@@ -187,7 +183,7 @@ test("the actual reader refuses a slow request p90 before it prints Markdown", a
   expect(run.stdout).toBe("");
 });
 
-test("the report validator requires every split row and keeps the below-20 and cause checks", async () => {
+test("format 4 and current records validate through the CLI, with split, below-20 and cause checks", async () => {
   const input = allSteps();
   const use = input.marks.filter((mark) => mark.id !== "inbox-open-20");
   const summary = makeReport({ ...input, marks: use });
@@ -210,13 +206,14 @@ test("the report validator requires every split row and keeps the below-20 and c
   const offline = join(directory, "no-external-io.js");
   await Bun.write(offline, NO_EXTERNAL_IO);
   const cases = [
+    [markdown.replace(/Timing report format: \d+\./, "Timing report format: 4."), ""],
     [markdown, ""],
     [missingSplit, "missing Stream store to estimated plugin receipt row for All people"],
     [withoutDeliverySplits(markdown), "missing Send request entry to accept request entry row"],
     [numbered, "Inbox open row: 19 events cannot give figures"],
     [slow, "Inbox open row: p90 exceeds 200 ms without a reviewed cause"],
     [missing, "Inbox open row: missing timing row"],
-    [markdown.replace(/Timing report format: \d+\.\n\n/, ""), true],
+    [markdown.replace(/Timing report format: \d+\.\n\n/, ""), "Timing table: invalid row."],
   ] as const;
   for (const [i, [content, error]] of cases.entries()) {
     const path = join(directory, `record-${i}.md`);
@@ -224,7 +221,7 @@ test("the report validator requires every split row and keeps the below-20 and c
     const run = await cli(["--check-record", path], undefined, offline);
     expect(run.status).toBe(error ? 2 : 0);
     if (error) {
-      if (typeof error === "string") expect(run.stderr).toContain(error);
+      expect(run.stderr).toContain(error);
       expect(run.stdout).toBe("");
     } else expect(run.stdout).toContain("passes validation");
   }
@@ -261,30 +258,11 @@ test("a step widens both cohorts and all parts together and rejects a differentl
   }
 });
 
-const firstBuild = `Server ${servers[0]}, asset ${build}`;
-const secondBuild = `Server ${servers[1]}, asset ${otherBuild}`;
-const unattributed = "Unattributed server build";
 const noFigures = { median: undefined, p90: undefined, max: undefined };
 const overlapping = [
   { since: window.from - DAY / 2, until: window.to },
   { since: window.from + 1000, until: undefined },
 ] as const;
-
-function share(
-  rows: readonly ReportRow[],
-  step: Step,
-  cohort: "all" | "configured",
-  label: string,
-  part = "Whole step"
-) {
-  const { count, median, p90, max } = required(
-    rows.find(
-      (row) =>
-        row.step === step && row.part === part && row.cohort === cohort && row.build === label
-    )
-  );
-  return { count, median, p90, max };
-}
 
 test("two back-to-back builds give one day with each build's rows beside the day's own", () => {
   const switchAt = window.from + 102_500;
@@ -301,25 +279,30 @@ test("two back-to-back builds give one day with each build's rows beside the day
     p90: 46,
     max: 50,
   });
-  expect(share(rows, "inbox-first", "all", firstBuild)).toEqual({
+  expect(figures(rows, "inbox-first", "all", "Whole step", firstBuild)).toEqual({
     count: 20,
     median: 20.5,
     p90: 28,
     max: 30,
   });
-  expect(share(rows, "inbox-first", "all", secondBuild)).toEqual({
+  expect(figures(rows, "inbox-first", "all", "Whole step", secondBuild)).toEqual({
     count: 20,
     median: 40.5,
     p90: 48,
     max: 50,
   });
-  expect(share(rows, "inbox-first", "all", unattributed)).toEqual({ count: 0, ...noFigures });
-  // Every event of the configured login came before the switch.
-  expect(share(rows, "inbox-first", "configured", secondBuild)).toEqual({ count: 0, ...noFigures });
+  expect(figures(rows, "inbox-first", "all", "Whole step", UNATTRIBUTED_BUILD)).toEqual({
+    count: 0,
+    ...noFigures,
+  });
+  expect(figures(rows, "inbox-first", "configured", "Whole step", secondBuild)).toEqual({
+    count: 0,
+    ...noFigures,
+  });
   // The event log names no pod, so its part of a delivery counts as unattributed.
   const database = "Database creation to attempt 1 accept";
-  expect(share(rows, "delivery", "all", unattributed, database).count).toBe(40);
-  expect(share(rows, "delivery", "all", firstBuild, database).count).toBe(0);
+  expect(figures(rows, "delivery", "all", database, UNATTRIBUTED_BUILD).count).toBe(40);
+  expect(figures(rows, "delivery", "all", database, firstBuild).count).toBe(0);
   for (const row of rows) expect(row.window).toEqual(window);
   checkRecord(renderReport(summary, [], []));
 });
@@ -332,13 +315,13 @@ test("two overlapping builds count each event by its asset and each line by its 
   );
   const { rows } = makeReport({ ...input, requests });
   // The Inbox first screen of event n takes 10 + n ms, and the first build's asset drew the odd n.
-  expect(share(rows, "inbox-first", "all", firstBuild)).toEqual({
+  expect(figures(rows, "inbox-first", "all", "Whole step", firstBuild)).toEqual({
     count: 20,
     median: 30,
     p90: 45,
     max: 49,
   });
-  expect(share(rows, "inbox-first", "all", secondBuild)).toEqual({
+  expect(figures(rows, "inbox-first", "all", "Whole step", secondBuild)).toEqual({
     count: 20,
     median: 31,
     p90: 46,
@@ -346,11 +329,11 @@ test("two overlapping builds count each event by its asset and each line by its 
   });
   const asks = `Server GET ${ROUTES.ask}`;
   expect(figures(rows, "inbox-open", "all", asks).count).toBe(40);
-  expect(share(rows, "inbox-open", "all", firstBuild, asks).count).toBe(19);
-  expect(share(rows, "inbox-open", "all", secondBuild, asks).count).toBe(20);
-  expect(share(rows, "inbox-open", "all", unattributed, asks).count).toBe(1);
+  expect(figures(rows, "inbox-open", "all", asks, firstBuild).count).toBe(19);
+  expect(figures(rows, "inbox-open", "all", asks, secondBuild).count).toBe(20);
+  expect(figures(rows, "inbox-open", "all", asks, UNATTRIBUTED_BUILD).count).toBe(1);
   // The press whose line no pod names still counts its whole step for its browser asset.
-  expect(share(rows, "inbox-open", "all", firstBuild).count).toBe(20);
+  expect(figures(rows, "inbox-open", "all", "Whole step", firstBuild).count).toBe(20);
 });
 
 test("a build's row gives figures only from 20 events of its cohort in that build", () => {
@@ -362,7 +345,10 @@ test("a build's row gives figures only from 20 events of its cohort in that buil
     max: 30,
   });
   for (const label of [firstBuild, secondBuild]) {
-    expect(share(rows, "inbox-first", "configured", label)).toEqual({ count: 10, ...noFigures });
+    expect(figures(rows, "inbox-first", "configured", "Whole step", label)).toEqual({
+      count: 10,
+      ...noFigures,
+    });
   }
 });
 
@@ -380,7 +366,7 @@ test("the record check holds each build's rows to the row they split", () => {
   expect(() => checkRecord(markdown.replace(row, narrower))).toThrow("Inbox first screen");
 });
 
-test("a request line counts for its pod's build at any time, and an unnamed pod or a build not given refuses the record", () => {
+test("a request counts for its pod's build outside its serving span, while an unmapped pod or build inside the window refuses the record", () => {
   const spans = [
     { since: window.from - DAY / 2, until: window.to },
     { since: window.from + 50_000, until: undefined },
@@ -394,39 +380,25 @@ test("a request line counts for its pod's build at any time, and an unnamed pod 
     podBuilds: new Map<string, string>([...input.selection.podBuilds, [third, foreign]]),
   };
   const line = required(input.requests.find((row) => row.insertId === "press-inbox-open-3"));
-  const read =
-    (pod: string | undefined, at = line.at) =>
-    () =>
-      makeReport({
-        ...input,
-        selection,
-        requests: input.requests.map((row) =>
-          row === line ? { ...row, pod, at, handlerTime: stamp(at) } : row
-        ),
-      });
+  const read = (pod: string | undefined) => () =>
+    makeReport({
+      ...input,
+      selection,
+      requests: input.requests.map((row) => (row === line ? { ...row, pod } : row)),
+    });
   const asks = `Server GET ${ROUTES.ask}`;
   // Event 3 came before the second build's span began, but its pod names the build that served it.
-  expect(share(read(pods[1])().rows, "inbox-open", "all", secondBuild, asks).count).toBe(16);
-  expect(share(read(undefined)().rows, "inbox-open", "all", unattributed, asks).count).toBe(1);
+  expect(figures(read(pods[1])().rows, "inbox-open", "all", asks, secondBuild).count).toBe(16);
+  expect(figures(read(undefined)().rows, "inbox-open", "all", asks, UNATTRIBUTED_BUILD).count).toBe(
+    1
+  );
   for (const [pod, named] of [
     [third, foreign],
     [unnamed, unnamed],
   ] as const) {
     expect(read(pod)).toThrow(named);
     expect(read(pod)).toThrow(stamp(line.at));
-    // Outside the selected window the line is left out and refuses nothing.
-    expect(read(pod, window.from - 10_000)).not.toThrow();
   }
-  // A listener line gives a time alone, so a pod the deployment file does not name refuses nothing.
-  const listener = {
-    completedAt: stamp(window.from + 1000),
-    loggedAt: undefined,
-    insertId: undefined,
-    envelope: "0".repeat(32),
-    session: "session-1",
-    pod: "dispatch-listener-5d4dfc9cd9-m27kw",
-  };
-  expect(() => makeReport({ ...input, listeners: [listener] })).not.toThrow();
 });
 
 test("a step owes a cause only where its row is over target, not where one build's share is", () => {
@@ -439,7 +411,7 @@ test("a step owes a cause only where its row is over target, not where one build
   );
   const summary = makeReport({ ...input, marks });
   expect(figures(summary.rows, "inbox-open", "all").p90).toBe(58);
-  expect(share(summary.rows, "inbox-open", "all", firstBuild).p90).toBe(201);
+  expect(figures(summary.rows, "inbox-open", "all", "Whole step", firstBuild).p90).toBe(201);
   const markdown = renderReport(summary, [], []);
   checkRecord(markdown);
   const row = timingRow(markdown, "Inbox open row", "Whole step", "All people");
@@ -518,12 +490,12 @@ test("records published in earlier formats still pass the record check, each aga
   checkRecord(third);
   const withoutFilter = firstRecordSteps.filter(([title]) => title !== "Inbox Filter");
   expect(() => checkRecord(legacyRecord(undefined, withoutFilter))).toThrow("Inbox Filter");
-  expect(() =>
-    checkRecord(first.replace("Fixture prelude.", "Timing report format: 3."))
-  ).toThrow();
+  expect(() => checkRecord(first.replace("Fixture prelude.", "Timing report format: 3."))).toThrow(
+    "Timing table: invalid row."
+  );
   expect(() =>
     checkRecord(third.replaceAll("| Issue answer ask |", "| Issue A answer ask |"))
-  ).toThrow();
+  ).toThrow("Timing table: invalid row.");
   const split = "| Message delivery | Plugin receipt to client accept |";
   const withoutSplit = third
     .split("\n")

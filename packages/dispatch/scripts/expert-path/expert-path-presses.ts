@@ -38,6 +38,7 @@ import {
   REQUEST_TIMING,
   rowServer,
   type Sample,
+  selectionAssets,
   selectionLabel,
 } from "./expert-path-schema";
 
@@ -139,9 +140,13 @@ export function collectNamedPresses(
   const build = selectionLabel(selection);
   const requestWindow = namedPressLogWindow(window);
   const byRequest = new Map<string, RequestRow | null>();
-  for (const row of input.requests) {
-    if (row.requestId !== undefined && inWindow(row.at, requestWindow)) {
-      byRequest.set(row.requestId, byRequest.has(row.requestId) ? null : row);
+  const marginRequests = input.unmappedMarginRequests ?? [];
+  const marginRows = new Set(marginRequests);
+  for (const requests of [input.requests, marginRequests]) {
+    for (const row of requests) {
+      if (row.requestId !== undefined && inWindow(row.at, requestWindow)) {
+        byRequest.set(row.requestId, byRequest.has(row.requestId) ? null : row);
+      }
     }
   }
   const markIds = new Map<string, number>();
@@ -202,7 +207,7 @@ export function collectNamedPresses(
       requestMs !== undefined &&
       requestMs > 0 &&
       requestMs <= pressToMark;
-    const joined =
+    const matched =
       requestFits &&
       row !== undefined &&
       row !== null &&
@@ -215,13 +220,14 @@ export function collectNamedPresses(
       issueMatches &&
       row.elapsed <= requestMs &&
       handlerFitsPress(mark.at, pressToMark, draw, row);
+    const withServer = matched && !marginRows.has(row);
     // A replay with no timing ID has no log line of its own to join: its browser times count, and
     // it gives no server part. One that names a timing ID joins its log line as any request does.
     const replayed = requestFits && mark.requestReplayed === true && requestId === undefined;
     // A run over the bound whose request had not answered has no log line to join.
     const pending = overBound && mark.requestPending === true;
     const accepted =
-      joined || replayed || pending || (step === "inbox-open" && mark.requestlessInbox === true);
+      matched || replayed || pending || (step === "inbox-open" && mark.requestlessInbox === true);
     const bucket =
       !validDraw || !accepted
         ? "excluded"
@@ -238,11 +244,11 @@ export function collectNamedPresses(
       if (bucket === "excluded") continue;
       if ((mark.requestAttempts ?? 1) > 1) ++counts.retried;
       if (mark.requestReplayed === true) ++counts.replayed;
-      if (!joined) ++counts.withoutServer;
+      if (!withServer) ++counts.withoutServer;
     }
     if (!validDraw || !accepted) continue;
     const evidence = [input.sources.rum(mark)];
-    if (joined) evidence.push(input.sources.request(row));
+    if (matched) evidence.push(input.sources.request(row));
     const sample: Sample = {
       at: mark.at,
       login: mark.login,
@@ -260,7 +266,7 @@ export function collectNamedPresses(
       pressSource(mark.name, step, whole),
       run
     );
-    if (joined) {
+    if (withServer) {
       collect(step, part, build, "Request log: handler elapsed milliseconds for the joined press", {
         ...sample,
         ms: row.elapsed,
@@ -268,7 +274,7 @@ export function collectNamedPresses(
         server: rowServer(selection, row),
       });
     }
-    if (joined || replayed) {
+    if (matched || replayed) {
       collect(step, PRESS_REQUEST_PART, build, PRESS_REQUEST_SOURCE, { ...sample, ms: requestMs });
     } else if (pending) {
       // The request had not answered at the bound, so the record names it as taking the bound.
@@ -298,12 +304,12 @@ export function collectRequestParts(
           counts: byCohort(() => ({ requests: 0, unassigned: 0 })),
         }
       : undefined;
-  const assets = new Set(selection?.deployments.map(({ browser }) => browser));
+  const assets = selection === undefined ? undefined : selectionAssets(selection);
   const whole = selection === undefined ? undefined : selectionLabel(selection);
   for (const row of input.requests) {
     if (
       !inWindow(row.at, requestWindow) ||
-      (selection !== undefined && (row.build === undefined || !assets.has(row.build)))
+      (assets !== undefined && (row.build === undefined || !assets.has(row.build)))
     )
       continue;
     const part = requestReadPart(row, input.issues);

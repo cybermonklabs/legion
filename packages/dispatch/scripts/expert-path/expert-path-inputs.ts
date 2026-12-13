@@ -452,7 +452,6 @@ export interface ListenerRow {
   insertId: string | undefined;
   envelope: string;
   session: string;
-  pod: string | undefined;
 }
 
 export function projectListener(raw: unknown): ListenerRow | undefined {
@@ -478,7 +477,6 @@ function listenerLog({ fields, entry }: LogFields): ListenerRow | undefined {
     insertId: text(entry?.insertId, sourceIdPattern),
     envelope,
     session,
-    pod: logPod(entry),
   };
 }
 
