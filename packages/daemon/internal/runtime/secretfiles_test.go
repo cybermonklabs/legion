@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // No file a claim owns in the secrets directory bears the name of another claim's token: each name
@@ -32,7 +33,7 @@ func TestAFailedSecretFileWriteNamesItsVariable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := WriteDispatchTokenFile(stateDir, "token")
+	_, err := WriteDispatchTokenFile(stateDir, "token", paneuser.Modes{})
 
 	if err == nil || !strings.Contains(err.Error(), "write the DISPATCH_TOKEN file") {
 		t.Fatalf("WriteDispatchTokenFile over a directory = %v, want it to name DISPATCH_TOKEN", err)
@@ -48,7 +49,7 @@ func TestARewrittenSecretFileIsNeverReadEmptyOrShort(t *testing.T) {
 	values := [2]string{strings.Repeat("a", 4096), strings.Repeat("b", 4096)}
 	write := func(value string) {
 		t.Helper()
-		if err := WriteSecretFiles(stateDir, []SecretFile{{Variable: "LEGION_BOOT_TOKEN", Path: path, Value: value}}); err != nil {
+		if err := WriteSecretFiles(stateDir, []SecretFile{{Variable: "LEGION_BOOT_TOKEN", Path: path, Value: value}}, paneuser.Modes{}); err != nil {
 			t.Fatal(err)
 		}
 	}

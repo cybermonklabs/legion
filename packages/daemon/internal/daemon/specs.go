@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -43,6 +44,12 @@ var _ supervise.Specs = specs{}
 type specs struct {
 	stateDir string
 	project  string
+	// paneModes is the mode and the group the deployment's pane user gives what a pane reads
+	// (plan.paneModes): a launch of a role of a plan writes its copy of the role's prompt in the
+	// secrets directory the panes read their own secret files in, and keeps that directory at the
+	// mode they read it by (writePlanRolePrompt). The zero Modes is a deployment with no pane user,
+	// and a test whose specs literal leaves it out.
+	paneModes paneuser.Modes
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
 	// configuration names none, and copies every copy of an instructions file and of a role's
 	// prompt file, which SpawnSpec reads again before it builds a launch
@@ -855,7 +862,7 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode promp
 		})
 	case stepplan.SourcePlan:
 		return s.overridden(c, func() ([]string, error) {
-			file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt)
+			file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
 			if err != nil {
 				return nil, err
 			}

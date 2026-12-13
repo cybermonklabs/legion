@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -270,8 +271,10 @@ func launchWrites(t *testing.T, stateDir string, token claim.Token) map[string]s
 	t.Helper()
 	text := "the work of " + string(token)
 	writers := map[string]func() (string, error){
-		runtime.ClaimFile(token, runtime.SystemPromptFile): func() (string, error) { return runtime.WriteSystemPrompt(stateDir, string(token), text) },
-		planRolePromptName(token):                          func() (string, error) { return writePlanRolePrompt(stateDir, token, text) },
+		runtime.ClaimFile(token, runtime.SystemPromptFile): func() (string, error) {
+			return runtime.WriteSystemPrompt(stateDir, string(token), text, paneuser.Modes{})
+		},
+		planRolePromptName(token): func() (string, error) { return writePlanRolePrompt(stateDir, token, text, paneuser.Modes{}) },
 	}
 	deployment := config.Config{EnvoyTokenFile: "/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/run/legion/NATS_NKEY_SEED",
 		PrivateNameRulesFile: "/etc/legion/private-names.toml", PrivateNameRulesNamedBy: "private_name_rules_file"}
@@ -280,7 +283,7 @@ func launchWrites(t *testing.T, stateDir string, token claim.Token) map[string]s
 		files = append(files, runtime.ClaimFile(token, strings.ToLower(secret)))
 	}
 	for _, name := range files {
-		writers[name] = func() (string, error) { return runtime.WriteSecretFile(stateDir, name, name, text) }
+		writers[name] = func() (string, error) { return runtime.WriteSecretFile(stateDir, name, name, text, paneuser.Modes{}) }
 	}
 	wrote := map[string]string{}
 	keep := func(path string) {

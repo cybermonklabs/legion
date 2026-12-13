@@ -3,11 +3,15 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -160,5 +164,95 @@ func TestTwoClaimsOfOneRoleWithOnePromptEachHoldACopyOfTheirOwn(t *testing.T) {
 	}
 	if !copyHolds(secondCopy, prompt) {
 		t.Errorf("the end of %s took the copy %s of %s, want it whole", first.Token, secondCopy, second.Token)
+	}
+}
+
+// Under a pane user the secrets directory holds the secret files the panes read while they run,
+// and every launch of a role of a plan writes its copy of the role's prompt there again: the
+// directory stays open to the pane user's group at every moment of those writes and is 02750 of
+// that group after each, while the copy is the daemon's alone, 0600, holding the prompt of the
+// plan the launch read. Each launch reads another prompt, so a copy an earlier launch left fails it.
+//
+// The control is writePlanRolePrompt handed the zero Modes, run by hand: the first launch brings
+// the directory to 0700. Handed specs.paneModes for the copy as well, the copy is 0640.
+func TestAPlanRolesLaunchesUnderAPaneUserLeaveTheSecretsDirectoryToTheGroup(t *testing.T) {
+	t.Parallel()
+	// The account stands for the operator's pane user. Its group is this process's own, since a
+	// process may give a file away only to a group it is itself in, and this pod has one user.
+	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
+	modes := paneuser.ModesFor(account)
+	stateDir := t.TempDir()
+	dir := runtime.SecretsDir(stateDir)
+	// A running pane's own secret file, written as its launch writes it, makes the directory.
+	if _, err := runtime.WriteSecretFile(stateDir, "live-pane", "LEGION_BOOT_TOKEN", "a boot token", modes); err != nil {
+		t.Fatal(err)
+	}
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := specs{stateDir: stateDir, project: "s1", prompts: composer, appOwners: noAppOwners, paneModes: modes}
+	c := proberOn(t, "LEGION-43")
+	copied := runtime.SecretFilePath(stateDir, planRolePromptName(c.Token))
+
+	reading, done := make(chan struct{}), make(chan struct{})
+	var shut string
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for first := true; ; first = false {
+			info, err := os.Stat(dir)
+			if first {
+				close(reading)
+			}
+			switch {
+			case err != nil:
+				shut = err.Error()
+				return
+			// The group's read and search bits: a pane that holds neither can neither open its
+			// own secret file nor list the directory it stands in.
+			case info.Mode().Perm()&0o050 != 0o050:
+				shut = info.Mode().Perm().String()
+				return
+			}
+			select {
+			case <-done:
+				return
+			default:
+			}
+		}
+	})
+	<-reading
+	func() {
+		defer close(done)
+		for launch := range 20 {
+			prompt := fmt.Sprintf("# Prober\n\nProbe the change, pass %d.", launch)
+			s.planRole = planRoleOn(c.Issue, record.PlanRole{Role: "prober", Type: "testing", Prompt: prompt})
+			spec, err := s.SpawnSpec(context.Background(), c)
+			if err != nil {
+				t.Fatalf("the spawn spec of %s: %v", c.Token, err)
+			}
+			if len(spec.Prompt.RolePromptPaths) != 3 || spec.Prompt.RolePromptPaths[1] != copied {
+				t.Fatalf("the role prompt paths of %s = %q, want the pod part, the copy %s and the common part", c.Token, spec.Prompt.RolePromptPaths, copied)
+			}
+			if !copyHolds(copied, prompt) {
+				t.Fatalf("launch %d left the copy %s without the prompt it read", launch, copied)
+			}
+			if info, err := os.Stat(copied); err != nil || info.Mode().Perm() != 0o600 {
+				t.Fatalf("the copy %s = %v, %v; want a file of mode 0600", copied, info, err)
+			}
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stat := info.Sys().(*syscall.Stat_t)
+			if mode := uint32(stat.Mode) & 0o7777; mode != 0o2750 || int(stat.Gid) != account.GID {
+				t.Fatalf("after launch %d the secrets directory %s is %04o of group %d, want 2750 of the pane user's group %d", launch, dir, mode, stat.Gid, account.GID)
+			}
+		}
+	}()
+	wg.Wait()
+
+	if shut != "" {
+		t.Fatalf("the pane user's group was shut out of %s while a plan role's launch wrote its copy (%s), want 02750 at every moment of the write", dir, shut)
 	}
 }

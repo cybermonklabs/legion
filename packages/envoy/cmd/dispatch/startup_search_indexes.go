@@ -18,10 +18,11 @@ import (
 // took 1.0 s, most of it each concurrent build's own commits and waits, and on a synthetic table
 // of 63 MB at this limit (22,000 items, 23 MB of text) 6.3 s, with the runner's build settings on
 // PostgreSQL 18.6 and pg_textsearch 1.5.1. A deployment holds far more: at production's 3.84 GB of
-// text the builds took 18 min 22 s (store's searchIndexes says what each took), past the 10
-// minutes pulumi-kubernetes waits for the app Deployment's rollout, and a bm25 build cannot be
-// stopped once it scans. Past this size the boot leaves them to a background task of the serving
-// process (api.RunSearchIndexBuild).
+// text the builds took 18 min 22 s on a fast host and over an hour on production under its load
+// (store's searchIndexes says what each took), past the 10 minutes pulumi-kubernetes waits for the
+// app Deployment's rollout, and a bm25 build cannot be stopped once it scans. Past this size the
+// boot leaves them to a background task of the serving process (api.RunSearchIndexBuild), and a
+// search of the present reads around the ones not built yet meanwhile (api's searchIndexesMissing).
 const searchIndexSyncLimit = 64 << 20
 
 // buildSearchIndexesAtBoot runs after the boot's migrations and answers whether the search
@@ -34,8 +35,8 @@ const searchIndexSyncLimit = 64 << 20
 // same time, it tries again after a pause until the key is granted and finds them built, with the
 // pauses of the migration runner's poll for its key (store.KeyPollFirstPause,
 // store.NextKeyPollPause). A read or a build that fails leaves them to the background task, logged,
-// rather than stop the boot: everything but a search of the present serves without them, and a
-// search of the present refuses until they are built (api's searchIndexesReady).
+// rather than stop the boot: everything serves without them, and a search of the present reads
+// around the ones that are not built (api's searchIndexesMissing).
 func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceBackground bool) bool {
 	ready, err := database.SearchIndexesReady(ctx)
 	if err != nil {

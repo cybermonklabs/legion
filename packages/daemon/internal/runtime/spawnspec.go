@@ -69,7 +69,7 @@ func ClaimFile(token claim.Token, name string) string {
 }
 
 // claimFiles are the names a launch writes for its claim in SecretsDir after the claim's token and
-// a "-": the file of each launch secret, named for it lowercased (launchSecrets, the tmux runtime's
+// a "-": the file of each launch secret, named for it lowercased (LaunchSecrets, the tmux runtime's
 // secretFiles), the claim's system prompt (WriteSystemPrompt) and the daemon's copy of its role's
 // prompt (RolePromptFile). With the token itself, the file of its boot token (secretFiles), and the
 // gh directory (GHConfigDir), they are every name a launch writes there, and this is the one list of
@@ -78,7 +78,7 @@ func ClaimFile(token claim.Token, name string) string {
 // token followed by "-" and one of them is another claim's token.
 var claimFiles = func() []string {
 	names := []string{SystemPromptFile, RolePromptFile}
-	for _, secret := range launchSecrets {
+	for _, secret := range LaunchSecrets {
 		names = append(names, strings.ToLower(secret))
 	}
 	return names
