@@ -356,3 +356,92 @@ func TestPrivateNamesBoundStopsAtTheNextRecordedGroup(t *testing.T) {
 		})
 	}
 }
+
+func TestPrivateNamesCountsConsecutiveOmissionOnce(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		t.Run(fmt.Sprintf("already_wrong=%t", early), func(t *testing.T) {
+			r := readFixture[privateNamesRecord](t, "private-names", "static-group-should-admit")
+			r.Groups[1].Members = nil
+			r.Groups[1].LeftOut = r.Groups[0].LeftOut
+			third := r.Groups[1]
+			third.ID = "g3"
+			third.PassAt = third.PassAt.Add(time.Hour)
+			r.Groups = append(r.Groups, third)
+			if early {
+				start := r.Groups[0].PassAt.Add(-30 * time.Minute)
+				end := r.Groups[0].PassAt.Add(-20 * time.Minute)
+				runs := r.CheckRuns["aaa"]
+				runs[0].StartedAt, runs[0].CompletedAt = &start, &end
+			}
+			out := checkPrivateNames(&r, options{})
+			if len(out.failures) != 1 || !strings.Contains(strings.Join(out.summary, "\n"), "3 read, 1 wrong") {
+				t.Fatalf("consecutive omission: %+v; want one wrong omission", out)
+			}
+		})
+	}
+}
+
+func TestPrivateNamesCountsSeparatedOmissionsIndependently(t *testing.T) {
+	r := readFixture[privateNamesRecord](t, "private-names", "static-group-should-admit")
+	start := r.Groups[0].PassAt.Add(-30 * time.Minute)
+	end := r.Groups[0].PassAt.Add(-20 * time.Minute)
+	runs := r.CheckRuns["aaa"]
+	runs[0].StartedAt, runs[0].CompletedAt = &start, &end
+	third := r.Groups[0]
+	third.ID = "g3"
+	third.PassAt = r.Groups[1].PassAt.Add(time.Hour)
+	r.Groups = append(r.Groups, third)
+	out := checkPrivateNames(&r, options{})
+	if len(out.failures) != 2 || !strings.Contains(strings.Join(out.summary, "\n"), "2 read, 2 wrong") {
+		t.Fatalf("separated omissions: %+v; want two wrong omissions", out)
+	}
+}
+
+func TestPrivateNamesCountsOmissionsAcrossForcePushIndependently(t *testing.T) {
+	r := readFixture[privateNamesRecord](t, "private-names", "static-group-should-admit")
+	r.Groups[1].Members = nil
+	r.Groups[1].LeftOut = r.Groups[0].LeftOut
+	start := r.Groups[0].PassAt.Add(-30 * time.Minute)
+	end := r.Groups[0].PassAt.Add(-20 * time.Minute)
+	runs := r.CheckRuns["aaa"]
+	runs[0].StartedAt, runs[0].CompletedAt = &start, &end
+	base := r.Bases["101"]
+	base.Events = append(base.Events, privateNamesBaseEvent{Type: "HeadRefForcePushedEvent", CreatedAt: r.Groups[0].PassAt.Add(time.Hour)})
+	r.Bases["101"] = base
+	out := checkPrivateNames(&r, options{})
+	if len(out.failures) != 2 || !strings.Contains(strings.Join(out.summary, "\n"), "2 read, 2 wrong") {
+		t.Fatalf("force-pushed omissions: %+v; want two wrong omissions", out)
+	}
+}
+
+func TestPrivateNamesDoesNotReadLaterDaysWhenLastGroupNeedsNoBound(t *testing.T) {
+	r := readFixture[privateNamesRecord](t, "private-names", "static-group-should-admit")
+	var days []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.URL.Path == "/api/v2/merge-bot/groups":
+			day := req.URL.Query().Get("day")
+			days = append(days, day)
+			if day != r.Day {
+				http.Error(w, "unexpected later day", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"groups": r.Groups})
+		case req.URL.Path == "/repos/cybermonklabs/legion":
+			_, _ = fmt.Fprint(w, `{"default_branch":"main"}`)
+		case req.URL.Path == "/graphql":
+			_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"baseRefName":"main","timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}`)
+		case strings.HasSuffix(req.URL.Path, "/check-runs"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": r.CheckRuns["aaa"]})
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DISPATCH_URL", server.URL)
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"private-names", "--day", r.Day, "--github-api", server.URL}, &stdout, &stderr)
+	if code != 1 || len(days) != 1 || days[0] != r.Day {
+		t.Fatalf("exit=%d days=%v stdout=%s stderr=%s; want one day and the detected omission", code, days, &stdout, &stderr)
+	}
+}

@@ -57,7 +57,7 @@ type Readiness struct {
 
 // Ready decides whether the bot takes pr at its current head and admission pass.
 // It requires the repository's list from RepositoryRequiredChecks beside the snapshot's ruleset
-// checks. A stacked head needs no private-names check, including when the ruleset requires it.
+// checks. A Legion stacked head needs no private-names check, including when the ruleset requires it.
 // Every fact is read at the head the pull request has now; nothing a tree writes is a fact here.
 // The first fact that does not hold is the answer's code:
 //
@@ -99,7 +99,9 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	if defaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)
 	}
-	if pr.BaseRef != defaultBranch && slices.Contains(required, PrivateNamesCheck) {
+	repositoryChecks := RepositoryRequiredChecks(repo)
+	skipPrivateNames := pr.BaseRef != defaultBranch && slices.Contains(repositoryChecks, PrivateNamesCheck)
+	if skipPrivateNames && slices.Contains(required, PrivateNamesCheck) {
 		filtered := make([]string, 0, len(required)-1)
 		for _, name := range required {
 			if name != PrivateNamesCheck {
@@ -148,12 +150,11 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	if !slices.Contains(pr.SuccessfulChecks, CIOKCheck) {
 		return notPassed(CIOKCheck)
 	}
-	repositoryChecks := RepositoryRequiredChecks(repo)
 	for group, names := range [][]string{repositoryChecks, required} {
 		for i, name := range names {
 			if slices.Contains(names[:i], name) || (group == 1 && slices.Contains(repositoryChecks, name)) ||
 				name == mergewindow.CheckRunName || name == mergewindow.BotCheckRunName || name == CIOKCheck ||
-				(name == PrivateNamesCheck && pr.BaseRef != defaultBranch) {
+				(name == PrivateNamesCheck && skipPrivateNames) {
 				continue
 			}
 			if !slices.Contains(pr.SuccessfulChecks, name) {
