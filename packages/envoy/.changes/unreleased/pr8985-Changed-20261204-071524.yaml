@@ -35,6 +35,15 @@ body: |-
   Full-document uploads keep unchanged interior elements without running their attribute and
   child writers. Missing browser-default sentinels and null-attribute removal still take the
   write path.
+  Writes that replace or insert many blocks reuse their temporary attribute list across the write,
+  rather than allocate a list for each node. Sibling and nested blocks keep only their own attributes.
+
+  The ygo pin advances to `v1.55.1-legion.20`, retaining the members of `v1.55.1-legion.19`.
+  Transaction bookkeeping allocates fewer temporary maps, while preserving changed-type and
+  observer results. Ordinary transactions keep the existing memory budget; sequence-only
+  types allocate an attribute index only when keyed content arrives.
+  The imported guarded-update APIs remain disabled in Dispatch. The library registers a
+  guarded-commit observer on room load, but ordinary commits do not produce guarded frames.
 time: 2026-12-04T07:15:24Z
 custom:
   Issue: pr8985

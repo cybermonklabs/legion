@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The daemon pins ygo at `v1.55.1-legion.20` in lockstep with Envoy, including builds with
+  `GOWORK=off`. The cumulative release retains the members of `v1.55.1-legion.19` and reduces
+  temporary transaction bookkeeping without changing the ordinary transaction memory budget.
+time: 2026-12-13T10:20:00Z
+custom:
+  Issue: pr8985
