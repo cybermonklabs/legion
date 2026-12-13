@@ -52,6 +52,7 @@ go_library(
         "//tools/bazelci/execlog",
         "//tools/bazelci/github",
         "//tools/bazelci/internal/shell",
+        "//tools/bazelci/repositoryinputs",
         "//tools/bazelci/s3record",
         "@com_github_spf13_cobra//:cobra",
     ],

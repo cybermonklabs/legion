@@ -9,6 +9,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/bazelci/repositoryinputs"
 )
 
 // The Bazel graph is one dump of `bazel query 'deps(<required targets>)'
@@ -222,18 +224,9 @@ func (g *Graph) Files(label string) ([]string, error) {
 	return slices.Compact(files), nil
 }
 
-// globalFile says a change to path, which no target reads in the graph, can change every
-// target's actions: Bazel's own configuration, a Starlark file that defines rules and macros,
-// and the files the module extensions read (Go modules and the Go workspace). The graph holds no
-// edge to them, so each requested target reads them.
+// Files such as module configuration and Starlark rule definitions can change every action.
 func globalFile(p string) bool {
-	base := path.Base(p)
-	switch base {
-	case "MODULE.bazel", "MODULE.bazel.lock", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod",
-		".bazelversion", ".bazelrc", "go.work", "go.work.sum", "go.mod", "go.sum":
-		return true
-	}
-	return strings.HasSuffix(base, ".bzl")
+	return repositoryinputs.GlobalFile(p)
 }
 
 // readIndex says which requested targets read each repository file.
@@ -274,10 +267,10 @@ func (g *Graph) indexLabels(targets, extra []string) (*readIndex, error) {
 // readers returns the requested targets that read path, and whether path is a global file
 // that every requested target reads.
 func (x *readIndex) readers(p string) (targets []int32, global bool) {
-	if t, ok := x.byFile[p]; ok {
-		return t, false
+	if globalFile(p) {
+		return nil, true
 	}
-	return nil, globalFile(p)
+	return x.byFile[p], false
 }
 
 // reach returns the requested targets a change to the given files reaches, sorted.
