@@ -54,5 +54,8 @@ harness_test(
         "//:dispatch_architecture",
         "//.github/actions/architecture-check:all_files",
     ],
-    tags = ["x86_64"],
+    tags = [
+        "quality",
+        "x86_64",
+    ],
 )

@@ -5,6 +5,10 @@ jobs:
       - name: Native browser listing
         working-directory: web
         run: bun run browser
+  modelled:
+    steps:
+      - run: .github/scripts/ci-leg.sh ordinary test-arm64 1
+      - run: .github/scripts/ci-leg.sh daily test-arm64 1
   full-only:
     if: inputs.lane == 'full'
     steps:

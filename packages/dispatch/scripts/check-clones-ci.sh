@@ -3,8 +3,13 @@
 # Borrow only git objects from the checkout; the copy's index and fetches stay private.
 set -euo pipefail
 
-: "${LEGION_BASE_SHA:?check-clones-ci.sh: LEGION_BASE_SHA must name the change base}"
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
+export JSCPD_BIN="$PWD/packages/dispatch/node_modules/.bin/jscpd"
+if [ "${CI_COMPARISON_KIND+set}" = set ] && [ -z "${LEGION_BASE_SHA:-}" ]; then
+  cd packages/dispatch
+  exec bun run check:clones
+fi
+: "${LEGION_BASE_SHA:?check-clones-ci.sh: LEGION_BASE_SHA must name the change base}"
 checkout=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
 objects=$(git -C "$checkout" rev-parse --path-format=absolute --git-common-dir)/objects
 printf '%s\n' "$objects" > .git/objects/info/alternates

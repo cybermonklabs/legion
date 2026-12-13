@@ -6,6 +6,8 @@ load("//bazel/sh:defs.bzl", "step_test")
 _MANIFEST_READS = [
     ":tree",
     "//.github/actions/install-model-tools:all_files",
+    "//:.bun-version",
+    "//:.github/ci-tools.yaml",
     "//:go_work",
     "//packages/envoy/internal/cipher/proxyrules:tree",
     "//packages/envoy/internal/fold:all_files",
@@ -24,7 +26,10 @@ step_test(
         "validate",
     ],
     data = _MANIFEST_READS,
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
 )
 
 # Job test-arm64: each model `models select --depth ci` gives is a target of its own (matrix-leg.sh
@@ -64,6 +69,11 @@ exports_files(
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
+)
+
+exports_files(
+    ["manifest.json"],
+    visibility = ["//packages/envoy/cmd/spec-check:__pkg__"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

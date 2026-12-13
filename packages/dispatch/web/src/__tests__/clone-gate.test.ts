@@ -18,7 +18,15 @@
  * which the ratchet compares nothing and every other part still decides.
  */
 import { expect, test } from "bun:test";
-import { chmodSync, copyFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { hostTool } from "@legion/test-fixtures/host-tools";
@@ -156,6 +164,31 @@ test("a copy with no mark fails, naming both files", () => {
   expect(out).toMatch(/clone scan: read [1-9]\d* files; found 1 clones, 1 new/);
   expect(out).toContain("packages/dispatch/web/src/planted.ts:1-10");
   expect(out).toContain("packages/dispatch/web/src/original.ts:1-10");
+  expect(code).toBe(1);
+});
+
+test("JSCPD_BIN runs the real scanner without a default install", () => {
+  const repo = repository();
+  const installed = join(repo.dispatch, "node_modules", ".bin", "jscpd");
+  const override = realpathSync(installed);
+  rmSync(installed);
+  plant(repo, "web/src/planted.ts", ORIGINAL);
+  const { code, out } = gate(repo, { JSCPD_BIN: override }, ["--base", "HEAD"]);
+  expect(out).toMatch(/clone scan: read [1-9]\d* files; found 1 clones, 1 new/);
+  expect(out).toContain("packages/dispatch/web/src/planted.ts:1-10");
+  expect(out).toContain("packages/dispatch/web/src/original.ts:1-10");
+  expect(code).toBe(1);
+});
+
+test("an invalid JSCPD_BIN is refused despite a working default install", () => {
+  const repo = repository();
+  const installed = gate(repo);
+  expect(installed.out).toMatch(/clone scan: read [1-9]\d* files; found 0 clones, 0 new/);
+  expect(installed.code).toBe(0);
+  const invalid = join(repo.dispatch, "missing-jscpd");
+  const { code, out } = gate(repo, { JSCPD_BIN: invalid }, ["--base", "HEAD"]);
+  expect(out).toContain("JSCPD_BIN");
+  expect(out).toContain(invalid);
   expect(code).toBe(1);
 });
 

@@ -28,8 +28,9 @@
 #                         //:tree), which no copy holds; the checkout is where //:bazel_pins'
 #                         .bazelrc runfile links to
 #   --git-index           make the copy a git repository whose index holds each copied file that
-#                         the checkout's own index holds: for tests that ask git which files the
-#                         checkout tracks (`git ls-files`), where a copy is no repository
+#                         the checkout tracks. Restore tracked symlinks with their original link
+#                         text instead of indexing the dereferenced files copied from runfiles.
+#                         Other declared files keep their worktree bytes. Not with --checkout.
 #   --store-in-copy       put the install's store (node_modules/.bun) inside the copy, hard-linked
 #                         where the filesystem allows it and copied where it does not, in place of
 #                         the one link to it: for tests that hold what a build reads to paths
@@ -81,6 +82,11 @@ if [ -n "$check" ] && [ "$junit" != true ]; then
 fi
 shift
 
+if [ "$git_index" = true ] && [ "$checkout" = true ]; then
+  echo "runner.sh: --git-index makes the copy a repository, and --checkout runs in the checkout" >&2
+  exit 2
+fi
+
 if [ "$checkout" = true ]; then
   [ "$deps_manifest" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
   ws=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
@@ -96,7 +102,13 @@ if [ "$git_index" = true ]; then
   git -C "$ws" init -q
   git -C "$tracked_by" ls-files -z |
     (cd "$ws" && while IFS= read -r -d '' path; do
-      if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\0' "$path"; fi
+      [ -e "$path" ] || [ -L "$path" ] || continue
+      # Restore only a path already present in this copy, never an undeclared checkout file.
+      if [ -L "$tracked_by/$path" ] && [ ! -L "$path" ]; then
+        rm -rf -- "$path"
+        cp -P -- "$tracked_by/$path" "$path"
+      fi
+      printf '%s\0' "$path"
     done) |
     git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
 fi

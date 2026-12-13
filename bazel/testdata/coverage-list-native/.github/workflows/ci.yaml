@@ -49,6 +49,7 @@ jobs:
     if: ${{ github.event_name == 'pull_request' }}
     steps:
       - run: scripts/pr-only.test.sh
-  graph:
+  test-arm64:
     steps:
-      - run: scripts/modelled.test.sh
+      - run: bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" 1
+      - run: bash .github/scripts/ci-leg.sh daily "$GITHUB_JOB" 1

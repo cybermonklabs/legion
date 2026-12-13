@@ -200,7 +200,11 @@ bun_script_test(
     data = ["//:tree"],
     install = False,
     script = "census:structure",
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
+    visibility = ["//:__pkg__"],
 )
 
 # Job test-arm64: "Refuse an editor library imported in the dashboard outside its editor widget
@@ -215,6 +219,8 @@ bun_script_test(
     ],
     data = glob(["web/src/**"]) + ["web/scripts/check-editor-imports.ts"],
     directory = "",
+    tags = ["quality"],
+    visibility = ["//:__pkg__"],
 )
 
 # The guidance group finds citations in every tracked file; the scripts group reads workflows,
@@ -231,6 +237,7 @@ bun_script_test(
     data = ["//:tree"],
     git_index = True,
     script = "census:structure",
+    tags = ["quality"],
 )
 
 # The scan uses the copied sources and install; the ratchet reads the exact base supplied by CI.
@@ -242,10 +249,14 @@ bun_script_test(
         "scripts/check-clones-ci.sh",
     ],
     data = _LANE_DATA,
-    env_inherit = ["LEGION_BASE_SHA"],
+    env_inherit = [
+        "CI_COMPARISON_KIND",
+        "LEGION_BASE_SHA",
+    ],
     git_index = True,
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )

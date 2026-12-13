@@ -92,69 +92,19 @@ runs:
         EXPORT_GO_ENV: ${{ inputs.export-go-env }}
       run: |
         set -euo pipefail
-        # shellcheck source=.github/scripts/ci-tools.sh
-        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
-        # The rows by name, one assignment each, so a reader of the manifest finds each row read
-        # here (.github/scripts/tool-fallback-row-call-sites.sh, which fails a row nothing reads).
-        machine=$(uname -m)
-        case "$machine" in
-          x86_64)
-            bazelisk_row=bazelisk
-            bazel_row=bazel
-            bazel_diff_row=bazel-diff
-            bazel_machine=x86_64
-            ;;
-          aarch64 | arm64)
-            bazelisk_row=bazelisk-aarch64
-            bazel_row=bazel-aarch64
-            bazel_diff_row=bazel-diff-aarch64
-            bazel_machine=arm64
-            ;;
-          *)
-            echo "::error::setup-bazel: .github/ci-tools.yaml holds no bazelisk or bazel row for a $machine runner" >&2
-            exit 1
-            ;;
-        esac
-        # The Bazel this job runs is the one .bazelversion names, read where bazelisk reads it:
-        # the checkout's root. The row must be that version, or bazelisk would pass the binary
-        # below over and download the pinned one with no digest held to it
-        # (.github/scripts/check-ci-tools.sh refuses that tree too).
-        version=$(ci_tools_field "$bazel_row" version)
-        pinned=$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/.bazelversion")
-        if [ "$pinned" != "$version" ]; then
-          echo "::error::setup-bazel: .bazelversion pins $pinned and the $bazel_row row of .github/ci-tools.yaml is $version; move the two together" >&2
-          exit 1
-        fi
+        # shellcheck source=.github/actions/setup-bazel/bootstrap.sh
+        . "$GITHUB_ACTION_PATH/bootstrap.sh"
         bin="$RUNNER_TEMP/bazel-bin"
-        mkdir -p "$bin"
-        ci_tools_fetch "$bazelisk_row" "$bin/bazel"
-        chmod +x "$bin/bazel"
-        # bazelisk's own cache, laid out as bazelisk v1.31.0 reads it (core/core.go,
-        # downloadBazelIfNecessary): downloads/metadata/bazelbuild/bazel-<version>-linux-<machine>
-        # holds the sha256 of that release, and downloads/sha256/<sha256>/bin/bazel is the binary.
-        # bazelisk finds both and runs the binary, so no Bazel byte comes from anywhere but the row.
-        digest=$(ci_tools_digest "$bazel_row")
         home="$RUNNER_TEMP/bazelisk"
-        mkdir -p "$home/downloads/sha256/$digest/bin" "$home/downloads/metadata/bazelbuild"
-        ci_tools_fetch "$bazel_row" "$home/downloads/sha256/$digest/bin/bazel"
-        chmod +x "$home/downloads/sha256/$digest/bin/bazel"
-        printf '%s' "$digest" > "$home/downloads/metadata/bazelbuild/bazel-$version-linux-$bazel_machine"
-        # BAZELISK_VERIFY_SHA256 holds a download bazelisk would make after all, for a version
-        # this cache does not hold, to the row's digest, so that download fails rather than runs.
+        setup_bazel_install_bazel "$GITHUB_WORKSPACE" "$bin" "$home" false
+        digest=$BAZELISK_VERIFY_SHA256
         {
           echo "BAZELISK_HOME=$home"
           echo "BAZELISK_VERIFY_SHA256=$digest"
         } >> "$GITHUB_ENV"
-        if [ "$EXPORT_GO_ENV" = true ]; then
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
-        fi
+        bash "$GITHUB_ACTION_PATH/../../scripts/ci-leg.sh" go-env "$EXPORT_GO_ENV" "$GITHUB_ENV"
         if [ "$WITH_BAZEL_DIFF" = true ]; then
-          ci_tools_fetch "$bazel_diff_row" "$bin/bazel-diff"
-          chmod +x "$bin/bazel-diff"
+          setup_bazel_install_diff "$bin" false
         fi
         echo "$bin" >> "$GITHUB_PATH"
         # The repository cache every Bazel command of this job reads: `common` applies the option to
@@ -164,7 +114,7 @@ runs:
         # container every entry a bare fill saved
         # (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
         echo "common --repository_cache=/tmp/legion-bazel/repository-cache" > "$HOME/.bazelrc"
-        echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel"
+        echo "setup-bazel: $setup_bazel_summary, repository cache under /tmp/legion-bazel"
 
     # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
     # bazel-repository job saves it under this key). At the exact commit a fill saved (a branch
@@ -262,26 +212,11 @@ runs:
         bash "$GITHUB_ACTION_PATH/remote-cache.sh" start "$binary" "$(ci_tools_field "$bazel_remote_row" version)"
         echo "use=true" >> "$GITHUB_OUTPUT"
 
-    # The runner and empty service identities: //tools/bazelci/cmd/runtime-inputs, built once with
-    # Bazel's pinned Go SDK after the caches above, so a job needs no host Go. A job that uses no
-    # remote cache skips it: it reuses no test result from another run, so its tests need no
-    # identity. Query-only and installation-check jobs use none.
-    # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
     - name: Record runner and service input identities
-      if: steps.cache.outputs.use == 'true'
       shell: bash
-      run: |
-        set -euo pipefail
-        # As in bazel-test: Bazel writes its client's environment into its build events.
-        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-        started=$(date +%s%N)
-        bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
-        binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
-        execution_root=$(bazel info --config=ci execution_root)
-        mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
-        cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
-        "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
-        echo "setup-bazel: runtime-inputs built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
+      env:
+        CI_LEG_REMOTE_CACHE: ${{ steps.cache.outputs.use }}
+      run: bash "$GITHUB_ACTION_PATH/../../scripts/ci-leg.sh" runner-inputs "$CI_LEG_REMOTE_CACHE"
 
     - name: Report whether the job actually uses the remote cache
       if: always()

@@ -419,8 +419,6 @@ jobs:
         name: Run this leg's ordinary bazel test
         env: &test-env
           CI_LEG_FRESH: ${{ inputs.fresh }}
-          LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
-          LEGION_KEPT_PROPERTY_RUNS: ${{ github.event_name == 'pull_request' && '8' || '' }}
         run: bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
       - &evidence
         name: Keep the ordinary run's evidence

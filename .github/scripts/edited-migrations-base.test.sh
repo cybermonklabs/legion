@@ -488,4 +488,19 @@ check "it names the base and why" \
 check "main is fetched whole: its 1200 commits all read" "$(stays_whole "$dir" "$main_tip")"
 check "the clone is not shallow, and the branch's whole history still reads" "$(stays_whole "$dir" "$two_paths")"
 
+echo "case: local mode reads the named head and local ref without a GitHub event or fetch"
+dir=$(whole_clone feature)
+git_fixture -C "$dir" fetch -q origin refs/heads/main:refs/remotes/origin/main refs/heads/unrelated:refs/remotes/origin/unrelated
+status=0
+out=$(cd "$dir" && env -u GITHUB_EVENT_NAME -u GITHUB_SHA bash "$script" \
+  --local "$feature" refs/remotes/origin/main "$work/local-env") || status=$?
+check "local mode answers the merge base" "$(is "$status" 0)" "$(is "$out" "$fork")"
+check "the writer exports that exact base" "$(is "$(cat "$work/local-env")" "LEGION_BASE_SHA=$fork")"
+for local_ref in '' refs/heads/missing "$unrelated"; do
+  status=0
+  out=$(cd "$dir" && env -u GITHUB_EVENT_NAME -u GITHUB_SHA bash "$script" \
+    --local "$feature" "$local_ref" "$work/local-env") || status=$?
+  check "an unavailable local base is explicit and prints no commit" "$(is "$status" 3)" "$(is "$out" '')"
+done
+
 summary "the base the edited-migrations check compares each run's tree with"

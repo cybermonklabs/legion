@@ -222,6 +222,7 @@ def resolved_matrix(matrix, evaluator):
 class Evaluator:
     def __init__(self, context, *, failure=False, cancelled=False):
         self.context = context
+        self.skipping = 0
         self.status = {"always": True, "success": not (failure or cancelled), "failure": failure,
                        "cancelled": cancelled}
 
@@ -246,7 +247,12 @@ class Evaluator:
         left = self.both()
         while self.peek() == "||":
             self.take()
-            right = self.both()
+            skip = int(self.skipping > 0 or truthy(left))
+            self.skipping += skip
+            try:
+                right = self.both()
+            finally:
+                self.skipping -= skip
             left = left if truthy(left) else right
         return left
 
@@ -254,7 +260,12 @@ class Evaluator:
         left = self.compare()
         while self.peek() == "&&":
             self.take()
-            right = self.compare()
+            skip = int(self.skipping > 0 or not truthy(left))
+            self.skipping += skip
+            try:
+                right = self.compare()
+            finally:
+                self.skipping -= skip
             left = right if truthy(left) else left
         return left
 
@@ -288,6 +299,8 @@ class Evaluator:
                 result = None
             elif self.peek() == "(":
                 result = self.call(value)
+            elif self.skipping:
+                result = None
             elif not MODELLED.fullmatch(value):
                 raise Refused(f"context {value} is outside the modelled contexts")
             else:
@@ -328,6 +341,8 @@ class Evaluator:
         self.take("(")
         if self.peek() == ")":
             self.take(")")
+            if self.skipping:
+                return None
             if function.lower() in self.status:
                 return self.status[function.lower()]
             raise Refused(f"function {function} with no argument is not modelled")
@@ -336,6 +351,8 @@ class Evaluator:
             self.take()
             args.append(self.either())
         self.take(")")
+        if self.skipping:
+            return None
         function = function.lower()
         if function == "contains" and len(args) == 2:
             search, item = args

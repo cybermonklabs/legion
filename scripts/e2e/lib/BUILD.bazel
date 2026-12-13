@@ -67,6 +67,8 @@ bun_test(
     ],
     directory = "",
     script = None,
+    tags = ["quality"],
+    visibility = ["//:__pkg__"],
 )
 
 # Job test-arm64: the typecheck of the e2e scripts and their tests (`bunx tsc --noEmit -p

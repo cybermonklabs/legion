@@ -70,6 +70,37 @@ shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
+if [ "${1:-}" = --local ]; then
+  [ "$#" -eq 4 ] || {
+    echo 'usage: edited-migrations-base.sh --local <head> <default-branch-ref> <environment-file>' >&2
+    exit 2
+  }
+  head=$(git rev-parse --verify --quiet --end-of-options "$2^{commit}") || exit 2
+  environment=$4
+  : > "$environment"
+  if [ -z "$3" ]; then
+    echo 'edited-migrations base: no default-branch ref was given' >&2
+    exit 3
+  fi
+  if ! tip=$(git rev-parse --verify --quiet --end-of-options "$3^{commit}"); then
+    echo "edited-migrations base: the default-branch ref $3 names no commit here" >&2
+    exit 3
+  fi
+  status=0
+  base=$(git merge-base "$head" "$tip") || status=$?
+  if [ "$status" -eq 1 ]; then
+    echo "edited-migrations base: H $head and default-branch tip $tip have no common ancestor" >&2
+    exit 3
+  elif [ "$status" -ne 0 ]; then
+    echo "edited-migrations base: local merge-base preparation exited $status" >&2
+    exit 2
+  fi
+  printf 'LEGION_BASE_SHA=%s\n' "$base" > "$environment"
+  echo "edited-migrations base: $base, the merge base of H $head with local tip $tip" >&2
+  printf '%s\n' "$base"
+  exit 0
+fi
+
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 case "$#:${1:-}" in

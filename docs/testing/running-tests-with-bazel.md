@@ -22,6 +22,9 @@ Run `bazel run //:gazelle` whenever a Go change adds or removes a file or change
 the target `//:gazelle_test` fails on drift, and the `targets` job runs `bazel/test-inventory.sh`.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
+With `--git-index`, the copy stages the current disk bytes of declared tracked files and restores tracked symlinks with their original link text; it never adds an undeclared checkout path.
+The root source aggregate excludes a linked worktree's `.git` pointer, and `REPO.bazel` excludes generated `__pycache__` directories.
+The inventory check refuses tracked files under any excluded directory rather than letting their changes reach no target.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
@@ -73,13 +76,14 @@ The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.
 Tool declaration alone does not install or start a service.
 `.bazelrc`'s `ci` config forwards `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` from the client environment as test inputs, in the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
-`setup-bazel` writes `LEGION_RUNNER_TOOLS`, and for the two service keys the identities of no services.
-The two service keys hold a job's own services only where a step runs `runtime-inputs services --bazelrc "$RUNNER_TEMP/runtime.bazelrc"` after the services start and the test step runs `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`; no workflow step does so yet.
+`setup-bazel` passes its actual remote-cache use output to `ci-leg.sh runner-inputs`, which writes the runner and empty-service identities only when that cache started.
+`ci-leg.sh service` records the job's running services in a frozen runtime rc file after preparation; its ordinary and daily test invocations verify and read that file.
 That file's lines are `test:ci --test_env=NAME=value`: `--config=ci` on the command line expands `.bazelrc`'s forwarding after every plain `test` line, so a plain line would lose, and the file applies only to a command that passes `--config=ci`.
 A target whose `env_inherit` names a service key takes the client's value over the file's, so the API's targets inherit `LEGION_RUNNER_TOOLS` alone.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
+Local runs without an authenticated remote-cache client forward no runner or service identity; the consumer separately binds its owned result stores to the private host-runner identity probe.
 
-A test tagged `daily-compare` is registered for the scheduled comparison of its cached and fresh results (`bazel run //tools/bazelci/cmd/bazel-cache -- daily`); the registered set of a part of a job is `attr(tags, '\bdaily-compare\b', <part>)`, and no workflow step runs the comparison yet.
+A test tagged `daily-compare` is registered for the scheduled comparison of its cached and fresh results (`bazel run //tools/bazelci/cmd/bazel-cache -- daily`); the registered set of a part of a job is `attr(tags, '\bdaily-compare\b', <part>)`, which `ci-leg.sh daily` compares on scheduled runs of `main`.
 
 The Go macros and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
 No target currently uses that opt-out.

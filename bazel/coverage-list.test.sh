@@ -6,8 +6,8 @@
 # list and names it, a BEP file of a run under Bazel lists the tests of the targets its legs ran
 # under the race flag and tags they ran with (a wrapper's as its inner's), the head's graph puts
 # each test in the unit of its class and holds what each wrapper runs (a deadline's src, a Go
-# wrapper's inner test), each job of ci.yaml a merge group runs that runs no unit holds the tests
-# its own steps run, and --compare passes when every test is held, fails naming a test no target
+# wrapper's inner test), each job of ci.yaml a merge group runs holds the tests its native steps
+# run beside any class unit, and --compare passes when every test is held, fails naming a test no target
 # of a unit holds, and lists a test the head deleted with its reason.
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
@@ -644,7 +644,8 @@ cp -R "$script_dir/testdata/coverage-list-native" "$root"
 mkdir -p "$root/.github/scripts" "$root/scripts" "$work/native-bin"
 cp "$script_dir/../.github/scripts/"{go_legs,go_build_tags}.py "$root/.github/scripts/"
 touch "$root/scripts/own.test.sh" "$root/scripts/modelled.test.sh" "$root/scripts/full.test.sh" \
-  "$root/scripts/pr-only.test.sh" "$root/scripts/helper.py"
+  "$root/scripts/pr-only.test.sh" "$root/scripts/helper.py" "$root/.github/scripts/ci-leg.sh" \
+  "$root/.github/scripts/check-go-work-sum.sh"
 cat > "$work/native-bin/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -665,13 +666,14 @@ case "$query" in
         if [ "$query" = 'tests("//...")' ]; then
           printf '%s\n' \
             '{"type":"RULE","rule":{"name":"//packages/dispatch:e2e_ask_card","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/sh:checkout.sh"]},{"name":"args","stringListValue":["--in","packages/dispatch","--","bun","run","e2e:ask-card:run"]}]}}' \
-            '{"type":"RULE","rule":{"name":"//scripts:checkout_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/sh:checkout.sh"]},{"name":"args","stringListValue":["--in","scripts","--","bash","-c","'\''./own.test.sh && python3 helper.py'\''"]}]}}'
+            '{"type":"RULE","rule":{"name":"//scripts:checkout_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/sh:checkout.sh"]},{"name":"args","stringListValue":["--in","scripts","--","bash","-c","'\''./own.test.sh && python3 helper.py'\''"]}]}}' \
+            '{"type":"RULE","rule":{"name":"//.github/scripts:check_go_work_sum","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/sh:checkout.sh"]},{"name":"data","stringListValue":["//.github/scripts:check-go-work-sum.sh"]},{"name":"args","stringListValue":[".github/scripts/check-go-work-sum.sh"]},{"name":"tags","stringListValue":["no-sandbox","requires-network"]}]}}'
         fi
         ;;
       label)
         printf '%s\n' '//scripts:modelled_test'
         if [ "$query" = 'tests("//...")' ]; then
-          printf '%s\n' '//packages/dispatch:e2e_ask_card' '//scripts:checkout_test'
+          printf '%s\n' '//packages/dispatch:e2e_ask_card' '//scripts:checkout_test' '//.github/scripts:check_go_work_sum'
         fi
         ;;
       *) echo "stand-in bazel: unsupported output $format" >&2; exit 2 ;;
@@ -715,8 +717,10 @@ esac
 STUB
 chmod +x "$work/native-bin/bazel" "$work/native-bin/go" "$work/native-bin/bun"
 native_list() {
+  local units=()
+  if [ "$#" -gt 0 ]; then units=(--units "$1"); fi
   PATH="$work/native-bin:$PATH" NATIVE_ROOT="$root" BAZEL="$work/native-bin/bazel" \
-    python3 "$tool" --from-graph --root "$root" --units "$1"
+    python3 "$tool" --from-graph --root "$root" "${units[@]}"
 }
 status=0
 list=$(native_list "$root/units.json" 2> "$work/err") || status=$?
@@ -745,16 +749,21 @@ check "the job a local call runs is its caller's, and Playwright lists both actu
   "$(is "$(count "$list" "^browser${tab}web/e2e/ask.e2e.ts project=.*${tab}browser${tab}")" 2)"
 check "a called job its inputs leave out holds nothing" "$(lacks "$list" "^harness${tab}scripts/full.test.sh${tab}")"
 check "a job a merge group does not run has no line, and its steps hold nothing" "$(lacks "$list" "pr-only")"
-check "a job of the units is held by its units" "$(has "$list" "job${tab}graph${tab}graph${tab}units graph")"
-check "its target holds its test in the unit" \
-  "$(has "$list" "harness${tab}scripts/modelled.test.sh${tab}graph/graph${tab}//scripts:modelled_test")"
-check "and its own steps hold nothing" "$(lacks "$list" "^harness${tab}scripts/modelled.test.sh${tab}graph${tab}")"
+check "a job of the units is held by its units" "$(has "$list" "job${tab}test-arm64${tab}test-arm64${tab}units arm64")"
+check "its class holds its test payload" \
+  "$(has "$list" "harness${tab}scripts/modelled.test.sh${tab}test-arm64/arm64${tab}//scripts:modelled_test")"
+check "its modelled payload is not native execution" \
+  "$(lacks "$list" "^harness${tab}scripts/modelled.test.sh${tab}test-arm64${tab}")"
+check "the called modelled sibling's payload is not native execution" \
+  "$(lacks "$list" "^harness${tab}scripts/modelled.test.sh${tab}browser${tab}")"
+check "ordinary and daily modelled steps are not native harnesses" \
+  "$(lacks "$list" "^harness${tab}.github/scripts/ci-leg.sh${tab}")"
 printf '{}\n' > "$work/no-units.json"
 status=0
 list=$(native_list "$work/no-units.json" 2> "$work/err") || status=$?
 check "with no units the listing still exits 0" "$(is "$status" 0)"
-check "a job then holds its test by its own step" \
-  "$(has "$list" "harness${tab}scripts/modelled.test.sh${tab}graph${tab}its step \"scripts/modelled.test.sh\" of .github/workflows/ci.yaml")"
+check "without units modelled execution still holds no native payload" \
+  "$(lacks "$list" "^harness${tab}scripts/modelled.test.sh${tab}test-arm64${tab}")"
 check "and the target is in no unit" \
   "$(has "$list" "target${tab}//scripts:modelled_test${tab}no-unit${tab}a test target in no job's unit")"
 
@@ -765,6 +774,104 @@ for framework in go bun; do
   check "failed $framework inventory exits 2" "$(is "$status" 2)"
   check "failed $framework inventory names the native command" "$(contains "$(cat "$work/err")" "native inventory")"
 done
+
+echo "case: a class-backed job retains plain execution beside its modelled steps"
+root="$work/root-native-mixed"
+cp -R "$work/root-native" "$root"
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Mixed native inventory fixture
+on:
+  merge_group:
+defaults:
+  run:
+    working-directory: lib
+jobs:
+  test-arm64:
+    runs-on: ubuntu-24.04-arm
+    env:
+      GOFLAGS: -count=1
+    strategy:
+      matrix:
+        leg: [1, 2]
+    steps:
+      - name: Native Bun tests
+        run: bun run test --path-ignore-patterns=skip.test.ts
+      - name: Run the class's modelled tests
+        working-directory: .
+        run: .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
+      - name: Run the class's daily pair
+        working-directory: .
+        run: .github/scripts/ci-leg.sh daily "$GITHUB_JOB" "${{ matrix.leg }}"
+      - name: Native harness
+        working-directory: scripts
+        run: own.test.sh
+YAML
+status=0
+list=$(native_list 2> "$work/err") || status=$?
+check "the mixed native listing exits 0" "$(is "$status" 0)"
+check "the mixed native listing says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "the class-backed job's plain framework execution stays native" \
+  "$(contains "$list" "^bun${tab}lib/kept.test.ts${tab}test-arm64${tab}")"
+check "the mixed job's plain framework exclusion still applies" \
+  "$(lacks "$list" "^bun${tab}lib/skip.test.ts${tab}")"
+check "the class-backed job's plain harness execution stays native" \
+  "$(contains "$list" "^harness${tab}scripts/own.test.sh${tab}test-arm64${tab}")"
+check "the mixed job's class still holds its modelled test payload" \
+  "$(has "$list" "harness${tab}scripts/modelled.test.sh${tab}test-arm64/arm64${tab}//scripts:modelled_test")"
+check "the mixed job's modelled payload is not native execution" \
+  "$(lacks "$list" "^harness${tab}scripts/modelled.test.sh${tab}test-arm64${tab}")"
+check "ordinary and daily class execution are not native harnesses" \
+  "$(lacks "$list" "^harness${tab}.github/scripts/ci-leg.sh${tab}test-arm64${tab}")"
+check "the broad graph query retains the go-work-sum target in its actual class" \
+  "$(has "$list" "harness${tab}.github/scripts/check-go-work-sum.sh${tab}test-arm64/arm64${tab}//.github/scripts:check_go_work_sum")"
+printf '%s\n' "$list" > "$work/mixed-head.list"
+cat > "$work/mixed-run.list" <<LIST
+bun${tab}lib/kept.test.ts${tab}test${tab}native Bun execution
+harness${tab}scripts/own.test.sh${tab}test${tab}native harness execution
+harness${tab}scripts/modelled.test.sh${tab}test${tab}modelled execution
+harness${tab}.github/scripts/check-go-work-sum.sh${tab}test/go-work-sum${tab}modelled execution
+LIST
+status=0
+out=$(python3 "$tool" --compare "$work/mixed-run.list" "$work/mixed-head.list" --root "$root") || status=$?
+check "the mixed class preserves all four execution responsibilities" "$(is "$status" 0)"
+check "all four executed payloads have holders" "$(is "$(count "$out" "^held${tab}")" 4)"
+status=0
+PYTHONDONTWRITEBYTECODE=1 python3 - "$tool" "$root" <<'PY' || status=$?
+import importlib.util
+import sys
+from pathlib import Path
+
+import yaml
+
+spec = importlib.util.spec_from_file_location("coverage_list", sys.argv[1])
+coverage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(coverage)
+checkout = coverage.Checkout(Path(sys.argv[2]))
+source = ".github/workflows/ci.yaml"
+document = yaml.safe_load((checkout.root / source).read_text())
+
+def inventory(native_only):
+    return {test
+            for _, step in coverage.job_steps(checkout, document, "test-arm64", source, set(),
+                                              native_only=native_only)
+            for test in coverage.native_step_tests(checkout, step)}
+
+assert inventory(True) == {
+    ("bun", "lib/kept.test.ts"),
+    ("harness", "scripts/own.test.sh"),
+}
+assert inventory(False) == {
+    ("bun", "lib/kept.test.ts"),
+    ("harness", "scripts/own.test.sh"),
+    ("harness", ".github/scripts/ci-leg.sh"),
+}
+document["jobs"]["test-arm64"]["steps"] = [
+    {"run": ".github/scripts/ci-leg.sh evidence test-arm64 1 ordinary"},
+]
+assert inventory(True) == {("harness", ".github/scripts/ci-leg.sh")}
+PY
+check "native traversal omits only modelled execution; ordinary traversal retains it" "$(is "$status" 0)"
+root="$work/root-native"
 
 echo "case: graph-backed ask-card coverage retains all four specs in both projects"
 cp -R "$root" "$work/root-ask-card"
@@ -786,9 +893,8 @@ jobs:
   dispatch-browser-pr:
     if: ${{ github.event_name != 'workflow_dispatch' }}
     steps:
-      - name: Browser-test ask cards
-        working-directory: packages/dispatch
-        run: bun run e2e:ask-card:run
+      - name: Run the browser unit
+        run: bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" 1
 YAML
 cat > "$root/units.json" <<'JSON'
 {
@@ -809,7 +915,7 @@ status=0
 list=$(native_list "$root/units.json" 2> "$work/err") || status=$?
 check "the graph-backed browser listing exits 0" "$(is "$status" 0)"
 check "the graph-backed browser listing says nothing on stderr" "$(is "$(cat "$work/err")" "")"
-check "the browser job is held by its ask-card unit, not by its own steps" \
+check "the browser job is held by its ask-card unit" \
   "$(has "$list" "job${tab}dispatch-browser-pr${tab}dispatch-browser-pr${tab}units ask-card")"
 for spec in rewrite define menu quote; do
   for project in chromium iphone; do

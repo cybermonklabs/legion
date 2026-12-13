@@ -1,9 +1,20 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
 exports_files(
     [
         "finalize-cyclic-bins.mjs",
         "runner.sh",
     ],
     visibility = ["//visibility:public"],
+)
+
+harness_test(
+    name = "runner_test",
+    src = "runner.test.sh",
+    data = [
+        "runner.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

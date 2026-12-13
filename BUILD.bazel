@@ -48,6 +48,7 @@ gazelle_test(
     name = "gazelle_test",
     timeout = "moderate",
     data = [":tree"],
+    tags = ["quality"],
     workspace = "//:BUILD.bazel",
 )
 
@@ -239,7 +240,10 @@ filegroup(
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
-    srcs = glob(["**"]),
+    srcs = glob(
+        ["**"],
+        exclude = [".git"],
+    ),
     visibility = ["//visibility:public"],
 )
 
@@ -1281,6 +1285,7 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
+        "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
@@ -1290,4 +1295,33 @@ exports_files(
 exports_files(
     ["docs/rollbacks/20261130141605_deployment_roles.md"],
     visibility = ["//packages/daemon/internal/store:__pkg__"],
+)
+
+test_suite(
+    name = "lint_checks",
+    tests = [
+        "//:gazelle_test",
+        "//.github/scripts:check_action_pins",
+        "//.github/scripts:check_azure_cli_lock",
+        "//.github/scripts:check_bun_lock",
+        "//.github/scripts:check_bun_version",
+        "//.github/scripts:check_bun_workspace_manifests",
+        "//.github/scripts:check_ci_images_tree",
+        "//.github/scripts:check_ci_tools",
+        "//.github/scripts:check_fireevent_reasons",
+        "//.github/scripts:check_gh_version",
+        "//.github/scripts:check_gitleaks_version",
+        "//.github/scripts:check_image_build_inputs",
+        "//.github/scripts:check_kept_for_one_release",
+        "//.github/scripts:check_playwright_version",
+        "//.github/scripts:check_plugin_names",
+        "//.github/scripts:check_readers_place",
+        "//.github/scripts:check_release_credentials",
+        "//.github/scripts:check_zod_version",
+        "//.github/scripts:ci_citations",
+        "//.github/scripts:release_push_fold_orphans",
+        "//packages/dispatch:census_names",
+        "//packages/dispatch:check_editor_imports",
+        "//scripts/e2e/lib:bun_test_worker_tar",
+    ],
 )

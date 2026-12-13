@@ -132,8 +132,8 @@ deadline_test). Then, by its rule:
   any other sh_test    its srcs, the harness itself;
 and any test target, each lean_exe and lean_lib of a lakefile in its data.
 Each job of ci.yaml that runs in a merge group (its `if:` holds in a merge group's context, or
-reads what this reader cannot settle) and runs no unit also holds the tests its own steps run,
-through local workflow calls with their typed inputs.
+reads what this reader cannot settle) also holds the tests its native steps run, beside any class
+unit it runs, through local workflow calls with their typed inputs.
 Native Go-leg commands run their real go_legs.py lister for every full-inventory leg, with the
 command's build flags; a projected matrix uses the command's explicit full manifest count.
 This includes packages the lister assigns to the last leg at run time.
@@ -1258,9 +1258,8 @@ def merge_group_context(document):
 
 def head_jobs(checkout, units, listing):
     """A job line for each job of the head's ci.yaml that runs in a merge group: its `if:` holds in
-    a merge group's context, or reads what this reader cannot settle, which cannot leave it out. A
-    job of the units is held by its units; each other job by its own steps, which hold the tests
-    they run (native_step_tests)."""
+    a merge group's context, or reads what this reader cannot settle, which cannot leave it out.
+    Its units hold modelled execution; its native steps hold the tests they run."""
     import yaml
     from workflow_expressions import Evaluator, Refused, runs
 
@@ -1276,9 +1275,10 @@ def head_jobs(checkout, units, listing):
             why = f"this reader cannot settle its if: ({error}), so it may run in a merge group"
         if job in units:
             listing.add("job", job, job, "units " + ", ".join(sorted(units[job])))
-            continue
-        listing.add("job", job, job, f"its own steps; {why}")
-        for source, step in job_steps(checkout, document, job, ".github/workflows/ci.yaml", set()):
+        else:
+            listing.add("job", job, job, f"its own steps; {why}")
+        for source, step in job_steps(checkout, document, job, ".github/workflows/ci.yaml", set(),
+                                      native_only=True):
             held = native_step_tests(checkout, step)
             if not held:
                 continue
@@ -1287,9 +1287,9 @@ def head_jobs(checkout, units, listing):
                 listing.add(kind, test, job, detail)
 
 
-def job_steps(checkout, document, job, source, seen, inputs=None):
+def job_steps(checkout, document, job, source, seen, inputs=None, native_only=False):
     """Steps through local calls with known typed inputs and defaults; unknown gates remain
-    possible."""
+    possible. Native inventory excludes the leg's ordinary and daily modelled execution."""
     definition = document.get("jobs", {}).get(job) or {}
     uses = definition.get("uses")
     if isinstance(uses, str) and uses.startswith("./"):
@@ -1308,11 +1308,18 @@ def job_steps(checkout, document, job, source, seen, inputs=None):
                     continue
             except Refused:
                 pass
-            yield from job_steps(checkout, inner, name, called, seen, given)
+            yield from job_steps(checkout, inner, name, called, seen, given, native_only=native_only)
         return
     env = {**(document.get("env") or {}), **(definition.get("env") or {})}
     default = ((definition.get("defaults") or document.get("defaults") or {}).get("run") or {}).get("working-directory")
     for step in definition.get("steps") or []:
+        if native_only:
+            command = command_words(str(step.get("run") or ""))
+            if command[:1] == ["bash"]:
+                command = command[1:]
+            if command[:2] in ([".github/scripts/ci-leg.sh", "ordinary"],
+                               [".github/scripts/ci-leg.sh", "daily"]):
+                continue
         if default and "working-directory" not in step:
             step = {**step, "working-directory": default}
         yield source, {**step, "_env": {**env, **(step.get("env") or {})},

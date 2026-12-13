@@ -143,6 +143,7 @@ harness_test(
     src = "ci-leg.test.sh",
     data = [
         "ci-leg.sh",
+        "ci-leg-native.py",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "leg-evidence.sh",
@@ -1051,6 +1052,7 @@ harness_test(
     ],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1280,7 +1282,8 @@ _TREE_CHECKS = {
         args = command[1:],
         checkout = True,
         data = ["//:tree"],
-        tags = ["no-sandbox"],
+        tags = ["no-sandbox"] + (["quality"] if name != "quality_class_census" else []),
+        visibility = ["//:__pkg__"] if name != "quality_class_census" else ["//visibility:private"],
     )
     for name, command in _TREE_CHECKS.items()
 ]
@@ -1294,7 +1297,8 @@ harness_test(
     src = "check-azure-cli-lock.sh",
     checkout = True,
     data = ["//:tree"],
-    tags = ["no-sandbox"],
+    tags = ["no-sandbox", "quality"],
+    visibility = ["//:__pkg__"],
 )
 
 # Job test-arm64: "Check no file names the private deployment repository, company, internal host or
@@ -1306,7 +1310,7 @@ harness_test(
     checkout = True,
     data = ["//:tree"],
     env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
-    tags = ["no-sandbox"],
+    tags = ["no-sandbox", "quality"],
 )
 
 # Job test-arm64: "Check the whole tree with Biome", Biome over the whole tree with the Biome
@@ -1328,7 +1332,8 @@ harness_test(
     src = "check-image-build-inputs.sh",
     checkout = True,
     data = ["//:tree"],
-    tags = ["no-sandbox"],
+    tags = ["no-sandbox", "quality"],
+    visibility = ["//:__pkg__"],
 )
 
 # Job test-arm64: "Check every citation under .github is a token whose file holds its name". It
@@ -1340,7 +1345,8 @@ harness_test(
     src = "ci_citations.py",
     checkout = True,
     data = ["//:tree"],
-    tags = ["no-sandbox"],
+    tags = ["no-sandbox", "quality"],
+    visibility = ["//:__pkg__"],
 )
 
 # Job test-arm64: "Check bun.lock agrees with the workspace manifests" (check-bun-lock.sh says how):
@@ -1359,7 +1365,8 @@ bun_script_test(
     ],
     directory = "",
     install = False,
-    tags = ["requires-network"],
+    tags = ["quality", "requires-network"],
+    visibility = ["//:__pkg__"],
 )
 
 # Job test-arm64: the two halves of the check "Check the daemon API contract: no numbered entry is
@@ -1384,6 +1391,7 @@ harness_test(
     env_inherit = ["LEGION_BASE_SHA"],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1461,6 +1469,7 @@ harness_test(
     ],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1481,6 +1490,7 @@ harness_test(
     ],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1606,8 +1616,6 @@ exports_files(
         "dispatch-browser-shard-record.sh",
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-visual-suite.sh",
-        "edited-migrations-base.sh",
-        "fetch-depth-if-shallow.sh",
         "go-cpu-exec.py",
         "go-cpu-runner.py",
         "go-vet-tool.sh",
@@ -1625,6 +1633,20 @@ exports_files(
         "//bazel:__pkg__",
         "//docs/site:__pkg__",
         "//packages/daemon:__pkg__",
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/infra:__pkg__",
+    ],
+)
+
+exports_files(
+    ["edited-migrations-base.sh", "fetch-depth-if-shallow.sh"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//bazel:__pkg__",
+        "//docs/site:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/daemon/internal/leakguard:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
@@ -1672,11 +1694,36 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "setup_bazel_bootstrap_test",
+    src = "setup-bazel-bootstrap.test.sh",
+    data = [
+        "ci-tools.sh",
+        "ci-leg.sh",
+        "//.github/actions/setup-bazel:action.yml",
+        "//.github/actions/setup-bazel:bootstrap.sh",
+    ],
+)
+
+exports_files(
+    [
+        "ci-leg-native.py",
+        "ci-leg.sh",
+        "ci-targets/impacted.sh",
+        "ci-targets/targets.py",
+    ],
+    visibility = [
+        "//bazel:__pkg__",
+        "//packages/daemon/internal/leakguard:__pkg__",
+    ],
+)
+
 # The library each harness sources, for the harnesses of other directories.
 exports_files(
     ["test-lib.sh"],
     visibility = [
         "//.github/actions/architecture-check:__pkg__",
+        "//bazel/bun:__pkg__",
         "//bazel:__pkg__",
     ],
 )

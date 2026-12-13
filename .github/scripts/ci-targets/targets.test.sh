@@ -22,7 +22,7 @@
 # the whole graph where the two commits name different Bazel versions.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$@" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -270,6 +270,63 @@ EVERYTHING = sorted(label for label, rule in GRAPH.items() if rule["kind"].endsw
 
 
 class Routes(unittest.TestCase):
+    def test_local_route_keeps_reached_quality_with_pull_request_placement(self):
+        rules = json.loads(json.dumps(GRAPH))
+        for label in ("//a:arm_test", "//x:x86_test", "//a:slow_test",
+                      "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"):
+            rules[label].setdefault("tags", []).append("quality")
+        graph = Graph(graph=rules)
+        environment = graph.env()
+        for name in tuple(environment):
+            if name.startswith("GITHUB_"):
+                del environment[name]
+        environment.update(CI_LOCAL_RUN_ID="local-fixture", CI_LOCAL_HEAD_SHA=SHA)
+        impacted = graph.tmp / "local-impacted"
+        impacted.write_text("//...\n")
+        done = subprocess.run([sys.executable, str(TARGETS), "select", "--route", "local",
+                               "--execution", str(graph.execution), "--impacted", str(impacted),
+                               "--base", graph.base, "--out", str(graph.out)],
+                              cwd=graph.root, env=environment, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertSelected(graph, ["//a:arm_test"], ["//x:x86_test"], [])
+        selection = graph.selection()
+        self.assertEqual((selection["route"], selection["run_id"], selection["head_sha"]),
+                         ("local", "local-fixture", SHA))
+        self.assertEqual(selection["base_sha"], graph.base)
+
+    def test_local_route_requires_impacted_evidence_even_without_base(self):
+        graph = Graph()
+        self.assertEqual(graph.select("full").returncode, 0, graph.stderr)
+        done = graph.run(["select", "--route", "local", "--out", str(graph.out)])
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse((graph.out / "selection.json").exists())
+
+    def test_local_empty_partial_incomparable_and_execution_widening(self):
+        rules = json.loads(json.dumps(GRAPH))
+        for label in ("//a:arm_test", "//x:x86_test"):
+            rules[label].setdefault("tags", []).append("quality")
+        graph = Graph(graph=rules)
+        environment = {name: value for name, value in graph.env().items() if not name.startswith("GITHUB_")}
+        environment.update(CI_LOCAL_RUN_ID="local-fixture", CI_LOCAL_HEAD_SHA=SHA)
+        impacted = graph.tmp / "local-impacted"
+        def choose(labels, base=True):
+            impacted.write_text("".join(label + "\n" for label in labels))
+            argv = [sys.executable, str(TARGETS), "select", "--route", "local",
+                    "--execution", str(graph.execution), "--impacted", str(impacted), "--out", str(graph.out)]
+            if base:
+                argv += ["--base", graph.base]
+            return subprocess.run(argv, cwd=graph.root, env=environment, capture_output=True, text=True)
+        for labels, base, wanted in (([], True, []), (["//a:arm_test"], True, ["//a:arm_test"]),
+                                     (["//..."], False, ["//a:arm_test", "//x:x86_test"])):
+            done = choose(labels, base)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(sorted(label for job in ("test-arm64", "test-x86_64", "test-browser")
+                                    for label in graph.labels(job)), wanted)
+        graph.change(".github/workflows/ci.yaml")
+        done = choose([])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertSelected(graph, ["//a:arm_test"], ["//x:x86_test"], [])
+
     def assertSelected(self, graph, arm, x86, browser):
         self.assertEqual(graph.labels("test-arm64"), sorted(arm))
         self.assertEqual(graph.labels("test-x86_64"), sorted(x86))
@@ -745,5 +802,5 @@ def tearDownModule():
         shutil.rmtree(made, ignore_errors=True)
 
 
-unittest.main(argv=[sys.argv[0]], verbosity=2)
+unittest.main(argv=[sys.argv[0], *sys.argv[2:]], verbosity=2)
 PY

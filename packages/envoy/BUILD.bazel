@@ -1297,26 +1297,27 @@ step_test(
     ],
 )
 
-# Job test-x86_64: "Check that no migration a database may have run is edited without its replaces
-# line", as the step runs it from the root: the edited-migrations command with `--base`, the commit
-# the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree
-# through git. `env` runs the command by its runfiles path, which checkout.sh expands.
+# The binary owns base/no-base validation; checkout.sh cannot expand an unset LEGION_BASE_SHA.
 # keep
 step_test(
     name = "edited_migrations",
     command = [
-        "env",
-        "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
-        "--base",
-        "$${LEGION_BASE_SHA}",
+        "bash",
+        "packages/envoy/internal/pgmigrate/cmd/edited-migrations/check.sh",
+        "$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
     ],
     data = [
         ":tree",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:check.sh",
     ],
-    env_inherit = ["LEGION_BASE_SHA"],
+    env_inherit = [
+        "CI_COMPARISON_KIND",
+        "LEGION_BASE_SHA",
+    ],
     tags = [
         "no-sandbox",
+        "quality",
         "x86_64",
     ],
 )

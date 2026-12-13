@@ -149,10 +149,58 @@
 #
 # Exit codes: 0 done, 1 a failure (each reason a GitHub error annotation on stderr), 2 a usage
 # error.
+#
+# CI_LEG_CONTEXT=local uses CI_LOCAL_RUN_ID and CI_LOCAL_HEAD_SHA, not an Actions event.
+# CI_LOCAL_OUTPUT_BASE is the locked consumer-owned base; CI_LOCAL_LEG_DIR keeps this part's
+# evidence outside it, and CI_LOCAL_VERDICT_READER names the staged native reader. Local ordinary
+# returns 0/1/3 for PASS/confirmed FAIL/INCOMPLETE; CI keeps its status-file/verdict-step contract.
+# runner-inputs <cache-use-output> gates the runner identity on the cache that actually started.
+# go-env <export-go-env> <environment-file> shares setup's checked host-Go exports with local setup.
 set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+write_go_env() {
+  local destination=$1 name value
+  for name in GOCACHE GOMODCACHE GOROOT; do
+    value=$(go env "$name") && [ -n "$value" ] || {
+      echo "ci-leg: no host go answers $name for the selected checks" >&2
+      return 1
+    }
+    printf '%s=%s\n' "$name" "$value" >> "$destination" || return 1
+  done
+}
+if [ "${1:-}" = go-env ]; then
+  [ "$#" -eq 3 ] || exit 2
+  case "$2" in
+    true) write_go_env "$3" ;;
+    '' | false) ;;
+    *) exit 2 ;;
+  esac
+  exit $?
+fi
+if [ "${1:-}" = runner-inputs ]; then
+  [ "$#" -eq 2 ] || exit 2
+  case "$2" in
+    '' | false) exit 0 ;;
+    true) ;;
+    *) echo 'ci-leg: runner-inputs needs the actual cache use output (true, false or empty)' >&2; exit 2 ;;
+  esac
+  unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+  cd "$script_dir/../.."
+  bazel build --config=ci --@rules_go//go/config:pure //tools/bazelci/cmd/runtime-inputs
+  binary=$(bazel cquery --config=ci --@rules_go//go/config:pure --output=files //tools/bazelci/cmd/runtime-inputs)
+  execution_root=$(bazel info --config=ci execution_root)
+  mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
+  cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
+  "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
+  exit 0
+fi
+context=${CI_LEG_CONTEXT:-ci}
+case "$context" in
+  ci | local) ;;
+  *) echo "ci-leg: unknown execution context $context" >&2; exit 2 ;;
+esac
 usage='usage: ci-leg.sh validate|prepare|service|ordinary|daily|verdict <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
 command=${1:-}
 case "$command:$#" in
@@ -189,9 +237,23 @@ legdir=$RUNNER_TEMP/leg
 rc=$RUNNER_TEMP/runtime.bazelrc
 rc_lines=$RUNNER_TEMP/runtime.bazelrc.d
 rc_record=$legdir/runtime.bazelrc.sha256
+if [ "$context" = local ]; then
+  : "${CI_LOCAL_OUTPUT_BASE:?CI_LOCAL_OUTPUT_BASE must name the owned output base}"
+  legdir=${CI_LOCAL_LEG_DIR:-$legdir}
+  rc=$legdir/runtime.bazelrc
+  rc_lines=$legdir/runtime.bazelrc.d
+  rc_record=$legdir/runtime.bazelrc.sha256
+  unset GITHUB_EVENT_NAME GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_SHA GITHUB_REF GITHUB_ACTIONS CI
+  unset LEGION_RUNNER_TOOLS LEGION_SERVICE_IMAGES LEGION_SERVICE_SETTINGS
+fi
+if [ "$context" = local ]; then
+  set -E
+  trap 'exit 3' ERR
+fi
 
 fail() {
   echo "::error::ci-leg: $job leg $leg: $*" >&2
+  if [ "$context" = local ]; then exit 3; fi
   exit 1
 }
 
@@ -236,9 +298,27 @@ validate_selection() {
   local complete
   complete=$(jq -c '.complete' "$manifest")
   [ "$complete" = true ] || fail "incomplete selection manifest: $manifest has complete $complete, not true"
-  same_run run_id "${GITHUB_RUN_ID:?GITHUB_RUN_ID must name this run}" "another run"
-  no_later_attempt
-  same_run head_sha "${GITHUB_SHA:?GITHUB_SHA must name the tested commit}" "another head"
+  if [ "$context" = local ]; then
+    same_run context local "another context"
+    same_run route local "another route"
+    same_run run_id "${CI_LOCAL_RUN_ID:?CI_LOCAL_RUN_ID must identify this local run}" "another run"
+    same_run head_sha "${CI_LOCAL_HEAD_SHA:?CI_LOCAL_HEAD_SHA must name H}" "another head"
+    same_run run_attempt 1 "another attempt"
+    local actual
+    actual=$(git rev-parse HEAD) || fail "the private checkout's head is unavailable"
+    same_run head_sha "$actual" "another checkout"
+  else
+    same_run run_id "${GITHUB_RUN_ID:?GITHUB_RUN_ID must name this run}" "another run"
+    no_later_attempt
+    same_run head_sha "${GITHUB_SHA:?GITHUB_SHA must name the tested commit}" "another head"
+    local route
+    route=$(field route)
+    case "${GITHUB_EVENT_NAME:-}:$route" in
+      pull_request:pull_request | merge_group:group | schedule:full | workflow_dispatch:full | workflow_dispatch:group | workflow_dispatch:named | workflow_dispatch:release) ;;
+      *) fail "the selection route $route does not match event ${GITHUB_EVENT_NAME:-unset}" ;;
+    esac
+    [ "$(field context)" != local ] || fail "a local selection cannot run in CI"
+  fi
   local entry
   entry=$(jq -c --arg job "$job" --arg leg "$leg" '.legs | if type == "object" then .[$job] else null end | if type == "object" then .[$leg] else null end' "$manifest")
   [ "$entry" != null ] || fail "no entry for $job leg $leg in the selection manifest $manifest"
@@ -246,6 +326,9 @@ validate_selection() {
     and (.daily | type == "array" and all(.[]; type == "string"))
     and ([.bun_checkout, .machine_watch] | all(type == "boolean"))' <<<"$entry" > /dev/null 2>&1 ||
     fail "malformed entry for $job leg $leg in the selection manifest: want the label lists labels and daily and the booleans bun_checkout and machine_watch, got $entry"
+  jq -e '(.labels | length) == (.labels | unique | length)
+    and all(.labels[]; test("^//[^[:space:]]*:[^[:space:]]+$"))' <<<"$entry" > /dev/null ||
+    fail "the selected part holds duplicate or malformed labels"
   [ -f "$part" ] || fail "no part file: $part is missing (the targets job's artifact ci-targets)"
   local listed parted
   listed=$(jq -r '.labels[]' <<<"$entry")
@@ -268,9 +351,20 @@ validate_selection() {
   [ -f "$base_file" ] || fail "no change base: $base_file is missing (the targets job's artifact ci-targets)"
   local base
   base=$(< "$base_file")
-  [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "malformed change base: $base_file holds \"$base\", not one 40-hex commit id"
-  [ -n "${GITHUB_EVENT_NAME:-}" ] || fail "GITHUB_EVENT_NAME is unset or empty; the tests read it through env_inherit"
-  export LEGION_BASE_SHA=$base
+  if [ "$context" = local ]; then
+    same_run base_sha "$base" "another base"
+    if [ -z "$base" ]; then
+      [ "${CI_COMPARISON_KIND:-}" = none ] || fail "the base writer supplied no no-base context"
+      unset LEGION_BASE_SHA
+    else
+      [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "malformed change base: $base_file holds \"$base\", not one 40-hex commit id"
+      [ "${LEGION_BASE_SHA:-}" = "$base" ] || fail "the base writer and selection disagree"
+    fi
+  else
+    [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "malformed change base: $base_file holds \"$base\", not one 40-hex commit id"
+    [ -n "${GITHUB_EVENT_NAME:-}" ] || fail "GITHUB_EVENT_NAME is unset or empty; the tests read it through env_inherit"
+    export LEGION_BASE_SHA=$base
+  fi
 }
 
 # frozen_rc: fails unless runtime.bazelrc is the file the service step froze.
@@ -296,7 +390,7 @@ point_origin_main() {
 }
 
 cmd_validate() {
-  point_origin_main
+  if [ "$context" = ci ]; then point_origin_main; fi
   mkdir -p "$legdir"
   if [ "${#labels[@]}" -eq 0 ]; then
     printf '%s\n' "$manifest_sha" > "$legdir/empty-part"
@@ -308,6 +402,24 @@ cmd_validate() {
 }
 
 cmd_prepare() {
+  if [ "$context" = local ]; then
+    local unavailable
+    unavailable=$(jq -r --arg job "$job" --arg leg "$leg" '.legs[$job][$leg].unavailable[]? | "\(.label): \(.reason)"' "$manifest")
+    [ -z "$unavailable" ] || fail "selected checks not run: $unavailable"
+    [ "$machine_watch" = false ] || fail "selected checks need CI's user-namespace setup"
+    [ "$(jq -r --arg job "$job" --arg leg "$leg" '.legs[$job][$leg].playwright' "$manifest")" = false ] ||
+      fail "selected checks need CI's Playwright setup"
+    if [ "$bun_checkout" = true ]; then
+      bazel run --config=ci //bazel/tools:publish_bun_checkout || fail "publishing the declared Bun checkout failed"
+    elif [ -f package.json ]; then
+      bun install --frozen-lockfile --ignore-scripts || fail "the selected checks' Bun setup is unavailable"
+    fi
+    mkdir -p "$legdir"
+    : > "$legdir/go-env"
+    write_go_env "$legdir/go-env" || fail "the selected checks' Go setup is unavailable"
+    printf '%s\n' "$manifest_sha" > "$legdir/prepared"
+    return
+  fi
   # gh-read.sh reads the job's start off the Runner.Worker process among its parents. A test under
   # Bazel has none (the Bazel server is no child of this step), so gh_read_test skips that case;
   # this step's shell is a child of the Runner.Worker, so the case runs here, first, early in the
@@ -537,6 +649,14 @@ export_prepared() {
       export "${assignment?}"
     done < "$record"
   done
+  if [ "$context" = local ] && [ -f "$legdir/go-env" ]; then
+    while IFS= read -r assignment; do
+      case "$assignment" in
+        GOCACHE=* | GOMODCACHE=* | GOROOT=*) export "$assignment" ;;
+        *) fail "malformed setup export in $legdir/go-env" ;;
+      esac
+    done < "$legdir/go-env"
+  fi
 }
 
 # start_pg_stat: the second Postgres on port 5433, from the pgvector-textsearch row of
@@ -569,18 +689,25 @@ cmd_service() {
   if [ -f "$legdir/pg-stat-statements" ]; then
     services=$(jq -c '(if . == null then {} else . end) + {"pg-stat-statements": {id: "pg-stat-statements"}}' <<<"${services:-null}")
   fi
-  bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
-    --services-json "$services" \
-    --images-json "${CI_LEG_SERVICE_IMAGES_JSON:-}" \
-    --settings-json "${CI_LEG_SERVICE_SETTINGS_JSON:-}" \
-    --bazelrc "$rc"
-  [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
+  if [ "$context" = local ]; then
+    mkdir -p "$legdir"
+    [ -f "$legdir/prepared" ] && [ "$(< "$legdir/prepared")" = "$manifest_sha" ] ||
+      fail "the selected checks' preparation did not complete"
+    : > "$rc"
+  else
+    bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
+      --services-json "$services" \
+      --images-json "${CI_LEG_SERVICE_IMAGES_JSON:-}" \
+      --settings-json "${CI_LEG_SERVICE_SETTINGS_JSON:-}" \
+      --bazelrc "$rc"
+    [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
+  fi
   # Runner bytes are keyed by runtime-inputs runner, service bytes/settings by the command above,
   # and target data, tools, arguments and execution configuration by Bazel itself. Do not hash
   # the caller: an unrelated workflow comment is not a runtime dependency. Uncovered host,
   # browser-payload, Docker/kernel and test-owned service inputs keep their targets external.
   local lines=()
-  if [ "$job" = test-arm64 ]; then
+  if [ "$context" = ci ] && [ "$job" = test-arm64 ]; then
     lines+=("test:ci --test_env=GOCACHE=/home/runner/.cache/go-build")
   fi
   local file line
@@ -622,10 +749,22 @@ cmd_ordinary() {
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
   mkdir -p "$legdir/ordinary"
+  local startup=() argv
+  if [ "$context" = local ]; then
+    [ -f "$legdir/prepared" ] && [ "$(< "$legdir/prepared")" = "$manifest_sha" ] ||
+      fail "the selected checks' preparation did not complete"
+    startup=(--batch "--output_base=$CI_LOCAL_OUTPUT_BASE")
+  fi
+  argv=(bazel "${startup[@]}" --bazelrc="$rc" test --config=ci "${fresh[@]}"
+    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion
+    --nozip_undeclared_test_outputs --target_pattern_file="$part")
+  if [ "$context" = local ]; then
+    : "${CI_LOCAL_VERDICT_READER:?CI_LOCAL_VERDICT_READER must name the staged bazel-cache}"
+    exec python3 "$script_dir/ci-leg-native.py" "$CI_LOCAL_VERDICT_READER" "$part" "$legdir/ordinary" "${argv[@]}"
+  fi
+  : > "$legdir/ordinary/bep.json"
   local status=0
-  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" \
-    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
-    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?
+  "${argv[@]}" || status=$?
   printf '%s\n' "$status" > "$legdir/ordinary/status"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
 }
@@ -740,6 +879,18 @@ cmd_verdict() {
 
 validate_selection
 export_prepared
+if [ "$command" = ordinary ] || [ "$command" = daily ]; then
+  case "$(field route)" in
+    pull_request | local)
+      export LEGION_RUN_FUZZ_ITERS=${LEGION_RUN_FUZZ_ITERS-2000}
+      export LEGION_KEPT_PROPERTY_RUNS=${LEGION_KEPT_PROPERTY_RUNS-8}
+      ;;
+    *)
+      export LEGION_RUN_FUZZ_ITERS=${LEGION_RUN_FUZZ_ITERS-}
+      export LEGION_KEPT_PROPERTY_RUNS=${LEGION_KEPT_PROPERTY_RUNS-}
+      ;;
+  esac
+fi
 case "$command" in
   validate) cmd_validate ;;
   verdict) cmd_verdict ;;

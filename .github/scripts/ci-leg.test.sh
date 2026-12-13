@@ -222,6 +222,18 @@ case "$command" in
       esac
     done <<<"${STUB_INHERITS:-}"
     ;;
+  build)
+    [ "${STUB_RUNTIME_BUILD_EXIT:-0}" -eq 0 ] || exit "$STUB_RUNTIME_BUILD_EXIT"
+    mkdir -p "$RUNNER_TEMP/runtime-build/bin"
+    cat > "$RUNNER_TEMP/runtime-build/bin/runtime-inputs" <<'HELPER'
+#!/usr/bin/env bash
+[ "$*" = runner ] || exit 2
+printf 'LEGION_RUNNER_TOOLS=fixture-runner\nLEGION_SERVICE_IMAGES=fixture-images\nLEGION_SERVICE_SETTINGS=fixture-settings\n'
+HELPER
+    chmod +x "$RUNNER_TEMP/runtime-build/bin/runtime-inputs"
+    ;;
+  cquery) printf 'bin/runtime-inputs\n' ;;
+  info) printf '%s/runtime-build\n' "$RUNNER_TEMP" ;;
   *) echo "stand-in bazel: no answer for $command" >&2; exit 2 ;;
 esac
 STUB
@@ -251,6 +263,7 @@ case "$*" in
   "rev-parse --is-shallow-repository") echo true ;;
   "fetch "*) exit "${STUB_GIT_FETCH_EXIT:-0}" ;;
   "rev-parse HEAD^1") echo "$STUB_FIRST_PARENT" ;;
+  "rev-parse HEAD") echo "$STUB_HEAD" ;;
   "update-ref refs/remotes/origin/main "*) ;;
   *) echo "stand-in git: no answer for $*" >&2; exit 2 ;;
 esac
@@ -289,7 +302,7 @@ new_case() {
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
-    STUB_GO_BUILD_EXIT CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
+    STUB_GO_BUILD_EXIT STUB_RUNTIME_BUILD_EXIT CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
@@ -300,8 +313,10 @@ new_case() {
 # the leg's part file, its labels one a line, and base.txt.
 select_leg() {
   local job=$1 leg=$2 labels=$3 daily=${4:-[]} edit=${5:-.}
-  jq -n --arg head "$head_sha" --arg job "$job" --arg leg "$leg" --argjson labels "$labels" --argjson daily "$daily" '
-    {run_id: "4711", run_attempt: "2", head_sha: $head, route: "pull_request", complete: true,
+  local route=pull_request
+  [ "$event" != schedule ] || route=full
+  jq -n --arg head "$head_sha" --arg job "$job" --arg leg "$leg" --arg route "$route" --argjson labels "$labels" --argjson daily "$daily" '
+    {run_id: "4711", run_attempt: "2", head_sha: $head, route: $route, complete: true,
      legs: {($job): {
        ($leg): {labels: $labels, bun_checkout: false, playwright: false, machine_watch: false, daily: $daily},
        "9": {labels: [], bun_checkout: false, playwright: false, machine_watch: false, daily: []}}}}' |
@@ -318,6 +333,7 @@ leg() {
   status=0
   out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_ENVOY_STACK_BIN RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" \
+    GITHUB_ENV="$temp/github-env" \
     PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
     STUB_FIRST_PARENT="$first_parent" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" \
@@ -1063,5 +1079,58 @@ check "evidence without its run exits 2" "$(is "$status" 2)"
 leg sweep test-arm64 1
 check "an unknown subcommand exits 2" "$(is "$status" 2)"
 check "names the usage" "$(contains "$err" "usage: ci-leg.sh validate|prepare|service|ordinary|daily|verdict <job> <leg>")"
+
+new_case "a closed identity gate runs no Bazel command"
+for use in '' false; do
+  leg runner-inputs "$use"
+  check "closed gate succeeds without a manifest" "$(is "$status" 0)"
+  check "closed gate builds no identity helper" "$(is "$calls" '')"
+done
+leg runner-inputs unknown
+check "an unresolved cache output is refused" "$(is "$status" 2)"
+leg runner-inputs true
+check "an authenticated cache exports the actual runner identities" \
+  "$(is "$(cat "$temp/github-env")" "LEGION_RUNNER_TOOLS=fixture-runner
+LEGION_SERVICE_IMAGES=fixture-images
+LEGION_SERVICE_SETTINGS=fixture-settings")"
+check "the identity build and query use pure Go" \
+  "$(is "$(count "$calls" --@rules_go//go/config:pure)" 2)"
+rm "$temp/github-env"
+export STUB_RUNTIME_BUILD_EXIT=9
+leg runner-inputs true
+check "a failed identity build fails setup and exports nothing" "$(is "$status" 9)" \
+  "$(is "$(test -e "$temp/github-env" && echo yes || echo no)" no)"
+
+new_case "local selection uses its own run and head without a GitHub event"
+select_leg test-arm64 1 '["//:pass_test"]' '[]' \
+  ".context = \"local\" | .route = \"local\" | .run_id = \"local-4711\" | .run_attempt = \"1\" | .base_sha = \"$base_sha\""
+local_leg() {
+  status=0
+  out=$(env -u GITHUB_EVENT_NAME -u GITHUB_SHA -u GITHUB_RUN_ID -u GITHUB_RUN_ATTEMPT \
+    RUNNER_TEMP="$temp" CI_LEG_CONTEXT=local CI_LOCAL_RUN_ID=local-4711 CI_LOCAL_HEAD_SHA="$head_sha" \
+    CI_LOCAL_OUTPUT_BASE="$temp/output-base" LEGION_BASE_SHA="$base_sha" PATH="$work/bin:$PATH" \
+    STUB_HEAD="$head_sha" STUB_GIT_LOG="$temp/git.log" \
+    bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
+  err=$(< "$work/err")
+}
+local_leg validate test-arm64 1
+check "local validation accepts its own context" "$(is "$status" 0)"
+printf '//:other_test\n' > "$temp/ci-targets/parts/test-arm64-1.txt"
+local_leg ordinary test-arm64 1
+check "a changed part is incomplete before native execution" "$(is "$status" 3)" \
+  "$(contains "$err" "differs from its part file")"
+
+new_case "the runtime writer supplies PR policy and preserves explicit step values"
+select_leg test-arm64 1 '["//:pass_test","//:reports_test"]'
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-arm64 1
+check "unset PR values receive the shared defaults" \
+  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request")"
+export LEGION_RUN_FUZZ_ITERS=17 LEGION_KEPT_PROPERTY_RUNS=''
+leg ordinary test-arm64 1
+check "an explicit value and explicit empty value both win" \
+  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=17 LEGION_KEPT_PROPERTY_RUNS= LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request")"
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"

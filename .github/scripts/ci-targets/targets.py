@@ -68,6 +68,10 @@ slow
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_EVENT_NAME and GITHUB_REF from the
 environment, as Actions sets them. A refusal prints an ::error:: line and exits 1.
+
+The local route reads the same impacted answer and widening inputs, keeps only quality-tagged
+tests with pull-request placement, and uses CI_LOCAL_RUN_ID and CI_LOCAL_HEAD_SHA instead of
+GitHub identities. With no base its caller supplies impacted.sh's incomparable answer, //....
 """
 
 import argparse
@@ -83,7 +87,7 @@ from pathlib import Path
 
 # The test jobs of ci.yaml, each the class it runs and the legs of its literal matrix.
 JOBS = {"test-arm64": ("arm64", 3), "test-x86_64": ("x86_64", 2), "test-browser": ("browser", 2)}
-ROUTES = ("pull_request", "group", "full", "release", "named")
+ROUTES = ("pull_request", "group", "full", "release", "named", "local")
 # The retained native leg jobs a dispatch may name: they select no test of the graph.
 NATIVE_JOBS = ("envoy-go-legs", "envoy-go-race-docs")
 # The tag of the tests a retained native leg job runs: no route selects them.
@@ -321,15 +325,19 @@ def limit_minutes(table, job, pair):
 
 
 def select(args):
+    (Path(args.out) / "selection.json").unlink(missing_ok=True)
     if args.route not in ROUTES:
         raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
     if args.route == "named" and args.job not in (*JOBS, *NATIVE_JOBS):
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
-    if args.route in ("pull_request", "group"):
-        if not args.impacted or not args.base:
+    local = args.route == "local"
+    if args.route in ("pull_request", "group", "local"):
+        if not args.impacted or (not local and not args.base):
             raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted and --base")
         universe = read_impacted(args.impacted)
-        widening = sorted(changed_files(args.base) & execution_inputs(args.execution))
+        if local and not args.base and universe is not None:
+            raise Refusal("a local comparison without a base requires the incomparable impacted answer //...")
+        widening = sorted(changed_files(args.base) & execution_inputs(args.execution)) if args.base else []
         if widening and universe is not None:
             print(f"select: the change touches what a run of ci.yaml executes ({', '.join(widening[:10])}"
                   f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so every test is selected",
@@ -349,7 +357,9 @@ def select(args):
         klass = class_of(tags)
         if NATIVE_TAG in tags:
             continue
-        if args.route == "pull_request" and ("slow" in tags or "merge-group-placement" in tags):
+        if local and "quality" not in tags:
+            continue
+        if args.route in ("pull_request", "local") and ("slow" in tags or "merge-group-placement" in tags):
             continue
         manual_full = args.route == "full" and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         if (args.route == "group" or manual_full) and "merge-group-excluded" in tags:
@@ -369,7 +379,7 @@ def select(args):
 
     selected = [label for labels in chosen.values() for label in labels]
     reach = data_reach(selected, tests)
-    pair = os.environ.get("GITHUB_EVENT_NAME") == "schedule" and os.environ.get("GITHUB_REF") == "refs/heads/main"
+    pair = not local and os.environ.get("GITHUB_EVENT_NAME") == "schedule" and os.environ.get("GITHUB_REF") == "refs/heads/main"
 
     out = Path(args.out)
     (out / "parts").mkdir(parents=True, exist_ok=True)
@@ -387,6 +397,11 @@ def select(args):
                 "machine_watch": any(label in USERNS_TESTS for label in part),
                 "daily": [label for label in part if "daily-compare" in tests[label]["tags"]],
             }
+            if local:
+                legs[job][str(number)]["unavailable"] = [
+                    {"label": label, "reason": "needs Docker"}
+                    for label in part if "requires-docker" in tests[label]["tags"]
+                ]
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
             minutes = max([limit] + [math.ceil(seconds / 60) + setup for seconds in deadlines if seconds])
             if minutes > MAX_MINUTES:
@@ -396,16 +411,20 @@ def select(args):
             timeouts[f"{job}-{number}"] = minutes
 
     selection = {
-        "run_id": os.environ.get("GITHUB_RUN_ID", ""),
-        "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
-        "head_sha": os.environ.get("GITHUB_SHA", ""),
+        "context": "local" if local else "ci",
+        "base_sha": args.base or "",
+        "run_id": os.environ.get("CI_LOCAL_RUN_ID" if local else "GITHUB_RUN_ID", ""),
+        "run_attempt": "1" if local else os.environ.get("GITHUB_RUN_ATTEMPT", ""),
+        "head_sha": os.environ.get("CI_LOCAL_HEAD_SHA" if local else "GITHUB_SHA", ""),
         "route": args.route,
         "complete": True,
         "legs": legs,
     }
+    if local and (not selection["run_id"] or not re.fullmatch(r"[0-9a-f]{40}", selection["head_sha"])):
+        raise Refusal("the local route requires CI_LOCAL_RUN_ID and a 40-hex CI_LOCAL_HEAD_SHA")
     (out / "selection.json").write_text(json.dumps(selection, indent=2, sort_keys=True) + "\n")
     (out / "browser-expected.json").write_text(json.dumps({"targets": expected}, indent=2) + "\n")
-    output = os.environ.get("GITHUB_OUTPUT")
+    output = None if local else os.environ.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a") as handle:
             handle.write(f"timeouts={json.dumps(timeouts, sort_keys=True, separators=(',', ':'))}\n")

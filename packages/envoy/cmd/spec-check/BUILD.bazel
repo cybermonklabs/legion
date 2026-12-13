@@ -210,6 +210,10 @@ harness_test(
         ":spec-check",
         "//:dispatch_spec",
         "//.github/actions/spec-check:all_files",
+        "//tests/models:manifest.json",
     ],
-    tags = ["x86_64"],
+    tags = [
+        "quality",
+        "x86_64",
+    ],
 )

@@ -21,3 +21,9 @@ go_test(
     tags = ["native-envoy-go"],
     deps = ["//packages/envoy/internal/fixtureenv"],
 )
+
+# keep
+exports_files(
+    ["check.sh"],
+    visibility = ["//packages/envoy:__pkg__"],
+)

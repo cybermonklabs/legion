@@ -81,8 +81,8 @@
 # Run from anywhere: .github/scripts/check-daemon-api-contract.sh, with GITHUB_EVENT_NAME of a
 # pull request, with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set, or with
 # CI_COMPARISON_KIND=none, with no base.
-# CI runs it in ci.yaml's lint job, and its tests (check-daemon-api-contract.test.sh) in ci.yaml's
-# test job.
+# CI runs this check and its tests (check-daemon-api-contract.test.sh) in
+# `.github/workflows/ci.yaml#test-arm64`.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

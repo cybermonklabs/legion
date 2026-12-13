@@ -6,7 +6,7 @@
 # ci-route.test.sh's.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$@" <<'PY'
 import os
 from pathlib import Path
 import subprocess
@@ -117,6 +117,31 @@ def clean_git_env(home_dir):
 
 
 class Expressions(unittest.TestCase):
+    def test_logical_or_skips_only_unreached_values(self):
+        evaluator = Evaluator({})
+        self.assertEqual(evaluator.evaluate("'kept' || inputs.unresolved"), "kept")
+        self.assertEqual(evaluator.evaluate("false || 'right'"), "right")
+        self.assertTrue(evaluator.evaluate("true || fromJSON('not-json')"))
+        with self.assertRaises(Refused):
+            evaluator.evaluate("false || inputs.unresolved")
+        with self.assertRaises(Refused):
+            evaluator.evaluate("inputs.unresolved || true")
+        with self.assertRaises(Refused):
+            evaluator.evaluate("true || (false && )")
+
+    def test_logical_and_skips_only_unreached_values(self):
+        evaluator = Evaluator({})
+        self.assertIs(evaluator.evaluate("false && inputs.unresolved"), False)
+        self.assertEqual(evaluator.evaluate("'left' && 'right'"), "right")
+        self.assertFalse(evaluator.evaluate("false && fromJSON('not-json')"))
+        with self.assertRaises(Refused):
+            evaluator.evaluate("true && inputs.unresolved")
+        with self.assertRaises(Refused):
+            evaluator.evaluate("inputs.unresolved && false")
+        with self.assertRaises(Refused):
+            evaluator.evaluate("false && (true || )")
+        self.assertEqual(evaluator.evaluate("(false && inputs.unresolved) || 'next'"), "next")
+
     def test_interpolation_preserves_native_types(self):
         evaluator = Evaluator({})
         for expression, expected in [("${{ false }}", False), ("${{ 2.5 }}", 2.5),
@@ -374,5 +399,5 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             self.assertEqual((mg.returncode, mg.stdout.strip()), (0, c3), mg.stderr)
 
 
-unittest.main(argv=[sys.argv[0]], verbosity=2)
+unittest.main(argv=[sys.argv[0], *sys.argv[2:]], verbosity=2)
 PY
