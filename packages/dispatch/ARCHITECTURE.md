@@ -34,7 +34,7 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 
 - Keys go only through `useKeymap` (`@legion/design/shell/keymap`).
 
-- An agent is shown only through `features/refs/AgentName.tsx`, or through `useAgentText()` for a string.
+- An agent is shown only through `features/refs/AgentName.tsx`, or through `useAgentText(stableSource)` for a string.
 
 ## Component notes
 

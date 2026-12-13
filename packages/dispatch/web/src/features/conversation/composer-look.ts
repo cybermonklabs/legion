@@ -8,7 +8,6 @@ import {
   textMutedOnSurfaceMuted,
 } from "@legion/design/theme/shell-classes";
 import type { MutationKey } from "@tanstack/react-query";
-import type { Agent } from "../../api/types";
 import { pageComposer, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import type { ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
@@ -55,10 +54,10 @@ export function composerNamesOf(mutationKey: MutationKey | undefined, hosted: bo
   return { composerName, keptName: hosted ? undefined : composerName };
 }
 
-/** Whether the composer reads the agents itself: not where its host hands them, nor in a
- *  session's own thread, whose one party needs no list. */
+/** Whether the composer reads the registry itself: not where its host hands it the rows, nor in a
+ *  session's own thread, whose one party the session's own page reads. */
 export function composerReadsAgents(
-  suppliedAgents: readonly Agent[] | undefined,
+  suppliedAgents: readonly unknown[] | undefined,
   owner: ComposerOwner
 ): boolean {
   return suppliedAgents === undefined && owner.kind !== "session";

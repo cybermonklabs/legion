@@ -19,7 +19,7 @@ import { useNavigate } from "react-router-dom";
 import type { Artifact, IssueDetails } from "../../../api/types";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
-import { useAgentText } from "../../refs/AgentName";
+import { useCachedAgentText } from "../../refs/AgentName";
 import {
   PublishedReferenceNames,
   type PublishedReferences,
@@ -205,7 +205,7 @@ export function DecisionsFilterBody({
   );
   // The page's one rule for naming a person (`AgentText.author`), which the panel's facts of the
   // focused row name its keeper by: a name, never an id (R9, R22).
-  const agentText = useAgentText();
+  const agentText = useCachedAgentText();
   // Where each thread of the issue is marked read in the reader's Inbox: its newest write's row.
   const threads = useMemo(() => threadMarks(root), [root]);
   // The name each statement takes on a decision's "informs" line, as every chip of the page
