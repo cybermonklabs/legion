@@ -19,6 +19,8 @@ docs
 # each plugin's own skill directories, and nothing else of skills/, so its AGENTS.md is a checkout
 # document the build never reads and no image trigger owes.
 skills/AGENTS.md
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-build-writes-claude-envoys-skill-links
+packages/claude-envoy/skills
 
 # Every folder named out, which .gitignore ignores anywhere (its `out` line) and no build reads
 # from the context (a build stage's own /out is not the context's). A local run of Dispatch's

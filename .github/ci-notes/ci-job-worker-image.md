@@ -77,6 +77,19 @@ Its rule 6 refuses data that hold a file no build reads, for a merge-group trigg
 It passes the worker-image job over, since the job runs its image target with Bazel beside its build and so does more than build an image; nothing but `CONTEXT_EXCLUDED` keeps a test file out of the data.
 `.github/scripts/check-image-trigger-paths.test.sh` holds both refusals on a miniature of the router's merge-group call, and the data that leave out a test file and a testdata file pass there.
 
+## Why the build writes Claude Envoy's skill links
+
+`packages/claude-envoy/skills/<name>` is a tracked symlink to `../../../skills/<name>`, and the plugin stage's `scripts/build.ts --out` copies what each link reaches.
+Bazel keys a source symlink by the file it reaches and never by its target text, and no repository rule records that text either: in Bazel 8.9.0 `rctx.watch` records a directory as `DIR`, and `watch_tree` and `readdir(watch=...)` record names, types and resolved digests.
+So a link changed to `../../../skills/./envoy`, to an absolute checkout path, or to a path the stage does not copy would leave `//packages/daemon:worker_image`'s key unchanged while a fresh build gave another image or failed.
+
+The root `.dockerignore` therefore leaves the links out of the context, and the build takes the skill names in its `CLAUDE_ENVOY_SKILLS` argument, joined by commas.
+`worker_image` reads them with `//packages/claude-envoy:skill_names`, a glob of that package's `skills/` whose directory listing Bazel tracks, through the Make variable `$(CLAUDE_ENVOY_SKILLS)` in its command.
+The build step of `worker-image.yaml` lists the same directory of its checkout.
+The plugin stage sorts the names, refuses an empty list, a repeated name, a name outside `[a-z0-9-]` and a name with no directory under the copied `skills/`, and writes each link as `scripts/pack-skills.sh --restore` writes it, before `build.ts` runs.
+The image then depends only on the set of names and on the repository's skill files, which `//skills:tree` binds.
+The package's links stay its source, and `pack-skills.sh`'s prepack still refuses a link of any other form when the release packs the plugin.
+
 ## Why the worker image reads the tools module
 
 `legion-carry` is a separate executable of the tools module, not a package the daemon links.
@@ -440,9 +453,9 @@ The Envoy listener measured 136.8 MB a run with `mode=min` against 1.6 GB with `
 
 `.github/ci/configurations.json` declares `worker-image/worker-image`, whose targets are the image target `//packages/daemon:worker_image` and the job's step files `//.github/ci/jobs:worker-image_steps`.
 The changes job sets the `worker_image` output from that configured population ([its section](#why-the-job-runs-on-merge-groups-and-the-daily-full-run)).
-The image target runs the same build as the build step (the context, the Dockerfile, the platform, the four build arguments) with no output, and its data hold every file the build copies, so the change that reached it is the one the build step built.
+The image target runs the same build as the build step (the context, the Dockerfile, the platform, the five build arguments) with no output, and its data hold every file the build copies, so the change that reached it is the one the build step built.
 The steps "Set up Bazel" and "Build the image target with Bazel" run only where the changes job's `bazel_units` output lists that unit, which `ci.yaml`'s merge-group and daily calls pass in `ci-ok-changes`; `release.yaml`'s calls and a dispatch run no Bazel.
-They run after the build step, on the job's builder (`--test_env=HOME`, where setup-buildx-action left it), so the target reads that build's cache, and the unit hands it the build arguments the build step computed (`--test_env`).
+They run after the build step, on the job's builder (`--test_env=HOME`, where setup-buildx-action left it), so the target reads that build's cache, and the unit hands it the four build arguments the build step computed (`--test_env`); the target reads the fifth, the skill names, from its own glob ([its section](#why-the-build-writes-claude-envoys-skill-links)).
 The build step stays the image's build: its provenance, metadata and cache settings guard what a release pins.
 
 ## Why the build ends with a ci-ok report

@@ -624,6 +624,25 @@ COPY .bun-version /repo/.bun-version
 COPY bun.lock /repo/bun.lock
 COPY packages/claude-envoy /repo/packages/claude-envoy
 WORKDIR /repo/packages/claude-envoy
+# The context leaves out the package's skills/ links (.dockerignore): Bazel keys a link by the file
+# it reaches and never by its target text, so the build takes the skill names instead, which
+# worker_image reads off the links' directory with a glob and worker-image.yaml with a listing.
+# Each link is written as scripts/pack-skills.sh --restore writes it, after the checks its
+# prepack makes, so the set of names alone decides it, whatever order or listing gave them.
+ARG CLAUDE_ENVOY_SKILLS
+RUN --network=none set -eu; \
+    [ -n "$CLAUDE_ENVOY_SKILLS" ] || { echo "CLAUDE_ENVOY_SKILLS names no skill" >&2; exit 1; }; \
+    names=$(printf '%s\n' "$CLAUDE_ENVOY_SKILLS" | tr ',' '\n' | LC_ALL=C sort); \
+    repeated=$(printf '%s\n' "$names" | uniq -d | paste -sd ' ' -); \
+    [ -z "$repeated" ] || { echo "CLAUDE_ENVOY_SKILLS names $repeated more than once" >&2; exit 1; }; \
+    mkdir skills; \
+    printf '%s\n' "$names" | while IFS= read -r name; do \
+      case "$name" in \
+        '' | *[!a-z0-9-]*) echo "CLAUDE_ENVOY_SKILLS holds '$name', which is not a name of [a-z0-9-]" >&2; exit 1 ;; \
+      esac; \
+      [ -d "/repo/skills/$name" ] || { echo "CLAUDE_ENVOY_SKILLS names $name, which names no directory under /repo/skills" >&2; exit 1; }; \
+      ln -s "../../../skills/$name" "skills/$name"; \
+    done
 RUN --network=none set -eu; \
     bun scripts/build.ts --out /out/claude-envoy; \
     chmod -R go-w /out/claude-envoy; \
