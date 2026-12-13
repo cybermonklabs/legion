@@ -654,7 +654,7 @@ func wakePluginCatchUps(t *testing.T) {
 					}
 					return false
 				})
-				if ran.Attrs["rate"] != float64(rate) || (rate == 0 && ran.Attrs["waited"] != false) {
+				if ran.Attrs["rate"] != float64(rate) || ran.Attrs["paced"] != (rate > 0) || (rate == 0 && ran.Attrs["waited"] != false) {
 					r.fails("restored-rate", "%+v, want rate %d", ran.Attrs, rate)
 				}
 				var notice rigNotice
@@ -1028,7 +1028,10 @@ func newWakePluginHTTP(t *testing.T, target string) *wakePluginHTTP {
 	o := &wakePluginHTTP{proxy: httputil.NewSingleHostReverseProxy(parsed)}
 	server := httptest.NewServer(o)
 	o.url = server.URL
-	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		server.CloseClientConnections()
+		server.Close()
+	})
 	return o
 }
 
