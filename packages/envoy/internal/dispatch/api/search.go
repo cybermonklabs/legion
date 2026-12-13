@@ -3097,8 +3097,9 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 }
 
 // runKeywordSearch runs the keyword statement for the requested kinds (searchKinds.statements).
-// At a cut it uses searchAsOfQuery. The caller has already checked the query text or resolved
-// its issue key. The text is trimmed and nonempty.
+// At a cut it uses searchAsOfQuery, or searchAsOfKeywordQuery with q inlined for a full document
+// or comment search that runSearch routes here in place of a meaning statement. The caller has
+// already checked the query text or resolved its issue key. The text is trimmed and nonempty.
 //
 // The read transaction enforces bound and checks that its client is still connected.
 // The caller receives the PostgreSQL error, with bound on it where Postgres ended the statement
@@ -3118,6 +3119,8 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil
 	statement := statements.keyword
 	switch {
+	case parameters.versions != nil && !parameters.keywordsOnly && !parameters.kinds.hasMeaningArm():
+		statement = searchAsOfKeywordQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds, true)
 	case parameters.versions != nil:
 		statement = searchAsOfQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds)
 	case several && until:

@@ -329,7 +329,7 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 						if configuration.holdSlots {
 							defer holdEverySlot(t, configuration.served)()
 						}
-						sql, err := asof.Bind(searchAsOfQuery(store.TextVersions{Cut: cut.Time()}, true, set.set), cut)
+						sql, err := asof.Bind(searchAsOfKeywordQuery(store.TextVersions{Cut: cut.Time()}, true, set.set, true), cut)
 						if err != nil {
 							t.Fatalf("bind the keyword statement at the cut: %v", err)
 						}

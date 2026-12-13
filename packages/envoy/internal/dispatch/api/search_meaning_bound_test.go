@@ -1467,7 +1467,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 	sets := len(searchStatementsByKinds)
 	textOf := func(set searchKinds, of reading) string {
 		meaning := of.meaning && set|searchMeaningUnindexedKinds != searchNoKind
-		statement := searchAsOfQuery(versions, of.ranksFirst, set)
+		statement := searchAsOfKeywordQuery(versions, of.ranksFirst, set, of.meaning)
 		if meaning {
 			statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set)
 		}
@@ -1486,7 +1486,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 	want := 0
 	for set := range searchKinds(sets) {
 		if set|searchMeaningUnindexedKinds == searchNoKind {
-			want += 2
+			want += 4
 		} else {
 			want += len(readings)
 		}

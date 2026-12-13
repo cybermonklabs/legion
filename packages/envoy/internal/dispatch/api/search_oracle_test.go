@@ -2929,15 +2929,17 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		t.Fatalf("embed %q: %v", word, err)
 	}
 	statements := []struct {
-		name                        string
-		meaning, ranksFirst, scoped bool
+		name                                string
+		meaning, ranksFirst, scoped, inline bool
 	}{
-		{"searchAsOfQuery ranking first", false, true, false},
-		{"searchAsOfQuery reading whole", false, false, false},
-		{"searchAsOfMeaningQuery ranking first", true, true, false},
-		{"searchAsOfMeaningQuery reading whole", true, false, false},
-		{"searchAsOfMeaningScopedQuery ranking first", true, true, true},
-		{"searchAsOfMeaningScopedQuery reading whole", true, false, true},
+		{"searchAsOfQuery ranking first", false, true, false, false},
+		{"searchAsOfQuery reading whole", false, false, false, false},
+		{"searchAsOfKeywordQuery inlined ranking first", false, true, false, true},
+		{"searchAsOfKeywordQuery inlined reading whole", false, false, false, true},
+		{"searchAsOfMeaningQuery ranking first", true, true, false, false},
+		{"searchAsOfMeaningQuery reading whole", true, false, false, false},
+		{"searchAsOfMeaningScopedQuery ranking first", true, true, true, false},
+		{"searchAsOfMeaningScopedQuery reading whole", true, false, true, false},
 	}
 	since := cut.Time().Add(-time.Hour)
 	type cutFilter struct {
@@ -2980,7 +2982,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	var cases []cutCase
 	for _, statement := range statements {
 		for _, filter := range filters {
-			if statement.ranksFirst && filter.filtered || statement.meaning && filter.wordsAlone {
+			if statement.ranksFirst && filter.filtered || statement.meaning && filter.wordsAlone || statement.inline && !filter.wordsAlone {
 				continue
 			}
 			for _, page := range pages {
@@ -2992,7 +2994,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					continue
 				}
 				arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
-				live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds)
+				live := searchAsOfKeywordQuery(versions, statement.ranksFirst, parameters.kinds, statement.inline)
 				if statement.meaning {
 					arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
 					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
