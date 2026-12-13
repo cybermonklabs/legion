@@ -1369,6 +1369,8 @@ go_test(
         "login_check_test.go",
         "lone_cr_actor_writes_test.go",
         "lone_cr_identifier_writes_test.go",
+        "lone_cr_keyed_refusal_test.go",
+        "lone_cr_keyed_requests_test.go",
         "lone_cr_metadata_writes_test.go",
         "lone_cr_model_writes_test.go",
         "lone_cr_plain_writes_test.go",
