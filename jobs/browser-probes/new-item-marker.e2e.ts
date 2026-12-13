@@ -41,7 +41,7 @@ function laterBlock(kind: "code" | "fence" | "html", content: number, tab: boole
 for (const [kindLabel, marker, nextMarker] of markers) {
   for (const [paddingLabel, padding] of paddings) {
     for (const kind of ["code", "fence", "html"] as const) {
-      // SLOW(>=2s): Drives the real comment textarea and its native undo history.
+      // SLOW(>=2s): Checks the real comment's code refusal, or a move and its native undo.
       test(`new item marker keeps later blocks: ${kindLabel}, ${paddingLabel}, ${kind}`, async ({ page }) => {
         const tab = padding === "\t";
         const firstLine = kindLabel === "task marker" ? `${marker}${padding}[ ] b` : `${marker}${padding}b`;
@@ -57,6 +57,16 @@ for (const [kindLabel, marker, nextMarker] of markers) {
         const expectedItems = [...gfmItems(before), [kindLabel.startsWith("task") ? "[ ]" : "", null, 1, null]];
         await field.press("Enter");
         const after = await field.inputValue();
+        // A word at a new bare marker would change the code's reading; a task's box keeps its move.
+        if (kind === "code" && (kindLabel === "bullet" || kindLabel === "numbered")) {
+          await expect(field).toHaveValue(before);
+          await expect(field).toBeFocused();
+          expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([firstLine.length, firstLine.length]);
+          if (kindLabel === "bullet" && tab) {
+            await page.screenshot({ path: test.info().outputPath("new-item-marker.png") });
+          }
+          return;
+        }
         expect(gfmItems(after)).toEqual(expectedItems);
         expect(blocks(after)).toEqual(expectedBlocks);
         await expect(field).toBeFocused();
@@ -67,9 +77,6 @@ for (const [kindLabel, marker, nextMarker] of markers) {
         const newLine = after.slice(after.lastIndexOf("\n", end - 1) + 1, end);
         if (kindLabel === "task") expect(newLine.startsWith(nextMarker)).toBe(true);
         else expect(newLine).toBe(`${nextMarker} `);
-        if (kindLabel === "bullet" && tab && kind === "code") {
-          await page.screenshot({ path: test.info().outputPath("new-item-marker.png") });
-        }
         console.log("NEW_ITEM_MARKER " + JSON.stringify({ kindLabel, paddingLabel, kind, before, after, selection, blocks: blocks(after) }));
         await field.press("ControlOrMeta+z");
         await expect(field).toHaveValue(before);

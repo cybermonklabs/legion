@@ -95,6 +95,48 @@
     "expect": 1
   },
   {
+    "label": "control-new-item-marker-bullet-code-s2",
+    "entry": "e2e/new-item-marker.e2e.ts::new item marker keeps later blocks: bullet, 2 spaces, code$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-new-item-marker-bullet-code-s3",
+    "entry": "e2e/new-item-marker.e2e.ts::new item marker keeps later blocks: bullet, 3 spaces, code$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-new-item-marker-bullet-code-s4",
+    "entry": "e2e/new-item-marker.e2e.ts::new item marker keeps later blocks: bullet, 4 spaces, code$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-new-item-marker-numbered-code-tab",
+    "entry": "e2e/new-item-marker.e2e.ts::new item marker keeps later blocks: numbered, tab, code$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-new-item-marker-numbered-code-s2",
+    "entry": "e2e/new-item-marker.e2e.ts::new item marker keeps later blocks: numbered, 2 spaces, code$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-new-item-marker-numbered-code-s3",
+    "entry": "e2e/new-item-marker.e2e.ts::new item marker keeps later blocks: numbered, 3 spaces, code$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-new-item-marker-numbered-code-s4",
+    "entry": "e2e/new-item-marker.e2e.ts::new item marker keeps later blocks: numbered, 4 spaces, code$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
     "label": "control-new-item-marker-numbered-fence",
     "entry": "e2e/new-item-marker.e2e.ts::new item marker keeps later blocks: numbered, 2 spaces, fence$",
     "dist": "dist-new-item-marker",
