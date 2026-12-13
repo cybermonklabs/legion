@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // gateCheck is k1, a before_merge check, and gateCheckReworded the same check after its words
@@ -26,6 +28,12 @@ type gateRig struct {
 	github     *ciEachHeadGitHub
 	issue      string
 	repo, base string
+}
+
+// results is the gate's answer as cmd/dispatch's merge bot asks it (newMergeBot): the server's own
+// work, with no request viewer.
+func (r gateRig) results(ctx context.Context, issue, head, repo, base string) (mergebot.IssueResults, error) {
+	return r.gate.ResultsAt(store.WithSystemWork(ctx), issue, head, repo, base)
 }
 
 func newGateRig(t *testing.T, verification string) gateRig {
@@ -51,7 +59,7 @@ func (r gateRig) pass(t *testing.T, check, commit string) string {
 
 func (r gateRig) readinessAt(t *testing.T, head string) (mergebot.IssueResults, mergebot.Readiness) {
 	t.Helper()
-	results, err := r.gate.ResultsAt(t.Context(), r.issue, head, r.repo, r.base)
+	results, err := r.results(t.Context(), r.issue, head, r.repo, r.base)
 	if err != nil {
 		t.Fatalf("the gate's answer of %s at %s: %v", r.issue, head, err)
 	}
@@ -76,7 +84,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		{name: "a pass at an older head", verification: gateCheck, head: newHeadCommit,
 			arrange: func(t *testing.T, r gateRig) {
 				r.pass(t, "k1", headCommit)
-				writeHead(t, r.served.deps.Store, "acme/widgets", 70, newHeadCommit, "open", r.issue)
+				writeHead(t, r.served.deps.System, "acme/widgets", 70, newHeadCommit, "open", r.issue)
 			}},
 		{name: "a retracted pass", verification: gateCheck, head: headCommit,
 			arrange: func(t *testing.T, r gateRig) {
@@ -115,7 +123,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Run("a missing issue", func(t *testing.T) {
 		t.Parallel()
 		r := newGateRig(t, gateCheck)
-		if results, err := r.gate.ResultsAt(t.Context(), "GATE-404", headCommit, r.repo, r.base); err == nil {
+		if results, err := r.results(t.Context(), "GATE-404", headCommit, r.repo, r.base); err == nil {
 			t.Fatalf("the gate's answer of an issue that does not exist is %+v; want an error", results)
 		}
 	})

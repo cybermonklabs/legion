@@ -72,8 +72,11 @@ const LegionObservationsPageQuery = `select issue_key, field, value, observed_at
  limit $8 offset $9`
 
 // legionObservationHistory selects the indexed windows and one keyed predecessor per issue,
-// field and window. The predecessor uses legion_observations_point backwards on its equality
-// prefix and observed_at bound; it never scans the project's earlier history.
+// field and window. The predecessor reads legion_observations_point backwards; it never scans the
+// project's earlier history. Its bound is a row comparison over that index's columns, which with
+// the equalities means observed_at < start_at: under row security a plain observed_at bound lets
+// the planner walk legion_observations_project_observed_at instead, and only
+// legion_observations_point can take the row comparison as an index condition.
 const legionObservationHistory = `
 with window_rows as materialized (
 	select id, issue_key, field, value, observed_at` + legionObservationsFrom + `
@@ -90,7 +93,7 @@ with window_rows as materialized (
 		select id, issue_key, field, value, observed_at
 		from legion_observations
 		where project = $1 and issue_key = first_seen.issue_key and field = first_seen.field
-		  and observed_at < first_seen.start_at
+		  and (issue_key, field, observed_at) < (first_seen.issue_key, first_seen.field, first_seen.start_at)
 		order by observed_at desc
 		limit 1
 	) previous
