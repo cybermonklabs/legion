@@ -12,7 +12,7 @@
  *  flow cookie, the PKCE verifier, the same verified person and session generation before the
  *  code is exchanged (e2e/github-account.ts, `settleCallback`). */
 import { randomBytes } from "node:crypto";
-import type { BrowserContext, Cookie, Page } from "@playwright/test";
+import type { BrowserContext, Cookie, Page, Request } from "@playwright/test";
 
 import { createProject, mintAgentToken, putProjectDefaultRepository } from "./api";
 import {
@@ -45,6 +45,7 @@ import {
   readSnippet,
   registeredCallback,
   requestedUrls,
+  type SnippetRead,
   seedGithubLinking,
   settleCallback,
   settleRelay,
@@ -52,6 +53,13 @@ import {
   tablesHolding,
   tablesHoldingTokens,
 } from "./github-account";
+import {
+  drawLinks,
+  redrawComment,
+  snippetAnswersHandled,
+  snippetRequests,
+  watchSnippetAnswers,
+} from "./github-snippet-sources";
 import { pinnedTo } from "./harness-processes";
 import { type IapPair, startIapPair } from "./iap-pair";
 import { sql } from "./psql";
@@ -102,29 +110,41 @@ async function seedPrivateSource(
   return { commit, repo };
 }
 
-/** The lines 10 to 12 of PATH at `commit` of `repo` as each process at `origin` answers `context`:
- *  both processes, so a proof one process holds cannot stand in for the other's check. */
-async function privateLines(
+/** The snippet route's answers to `context` for the lines 10 to 12 of PATH at `commit` of `repo`,
+ *  through API version `version`, from each process at `origin`: both processes, so a proof one
+ *  process holds cannot stand in for the other's check. */
+async function privateReads(
   context: BrowserContext,
   repo: string,
   commit: string,
-  origin: string = dispatchOrigin()
-) {
+  options: { readonly origin?: string; readonly version?: 1 | 2 } = {}
+): Promise<SnippetRead[]> {
+  const origin = options.origin ?? dispatchOrigin();
   return Promise.all(
     (["a", "b"] as const).map(async (target) => {
       const read = await readSnippet(
         context,
         repo,
         { blob: `${commit}/${PATH}`, from: 10, to: 12 },
-        { origin, process: target }
+        { origin, process: target, version: options.version }
       );
       expect(
         read.status,
         `the snippet route on Dispatch ${target.toUpperCase()} at ${origin}`
       ).toBe(200);
-      return read.lines;
+      return read;
     })
   );
+}
+
+/** The lines each process at `origin` answers `context` (`privateReads`). */
+async function privateLines(
+  context: BrowserContext,
+  repo: string,
+  commit: string,
+  origin: string = dispatchOrigin()
+) {
+  return (await privateReads(context, repo, commit, { origin })).map((read) => read.lines);
 }
 
 const wanted = ['var line10 = "line 10"', 'var line11 = "line 11"', 'var line12 = "line 12"'];
@@ -276,6 +296,7 @@ test("connect and disconnect do not replace Dispatch sign-in", async ({ page }) 
   const alice = githubUsers.alice;
   const { commit, repo } = await seedPrivateSource([alice], [alice]);
   await projectNaming(repo);
+  await watchSnippetAnswers(page.context());
   const before = (await page.context().cookies(dispatchOrigin())).find(
     (cookie) => cookie.name === "dsession"
   );
@@ -296,9 +317,30 @@ test("connect and disconnect do not replace Dispatch sign-in", async ({ page }) 
     login: verifiedPeople.alice.email,
   });
   expect(await privateLines(page.context(), repo, commit)).toEqual([wanted, wanted]);
+  // Alice's page draws the private preview, with its source.
+  const href = `https://github.com/${repo}/blob/${commit}/${PATH}#L10-L12`;
+  const asked = snippetRequests(page, repo);
+  const drawn = await drawLinks(page, "VAULT", [href]);
+  await expect(drawn.scope.locator("figure[data-github-snippet] pre code")).toHaveText(
+    wanted.join("\n")
+  );
 
-  await githubAction(page, "Disconnect GitHub").click();
-  await expect(githubAction(page, "Connect GitHub")).toBeVisible();
+  // She disconnects in Settings, in a second page of the same browser, which stays open until the
+  // first page has heard of it.
+  const settings = await page.context().newPage();
+  try {
+    await settings.goto("/settings");
+    await githubAction(settings, "Disconnect GitHub").click();
+    await expect(githubAction(settings, "Connect GitHub")).toBeVisible();
+    // The preview already drawn in the first page clears, with no reload, to the plain link.
+    await expect(
+      drawn.scope.locator("figure[data-github-snippet]"),
+      "the drawn preview after the Disconnect"
+    ).toHaveCount(0);
+    await expect(drawn.scope.locator(`a[href="${href}"]`)).toBeVisible();
+  } finally {
+    await settings.close();
+  }
   await expectUnlinked(page.context());
   const signedIn = await page.context().request.get("/auth/whoami");
   expect(signedIn.status(), "Dispatch sign-in after the unlink").toBe(200);
@@ -309,6 +351,22 @@ test("connect and disconnect do not replace Dispatch sign-in", async ({ page }) 
   // No later read uses the ended link, not even an attempt GitHub would refuse.
   const readsBefore = oauth.user_reads.length;
   expect(await privateLines(page.context(), repo, commit)).toEqual([null, null]);
+  // A fresh draw of the link on the same page asks again and draws only the plain link.
+  const readsOfLink = asked.length;
+  const card = await redrawComment(page, drawn);
+  await expect(
+    card.locator("figure[data-github-snippet]"),
+    "the preview drawn again after the Disconnect"
+  ).toHaveCount(0);
+  await expect
+    .poll(() => asked.length, "the page's read of the link after the Disconnect")
+    .toBeGreaterThan(readsOfLink);
+  await snippetAnswersHandled(page);
+  await expect(
+    card.locator("figure[data-github-snippet]"),
+    "the preview once the page handled its answer"
+  ).toHaveCount(0);
+  await expect(card.locator(`a[href="${href}"]`)).toBeVisible();
   expect(
     await userReadsSince(alice.login, readsBefore),
     "user-token requests after the unlink"
@@ -710,24 +768,65 @@ test("a callback carrying another flow's authorization code is refused", async (
   }
 });
 
-/** Every Dispatch answer and address `page` sees from now on, for the token scans. */
-function pageTraffic(page: Page): { readonly urls: string[]; readonly bodies: string[] } {
+/** One Dispatch answer a page got: its address, its status, and its whole text or why the page's
+ *  browser could not give it. */
+type PageAnswer = { readonly url: string; readonly status: number } & (
+  | { readonly text: string }
+  | { readonly unread: string }
+);
+
+/** Every Dispatch address `page` asks from now on, every Dispatch answer it gets, read whole,
+ *  and the Dispatch requests still open, for the token scans. */
+interface PageTraffic {
+  readonly urls: string[];
+  readonly answers: Promise<PageAnswer>[];
+  readonly open: Set<Request>;
+}
+
+function pageTraffic(page: Page): PageTraffic {
   const urls = requestedUrls(page);
-  const bodies: string[] = [];
-  page.on("response", async (response) => {
-    if (new URL(response.url()).origin === dispatchOrigin())
-      bodies.push(await response.text().catch(() => ""));
+  const answers: Promise<PageAnswer>[] = [];
+  const open = new Set<Request>();
+  const ofDispatch = (url: string) => new URL(url).origin === dispatchOrigin();
+  page.on("request", (request) => {
+    if (ofDispatch(request.url())) open.add(request);
   });
-  return { bodies, urls };
+  page.on("requestfinished", (request) => open.delete(request));
+  page.on("requestfailed", (request) => open.delete(request));
+  page.on("response", (response) => {
+    const url = response.url();
+    if (!ofDispatch(url)) return;
+    const status = response.status();
+    answers.push(
+      response.text().then(
+        (text) => ({ status, text, url }),
+        (error: unknown) => ({ status, unread: String(error), url })
+      )
+    );
+  });
+  return { answers, open, urls };
 }
 
 /** Holds every token the fake GitHub has issued to be absent, in every clear or encoded form,
- *  from every stored row, every server log, every Dispatch answer and address `traffic` saw, both
- *  account status reads and `page`'s content. */
+ *  from every stored row, every server log, every Dispatch answer and address `traffic` saw,
+ *  `apiAnswers` (the text of answers a row read through the browser context's own requests), both
+ *  account status reads and `page`'s content. A redirect's body is the one a browser never keeps;
+ *  any other answer it could not read fails the scan, for its text was not scanned. */
 async function expectTokensSealed(
   page: Page,
-  traffic: { readonly urls: string[]; readonly bodies: string[] }
+  traffic: PageTraffic,
+  apiAnswers: readonly string[]
 ) {
+  await expect.poll(() => traffic.open.size, "Dispatch requests of the page still open").toBe(0);
+  const answers = await Promise.all(traffic.answers);
+  expect(
+    answers.flatMap((answer) =>
+      "unread" in answer && (answer.status < 300 || answer.status >= 400)
+        ? [`${answer.status} ${answer.url}: ${answer.unread}`]
+        : []
+    ),
+    "Dispatch answers whose text could not be read"
+  ).toEqual([]);
   const tokens = await issuedGithubTokens();
   expect(
     await tablesHoldingTokens(tokens),
@@ -743,8 +842,12 @@ async function expectTokensSealed(
       "addresses carrying a token"
     ).toEqual([]);
     expect(
-      traffic.bodies.filter((body) => body.includes(token)),
+      answers.flatMap((answer) => ("text" in answer && answer.text.includes(token) ? [answer.url] : [])),
       "Dispatch answers carrying a token"
+    ).toEqual([]);
+    expect(
+      apiAnswers.filter((text) => text.includes(token)),
+      "API answers carrying a token"
     ).toEqual([]);
     expect(
       status.text.includes(token) || statusV2.text.includes(token),
@@ -762,8 +865,16 @@ test("stored tokens are sealed and absent from browser and logs", async ({ page 
   await projectNaming(repo);
   const traffic = pageTraffic(page);
   await linkThroughSettings(page, alice);
-  expect(await privateLines(page.context(), repo, commit)).toEqual([wanted, wanted]);
-  const tokens = await expectTokensSealed(page, traffic);
+  const reads = [
+    ...(await privateReads(page.context(), repo, commit, { version: 1 })),
+    ...(await privateReads(page.context(), repo, commit, { version: 2 })),
+  ];
+  expect(reads.map((read) => read.lines)).toEqual([wanted, wanted, wanted, wanted]);
+  const tokens = await expectTokensSealed(
+    page,
+    traffic,
+    reads.map((read) => read.text)
+  );
   expect(tokens.length, "the tokens GitHub issued the link").toBeGreaterThanOrEqual(2);
   // The link is stored, under Alice's numeric GitHub id.
   expect(await tablesHolding([String(alice.id)]), "tables holding the link").not.toEqual([]);
@@ -786,14 +897,15 @@ test("two replicas rotate one refresh pair", async ({ page }) => {
   await ageGithubState({ expiresInMs: -minutes(1), githubUserId: alice.id, kind: "token" });
   const since = (await fakeGithubOAuth()).user_reads.length;
   const refresh = await holdFakeGithub({ kind: "token_refresh", login: alice.login });
-  const reads = privateLines(page.context(), repo, commit);
+  const held = privateReads(page.context(), repo, commit);
   await expect.poll(() => refresh.arrived(), "the refresh that reached GitHub").toBe(1);
   // While the winner's refresh is held, the other process waits for it rather than spending the
   // same one-use refresh token.
   await page.waitForTimeout(1_000);
   expect(await refresh.arrived(), "refreshes at GitHub while one is held").toBe(1);
   await refresh.release();
-  expect(await reads).toEqual([wanted, wanted]);
+  const heldReads = await held;
+  expect(heldReads.map((read) => read.lines)).toEqual([wanted, wanted]);
   const oauth = await fakeGithubOAuth();
   expect(oauth.counts.token_refresh, "refresh requests GitHub received").toBe(1);
   expect(oauth.refreshes.map((each) => each.outcome)).toEqual(["rotated"]);
@@ -801,7 +913,8 @@ test("two replicas rotate one refresh pair", async ({ page }) => {
   expect(rotated, "the committed successor").toBeGreaterThan(original);
   // Every request either process made for Alice after the expiry used the committed successor:
   // none spent the expired token, refused or not. One shared proof may be all they needed.
-  expect(await privateLines(page.context(), repo, commit)).toEqual([wanted, wanted]);
+  const laterReads = await privateReads(page.context(), repo, commit);
+  expect(laterReads.map((read) => read.lines)).toEqual([wanted, wanted]);
   const after = await userReadsSince(alice.login, since);
   expect(after.length, "requests made for Alice after her token expired").toBeGreaterThan(0);
   expect(
@@ -812,7 +925,11 @@ test("two replicas rotate one refresh pair", async ({ page }) => {
   await expectLinked(page.context(), alice);
   // The pair the refresh issued is sealed and disclosed nowhere, as the first pair is.
   await page.goto("/settings");
-  const tokens = await expectTokensSealed(page, traffic);
+  const tokens = await expectTokensSealed(
+    page,
+    traffic,
+    [...heldReads, ...laterReads].map((read) => read.text)
+  );
   expect(tokens.length, "the tokens of both pairs").toBeGreaterThanOrEqual(4);
 });
 

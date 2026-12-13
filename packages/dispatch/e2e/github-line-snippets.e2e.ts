@@ -38,8 +38,10 @@ import {
   resetProxyRequests,
   type Source,
   seedSources,
+  snippetAnswersHandled,
   snippetUpstreams,
   tenToTwelve,
+  watchSnippetAnswers,
   withReads,
 } from "./github-snippet-sources";
 import { dispatchProcesses, pinnedTo } from "./harness-processes";
@@ -165,6 +167,7 @@ async function checkDrawn(scope: Locator, pinned: string): Promise<void> {
       .toBeGreaterThan(1);
   }
   await expect(scope.locator("figure[data-github-snippet]")).toHaveCount(drawn.length);
+  await snippetAnswersHandled(scope.page());
   // The range past the end and the link inside a sentence stay links, with no error beside them.
   await expect(scope.locator(`a[href="${links.past}"]`)).toHaveCount(1);
   await expect(snippet(scope, links.past)).toHaveCount(0);
@@ -196,14 +199,17 @@ function linkKey(href: string): string {
   return queryKey(decodeURIComponent(url.pathname.split("/blob/")[1] ?? ""), from, to);
 }
 
-/** Every answer the snippet route gives `page` from now on, in the order the page is given each.
- *  Each read goes through the test, which keeps its answer: Chromium keeps no body of a read the
- *  page ends early, so a response listener can lose one. The read carries the page read's headers
- *  and the context's cookies. A read whose page has closed is not an answer. */
-async function snippetAnswers(page: Page): Promise<SnippetAnswer[]> {
+/** Every answer the snippet route gives `page` from now on, of `repo` when one is named, in the
+ *  order the page is given each. Each read goes through the test, which keeps its answer:
+ *  Chromium keeps no body of a read the page ends early, so a response listener can lose one. The
+ *  read carries the page read's headers and the context's cookies. A read whose page has closed
+ *  is not an answer. */
+async function snippetAnswers(page: Page, repo?: string): Promise<SnippetAnswer[]> {
   const answers: SnippetAnswer[] = [];
   await page.route(
-    (url) => /\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet$/.test(url.pathname),
+    (url) =>
+      /\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet$/.test(url.pathname) &&
+      (repo === undefined || url.pathname.endsWith(`/repositories/${repo}/snippet`)),
     async (route) => {
       const request = route.request();
       if (
@@ -321,6 +327,7 @@ async function checkPlainForBob(
   pinned: string
 ): Promise<void> {
   const bob = await asUser(browser, "bob");
+  await watchSnippetAnswers(bob);
   try {
     const page = await bob.newPage();
     const answers = await snippetAnswers(page);
@@ -334,6 +341,7 @@ async function checkPlainForBob(
         "bob's snippet answers, one for each query"
       )
       .toBe(asked.length);
+    await snippetAnswersHandled(page);
     for (const key of asked) {
       for (const answer of answers.filter((each) => each.key === key)) {
         expect(answer.body, `bob's answer for ${key}`).toEqual({ snippet: null });
@@ -354,6 +362,10 @@ async function checkPlainForBob(
     await bob.close();
   }
 }
+
+test.beforeEach(async ({ page }) => {
+  await watchSnippetAnswers(page.context());
+});
 
 for (const surface of ["comment", "ask", "message", "document", "agent"] as const) {
   // SLOW(>=2s): opens one surface as two readers and reads four highlighted snippets.
@@ -487,17 +499,6 @@ async function expectReads(
   ]);
 }
 
-/** Every snippet answer `page` receives for `repo` from now on. */
-function answersFor(page: Page, repo: string): unknown[] {
-  const answers: unknown[] = [];
-  page.on("response", async (response) => {
-    if (new URL(response.url()).pathname.endsWith(`/repositories/${repo}/snippet`)) {
-      answers.push(await response.json().catch(() => null));
-    }
-  });
-  return answers;
-}
-
 // SLOW(>=2s): draws a branch and a commit link, opens each header, reads both API versions.
 test("header and source link at a branch and commit", async ({ page }) => {
   const [first, second] = await seedSources([
@@ -592,6 +593,7 @@ test("one line and inline sentence", async ({ page }) => {
   const sentence = scope.locator("p", { hasText: "inside a sentence" });
   await expect(sentence.locator("a")).toHaveAttribute("href", inline);
   await expect(sentence).toContainText("The parser starts at");
+  await snippetAnswersHandled(page);
   await expect(snippet(scope, inline)).toHaveCount(0);
   await expect(scope.getByRole("alert")).toHaveCount(0);
   for (const version of [1, 2] as const) {
@@ -619,6 +621,7 @@ test("public project filter", async ({ page }) => {
   await projectNaming(second.repo, "alice");
   const talk = await talkProject();
   const bob = await readerBrowser(page, verifiedPeople.bob);
+  await watchSnippetAnswers(bob);
   try {
     for (const [source, version] of [
       [first, 1],
@@ -639,11 +642,15 @@ test("public project filter", async ({ page }) => {
       tenToTwelve.join("\n")
     );
     const opened = await bob.newPage();
-    const answers = answersFor(opened, first.repo);
+    const answers = await snippetAnswers(opened, first.repo);
     await opened.goto(`${dispatchOrigin()}/issues/${written.issue}/conversation`);
     const scope = await expandedComment(opened, written.comment);
     await expect.poll(() => answers.length, "bob's snippet answers").toBeGreaterThan(0);
-    expect(answers, "every answer bob's page read").toEqual(answers.map(() => ({ snippet: null })));
+    await snippetAnswersHandled(opened);
+    expect(
+      answers.map((answer) => answer.body),
+      "every answer bob's page read"
+    ).toEqual(answers.map(() => ({ snippet: null })));
     await expect(scope.locator(`a[href="${href}"]`)).toBeVisible();
     await expect(scope.locator("figure[data-github-snippet]")).toHaveCount(0);
   } finally {
@@ -681,6 +688,7 @@ test("private and internal reader authority", async ({ page }) => {
   ]);
   await linkThroughSettings(page, githubUsers.alice);
   const bob = await readerBrowser(page, verifiedPeople.bob, githubUsers.bob);
+  await watchSnippetAnswers(bob);
   try {
     for (const [source, version] of [
       [privateV1, 1],
@@ -706,6 +714,7 @@ test("private and internal reader authority", async ({ page }) => {
       const drawnInternal = snippet(aliceScope, internalHref);
       await expect(drawnInternal, `alice's ${surface}, INTERNAL`).toHaveCount(1);
       await expect(drawnInternal.locator("pre code")).toHaveText(tenToTwelve.join("\n"));
+      await snippetAnswersHandled(page);
       await expect(snippet(aliceScope, sentence)).toHaveCount(0);
       const bobPage = await bob.newPage();
       const answers = await snippetAnswers(bobPage);
@@ -722,6 +731,7 @@ test("private and internal reader authority", async ({ page }) => {
           `bob's ${surface} snippet answers, one for each PRIVATE and INTERNAL query`
         )
         .toBe(asked.length);
+      await snippetAnswersHandled(bobPage);
       for (const key of asked) {
         for (const answer of answers.filter((each) => each.key === key)) {
           expect(answer.body, `bob's ${surface} answer for ${key}`).toEqual({ snippet: null });
@@ -968,9 +978,10 @@ test("missing visibility grants nothing", async ({ page }) => {
   }
   const first = sources[0];
   if (first === undefined) throw new Error("two sources");
-  const answers = answersFor(page, first.repo);
+  const answers = await snippetAnswers(page, first.repo);
   const { scope } = await drawLinks(page, projects[0] ?? "", [linkTo(first)], 0);
   await expect.poll(() => answers.length, "the page's snippet answer").toBeGreaterThan(0);
+  await snippetAnswersHandled(page);
   await expect(scope.locator(`a[href="${linkTo(first)}"]`)).toBeVisible();
   await expect(scope.locator("figure[data-github-snippet]")).toHaveCount(0);
 });
@@ -1013,7 +1024,7 @@ test("unreadable oversized and out-of-range files stay links", async ({ page }) 
     },
     { from: 25, href: linkTo(source, source.commit, "L25-L40"), path: source.paths[0], to: 40 },
   ];
-  const answers = answersFor(page, source.repo);
+  const answers = await snippetAnswers(page, source.repo);
   const { scope } = await drawLinks(
     page,
     project,
@@ -1023,6 +1034,7 @@ test("unreadable oversized and out-of-range files stay links", async ({ page }) 
   await expect
     .poll(() => answers.length, "the page's snippet answers")
     .toBeGreaterThanOrEqual(links.length);
+  await snippetAnswersHandled(page);
   for (const { href } of links) await expect(scope.locator(`a[href="${href}"]`)).toBeVisible();
   await expect(scope.locator("figure[data-github-snippet]")).toHaveCount(0);
   await expect(page.getByRole("alert")).toHaveCount(0);

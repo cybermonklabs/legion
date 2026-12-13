@@ -5,7 +5,7 @@
  *  another API version made answers it; and the reads those rows make of them through the snippet
  *  route of each process and through a drawn page. */
 import { createHash, randomBytes } from "node:crypto";
-import type { BrowserContext, Page } from "@playwright/test";
+import type { BrowserContext, Locator, Page } from "@playwright/test";
 
 import { createComment, createIssue, createProject, putProjectDefaultRepository } from "./api";
 import {
@@ -19,6 +19,7 @@ import { linkThroughSettings, readSnippet, type SnippetRead } from "./github-acc
 import { type DispatchProcess, dispatchProcesses } from "./harness-processes";
 import { sql } from "./psql";
 import { expandedComment } from "./reference-surfaces";
+import { navigateInApp } from "./sends";
 import { expect } from "./test";
 import { dispatchOrigin, signInVerified, type VerifiedPerson } from "./verified-identity";
 
@@ -277,4 +278,113 @@ export async function watchDrawnSnippets(page: Page): Promise<() => Promise<stri
     page.evaluate(() => [
       ...((window as unknown as { __drawnSnippets?: string[] }).__drawnSnippets ?? []),
     ]);
+}
+
+/** Every snippet request `page` sends for `repo` from now on: the blobs and ranges it asked. */
+export function snippetRequests(page: Page, repo: string): string[] {
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith(`/repositories/${repo}/snippet`)) asked.push(url.search);
+  });
+  return asked;
+}
+
+/** Leaves `drawn`'s conversation for Settings and comes back, then expands its comment's card: a
+ *  new mount of the card's links. Until Settings is drawn, the conversation can stay in the page,
+ *  hidden under a loading page with what it drew before; once it has gone, it comes back with
+ *  every card collapsed, and a collapsed card's preview asks for no snippet. */
+export async function redrawComment(
+  page: Page,
+  drawn: { readonly comment: string; readonly issue: string }
+): Promise<Locator> {
+  await navigateInApp(page, "/settings");
+  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  await expect(page.locator("figure[data-github-snippet]")).toHaveCount(0);
+  await navigateInApp(page, `/issues/${drawn.issue}/conversation`);
+  return expandedComment(page, drawn.comment);
+}
+
+/** The record `snippetAnswersHandled` reads, kept by each page of `context` from its next
+ *  navigation on, before the page's own scripts run. A wrapper of `fetch` counts each snippet
+ *  read as it starts and as it settles, and names a successful read in a header of its answer:
+ *  the client reads a copy of the response, with its headers and an empty `url` (`watchBody`,
+ *  web/src/api/client.ts). A wrapper of `Response.json` counts an answer that names a read once
+ *  a task queued as its JSON is read has run. */
+export async function watchSnippetAnswers(context: BrowserContext): Promise<void> {
+  await context.addInitScript(() => {
+    const answers = { handled: 0, received: 0, settled: 0, started: 0 };
+    (window as unknown as { __snippetAnswers: typeof answers }).__snippetAnswers = answers;
+    const snippetRoute = /^\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet$/;
+    const readHeader = "x-e2e-snippet-read";
+    const fetch = window.fetch;
+    const watched = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { pathname } = new URL(
+        input instanceof Request ? input.url : String(input),
+        location.href
+      );
+      if (!snippetRoute.test(pathname)) return fetch(input, init);
+      answers.started += 1;
+      let response: Response;
+      try {
+        response = await fetch(input, init);
+      } finally {
+        answers.settled += 1;
+      }
+      if (!response.ok) return response;
+      answers.received += 1;
+      const headers = new Headers(response.headers);
+      headers.set(readHeader, pathname);
+      return new Response(response.body, {
+        headers,
+        status: response.status,
+        statusText: response.statusText,
+      });
+    };
+    window.fetch = watched as typeof window.fetch;
+    const json = Response.prototype.json;
+    Response.prototype.json = function (this: Response) {
+      const body = json.call(this);
+      if (this.headers.has(readHeader)) {
+        body.then(
+          () => {
+            const { port1, port2 } = new MessageChannel();
+            port1.onmessage = () => {
+              answers.handled += 1;
+              port1.close();
+            };
+            port2.postMessage(null);
+          },
+          () => {}
+        );
+      }
+      return body;
+    };
+  });
+}
+
+/** Waits until every snippet read `page` started has settled and the page has handled every
+ *  answer it received (`watchSnippetAnswers`). The page handles an answer in microtasks alone,
+ *  which all run before the task that counts it, so by then the page has drawn, or left plain,
+ *  what each answer names. Call it once the reads it waits for have started. */
+export async function snippetAnswersHandled(page: Page): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const { handled, received, settled, started } = (
+            window as unknown as {
+              __snippetAnswers: {
+                handled: number;
+                received: number;
+                settled: number;
+                started: number;
+              };
+            }
+          ).__snippetAnswers;
+          return settled === started && handled >= received;
+        }),
+      "every snippet read of the page settled and each answer handled"
+    )
+    .toBe(true);
 }

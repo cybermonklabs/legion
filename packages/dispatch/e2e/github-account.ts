@@ -432,15 +432,17 @@ export async function readSnippet(
   return snippetReadOf(response, started);
 }
 
-/** One answer of the snippet route: its status, its lines (null where it drew none), and the
- *  headers real Dispatch writes on both versions — `Cache-Control: private, no-store`, the
- *  repository's numeric id in X-Dispatch-Snippet-Repository-ID and the rounded-down remaining
- *  authority in X-Dispatch-Snippet-Validity-Ms — with the moment its request started. */
+/** One answer of the snippet route: its status, its lines (null where it drew none), its whole
+ *  text, and the headers real Dispatch writes on both versions — `Cache-Control: private,
+ *  no-store`, the repository's numeric id in X-Dispatch-Snippet-Repository-ID and the
+ *  rounded-down remaining authority in X-Dispatch-Snippet-Validity-Ms — with the moment its
+ *  request started. */
 export interface SnippetRead {
   readonly status: number;
   readonly lines: readonly string[] | null;
   /** The commit the lines were read at: the link's own, or the one its branch named. */
   readonly commit: string | null;
+  readonly text: string;
   readonly cacheControl: string | null;
   readonly repositoryId: string | null;
   readonly validityMs: number | null;
@@ -448,7 +450,8 @@ export interface SnippetRead {
 }
 
 async function snippetReadOf(response: APIResponse, startedAt: number): Promise<SnippetRead> {
-  const body = (await response.json().catch(() => null)) as {
+  const text = await response.text();
+  const body = jsonOrNull(text) as {
     snippet?: { commit?: string; lines?: string[] | null } | null;
   } | null;
   const headers = response.headers();
@@ -460,8 +463,17 @@ async function snippetReadOf(response: APIResponse, startedAt: number): Promise<
     repositoryId: headers["x-dispatch-snippet-repository-id"] ?? null,
     startedAt,
     status: response.status(),
+    text,
     validityMs: validity === undefined || !/^\d+$/.test(validity) ? null : Number(validity),
   };
+}
+
+function jsonOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 /** The tables of the public schema whose rows, read as text, hold any of `values` as written: a

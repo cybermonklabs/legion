@@ -7,7 +7,7 @@
  *  which reach Postgres through the notification relay (e2e/pg-notify-relay.ts) */
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { BrowserContext, Locator, Page, Route } from "@playwright/test";
+import type { BrowserContext, Page, Route } from "@playwright/test";
 
 import {
   changeFakeGithubUser,
@@ -61,19 +61,22 @@ import {
   projectNaming,
   readerBrowser,
   readThroughBoth,
+  redrawComment,
   resetProxyRequests,
   type Source,
   seedSources,
+  snippetAnswersHandled,
+  snippetRequests,
   snippetUpstreams,
   tenToTwelve,
   twentyLinks,
   watchDrawnSnippets,
+  watchSnippetAnswers,
   withReads,
 } from "./github-snippet-sources";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { expandedComment } from "./reference-surfaces";
-import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
 import { dispatchOrigin, verifiedPeople } from "./verified-identity";
 
@@ -652,106 +655,6 @@ test("private proof expires at one hour or earlier token expiry", async ({ page 
   }
 });
 
-/** Every snippet request `page` sends for `repo` from now on: the blobs and ranges it asked. */
-function snippetRequests(page: Page, repo: string): string[] {
-  const asked: string[] = [];
-  page.on("request", (request) => {
-    const url = new URL(request.url());
-    if (url.pathname.endsWith(`/repositories/${repo}/snippet`)) asked.push(url.search);
-  });
-  return asked;
-}
-
-/** Leaves `drawn`'s conversation for Settings and comes back, then expands its comment's card: a
- *  new mount of the card's links. Until Settings is drawn, the conversation can stay in the page,
- *  hidden under a loading page with what it drew before; once it has gone, it comes back with
- *  every card collapsed, and a collapsed card's preview asks for no snippet. */
-async function redrawComment(
-  page: Page,
-  drawn: { readonly comment: string; readonly issue: string }
-): Promise<Locator> {
-  await navigateInApp(page, "/settings");
-  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-  await expect(page.locator("figure[data-github-snippet]")).toHaveCount(0);
-  await navigateInApp(page, `/issues/${drawn.issue}/conversation`);
-  return expandedComment(page, drawn.comment);
-}
-
-/** From `page`'s next navigation on, a waiter for the page to have handled the answers of `repo`:
- *  at least `count` of them, and every snippet answer the page received. A wrapper of `fetch`,
- *  installed before the page's scripts, notes each successful snippet read as its answer arrives
- *  and names the read in a header of the answer: the client reads a copy of the response, with
- *  its headers and an empty `url` (`watchBody`, web/src/api/client.ts). A wrapper of
- *  `Response.json` counts an answer that names a read once a task queued as its JSON is read has
- *  run. The page handles an answer in microtasks alone, which all run before that task, so the
- *  waiter is done once the page has drawn, or left plain, what each answer names. */
-async function watchHandledSnippetAnswers(
-  page: Page
-): Promise<(repo: string, count: number) => Promise<void>> {
-  await page.addInitScript(() => {
-    const answers = { handled: [] as string[], received: [] as string[] };
-    (window as unknown as { __snippetAnswers: typeof answers }).__snippetAnswers = answers;
-    const snippetRoute = /^\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet$/;
-    const readHeader = "x-e2e-snippet-read";
-    const fetch = window.fetch;
-    window.fetch = async (input, init) => {
-      const response = await fetch(input, init);
-      const { pathname } = new URL(
-        input instanceof Request ? input.url : String(input),
-        location.href
-      );
-      if (!snippetRoute.test(pathname) || !response.ok) return response;
-      answers.received.push(pathname);
-      const headers = new Headers(response.headers);
-      headers.set(readHeader, pathname);
-      return new Response(response.body, {
-        headers,
-        status: response.status,
-        statusText: response.statusText,
-      });
-    };
-    const json = Response.prototype.json;
-    Response.prototype.json = function (this: Response) {
-      const read = this.headers.get(readHeader);
-      const body = json.call(this);
-      if (read !== null) {
-        body.then(
-          () => {
-            const { port1, port2 } = new MessageChannel();
-            port1.onmessage = () => {
-              answers.handled.push(read);
-              port1.close();
-            };
-            port2.postMessage(null);
-          },
-          () => {}
-        );
-      }
-      return body;
-    };
-  });
-  return async (repo, count) => {
-    await expect
-      .poll(
-        () =>
-          page.evaluate(
-            ([repo, count]) => {
-              const { handled, received } = (
-                window as unknown as {
-                  __snippetAnswers: { handled: string[]; received: string[] };
-                }
-              ).__snippetAnswers;
-              const ofRepo = handled.filter((path) => path.endsWith(`/${repo}/snippet`));
-              return ofRepo.length >= count && handled.length >= received.length;
-            },
-            [repo, count] as const
-          ),
-        `the page's handling of ${count} answers of ${repo}, and of every snippet answer it received`
-      )
-      .toBe(true);
-  };
-}
-
 // SLOW(>=2s): reads aged decisions and proofs, then draws each version's 23-hour-old decision on a page clock.
 test("browser gets only remaining lifetime", async ({ page }) => {
   const alice = githubUsers.alice;
@@ -937,7 +840,7 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
     };
   });
   const drawnSnippets = await watchDrawnSnippets(page);
-  const answersHandled = await watchHandledSnippetAnswers(page);
+  await watchSnippetAnswers(page.context());
 
   for (const { bare, projects: own, version } of cases) {
     await test.step(`an answer with no validity through /api/v${version}`, async () => {
@@ -1004,7 +907,7 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       expect(interval ?? 0).toBeLessThanOrEqual(seconds(2));
       // The answer arrived past its interval: once the page has handled it, the first draw keeps
       // the link plain, with no source, and the observer saw no figure of it at any moment.
-      await answersHandled(late.repo, asked.length);
+      await snippetAnswersHandled(page);
       await expect(drawn.scope.locator(`a[href="${href}"]`)).toBeVisible();
       await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
       expect(await drawnSnippets(), "snippets the page drew at any moment").not.toContain(href);
@@ -1082,7 +985,7 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       // The route holds only the read it gated: the reads the navigations below start go to the
       // server, and none is left in a handler when the test ends.
       await page.unroute(inFlightRoute);
-      await answersHandled(inFlight.repo, inFlightReads.length);
+      await snippetAnswersHandled(page);
       // Neither the answer the page retained nor the one that arrived after the change draws.
       await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
       for (const href of [retainedHref, inFlightHref])
@@ -1095,7 +998,7 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       await expect
         .poll(() => asked.length, "reads of the retained link after the change")
         .toBeGreaterThan(0);
-      await answersHandled(retained.repo, retainedReads.length);
+      await snippetAnswersHandled(page);
       await expect(card.locator("figure[data-github-snippet]")).toHaveCount(0);
       await expectForwardedThrough(retained.repo, version, retainedReads.length);
       await expectForwardedThrough(inFlight.repo, version, inFlightReads.length);
