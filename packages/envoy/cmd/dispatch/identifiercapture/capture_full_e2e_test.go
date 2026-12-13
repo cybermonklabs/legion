@@ -36,9 +36,9 @@ func qForms() []valueForm {
 	return append(sForms(), valueForm{"backslash-lone-cr", "\\\r", "a literal backslash then a lone CR inside the value, which %q writes as \\\\\\r"})
 }
 
-// slugForms are the forms of a value whose slug a template reads: a literal r is a slug letter, so
-// the backslash-r form gives another slug and reaches another answer.
-func slugForms() []valueForm {
+// crForms are the forms that hold a CR. A template whose check reads the value's slug answers only
+// these (a literal r is a slug letter), and so does one whose check takes a backslash in the value.
+func crForms() []valueForm {
 	forms := []valueForm{}
 	for _, form := range qForms() {
 		if form.name != "backslash-r" {
@@ -140,10 +140,10 @@ func (r *rig) captureFull() {
 func (r *rig) recordNotCaptured() {
 	r.notCaptured("stored-refusal-T3", "T3 (`%s is already linked from another issue`) is answered only when another issue's insert of the same URL commits between this patch's read and its insert: a race; the API row seeds its stored answer")
 	r.notCaptured("stored-refusal-T28-artifacts-go-276", "T28's artifacts.go:276 form is written fresh by the recovery replay of a keyed upload and is never stored under a key")
-	r.notCaptured("stored-refusal-T30", "T30 CLAIM_CONTENDED is answered only when the claim's holder changes twice while one request runs: a race; the API row seeds its stored answer")
+	r.notCaptured("stored-refusal-T30", "deferred to the native/race capture (the plan's approved-packet additions: a W/B stored CLAIM_CONTENDED with a lone-CR holder ID): CLAIM_CONTENDED is answered only when the claim's holder changes twice while one request runs, a race this sequential capture does not drive")
 	r.notCaptured("stored-refusal-T32", "T32 ANSWERED_ASK_KEPT names an ask or block address, a stored slug or an agent document's session id, and no current writer makes such an address with a lone CR; the API row seeds its stored answer")
 	r.notCaptured("stored-refusal-T38", "T38 (`Dispatch cannot read %s version %d of %s`) needs an approved version the form's parser refuses (specform.UnreadableError); every version the warning build writes parses, and no seed here writes markdown outside the Proof schema")
-	r.notCaptured("stored-refusal-T49", "T49 NOT_REMOVABLE names the session's registered listener topic, which only a native listener holds; the native-listener capture block seeds it with a verified Dispatch identity")
+	r.notCaptured("stored-refusal-T49", "deferred to the native-listener capture (the plan's approved-packet additions: NOT_REMOVABLE with the registered notifications.dispatch.>.<lone-CR-token> topic): the topic is held by a native listener with a verified Dispatch identity, which this capture's registry stand-in is not")
 	r.notCaptured("stored-refusal-T7-s1-retired-name", "T7's stored slot is a retired decisions document's name, which no warning-build writer makes (decisionsAreNodes refuses the upload), and retiredDocumentRefusal prints the write's name or the ASCII slug")
 	for _, id := range []string{"T7", "T10", "T11", "T13"} {
 		r.notCaptured("stored-refusal-"+id+"-r1-backslash-r", id+" is answered only for a name whose slug is a decisions or role document's slug; a literal r is a slug letter, so the backslash-r form gives another slug and no such refusal")
@@ -577,7 +577,7 @@ func (r *rig) captureUploadNames() {
 				merge(notes("slot 1 %s (the retired document's stored name)", form, "POST /api/v1/issues/{key}/artifacts"), map[string]any{"seed": "direct insert into artifact_retirements; the warning build retires a document only through a premortem conversion"}))
 		})
 	}
-	for _, form := range slugForms() {
+	for _, form := range crForms() {
 		r.run("T7/r1-name-"+form.name, func() {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			r.keyed("T7", "r1-name-"+form.name, "DECISIONS_ARE_NODES", r.uploadJSON(owner, map[string]any{"name": within("decisions", form, ".md"), "content": "# Decisions\n", "actor": actor}),
@@ -627,7 +627,7 @@ func (r *rig) captureRenames() {
 				notes("slot 2 %s (the picture's stored name)", form, "PATCH /api/v1/artifacts/{id}"))
 		})
 	}
-	for _, form := range slugForms() {
+	for _, form := range crForms() {
 		r.run("T13/r1-name-"+form.name, func() {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
 			document := r.document(owner, "capture-t13.md", "# T13\n")
@@ -637,11 +637,15 @@ func (r *rig) captureRenames() {
 	}
 }
 
+// captureT14 captures T14 from PUT /api/v2/settings/delivery under a key. The warning build does
+// not store it: the route is a row of the INFRA-979 tree (OfINFRA979), which keyedMethod does not
+// key, so the answer echoes no key and its repeat runs again. Both answers are kept as that
+// evidence, named unstored rather than stored and replayed.
 func (r *rig) captureT14() {
 	for _, form := range qForms() {
 		r.run("T14/r1-job-name-"+form.name, func() {
 			name := within("capture-deploy", form, "job")
-			r.keyed("T14", "r1-job-name-"+form.name, "DELIVERY_SETTINGS_INPUT", exchange{
+			r.unstored("T14", "r1-job-name-"+form.name, "DELIVERY_SETTINGS_INPUT", exchange{
 				method: http.MethodPut, path: "/api/v2/settings/delivery", credential: "person",
 				body: jsonBody(r.t, map[string]any{
 					"deploy_repo": "acme/widgets", "deploy_workflow_path": ".github/workflows/deploy.yaml",
@@ -650,6 +654,26 @@ func (r *rig) captureT14() {
 				}),
 			}, notes("%q (request production job name, trimmed)", form, "PUT /api/v2/settings/delivery"))
 		})
+	}
+	r.notCaptured("stored-refusal-T14", "the warning build stores no T14 answer: PUT /api/v2/settings/delivery is OfINFRA979, so keyedMethod (request_keys.go:349, reading v2Bound, decode_v2.go:294-308) keys it on neither version, and the template table's `v2 only` does not hold; unstored-refusal-T14-* and unstored-repeat-T14-* hold the two unkeyed answers")
+}
+
+// unstored sends e twice under one key where the warning build keys no answer, and records both as
+// unstored-refusal-<id>-<variant> and unstored-repeat-<id>-<variant>. It fails unless each is the
+// refusal want names with no key echoed and no replay header.
+func (r *rig) unstored(id, variant, want string, e exchange, notes map[string]any) {
+	r.t.Helper()
+	r.counter++
+	e.key = fmt.Sprintf("l3242-%s-%d-%s", strings.ToLower(id), r.counter, randomHex(r.t, 6))
+	first, repeat := "unstored-refusal-"+id+"-"+variant, "unstored-repeat-"+id+"-"+variant
+	requestFile := "requests/" + first + ".request"
+	notes = merge(notes, map[string]any{"template": id, "variant": variant, "expected_code": want, "stored_under_key": false})
+	for _, name := range []string{first, repeat} {
+		a, command, substitutions := r.send(apiFixtures, name, requestFile, e)
+		r.record(apiFixtures, name, command, requestFile, e, a, substitutions, notes)
+		if code, _ := shape(a.status, a.header, a.body)["code"].(string); code != want || a.header.Get("Idempotency-Key") != "" || a.header.Get("Idempotency-Replayed") != "" {
+			r.t.Errorf("%s answered %d %s with key echo %q and replay %q, want the unkeyed refusal %s", name, a.status, code, a.header.Get("Idempotency-Key"), a.header.Get("Idempotency-Replayed"), want)
+		}
 	}
 }
 
@@ -745,11 +769,12 @@ func (r *rig) captureReviews() {
 			created := decode[createdIssue](r.t, r.seed(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.newProject(), "title": "Capture T25", "spec": "A spec\n", "force": true}, http.StatusCreated))
 			owner := "/api/v1/issues/" + created.Key
 			blank := decode[uploaded](r.t, r.seed(http.MethodPost, owner+"/artifacts", map[string]any{"name": within("capture-t25", form, "blank.md")}, http.StatusCreated))
+			r.exec(`delete from artifact_versions where artifact_id = $1::uuid`, blank.Artifact.ID)
 			r.exec(`update artifacts set slug = 'verification-md', role = 'verification' where id = $1::uuid`, blank.Artifact.ID)
 			r.keyed("T25", "s1-name-"+form.name, "NO_VERSION", exchange{
 				method: http.MethodPost, path: "/api/v1/artifacts/" + created.PrimaryArtifactID + "/approval-requests", credential: "agent",
 				body: jsonBody(r.t, map[string]any{"include_verification": true, "actor": agentActor("capture-requester-session")}),
-			}, merge(notes("%s (the Verification document's stored name)", form, "POST /api/v1/artifacts/{id}/approval-requests"), map[string]any{"seed": "a blank create through the warning build, then a direct update of its slug and role to the Verification document's: no writer makes a Verification document with no version"}))
+			}, merge(notes("%s (the Verification document's stored name)", form, "POST /api/v1/artifacts/{id}/approval-requests"), map[string]any{"seed": "a blank create through the warning build (which writes an empty version 1), then a direct delete of its versions and update of its slug and role to the Verification document's: no writer makes a Verification document with no version"}))
 		})
 		r.run("T26/s1-s4-name-"+form.name, func() {
 			owner := "/api/v1/issues/" + r.newIssue(nil)
@@ -771,7 +796,7 @@ func (r *rig) captureT27() {
 			blockID := r.firstBlock(document.Artifact.ID)
 			r.keyed("T27", "s2-name-"+form.name, "TARGET_NOT_FOUND", exchange{
 				method: http.MethodPost, path: "/api/v1/artifacts/" + document.Artifact.ID + "/blocks/" + blockID + "/keep", credential: "person",
-				body: jsonBody(r.t, map[string]any{}),
+				body: jsonBody(r.t, map[string]any{"text_sha256": strings.Repeat("0", 64)}),
 			}, notes("slot 2 %s (the document's stored name)", form, "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep"))
 		})
 	}
@@ -816,7 +841,7 @@ func (r *rig) captureT29() {
 }
 
 func (r *rig) captureT31() {
-	for _, form := range qForms() {
+	for _, form := range crForms() {
 		r.run("T31/r1-path-session-"+form.name, func() {
 			r.keyed("T31", "r1-path-session-"+form.name, "INVALID_SESSION_ID", exchange{
 				method: http.MethodPost, path: "/api/v1/agents/" + pathValue(within("capture-agent", form, "session")) + "/artifacts", credential: "person",
@@ -824,6 +849,7 @@ func (r *rig) captureT31() {
 			}, notes("%q (the request path's session_id)", form, "POST /api/v1/agents/{session_id}/artifacts"))
 		})
 	}
+	r.notCaptured("stored-refusal-T31-r1-path-session-backslash-r", "text.IsSessionID takes a backslash, so the warning build reads a path session holding a literal backslash and r as a session id and goes on (here ACTOR_KIND for the body) rather than INVALID_SESSION_ID")
 }
 
 func (r *rig) edits(key, slug string) exchange {
@@ -1011,7 +1037,7 @@ func (r *rig) captureMarks() {
 // issue's project's Legion daemon, as a daemon's writes are made with
 // DISPATCH_LEGION_STATUS_SCOPE off.
 func (r *rig) captureDaemonWrites() {
-	for _, form := range qForms() {
+	for _, form := range crForms() {
 		r.run("T45/r1-session-"+form.name, func() {
 			key := r.newIssue(nil)
 			daemon := agentActor("legion-daemon:" + strings.Split(key, "-")[0])
@@ -1024,6 +1050,7 @@ func (r *rig) captureDaemonWrites() {
 			}, notes("%q (the request's session)", form, "PUT /api/v2/issues/{key}/steps/{id}"))
 		})
 	}
+	r.notCaptured("stored-refusal-T45-r1-session-backslash-r", "the step's agent text rule (printable ASCII with no space) takes a backslash, so the warning build stores a session holding a literal backslash and r (200) rather than STEP_INPUT")
 	for _, form := range sForms() {
 		r.run("T46/r1-role-"+form.name, func() {
 			key := r.newIssue(nil)
