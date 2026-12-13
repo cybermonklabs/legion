@@ -19,15 +19,15 @@ Use `merge-bot-check --help` to list the checks. Use
 `merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.
 Both help forms accept `-h` and exit successfully without reading an API.
 
-- `staging` checks a push run's SHA, two-level staging ref, complete configuration
-  plan, job set, shared-cache reads and native Bazel writes. It reads attempt 1 only.
-  The run and every required job must complete successfully. Each Bazel job supplies
-  its own log and canonical invocation options from its attempt-1 result artifact.
-  Artifact names use CI's job and matrix entry. Lint requires exactly one plan entry
-  and reads `bazel-results-lint-<entry>-1`.
-  The invocation must name a remote cache and enable `--remote_upload_local_results`.
-  Disabled cache reads or test-result reuse fail the check. Unreadable logs or
-  invocation evidence give UNKNOWN. It reads no other workflow's cache evidence.
+- `staging` checks a push run's SHA, two-level staging ref, selection, job set,
+  shared-cache reads and native Bazel writes. It reads attempt 1 only. The run,
+  the staging gates, every selected leg and the native jobs must pass. Each
+  non-empty leg supplies its log and `bazel-bep-<job>-<leg>` archive.
+  The archive's `attempt.json` must identify the same run, attempt, job, leg,
+  check run and head; the checker reads invocation options only from
+  `ordinary/bep.json`. Each invocation must name a remote cache and enable
+  `--remote_upload_local_results`. Disabled cache reads or test-result reuse
+  fail the check. Unreadable or replaced evidence gives UNKNOWN.
   Recorded cache endpoints retain only scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
 - `required-set` compares ruleset 12331919 with exactly `pr-title`,
