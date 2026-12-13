@@ -73,12 +73,17 @@ func TestAReadLeavesVerdictRunsAndTheVerdictAppsSuiteOutOfTheRecord(t *testing.T
 // Apps 900 and 901 are left out, while every check run of theirs, the merge window's
 // `merge-window` among them, is recorded. Once the head has settled on App 900's merge-window run,
 // a pass that reads App 900's completed suite changes nothing and publishes no second settlement,
-// which a pass that recorded the suite would do: the change re-arms the settled record.
+// which a pass that recorded the suite would do: the change re-arms the settled record. App 900 is
+// the merge window's App here (windowHarness), given only to the listener's store: the listener's
+// webhook first writes App 900's merge-window run marked as the window's own, and the pass's
+// writer, which sets no mark, keeps the one stored, so its read of the run the webhook wrote
+// changes nothing. The first subtest's pass reads its merge-window run with no webhook before it,
+// so that run is recorded ordinary.
 func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 	t.Parallel()
 	t.Run("the pass records Actions' and unnamed suites and every run", func(t *testing.T) {
 		t.Parallel()
-		h := newHarness(t, "")
+		h := windowHarness(t, "900")
 		h.listHead()
 		h.github.setCheckRuns(gitHubRepository, headSHA,
 			checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z"),
@@ -108,7 +113,7 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 	})
 	t.Run("a pass over the window App's suite after its run settled publishes nothing", func(t *testing.T) {
 		t.Parallel()
-		h := newHarness(t, "")
+		h := windowHarness(t, "900")
 		h.listHead()
 		run := checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z")
 		suite := checkSuite(800, "completed", "success", actionsApp, "2026-11-29T03:01:05Z")
@@ -156,6 +161,17 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 			t.Fatalf("the record holds the window App's suite: %+v", state.Suites)
 		}
 	})
+}
+
+// windowHarness is newHarness with app as the merge window's App (harness.mergeWindowApp), which
+// startListener gives only to the listener's store: the listener first marks a window run, and a
+// writer the reconciler binds keeps a mark the listener stored but never sets one.
+func windowHarness(t *testing.T, app string) *harness {
+	t.Helper()
+	h := newHarnessBeforeTheListener(t, "")
+	h.mergeWindowApp = app
+	h.startListener()
+	return h
 }
 
 func TestOnlyTheVerdictAppsVerdictIsRecorded(t *testing.T) {

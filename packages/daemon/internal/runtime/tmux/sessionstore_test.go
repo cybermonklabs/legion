@@ -34,6 +34,7 @@ func TestAResumeUnderASessionDatabaseIsHeldToTheSessionTable(t *testing.T) {
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
 		Executable: func() (string, error) { return "/opt/legion", nil }, SessionDSNFile: dsnFile,
+		TmuxPath: filepath.Join(bin, "tmux"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -185,6 +186,7 @@ func TestAResumeWhoseSessionDatabaseDoesNotAnswerFails(t *testing.T) {
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
 		Executable: func() (string, error) { return "/opt/legion", nil }, SessionDSNFile: dsnFile,
+		TmuxPath: filepath.Join(bin, "tmux"),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -60,47 +62,46 @@ func (r *Runtime) inSessionTable(ctx context.Context, session string, read func(
 	return read(ctx, conn)
 }
 
-// recordedSession is where the session a resume names is, "" when it is nowhere, with the folders
-// searched for it and what the search skipped. Under a session database an Oh My Pi session is a
-// row of the session table rather than a file (sessionInDatabase), so the row is the whole search:
-// the session is at its recorded path or nowhere, and no folder is searched or skipped. Every
-// other session is searched for as a file (sessionFileOf).
-func (r *Runtime) recordedSession(ctx context.Context, file string, backend runtime.Backend, sessionsDir func() (string, error)) (found string, searched, skipped []string, err error) {
-	if !r.sessionInDatabase(backend) {
-		return sessionFileOf(file, sessionsDir)
-	}
-	written, err := r.sessionWritten(ctx, file)
-	if err != nil || !written {
-		return "", nil, nil, err
-	}
-	return file, nil, nil, nil
-}
-
-// sessionOfID is where the session a resume names by its id alone is (runtime.SpawnSpec's
-// ResumeSession), with what the search skipped. Under a session database an Oh My Pi session is a
-// row of the session table (sessionInDatabase), so the newest row of the id is the whole search
-// (sessionByID): found is the path its file would have had, and no folder is searched or
-// skipped. Every other session is the newest file of the id one folder below the pane's sessions
-// directory, which sessionsDir resolves (sessionFileByID). A session the store holds nowhere is an
-// error wrapping runtime.ErrSessionFileMissing, in the store's own sentence; any other error is a
-// look-up that could not say, and wraps no runtime.ErrSessionFileMissing.
-func (r *Runtime) sessionOfID(ctx context.Context, id string, backend runtime.Backend, sessionsDir func() (string, error)) (found string, skipped []string, err error) {
+// resumedRow is the session a resume of spec continues under a session database
+// (sessionInDatabase), where an Oh My Pi session is a row of the session table rather than a
+// file, keyed by the path its file would have had. The table is the whole search: the row at the
+// path the claim recorded (ResumeSessionFile, sessionWritten) or, for a claim that recorded no file
+// of it, the newest row under its id (ResumeSession, sessionByID), whose path takes the id's place
+// as a found file's does. No folder is searched, carried from or skipped. A recorded file the table
+// lacks is refused as a launch failure the caller charges, never runtime.ErrSessionFileMissing, so
+// no fresh agent takes its place. An id the table holds no row of wraps
+// runtime.ErrSessionFileMissing, as a search of the folders that finds no file of it does. A table
+// that cannot be asked is a launch failure that wraps neither. Under a pane user the row's path is
+// one the pane's own Oh My Pi wrote, so the log carries it cut, as it carries every path a pane
+// chose (paneuser.CutAttrs).
+func (r *Runtime) resumedRow(ctx context.Context, spec runtime.SpawnSpec) (string, error) {
+	backend := runtime.Of(spec.Backend)
 	harness := runtime.Backends[backend].Name
-	if r.sessionInDatabase(backend) {
-		found, err = r.sessionByID(ctx, id)
-		if err == nil && found == "" {
-			err = fmt.Errorf("%w: the session table holds no row of %s session %s", runtime.ErrSessionFileMissing, harness, id)
+	if recorded := spec.ResumeSessionFile; recorded != "" {
+		written, err := r.sessionWritten(ctx, recorded)
+		switch {
+		case err != nil:
+			return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		case !written:
+			verb := "respawning"
+			if claim.IsTreeArchitect(spec.Role, spec.Issue, spec.Tree) {
+				verb = "resurrecting"
+			}
+			return "", fmt.Errorf("Refusing to start %s fresh while %s: recorded %s session is not in the session table: %s",
+				spec.Issue, verb, harness, recorded)
 		}
-		return found, nil, err
+		r.log.Info("tmux runtime: resuming a recorded "+harness+" session", append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", recorded)...)...)
+		return recorded, nil
 	}
-	sessions, err := sessionsDir()
-	if err != nil {
-		return "", nil, err
+	found, err := r.sessionByID(ctx, spec.ResumeSession)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	case found == "":
+		return "", fmt.Errorf("resume %s: %w: the session table holds no row of %s session %s",
+			spec.Claim, runtime.ErrSessionFileMissing, harness, spec.ResumeSession)
 	}
-	found, skipped, err = sessionFileByID(sessions, id)
-	if err == nil && found == "" {
-		err = fmt.Errorf("%w: no folder of the pane's %s sessions directory %s holds a file of session %s",
-			runtime.ErrSessionFileMissing, harness, sessions, id)
-	}
-	return found, skipped, err
+	r.log.Info("tmux runtime: resuming a "+harness+" session the claim recorded no file of, from the session table's row found by its id",
+		append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", spec.ResumeSession, "sessionFile", found)...)...)
+	return found, nil
 }
