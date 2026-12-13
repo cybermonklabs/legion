@@ -4,19 +4,29 @@
 # CENSUS holds one line for each fact that intake.ApplyFact committed in a test binary of
 # ./internal/daemon, ./internal/workflow, ./internal/admit or ./internal/api of packages/daemon:
 # the package, then the line store.TransactScoped writes (store/census.go): the fact's type,
-# `shared` or `exclusive` for the scope its first attempt asked for, and the reasons of the
-# fallbacks it took (treelock.Fallback), comma-separated, or `-`; tab-separated. FILE holds one line
-# for each go test run of a package (fallback-census.sh splits a large package over several Jobs):
-# the package, a tab, and `ok` when that run ended ok, else what ended it.
+# `shared` or `exclusive` for the scope its first attempt asked for, the reasons of the fallbacks it
+# took (treelock.Fallback), comma-separated, or `-`, and the reason it began exclusive where the
+# spec gives its type one, else `-` (a line without that field reads as `-`); tab-separated. FILE
+# holds one line for each go test run of a package (fallback-census.sh splits a large package over
+# several Jobs): the package, a tab, and `ok` when that run ended ok, else what ended it.
 #
 # A fact began shared when its first attempt asked for a scope other than the exclusive one. It
 # fell back when it ran again under another scope: treelock.Next tries the same scope once more
 # after a first `placement` or `deadlock`, and moves to the exclusive scope after any other reason
 # or after a second refusal. `aborted` names both 25P02, which moves at once, and 40001, which tries
 # its scope once more, so one `aborted` counts as a fallback. R2's own fallbacks are left out: a
-# PullRequestOpened that moved as `unrecorded`, and a BasePush, PullRequestSynchronized,
+# PullRequestOpened that moved as `unrecorded`; a BasePush, PullRequestSynchronized,
 # PullRequestClosed or PullRequestDequeued that moved as `condition` (its in-transaction read found
-# an open recorded pull request based on its branch, or found its pull request recorded).
+# an open recorded pull request based on its branch, or found its pull request recorded); and, at a
+# head that does not run the kept facts of R6 (this one), a PullRequestClosed or PullRequestDequeued
+# that moved as `unrecorded` (Verification v34).
+#
+# The types the spec makes exclusive may begin exclusive: the admission pass and the facts that run
+# one (CatchUpApplied and ProjectUpdated among them), the moves and adoption of issues between
+# trees, and the two boot repairs (OwnersAcceptanceRepair, CutoverMergerRepair). A PullRequestReview
+# may begin exclusive only with the reason `slot_owed` on its line: an approval that owes its issue's
+# slot, an admission grant (Verification v34). A line that gives that reason to a fact that began
+# shared does not parse.
 #
 # Three rules. Each of the four packages has a result, every result of it is `ok`, and the census
 # holds lines of it; else UNKNOWN, naming the package. No type outside the spec's exclusive list
@@ -47,13 +57,17 @@ output=$(jq -R -n -r --rawfile results "$results" '
   def packages: ["./internal/daemon", "./internal/workflow", "./internal/admit", "./internal/api"];
   # The admission pass and the facts that run one.
   def admission: ["OwedPass", "ControllerTick", "DispatchConsumerPosition", "SignalDeadline", "P0BoundChanged",
-    "RankDecisionRead", "RankExpired", "EntrySweep", "LingerDeadline", "ProjectResumed", "DaemonBooted"];
-  # The types the spec makes exclusive: the admission pass and the facts that run one, and the
-  # moves and adoption of issues between trees.
-  def exclusive_by_spec: admission + ["ChildAdoption", "Handover", "ReparentRead"];
-  # R2'"'"'s own fallbacks: the reason each such type moves for.
-  def exempt: {PullRequestOpened: "unrecorded", BasePush: "condition", PullRequestSynchronized: "condition",
-    PullRequestClosed: "condition", PullRequestDequeued: "condition"};
+    "RankDecisionRead", "RankExpired", "EntrySweep", "LingerDeadline", "ProjectResumed", "DaemonBooted",
+    "CatchUpApplied", "ProjectUpdated"];
+  # The types the spec makes exclusive: the admission pass and the facts that run one, the moves and
+  # adoption of issues between trees, and the two boot repairs.
+  def exclusive_by_spec: admission + ["ChildAdoption", "Handover", "ReparentRead", "OwnersAcceptanceRepair",
+    "CutoverMergerRepair"];
+  # The one reason a type of no list may begin exclusive for: an approval that owes its issue'"'"'s slot.
+  def starts: {PullRequestReview: "slot_owed"};
+  # R2'"'"'s own fallbacks: the reasons each such type moves for.
+  def exempt: {PullRequestOpened: ["unrecorded"], BasePush: ["condition"], PullRequestSynchronized: ["condition"],
+    PullRequestClosed: ["condition", "unrecorded"], PullRequestDequeued: ["condition", "unrecorded"]};
   # The reasons after which treelock.Next tries the same scope once more.
   def same_scope: ["placement", "deadlock"];
   # The daily count of each stream in C3'"'"'s measurement: wake reports, admission passes, Dispatch
@@ -67,12 +81,15 @@ output=$(jq -R -n -r --rawfile results "$results" '
     elif startswith("PullRequest") or . == "Push" or . == "BasePush" then "GitHub"
     else "-" end;
   def valid:
-    length == 4 and (.[0] | IN(packages[])) and (.[1] | test("^[A-Za-z][A-Za-z0-9_]*$")) and
-    (.[2] | IN("shared", "exclusive")) and .[3] != "" and (.[3] == "-" or (.[3] | split(",") | all(length > 0)));
+    (length == 4 or length == 5) and (.[0] | IN(packages[])) and (.[1] | test("^[A-Za-z][A-Za-z0-9_]*$")) and
+    (.[2] | IN("shared", "exclusive")) and .[3] != "" and (.[3] == "-" or (.[3] | split(",") | all(length > 0))) and
+    (length == 4 or .[4] == "-" or (.[2] == "exclusive" and (.[4] | IN(starts[]))));
   # The index of the reason that moved a fact off its first scope.
   def move_index: if (.reasons[0] | IN(same_scope[])) then 1 else 0 end;
   def moved: .began == "shared" and (.reasons | length) > move_index;
-  def exempted: moved and exempt[.type] == .reasons[move_index];
+  def exempted: moved and (.reasons[move_index] as $r | exempt[.type] // [] | any(. == $r));
+  # A fact that began exclusive as its type may: by the spec'"'"'s list, or for its type'"'"'s one reason.
+  def allowed_exclusive: (.type | IN(exclusive_by_spec[])) or (.start != "-" and .start == starts[.type]);
   def fell_back: moved and (exempted | not);
   def share($fell; $shared):
     if $shared == 0 then "-" else ($fell * 1000 / $shared | round) as $t | "\($t / 10 | floor).\($t % 10)%" end;
@@ -80,7 +97,8 @@ output=$(jq -R -n -r --rawfile results "$results" '
   [inputs] | to_entries | map({n: (.key + 1), f: (.value | split("\t"))}) as $rows |
   [$rows[] | select(.f | valid | not) | .n] as $bad |
   [$rows[] | select(.f | valid) | .f |
-    {package: .[0], type: .[1], began: .[2], reasons: (if .[3] == "-" then [] else .[3] | split(",") end)}] as $facts |
+    {package: .[0], type: .[1], began: .[2], reasons: (if .[3] == "-" then [] else .[3] | split(",") end),
+     start: (if length == 5 then .[4] else "-" end)}] as $facts |
   ($results | split("\n") | map(select(length > 0)) | to_entries | map({n: (.key + 1), f: (.value | split("\t"))})) as $res |
   [$res[] | select((.f | length) != 2 or (.f[0] | IN(packages[]) | not) or .f[1] == "") | .n] as $badres |
   ([if ($bad | length) > 0 then "census line \($bad[0]) is malformed" +
@@ -95,10 +113,12 @@ output=$(jq -R -n -r --rawfile results "$results" '
     {type: .[0].type,
      shared: map(select(.began == "shared")) | length,
      exclusive: map(select(.began == "exclusive")) | length,
+     unexplained: map(select(.began == "exclusive" and (allowed_exclusive | not))) | length,
      fell: map(select(fell_back)) | length,
      reasons: ([.[] | . as $f | ($f | move_index) as $m | $f.reasons | to_entries[] |
        {reason: .value, tag: (if $f.began == "shared" and .key == 0 and (.value | IN(same_scope[])) then " (same scope)"
-                              elif .key == $m and ($f | exempted) then " (R2)" else "" end)}] |
+                              elif .key == $m and ($f | exempted) then " (R2)" else "" end)}] +
+       [.[] | select(.start != "-") | {reason: .start, tag: " (began exclusive)"}] |
        group_by([.reason, .tag]) | map("\(.[0].reason)=\(length)\(.[0].tag)"))}
   )) as $types |
   ["TYPE\tSHARED\tEXCLUSIVE\tFELL_BACK\tSHARE\tREASONS\tSTREAM"][],
@@ -114,8 +134,8 @@ output=$(jq -R -n -r --rawfile results "$results" '
      (if $shared == 0 then "-" else $fell * $day / $shared | round end)] | map(tostring) | join("\t")),
   "",
   ([$types[] |
-     (if .exclusive > 0 and (.type | IN(exclusive_by_spec[]) | not) then
-        "\(.type) began exclusive \(.exclusive) time\(if .exclusive == 1 then "" else "s" end) and is not exclusive by the spec"
+     (if .unexplained > 0 then
+        "\(.type) began exclusive \(.unexplained) time\(if .unexplained == 1 then "" else "s" end) and is not exclusive by the spec"
       else empty end),
      (if .shared >= 20 then
         (if .fell * 20 > .shared then
