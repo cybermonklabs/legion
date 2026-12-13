@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -185,12 +186,7 @@ github_apps:
 			t.Fatalf("append released-daemon configuration: write %v, close %v", writeErr, closeErr)
 		}
 	}
-	path := filepath.Dir(p.baseLegion) + string(os.PathListSeparator) + os.Getenv("PATH")
-	gh := os.Getenv("LEGION_GH_PATH")
-	env := append(fixtureenv.Isolated(home), "PATH="+path, "LEGION_GH_PATH="+gh, "LEGION_OMP_PATH="+wrapper,
-		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
-		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
-		"SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
+	env := archivedDaemonEnv(home, r.cfg.StateDir, p.baseLegion, wrapper, proxy, ca)
 	if p.warning != "" {
 		check := exec.CommandContext(t.Context(), p.baseLegion, "config", "check", "--config", cfg)
 		check.Dir, check.Env = home, env
@@ -264,14 +260,28 @@ github_apps:
 	return stop
 }
 
+// archivedDaemonEnv is the environment an archived `legion` runs in under home: the configured
+// state's launcher directory first on PATH, then the binary's directory and the existing tool
+// path, the OMP stand-in's wrapper, the held listen socket as fd 3, a tmux server of home's own,
+// every HTTPS request through the loopback GitHub's CONNECT proxy, and the proxy's certificate
+// authority trusted.
+func archivedDaemonEnv(home, stateDir, legion, wrapper, proxy, ca string) []string {
+	path := strings.Join([]string{workerbin.LauncherDir(stateDir), filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator))
+	return append(fixtureenv.Isolated(home), "PATH="+path, "LEGION_GH_PATH="+os.Getenv("LEGION_GH_PATH"), "LEGION_OMP_PATH="+wrapper,
+		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
+		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
+		"SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
+}
+
 // standinOMP is the `omp` an archived executable's tmux runtime launches under home: the
 // repository's OMP stand-in (built at standin), declaring contract, the daemon API contract of
 // the executable, behind the installed plugin manifests and loaded-extension markers the boot's
 // probe checks, with extra, the wrapper's export lines, set before it starts the stand-in. The
-// wrapper answers `--help` with a flags table that defines --resume-in-cwd, which the boot gate of
-// an executable that resumes with it reads (checkPaneResumeInCWD): the stand-in takes the flag on
-// every resume and ignores it. An executable that predates the gate never asks. It answers the
-// wrapper's path and the stand-in's stderr log beside it.
+// wrapper answers `--version` as the fork's 18.18.6 line does and `--help` with a flags table
+// that defines --resume-in-cwd, which the boot gate of an executable that resumes with it reads
+// (checkPaneResumeInCWD): the stand-in takes the flag on every resume and ignores it. An
+// executable that predates the gate never asks. It answers the wrapper's path and the stand-in's
+// stderr log beside it.
 func standinOMP(t *testing.T, home, contract, standin, extra string) (string, string) {
 	t.Helper()
 	// The boot probe checks installed plugin package manifests and the loaded-extension markers.
@@ -290,12 +300,18 @@ func standinOMP(t *testing.T, home, contract, standin, extra string) (string, st
 	wrapper := filepath.Join(t.TempDir(), "omp")
 	standinLog := filepath.Join(home, "omp-standin.log")
 	if err := execfile.Write(wrapper, []byte(`#!/bin/sh
+case "$1" in
+--version)
+  echo omp/18.18.6
+  exit 0
+  ;;
+--help)
+  printf '%s\n' '      --resume-in-cwd  Resume in the current working directory'
+  exit 0
+  ;;
+esac
 if [ "$1" = models ]; then
   printf '%s\n' LEGION_PLUGIN_LOADED=yes "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" LEGION_PLUGIN_ENVOY_INTERFACE=1 LEGION_ENVOY_INTERFACE=1 "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" LEGION_PROMPT_AGENTS=resolved LEGION_AGENT_MODELS=resolved LEGION_PROMPT_SKILLS=resolved >&2
-  exit 0
-fi
-if [ "$1" = --help ]; then
-  printf '%s\n' '      --resume-in-cwd  Resume in the current working directory'
   exit 0
 fi
 export LEGION_STANDIN_PLUGIN_CONTRACT=`+contract+`

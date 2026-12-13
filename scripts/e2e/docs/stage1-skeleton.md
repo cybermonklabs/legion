@@ -26,7 +26,7 @@ Needs:
 - `tmux`
 
 It builds the binary from the checkout (`packages/daemon/cmd/legion`), so it proves the tree you are standing in.
-When the first tmux on `PATH` is a script or mise itself, as on a devbox, the run's `PATH`, and so the daemon's, starts with the real binary that `mise which tmux` names in `packages/daemon`, the daemon's working directory ([`real_bin_path`](./lib/rig.md#librigsh) says why).
+When the first tmux on `PATH` is a script or mise itself, as on a devbox, the run's `PATH`, and so the daemon's, holds the real binary that `mise which tmux` names in `packages/daemon`, the daemon's working directory ([`real_bin_path`](./lib/rig.md#librigsh) says why), behind the daemon's own launcher directory, which must lead that `PATH` ([`legion_path`](./lib/rig.md#librigsh)).
 Such a devbox needs tmux pinned in mise.
 CI's tmux is the runner's apt binary, which the run leaves alone.
 

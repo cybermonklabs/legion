@@ -135,18 +135,6 @@ func (p *deliveryRankProof) startBase(r *rankProject) func() {
 	return launcher.startBase(r.personHandoverRig)
 }
 
-// archivedDaemonEnv is the environment an archived `legion` runs in under home: its own directory
-// first on PATH, the OMP stand-in's wrapper, the held listen socket as fd 3, a tmux server of
-// home's own, every HTTPS request through the loopback GitHub's CONNECT proxy, and the proxy's
-// certificate authority trusted.
-func archivedDaemonEnv(home, legion, wrapper, proxy, ca string) []string {
-	path := filepath.Dir(legion) + string(os.PathListSeparator) + os.Getenv("PATH")
-	return append(fixtureenv.Isolated(home), "PATH="+path, "LEGION_GH_PATH="+os.Getenv("LEGION_GH_PATH"), "LEGION_OMP_PATH="+wrapper,
-		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
-		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
-		"SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
-}
-
 // stopLegion ends a started `legion` with SIGTERM, as a deployment's restart does, kills it after
 // 25 s, and returns once it has exited (exited closes when its Wait returns).
 func stopLegion(cmd *exec.Cmd, exited <-chan struct{}) {
