@@ -85,7 +85,8 @@ func storeRefusal(err error) error {
 // (refusedBy). The stream's refusal is ErrDuplicateInProcess while a clustered stream still stores
 // an earlier write under id, ErrStreamFull for ENVOY_NOTIFICATIONS at its byte limit, and
 // ErrStreamRefused for any other (refusedWrite): nothing was stored. Every other header of msg goes
-// out as given, and msg is left as it came.
+// out as given, and msg is left as it came. No stream answering the subject is ErrNoStreamResponder,
+// wrapping nats.ErrNoResponders: nothing was stored, so a later attempt can store it.
 //
 // ctx bounds the publish and its acknowledgement; one carrying no deadline is bounded by the
 // client's request wait (jetStreamWait). Each error names the subject, the stream and the id.
@@ -126,6 +127,8 @@ func (c *Client) StoreMessage(ctx context.Context, stream string, msg SubjectWri
 	switch {
 	case errors.Is(err, ErrPublishDenied):
 		return StoredAck{}, named(err)
+	case errors.Is(err, nats.ErrNoResponders):
+		return StoredAck{}, named(fmt.Errorf("%w: %w", ErrNoStreamResponder, err))
 	case err != nil:
 		return StoredAck{}, named(unacknowledged(c.refused(err, out), live && sendUnanswered(err)))
 	}

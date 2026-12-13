@@ -29,6 +29,10 @@ var ErrNoStream = errors.New("bus: the stream does not exist")
 // hold.
 var ErrNoConsumer = errors.New("bus: the durable does not exist")
 
+// ErrNoStreamResponder is separate from a stream refusal or an uncertain acknowledgement: nothing
+// was stored and a later attempt may succeed once a stream takes the subject.
+var ErrNoStreamResponder = errors.New("bus: no stream took the write's subject")
+
 // ErrStreamRefused is wrapped by the error of a stored write (Store, StoreMessage,
 // PublishIfLastSubjectSequence) that the stream refused for a reason none of the other error
 // values names: a subject that already holds its one message on a stream that discards a new one,

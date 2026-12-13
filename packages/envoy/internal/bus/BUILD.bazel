@@ -197,6 +197,7 @@ go_test(
         "nkey_refusal_test.go",
         "no_stream_bucket_listed_test.go",
         "no_stream_lagging_test.go",
+        "no_stream_responder_test.go",
         "no_stream_stored_listed_test.go",
         "no_stream_test.go",
         "norace_test.go",
