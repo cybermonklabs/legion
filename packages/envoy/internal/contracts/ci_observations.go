@@ -18,12 +18,16 @@ type CIHead struct {
 	SHA    string `json:"sha"`
 }
 
-// CIVerifyRequest identifies a settlement episode and its request in one KV stream.
+// CIVerifyRequest identifies a settlement episode and its request in one KV stream. ClaimID binds
+// it to one incarnation of the head's record, since a record deleted and created again gets a new
+// claim ID; it is empty for a request that names none, as a listener that mints no claim ID writes,
+// and such a request is never retired (cistore.Writer.RetireVerify).
 type CIVerifyRequest struct {
 	Head     CIHead
 	Revision uint64
 	Episode  uint64
 	Stream   int64
+	ClaimID  string
 }
 
 // CIReadRequest asks for the head's whole CI state, carrying the request revision and creation time.

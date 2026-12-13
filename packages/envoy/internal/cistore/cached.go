@@ -42,8 +42,9 @@ type cachedRecord struct {
 	// too (Store.rowOf). A record without the webhook mark is never waiting: Dispatch's pass
 	// reads its head again on a wait of its own, so a read request would read it twice.
 	waiting bool
-	// stopped says the record's VerifyStopped is its own snapshot: the summary loop gave up the
-	// episode of that snapshot, and no observation has changed the record since (verifyStopped).
+	// stopped says the record's VerifyStopped is its own snapshot: the episode of that snapshot was
+	// given up (giveUp, Writer.RetireVerify), and no observation has changed the record since
+	// (verifyStopped).
 	stopped bool
 	// gate is what the record waits for besides being ready, as the store's aggregate checks give
 	// it for the record's repository (Store.rowOf, gateOf); gateDebounce in a row cachedOf made
