@@ -61,7 +61,8 @@ def dispatch_build_test(
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
         run's own events. Exactly one of tag and test.
       deadline: seconds the whole test, preparation included, may take (deadline_test); the
-        inner gets -test.timeout a minute shorter, for the goroutine dump of a test still running.
+        inner's Go timeout is what is left of it once the builds are prepared, which
+        bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
       data: files the tests read beyond the inner test's own data.
       env_inherit: variables the tests read from the leg, beyond the two the preparation reads
         (DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release).
@@ -94,8 +95,6 @@ def dispatch_build_test(
         args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
         tools.append(_CHECK)
         inner_args.append("-test.v=test2json")
-    if deadline:
-        inner_args.append("-test.timeout=%ds" % (deadline - 60))
     args += ["$(rootpath %s)" % inner] + inner_args
 
     inherited = list(env_inherit)

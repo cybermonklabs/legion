@@ -46,9 +46,15 @@ args too, inert as only its public test runs it, so a reader of a go_test's args
 (.github/scripts/go_name_lists.py) still finds each part's list of tests.
 - deadline: the hard outer deadline, in whole seconds (//bazel/sh:defs.bzl, deadline_test): the
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
-  deadline:<seconds>, and takes the shortest timeout category that covers it. The inner also gets
-  -test.timeout at the deadline less 60 s (for a deadline above 60 s), only for the goroutine
-  dump Go prints at it.
+  deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no
+  -test.timeout from the wrapper: rules_go sets the inner's Go timeout from TEST_TIMEOUT, which
+  deadline.sh sets to the deadline (wrapper.sh, which runs a tagged or checked inner, to the whole
+  seconds left of it less one), so t.Deadline(), and each wait a test budgets from it, has what is
+  left of the deadline. Go's alarm, which starts inside (*M).Run, so later by what a TestMain does
+  before it, and deadline.sh's TERM come within about a second of each other. The TERM reaches
+  every process of the run: the inner ignores it (rules_go does when TEST_TIMEOUT is set) while
+  the processes the test started stop, and an inner still running prints Go's goroutine dump at
+  its alarm. KILL ends the run 30 s after the TERM.
 - tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag], and the
   public test runs only the tag's tests: //tools/bazelci/cmd/tagged-tests names them from the
   package's test files when the test runs, so nothing writes them into a BUILD file.
@@ -147,9 +153,9 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     inner = name + "_inner"
     _go_test(name = inner, data = data, tags = ["ci-inner", "manual"], **attrs)
 
+    # No -test.timeout here: rules_go sets the inner's from TEST_TIMEOUT, which deadline.sh and
+    # wrapper.sh set (the module docstring says how).
     inner_args = list(attrs.get("args", []))
-    if deadline != None and deadline > 60:
-        inner_args = ["-test.timeout=%ds" % (deadline - 60)] + inner_args
     if tagged or check:
         runner_args = []
         runner_data = []

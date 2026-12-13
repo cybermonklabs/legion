@@ -159,7 +159,7 @@ WRAPPER[tags]=$(set_attr tags '"stringListValue":["daily-compare","deadline:900"
 WRAPPER[target_compatible_with]=${INNER[target_compatible_with]}
 WRAPPER[env]=${INNER[env]}
 WRAPPER[env_inherit]=${INNER[env_inherit]}
-WRAPPER[args]=$(set_attr args '"stringListValue":["900","$(rootpath :x_test_inner)","-test.timeout=840s","-test.run","^TestA$$"]')
+WRAPPER[args]=$(set_attr args '"stringListValue":["900","$(rootpath :x_test_inner)","-test.run","^TestA$$"]')
 WRAPPER[data]=$(set_attr data '"stringListValue":["//pkg:x_test_inner","//pkg:all_files","//:bazel_pins"]')
 WRAPPER[size]=${INNER[size]}
 WRAPPER[timeout]=$(set_attr timeout '"stringValue":"eternal"')
@@ -270,7 +270,7 @@ declare -A LEFT=(
   [target_compatible_with]="|@platforms//os:linux"
   [env]="$(set_attr env '"stringDictValue":[{"key":"MODE","value":"local"}]')|MODE=ci"
   [env_inherit]="|HOME"
-  [args]="$(set_attr args '"stringListValue":["900","$(rootpath :x_test_inner)","-test.timeout=840s"]')|-test.run ^TestA\\$\\$"
+  [args]="$(set_attr args '"stringListValue":["900","$(rootpath :x_test_inner)"]')|-test.run ^TestA\\$\\$"
   [data]="$(set_attr data '"stringListValue":["//pkg:x_test_inner","//pkg:all_files"]')|//:bazel_pins"
   [size]='{"name":"size","stringValue":"medium"}|large'
   [timeout]="|long"

@@ -476,18 +476,18 @@ PY
 {
   rule //pkg:plain_test go_test - //pkg:plain_test.go //pkg:all_files auto -
   rule //pkg:race_test sh_test x86_64,deadline:900 //bazel/sh:deadline.sh //pkg:race_test_inner,//:bazel_pins - - \
-    900 '$(rootpath :race_test_inner)' -test.timeout=840s
+    900 '$(rootpath :race_test_inner)'
   rule //pkg:race_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files on -
   rule //pkg:smoke_test sh_test deadline:300 //bazel/sh:deadline.sh \
     //bazel/go:wrapper.sh,//pkg:smoke_test_inner,//tools/bazelci/cmd/tagged-tests:tagged-tests - - \
     300 '$(rootpath //bazel/go:wrapper.sh)' --tagged '$(rootpath //tools/bazelci/cmd/tagged-tests)' smoke pkg \
-    '$(rootpath :smoke_test_inner)' -test.timeout=240s
+    '$(rootpath :smoke_test_inner)'
   rule //pkg:smoke_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files auto smoke
   rule //pkg:scenario_test sh_test x86_64,deadline:1800 //bazel/sh:deadline.sh \
     //packages/envoy/scripts:dispatch-build-test.sh,//bazel/go:wrapper.sh,//pkg:scenario_inner - - \
     1800 '$(rootpath //packages/envoy/scripts:dispatch-build-test.sh)' --build DISPATCH_PREVIOUS_BUILD=previous \
     --wrapper '$(rootpath //bazel/go:wrapper.sh)' --check '$(rootpath //packages/envoy/scripts:require-one-go-test-pass.sh)' \
-    --test TestOne '$(rootpath :scenario_inner)' -test.v=test2json -test.timeout=1740s
+    --test TestOne '$(rootpath :scenario_inner)' -test.v=test2json
   rule //pkg:scenario_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files auto twobuild
   rule //pkg:checked_test sh_test x86_64 //bazel/go:wrapper.sh //pkg:checked_test_inner,//pkg:check.sh - - \
     --check '$(rootpath :check.sh)' '$(rootpath :checked_test_inner)'
@@ -503,7 +503,7 @@ PY
   RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath :tools_deadline_test_inner)' \
     rule //pkg:tools_deadline_test sh_test deadline:900 //bazel/sh:deadline.sh \
     //bazel/tools:with-tools.sh,//pkg:tools_deadline_test_inner,//bazel/tools:go - - \
-    900 '$(rootpath //bazel/tools:with-tools.sh)' -test.timeout=840s
+    900 '$(rootpath //bazel/tools:with-tools.sh)'
   rule //pkg:tools_deadline_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files on -
 } > "$work/wrap.jsonl"
 

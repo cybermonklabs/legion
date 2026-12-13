@@ -1,6 +1,7 @@
 package wrapped
 
 import (
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,5 +38,18 @@ func TestNoTools(t *testing.T) {
 		if got := os.Getenv(variable); got != "" {
 			t.Errorf("part inherited %s=%q although it names no tools", variable, got)
 		}
+	}
+}
+
+// TestFullDeadline runs in full_deadline_test, whose deadline is 480 s: deadline.sh exports it as
+// TEST_TIMEOUT, from which rules_go sets the Go timeout that t.Deadline() reports and the tests'
+// waits budget from, so the tests have the whole deadline.
+func TestFullDeadline(t *testing.T) {
+	userEnv(t)
+	if got := os.Getenv("TEST_TIMEOUT"); got != "480" {
+		t.Fatalf("TEST_TIMEOUT = %q, want 480, the deadline deadline.sh exports", got)
+	}
+	if got := flag.Lookup("test.timeout").Value.String(); got != "8m0s" {
+		t.Fatalf("Go timeout = %q, want 8m0s, the whole 480 s deadline", got)
 	}
 }

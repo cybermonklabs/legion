@@ -4,7 +4,9 @@
 # only its four categories, and Go's -test.timeout starts inside (*M).Run, so it bounds neither a
 # TestMain's setup nor its cleanup. This runs the target's whole work, setup and cleanup included,
 # under coreutils timeout --signal=TERM --kill-after=30s <seconds>: at the deadline the work gets
-# TERM (a rules_go test prints every goroutine's stack on it), and KILL 30 s later if it still runs.
+# TERM, and KILL 30 s later if it still runs. A rules_go test binary ignores the TERM (its test
+# main does when TEST_TIMEOUT is set) and prints every goroutine's stack at its own -test.timeout
+# alarm instead, which rules_go sets from TEST_TIMEOUT below.
 #
 # It exits with the work's status. When the deadline stopped the work, it first prints one line
 # naming the deadline it hit, and exits with timeout's status: 124 after TERM, 137 after KILL.
@@ -17,7 +19,10 @@
 #
 # The work runs with TEST_TIMEOUT set to the deadline, so a runner that budgets its waits from
 # Bazel's timeout (harness.sh --deadline) budgets them from the deadline that stops it, which is
-# never longer than the target's Bazel timeout.
+# never longer than the target's Bazel timeout, and a Go test's alarm and t.Deadline() have the
+# whole deadline. It also runs with LEGION_DEADLINE_END, the deadline's end in epoch seconds,
+# rounded down so that it is never after the TERM: a runner that spends some of the deadline
+# before it starts a Go test gives the test what is left from it (bazel/go/wrapper.sh).
 #
 # Usage (the target's args):
 #   deadline.sh <seconds> <command> [<argument>...]
@@ -37,6 +42,8 @@ if ! [[ $seconds =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 export TEST_TIMEOUT=$seconds
+LEGION_DEADLINE_END=$(($(date +%s) + seconds))
+export LEGION_DEADLINE_END
 
 start=$SECONDS
 # A command run in the background reads /dev/null unless its input is named, so it is.

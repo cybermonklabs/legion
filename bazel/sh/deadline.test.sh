@@ -6,7 +6,8 @@
 #   cleanup hang   the command does its work, then hangs, as a TestMain's cleanup can, with a
 #                  process of its own still running: the deadline stops both;
 #   clean pass     the command passes inside its deadline: its output and status are kept, the
-#                  deadline prints nothing, and the command reads the deadline as TEST_TIMEOUT;
+#                  deadline prints nothing, and the command reads the deadline as TEST_TIMEOUT,
+#                  and its end, in epoch seconds, as LEGION_DEADLINE_END;
 #   own failure    a command that fails inside its deadline keeps its status, and no deadline line;
 #   outside TERM   a TERM sent to deadline.sh itself (Bazel's own timeout, a cancelled run) reaches
 #                  the command and the processes it started;
@@ -87,6 +88,12 @@ run pass 2 bash -c 'echo "work under $TEST_TIMEOUT s"'
 check "it passes" "$(is "$(cat "$work/pass.status")" 0)"
 check "the command's output is kept, with the deadline as TEST_TIMEOUT" "$(is "$(cat "$work/pass.out")" "work under 2 s")"
 check "the deadline prints nothing" "$(is "$(cat "$work/pass.err")" "")"
+before=$(date +%s)
+run end 2 bash -c 'echo "$LEGION_DEADLINE_END"'
+after=$(date +%s)
+end=$(cat "$work/end.out")
+check "the command reads the deadline's end, its start plus 2 s in epoch seconds, as LEGION_DEADLINE_END (read $end)" \
+  "$( [ "$end" -ge $((before + 2)) ] && [ "$end" -le $((after + 2)) ] && echo true || echo false)"
 
 echo "own failure"
 run own 2 bash -c 'exit 3'

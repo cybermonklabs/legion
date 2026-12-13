@@ -12,6 +12,17 @@
 #   inner fails     the test fails with the inner's status, and the check never runs;
 #   deadline        under bazel/sh/deadline.sh, a check that hangs after the inner passed is
 #                   stopped at the deadline, which bounds the inner and the check together;
+#   TERM at the deadline
+#                   a checked inner still running at the deadline ignores TERM, as a rules_go test
+#                   does, and what it writes after the TERM, Go's goroutine dump at its own alarm,
+#                   still reaches the test's output and inner.log, while the process it started
+#                   stops at the TERM;
+#   time spent before the inner
+#                   under deadline.sh, the inner reads as TEST_TIMEOUT the whole seconds left of
+#                   the deadline less one, after what a runner spent first (the builds
+#                   dispatch-build-test.sh prepares), so its Go alarm comes no later than the TERM;
+#                   with no deadline the TEST_TIMEOUT it was given is kept, and a deadline already
+#                   past gives 1 s, never 0, which would turn Go's alarm off;
 #   plain           with no option the inner runs with its arguments alone;
 #   usage           no inner is refused.
 #
@@ -46,13 +57,27 @@ summary() {
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# The stand-in inner test: each argument on a line of its own on stdout, one line on stderr, then
-# the status $INNER_STATUS (0 by default).
+# The stand-in inner test: each argument on a line of its own on stdout, the TEST_TIMEOUT it read,
+# one line on stderr, then the status $INNER_STATUS (0 by default).
 cat > "$work/inner" <<'SH'
 #!/usr/bin/env bash
 printf 'arg: %s\n' "$@"
+echo "timeout: ${TEST_TIMEOUT:-unset}"
 echo "inner stderr" >&2
 exit "${INNER_STATUS:-0}"
+SH
+# The stand-in of an inner still running at a deadline of 2 s: it starts a process of its own, its
+# pid in $work/late.child, then ignores TERM, as rules_go's test main does when TEST_TIMEOUT is
+# set, and writes its last line, as Go's alarm writes its goroutine dump, 2 s after the TERM.
+cat > "$work/late-inner" <<SH
+#!/usr/bin/env bash
+sleep 30 > /dev/null 2>&1 &
+echo \$! > '$work/late.child'
+trap '' TERM
+echo "inner started"
+sleep 4
+echo "goroutine 1 [running]: the inner's own alarm"
+exit 2
 SH
 # The stand-in tagged-tests: its arguments in $work/tagged.args; the pattern of two tests, or with
 # TAGGED_REFUSES a refusal.
@@ -74,7 +99,7 @@ cp "\$1" '$work/check.log'
 [ -z "\${CHECK_HANGS:-}" ] || sleep 30
 exit "\${CHECK_STATUS:-0}"
 SH
-chmod +x "$work/inner" "$work/tagged-tests" "$work/check"
+chmod +x "$work/inner" "$work/late-inner" "$work/tagged-tests" "$work/check"
 
 # run <name> <command>...: runs the command with the undeclared outputs at $work/<name>.outputs,
 # its stdout in $work/<name>.out, its stderr in $work/<name>.err and its status in
@@ -88,6 +113,19 @@ run() {
   echo "$status" > "$work/$name.status"
 }
 lines() { paste -sd ' ' - < "$1"; }
+# timeout_of <name>: the TEST_TIMEOUT the stand-in inner of run <name> read.
+timeout_of() { sed -n 's/^timeout: //p' "$work/$1.out"; }
+# gone <pid>: true once the process has exited (a zombie not yet reaped counts), within 5 s.
+gone() {
+  local pid=$1 state
+  for _ in $(seq 50); do
+    kill -0 "$pid" 2> /dev/null || { echo true; return; }
+    state=$(awk '{ print $3 }' "/proc/$pid/stat" 2> /dev/null || true)
+    [ "$state" != Z ] || { echo true; return; }
+    sleep 0.1
+  done
+  echo false
+}
 
 echo "tagged"
 run tagged "$wrapper" --tagged "$work/tagged-tests" smoke packages/x "$work/inner" -test.v
@@ -131,6 +169,31 @@ check "the inner had passed and the check had started" "$( [ -e "$work/check.arg
 check "it names the deadline" "$(contains "$(cat "$work/deadline.err")" "ran past its deadline of 2 s")"
 check "it stopped at the deadline, not after the hang" "$( [ $((SECONDS - start)) -lt 10 ] && echo true || echo false)"
 
+echo "TERM at the deadline"
+start=$SECONDS
+run late "$deadline" 2 "$wrapper" --check "$work/check" "$work/late-inner"
+check "it fails with timeout's status" "$(is "$(cat "$work/late.status")" 124)"
+check "it names the deadline" "$(contains "$(cat "$work/late.err")" "ran past its deadline of 2 s")"
+check "inner.log holds what the inner wrote before the TERM" "$(contains "$(cat "$work/late.outputs/inner.log")" '^inner started$')"
+check "inner.log holds what the inner wrote after the TERM" "$(contains "$(cat "$work/late.outputs/inner.log")" '^goroutine 1 \[running\]')"
+check "so does the test's output" "$(contains "$(cat "$work/late.out")" '^goroutine 1 \[running\]')"
+check "the process the inner started stopped at the TERM" "$(gone "$(cat "$work/late.child")")"
+check "the check never ran" "$( [ ! -e "$work/check.args" ] && echo true || echo false)"
+check "it ended once the inner ended, not at the KILL" "$( [ $((SECONDS - start)) -lt 10 ] && echo true || echo false)"
+
+echo "time spent before the inner"
+# A runner that spends 3 s of a deadline of 30 s before it runs wrapper.sh, as
+# dispatch-build-test.sh prepares its builds: 30 s less 3 s, less the rounding and one second.
+run spent "$deadline" 30 bash -c 'sleep 3; exec "$@"' runner "$wrapper" "$work/inner"
+left=$(timeout_of spent)
+check "it passes" "$(is "$(cat "$work/spent.status")" 0)"
+check "the inner reads the seconds left as TEST_TIMEOUT, 24 to 26 (read $left)" \
+  "$( [ "$left" -ge 24 ] && [ "$left" -le 26 ] && echo true || echo false)"
+run no_deadline env -u LEGION_DEADLINE_END TEST_TIMEOUT=300 "$wrapper" "$work/inner"
+check "with no deadline, the inner reads the TEST_TIMEOUT it was given" "$(is "$(timeout_of no_deadline)" 300)"
+run past env LEGION_DEADLINE_END=$(($(date +%s) - 5)) TEST_TIMEOUT=30 "$wrapper" "$work/inner"
+check "with the deadline already past, the inner reads 1 s, never 0" "$(is "$(timeout_of past)" 1)"
+
 echo "plain"
 run plain "$wrapper" "$work/inner" -test.v
 check "it passes" "$(is "$(cat "$work/plain.status")" 0)"
@@ -140,4 +203,4 @@ echo "usage"
 run usage "$wrapper" --check "$work/check"
 check "no inner is refused" "$(is "$(cat "$work/usage.status")" 2)"
 
-summary "wrapper.sh names a tag's tests before the inner runs, and runs a check over the output of an inner that passed"
+summary "wrapper.sh names a tag's tests before the inner runs, runs a check over the output of an inner that passed, keeps what an inner writes after a deadline's TERM, and gives the inner the seconds left of its deadline"

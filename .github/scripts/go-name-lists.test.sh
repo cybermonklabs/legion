@@ -108,13 +108,13 @@ defaults() {
 graph() {
   {
     rule "$pkg:daemon_test" sh_test - "x86_64,deadline:1800" "$pkg:daemon_test_inner,//:bazel_pins" \
-      1800 '$(rootpath :daemon_test_inner)' -test.timeout=1740s -test.skip "$skip"
+      1800 '$(rootpath :daemon_test_inner)' -test.skip "$skip"
     rule "$pkg:daemon_test_inner" go_test on "ci-inner,manual" "$pkg:all_files,//:bazel_pins" -test.skip "$skip"
     rule "$pkg:daemon_group1_test" sh_test - "deadline:1800" "$pkg:daemon_group1_test_inner" \
-      1800 '$(rootpath :daemon_group1_test_inner)' -test.timeout=1740s -test.run "$group1_run"
+      1800 '$(rootpath :daemon_group1_test_inner)' -test.run "$group1_run"
     rule "$pkg:daemon_group1_test_inner" go_test on "ci-inner,manual" "$pkg:all_files" -test.run "$group1_run"
     rule "$pkg:daemon_plugin_pack_test" sh_test - "deadline:900" "$pkg:daemon_plugin_pack_test_inner,//:package.json" \
-      900 "$pack_inner" -test.timeout=840s -test.run "$pack_run"
+      900 "$pack_inner" -test.run "$pack_run"
     rule "$pkg:daemon_plugin_pack_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$pack_run"
     rule "$pkg:daemon_norace_test" go_test "$norace_race" - "$pkg:all_files" -test.run '^(TestPlainOnly)$$'
     rule "$pkg:daemon_smoke_test" sh_test - - "$pkg:daemon_smoke_test_inner,//tools/bazelci/cmd/tagged-tests:tagged-tests" \

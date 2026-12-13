@@ -16,6 +16,18 @@
 # and its working directory, the runfiles root of the main repository, from which the target's
 # $(rootpath) arguments are found.
 #
+# Under deadline.sh, the inner runs with TEST_TIMEOUT set to the whole seconds left of the
+# deadline (deadline.sh's LEGION_DEADLINE_END) less one, after what this script and the runner
+# that ran it spent first (the builds dispatch-build-test.sh prepares): rules_go sets the inner's
+# -test.timeout from TEST_TIMEOUT, so its alarm, and t.Deadline(), come no later than
+# deadline.sh's TERM. At least 1 s, as 0 would turn the alarm off.
+#
+# deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
+# test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at
+# its alarm, a moment later. So a checked inner's run waits for the inner, and tee ignores TERM,
+# which keeps what the inner writes after the TERM in the test's output and in inner.log. The
+# processes the inner started still get the TERM.
+#
 # Usage (the target's args):
 #   wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--check <check>] <inner> [<argument>...]
 set -euo pipefail
@@ -51,6 +63,11 @@ if [ -n "$tag" ]; then
   arguments=(-test.run "$pattern" "${arguments[@]}")
 fi
 
+if [ -n "${LEGION_DEADLINE_END:-}" ]; then
+  left=$((LEGION_DEADLINE_END - $(date +%s) - 1))
+  export TEST_TIMEOUT=$((left > 0 ? left : 1))
+fi
+
 if [ -z "$check" ]; then
   exec "$inner" "${arguments[@]}"
 fi
@@ -58,8 +75,10 @@ fi
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel sets TEST_UNDECLARED_OUTPUTS_DIR for a test}
 mkdir -p "$outputs"
 log=$outputs/inner.log
+# A trap, not an ignored TERM: the inner and the processes it starts get TERM's default action.
+trap : TERM
 set +e
-"$inner" "${arguments[@]}" 2>&1 | tee "$log"
+"$inner" "${arguments[@]}" 2>&1 | (trap '' TERM; exec tee "$log")
 status=${PIPESTATUS[0]}
 set -e
 if [ "$status" -ne 0 ]; then
