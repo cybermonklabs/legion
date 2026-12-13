@@ -215,6 +215,8 @@ test("a send held through a reload is resumed under its key, and delivered once 
 // the full lane alone. No row of the pull-request lane drives a broadcast whose answer is lost
 // through to the replayed broadcast's page: the lost-answer send above is a session message, and
 // broadcast.e2e.ts's second identical send repeats it from the test after the page has moved on.
+// SLOW(>=2s): the row seeds two live sessions, opens the Agents page, and waits until the server
+// has delivered the replayed broadcast to both of them.
 test("a broadcast whose answer is lost is tried again under its key, and each agent hears it once", async ({
   browser,
 }) => {

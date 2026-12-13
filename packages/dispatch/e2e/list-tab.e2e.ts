@@ -611,73 +611,105 @@ function watchAsksReads(page: Page, since: number): () => Promise<AsksRead[]> {
 }
 
 /**
- * One instant around a decision-option row's key: whether the decision hosts its ask card or
- * draws its own record of its options, its content slot's and footer's DOM, the browser selection
- * and the focused element. The card is optional and the row presses its key whatever this finds,
- * so each read is of the instant and none waits for an element.
+ * One instant around a decision-option row's key: how many document editors the page holds and
+ * how many decisions they hold, whether each decision hosts its ask card or draws its own record
+ * of its options, their content slots' and footers' DOM, the browser selection and the focused
+ * element. The card is optional and the row presses its key whatever this finds, so each read is
+ * of the instant and none waits for an element. A page already closed is recorded as such, and a
+ * read that fails is recorded as `unavailable` in place of the instant, so an observation never
+ * fails the row or hides why it failed.
  */
-async function decisionInstant(page: Page, decision: Locator, since: number) {
+async function decisionInstant(page: Page, since: number) {
   const at = Date.now() - since;
-  const [hostedCards, askRecords, frames, focus] = await Promise.all([
-    hostedCard(decision).count(),
-    decision.locator("[data-dispatch-ask-record]").count(),
-    decision.evaluateAll((elements) =>
-      elements.map((frame) => ({
-        content: frame.querySelector(":scope > [data-proof-block-content]")?.outerHTML ?? null,
-        footer: frame.querySelector(":scope > [data-dispatch-ask-footer]")?.outerHTML ?? null,
-      }))
-    ),
-    page.evaluate(() => {
-      const selection = window.getSelection();
-      const active = document.activeElement;
-      return {
-        focused: active && {
-          label: active.getAttribute("aria-label"),
-          role: active.getAttribute("role"),
-          tag: active.tagName,
-        },
-        selection: selection && {
-          anchor: {
-            node: selection.anchorNode?.nodeName ?? null,
-            offset: selection.anchorOffset,
-            text: selection.anchorNode?.textContent ?? null,
+  if (page.isClosed()) return { at, pageClosed: true };
+  const editors = documentEditor(page);
+  const decision = editors.locator('[data-proof-block-type="ask"]');
+  try {
+    const [editorCount, hostedCards, askRecords, frames, focus] = await Promise.all([
+      editors.count(),
+      hostedCard(decision).count(),
+      decision.locator("[data-dispatch-ask-record]").count(),
+      decision.evaluateAll((elements) =>
+        elements.map((frame) => ({
+          content: frame.querySelector(":scope > [data-proof-block-content]")?.outerHTML ?? null,
+          footer: frame.querySelector(":scope > [data-dispatch-ask-footer]")?.outerHTML ?? null,
+        }))
+      ),
+      page.evaluate(() => {
+        const selection = window.getSelection();
+        const active = document.activeElement;
+        return {
+          focused: active && {
+            label: active.getAttribute("aria-label"),
+            role: active.getAttribute("role"),
+            tag: active.tagName,
           },
-          focus: {
-            node: selection.focusNode?.nodeName ?? null,
-            offset: selection.focusOffset,
-            text: selection.focusNode?.textContent ?? null,
+          selection: selection && {
+            anchor: {
+              node: selection.anchorNode?.nodeName ?? null,
+              offset: selection.anchorOffset,
+              text: selection.anchorNode?.textContent ?? null,
+            },
+            focus: {
+              node: selection.focusNode?.nodeName ?? null,
+              offset: selection.focusOffset,
+              text: selection.focusNode?.textContent ?? null,
+            },
+            text: selection.toString(),
           },
-          text: selection.toString(),
-        },
-      };
-    }),
-  ]);
-  return { askRecords, at, frames, hostedCards, ...focus };
+        };
+      }),
+    ]);
+    return {
+      askRecords,
+      at,
+      decisions: frames.length,
+      editors: editorCount,
+      frames,
+      hostedCards,
+      ...focus,
+    };
+  } catch (error) {
+    return { at, unavailable: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 for (const [key, option] of [
   ["Tab", "Second option"],
   ["Shift+Tab", "First option"],
 ] as const) {
+  // SLOW(>=2s): the row seeds a spec on the real stack and opens it, waiting for its editor to
+  // connect, before it presses the key.
   test(`decision options stay options: ${key}`, async ({ page }, testInfo) => {
     const since = Date.now();
     const asksReads = watchAsksReads(page, since);
-    const spec = ":::ask{#release}\nRelease path?\n\n- First option\n- Second option\n:::\n";
-    const editor = await openListSpec(page, spec, option);
-    const decision = editor.locator('[data-proof-block-type="ask"]');
-    const instants: Record<string, unknown> = {};
+    // `null` is a point the row did not reach, or, for `onFailure`, a row that did not fail.
+    const instants: Record<"beforeKey" | "afterKey" | "onFailure", unknown> = {
+      afterKey: null,
+      beforeKey: null,
+      onFailure: null,
+    };
+    let finished = false;
     try {
+      const spec = ":::ask{#release}\nRelease path?\n\n- First option\n- Second option\n:::\n";
+      const editor = await openListSpec(page, spec, option);
+      const decision = editor.locator('[data-proof-block-type="ask"]');
       await placeCaret(page, "after", option);
-      instants.beforeKey = await decisionInstant(page, decision, since);
+      instants.beforeKey = await decisionInstant(page, since);
       await page.keyboard.press(key);
-      instants.afterKey = await decisionInstant(page, decision, since);
+      instants.afterKey = await decisionInstant(page, since);
       expect.soft(await listItems(decision)).toEqual([
         ["First option", null],
         ["Second option", null],
       ]);
       await expect.soft(decision.locator("li li")).toHaveCount(0);
       await expect(editor).not.toBeFocused();
+      finished = true;
     } finally {
+      // A failure that throws skips `finished`; a soft assertion's failure is in `testInfo.errors`.
+      if (!finished || testInfo.errors.length > 0) {
+        instants.onFailure = await decisionInstant(page, since);
+      }
       const reads = await asksReads();
       const observations = {
         ...instants,
