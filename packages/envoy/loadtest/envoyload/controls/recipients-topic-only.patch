@@ -1,39 +1,35 @@
 h-v-recipients control (runs/controls/recipients-topic-only.yaml, the runtime copy of C1): the stream census counts as a session recipient every row or known-session record whose topics match the stored subject, the excluded topic-matching rows among them, so the run must fail recipients.eligibility. The publish route's own count keeps its judgment.
 diff --git a/packages/envoy/cmd/listener/recipients.go b/packages/envoy/cmd/listener/recipients.go
-index c04fa00..a6b9ff1 100644
 --- a/packages/envoy/cmd/listener/recipients.go
 +++ b/packages/envoy/cmd/listener/recipients.go
-@@ -136,6 +136,8 @@ type recipientJudgment struct {
- 	// consumer filter takes it: storedTopicFiltered holds subject for every session, and no merge
- 	// of the fifth kind leaves out a literal topic.
- 	literal bool
-+	// topicOnly counts every session whose topics match subject, the stored-row judgment aside.
+@@ -172,6 +172,8 @@ type recipientJudgment struct {
+ 	facts map[string]topicFact
+ 	// visited is the test's matcher-output hook, before exclusions or deduplication.
+ 	visited func(from countStore, sessionID string)
++
 +	topicOnly bool
  }
  
- // newRecipientJudgment is the judgment of a message on subject, with holders the claims read of
-@@ -180,6 +182,11 @@ func (j recipientJudgment) eachRecipient(d *listenerDeps, skip func(sessionID st
- // is answered first, with no topic split, where storedTopicFiltered holds subject for every session
- // (literal): that is the set a team topic's publish matches.
+ // topicFact is what holds of one topic for every session that follows it, against the subject of
+@@ -275,6 +277,9 @@ func (j recipientJudgment) eachRecipient(d *listenerDeps, skip func(sessionID st
+ // A set with fewer than two among all its topics is therefore carried, and keeps builds the held
+ // topics for carriedFor only for a set with two or more.
  func (j recipientJudgment) keeps(sessionID string, topics []string) bool {
 +	if j.topicOnly {
-+		return slices.ContainsFunc(topics, func(topic string) bool {
-+			return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return bus.SubjectContains(form, j.subject) })
-+		})
++		return slices.ContainsFunc(topics, func(topic string) bool { return j.fact(topic).matches })
 +	}
  	if j.literal && slices.Contains(topics, j.subject) {
  		return true
  	}
 diff --git a/packages/envoy/cmd/listener/stream_census.go b/packages/envoy/cmd/listener/stream_census.go
-index 4214210..9a6d954 100644
 --- a/packages/envoy/cmd/listener/stream_census.go
 +++ b/packages/envoy/cmd/listener/stream_census.go
 @@ -302,7 +302,9 @@ func censusCountOf(d *listenerDeps, holders map[string]store.LaneHolders, listed
  	// A session the subject addresses is counted on its own, once, where its own consumer takes the
  	// message, and is never counted as a role forward's holder: the walk leaves it out either way.
  	ownInbox := addressed != "" && !forward && addressed != source && censusCandidateKnown(d, addressed)
--	count.sessions = newRecipientJudgment(subject, laneHolders).eachRecipient(d, func(sessionID string) bool {
-+	judgment := newRecipientJudgment(subject, laneHolders)
+-	count.sessions = judgmentOf(subject, laneHolders).eachRecipient(d, func(sessionID string) bool {
++	judgment := judgmentOf(subject, laneHolders)
 +	judgment.topicOnly = true
 +	count.sessions = judgment.eachRecipient(d, func(sessionID string) bool {
  		return sessionID == source || ((forward || ownInbox) && sessionID == addressed)

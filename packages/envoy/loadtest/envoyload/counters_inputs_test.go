@@ -495,7 +495,8 @@ func TestTheProofSearchDistinguishesAbsentResultsFromFailedReads(t *testing.T) {
 		}
 	}
 	write("running", nil)
-	end := EndRecord{Schema: ResultsSchema, RunID: "proof", Status: StatusComplete, Harness: HarnessMeta{Commit: testHarnessCommit}, Run: RunMeta{Checks: []string{apiProofCheck}}, Attempt: AttemptRecord{PodUID: "pod-1", StartedAt: now}}
+	end := EndRecord{Schema: ResultsSchema, RunID: "proof", Status: StatusComplete, Harness: HarnessMeta{Commit: testHarnessCommit}, Run: RunMeta{Checks: []string{apiProofCheck}},
+		Execution: ExecutionRecord{Executor: ExecutorAPIAccounting, ExternalTest: &ExternalTestSpec{Mode: apiProofModeNormal}}, Attempt: AttemptRecord{PodUID: "pod-1", StartedAt: now}}
 	body, err := json.Marshal(end)
 	if err != nil {
 		t.Fatal(err)

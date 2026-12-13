@@ -169,6 +169,7 @@ A TYPE declaration names a family even where a sparse counter had no sample; the
 The listener's `envoy_ci_legacy_records_held` is also a baseline family, registered only where the GitHub webhook route is mounted (`cmd/listener/main.go` at the baseline commit), which the captured baseline did not mount; it holds on that no-supplied-entry path alone.
 Inventory lookup comes before the baseline exclusion, so a catalogue or lifecycle row keeps its harness source, class and verdict where the baseline served its family, and every other unknown served family still fails for having no row.
 `envoy_messages_received_total{source,topic_prefix}` is one of these baseline families: it has no numerical row, and its labels stay under the cardinality reader.
+`envoy_listener_wakes_without_project_total{kind,cause}` is served from `main` since its project-wake change, not from either change: the baseline at a head that holds that change serves it, so it has no numerical row, and its fixed `kind` and `cause` values stay under the cardinality reader.
 
 ### Exercised
 
@@ -751,6 +752,13 @@ DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
 
 - **The export streams** each case's started and finished verdicts (both counts-off cases included), native results, the fixture's accepted-publish S evidence, raw metrics and cuts with host times, the recorder evidence, hook reports, exact assertions and failures, binary and source identities, and the catalogue literals.
   An export failure fails the check, and the export derives no native expected count from metrics.
+  Each case writes its scripted S evidence (`fixture_accepted_publish`, the fixture's own map, never an observed outcome) before its window, and J9 writes its observed restart recorder count as soon as it reads it, so a case whose window aborts keeps its own export and still reads failed; J9's coherent cuts, old lifetime and restart, and J10's ordered case, are subtests of their own, so one failure leaves the others' evidence.
+  The artifacts clause counts S evidence only with a declared source (`fixture_accepted_publish` or `recorder_requests`).
+
+- **Each cut names the count reports issued before it.**
+  The observation build numbers every count report of a bank under the lock that orders counts against cuts, and each `api-cut-copied` report carries the number of reports issued before its copy (`report_count`).
+  The native test waits for exactly those reports, then requires the cut's counts and the reports to agree both ways, and fails at once with both where they differ; it never waits for bank totals to match the reports and never reads a missing field as zero.
+  A valid closing cut opens the window's exact-delta step before that reconciliation, so a fault that changes counts without reports fails the exact delta, and an invalid cut still fails the closing cut.
 
 - **The ledger and the Go exit and output show the named test and all ten cases executed and passed**, none skipped or absent; a successful exit with no tests fails.
   `TestAPIProofRequiresEveryNativeCaseAndArtifact` judges real exported captures, missing cases, a skip, missing S evidence and wrong-head evidence among them.
@@ -783,11 +791,17 @@ Every control is committed: `runs/controls/api-proof-<id>.yaml`, with `controls/
   A copy never weakens or edits an assertion.
   A control is verified only when its unchanged native or completeness assertion fails as named while the unmodified original passes.
 
+- **The judge and a source copy's exit.**
+  A source copy's command must exit nonzero, and every executor but the load one passes only a child that succeeded.
+  The judge's registry takes one predicate for each executor that may accept a matched control's nonzero exit (`RegisterControlExit`); `api_proof.go` registers the API proof's.
+  The judge asks it only where nothing else fails the check, the run expects failures, and the execution is complete, with a real nonzero exit, no signal or timeout, every artifact stored and every finalizer passing; the API predicate also requires the record's plan, the unmodified run's pass, the matched control with its target executed and failed, a complete export and the same exit in the ledger.
+  An executor with no predicate fails every child that did not succeed, as before.
+
 | Control id | Owning case | Required failing assertion | Changed behavior | Files | Expected failing clause |
 | --- | --- | --- | --- | --- | --- |
 | `subtract-operations` | J2 | request and code delta | subtract one compound operation from request answers | `runs/controls/api-proof-subtract-operations.yaml`, `controls/api-proof-subtract-operations.patch` | `api-accounting.native-exact` |
 | `sdk-wrapper-caller` | J2 | source and caller delta | give SDK callbacks the wrapper's caller during concurrent work | `runs/controls/api-proof-sdk-wrapper-caller.yaml`, `controls/api-proof-sdk-wrapper-caller.patch` | `api-accounting.native-exact` |
-| `sdk-error-as-refusal` | J5 | SDK F must stay zero | count a native SDK local error as F | `runs/controls/api-proof-sdk-error-as-refusal.yaml`, `controls/api-proof-sdk-error-as-refusal.patch` | `api-accounting.native-exact` |
+| `sdk-error-as-refusal` | J5 | SDK F must stay zero | count a native SDK local error as F, through the bank's reporting raw refusal counter | `runs/controls/api-proof-sdk-error-as-refusal.yaml`, `controls/api-proof-sdk-error-as-refusal.patch` | `api-accounting.native-exact` |
 | `validation-as-attempt` | J5 | validation A and F both zero | count pre-boundary raw validation as A | `runs/controls/api-proof-validation-as-attempt.yaml`, `controls/api-proof-validation-as-attempt.patch` | `api-accounting.native-exact` |
 | `deadline-lookback` | J7 | the endpoint-bound assertion | replace B0 with a deadline lookback | `runs/controls/api-proof-deadline-lookback.yaml`, `controls/api-proof-deadline-lookback.patch` | `api-accounting.native-exact` |
 | `drop-late-refusal` | J8 | F + 1, B − 1, both U = 0 | drop F accounting after the opening cut | `runs/controls/api-proof-drop-late-refusal.yaml`, `controls/api-proof-drop-late-refusal.patch` | `api-accounting.native-exact` |
@@ -796,7 +810,7 @@ Every control is committed: `runs/controls/api-proof-<id>.yaml`, with `controls/
 | `clamp-invalid` | J9 | an invalid endpoint must be incomplete | accept an invalid endpoint by clamping B to zero | `runs/controls/api-proof-clamp-invalid.yaml`, `controls/api-proof-clamp-invalid.patch` | `api-accounting.native-exact` |
 | `join-lifetimes` | J9 | a cross-lifetime interval is incomplete | join the old and the new process lifetimes | `runs/controls/api-proof-join-lifetimes.yaml`, `controls/api-proof-join-lifetimes.patch` | `api-accounting.native-exact` |
 | `late-install` | J9 | fresh-prefix startup Q ≤ A − F | install the observers after the first startup requests | `runs/controls/api-proof-late-install.yaml`, `controls/api-proof-late-install.patch` | `api-accounting.native-exact` |
-| `future-times` | J9 | the independent host upper bound | move both the served start and the cut beyond host_after | `runs/controls/api-proof-future-times.yaml`, `controls/api-proof-future-times.patch` | `api-accounting.native-exact` |
+| `future-times` | J9 | `J9 restart: host clock bound`, the restart clock assertion | move the restarted listener's served start and cut beyond host_after, only where its inbox prefix ends in `_restart` | `runs/controls/api-proof-future-times.yaml`, `controls/api-proof-future-times.patch` | `api-accounting.native-exact` |
 | `first-reset-gate-only` | J10 | both parked before closure | let the second selected reset request bypass its closed gate | `runs/controls/api-proof-first-reset-gate-only.yaml`, `controls/api-proof-first-reset-gate-only.patch` | `api-accounting.native-exact` |
 | `reset-deletes-only` | J10 | exact nonzero create count | count deletes and omit creates | `runs/controls/api-proof-reset-deletes-only.yaml`, `controls/api-proof-reset-deletes-only.patch` | `api-accounting.native-exact` |
 | `legacy-channel-list` | J3 | raw page deltas and the native failure | use `js.ConsumerNames` and hide the timed-out page | `runs/controls/api-proof-legacy-channel-list.yaml`, `controls/api-proof-legacy-channel-list.patch` | `api-accounting.native-exact` |
@@ -806,13 +820,13 @@ Every control is committed: `runs/controls/api-proof-<id>.yaml`, with `controls/
 | `balance-as-inflight` | J6 | the balance is not in flight | serve the unresolved B as requests in flight | `runs/controls/api-proof-balance-as-inflight.yaml`, `controls/api-proof-balance-as-inflight.patch` | `api-accounting.native-exact` |
 | `observer-refuses-native` | J5 | counts-on and counts-off native parity | return an observer-made error before the native client call | `runs/controls/api-proof-observer-refuses-native.yaml`, `controls/api-proof-observer-refuses-native.patch` | `api-accounting.native-exact` |
 | `operation-per-request` | J2 | one compound outcome | count a final operation outcome for each SDK request | `runs/controls/api-proof-operation-per-request.yaml`, `controls/api-proof-operation-per-request.patch` | `api-accounting.native-exact` |
-| `double-attempt` | J1 | exact native attempt delta | count every API attempt twice; a wider load interval is no detection | `runs/controls/api-proof-double-attempt.yaml`, `controls/api-proof-double-attempt.patch` | `api-accounting.native-exact` |
+| `double-attempt` | J1 | exact native attempt delta | count every API attempt twice from J1's first fixture call, at the counting site, which still reports once; a wider load interval is no detection | `runs/controls/api-proof-double-attempt.yaml`, `controls/api-proof-double-attempt.patch` | `api-accounting.native-exact` |
 | `double-coded-answer` | J1 | J1's closing cut: the doubled coded answers make R exceed A, which the cut's reading rejects before the exact delta is read | count the nonzero coded answer twice | `runs/controls/api-proof-double-coded-answer.yaml`, `controls/api-proof-double-coded-answer.patch` | `api-accounting.native-exact` |
-| `publish-as-refusal` | J4 | excluded publish F zero | count a denied stream publish as a proved API refusal | `runs/controls/api-proof-publish-as-refusal.yaml`, `controls/api-proof-publish-as-refusal.patch` | `api-accounting.native-exact` |
-| `next-as-refusal` | J4 | excluded NEXT F zero | count a denied NEXT as a proved API refusal | `runs/controls/api-proof-next-as-refusal.yaml`, `controls/api-proof-next-as-refusal.patch` | `api-accounting.native-exact` |
+| `publish-as-refusal` | J4 | excluded publish F zero | count a denied stream publish as a proved API refusal, through the bank's reporting refusal counter | `runs/controls/api-proof-publish-as-refusal.yaml`, `controls/api-proof-publish-as-refusal.patch` | `api-accounting.native-exact` |
+| `next-as-refusal` | J4 | excluded NEXT F zero | count a denied NEXT as a proved API refusal, through the bank's reporting refusal counter | `runs/controls/api-proof-next-as-refusal.yaml`, `controls/api-proof-next-as-refusal.patch` | `api-accounting.native-exact` |
 | `missing-endpoint` | J9 | a missing endpoint is incomplete | remove the exported closing native cut | `runs/controls/api-proof-missing-endpoint.yaml`, `controls/api-proof-missing-endpoint.json` | `api-accounting.completeness` |
 | `missing-lifetime-part` | J9 | the four-part identity is required | remove one numeric identity part from the exported native cut | `runs/controls/api-proof-missing-lifetime-part.yaml`, `controls/api-proof-missing-lifetime-part.json` | `api-accounting.completeness` |
-| `drop-coded-answer` | J1 | exact coded-answer delta | omit a native coded answer | `runs/controls/api-proof-drop-coded-answer.yaml`, `controls/api-proof-drop-coded-answer.patch` | `api-accounting.native-exact` |
+| `drop-coded-answer` | J1 | exact coded-answer delta | omit a native coded answer from J1's first fixture call, at the counting site, which still reports it | `runs/controls/api-proof-drop-coded-answer.yaml`, `controls/api-proof-drop-coded-answer.patch` | `api-accounting.native-exact` |
 | `wrong-raw-caller` | J1 | exact raw caller delta | give a raw observation another caller | `runs/controls/api-proof-wrong-raw-caller.yaml`, `controls/api-proof-wrong-raw-caller.patch` | `api-accounting.native-exact` |
 | `swap-operation-kind` | J1 | the native operation kind and outcome | move `api` and `publish` operation outcomes between kinds | `runs/controls/api-proof-swap-operation-kind.yaml`, `controls/api-proof-swap-operation-kind.patch` | `api-accounting.native-exact` |
 
