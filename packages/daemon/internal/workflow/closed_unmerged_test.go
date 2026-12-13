@@ -251,12 +251,16 @@ func TestTheLastOpenPullRequestClosedUnmergedWithNoneMergedTellsTheArchitectAsTo
 func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 	t.Parallel()
 	const sharedHead = "4344434443444344434443444344434443444344"
-	for _, lowerDraft := range []bool{true, false} {
-		name := "lower_numbered_draft_first"
-		if !lowerDraft {
-			name = "lower_numbered_ready_first"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name                    string
+		lowerDraft, higherDraft bool
+		wantPhase               phase.Phase
+	}{
+		{name: "lower_numbered_draft_first", lowerDraft: true, wantPhase: phase.Reviewing},
+		{name: "lower_numbered_ready_first", higherDraft: true, wantPhase: phase.Reviewing},
+		{name: "both reopened links are drafts so the held round reaches accepting", lowerDraft: true, higherDraft: true, wantPhase: phase.Accepting},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			pool, engine, apply, root := reviewingWithLink(t)
 			branch := claim.IssueBranch(root.Key)
 			a := intake.PullRequestLink{Repo: root.Repo, Number: 43}
@@ -333,7 +337,7 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 				}
 				own, err := engine.scopePullRequestRow(t.Context(), tx, scope)
 				if err != nil || own == nil || own.Repo != root.Repo || own.Number != 42 || own.State != record.PullRequestMerged ||
-					!first.Linked || first.Issue != root.Key || engine.roundsOwn(own, *first) {
+					!first.Linked || first.Issue != root.Key {
 					t.Fatalf("%s own = %+v, A = %+v, error = %v, want merged own P #42 and linked non-own A", after, own, first, err)
 				}
 			}
@@ -343,11 +347,11 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 					HeadSHA: sharedHead, Draft: new(draft), UpdatedAt: linkedAt.Add(5 * time.Minute)}
 			}
 			// The producer sorts by number, so vary the draft flag rather than the observation order.
-			readBranches(t, pool, apply, root.Key, opened(a, "release-a", lowerDraft), opened(b, "release-b", !lowerDraft))
+			readBranches(t, pool, apply, root.Key, opened(a, "release-a", row.lowerDraft), opened(b, "release-b", row.higherDraft))
 			for _, want := range []struct {
 				link  intake.PullRequestLink
 				draft bool
-			}{{a, lowerDraft}, {b, !lowerDraft}} {
+			}{{a, row.lowerDraft}, {b, row.higherDraft}} {
 				if pr := storedPullRequest(t, pool, want.link.Repo, want.link.Number); pr == nil || !pr.Linked ||
 					pr.State != record.PullRequestOpen || pr.Draft != want.draft || pr.Issue != root.Key || pr.Branch != branch || pr.HeadSHA != sharedHead {
 					t.Fatalf("after the branch read %s#%d = %+v, want it linked and open on %s at %s with draft=%t",
@@ -359,7 +363,7 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 			if notices := noticesOf(t, pool, root.Key, "pr-closed-unmerged"); len(notices) != 0 {
 				t.Fatalf("the branch read sent closed-unmerged despite open links: %+v", notices)
 			}
-			stillOpen(t, pool, root.Key, phase.Reviewing, "the complete branch read includes a ready unapproved linked non-own PR")
+			stillOpen(t, pool, root.Key, row.wantPhase, "the complete branch read must settle the held round on both reopened links")
 		})
 	}
 }

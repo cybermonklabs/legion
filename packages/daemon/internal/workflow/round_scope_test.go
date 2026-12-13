@@ -170,20 +170,22 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		approveOwn(t, apply)
 		complete(t, apply)
 		stillOpen(t, pool, root.Key, phase.Reviewing, "L1 is ready again with its required review request open")
-		own := storedPullRequest(t, pool, root.Repo, 42)
 		linked := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
 		draft := storedPullRequest(t, pool, second.Repo, second.Number)
-		if own == nil || linked == nil || draft == nil || linked.Draft || !draft.Draft ||
-			!approvalStands(*linked) || linked.Mergeability != record.MergeabilityMergeable ||
+		decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "ready_for_review")
+		decisionOf(t, pool, second.Repo, second.Number, "", "", "ready_for_review")
+		if linked == nil || draft == nil || linked.Draft || !draft.Draft ||
+			linked.Mergeability != record.MergeabilityMergeable ||
 			linked.MergeState != record.MergeStateBlocked || linked.ReviewsRequested == nil ||
 			*linked.ReviewsRequested != 1 || linked.HeadChecks != record.HeadChecksConcluded {
-			t.Fatalf("after ready_for_review: own %+v, ready linked %+v, draft %+v; want only L1's required-review gate holding", own, linked, draft)
+			t.Fatalf("after ready_for_review: ready linked %+v, draft %+v; want only L1's required-review gate holding", linked, draft)
 		}
-		issue := issueRecord(t, pool, root.Key)
-		r := engine.reviewRound(*issue, reviewerRow(t, pool),
-			roundPulls{own: own, others: []record.PullRequest{*linked, *draft}})
-		if r.outcome != roundStuck || !r.waitsOnMergeState || r.other == nil || !engine.samePullRequest(*r.other, *linked) {
-			t.Fatalf("after ready_for_review the stored round is %+v, want ready L1 stuck on its merge state", r)
+		if d := linked.ReviewDecision; d == nil || d.ToldStuckHead != reviewLinkedHead || d.ToldStuckState != record.MergeStateBlocked ||
+			len(d.ToldStuck) != 1 || d.ToldStuck[0] != (record.StuckTold{Hold: record.StuckHoldReviewRequested}) {
+			t.Fatalf("after ready_for_review L1's stored decision = %+v, want it marked stuck at %s on its open review request", d, reviewLinkedHead)
+		}
+		if d := draft.ReviewDecision; d != nil && (d.ToldStuckHead != "" || d.ToldStuckState != "" || len(d.ToldStuck) != 0) {
+			t.Fatalf("after ready_for_review L2's stored decision = %+v, want no stuck mark on the excluded draft", d)
 		}
 		mustSpend(t, "only L1's required review request is cleared", apply("clear-linked-gate", intake.PullRequestMergeability{
 			Repo: deployLink.Repo, Number: deployLink.Number, HeadSHA: reviewLinkedHead, Base: "main",
@@ -219,7 +221,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		finish(t, pool, apply, root)
 	})
 
-	t.Run("case 6: the boot settles one complete linked snapshot", func(t *testing.T) {
+	t.Run("case 6: the boot settles one complete linked snapshot and a later ready_for_review leaves the approved round closed", func(t *testing.T) {
 		t.Parallel()
 		for _, first := range []string{"L1", "L2"} {
 			t.Run(first+" first", func(t *testing.T) {

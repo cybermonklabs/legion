@@ -489,7 +489,7 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 	at := func(pr record.PullRequest) string {
 		named := prName(pr.Repo, pr.Number) + " at " + pr.HeadSHA
 		if pr.Linked {
-			named += " (" + linkedClause(pr.Draft && (own == nil || !e.samePullRequest(pr, *own))) + ")"
+			named += " (" + linkedClause(!mergesInRound(pr.Draft, own != nil && e.samePullRequest(pr, *own))) + ")"
 		}
 		return named
 	}
@@ -583,10 +583,11 @@ func linkedPart(issue record.Issue, pulls scopedPulls) string {
 func linkedNames(issue record.Issue, pulls scopedPulls) []string {
 	var named []string
 	for _, linked := range pulls.scoped {
-		clause := linkedClause(linked.Draft)
+		outside := !mergesInRound(linked.Draft, false)
+		clause := linkedClause(outside)
 		if issue.Phase == phase.Merging {
 			switch {
-			case linked.Draft:
+			case outside:
 				clause += ", so do not merge it"
 			case approvalStands(linked):
 				clause += "; an approval stands at its head, so merge it too"

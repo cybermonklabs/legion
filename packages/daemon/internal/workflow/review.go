@@ -1203,7 +1203,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 // decision 7); an excluded draft must not decide the round through another member's shared head.
 // Each pull request gets a decision of its own, so a told mark written on one later is no other's.
 func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr record.PullRequest, decision record.ReviewDecision) (bool, error) {
-	inRound := !pr.Draft || e.roundsOwn(pulls.own, pr)
+	inRound := mergesInRound(pr.Draft, e.roundsOwn(pulls.own, pr))
 	shares := func(other record.PullRequest) bool {
 		return e.samePullRequest(other, pr) || inRound && decision.Head != "" && other.HeadSHA == decision.Head
 	}
@@ -1492,6 +1492,12 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, headChecks(pr))
 }
 
+// mergesInRound keeps draft linked pull requests out because they do not merge in this round.
+// The task's own pull request is what the round exists to merge, so it always belongs, draft or not.
+func mergesInRound(draft, own bool) bool {
+	return !draft || own
+}
+
 // reviewRound judges the task's own pull request, draft or not, and each open linked pull request
 // that is not a draft on GitHub. Drafts stay in pulls so withPull can restore their prior flag when
 // judging the round before a fact. Each member is judged by its own decision (pullRound): the
@@ -1508,7 +1514,7 @@ func (e *Engine) reviewRound(issue record.Issue, row record.PhaseRow, pulls roun
 	}
 	for at := range pulls.others {
 		other := &pulls.others[at]
-		if other.Draft {
+		if !mergesInRound(other.Draft, false) {
 			continue
 		}
 		o := e.pullRound(issue, decisionRow(row, other.ReviewDecision), other, false)
@@ -2058,12 +2064,12 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 		if err != nil {
 			return false, issue, err
 		}
-		if !e.roundsOwn(ownPR, *pr) {
-			if pr.Draft {
-				return false, issue, nil
-			}
+		own = e.roundsOwn(ownPR, *pr)
+		if !mergesInRound(pr.Draft, own) {
+			return false, issue, nil
+		}
+		if !own {
 			reviewer = decisionRow(reviewer, pr.ReviewDecision)
-			own = false
 		}
 	}
 	r := e.pullRound(*issue, reviewer, pr, own)
