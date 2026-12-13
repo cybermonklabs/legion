@@ -775,27 +775,44 @@ type PageAnswer = { readonly url: string; readonly status: number } & (
   | { readonly unread: string }
 );
 
-/** Every Dispatch address `page` asks from now on, every Dispatch answer it gets, read whole,
- *  and the Dispatch requests still open, for the token scans. */
+/** Every Dispatch address `page` asks from now on, every Dispatch answer it gets, read whole, the
+ *  Dispatch requests still waiting for their answer, and every frame the page's Dispatch sockets
+ *  receive, for the token scans. */
 interface PageTraffic {
   readonly urls: string[];
   readonly answers: Promise<PageAnswer>[];
   readonly open: Set<Request>;
+  readonly frames: string[];
 }
+
+/** The kinds of request the scan waits on until they end. A live socket stays open while the page
+ *  lives, and a report or ping the browser sends on its own can be dropped at a navigation with
+ *  neither a finished nor a failed event, so waiting on either would never end. Every answer that
+ *  does arrive is still read and scanned, whatever its kind. */
+const answeredKinds: Record<string, true> = {
+  document: true,
+  fetch: true,
+  script: true,
+  stylesheet: true,
+  xhr: true,
+};
 
 function pageTraffic(page: Page): PageTraffic {
   const urls = requestedUrls(page);
   const answers: Promise<PageAnswer>[] = [];
   const open = new Set<Request>();
-  const ofDispatch = (url: string) => new URL(url).origin === dispatchOrigin();
+  const frames: string[] = [];
+  const dispatchHost = new URL(dispatchOrigin()).host;
+  const ofDispatch = (url: string) => new URL(url).host === dispatchHost;
   page.on("request", (request) => {
-    if (ofDispatch(request.url())) open.add(request);
+    if (ofDispatch(request.url()) && answeredKinds[request.resourceType()]) open.add(request);
   });
   page.on("requestfinished", (request) => open.delete(request));
   page.on("requestfailed", (request) => open.delete(request));
   page.on("response", (response) => {
     const url = response.url();
-    if (!ofDispatch(url)) return;
+    // A socket's 101 upgrade carries no body; its frames are collected below.
+    if (!ofDispatch(url) || response.request().resourceType() === "websocket") return;
     const status = response.status();
     answers.push(
       response.text().then(
@@ -804,20 +821,32 @@ function pageTraffic(page: Page): PageTraffic {
       )
     );
   });
-  return { answers, open, urls };
+  page.on("websocket", (socket) => {
+    if (!ofDispatch(socket.url())) return;
+    socket.on("framereceived", ({ payload }) =>
+      frames.push(typeof payload === "string" ? payload : payload.toString("utf8"))
+    );
+  });
+  return { answers, frames, open, urls };
 }
 
 /** Holds every token the fake GitHub has issued to be absent, in every clear or encoded form,
- *  from every stored row, every server log, every Dispatch answer and address `traffic` saw,
- *  `apiAnswers` (the text of answers a row read through the browser context's own requests), both
- *  account status reads and `page`'s content. A redirect's body is the one a browser never keeps;
- *  any other answer it could not read fails the scan, for its text was not scanned. */
-async function expectTokensSealed(
-  page: Page,
-  traffic: PageTraffic,
-  apiAnswers: readonly string[]
-) {
-  await expect.poll(() => traffic.open.size, "Dispatch requests of the page still open").toBe(0);
+ *  from every stored row, every server log, every Dispatch answer, socket frame and address
+ *  `traffic` saw, `apiAnswers` (the text of answers a row read through the browser context's own
+ *  requests), both account status reads and `page`'s content. A redirect's body is the one a
+ *  browser never keeps; any other answer it could not read fails the scan, for its text was not
+ *  scanned. */
+async function expectTokensSealed(page: Page, traffic: PageTraffic, apiAnswers: readonly string[]) {
+  await expect
+    .poll(
+      () =>
+        Array.from(
+          traffic.open,
+          (request) => `${request.resourceType()} ${request.method()} ${request.url()}`
+        ),
+      "Dispatch requests of the page still open"
+    )
+    .toEqual([]);
   const answers = await Promise.all(traffic.answers);
   expect(
     answers.flatMap((answer) =>
@@ -842,8 +871,14 @@ async function expectTokensSealed(
       "addresses carrying a token"
     ).toEqual([]);
     expect(
-      answers.flatMap((answer) => ("text" in answer && answer.text.includes(token) ? [answer.url] : [])),
+      answers.flatMap((answer) =>
+        "text" in answer && answer.text.includes(token) ? [answer.url] : []
+      ),
       "Dispatch answers carrying a token"
+    ).toEqual([]);
+    expect(
+      traffic.frames.filter((frame) => frame.includes(token)),
+      "Dispatch socket frames carrying a token"
     ).toEqual([]);
     expect(
       apiAnswers.filter((text) => text.includes(token)),
