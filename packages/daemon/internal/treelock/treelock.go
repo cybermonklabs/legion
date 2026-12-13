@@ -686,18 +686,23 @@ func withMergedTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error)
 
 // RestingRef names the steps a cue writes onto (Scope.Resting): those resting on one of Issues (an
 // ancestor a basis opened the step on, or its basis now names; record's GatesRestingOn), those whose
-// basis names one of Artifacts as the ancestor's document (GatesForBasisArtifact), and those pending
-// on one of Asks, an ancestor's open approval request (GatesByPendingAsk).
+// basis names one of Artifacts as the ancestor's document (GatesForBasisArtifact), those pending
+// on one of Asks, an ancestor's open approval request (GatesByPendingAsk), and the steps of
+// StepsOf, each an issue whose own step's basis ancestor the write tells (workflow's
+// tellBasisChanges).
 type RestingRef struct {
-	Issues, Artifacts, Asks []string
+	Issues, Artifacts, Asks, StepsOf []string
 }
 
-// restingTrees is the trees of the steps a RestingRef names, $1 the issues, $2 the documents and
-// $3 the requests: each read's indexed prefilter, which may name a step the read leaves out, so the
-// take holds at least the trees the cue writes onto.
-const restingTrees = `select coalesce(array_agg(distinct i.tree order by i.tree), '{}')
-	from design_gates g join issues i on i.key = g.issue
-	where g.rests_on && $1::text[] or g.basis_issue = any($1) or g.basis_artifact_id = any($2) or g.basis_pending_ask = any($3)`
+// restingTrees is the trees of the steps a RestingRef names, $1 the issues, $2 the documents, $3
+// the requests and $4 the issues whose own steps' basis ancestors the write tells: each read's
+// indexed prefilter, which may name a step the read leaves out, so the take holds at least the
+// trees the cue writes onto.
+const restingTrees = `select coalesce(array_agg(distinct tree order by tree), '{}') from (
+	select i.tree from design_gates g join issues i on i.key = g.issue
+	where g.rests_on && $1::text[] or g.basis_issue = any($1) or g.basis_artifact_id = any($2) or g.basis_pending_ask = any($3)
+	union
+	select a.tree from design_gates g join issues a on a.key = g.basis_issue where g.issue = any($4::text[])) trees(tree)`
 
 // withRestingTrees is scope holding the trees of the steps its cue writes onto (restingTrees),
 // read before the take. A step that starts resting between this read and the take is of a tree the
@@ -705,7 +710,8 @@ const restingTrees = `select coalesce(array_agg(distinct i.tree order by i.tree)
 func withRestingTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
 	resting := scope.Resting
 	var trees []string
-	if err := tx.QueryRow(ctx, restingTrees, nonNil(resting.Issues), nonNil(resting.Artifacts), nonNil(resting.Asks)).Scan(&trees); err != nil {
+	if err := tx.QueryRow(ctx, restingTrees, nonNil(resting.Issues), nonNil(resting.Artifacts), nonNil(resting.Asks),
+		nonNil(resting.StepsOf)).Scan(&trees); err != nil {
 		return scope, fmt.Errorf("read the trees of the steps resting on %v: %w", *resting, err)
 	}
 	scope.Trees = append(slices.Clone(scope.Trees), trees...)
