@@ -129,6 +129,8 @@ go_test(
         "dispatch_issues_test.go",
         "export_test.go",
         "fact_writes_test.go",
+        "fence_classify_cgo_test.go",
+        "fence_classify_nocgo_test.go",
         "fence_test.go",
         "gate_basis_test.go",
         "gate_publish_test.go",
@@ -296,12 +298,9 @@ go_test_part(
         anchored(_SOURCE_WALK),
     ],
     data = [
-        "//:go.work",
-        "//:go.work.sum",
+        "//:go_work",
         "//packages/daemon:tree",
         "//packages/envoy:tree",
-        "//tools:go.mod",
-        "//tools:go.sum",
     ],
     tags = [
         "external",

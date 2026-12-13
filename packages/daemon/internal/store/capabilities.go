@@ -82,11 +82,11 @@ func putCapabilityReport(ctx context.Context, tx pgx.Tx, report capabilities.Rep
 // against a process it has no way to recognise. A locator naming the claim alone — what a ready
 // records for a claim whose machine holds no process — names none, and is read as it is.
 func (s *Store) CapabilityReports(ctx context.Context) ([]capabilities.Report, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
 	var reports []capabilities.Report
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select claim_token, generation, locator, measured_at, reported_at, report
 			from claim_capabilities order by claim_token`)
 		if err != nil {

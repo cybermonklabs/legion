@@ -279,6 +279,9 @@ var ancestorsOfSQL builtSQL = `with recursive chain as (
 // only the key and the parent, and the records are read once at the end; `union` is what ends it,
 // since a chain that loops back on itself derives nothing new on its second turn.
 func (s *Postgres) AncestorsOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	if len(keys) == 0 {
 		return []Issue{}, nil
 	}
@@ -4251,16 +4254,15 @@ func (s *Postgres) CarryProductionChecks(ctx context.Context, tx pgx.Tx, issue, 
 }
 
 func (s *Postgres) OpenProductionChecks(ctx context.Context, tx pgx.Tx) ([]ProductionCheck, error) {
-	return openProductionChecks(ctx, tx, "", "list the open production checks")
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	return listProductionChecks(ctx, tx, `where closed_at is null order by opened_at, issue`, "list the open production checks")
 }
 
 func (s *Postgres) OpenProductionChecksOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]ProductionCheck, error) {
-	return openProductionChecks(ctx, tx, tree, fmt.Sprintf("list the open production checks of tree %s", tree))
-}
-
-// openProductionChecks is every open check, of tree when tree is not "", oldest opened first.
-func openProductionChecks(ctx context.Context, tx pgx.Tx, tree, describe string) ([]ProductionCheck, error) {
-	return listProductionChecks(ctx, tx, `where closed_at is null and ($1::text = '' or tree = $1::text) order by opened_at, issue`, describe, tree)
+	return listProductionChecks(ctx, tx, `where closed_at is null and tree = $1 order by opened_at, issue`,
+		fmt.Sprintf("list the open production checks of tree %s", tree), tree)
 }
 
 func listProductionChecks(ctx context.Context, tx pgx.Tx, clause, describe string, values ...any) ([]ProductionCheck, error) {
@@ -6575,6 +6577,9 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 // and refuses a statement with one it never uses, and the ordering rules' kinds are among the
 // parameters every fragment shares.
 func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, string(heldRowsSQL), outboxDueArgs(now, project, issue)...)
 	if err != nil {
 		return nil, fmt.Errorf("list the held outbox rows of %s: %w", project, err)

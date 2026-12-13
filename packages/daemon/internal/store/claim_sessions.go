@@ -38,9 +38,6 @@ var errHeldElsewhere = errors.New("a name is held for another claim")
 // is counted after the inserts, over the rows the claim holds then, so it is exact: the claim's own
 // registrations are one machine's decisions, one after another.
 func (s *Store) HoldSessions(ctx context.Context, project string, token claim.Token, holds []supervise.Hold) ([]claim.Token, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
 	order := make([]int, len(holds))
 	for i := range order {
 		order[i] = i
@@ -50,6 +47,9 @@ func (s *Store) HoldSessions(ctx context.Context, project string, token claim.To
 	})
 	holders := make([]claim.Token, len(holds))
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		added := int64(0)
 		for _, i := range order {
 			h := holds[i]
@@ -316,11 +316,11 @@ const conflictHoldersQuery = `select r.kind, r.name, h.claim
 // can hold far more rows than the claims name; at that scale the read follows what the claims
 // record, about 4.5 names a claim, not what the table has gathered (reviews N2 and F2 of #4220).
 func (s *Store) SessionConflicts(ctx context.Context, project string) ([]SessionConflict, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
 	var conflicts []SessionConflict
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		current, abandoned, unholdable, err := recordedNames(ctx, tx, project)
 		if err != nil {
 			return err
