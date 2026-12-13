@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -28,25 +29,27 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // countedMode is a command mode that sends JetStream API requests: the row starts it as a real
-// process, on a NATS of its own whose one recorder starts first, with an inbox prefix of its own.
-// serve starts it and returns the read of its /metrics and what ends it.
+// process, on a NATS of its own whose one recorder starts before the process, with an inbox prefix
+// of its own. serve starts it and returns the read of its /metrics and what ends it.
 type countedMode struct {
-	command string
-	name    string
-	serve   func(t *testing.T, natsURL, prefix string) (scrape func() string, finish func())
+	command     string
+	name        string
+	provisioned bool
+	serve       func(t *testing.T, natsURL, prefix string) (scrape func() string, finish func())
 }
 
 // countedModes are every counted command mode, by the command whose build serves it.
 var countedModes = []countedMode{
-	{"github.com/sjawhar/envoy/cmd/listener", "the listener", serveListenerMode},
-	{"github.com/sjawhar/envoy/cmd/dispatch", "Dispatch's server", serveDispatchServer},
-	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks", serveSweepMode(false)},
-	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks --dry-run", serveSweepMode(true)},
-	{"github.com/sjawhar/envoy/cmd/mcp", "envoy-mcp", serveBridgeMode},
-	{"github.com/sjawhar/envoy/cmd/natstail", "natstail", serveTailMode},
+	{"github.com/sjawhar/envoy/cmd/listener", "the listener", false, serveListenerMode},
+	{"github.com/sjawhar/envoy/cmd/dispatch", "Dispatch's server", true, serveDispatchServer},
+	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks", false, serveSweepMode(false)},
+	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks --dry-run", false, serveSweepMode(true)},
+	{"github.com/sjawhar/envoy/cmd/mcp", "envoy-mcp", false, serveBridgeMode},
+	{"github.com/sjawhar/envoy/cmd/natstail", "natstail", false, serveTailMode},
 }
 
 // exemptCommands are the other commands under packages/envoy/cmd and packages/envoy/infra/cmd
@@ -126,6 +129,11 @@ func TestEveryCommandThatLinksTheBusIsCountedOrExempt(t *testing.T) {
 	for i, mode := range countedModes {
 		t.Run(mode.name, func(t *testing.T) {
 			_, natsURL := testnats.Start(t)
+			// Dispatch's server owns no stream, so the stream is made before the recorder starts:
+			// the recorder then holds only the program's own requests.
+			if mode.provisioned {
+				bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+			}
 			prefix := "_INBOX_jsapi_command_" + strconv.Itoa(i)
 			recorder := testnats.RecordJSAPI(t, natsURL, prefix)
 			scrape, finish := mode.serve(t, natsURL, prefix)
@@ -209,7 +217,7 @@ func serveDispatchServer(t *testing.T, natsURL, prefix string) (func() string, f
 	}})
 	env := githubAppEnv(t, github)
 	env["DISPATCH_NATS_INBOX_PREFIX"] = prefix
-	server := startDispatchProcessWith(t, storetest.Open(t).Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
+	server := startDispatchProcessWith(t, storetest.Open(t).Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, SkipProvision: true, Env: env})
 	server.waitHealthy(t)
 	for _, durable := range deliveryDurables {
 		server.waitForLog(t, 30*time.Second, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
