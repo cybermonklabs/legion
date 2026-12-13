@@ -155,8 +155,8 @@ type Cause struct {
 // FindCause reads the failed-target file of each failed job of a run of the group's commit, and
 // finds which members' changes reach each failed target. artifacts holds one entry for each failed
 // job of the run: the bytes of its artifact FailedTargetsArtifactPrefix + "<job id>" where the job's
-// one failed step is FailedTargetsStep, or nil for any other failed job (a job that runs no
-// configuration group, one that failed in another step, or one that wrote no file). The cause is
+// one failed step is FailedTargetsStep, or nil for any other failed job (one that failed in
+// another step or wrote no file). The cause is
 // unknown, and the group splits, when artifacts is empty (with no build graph no test has inputs to
 // read), when an entry is nil or no file this reader reads, and when the files name no failed
 // target, since the run then failed outside them.

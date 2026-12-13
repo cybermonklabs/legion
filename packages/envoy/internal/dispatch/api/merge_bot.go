@@ -88,11 +88,9 @@ type mergeBotRankV2 struct {
 	BoardRank        string `json:"board_rank"`
 }
 
-// mergeBotLeftOutV2 is one mergebot.LeftOut: a pull request of the admission list a group does not
-// hold, why as a code (mergebot.LeftOutReason), and the detail of three codes: the check that has
-// not passed for check_not_passed, the lower pull request it waits for for waits_for_layer, and
-// the fact not read for fact_not_read, each empty or zero for every other code. check is empty too
-// for a caller who does not see the pull request's issue.
+// mergeBotLeftOutV2 is one omitted pull request, its judged head, and its reason code. Check is
+// the failed check for check_not_passed, Behind the lower pull request for waits_for_layer, and
+// Fact the unread fact for fact_not_read. Check is empty when the caller cannot see the issue.
 type mergeBotLeftOutV2 struct {
 	Number int    `json:"number"`
 	Head   string `json:"head"`
@@ -163,10 +161,8 @@ func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day 
 	return owner + "/" + name, day, true
 }
 
-// mergeBotGroupV2Of is one group as both reads answer it to viewer. A pull request whose issue is
-// in a project viewer does not see (mergeBotSees) is answered with nothing of that issue: a
-// member's rank as known and holding an issue alone, and a left-out pull request with its check
-// empty, its number, code, lower pull request and unread fact kept.
+// mergeBotGroupV2Of answers one group to viewer. An invisible issue retains the pull request's
+// number and judged head but redacts the omitted row's check and the member's rank details.
 func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV2 {
 	members := make([]mergeBotMemberV2, 0, len(group.Members))
 	for _, member := range group.Members {

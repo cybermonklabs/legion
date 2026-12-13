@@ -55,13 +55,13 @@ type Readiness struct {
 	Fact   string
 }
 
-// Ready is whether the bot takes pr into a group at its current head, at the pass whose
-// admission of pr is admission, with
-// results its issue's check results and required the repository's required checks
-// (Snapshot.RequiredChecks). Every fact is read at the head the pull request has now; nothing a
-// tree writes is a fact here, so a READY comment proves nothing. The facts are asked in this
-// order, and the first that does not hold is the answer's code:
+// Ready decides whether the bot takes pr at its current head and admission pass.
+// It requires the repository's list from RepositoryRequiredChecks beside the snapshot's ruleset
+// checks. A stacked head needs no private-names check, including when the ruleset requires it.
+// Every fact is read at the head the pull request has now; nothing a tree writes is a fact here.
+// The first fact that does not hold is the answer's code:
 //
+//   - The repository's default branch was read (LeftOutFactDefaultBranch).
 //   - Its tree has not turned it back into a draft (LeftOutDraft), and the window frees it at this
 //     pass (admission.Kind is mergewindow.Free): those two are the explicit holds, and the bot
 //     keeps no store of holds of its own. A head the window holds is
