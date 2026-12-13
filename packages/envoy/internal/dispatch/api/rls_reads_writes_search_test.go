@@ -769,7 +769,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 					request := store.WithViewer(ctx, viewer)
 					arguments := []any{word, []string{}, "", "", "", nil, nil,
 						refs.VisibilityArg(model.Actor{Kind: "user", ID: reader.login}), store.SearchNameWords(word), []string{"issue"},
-						contracts.SearchKindDepth, searchTotalCap}
+						contracts.SearchKindDepth, searchTotalCap, []string{}}
 					depth := min(reader.total, contracts.SearchKindDepth)
 					var expected []string
 					for _, key := range keys {
@@ -793,7 +793,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 							create function pg_temp.rls_bm25_plan(
 								p_words text, p_projects text[], p_must text, p_status text, p_author text,
 								p_since timestamptz, p_until timestamptz, p_seen jsonb, p_name_query text, p_kinds text[],
-								p_depth integer, p_total_cap integer)
+								p_depth integer, p_total_cap integer, p_missing text[])
 							returns jsonb language plpgsql security definer set search_path = pg_catalog, public as $plan$
 							declare result jsonb;
 							begin
@@ -802,11 +802,11 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 								end if;
 								execute 'explain (analyze, format json) ' ||
 									public.dispatch_bm25_sql(p_words, p_projects, p_must, p_status, p_author,
-										p_since, p_until, p_seen, p_name_query, p_kinds, p_depth, p_total_cap, false) into result;
+										p_since, p_until, p_seen, p_name_query, p_kinds, p_depth, p_total_cap, p_missing, false) into result;
 								return result;
 							end $plan$;
-							revoke all on function pg_temp.rls_bm25_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer) from public;
-							grant execute on function pg_temp.rls_bm25_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer) to dispatch_app`); err != nil {
+							revoke all on function pg_temp.rls_bm25_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[]) from public;
+							grant execute on function pg_temp.rls_bm25_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[]) to dispatch_app`); err != nil {
 							t.Fatalf("create the transaction's typed BM25 plan reader: %v", err)
 						}
 						setLocalRole(t, tx, store.RequestRole)
@@ -815,7 +815,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 						}
 						rows, err := tx.Query(request, `
 							select list, kind, id
-							  from public.dispatch_bm25_candidates($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+							  from public.dispatch_bm25_candidates($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 							 order by list, rank desc, kind, id`, arguments...)
 						if err != nil {
 							t.Fatalf("read %s's BM25 candidates as dispatch_app: %v", reader.login, err)
@@ -853,7 +853,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 						}
 						var rawPlan []byte
 						if err := tx.QueryRow(request, `
-							select pg_temp.rls_bm25_plan($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+							select pg_temp.rls_bm25_plan($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 							arguments...).Scan(&rawPlan); err != nil {
 							t.Fatalf("explain %s's executed BM25 title branches: %v", reader.login, err)
 						}
@@ -890,7 +890,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 						}
 						var matched int
 						if err := tx.QueryRow(request, `
-							select count(*) from public.dispatch_bm25_matches($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+							select count(*) from public.dispatch_bm25_matches($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 							arguments...).Scan(&matched); err != nil {
 							t.Fatalf("count %s's BM25 matches as dispatch_app: %v", reader.login, err)
 						}
@@ -984,7 +984,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 				create function pg_temp.rls_bm25_witness_plan(
 					p_words text, p_projects text[], p_must text, p_status text, p_author text,
 					p_since timestamptz, p_until timestamptz, p_seen jsonb, p_name_query text, p_kinds text[],
-					p_depth integer, p_total_cap integer, p_count_only boolean)
+					p_depth integer, p_total_cap integer, p_missing text[], p_count_only boolean)
 				returns jsonb language plpgsql security definer set search_path = pg_catalog, public as $plan$
 				declare result jsonb;
 				begin
@@ -993,11 +993,11 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 					end if;
 					execute 'explain (analyze, format json) ' ||
 						public.dispatch_bm25_sql(p_words, p_projects, p_must, p_status, p_author,
-							p_since, p_until, p_seen, p_name_query, p_kinds, p_depth, p_total_cap, p_count_only) into result;
+							p_since, p_until, p_seen, p_name_query, p_kinds, p_depth, p_total_cap, p_missing, p_count_only) into result;
 					return result;
 				end $plan$;
-				revoke all on function pg_temp.rls_bm25_witness_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, boolean) from public;
-				grant execute on function pg_temp.rls_bm25_witness_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, boolean) to dispatch_app`); err != nil {
+				revoke all on function pg_temp.rls_bm25_witness_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[], boolean) from public;
+				grant execute on function pg_temp.rls_bm25_witness_plan(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[], boolean) to dispatch_app`); err != nil {
 				t.Fatalf("create the transaction's typed BM25 plan reader: %v", err)
 			}
 			setLocalRole(t, tx, store.RequestRole)
@@ -1006,7 +1006,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			}
 			rows, err := tx.Query(request, `
 				select list, id
-				  from public.dispatch_bm25_candidates($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+				  from public.dispatch_bm25_candidates($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 				 order by list, rank desc, kind, id`, arguments...)
 			if err != nil {
 				t.Fatalf("read %s's BM25 candidates as dispatch_app: %v", login, err)
@@ -1027,7 +1027,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			explain := func() json.RawMessage {
 				var rawPlan []byte
 				if err := tx.QueryRow(request, `
-					select pg_temp.rls_bm25_witness_plan($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+					select pg_temp.rls_bm25_witness_plan($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 					append(slices.Clip(arguments), countOnly)...).Scan(&rawPlan); err != nil {
 					t.Fatalf("explain %s's rendered BM25 statement: %v", login, err)
 				}
@@ -1045,7 +1045,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			}
 			var matched int
 			if err := tx.QueryRow(request, `
-				select count(*) from public.dispatch_bm25_matches($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+				select count(*) from public.dispatch_bm25_matches($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 				arguments...).Scan(&matched); err != nil {
 				t.Fatalf("count %s's BM25 matches as dispatch_app: %v", login, err)
 			}
@@ -1166,7 +1166,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			} {
 				arguments := []any{word, []string{}, "", "", "", nil, nil,
 					refs.VisibilityArg(model.Actor{Kind: "user", ID: reader.login}), store.SearchNameWords(word), []string{"issue"},
-					contracts.SearchKindDepth, searchTotalCap}
+					contracts.SearchKindDepth, searchTotalCap, []string{}}
 				lists, _, plan := bm25Read(t, reader.login, arguments, false)
 				if !slices.Equal(lists[searchListTitle], reader.title) {
 					t.Errorf("%s's title list holds %v, want %v: the best visible names in order, the winner %s first for bob, and no hidden name he cannot see",
@@ -1236,7 +1236,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			}{{rlsMember, newest(visibleKeys)}, {rlsOwner, newest(hiddenKeys)}} {
 				arguments := []any{engine.ranked, []string{}, engine.conditions, "", "", nil, nil,
 					refs.VisibilityArg(model.Actor{Kind: "user", ID: reader.login}), store.SearchNameWords(engine.ranked), []string{"issue"},
-					contracts.SearchKindDepth, searchTotalCap}
+					contracts.SearchKindDepth, searchTotalCap, []string{}}
 				lists, _, _ := bm25Read(t, reader.login, arguments, false)
 				if !slices.Equal(lists[searchListKeyword], reader.want) || len(lists[searchListTitle]) != 0 {
 					t.Errorf("%s's conditions-only lists hold body %v and title %v, want body %v, the newest issues it sees up to the depth, and no title",
@@ -1287,7 +1287,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			for _, login := range []string{rlsMember, rlsOwner} {
 				arguments := []any{word, []string{}, "", "", "", nil, nil,
 					refs.VisibilityArg(model.Actor{Kind: "user", ID: login}), store.SearchNameWords(word), []string{"comment"},
-					contracts.SearchKindDepth, searchTotalCap}
+					contracts.SearchKindDepth, searchTotalCap, []string{}}
 				_, matched, plan := bm25Read(t, login, arguments, true)
 				if matched != searchTotalCap+1 {
 					t.Errorf("%s's capped count holds %d matches, want %d, the cap plus one, which its visible matches alone reach:\n%s",
@@ -3991,6 +3991,174 @@ func aliceTokenViewer() model.Viewer {
 	owner := rlsOwner
 	return model.Viewer{Person: rlsOwner, Open: true, Sees: []string{rlsList, rlsOpen}, AnyPrivate: true,
 		Credential: &model.CallerCredential{Kind: "token", ID: "alice-token", Owner: &owner}}
+}
+
+// A search of the present that reads around missing search indexes keeps each item policy before
+// every depth and count limit, as the search of every index does
+// (TestDispatchRLSReadsWritesAndSearch's bm25_visibility_precedes_each_lists_depth_and_count).
+// With the index over every kind's text, the GIN index the count reads and the comments' text
+// index missing, as while a deploy builds them, the owner renderer scores each body candidate from
+// its own kind's scan, writes no comment scan, and the page counts the hits it found
+// (searchBM25Totals). HUSH, which bob is left off, holds one past the depth of issues whose titles
+// hold the word more often than any of OPEN's two, so a body scan that tested visibility after its
+// limit would fill bob's list with HUSH's issues. bob's candidates, read as dispatch_app under his
+// viewer, hold OPEN's two alone, and his answer finds and counts them alone; alice's hold and count
+// HUSH's. Both answers are marked degraded indexes_building.
+func TestASearchReadAroundMissingIndexesKeepsVisibilityBeforeEachLimit(t *testing.T) {
+	t.Parallel()
+	w := newRLSWorld(t)
+	ctx := context.Background()
+	const word = "wqz"
+	padded := 2*contracts.SearchKindDepth + 30
+	var keys []string
+	for _, corpus := range []struct {
+		project      string
+		terms, count int
+	}{
+		{rlsHush, padded, contracts.SearchKindDepth + 1},
+		{rlsOpen, contracts.SearchKindDepth + 29, 2},
+	} {
+		rows, err := w.database.Pool.Query(ctx, `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			select $1 || '-' || (94000 + n), $1, 94000 + n,
+			       repeat($2::text || ' ', $4::int - n + 1) || repeat('x ', $5::int - $4::int + n - 1),
+			       '{"kind":"user","id":"alice"}', 'U' || n
+			  from generate_series(1, $3::int) n
+			returning key`, corpus.project, word, corpus.count, corpus.terms, padded)
+		if err != nil {
+			t.Fatalf("write %s's synthetic issues: %v", corpus.project, err)
+		}
+		made, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read %s's synthetic issue keys: %v", corpus.project, err)
+		}
+		keys = append(keys, made...)
+	}
+	slices.Sort(keys)
+	drainSearchItems(t, ctx, w.database)
+	of := func(project string) []string {
+		var held []string
+		for _, key := range keys {
+			if strings.HasPrefix(key, project+"-") {
+				held = append(held, key)
+			}
+		}
+		return held
+	}
+
+	// The lists rest on strict orders in the indexes that stay built: in the issues' text index
+	// and in both name indexes, every HUSH issue above every OPEN one and no two issues of a
+	// project tied.
+	var bodyAhead, nameAhead, strictOrder bool
+	if err := w.database.Pool.QueryRow(ctx, `
+		with scored as (
+			select id, project_key,
+			       bm25_text_bm25query_score(text, to_bm25query($2, $5)) as body,
+			       bm25_text_bm25query_score(name, to_bm25query($2, $6)) as name,
+			       bm25_text_bm25query_score(name, to_bm25query($2, $7)) as name_scan
+			  from search_items where kind = 'issue' and id = any($1::text[])
+		), ordered as (
+			select lag(body) over by_key < body and lag(name) over by_key < name
+			       and lag(name_scan) over by_key < name_scan as strict
+			  from scored
+			window by_key as (partition by project_key order by id)
+		)
+		select max(body) filter (where project_key = $3) < min(body) filter (where project_key = $4),
+		       max(name) filter (where project_key = $3) < min(name) filter (where project_key = $4),
+		       (select bool_and(coalesce(strict, true)) from ordered)
+		  from scored`, keys, word, rlsHush, rlsOpen, searchBM25KindIndex("issue"), searchBM25NameIndex,
+		searchBM25KindNameIndex("issue")).Scan(&bodyAhead, &nameAhead, &strictOrder); err != nil {
+		t.Fatalf("read the synthetic corpus's BM25 score boundaries: %v", err)
+	}
+	if !bodyAhead || !nameAhead || !strictOrder {
+		t.Fatalf("HUSH ahead in the issues' text index=%t and the name index=%t, untied key order=%t; want every order strict", bodyAhead, nameAhead, strictOrder)
+	}
+
+	dropped := []string{searchBM25Index, searchBM25CountIndex, searchBM25KindIndex("comment")}
+	for _, name := range dropped {
+		dropSearchIndex(t, w.database, name)
+	}
+	missing, err := w.database.MissingSearchIndexes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, index := range store.SearchIndexes() {
+		if slices.Contains(dropped, index.Name) {
+			want = append(want, index.Name)
+		}
+	}
+	if !slices.Equal(missing.Names(), want) {
+		t.Fatalf("the catalog reads %v missing, want %v, the three this row drops", missing.Names(), want)
+	}
+
+	for _, reader := range []struct {
+		login, project string
+		keyword        []string
+	}{
+		{rlsMember, rlsOpen, of(rlsOpen)},
+		{rlsOwner, rlsHush, of(rlsHush)[:contracts.SearchKindDepth]},
+	} {
+		request := store.WithViewer(ctx, personViewer(t, w.database, reader.login))
+		arguments := []any{word, []string{}, "", "", "", nil, nil,
+			refs.VisibilityArg(model.Actor{Kind: "user", ID: reader.login}), store.SearchNameWords(word),
+			[]string{"issue", "document", "comment", "ask", "message"}, contracts.SearchKindDepth, searchTotalCap, missing.Names()}
+		lists := map[string][]string{}
+		func() {
+			tx, err := w.served.beginSearchRead(request, searchKeywordScan, SearchStatementBound, true)
+			if err != nil {
+				t.Fatalf("begin %s's BM25 candidate read: %v", reader.login, err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(request, searchBM25ReadPlanSettings); err != nil {
+				t.Fatalf("set %s's BM25 read settings: %v", reader.login, err)
+			}
+			rows, err := tx.Query(request, `
+				select list, kind, id
+				  from public.dispatch_bm25_candidates($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+				 order by list, rank desc, kind, id`, arguments...)
+			if err != nil {
+				t.Fatalf("read %s's BM25 candidates as dispatch_app: %v", reader.login, err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var list, kind, id string
+				if err := rows.Scan(&list, &kind, &id); err != nil {
+					t.Fatalf("scan %s's BM25 candidate: %v", reader.login, err)
+				}
+				if kind != "issue" || !slices.Contains(keys, id) || !strings.HasPrefix(id, reader.project+"-") {
+					t.Errorf("%s's %s list holds %s/%s; want only synthetic issues of %s", reader.login, list, kind, id, reader.project)
+				}
+				lists[list] = append(lists[list], id)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read %s's BM25 candidate lists: %v", reader.login, err)
+			}
+		}()
+		if !slices.Equal(lists[searchListKeyword], reader.keyword) {
+			t.Errorf("%s's body list holds %v, want %v, the best issues of %s up to the depth",
+				reader.login, lists[searchListKeyword], reader.keyword, reader.project)
+		}
+
+		query := url.Values{"q": {word}, "keywords_only": {"true"}, "limit": {fmt.Sprint(searchMaxLimit)}}
+		found := decodeBody[displaymodel.SearchResponse](t, w.asOK(t, reader.login, http.MethodGet, "/api/v1/search?"+query.Encode(), nil, http.StatusOK))
+		reached := len(reader.keyword)
+		if found.Degraded != contracts.SearchDegradedIndexesBuilding || found.Total != reached || found.Reachable != reached || found.TotalCapped {
+			t.Errorf("%s's search read around %v: degraded=%q total=%d reachable=%d capped=%t, want %q and the %d hits it found counted",
+				reader.login, missing.Names(), found.Degraded, found.Total, found.Reachable, found.TotalCapped,
+				contracts.SearchDegradedIndexesBuilding, reached)
+		}
+		var hits []string
+		for _, hit := range found.Results {
+			if hit.Kind != "issue" || !slices.Contains(keys, hit.ID) || !strings.HasPrefix(hit.ID, reader.project+"-") {
+				t.Errorf("%s's answer holds %s/%s; want only synthetic issues of %s", reader.login, hit.Kind, hit.ID, reader.project)
+			}
+			hits = append(hits, hit.ID)
+		}
+		if len(hits) != min(reached, searchMaxLimit) || !slices.Contains(hits, reader.keyword[0]) {
+			t.Errorf("%s's answer holds %v; want %d hits, %s among them", reader.login, hits, min(reached, searchMaxLimit), reader.keyword[0])
+		}
+	}
 }
 
 // TestACIResultsRefusalNamesNoProjectTheViewerCannotSee holds a recorded refusal to the same

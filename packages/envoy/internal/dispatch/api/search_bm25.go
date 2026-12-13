@@ -37,6 +37,12 @@ import (
 // carries, in buildSearchKeywordLegs' column shape, so ranked, the page and its snippet read them
 // as they read any arm.
 
+// searchBM25CountIndex is the GIN index the capped count reads through dispatch_bm25_matches.
+// While it is missing, the count is that of the hits the search found (searchBM25Totals).
+// store.searchIndexes holds its statement, and the owner renderer dispatch_bm25_sql names every
+// other search index the read uses.
+const searchBM25CountIndex = "search_items_search"
+
 // The lists of a search of the present (displaymodel.SearchResult has no list; legs and fused read it):
 // the body list ranks an item's text by BM25, the title list its name, and the meaning list its
 // windows by cosine similarity. Fusion sums a hit's reciprocal place over the lists that hold it
@@ -72,6 +78,8 @@ func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
 	return p
 }
 
+// searchBM25ReadParams numbers the read's parameters: words, project, conditions, the three
+// filters, the window's end where it names one, the acting credential, and the name query.
 func searchBM25ReadParams(window searchWindow) searchBM25Params {
 	p := searchBM25Params{words: 1, must: 3, status: 4, author: 5, since: 6, seen: 7}
 	if window == searchUntil {
@@ -95,7 +103,10 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // candidate the scan does not reach is scored from its text. Scoring from text reads and parses
 // the whole text, about 108 ns a character: it took 485 ms of a 500 ms read of `outbox latency`
 // on the load test's seed. Both lists read the one score; OFFSET 0 keeps the planner from
-// copying the fallback into both lists' branches and scoring one candidate twice.
+// copying the fallback into both lists' branches and scoring one candidate twice. While
+// search_items_bm25 is missing, each body scan supplies its own kind's score, on that kind's
+// statistics, so scores across kinds compare less well; a title-only candidate is scored from
+// its text on its kind's text index where that index is built, and has no text score otherwise.
 //
 // The index uses float4 scores. Unspilled rows use exact document lengths, while spilled rows
 // and text rescoring use fieldnorm-rounded lengths, exact only through 40 tokens. Scores can
@@ -133,16 +144,27 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // inputs into those scans; no caller supplies SQL. Only keys, list/rank and the cached written_at
 // leave the owner step. Original items are re-read by primary key under row security. Sorting
 // by that per-list rank preserves searchBM25Top's input order.
-func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
+//
+// missing is the set of search indexes that are not built (server.searchIndexesMissing), which
+// the read hands the renderer by name (searchBM25Inputs). A scan that names a missing bm25 index
+// fails, and a list read without its index can read the whole table (store/README.md gives the
+// measured cost), so the renderer names only built indexes: a kind's body scan needs that kind's
+// own index, so the body list holds no item of a kind whose index is missing; the title list
+// needs all three name indexes; and the newest list needs the btree index. Where the built
+// indexes answer no list, the renderer's statement reads nothing and the read answers no
+// candidate.
+func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet) string {
 	p := searchBM25ReadParams(window)
 	return `select list, kind, id, written_at from public.dispatch_bm25_candidates(` +
-		searchBM25Inputs(projects, kinds, p, searchBM25NameQuery(p)) + `) order by list, rank desc`
+		searchBM25Inputs(projects, kinds, p, searchBM25NameQuery(p), missing) + `) order by list, rank desc`
 }
 
 // searchBM25Inputs binds the typed owner candidate/count interface. Authorization is the
 // existing policy rule over the transaction's viewer, not a second viewer argument. The
 // renderer quotes these values into the index's literal query; it accepts no statement text.
-func searchBM25Inputs(projects searchProjectScope, kinds searchKinds, p searchBM25Params, nameQuery string) string {
+// The last input names the search indexes missing, as literals in the statement's text, so each
+// set of kinds and missing indexes runs statements of its own (searchKinds.statementsAround).
+func searchBM25Inputs(projects searchProjectScope, kinds searchKinds, p searchBM25Params, nameQuery string, missing store.SearchIndexSet) string {
 	project := `$2::text[]`
 	if projects == searchOneProject {
 		project = `case when $2::text = '' then array[]::text[] else array[$2::text] end`
@@ -157,11 +179,16 @@ func searchBM25Inputs(projects searchProjectScope, kinds searchKinds, p searchBM
 			asked = append(asked, store.QuoteLiteral(kind))
 		}
 	}
+	absent := missing.Names()
+	for i, name := range absent {
+		absent[i] = store.QuoteLiteral(name)
+	}
 	return searchParam(p.words) + `::text, ` + project + `, ` +
 		searchParam(p.must) + `::text, ` + searchParam(p.status) + `::text, ` +
 		searchParam(p.author) + `::text, ` + searchParam(p.since) + `::timestamptz, ` + until + `, ` +
 		searchParam(p.seen) + `::jsonb, ` + nameQuery + `::text, array[` + strings.Join(asked, ", ") + `]::text[], ` +
-		strconv.Itoa(contracts.SearchKindDepth) + `::integer, ` + strconv.Itoa(searchTotalCap) + `::integer`
+		strconv.Itoa(contracts.SearchKindDepth) + `::integer, ` + strconv.Itoa(searchTotalCap) + `::integer, array[` +
+		strings.Join(absent, ", ") + `]::text[]`
 }
 
 // searchBM25Top is the keyword_top CTE of a statement of the present: the bm25 read's answer
@@ -317,12 +344,22 @@ const searchIssueAboveItsDocument = 1e-9
 
 // searchBM25Totals is the totals CTE of a search of the present (displaymodel.SearchResponse.Total): the
 // matching items counted to searchTotalCap, capped past it, plus the fused hits that count omits.
-func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
+// While the GIN index the count reads is missing (missing holds searchBM25CountIndex, as while it
+// builds after a deploy), the count reads the fused hits alone, each by its key
+// (dispatch_bm25_item_matches), rather than scan search_items for every match, so the total is
+// the number of hits the search found; the renderer behind dispatch_bm25_matches reads no row
+// without that index.
+func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
 	words, must := searchParam(p.words), searchParam(p.must)
+	meets := `public.dispatch_bm25_item_matches(f.kind, f.id, ` + words + `, ` + must + `, true)`
 	count := `(select count(*) from public.dispatch_bm25_matches(` +
-		searchBM25Inputs(projects, kinds, p, `''`) + `))`
+		searchBM25Inputs(projects, kinds, p, `''`, missing) + `))`
+	if missing.Has(searchBM25CountIndex) {
+		count = `(select count(*) from fused f
+    where exists (select from ` + meets + `))`
+	}
 	unmatched := `(select count(*) from fused f
-    where not exists (select from public.dispatch_bm25_item_matches(f.kind, f.id, ` + words + `, ` + must + `, true)))`
+    where not exists (select from ` + meets + `))`
 	return `counted as (select ` + count + ` as matched),
 totals as (
   select least((select matched from counted), ` + strconv.Itoa(searchTotalCap) + `) + ` + unmatched + ` as total,
@@ -335,8 +372,9 @@ totals as (
 // searchBM25QueryBody is a keyword statement of the present after its q: keyword_top, the bm25
 // read's answer, kinds over the BM25 legs, each kind's best $7 of each list, fused by rank
 // (searchBM25FusedSQL), one row a hit (legs_unique: a hit the body and title lists both hold has a
-// row in each), the capped count and the page.
-func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds searchKinds, exclude string, p searchBM25Params) string {
+// row in each), the capped count and the page, with the search indexes missing not built
+// (searchBM25Totals).
+func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
 	return searchBM25Top(p) + searchKindsCTE(searchBM25Legs(projects, window, kinds), exclude, p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
@@ -344,7 +382,7 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
 legs as (
   select * from ranked where pos <= $7
 ),
-` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
 // searchBM25LegsUnique is one row of legs for each hit, whatever lists hold it: the row that names
@@ -363,14 +401,15 @@ const searchBM25LegsUnique = `legs_unique as (
 // keyword_top, kinds over the BM25 legs and the meaning arms, each kind's best $7 of each list
 // with the own-window rows of its keyword candidates of the kinds the present leaves out of its
 // meaning arms (searchOwnWindowLegs), fused by rank, one row a hit (legs_unique, the meaning
-// hit's window where one list found it at its window), the capped count and the page.
+// hit's window where one list found it at its window), the capped count and the page, with the
+// search indexes missing not built (searchBM25Totals).
 //
 // A meaning hit meets the conditions the query writes, as a keyword hit does:
 // its item matches the query's own websearch_to_tsquery (searchEngine.conditions), tested on the
 // item's vector in search_items before the hit takes a place in its list, so a hit the conditions
 // leave out takes no place a hit that meets them would have had. The test reads one search_items
 // row by its key for each meaning candidate, and only for a query that writes an operator.
-func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, exclude string, p searchBM25Params) string {
+func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
 	var arms strings.Builder
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range searchIndexedKinds {
@@ -386,7 +425,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
    where k.list <> 'meaning' or ` + must + ` = ''
       or exists (select from public.dispatch_bm25_item_matches(k.kind, k.id, '', ` + must + `, false))
 ),
-` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
 // searchEngineReadingSQL is Postgres's own reading of a query ($1), the one reading search takes of
@@ -501,6 +540,8 @@ type searchBM25Read struct {
 // (store.SearchNameWords). One normalisation in Go makes a name and its query read alike.
 // The acting credential is JSON text rather than bytea under the simple protocol; the
 // transaction already carries the request viewer used by the canonical policy functions.
+// pgx's simple protocol refuses an argument the statement does not name, and the read's call
+// names every one of them whatever indexes are missing (TestBM25ReadArgumentsMatchEveryBuildStep).
 func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) []any {
 	arguments := []any{pgx.QueryExecModeSimpleProtocol, engine.ranked, parameters.projectArgument(),
 		engine.conditions, parameters.status, parameters.author, parameters.since}
@@ -519,14 +560,15 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) [
 // once the read has answered, readBM25 bounds the rest of tx to what the read left of it, so the
 // read and the statement after it together run within the one bound a search has, as a single
 // statement did. A read that used all of it leaves the statement 1 ms (store.StatementTimeout),
-// which Postgres ends as it ends any statement past its bound (searchStatementEnded).
-// The caller makes searchBM25ReadPlanSettings before this read; the reset and remaining timeout
-// go together in one message after it.
-// A nil engine occurs when a test calls a runner or readBM25 directly; production searches read
-// it in searchAnswer or runSearch before opening this transaction.
+// which Postgres ends as it ends any statement past its bound (searchStatementEnded). The caller
+// applies searchBM25ReadPlanSettings when it opens the transaction. The reset and remaining
+// timeout go together in one message afterward, also where no built index answers any list and
+// the renderer's statement reads nothing (TestEmptyBM25ReadRestoresPlanSettings). A nil engine
+// occurs when a test calls a runner or readBM25 directly; production reads it in searchAnswer or
+// runSearch before opening this transaction.
 func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
 	started := time.Now()
-	statements := parameters.kinds.statements()
+	statements := parameters.statements()
 	statement := statements.bm25Read
 	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
 	case several && until:
@@ -626,52 +668,46 @@ func searchBM25StatementArguments(arguments []any, read searchBM25Read) []any {
 }
 
 // searchItemsNotFilledRefusal is the refusal of a search of the present asked while the fill of
-// search_items has not finished (searchItemsReady), or while its indexes are still being built
-// (searchIndexesReady).
+// search_items has not finished (searchItemsReady).
 var searchItemsNotFilledRefusal = apicode.Refusal{Condition: apicode.SearchItemsUnfilled, Code: apicode.SearchItemsNotFilled}
 
 // prepareSearchOfThePresent makes search_items ready for a search of the present to read: it
-// refuses the search until the table's fill has finished (searchItemsReady) and its indexes are
-// built (searchIndexesReady), and then drains search_items_queue where no search items worker
-// runs (drainSearchItemsBeforeSearch).
-func (s *server) prepareSearchOfThePresent(ctx context.Context) error {
+// refuses the search until the table's fill has finished (searchItemsReady), drains
+// search_items_queue where no search items worker runs (drainSearchItemsBeforeSearch), and answers
+// which of the search indexes are not built (searchIndexesMissing), which the search reads around.
+func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchIndexSet, error) {
 	if err := s.searchItemsReady(ctx); err != nil {
-		return err
+		return 0, err
 	}
-	if err := s.searchIndexesReady(ctx); err != nil {
-		return err
+	missing, err := s.searchIndexesMissing(ctx)
+	if err != nil {
+		return 0, err
 	}
-	return s.drainSearchItemsBeforeSearch(ctx)
+	return missing, s.drainSearchItemsBeforeSearch(ctx)
 }
 
-// searchIndexesReady refuses a search of the present while any of the indexes it reads on
-// search_items is missing or not yet valid (store.SearchIndexesReady): a bm25 read that names a
-// kind's index answers an error where that index is not there, a count without the GIN index
-// scans the whole table, and the body list of a query of conditions alone reads and sorts every
-// match of a kind without the btree index of its newest items. On a large
-// table the boot leaves the build to a background task of the serving process (cmd/dispatch's
-// startup_search_indexes.go): at production's size the ten builds of the bm25 and GIN indexes
-// took 18 min 22 s and 19 min 20 s, so the refusal tells the reader to expect up to about 30
-// minutes after a first rollout. The refusal is 503 SEARCH_ITEMS_NOT_FILLED, the code a search
-// refuses with while the table is not ready to read, and the build goes on meanwhile. A search at
-// a past time reads none of these indexes and is never refused here. Nothing drops an index at run
-// time, so the server reads the catalog only until it reads every index built
-// (server.searchIndexesBuilt). This deployment-wide readiness read uses the system store;
-// the BM25 read and page still use the request store under their caller's viewer.
-func (s *server) searchIndexesReady(ctx context.Context) error {
+// searchIndexesMissing answers which of the indexes a search of the present reads on search_items
+// are missing or not yet valid (store.MissingSearchIndexes), as while a deploy that adds or changes
+// one builds them in the background (cmd/dispatch's startup_search_indexes.go), and the zero set
+// once every one is built. The search reads around them (dispatch_bm25_sql, searchBM25Totals):
+// under load a background build can take over an hour. Its answer says it read around them
+// (contracts.SearchDegradedIndexesBuilding, runSearch). A search at a past time reads none of
+// these indexes and reads no catalog here. Nothing drops an index at run time, so the server
+// reads the catalog only until it reads every index built (server.searchIndexesBuilt). This
+// deployment-wide read uses the system store; the BM25 read and page still use the request store
+// under their caller's viewer.
+func (s *server) searchIndexesMissing(ctx context.Context) (store.SearchIndexSet, error) {
 	if s.searchIndexesBuilt.Load() {
-		return nil
+		return 0, nil
 	}
-	ready, err := s.deps.System.SearchIndexesReady(ctx)
+	missing, err := s.deps.System.MissingSearchIndexes(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if !ready {
-		return errorf(apicode.SearchItemsNotFilled,
-			"search is not ready: the search indexes are still being built, which took 18 to 20 minutes at production's size; after a first rollout, expect up to about 30 minutes, then try again")
+	if missing == 0 {
+		s.searchIndexesBuilt.Store(true)
 	}
-	s.searchIndexesBuilt.Store(true)
-	return nil
+	return missing, nil
 }
 
 // searchItemsReady refuses a search of the present while the fill of search_items has not

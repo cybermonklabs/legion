@@ -170,7 +170,7 @@ grant execute on function public.dispatch_project_rank_order(text) to dispatch_a
 
 grant execute on function public.dispatch_session_writes_since_person(text, text) to dispatch_app;
 grant execute on function public.dispatch_document_anchor_target_asks(uuid) to dispatch_app;
-grant execute on function public.dispatch_bm25_candidates(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer) to dispatch_app;
-grant execute on function public.dispatch_bm25_matches(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer) to dispatch_app;
+grant execute on function public.dispatch_bm25_candidates(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[]) to dispatch_app;
+grant execute on function public.dispatch_bm25_matches(text, text[], text, text, text, timestamptz, timestamptz, jsonb, text, text[], integer, integer, text[]) to dispatch_app;
 grant execute on function public.dispatch_bm25_item_matches(text, text, text, text, boolean) to dispatch_app;
 grant execute on function public.dispatch_post_created_event(text, text) to dispatch_app;

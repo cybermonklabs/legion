@@ -362,8 +362,8 @@ var reviewedOwnerRunSettings = []string{"search_path=pg_catalog, public"}
 var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_bm25_sql":          {ownerOnly: true, reason: "the typed SQL renderer is called only by the owner-run BM25 readers and owner plan tests; neither dispatch_app nor PUBLIC may call it"},
 	"dispatch_bm25_candidates":   definer("the present search's BM25 body/title/newest discovery and cached-text/name rescoring read owner-only search_items; the typed owner-only renderer applies the existing item-policy functions and graph author reservation before every depth/few-name limit, and returns only list, kind, id, rank and written_at, the cached timestamp main uses for document metadata and tie order; request statements re-read original items by primary key"),
-	"dispatch_bm25_matches":      definer("the present search's capped total reads owner-only search_items through search_items_search; the same typed renderer applies existing item-policy functions, live-owner filters and graph author reservation before the count limit, and returns only matching kind/id keys, never text, name or written_at"),
-	"dispatch_bm25_item_matches": definer("the present search's meaning-condition and unmatched-fused probes read owner-only search_items by its kind/id primary key, apply the existing item-policy function and return keys alone, never text, name or written_at; their caller already reads those items under row security"),
+	"dispatch_bm25_matches":      definer("the present search's capped total reads owner-only search_items through search_items_search, and reads none while that index is missing; the same typed renderer applies existing item-policy functions, live-owner filters and graph author reservation before the count limit, and returns only matching kind/id keys, never text, name or written_at"),
+	"dispatch_bm25_item_matches": definer("the present search's meaning-condition and unmatched-fused probes, and its count of the fused hits while search_items_search is missing, read owner-only search_items by its kind/id primary key, apply the existing item-policy function and return keys alone, never text, name or written_at; their caller already reads those items under row security"),
 	// A send's claim needs deployment facts, not the sender's or recipient's filtered rows.
 	"dispatch_delivery_frame_limits": definer("each API delivery try reads whether any project is private and any project or limited member can require a frame mask, beside its existing claim statement; the sender's viewer may see neither, so both probes run as the owner, write nothing and return an explicit read failure for the sender's existing retry"),
 
@@ -1177,7 +1177,7 @@ func TestBM25CandidateInterfaceKeepsTheProjectionPrivate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := openMigratedTestStore(t, latestVersion)
-	const inputs = "(text,text[],text,text,text,timestamptz,timestamptz,jsonb,text,text[],integer,integer)"
+	const inputs = "(text,text[],text,text,text,timestamptz,timestamptz,jsonb,text,text[],integer,integer,text[])"
 	const candidate = "public.dispatch_bm25_candidates" + inputs
 	var names []string
 	var stable, definer bool

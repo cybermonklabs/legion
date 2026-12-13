@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,11 +29,13 @@ import (
 
 // searchBM25Index and searchBM25NameIndex name the global text and name indexes whose corpus
 // statistics score candidates across kinds. The title list also reads searchBM25NameIndex by a
-// Boolean scan for the few names that hold every word. store's searchIndexes defines them, and
+// Boolean scan for the few names that hold every word. searchBM25NewestIndex is the btree index
+// the body list of a query of conditions alone reads. store's searchIndexes defines them, and
 // store.BuildSearchIndexes builds them after migrations.
 const (
-	searchBM25Index     = "search_items_bm25"
-	searchBM25NameIndex = "search_items_name_bm25"
+	searchBM25Index       = "search_items_bm25"
+	searchBM25NameIndex   = "search_items_name_bm25"
+	searchBM25NewestIndex = "search_items_kind_written_at"
 )
 
 // searchBM25KindIndex names a kind's partial text index for the body list, and
@@ -809,7 +812,7 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 // bm25ReadOf is the bm25 read a search of parameters runs before its statement, as readBM25
 // chooses it among the set's four forms.
 func bm25ReadOf(parameters searchParameters) string {
-	statements := parameters.kinds.statements()
+	statements := parameters.statements()
 	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
 	case several && until:
 		return statements.bm25ReadSeveralUntil
@@ -821,14 +824,15 @@ func bm25ReadOf(parameters searchParameters) string {
 	return statements.bm25Read
 }
 
-// bm25InputsOf binds parameters to the typed owner interface in searchBM25ReadArguments' order.
+// bm25InputsOf binds parameters to the typed owner interface in searchBM25ReadArguments' order,
+// with the search indexes parameters found missing.
 func bm25InputsOf(parameters searchParameters) string {
 	window := searchSince
 	if parameters.until != nil {
 		window = searchUntil
 	}
 	p := searchBM25ReadParams(window)
-	return searchBM25Inputs(parameters.projectScope(), parameters.kinds.candidateKinds(), p, searchBM25NameQuery(p))
+	return searchBM25Inputs(parameters.projectScope(), parameters.kinds.candidateKinds(), p, searchBM25NameQuery(p), parameters.missingIndexes)
 }
 
 // bm25PlanStatement calls the transaction-local plan helper with the typed search inputs.
@@ -910,13 +914,13 @@ const bm25PlanFunction = `
 create or replace function pg_temp.bm25_plan(
     p_words text, p_projects text[], p_must text, p_status text, p_author text,
     p_since timestamptz, p_until timestamptz, p_seen jsonb, p_name_query text,
-    p_kinds text[], p_depth integer, p_total_cap integer,
+    p_kinds text[], p_depth integer, p_total_cap integer, p_missing text[],
     p_count_only boolean, p_analyze boolean) returns jsonb
 language plpgsql security definer set search_path = pg_catalog, public as $$
 declare statement text; plan jsonb;
 begin
     statement := public.dispatch_bm25_sql(p_words, p_projects, p_must, p_status, p_author,
-        p_since, p_until, p_seen, p_name_query, p_kinds, p_depth, p_total_cap, p_count_only);
+        p_since, p_until, p_seen, p_name_query, p_kinds, p_depth, p_total_cap, p_missing, p_count_only);
     if p_analyze then
         execute 'explain (analyze, buffers, format json) ' || statement into plan;
     else
@@ -1151,4 +1155,65 @@ func requirePresentSearchReads(t testing.TB, ctx context.Context, database *stor
 		t.Errorf("%s's count body reads search_items nowhere:\n%s", name, explaintest.Outline(t, count))
 	}
 	requireSearchItemsReadThroughTheCount(t, name, plan)
+}
+
+// Every read uses each argument it binds for every kinds set and build-order prefix.
+// Controls add a placeholder or argument, or leave a placeholder unused.
+func TestBM25ReadArgumentsMatchEveryBuildStep(t *testing.T) {
+	t.Parallel()
+	placeholder := regexp.MustCompile(`\$([0-9]+)`)
+	matches := func(sql string, count int) bool {
+		maximum := 0
+		used := make(map[int]struct{})
+		for _, match := range placeholder.FindAllStringSubmatch(sql, -1) {
+			number, err := strconv.Atoi(match[1])
+			if err != nil || number == 0 {
+				return false
+			}
+			used[number] = struct{}{}
+			maximum = max(maximum, number)
+		}
+		return len(used) == count && maximum == count
+	}
+	if !matches("select $1", 1) || matches("select $1, $2", 1) || matches("select $1", 2) || matches("select $2", 2) {
+		t.Fatal("placeholder count control failed")
+	}
+	indexes := store.SearchIndexes()
+	missing := store.SearchIndexSet(1<<len(indexes) - 1)
+	checked := 0
+	for step := 0; step <= len(indexes); step++ {
+		for kinds := searchKinds(0); kinds <= searchNoKind; kinds++ {
+			for _, variant := range []struct {
+				name    string
+				several bool
+				until   bool
+			}{
+				{"one", false, false},
+				{"several", true, false},
+				{"until", false, true},
+				{"several-until", true, true},
+			} {
+				parameters := searchParameters{kinds: kinds, missingIndexes: missing, viewer: everyProjectViewer}
+				if variant.several {
+					parameters.projects = []string{"ONE", "TWO"}
+				}
+				if variant.until {
+					until := time.Unix(1, 0)
+					parameters.until = &until
+				}
+				read := bm25ReadOf(parameters)
+				arguments := searchBM25ReadArguments(parameters, searchEngine{ranked: "orrery"})
+				if !matches(read, len(arguments)-1) {
+					t.Fatalf("step %d kinds %d %s: %d bound arguments do not match SQL placeholders", step, kinds, variant.name, len(arguments)-1)
+				}
+				checked++
+			}
+		}
+		if step < len(indexes) {
+			missing &^= store.SearchIndexSet(1) << step
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no BM25 reads were checked")
+	}
 }

@@ -2721,6 +2721,70 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	})
 }
 
+// The bm25 read and the keyword statement of the present read around each set of missing search
+// indexes main's tests exercise, each index missing alone and every prefix of the build order
+// (store.SearchIndexes, the order a deploy gets them back in), as dispatch_app under a viewer on
+// the request store, on a database whose catalog holds exactly that set missing. Each answers:
+// pg_textsearch refuses a statement whose planner reads by a bm25 index other than the one it
+// names (SQLSTATE 42809), and a scan naming a missing index fails. The statements the owner
+// renderer writes for the read and for its count name none of the missing indexes. A reader who
+// reads every row and a restricted one each search, since only the first takes the score scan over
+// every kind. The fully built set is the read TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole
+// holds to its indexes.
+func TestEachReadAroundMissingSearchIndexesRunsUnderTheRequestRoleNamingNoMissingIndex(t *testing.T) {
+	t.Parallel()
+	w := newSearchIndexWorld(t, "RIDXQ")
+	ctx := context.Background()
+	indexes := store.SearchIndexes()
+	every := store.SearchIndexSet(1)<<len(indexes) - 1
+	var sets []store.SearchIndexSet
+	for at := range indexes {
+		sets = append(sets, store.SearchIndexSet(1)<<at)
+	}
+	for step := range len(indexes) + 1 {
+		sets = append(sets, every&^(store.SearchIndexSet(1)<<step-1))
+	}
+	comments, ok := parseSearchKinds([]string{"comment"})
+	if !ok {
+		t.Fatal("comment kind is not accepted")
+	}
+	viewers := []model.Viewer{everyProjectViewer, {Person: "alice", Restricted: true, Sees: []string{w.project}}}
+	for _, missing := range sets {
+		for _, index := range indexes {
+			if !missing.Has(index.Name) {
+				buildSearchIndex(t, w.database, index)
+				continue
+			}
+			if _, err := w.database.Pool.Exec(ctx, "drop index if exists "+index.Name); err != nil {
+				t.Fatalf("drop %s: %v", index.Name, err)
+			}
+		}
+		if read, err := w.database.MissingSearchIndexes(ctx); err != nil || read != missing {
+			t.Fatalf("the catalog reads %v missing, %v; want %v", read.Names(), err, missing.Names())
+		}
+		for _, viewer := range viewers {
+			for _, q := range []string{"orrery", "the -ferry"} {
+				for _, kinds := range []searchKinds{0, comments} {
+					parameters := searchParameters{text: q, kinds: kinds, project: w.project, limit: searchDefaultLimit,
+						who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer, missingIndexes: missing}
+					name := fmt.Sprintf("missing %v, q=%q, kinds %d, restricted %t", missing.Names(), q, kinds, viewer.Restricted)
+					for _, countOnly := range []bool{false, true} {
+						rendered := bm25RenderedSQL(t, ctx, w.database, parameters, countOnly)
+						for _, absent := range missing.Names() {
+							if regexp.MustCompile(`\b` + regexp.QuoteMeta(absent) + `\b`).MatchString(rendered) {
+								t.Errorf("%s: the renderer's statement (count %t) names %s, which is missing:\n%s", name, countOnly, absent, rendered)
+							}
+						}
+					}
+					if _, err := w.served.runKeywordSearch(store.WithViewer(ctx, viewer), parameters, searchStatementBound); err != nil {
+						t.Errorf("%s: the read and its statement as dispatch_app answered %v; want an answer", name, err)
+					}
+				}
+			}
+		}
+	}
+}
+
 // requireGraphEdgeLinksReadsKeyed holds each reader of graph_edge_links and the typed arms (groups
 // C and F) to an index on every arm it reads, under dispatch_app with
 // groupCViewer, over graphReadsFixture: refs.Edges, through refs.edgesAt, keyed at an item's uuid

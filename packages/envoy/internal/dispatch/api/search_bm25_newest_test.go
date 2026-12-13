@@ -25,10 +25,6 @@ import (
 // TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops holds it to.
 const searchConditionsReadBound = 2
 
-// searchItemsKindWrittenAtIndex is the btree index of each kind's items newest first that the body
-// list of a query of conditions alone reads (dispatch_bm25_sql, store's searchIndexes).
-const searchItemsKindWrittenAtIndex = "search_items_kind_written_at"
-
 // A query of conditions alone, whose words hold no lexeme BM25 could rank by (`the -ferry` is
 // !'ferri'), takes as its body list each asked kind's newest contracts.SearchKindDepth items that
 // meet its conditions, newest first and then by id, and reads search_items
@@ -110,7 +106,7 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 
 		plan := explainBM25Read(t, ctx, database, true, bm25ReadOf(parameters), parameters)
 		requireConditionsReadBounded(t, name, plan, len(read.ids))
-		control := numberedNewestPlan(t, ctx, database, parameters, "drop index "+searchItemsKindWrittenAtIndex)
+		control := numberedNewestPlan(t, ctx, database, parameters, "drop index "+searchBM25NewestIndex)
 		explaintest.RequireControlFails(t, name+" through the numbered-newest read", "the control",
 			"a read that stops at each kind's depth from one that reads every item that meets the conditions", control,
 			func(tb testing.TB) {
