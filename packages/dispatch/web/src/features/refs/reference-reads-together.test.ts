@@ -286,6 +286,37 @@ test("an ask whose first read failed reads a new body when an event refreshes it
   }
 });
 
+// The whole-cache refresh after a gap in the live feed (`refreshQueries` with no targets) reaches
+// queries in the order the cache holds them; the ask's key here is cached before its thread's, so
+// the refresh drives the failed ask before it marks the thread.
+test("an ask whose first read failed reads a new body when a feed gap refreshes the whole cache", async () => {
+  const held = holdingEach();
+  const { client, path, target, thread } = gatheredAskReads(held);
+  const failure = new Error("the ask's first read failed");
+  let unsubscribe: () => void = () => undefined;
+  try {
+    await expect(
+      client.fetchQuery({ ...target, queryFn: () => Promise.reject(failure) })
+    ).rejects.toBe(failure);
+    unsubscribe = new QueryObserver(client, { ...target, retryOnMount: false }).subscribe(
+      () => undefined
+    );
+    const threadAnswer = client.fetchQuery(thread);
+    await until("the thread's read is sent", () => held.sent.length === 1);
+    held.release();
+    expect<AskBody>(await threadAnswer).toEqual({ read: path, request: 1 });
+    refreshQueries(client);
+    await until("the ask's refetch is sent", () => held.sent.length === 2);
+    held.release();
+    await until("the ask holds an answer", () => client.getQueryData(target.queryKey));
+    expect(client.getQueryData<AskBody>(target.queryKey)).toEqual({ read: path, request: 2 });
+  } finally {
+    unsubscribe();
+    held.release();
+    client.clear();
+  }
+});
+
 test("an ask whose first read failed reads again when it is asked again, with no event", async () => {
   const held = holdingEach();
   const { client, path, target, thread } = gatheredAskReads(held);
