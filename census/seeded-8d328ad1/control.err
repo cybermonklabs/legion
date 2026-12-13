@@ -1,0 +1,46 @@
+seeded run: block type or nesting, document-version: counted 0, seeded 4
+seeded run: block type or nesting, issue-comment: counted 0, seeded 2
+seeded run: block type or nesting, document-comment: counted 0, seeded 1
+seeded run: block type or nesting, issue-message: counted 0, seeded 1
+seeded run: block type or nesting, direct-message: counted 0, seeded 1
+seeded run: block type or nesting, ask-question: counted 0, seeded 1
+seeded run: block type or nesting, ask-option-label: counted 0, seeded 1
+seeded run: block type or nesting, ask-option-description: counted 0, seeded 1
+seeded run: block type or nesting, ask-answer: counted 0, seeded 1
+seeded run: block type or nesting, ask-resolution: counted 0, seeded 1
+seeded run: block type or nesting, approval-reason: counted 0, seeded 1
+seeded run: block type or nesting, priority-description: counted 0, seeded 1
+seeded run: list start number, document-version: counted 0, seeded 3
+seeded run: list start number, issue-comment: counted 0, seeded 1
+seeded run: list start number, document-comment: counted 0, seeded 1
+seeded run: list start number, direct-message: counted 0, seeded 1
+seeded run: list start number, ask-option-description: counted 0, seeded 1
+seeded run: list start number, ask-answer: counted 0, seeded 1
+seeded run: list start number, ask-resolution: counted 0, seeded 1
+seeded run: list start number, approval-reason: counted 0, seeded 1
+seeded run: list start number, priority-description: counted 0, seeded 1
+seeded run: block starts or rows, document-version: counted 0, seeded 4
+seeded run: block starts or rows, issue-comment: counted 0, seeded 2
+seeded run: block starts or rows, document-comment: counted 0, seeded 1
+seeded run: block starts or rows, issue-message: counted 0, seeded 1
+seeded run: block starts or rows, direct-message: counted 0, seeded 1
+seeded run: block starts or rows, ask-question: counted 0, seeded 1
+seeded run: block starts or rows, ask-option-label: counted 0, seeded 1
+seeded run: block starts or rows, ask-option-description: counted 0, seeded 1
+seeded run: block starts or rows, ask-answer: counted 0, seeded 1
+seeded run: block starts or rows, ask-resolution: counted 0, seeded 1
+seeded run: reply whose block is removed or reworded, issue-comment: counted 0, seeded 1
+seeded run: reference or mention moved into or out of code, issue-comment: counted 0, seeded 1
+seeded run: ask recognized or no longer, document-version: counted 0, seeded 1
+seeded run: ask recognized or no longer, direct-message: counted 0, seeded 1
+seeded run: write refused or accepted, direct-message: counted 0, seeded 1
+seeded run: approved version, document-version: counted 0, seeded 1
+seeded run: earlier version, document-version: counted 0, seeded 1
+seeded run: live document, live-document: counted 0, seeded 1
+seeded run: live document: bounded 3, seeded 2
+seeded run: go display: reads 0 texts otherwise, seeded 16
+seeded run: go parse: reads 0 texts otherwise, seeded 16
+seeded run: go write: reads 0 texts otherwise, seeded 4
+seeded run: engine: reads 0 texts otherwise, seeded 16
+seeded run: engine read-only: reads 0 texts otherwise, seeded 16
+seeded run: contracts asks: reads 0 texts otherwise, seeded 2
