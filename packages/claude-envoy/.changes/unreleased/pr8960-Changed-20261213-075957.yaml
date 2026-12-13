@@ -1,0 +1,5 @@
+kind: Changed
+body: Declare the installed programs, Docker server and execution account as inputs of both Bun test lanes, and the shared runner tools as an input of the build-input test.
+time: 2026-12-13T07:59:57Z
+custom:
+    Issue: pr8960

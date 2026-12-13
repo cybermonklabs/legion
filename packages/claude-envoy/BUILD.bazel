@@ -109,6 +109,19 @@ _ALONE = [
     "tests/codex-real.test.ts",
 ]
 
+# These lanes read installed programs, the Docker server and the execution account outside their
+# runfiles.
+_RUNTIME_INPUTS = [
+    "LEGION_ID_CLAUDE_CODE",
+    "LEGION_ID_CODEX",
+    "LEGION_ID_COREUTILS",
+    "LEGION_ID_DOCKER_SERVER",
+    "LEGION_ID_TMUX",
+    "LEGION_ID_USER",
+    "LEGION_ID_ZSH",
+    "LEGION_RUNNER_TOOLS",
+]
+
 # Job claude-envoy (unit claude-envoy/claude-envoy): the test script's first command
 # (`bun run test:main`): four workers after the build its tests read (_BUILT). With LEGION_E2E on,
 # tests/agent-stream-reply-grant.test.ts runs the NATS image under the runner's Docker.
@@ -130,6 +143,7 @@ bun_test(
     before = _SAME_TEST_SCRIPT + _BUILT,
     data = _TEST_DATA + _ALONE,
     env = {"LEGION_E2E": "1"},
+    env_inherit = _RUNTIME_INPUTS,
     script = "test:main",
     store_in_copy = True,
     tags = [
@@ -163,6 +177,7 @@ bun_test(
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT + _BUILT,
     data = _TEST_DATA,
+    env_inherit = _RUNTIME_INPUTS,
     script = "test:alone",
     tags = [
         "cpu:4",
@@ -184,6 +199,7 @@ bun_test(
     srcs = ["tests/build-inputs.test.ts"],
     bun_args = ["tests/build-inputs.test.ts"],
     data = _BUILD_DATA + ["//packages/test-fixtures:srcs"],
+    env_inherit = ["LEGION_RUNNER_TOOLS"],
     script = None,
     store_in_copy = True,
     tags = ["no-sandbox"],
