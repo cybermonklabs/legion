@@ -16,10 +16,10 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd3
 # (sjawhar/legion#2512).
 ENV GOPROXY=https://proxy.golang.org|direct
 
-# The command builds in the workspace of packages/envoy/infra/go.work, which binds the envoy module
-# beside it, as the envoy-infra release builds it (.github/workflows/release-envoy-infra.yaml). The
-# whole of both modules' Go sources is copied, not the packages the command imports today, so a new
-# import of the command finds its Go sources here. Only those: the ignore file passes Go sources and
+# The command builds in module mode from packages/envoy/infra/go.mod, whose replace binds the envoy
+# module beside it; the copy holds no root go.work. The whole of both modules' Go sources is
+# copied, not the packages the command imports today, so a new import of the command finds its Go
+# sources here. Only those: the ignore file passes Go sources and
 # module files alone, so a package of either module the command imports that reads a file through
 # //go:embed (none does today) breaks this build, and no CI job builds this image to say so. The two
 # caches stay on the builder, so an `up` after a source change rebuilds only what changed.

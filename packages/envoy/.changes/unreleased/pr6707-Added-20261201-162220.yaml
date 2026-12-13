@@ -27,10 +27,11 @@ body: |-
   whose user info names a service's user (`service` or `stepdown`) beside a password, either of
   which the auth service would answer under a hold with the held grant. Every word refuses a
   `--nats` URL it cannot read before any dial. The Legion daemons' task bucket `legion_tasks` is a
-  declared stream: `streams update` makes it when it is missing, and the census keeps it. With
-  `BROKER_NATS_HOLD_READ` false, the broker reads no hold row and answers `released`, and with
-  `BROKER_NATS_STREAMS_OPERATOR_MADE` false it answers every client its kind's grant whole, stream
-  calls included, so with both off a release changes no decision.
+  declared stream: `streams update` makes it when it is missing, and the census keeps its stream
+  `KV_legion_tasks`, stored messages included, even under a later build that no longer declares
+  it. With `BROKER_NATS_HOLD_READ` false, the broker reads no hold row and answers `released`, and
+  with `BROKER_NATS_STREAMS_OPERATOR_MADE` false it answers every client its kind's grant whole,
+  stream calls included, so with both off a release changes no decision.
 time: 2026-12-01T16:22:20Z
 custom:
     Issue: pr6707

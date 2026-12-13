@@ -278,6 +278,8 @@ replace github.com/sjawhar/envoy => ../
 // in only under the build tag enable_antithesis_sdk. jsm.go v0.5.0 requires v0.8.0, which compiles
 // it in unless no_antithesis_sdk is set, and would win the version selection; this module keeps
 // nats-server's pin, so the nats-server code envoy-infra links builds as it does in the envoy module.
+// packages/envoy/go.mod and packages/daemon/go.mod hold the same line, since go work sync gives them
+// the root workspace's v0.8.0; Go refuses a workspace whose modules disagree on a replace.
 replace github.com/antithesishq/antithesis-sdk-go => github.com/antithesishq/antithesis-sdk-go v0.8.0-default-no-op
 
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for this

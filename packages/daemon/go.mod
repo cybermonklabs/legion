@@ -268,3 +268,7 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
 // of this module with no workspace; its k8s.io/client-go requires a later one.
 // With the later one ygo's closing handshake ends on a reset; the hold ends when the fork fixes it.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+
+// The Antithesis SDK's no-op build, as packages/envoy/go.mod holds it (its comment says why), for a
+// build of this module with no workspace: a replace acts only in a main module.
+replace github.com/antithesishq/antithesis-sdk-go => github.com/antithesishq/antithesis-sdk-go v0.8.0-default-no-op

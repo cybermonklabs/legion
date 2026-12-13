@@ -208,3 +208,13 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
 // (docker/Dockerfile copies no root go.work) and .github/scripts/build-envoy-command.sh's GOWORK=off
 // builds. The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+
+// nats-server requires the Antithesis SDK's no-op build, v0.8.0-default-no-op, which compiles the
+// SDK in only under the build tag enable_antithesis_sdk. The root go.work selects v0.8.0, which
+// envoy-infra's jsm.go requires and which compiles the SDK in unless no_antithesis_sdk is set, and
+// go work sync writes that version into the require above. This line keeps the no-op build for a
+// build with no workspace: the server image (docker/Dockerfile copies no root go.work) and
+// .github/scripts/build-envoy-command.sh's GOWORK=off builds. packages/daemon/go.mod and
+// packages/envoy/infra/go.mod hold the same line: Go refuses a workspace whose modules disagree on
+// a replace.
+replace github.com/antithesishq/antithesis-sdk-go => github.com/antithesishq/antithesis-sdk-go v0.8.0-default-no-op
