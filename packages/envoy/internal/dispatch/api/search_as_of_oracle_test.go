@@ -39,10 +39,11 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The historical oracle removes only main's document/comment meaning arms; their keyword legs
-// remain. Its retained walks and row/change tests stay frozen here, so the acceptance rules do
-// not compare the head to itself. Version reads, filters, projections and the ranked page are
-// shared; visibility and ask/message updated_since tests remain independent on each side.
+// cutMainMeaningQuery is main 5b6049e0's retained-walk reference less its document and comment
+// meaning arms. Its frozen walks and row/change tests keep the acceptance rules from comparing the
+// head to itself. Version reads, filters, projections and the ranked page are shared; visibility
+// and ask/message updated_since tests remain independent on each side. The result oracle of main's
+// production text is frozen separately in search_oracle_test.go.
 func cutMainMeaningQuery(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope) string {
 	return searchQOpener(12, false) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, 0) +
 		cutMainMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, "", searchMeaningSeenParam, 0)
@@ -109,7 +110,9 @@ func cutMainMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, 
 ),
 ` + searchMeaningMessageProjection
 	arms := kinds | searchMeaningUnindexedKinds
-	return joinMeaningSearchArms(arms, [...]string{issue, "", "", ask, message}) +
+	// main's member meaning_projects stays, unread: only the removed arms read it.
+	return "meaning_projects as materialized (select p.key from projects p),\n" +
+		joinMeaningSearchArms(arms, [...]string{issue, "", "", ask, message}) +
 		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
 }
 
