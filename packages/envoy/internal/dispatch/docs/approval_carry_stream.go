@@ -106,7 +106,7 @@ func carryVerdictFromBlocks(input carryInput, cases []carryCase) (string, bool, 
 		return "", false, err
 	}
 	compare := func(mask pmdoc.CarryMask) (pmdoc.CarryStream, pmdoc.CarryStream, error) {
-		opts := pmdoc.CarryOptions{Mask: mask, ApproverAnswered: input.approverAnswered, Answered: input.answered, Unmarked: approved.unmarked, Typed: approved.typed}
+		opts := pmdoc.CarryOptions{Mask: mask, ApproverAnswered: input.approverAnswered, Answered: input.answered, ApprovedMarks: approved.checkMarks, Typed: approved.typed}
 		a, err := approved.layout.CarryStream(approved.text, approved.offsets, opts)
 		if err != nil {
 			return a, pmdoc.CarryStream{}, err

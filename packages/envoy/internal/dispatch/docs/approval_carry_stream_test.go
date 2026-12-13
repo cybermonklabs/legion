@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,6 +104,65 @@ func TestTheBlockCarryEqualsTheWholeCarry(t *testing.T) {
 		}
 	}
 	t.Logf("%d exact verdict and reason comparisons over changing answer sets and carried origins", trials)
+
+	// Each pair of what a check holds when approved and what it holds now: no mark, either, both,
+	// an empty program, a changed subject, and a null mark, which reads as none; top-level, nested
+	// in a callout, a quote and a list item, and two checks of one callout holding different marks.
+	checkOf := func(attrs string) string { return ":::check{#k1" + attrs + "}\nThe check passes.\n:::\n" }
+	var checkForms []string
+	for _, attrs := range []string{"", ` subject="code"`, ` program="worker"`, ` subject="code" program="worker"`, ` program=""`, ` subject="code" program=""`, ` subject="graph"`, ` subject="graph" program="worker"`} {
+		checkForms = append(checkForms, checkOf(attrs))
+	}
+	for _, attrs := range []string{"", ` subject="code"`, ` program=""`, ` subject="code" program="worker"`} {
+		lines := strings.TrimSuffix(checkOf(attrs), "\n")
+		checkForms = append(checkForms,
+			"::::callout{#holder kind=\"note\"}\n"+checkOf(attrs)+"::::\n",
+			"> "+strings.ReplaceAll(lines, "\n", "\n> ")+"\n",
+			"- Item.\n\n  "+strings.ReplaceAll(lines, "\n", "\n  ")+"\n")
+	}
+	pair := func(first, second string) string {
+		return "::::callout{#holder kind=\"note\"}\n:::check{#k1" + first + "}\nFirst.\n:::\n\n:::check{#k2" + second + "}\nSecond.\n:::\n::::\n"
+	}
+	checkForms = append(checkForms,
+		pair(` subject="code" program="worker"`, ""), pair(` subject="code" program="worker"`, ` program="worker"`),
+		pair(` subject="code"`, ""), pair(` subject="code"`, ` subject="code"`), pair("", ` program=""`))
+	var checkTrees []*pmdoc.Node
+	for _, form := range checkForms {
+		tree, err := pmdoc.ParseRendering(form)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkTrees = append(checkTrees, tree)
+	}
+	nullSubject, err := pmdoc.ParseRendering(checkOf(` program="worker"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nullSubject.Children[0].Attrs.Block["subject"] = nil
+	nullProgram, err := pmdoc.ParseRendering(pair(` subject="code"`, ` subject="code"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nullProgram.Children[0].Children[0].Attrs.Block["program"] = nil
+	checkTrees = append(checkTrees, nullSubject, nullProgram)
+	carries, refusals := 0, 0
+	for _, approved := range checkTrees {
+		approvedText, err := pmdoc.Render(approved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, version := range checkTrees {
+			if _, carried, _ := compareTheBlockCarryToWhole(t, carryInput{approved: approved, approvedText: approvedText, version: version}); carried {
+				carries++
+			} else {
+				refusals++
+			}
+		}
+	}
+	if carries == 0 || refusals == 0 {
+		t.Fatalf("the check pairs carried %d and refused %d, want both", carries, refusals)
+	}
+	t.Logf("%d check-mark pairs carried and %d refused, the block carry equal to the whole one in each", carries, refusals)
 
 	t.Run("a guarded sparse version fills only its unread blocks", func(t *testing.T) {
 		paragraph := func(text string) *pmdoc.Node {

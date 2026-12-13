@@ -25,7 +25,10 @@ const (
 type CarryOptions struct {
 	Mask                       CarryMask
 	ApproverAnswered, Answered map[string]bool
-	Unmarked                   map[string]struct{}
+	// ApprovedMarks is the marks each check block of the approved version held, by id, for the
+	// blocks lacking one (docs' approvedCheckMarks). A check of the new version takes off only
+	// marks its approved block lacked, and none where no approved check holds its id.
+	ApprovedMarks map[string]CheckMarks
 	// Typed may supply the approved version's recorded ids. The stream only borrows this map.
 	Typed   map[string]struct{}
 	Version bool
@@ -35,13 +38,14 @@ type CarryOptions struct {
 // wording tree: paragraph text and each option's first child, with shallow-cloned attributes.
 // It is not a retained subtree, and is never used for rendering.
 type CarryNode struct {
-	ID, Type                                string
-	Parent                                  int
-	Attrs                                   Attrs
-	Ask                                     *Node
-	Wording                                 *AskWording
-	ClosesWithReadings, ServerAttrs, Marked bool
-	DropIDs, ReadingIDs, Defs               []string
+	ID, Type                        string
+	Parent                          int
+	Attrs                           Attrs
+	Ask                             *Node
+	Wording                         *AskWording
+	ClosesWithReadings, ServerAttrs bool
+	Marks                           CheckMarks
+	DropIDs, ReadingIDs, Defs       []string
 	// AdmittedReadings keeps only the direct trailing reading ids, as written. The typed-node
 	// index normalises those ids itself; ReadingIDs also includes typed descendants for carry.
 	AdmittedReadings []string
@@ -55,9 +59,10 @@ type carryVariant struct {
 }
 
 // CarryUnit is the sparse render-time record of one top-level block, shared across layouts for
-// kept blocks. Simple typed blocks have all their static variants (V, VEscapes) ready before a
-// verdict; plain blocks with footnote-label escapes keep Escapes; complex units and marker-opaque
-// lists keep a finite structural Record. No live node is retained and no key-indexed cache grows.
+// kept blocks. Simple typed blocks have all their static variants (V, VEscapes, one for each
+// carrySlot) ready before a verdict; plain blocks with footnote-label escapes keep Escapes;
+// complex units and marker-opaque lists keep a finite structural Record. No live node is
+// retained and no key-indexed cache grows.
 type CarryUnit struct {
 	Nodes      []CarryNode
 	Simple     bool
@@ -204,7 +209,10 @@ func carryNodes(node, source *Node, parent int, into []CarryNode) []CarryNode {
 	if TypeWaitsOnPerson(node.Type) || node.Type == "decision" || node.Type == "check" {
 		_, readings := TypedContent(node)
 		fact := CarryNode{ID: node.ID(), Type: node.Type, Parent: parent, Attrs: node.Attrs,
-			ClosesWithReadings: len(readings) > 0, Marked: node.Type == "check" && checkMarked(node)}
+			ClosesWithReadings: len(readings) > 0}
+		if node.Type == "check" {
+			fact.Marks = CheckMarksOf(node)
+		}
 		fact.Attrs.Block = maps.Clone(node.Attrs.Block)
 		if TypeWaitsOnPerson(node.Type) {
 			fact.Ask = carryAskFacts(node)
@@ -361,8 +369,11 @@ func (l *Layout) recordCarryUnit(index int, block, source *Node, r *renderer, ow
 				}
 			case block.Type == "decision" && slot == 1:
 				opts.Mask = CarryReading
-			case block.Type == "check" && slot == 1:
-				opts.Mask, opts.Version, opts.Unmarked = CarryCheckMarks, true, map[string]struct{}{block.ID(): {}}
+			case block.Type == "check" && CheckMarks(slot)&^unit.Nodes[0].Marks == 0:
+				// A check's slot is the marks it gained (carrySlot): its approved block held
+				// every mark it holds but those.
+				opts.Mask, opts.Version = CarryCheckMarks, true
+				opts.ApprovedMarks = map[string]CheckMarks{block.ID(): unit.Nodes[0].Marks &^ CheckMarks(slot)}
 			default:
 				continue
 			}
@@ -722,20 +733,40 @@ func (s *CarryStream) patchedBytes(data []byte, escapes []carryEscape, labels fo
 	}
 }
 
+// The actions carryActions takes on one recorded typed node, a bit each: its trailing readings
+// go, its server-owned ask attributes go, the check marks it gained go (actionMarkShift places
+// CheckMarks there), or the whole node goes.
+const (
+	actionReadings   uint8 = 1
+	actionAttributes uint8 = 2
+	actionMarkShift        = 2
+	actionDrop       uint8 = 16
+)
+
+// carrySlot is which of the four variants of a typed node an action selects, for a simple unit's
+// static variants (CarryUnit.V) and a record's attributes (carryRecord.attrs): an ask's readings
+// and attributes bits, a decision's readings bit, or a check's gained marks. No node takes a mark
+// bit beside one of the other two, so the two never share a slot.
+func carrySlot(action uint8) int {
+	return int(action&(actionReadings|actionAttributes) | action>>actionMarkShift&uint8(CheckSubjectMark|CheckProgramMark))
+}
+
 func carryActions(node CarryNode, opts CarryOptions) uint8 {
 	if node.Ask != nil && opts.Mask&CarryAnswer != 0 && opts.ApproverAnswered[node.ID] {
-		return 8
+		return actionDrop
 	}
 	var action uint8
 	if opts.Mask&CarryReading != 0 && node.ClosesWithReadings && (node.Type == "decision" || opts.Answered[node.ID]) {
-		action |= 1
+		action |= actionReadings
 	}
 	if opts.Mask&CarryAttributes != 0 && node.ServerAttrs {
-		action |= 2
+		action |= actionAttributes
 	}
-	if opts.Mask&CarryCheckMarks != 0 && opts.Version && node.Marked {
-		if _, held := opts.Unmarked[node.ID]; held {
-			action |= 4
+	if opts.Mask&CarryCheckMarks != 0 && opts.Version && node.Marks != 0 {
+		// An id the map does not hold gained nothing: its approved check held both marks, or
+		// no approved check holds the id, which is not one that held no mark.
+		if approved, held := opts.ApprovedMarks[node.ID]; held {
+			action |= uint8(node.Marks&^approved) << actionMarkShift
 		}
 	}
 	return action
@@ -745,21 +776,21 @@ func (unit *CarryUnit) vector(opts CarryOptions, removed map[string]struct{}) (s
 	vector := make([]byte, len(unit.Nodes))
 	took, drop := false, false
 	for index, node := range unit.Nodes {
-		if node.Parent >= 0 && vector[node.Parent]&8 != 0 {
-			vector[index] = 8
+		if node.Parent >= 0 && vector[node.Parent]&actionDrop != 0 {
+			vector[index] = actionDrop
 			continue
 		}
 		action := carryActions(node, opts)
 		vector[index] = action
 		took = took || action != 0
-		if action&8 != 0 {
+		if action&actionDrop != 0 {
 			for _, id := range node.DropIDs {
 				removed[id] = struct{}{}
 			}
 			if index == 0 && unit.Root {
 				drop = true
 			}
-		} else if action&1 != 0 {
+		} else if action&actionReadings != 0 {
 			for _, id := range node.ReadingIDs {
 				removed[id] = struct{}{}
 			}
@@ -884,10 +915,7 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 		case unit.Simple && !flip:
 			slot := 0
 			if len(key) > 0 {
-				slot = int(key[0] & 3)
-				if key[0]&4 != 0 {
-					slot = 1
-				}
+				slot = carrySlot(key[0])
 			}
 			if unit.Err[slot] != nil {
 				return CarryStream{}, unit.Err[slot]
@@ -973,7 +1001,7 @@ func NeutralCarry(tree *Node, opts CarryOptions) (*Node, bool) {
 		apply(WithoutCarryAskAttributes(tree))
 	}
 	if opts.Mask&CarryCheckMarks != 0 && opts.Version {
-		apply(WithoutCarryCheckMarks(tree, opts.Unmarked))
+		apply(WithoutCarryCheckMarks(tree, opts.ApprovedMarks))
 	}
 	return tree, took
 }
@@ -1028,23 +1056,28 @@ func WithoutCarryAskAttributes(tree *Node) (*Node, bool) {
 	})
 }
 
-// WithoutCarryCheckMarks removes gained marks only from checks whose approved block held neither.
-func WithoutCarryCheckMarks(tree *Node, unmarked map[string]struct{}) (*Node, bool) {
-	if len(unmarked) == 0 {
+// WithoutCarryCheckMarks takes off each mark of a check block that the approved check block of
+// the same id lacked (CarryOptions.ApprovedMarks), and whether it took any off. A block whose id
+// approved does not hold keeps every mark, as does each mark its approved block held.
+func WithoutCarryCheckMarks(tree *Node, approved map[string]CheckMarks) (*Node, bool) {
+	if len(approved) == 0 {
 		return tree, false
 	}
 	return changeCarryBlocks(tree, func(node *Node) (*Node, bool) {
-		if node.Type != "check" || !checkMarked(node) {
+		if node.Type != "check" {
 			return node, false
 		}
-		if _, held := unmarked[node.ID()]; !held {
+		earlier, held := approved[node.ID()]
+		if !held {
+			return node, false
+		}
+		gained := CheckMarksOf(node) &^ earlier
+		if gained == 0 {
 			return node, false
 		}
 		copied := *node
 		copied.Attrs.Block = maps.Clone(node.Attrs.Block)
-		view := CheckOf(&copied)
-		view.ClearSubject()
-		view.ClearProgram()
+		withoutCheckMarks(CheckOf(&copied), gained)
 		return &copied, true
 	})
 }

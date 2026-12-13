@@ -29,9 +29,9 @@ type askBlockAttributes struct {
 const askAttributeBits = 32
 
 // checkBlockMarks is the block ids of the check blocks one top-level block holds that carry a
-// mark, in document order, kept under the block's index for the blocks that hold one. A check
-// block carrying no id of its own is kept under "", as the approved version's unmarked ids keep
-// it (docs' unmarkedCheckIDs).
+// mark (CheckMarksOf), in document order, kept under the block's index for the blocks that hold
+// one. A check block carrying no id of its own is kept under "", as the approved version's marks
+// keep it (docs' approvedCheckMarks).
 type checkBlockMarks struct {
 	block int32
 	ids   []string
@@ -43,21 +43,41 @@ const (
 	checkBlockType = "check"
 )
 
-// CheckMarkNames are the two marks of a check block, in the schema's order: subject names what
-// the check reads, and program names the program it reads. schema/blocks.json declares no
-// mark flag, so checkMarked names the two attributes explicitly.
-var CheckMarkNames = [...]string{"subject", "program"}
+// CheckMarks is which of a check block's two marks a block holds, a bit for each: subject names
+// what the check reads, and program names the program it reads. schema/blocks.json declares no
+// mark flag, so CheckMarksOf names the two attributes explicitly.
+type CheckMarks uint8
 
-// checkMarked reports whether node, a check block, carries a mark: `subject` or `program` held
-// as a non-empty string. A mark its node holds as null names none, as the renderer writes no
-// null mark, which is how docs' checkBlockMarked reads it too.
-func checkMarked(node *Node) bool {
-	for _, name := range CheckMarkNames {
-		if value, _ := node.Attrs.Block[name].(string); value != "" {
-			return true
-		}
+const (
+	CheckSubjectMark CheckMarks = 1 << iota
+	CheckProgramMark
+)
+
+// CheckMarksOf reads which marks node, a check block, holds: a mark is held where the block holds
+// the attribute as a string, whatever its value, an empty program included. A mark the node holds
+// as null is none, as the renderer writes no null mark (nullReadsAbsent). The daemon's
+// sameCheckBlock reads a mark the same way, so Dispatch and Legion read a check that gains one
+// alike.
+func CheckMarksOf(node *Node) CheckMarks {
+	view := CheckOf(node)
+	var marks CheckMarks
+	if _, held := view.Subject(); held {
+		marks |= CheckSubjectMark
 	}
-	return false
+	if _, held := view.Program(); held {
+		marks |= CheckProgramMark
+	}
+	return marks
+}
+
+// withoutCheckMarks takes marks off the check block attributes view reads, which the caller owns.
+func withoutCheckMarks(view CheckView, marks CheckMarks) {
+	if marks&CheckSubjectMark != 0 {
+		view.ClearSubject()
+	}
+	if marks&CheckProgramMark != 0 {
+		view.ClearProgram()
+	}
 }
 
 // recordApproval records what the carry reads of top-level block block, at index: the declared
@@ -80,7 +100,7 @@ func (l *Layout) recordApproval(index int, block *Node) {
 				}
 			}
 		case checkBlockType:
-			if checkMarked(node) {
+			if CheckMarksOf(node) != 0 {
 				id := node.ID()
 				ids = append(ids, id)
 			}
@@ -153,8 +173,8 @@ func askAttributeMask(names []string) (uint32, bool) {
 }
 
 // MarkedCheckBlocks is the index of each top-level block holding a check block that carries a
-// mark, in document order: the blocks an approval carry re-renders with the marks its checks
-// gained taken off, where the approved version's check of the same id held neither (docs'
+// mark (CheckMarksOf), in document order: the blocks whose checks may hold a mark an approval
+// carry takes off, where the approved version's check of the same id lacked it (docs'
 // checkMarksCase), and the blocks a document holding no mark at all has none of.
 func (l *Layout) MarkedCheckBlocks() []int {
 	if l == nil {
@@ -171,9 +191,9 @@ func (l *Layout) MarkedCheckBlocks() []int {
 }
 
 // MarkedCheckIDs is the block ids of the check blocks top-level block index holds that carry a
-// mark, in document order, which a carry reads against the approved version's unmarked ids: none
-// for a block holding no marked check. A check block carrying no id of its own stands under "".
-// What it answers is the layout's own slice, which the caller only reads.
+// mark (CheckMarksOf), in document order: none for a block holding no marked check. A check block
+// carrying no id of its own stands under "". What it answers is the layout's own slice, which the
+// caller only reads.
 func (l *Layout) MarkedCheckIDs(index int) []string {
 	if l == nil {
 		return nil

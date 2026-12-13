@@ -77,9 +77,17 @@ func (c *rereadCache) addedBytesForTest() int {
 		for _, size := range parts {
 			bytes += size
 		}
-		for _, keys := range []map[string]struct{}{entry.unmarked, entry.typed} {
-			for key := range keys {
-				bytes += int(unsafe.Sizeof(key)) + len(key)
+		typedData := make(map[*byte]struct{}, len(entry.typed))
+		for key := range entry.typed {
+			bytes += int(unsafe.Sizeof(key)) + len(key)
+			typedData[unsafe.StringData(key)] = struct{}{}
+		}
+		// A check's id is its typed block's id too, read off the same node, so the bytes they
+		// share are counted once.
+		for key, marks := range entry.checkMarks {
+			bytes += int(unsafe.Sizeof(key)) + int(unsafe.Sizeof(marks))
+			if _, shared := typedData[unsafe.StringData(key)]; !shared {
+				bytes += len(key)
 			}
 		}
 		for key := range entry.closing {

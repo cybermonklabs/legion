@@ -774,8 +774,24 @@ func carryRecordBytesForTest(r *carryRecord) int {
 		return 0
 	}
 	total := int(unsafe.Sizeof(*r)) + len(r.typ) + len(r.checkbox) + len(r.definition) +
-		len(r.attrs[0]) + len(r.attrs[1]) +
 		sliceBytesForTest(r.children) + sliceBytesForTest(r.leaves)
+	// A slot no case changes holds the opening as written, the string of slot 0, and an ask's
+	// two attributes slots hold one string: each string is counted once.
+	var attrsPtr [len(r.attrs)]*byte
+	for slot, attrs := range r.attrs {
+		ptr := unsafe.StringData(attrs)
+		dup := false
+		for _, seen := range attrsPtr[:slot] {
+			if seen == ptr {
+				dup = true
+				break
+			}
+		}
+		attrsPtr[slot] = ptr
+		if !dup {
+			total += len(attrs)
+		}
+	}
 	if r.codeColons != nil {
 		total += int(unsafe.Sizeof(*r.codeColons))
 	}

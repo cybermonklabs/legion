@@ -1645,9 +1645,7 @@ func TestAnApprovalCarriesOverAnUntouchedMarkedCheck(t *testing.T) {
 				if reviews != 2 || approvals != 1 {
 					t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to version %d", reviews, approvals, number)
 				}
-				if reason := approvedReasonAt(t, service, artifactID, number); reason != checkMarksReason(1) {
-					t.Fatalf("the review carried to version %d reads %q, want %q", number, reason, checkMarksReason(1))
-				}
+				requireCarriesVersion(t, database, artifactID, number, 1)
 				return
 			}
 			if reviews != 1 || approvals != 0 {

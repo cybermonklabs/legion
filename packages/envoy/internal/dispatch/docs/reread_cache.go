@@ -62,8 +62,8 @@ const wholeCauseApprovedVersion = "approved version"
 //     later answer/reading/attribute/check-mask comparison selects its pieces;
 //   - rendersAsStored, whether the version's stored text is this build's render of its tree byte
 //     for byte, which carryVerdictOver tests first;
-//   - unmarked, the id of every check block of the version holding neither mark
-//     (unmarkedCheckIDs), which checkMarksCase reads of the approved version;
+//   - checkMarks, the marks each check block of the version lacking one holds, by id
+//     (approvedCheckMarks), which checkMarksCase reads of the approved version;
 //   - closing, the ids of asks whose blocks admit trailing readings (closesWithReadings).
 //     answeredCarryAskBlocks uses them to select which reading answers approval carry needs;
 //   - typed, the id of every typed block of the version (typedBlockIDs), which blockIDsStand
@@ -78,7 +78,7 @@ type rereadEntry struct {
 	offsets         []pmdoc.BlockOffset
 	layout          *pmdoc.Layout
 	rendersAsStored bool
-	unmarked        map[string]struct{}
+	checkMarks      map[string]pmdoc.CheckMarks
 	typed           map[string]struct{}
 	closing         map[string]bool
 }
@@ -100,7 +100,7 @@ func rereadFactsOf(number int, stored string, tree *pmdoc.Node, cause string) (*
 		offsets:         offsets,
 		layout:          layout,
 		rendersAsStored: rendering == stored,
-		unmarked:        unmarkedCheckIDs(tree),
+		checkMarks:      approvedCheckMarks(tree),
 		typed:           typedBlockIDs(tree),
 	}
 	if entry.rendersAsStored {

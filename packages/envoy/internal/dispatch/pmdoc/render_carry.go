@@ -138,6 +138,7 @@ func (r *renderer) cutCarryEscapes(from int) {
 
 // carryRecord keeps container facts and already-written leaf spellings. No record holds an
 // original node, inline content, a transformed document, or a cache indexed by carry options.
+// A typed record's attrs and attrErr hold its opening's attributes for each carrySlot.
 type carryRecord struct {
 	typ                                 string
 	children                            []*carryRecord
@@ -145,8 +146,8 @@ type carryRecord struct {
 	spread, hardBreak, emptyCode, typed bool
 	paragraphFirst                      bool
 	checkbox, definition                string
-	attrs                               [2]string
-	attrErr                             [2]error
+	attrs                               [4]string
+	attrErr                             [4]error
 	leaves                              []carryLeaf
 	codeColons                          *[4][4]int
 }
@@ -180,7 +181,7 @@ func selectCarryRecord(record *carryRecord, actions string) *carrySelection {
 	selected := &carrySelection{record: record}
 	if record.fact >= 0 {
 		selected.action = actions[record.fact]
-		if selected.action&8 != 0 {
+		if selected.action&actionDrop != 0 {
 			return nil
 		}
 	}
@@ -194,7 +195,7 @@ func selectCarryRecord(record *carryRecord, actions string) *carrySelection {
 		if len(record.children) > 0 && len(selected.children) == 0 {
 			selected.children = append(selected.children, &carryEmptySelection)
 		}
-		if selected.action&1 != 0 {
+		if selected.action&actionReadings != 0 {
 			end := len(selected.children)
 			for end > 0 && AdmitsAfterContent(record.typ, selected.children[end-1].record.typ) {
 				end--
@@ -289,7 +290,9 @@ func recordCarryLeaf(node *Node, context *renderer, prefix string, head carryHea
 	return literal
 }
 
-func neutralTypedAttrs(node *Node, typ BlockTypeSchema) (string, error) {
+// neutralTypedAttrs renders node's typed attributes as a carry case leaves them: an ask's without
+// its server-owned attributes, or a check's without marks, the ones it gained.
+func neutralTypedAttrs(node *Node, typ BlockTypeSchema, marks CheckMarks) (string, error) {
 	switch {
 	case TypeWaitsOnPerson(node.Type):
 		var attrs BlockValues
@@ -309,12 +312,10 @@ func neutralTypedAttrs(node *Node, typ BlockTypeSchema) (string, error) {
 		copied.Attrs.Block = attrs
 		out, _, err := renderTypedAttributes(&copied, typ)
 		return out, err
-	case node.Type == "check" && checkMarked(node):
+	case node.Type == "check" && marks != 0:
 		copied := *node
 		copied.Attrs.Block = maps.Clone(node.Attrs.Block)
-		view := CheckOf(&copied)
-		view.ClearSubject()
-		view.ClearProgram()
+		withoutCheckMarks(CheckOf(&copied), marks)
 		out, _, err := renderTypedAttributes(&copied, typ)
 		return out, err
 	default:
@@ -365,10 +366,23 @@ func buildCarryRecord(node *Node, context *renderer, prefix string, heads []carr
 	r.paragraphFirst = opensWithAParagraph(node.Type)
 	if isTyped {
 		r.attrs[0], _, r.attrErr[0] = renderTypedAttributes(node, typ)
-		if TypeWaitsOnPerson(node.Type) || node.Type == "check" && checkMarked(node) {
-			r.attrs[1], r.attrErr[1] = neutralTypedAttrs(node, typ)
-		} else {
-			r.attrs[1], r.attrErr[1] = r.attrs[0], r.attrErr[0]
+		for slot := 1; slot < len(r.attrs); slot++ {
+			r.attrs[slot], r.attrErr[slot] = r.attrs[0], r.attrErr[0]
+		}
+		switch {
+		case TypeWaitsOnPerson(node.Type):
+			attributes, both := carrySlot(actionAttributes), carrySlot(actionReadings|actionAttributes)
+			r.attrs[attributes], r.attrErr[attributes] = neutralTypedAttrs(node, typ, 0)
+			r.attrs[both], r.attrErr[both] = r.attrs[attributes], r.attrErr[attributes]
+		case node.Type == "check":
+			// Only marks the check holds can be gained, so a slot naming another is never selected.
+			held := CheckMarksOf(node)
+			for gained := CheckSubjectMark; gained <= CheckSubjectMark|CheckProgramMark; gained++ {
+				if gained&^held == 0 {
+					slot := carrySlot(uint8(gained) << actionMarkShift)
+					r.attrs[slot], r.attrErr[slot] = neutralTypedAttrs(node, typ, gained)
+				}
+			}
 		}
 	}
 	container := isTyped || node.Type == "blockquote" || node.Type == "footnote_definition" || isList(node) || node.Type == "list_item"
@@ -730,10 +744,7 @@ func (c *carryComposer) compose(n *carrySelection, prefix string, other, asteris
 			}
 			panic("carry leaf has no recorded structural context")
 		}
-		slot := 0
-		if n.action&6 != 0 {
-			slot = 1
-		}
+		slot := carrySlot(n.action)
 		if r.attrErr[slot] != nil {
 			c.err = r.attrErr[slot]
 			return

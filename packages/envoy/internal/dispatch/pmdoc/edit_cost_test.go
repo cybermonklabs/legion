@@ -3301,17 +3301,17 @@ func wholeAskAttributeBlocks(doc *Node, names []string) []int {
 }
 
 // wholeMarkedCheckIDs is the block ids of the check blocks of block that carry a mark, read off
-// the whole tree: `subject` or `program` held as a non-empty string, as docs' checkBlockMarked
-// reads a check block.
+// the whole tree: `subject` or `program` held as a string, an empty one included, and neither
+// held as null, as CheckMarksOf reads a check block.
 func wholeMarkedCheckIDs(block *Node) []string {
 	var ids []string
 	Walk(block, func(node *Node) bool {
 		if node.Type != "check" {
 			return true
 		}
-		subject, _ := node.Attrs.Block["subject"].(string)
-		program, _ := node.Attrs.Block["program"].(string)
-		if subject != "" || program != "" {
+		_, subject := node.Attrs.Block["subject"].(string)
+		_, program := node.Attrs.Block["program"].(string)
+		if subject || program {
 			id := node.ID()
 			ids = append(ids, id)
 		}
@@ -3326,8 +3326,10 @@ func wholeMarkedCheckIDs(block *Node) []string {
 // the ones a walk of the whole tree finds. Over every shape of the corpus, with the server's ask
 // attributes, one attribute of the caller's own, a name no ask block declares and no name at
 // all, and over rows holding an answered ask, an ask carrying an attribute no markdown writes, a
-// check with each mark, one with both, one with neither, a check carrying no id, and two marked
-// checks in one block. The test requires the layout approval methods on its probe.
+// check with each mark, one with both, one with neither, a check carrying no id, two marked
+// checks in one block, and checks holding an empty program, null marks, and subject beside a
+// null program: a mark is held where its attribute is a string, empty or not, and a null holds
+// none. The test requires the layout approval methods on its probe.
 func TestTheBlocksApprovalFactsEqualTheWholeTree(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
@@ -3377,6 +3379,10 @@ func TestTheBlocksApprovalFactsEqualTheWholeTree(t *testing.T) {
 	unwritten := parsedTree(t, "Intro.\n\n"+open)
 	unwritten.Children[1].Attrs.Block["invalid"] = "the ask is void"
 	twoChecks := parsedTree(t, ":::check{#b-c1 subject=\"production\"}\nOne.\n:::\n\n:::check{#b-c2 program=\"dispatch\"}\nTwo.\n:::\n")
+	presence := parsedTree(t, ":::check{#b-c5 program=\"\"}\nFive.\n:::\n\n:::check{#b-c6 run=\"go test\"}\nSix.\n:::\n\n:::check{#b-c7 subject=\"code\"}\nSeven.\n:::\n")
+	presence.Children[1].Attrs.Block["subject"] = nil
+	presence.Children[1].Attrs.Block["program"] = nil
+	presence.Children[2].Attrs.Block["program"] = nil
 	for name, doc := range map[string]*Node{
 		"an answered ask beside an open one":              parsedTree(t, answered+"\n"+open),
 		"an ask carrying an attribute no markdown writes": unwritten,
@@ -3386,6 +3392,7 @@ func TestTheBlocksApprovalFactsEqualTheWholeTree(t *testing.T) {
 			&Node{Type: "blockquote", Children: twoChecks.Children}),
 		"a quoted ask and a marked check carrying no id": parsedTree(t,
 			"> :::ask{#ask-3 urgency=\"med\" multiple=\"false\" state=\"resolved\"}\n> Which?\n>\n> - A: a\n> - B: b\n> :::\n\n:::check{subject=\"code\"}\nBody.\n:::\n"),
+		"a check holding an empty program, one holding null marks, and one holding subject beside a null program": presence,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

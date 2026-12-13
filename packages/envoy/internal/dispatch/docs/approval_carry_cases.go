@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -18,7 +17,7 @@ import (
 // such changes alone are the same once both are taken through it. neutral reads the tree beside
 // what carryNewestApproval read of the two versions (carryInput): the ask blocks whose asks the
 // approver answered since the approval, each ask block of the version whose ask holds an answer,
-// the check blocks of A that hold neither mark (checkMarksCase), the asks the restore returned,
+// the marks each check block of A holds (checkMarksCase), the asks the restore returned,
 // and what the decisions step's write added (decisionStepCases); approved says whether the tree
 // is the approved version's, A's, or the new one's, N's, since the check marks, the restore and
 // the conversion take out of each only what changed in it.
@@ -76,14 +75,14 @@ var attributeRemovalCase = carryCase{
 }
 
 // checkMarksCase is the rule that an edit that only adds a check's marks does not reword the check:
-// a check block the approved version holds with neither of its marks (subject and program) gains one or
-// both, and Dispatch and Legion read the check as the approved one. It takes the marks off each
-// check block of N whose block of the same id in A holds neither (withoutGainedCheckMarks), and
-// nothing off A. A check block whose approved block holds a mark keeps its marks, and every other
-// block, a check's words and its other attributes are left as they are, so a mark changed, or
+// a check block gains subject or program where its approved block lacked that mark, and keeps
+// each mark the approved block held. Dispatch and Legion read the check as the approved one.
+// It takes off each gained mark of a check block of N whose block of the same id in A lacked it
+// (withoutGainedCheckMarks), and nothing off A. Every mark A held stays in the comparison, as do
+// every other block, a check's words and its other attributes, so a mark changed or removed, or
 // anything changed beside the marks gained, still differs.
 var checkMarksCase = carryCase{
-	change: "the marks its check blocks gained, subject or program, where the approved blocks held neither",
+	change: "the marks its check blocks gained, subject or program, that the approved blocks lacked",
 	mask:   pmdoc.CarryCheckMarks,
 	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
 		if approved {
@@ -281,53 +280,53 @@ func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
 	return pmdoc.WithoutCarryAskAttributes(tree)
 }
 
-// withoutGainedCheckMarks is checkMarksCase's neutral of version, N's tree: a copy of it with the
-// subject and program taken off each check block whose block of the same id in approved, A's
-// tree, is a check block holding neither (unmarkedCheckIDs), and whether any block held one.
-// Each container on the way and each such block is a fresh node; every other node is the tree's
-// own, which nothing here changes (withBlocksOfTypeChanged).
+// withoutGainedCheckMarks is checkMarksCase's neutral of version, N's tree: a copy of it with each
+// check block's subject or program taken off only where the block of the same id in approved,
+// A's tree, lacked that mark (approvedCheckMarks), and whether it took any off. A block holds a
+// mark where it holds the attribute, an empty program included (pmdoc.CheckMarksOf). A block with
+// no approved check block of the same id, or whose approved block held both marks, stays as it
+// is, and each mark A held stays in the comparison. Each container on the way and each block it
+// took a mark off is a fresh node; every other node is the tree's own, which nothing here changes
+// (pmdoc.WithoutCarryCheckMarks).
 func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
-	return pmdoc.WithoutCarryCheckMarks(version, unmarkedCheckIDs(approved))
+	return pmdoc.WithoutCarryCheckMarks(version, approvedCheckMarks(approved))
 }
 
-// unmarkedCheckIDs is the id of every check block of tree that holds neither mark
-// (checkBlockMarked), nil where it holds none.
-func unmarkedCheckIDs(tree *pmdoc.Node) map[string]struct{} {
-	var ids map[string]struct{}
+// approvedCheckMarks reads which marks each check block of tree holds (pmdoc.CheckMarksOf), by
+// id, so withoutGainedCheckMarks takes off only marks that block lacked. It leaves out a block
+// that holds both marks, which can gain neither. It returns nil where no check block of tree
+// lacks a mark, and withoutGainedCheckMarks returns version as it is. The carry's records of an
+// approved version keep what it answers (rereadEntry.checkMarks), for the piece stream's
+// comparison (pmdoc.CarryOptions.ApprovedMarks).
+func approvedCheckMarks(tree *pmdoc.Node) map[string]pmdoc.CheckMarks {
+	var blocks map[string]pmdoc.CheckMarks
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type != "check" {
 			return true
 		}
-		check := CheckBlockOf(node)
-		if checkBlockMarked(check) {
+		marks := pmdoc.CheckMarksOf(node)
+		if marks == pmdoc.CheckSubjectMark|pmdoc.CheckProgramMark {
 			return true
 		}
-		if ids == nil {
-			ids = map[string]struct{}{}
+		if blocks == nil {
+			blocks = map[string]pmdoc.CheckMarks{}
 		}
-		ids[check.BlockID] = struct{}{}
+		blocks[node.ID()] = marks
 		return true
 	})
-	return ids
+	return blocks
 }
 
-// holdsCheckMark reports whether tree holds a check block that holds a mark (checkBlockMarked),
-// the one thing checkMarksCase takes out of N.
+// holdsCheckMark reports whether tree holds a check block that holds a mark, an empty program
+// included (pmdoc.CheckMarksOf), as every mark checkMarksCase takes out of N must be one its
+// check block holds.
 func holdsCheckMark(tree *pmdoc.Node) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		held = node.Type == "check" && checkBlockMarked(CheckBlockOf(node))
+		held = node.Type == "check" && pmdoc.CheckMarksOf(node) != 0
 		return !held
 	})
 	return held
-}
-
-// checkBlockMarked reports whether check, a check block as every reader of its attributes reads
-// it (CheckBlockOf), holds either mark: a subject or a program it names. A mark its node holds as
-// null names none, as the renderer writes no null mark (pmdoc's nullReadsAbsent), so a stored
-// version holds none.
-func checkBlockMarked(check displaymodel.CheckBlock) bool {
-	return check.Subject != "" || check.Program != ""
 }
 
 // withoutReadings is readingCase's neutral: a copy of tree with the readings left out that each

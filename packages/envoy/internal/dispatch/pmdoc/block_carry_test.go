@@ -36,9 +36,24 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 		"answered ask reading":                "::::ask{#q1 urgency=\"low\" state=\"answered\"}\nWhich?\n\n" + reading + "::::\n",
 		"opaque list flip":                    "- One.\n\n" + ask + "\n- ***\n",
 		"opaque list marker-sensitive dashes": "- One.\n\n" + ask + "\n- \\--\n",
+		"check subject alone":                 ":::check{#k1 subject=\"code\"}\nThe check passes.\n:::\n",
+		"check program alone":                 ":::check{#k1 program=\"worker\"}\nThe check passes.\n:::\n",
+		"check empty program":                 ":::check{#k1 program=\"\"}\nThe check passes.\n:::\n",
+		"check subject, empty program":        ":::check{#k1 subject=\"code\" program=\"\"}\nThe check passes.\n:::\n",
+		"check carrying no id":                ":::check{subject=\"code\" program=\"worker\"}\nThe check passes.\n:::\n",
+		"nested checks in callout":            "::::callout{#c1 kind=\"note\"}\n:::check{#k1 subject=\"code\"}\nFirst.\n:::\n\n:::check{#k2 program=\"\"}\nSecond.\n:::\n::::\n",
+		"nested check in quote":               "> :::check{#k1 subject=\"code\" program=\"worker\"}\n> The check passes.\n> :::\n\nAfter.\n",
+		"nested check in list":                "- Intro.\n\n  :::check{#k1 program=\"worker\"}\n  The check passes.\n  :::\n\n- Tail.\n",
+		"nested check beside an ask":          "::::callout{#c1 kind=\"note\"}\n" + ask + "\n:::check{#k1 subject=\"code\" program=\"\"}\nAfter the ask.\n:::\n::::\n",
 	} {
 		rows = append(rows, editCostShape{name: name, tree: parsedTree(t, text)})
 	}
+	// A null mark reads as the block not holding it, beside a mark held as a string in the same
+	// check, top-level and nested.
+	nullMarks := parsedTree(t, ":::check{#k1 program=\"worker\"}\nTop.\n:::\n\n::::callout{#c1 kind=\"note\"}\n:::check{#k2 subject=\"code\"}\nNested.\n:::\n::::\n")
+	nullMarks.Children[0].Attrs.Block["subject"] = nil
+	nullMarks.Children[1].Children[0].Attrs.Block["program"] = nil
+	rows = append(rows, editCostShape{name: "null check marks", tree: nullMarks})
 	// Nest the decision so removing its reading selects a structural carry record, not a simple variant.
 	protected := parsedTree(t, ":::::callout{#c-protected kind=\"note\"}\n"+decision+":::::\n")
 	protectedBlocks := parsedTree(t, "> ```\n> ::::::::\n> ```\n\n[^n]: Note.\n\n    ```\n    ::::::::::::\n    ```\n")
@@ -114,29 +129,51 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 		if got, want := typedInputs(layout.TypedFactsTree()), typedInputs(row.tree); !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s: recorded typed inputs %#v, whole-tree inputs %#v", row.name, got, want)
 		}
-		var asks []string
-		unmarked := map[string]struct{}{}
+		var asks, checks []string
 		Walk(row.tree, func(node *Node) bool {
 			if TypeWaitsOnPerson(node.Type) {
 				asks = append(asks, node.ID())
 			}
 			if node.Type == "check" {
-				unmarked[node.ID()] = struct{}{}
+				checks = append(checks, node.ID())
 			}
 			return true
 		})
 		subsets := 1 << min(len(asks), 10)
-		for subset := range subsets {
+		// The first three checks take every combination of approvedMarkChoices, and a later one a
+		// random choice, beside every answer subset.
+		approvals := 1
+		for range min(len(checks), 3) {
+			approvals *= len(approvedMarkChoices)
+		}
+		for trial := range max(subsets, approvals) {
+			subset, approval := trial%subsets, trial%approvals
 			answered, approver := map[string]bool{}, map[string]bool{}
 			for index, id := range asks {
 				answered[id] = true
 				approver[id] = len(asks) <= 10 && subset&(1<<index) != 0 || len(asks) > 10 && random.IntN(2) == 1
 			}
+			approvedMarks := map[string]CheckMarks{}
+			for index, id := range checks {
+				choice := approval % len(approvedMarkChoices)
+				approval /= len(approvedMarkChoices)
+				if index >= 3 {
+					choice = random.IntN(len(approvedMarkChoices))
+				}
+				if approved := approvedMarkChoices[choice]; approved.held {
+					approvedMarks[id] = approved.marks
+				}
+			}
 			for mask := range CarryMask(16) {
 				for _, version := range []bool{false, true} {
-					opts := CarryOptions{Mask: mask, ApproverAnswered: approver, Answered: answered, Unmarked: unmarked, Version: version}
-					neutral, took := NeutralCarry(row.tree, opts)
+					opts := CarryOptions{Mask: mask, ApproverAnswered: approver, Answered: answered, ApprovedMarks: approvedMarks, Version: version}
+					neutral, took := wholeCarryOracle(row.tree, opts)
 					want, renderErr := Render(neutral)
+					if direct, directTook := NeutralCarry(row.tree, opts); directTook != took {
+						t.Fatalf("%s mask=%d version=%v marks=%v: NeutralCarry took=%v, the oracle took=%v", row.name, mask, version, approvedMarks, directTook, took)
+					} else if directText, directErr := Render(direct); directText != want || fmt.Sprint(directErr) != fmt.Sprint(renderErr) {
+						t.Fatalf("%s mask=%d version=%v marks=%v: NeutralCarry renders %q (%v), the oracle %q (%v)", row.name, mask, version, approvedMarks, directText, directErr, want, renderErr)
+					}
 					var got CarryStream
 					var streamErr error
 					wholeRenders, blockRenders, parses := RenderActivityForTest(func() {
@@ -192,6 +229,66 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 			t.Fatal("piece-boundary comparison")
 		}
 	}
+}
+
+// approvedMarkChoices are what an approved version can hold under a check's id: no check of that
+// id, or one holding no mark, subject alone, program alone or both.
+var approvedMarkChoices = []struct {
+	marks CheckMarks
+	held  bool
+}{{0, false}, {0, true}, {CheckSubjectMark, true}, {CheckProgramMark, true}, {CheckSubjectMark | CheckProgramMark, true}}
+
+// wholeCarryOracle is the whole-tree carry a piece stream must equal: NeutralCarry's answer,
+// reading and attribute transforms, then the marks gainedMarksTakenOff takes off, a reading of
+// checkMarksCase apart from WithoutCarryCheckMarks, CheckMarksOf and the stream's action bits,
+// so a mistake in any of those differs from it.
+func wholeCarryOracle(tree *Node, opts CarryOptions) (*Node, bool) {
+	marks := opts.Mask&CarryCheckMarks != 0 && opts.Version
+	opts.Mask &^= CarryCheckMarks
+	neutral, took := NeutralCarry(tree, opts)
+	if !marks {
+		return neutral, took
+	}
+	taken, tookMarks := gainedMarksTakenOff(neutral, opts.ApprovedMarks)
+	return taken, took || tookMarks
+}
+
+// gainedMarksTakenOff is a copy of tree with each check's subject or program held as a string,
+// an empty one included, taken off where approved holds the check's id without that mark, and
+// whether it took any off. A null is no mark, and a check whose id approved does not hold keeps
+// every mark.
+func gainedMarksTakenOff(tree *Node, approved map[string]CheckMarks) (*Node, bool) {
+	marks := [...]struct {
+		name string
+		mark CheckMarks
+	}{{"subject", CheckSubjectMark}, {"program", CheckProgramMark}}
+	gained := func(node *Node, take bool) bool {
+		earlier, held := approved[node.ID()]
+		found := false
+		for _, mark := range marks {
+			if _, written := node.Attrs.Block[mark.name].(string); node.Type == "check" && held && written && earlier&mark.mark == 0 {
+				found = true
+				if take {
+					delete(node.Attrs.Block, mark.name)
+				}
+			}
+		}
+		return found
+	}
+	found := false
+	Walk(tree, func(node *Node) bool {
+		found = gained(node, false)
+		return !found
+	})
+	if !found {
+		return tree, false
+	}
+	copied := cloneNode(tree)
+	Walk(copied, func(node *Node) bool {
+		gained(node, true)
+		return true
+	})
+	return copied, true
 }
 
 // TestCarryStreamZeroRendersAndBoundedMemoryAcrossUnseenKeys exercises every cross-block and
@@ -272,7 +369,6 @@ func TestCarryStreamZeroRendersAndBoundedMemoryAcrossUnseenKeys(t *testing.T) {
 	}
 
 	askIDs := []string{"qa", "qb", "qc", "q-list", "q-bq", "q-fn1", "q-fn2", "q-outer", "q-inner"}
-	unmarked := map[string]struct{}{"k-nested": {}}
 	rng := rand.New(rand.NewPCG(9001, 17))
 	for trial := range 40 {
 		approver := map[string]bool{}
@@ -285,6 +381,12 @@ func TestCarryStreamZeroRendersAndBoundedMemoryAcrossUnseenKeys(t *testing.T) {
 				answered[id] = true
 			}
 		}
+		// The approved block of k-nested, which holds both marks, takes every choice across the
+		// trials, each with and without the version side, and the records made once serve all.
+		approvedMarks := map[string]CheckMarks{}
+		if approved := approvedMarkChoices[(trial+1)%len(approvedMarkChoices)]; approved.held {
+			approvedMarks["k-nested"] = approved.marks
+		}
 		for _, mask := range []CarryMask{
 			CarryAnswer | CarryReading | CarryAttributes | CarryCheckMarks,
 			CarryAnswer | CarryReading,
@@ -292,8 +394,8 @@ func TestCarryStreamZeroRendersAndBoundedMemoryAcrossUnseenKeys(t *testing.T) {
 			CarryReading | CarryCheckMarks,
 			CarryAnswer,
 		} {
-			opts := CarryOptions{Mask: mask, ApproverAnswered: approver, Answered: answered, Unmarked: unmarked, Version: trial%2 == 1}
-			wantTree, wantTook := NeutralCarry(editedTree, opts)
+			opts := CarryOptions{Mask: mask, ApproverAnswered: approver, Answered: answered, ApprovedMarks: approvedMarks, Version: trial%2 == 1}
+			wantTree, wantTook := wholeCarryOracle(editedTree, opts)
 			wantText, err := Render(wantTree)
 			if err != nil {
 				t.Fatalf("trial %d mask %d oracle render: %v", trial, mask, err)
