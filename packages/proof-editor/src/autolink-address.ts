@@ -6,6 +6,10 @@
  * An angle email splits the plain text GFM searches for literal addresses. That split can add
  * a link to either neighbouring text. The engine's syntax reader decides whether the bare
  * spelling instead keeps exactly the email and the plain text on each side.
+ *
+ * A descriptive label is not a text directive in the container-only grammar. Its text can
+ * omit that precaution without changing destination escapes or the shared colon spelling of
+ * an address label and its destination.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
@@ -16,6 +20,16 @@ type Parent = NonNullable<Parameters<Handle>[1]>;
 type Link = Parameters<typeof defaultHandlers.link>[0];
 type Text = Parameters<typeof defaultHandlers.text>[0];
 type ReadSyntax = (source: string) => Parameters<typeof defaultHandlers.root>[0];
+
+type Label = {
+  readonly value?: string;
+  readonly children?: readonly Label[];
+  readonly type: string;
+};
+
+function labelText(node: Label): string {
+  return node.value ?? node.children?.map(labelText).join("") ?? "";
+}
 
 /** CommonMark's email autolink and URI autolink forms: micromark's `autolink` construct reads
  *  nothing else between `<` and `>` as a link. */
@@ -125,15 +139,32 @@ export function autolinkHandlers(readSyntax: ReadSyntax) {
   ): string => {
     const handlers = state.handlers;
     const ownText = handlers.text;
+    const label = labelText(node);
+    const descriptive = label !== node.url && `mailto:${label}` !== node.url;
     handlers.text = (
       text: Text,
       textParent: Parent | undefined,
       textState: State,
       textInfo: Info
-    ) =>
-      textState.stack.at(-1) === "autolink"
-        ? text.value
-        : ownText(text, textParent, textState, textInfo);
+    ) => {
+      if (textState.stack.at(-1) === "autolink") return text.value;
+      const unsafe = textState.unsafe;
+      if (descriptive && text.value.includes(":") && textState.stack.includes("label")) {
+        textState.unsafe = unsafe.filter(
+          (pattern) =>
+            !(
+              pattern.character === ":" &&
+              pattern.before === "[^:]" &&
+              pattern.after === "[A-Za-z]"
+            )
+        );
+      }
+      try {
+        return ownText(text, textParent, textState, textInfo);
+      } finally {
+        textState.unsafe = unsafe;
+      }
+    };
     try {
       const child = node.children[0];
       if (bareEmail(readSyntax, node, parent, state) && child?.type === "text")
