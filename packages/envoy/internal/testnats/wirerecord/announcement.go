@@ -34,13 +34,15 @@ const (
 // dispatch-server-started-<commit>-<seq>.
 var announcementEventID = regexp.MustCompile(`^dispatch-server-started-([0-9a-f]{40})-[0-9]+$`)
 
-// StoreStarts supplies the whole head commit passed by the driver, both restart transcripts, and
-// the first leader read after xb. Neither a CONNECT name alone nor a snapshot's byte delta proves
-// that a stored message is the head commit's announcement.
+// StoreStarts supplies the whole head commit passed by the driver, both restart transcripts, the
+// leader's reads of every message the store held once the base programs stopped (Stored), and the
+// first leader read after xb (Reads). Neither a CONNECT name alone nor a snapshot's byte delta
+// proves that a stored message is the head commit's announcement.
 type StoreStarts struct {
 	HeadCommit string
 	Base       Capture
 	Head       Capture
+	Stored     LeaderReads
 	Reads      LeaderReads
 }
 

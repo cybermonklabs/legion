@@ -58,15 +58,6 @@ const (
 	postgresVariable    = "LEGION_TEST_PG_DSN"
 )
 
-// The programs, by the names packages/envoy/docker/Dockerfile builds them under. A capture runs
-// the catch-up service only where the baseline's directory holds it.
-const (
-	listenerProgram = "envoy-listener"
-	dispatchProgram = "envoy-dispatch"
-	natstailProgram = "natstail"
-	catchupProgram  = "envoy-catchup"
-)
-
 // The bounds of the capture's waits: a program's start (Dispatch migrates a fresh database first),
 // a step's effect (a hand-back's redelivery comes 10 s after it, and the listener reads the
 // deployed subjects every 60 s), and a program's drain after SIGTERM.
@@ -162,7 +153,13 @@ func TestWireCapture(t *testing.T) {
 	headCapture.KeptExpiryCursor = cursorWindow(proof, headCommit, proof.Head, headCursorBefore, cursorStatistics(t, second, true))
 	headCapture.StoredMessages = storedMessages(t, second)
 
-	starts := wirerecord.StoreStarts{HeadCommit: headCommit, Base: referenceCapture, Head: restartCapture, Reads: leaderReads}
+	writeFile(t, out, "base.time-paths.json", wirerecord.StoredTimePaths(*baseCapture.StoredMessages))
+	writeFile(t, out, "head.time-paths.json", wirerecord.StoredTimePaths(*headCapture.StoredMessages))
+	starts := wirerecord.StoreStarts{HeadCommit: headCommit, Base: referenceCapture, Head: restartCapture, Stored: *baseCapture.StoredMessages, Reads: leaderReads}
+	if err := checkRedeliveryFilters(baseCapture, headCapture); err != nil {
+		writeFile(t, out, "head.raw.json", headCapture)
+		t.Fatal(err)
+	}
 	verdict(t, out, baseCapture, headCapture, &storeReads{before: x0, reference: xb, after: x1, starts: starts}, deltas)
 }
 
@@ -476,6 +473,7 @@ func startStack(t *testing.T, label string, bins programs, s *store, fixture inp
 		st.startCatchup(t)
 	}
 	st.checkSweep(t, "startup", 0)
+	st.checkSessionWindows(t)
 	return st
 }
 
@@ -540,6 +538,8 @@ func (st *stack) startListener(t *testing.T) {
 		// fixture names, as scripts/e2e-local.sh gives it.
 		"ENVOY_VERDICT_APP_ID=2",
 		"ENVOY_SESSION_REAP_INTERVAL=1h",
+		sessionWindowSettings[0],
+		sessionWindowSettings[1],
 	)
 	listener := st.start(t, listenerProgram, cmd)
 	var addr string
@@ -576,6 +576,33 @@ func (st *stack) checkSweep(t *testing.T, boundary string, step int) {
 	writeFile(t, st.out, st.label+"-"+st.store.name+".phase.json", st.sweep)
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// checkSessionWindows writes what each program shows of its session windows beside the stack's
+// other evidence, and refuses the run unless both run with sessionWindowSettings.
+func (st *stack) checkSessionWindows(t *testing.T) {
+	t.Helper()
+	var listener, dispatch *process
+	for _, p := range st.processes {
+		switch p.name {
+		case listenerProgram:
+			listener = p
+		case dispatchProgram:
+			dispatch = p
+		}
+	}
+	await(t, startBound, "the listener to log its session windows", func() (string, bool) {
+		return "no live_window line yet", strings.Contains(listener.Output.String(), `"live_window"`)
+	})
+	environ, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", dispatch.Cmd.Process.Pid))
+	windows := readSessionWindows(listener.Output.String(), environ, dispatch.Output.String())
+	if err != nil {
+		windows.Invalid = append(windows.Invalid, fmt.Sprintf("read envoy-dispatch's environment: %v", err))
+	}
+	writeFile(t, st.out, st.label+"-"+st.store.name+".session-windows.json", windows)
+	if len(windows.Invalid) != 0 {
+		st.invalidFixture(t, "session windows: %s", strings.Join(windows.Invalid, "; "))
 	}
 }
 
@@ -626,6 +653,8 @@ func (st *stack) startDispatch(t *testing.T) {
 		"DISPATCH_GITHUB_API_BASE="+fakeGitHub(t),
 		"DISPATCH_TEST_HOOKS=1",
 		"DISPATCH_TEST_REDELIVERY_INTERVAL=1h",
+		sessionWindowSettings[0],
+		sessionWindowSettings[1],
 	)
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	dispatch := st.start(t, dispatchProgram, cmd)
@@ -729,9 +758,22 @@ func freePort(t *testing.T) int {
 }
 
 // stop sends each program SIGTERM, the last started first, as a deploy stops it, and waits for its
-// exit, killing one that outlives stopBound; it returns what the stack's proxies recorded.
+// exit, killing one that outlives stopBound; it returns what the stack's proxies recorded. A fixture
+// stack stops at fixtureStopAfter from its aligned start and must have recorded exactly
+// roleClaimRereadsWanted re-reads of the role-claims bucket.
 func (st *stack) stop(t *testing.T) wirerecord.Capture {
 	t.Helper()
+	if st.sweep.Fixture {
+		st.sweep.FixedStopAt = st.sweep.Alignment.ReleasedAt.Add(fixtureStopAfter)
+		if time.Now().After(st.sweep.FixedStopAt) {
+			st.invalidFixture(t, "the steps ended at %s, after the fixed stop at %s", time.Now(), st.sweep.FixedStopAt)
+		}
+		select {
+		case <-testnats.Context(t).Done():
+			t.Fatalf("wait for the fixed stop at %s: %v", st.sweep.FixedStopAt, testnats.Context(t).Err())
+		case <-time.After(time.Until(st.sweep.FixedStopAt)):
+		}
+	}
 	st.checkSweep(t, "stop", 0)
 	st.recorder.Step("shutdown")
 	for _, p := range slices.Backward(st.processes) {
@@ -762,7 +804,15 @@ func (st *stack) stop(t *testing.T) wirerecord.Capture {
 		}
 	}
 	st.writeLogs()
-	return st.capture(t)
+	capture := st.capture(t)
+	if st.sweep.Fixture {
+		st.sweep.RoleRereads = roleClaimRereads(capture)
+		if st.sweep.RoleRereads != roleClaimRereadsWanted {
+			st.invalidFixture(t, "the listener re-read its role-claims bucket %d times by the fixed stop, want %d", st.sweep.RoleRereads, roleClaimRereadsWanted)
+		}
+		st.writeLogs()
+	}
+	return capture
 }
 
 // writeLogs writes each program's output to its log, at the stop and again when the test ends, so

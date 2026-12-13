@@ -103,7 +103,8 @@ func ProjectionPaths() map[string][]string {
 // x1 must equal xb except ProjectionPaths, consistently renamed creation times and bound delivery
 // inboxes, and the head commit's own announcement proven by both transcripts and a leader read.
 // Every durable the base keeps must still keep x0's settings, creation time and stream identity;
-// its delivered position and ack floor may pass only sequences the head delivered and +ACKed.
+// its delivered position and ack floor may pass only sequences the head delivered and +ACKed, and
+// sequences a leader read shows on a subject the durable's filter does not take.
 func CompareStore(before, base, head StoreSnapshot, starts StoreStarts) []Difference {
 	start := starts.Head
 	differences := compareBindings(head, start)
@@ -113,6 +114,7 @@ func CompareStore(before, base, head StoreSnapshot, starts StoreStarts) []Differ
 	bound := recordedDeliverInboxes(head, start)
 	baseView, headView, beforeView := storeView(base, bound), storeView(head, bound), storeView(before, bound)
 	deliveries := deliveriesIn(start)
+	stored := storedSubjects(starts.Stored, starts.Reads)
 	announcement, refusals := accountedAnnouncement(base, head, starts)
 	differences = append(differences, refusals...)
 	accounted := announcement.expect(baseView, base, deliveries)
@@ -187,8 +189,15 @@ func CompareStore(before, base, head StoreSnapshot, starts StoreStarts) []Differ
 				from, to uint64
 			}{{"delivered position", was.Delivered.Stream, now.Delivered.Stream}, {"ack floor", was.AckFloor.Stream, now.AckFloor.Stream}} {
 				for seq := check.from + 1; seq > check.from && seq <= check.to; seq++ {
-					if !deliveries[earlier.Name+"/"+consumer.Name][seq] {
-						differ(where, "the %s passes message %d, which the head's transcript shows no delivery and +ACK of", check.what, seq)
+					if deliveries[earlier.Name+"/"+consumer.Name][seq] {
+						continue
+					}
+					subject, read := stored[earlier.Name][seq]
+					switch {
+					case !read:
+						differ(where, "the %s passes message %d, which the head's transcript shows no delivery and +ACK of and no leader read shows", check.what, seq)
+					case takes(was.Config, subject):
+						differ(where, "the %s passes message %d on %s, which its filter takes and the head's transcript shows no delivery and +ACK of", check.what, seq, subject)
 					}
 				}
 			}
@@ -340,6 +349,24 @@ func streamInfo(stream StreamSnapshot) jetstream.StreamInfo {
 	var info jetstream.StreamInfo
 	_ = json.Unmarshal(stream.Info, &info)
 	return info
+}
+
+// storedSubjects are the subjects leader reads found, by stream and sequence.
+func storedSubjects(reads ...LeaderReads) map[string]map[uint64]string {
+	subjects := map[string]map[uint64]string{}
+	for _, read := range reads {
+		for _, answer := range read.Reads {
+			message, ok := readMessage(answer.Response)
+			if !ok {
+				continue
+			}
+			if subjects[read.Stream] == nil {
+				subjects[read.Stream] = map[uint64]string{}
+			}
+			subjects[read.Stream][message.Sequence] = message.Subject
+		}
+	}
+	return subjects
 }
 
 // deliveries are the messages a transcript shows JetStream delivered to each durable, by

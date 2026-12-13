@@ -2837,7 +2837,7 @@ The same-store comparison reads three snapshots:
 
 The restarts must agree on every stream and consumer setting, sequence and count, except the independently proved announcement below.
 A consumer the base keeps also keeps its original creation time and settings.
-Its delivered position and ack floor advance only over sequences the head-start transcript shows delivered and acknowledged with `+ACK`.
+Its delivered position and ack floor advance only over sequences the head-start transcript shows delivered and acknowledged with `+ACK`, or that a leader read shows on a subject its filter does not take.
 Generated delivery inboxes keep consistent renaming and must match recorded subscriptions.
 
 At most one head-commit `notifications.dispatch.server.started` message is accounted between `xb` and `x1`.
@@ -2851,9 +2851,11 @@ A matching consumer advances by exactly one only with delivery and `+ACK` in the
 A catch-up store whose stream did not grow past `xb` accounts nothing and is compared strictly.
 
 Each stack starts 75 seconds before the listener's next kept-role sweep, from the listener's own phase rule (the host name and the sweep's name), so the sweep's one pass lands inside step 19's wait in every run.
+A start whose first 90 seconds meet UTC minute :59 or :00 moves one sweep interval later, since Dispatch's first webhook-redelivery sweep splits its window into fewer filters there; a run whose two redelivery consumers hold different filter counts is an invalid fixture.
 The capture reads `envoy_role_kept_sweep_passes_total` at each step boundary: 0 before step 19, 1 before step 19's send and at stop, and 0 at both restart snapshots.
-A pass anywhere else stops the run as an invalid fixture, never as a pass or a classified difference.
-Each stack's phase, start, sweep time and readings are in `<label>-<store>.phase.json`.
+A fixture stack stops 150 seconds after its aligned start, between the listener's second and third one-minute re-read of its role-claims bucket, and must have recorded exactly two re-reads.
+A pass, a re-read count or a stop anywhere else stops the run as an invalid fixture, never as a pass or a classified difference.
+Each stack's phase, start, sweep time, fixed stop, re-reads and readings are in `<label>-<store>.phase.json`.
 
 Before it builds anything, the script runs `TestCursorStatisticsCountsOneQueryAndNoStreamReads` and `TestCursorStatisticsRefusesAResetTable` on `LEGION_TEST_PG_DSN`'s server and fails the capture if either fails.
 After building, `TestCursorCreationProof` runs each commit's own `store.Open` and `Migrate`, built as `wire-capture-migrate` in that commit's worktree, on a fresh database, and records what creating `outbox_kept_expiry_cursor` adds to its statistics.
@@ -2864,8 +2866,9 @@ The class is refused for unavailable or reset statistics, another reader, a writ
 
 A `STREAM.INFO` byte total of `ENVOY_NOTIFICATIONS` is reconciled from sequences 1 through its last sequence.
 Each sequence needs a leader read (the after-stop `stored_messages` reads) or a correlated publication and PubAck, and the computed sizes must sum exactly to the reported bytes.
-Content is compared under the capture's one-to-one renaming of run-local values; only `$.created_at` and `$.payload.created_at` of the decoded `project.created` payload may explain a size difference.
+Content is compared under the capture's one-to-one renaming of run-local values; only `$.created_at` and `$.payload.created_at` of the decoded `project.created` payload, and `$.created_at`, `$.payload.created_at` and `$.payload.updated_at` of the decoded `issue.created` payload, may explain a size difference.
 A missing sequence, a residual or any other change refuses, and `state.bytes` stays compared.
+`base.time-paths.json` and `head.time-paths.json` list every RFC 3339 time each run's stored messages hold, by its path in the decoded envelope, as the evidence that no other time path varies.
 
 `envoy-catchup`'s three read subscriptions (`read.session.*.*`, `read.daemon.*` and `read.>`, queue group `envoy-catchup`, one connection) share one handler, so a delivery compares as one subscription-id class where the receiving subscription's pattern matches the subject.
 Every other part of the delivery and its answer stays strict.
@@ -2880,6 +2883,8 @@ Only these response observation paths are omitted from equality, never from raw 
 Creation times use the separate restart rules.
 The projection never removes a matching name inside `.config`.
 Both builds receive `ENVOY_SESSION_REAP_INTERVAL=1h`, `DISPATCH_TEST_HOOKS=1` and `DISPATCH_TEST_REDELIVERY_INTERVAL=1h`; every other Dispatch test hook is unset.
+Both programs of both builds also receive `ENVOY_SESSION_LIVE_WINDOW=1h` and `ENVOY_SESSION_GONE_HORIZON=2h`, so a restart sees the fixture's sessions live however long the alignment waited.
+The listener's start line and Dispatch's process environment must show both, and Dispatch must log no warning naming either; `<label>-<store>.session-windows.json` holds both readings.
 The undeployed-send step allows the deployed-subject cache's full sixty-second refresh interval.
 
 Output includes complete `base.raw.json` and `head.raw.json` transcripts with each run's cursor statistics and stored messages, normalized and selected forms, timer subsets, indexed exclusions, selection rules, both restart transcripts, `x0.json`, `xb.json`, `x1.json`, exact projection paths, `differences.json`, program logs and `go-test.log`.

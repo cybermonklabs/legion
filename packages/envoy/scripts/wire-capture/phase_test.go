@@ -37,7 +37,7 @@ func planSweepAlignment(now time.Time, phase time.Duration) sweepAlignment {
 	}
 	sweep := now.Add(wait)
 	start := sweep.Add(-keptSweepLead)
-	if !start.After(now) {
+	for !start.After(now) || meetsHourBoundary(start) {
 		start, sweep = start.Add(keptSweepInterval), sweep.Add(keptSweepInterval)
 	}
 	return sweepAlignment{
@@ -82,6 +82,8 @@ type keptSweepEvidence struct {
 	WaitStartedAt  time.Time          `json:"wait_started_at"`
 	WaitFinishedAt time.Time          `json:"wait_finished_at"`
 	StoppedAt      time.Time          `json:"stopped_at"`
+	FixedStopAt    time.Time          `json:"fixed_stop_at,omitzero"`
+	RoleRereads    int                `json:"role_claim_rereads,omitempty"`
 	Readings       []keptSweepReading `json:"readings"`
 	Invalid        []string           `json:"invalid,omitempty"`
 }
@@ -249,7 +251,7 @@ func TestPhaseAlignmentRollsPastAMissedStart(t *testing.T) {
 		{46 * time.Second, 345 * time.Second, 420 * time.Second},
 		{120 * time.Second, 345 * time.Second, 420 * time.Second},
 	} {
-		epoch := time.Unix(0, 0)
+		epoch := time.Date(2026, 12, 13, 12, 10, 0, 0, time.UTC)
 		got := planSweepAlignment(epoch.Add(tc.now), 2*time.Minute)
 		if !got.StartAt.Equal(epoch.Add(tc.start)) || !got.SweepAt.Equal(epoch.Add(tc.sweep)) {
 			t.Errorf("at %s: start %s, sweep %s; want %s, %s", tc.now, got.StartAt.Sub(epoch), got.SweepAt.Sub(epoch), tc.start, tc.sweep)

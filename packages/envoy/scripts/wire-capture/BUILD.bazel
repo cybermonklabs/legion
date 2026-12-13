@@ -4,7 +4,9 @@ go_test(
     name = "wire-capture_test",
     srcs = [
         "fixture_test.go",
+        "fixture_timers_test.go",
         "phase_test.go",
+        "session_window_settings_test.go",
     ],
     embedsrcs = [
         "deltas.json",

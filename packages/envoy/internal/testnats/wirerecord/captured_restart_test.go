@@ -31,9 +31,14 @@ type capturedRestart struct {
 // makes each control change one observed input, rather than inventing a storage or publication.
 func loadCapturedRestart(t *testing.T) capturedRestart {
 	t.Helper()
+	return loadCapturedRestartFrom(t, "capture-20261213-b1")
+}
+
+func loadCapturedRestartFrom(t *testing.T, dir string) capturedRestart {
+	t.Helper()
 	read := func(name string, into any) {
 		t.Helper()
-		data, err := os.ReadFile(filepath.Join("testdata", "capture-20261213-b1", name))
+		data, err := os.ReadFile(filepath.Join("testdata", dir, name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,6 +59,9 @@ func loadCapturedRestart(t *testing.T) capturedRestart {
 	read("announcements.json", &announcements)
 	r.starts.HeadCommit = announcements.HeadCommit
 	r.starts.Reads = announcements.LeaderReads
+	if _, err := os.Stat(filepath.Join("testdata", dir, "stored.json")); err == nil {
+		read("stored.json", &r.starts.Stored)
+	}
 	return r
 }
 

@@ -98,6 +98,7 @@ go_test(
         "inbox_relationship_test.go",
         "kept_expiry_test.go",
         "normalize_fields_test.go",
+        "passed_sequences_test.go",
         "projection_test.go",
         "request_timing_test.go",
         "review_test.go",

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,34 +56,49 @@ func publicationOf(subject string) func(wirerecord.Operation) bool {
 	}
 }
 
-func TestStreamBytesReconcileOnlyTheProjectCreatedClockPaths(t *testing.T) {
+func TestStreamBytesReconcileOnlyTheApprovedClockPaths(t *testing.T) {
 	t.Parallel()
 	base, head := streamBytesCaptures(t)
 	for _, side := range []struct {
-		name    string
-		capture wirerecord.Capture
-		bytes   uint64
-		clock   string
-	}{{"base", base, 9281, "2026-12-13T07:53:02.869424Z"}, {"head", head, 9279, "2026-12-13T07:55:15.08039Z"}} {
+		name                 string
+		capture              wirerecord.Capture
+		bytes                uint64
+		project, issueCreate string
+	}{
+		{"base", base, 9281, "2026-12-13T07:53:02.869424Z", "2026-12-13T07:53:02.919121Z"},
+		{"head", head, 9279, "2026-12-13T07:55:15.08039Z", "2026-12-13T07:55:15.128985Z"},
+	} {
 		reconciled := wirerecord.ReconcileStreamBytes(side.capture)
 		if len(reconciled) != 1 || reconciled[0].Refused != "" || reconciled[0].ReportedBytes != side.bytes || len(reconciled[0].Sequences) != 13 {
 			t.Fatalf("%s did not reconcile its natstail STREAM.INFO total: %+v", side.name, reconciled)
 		}
+		clocks := map[uint64][]string{11: {side.project, side.project}, 12: {side.issueCreate, side.issueCreate, side.issueCreate}}
 		for _, sequence := range reconciled[0].Sequences {
-			wantClocks := 0
-			if sequence.Seq == 11 {
-				wantClocks = 2
-			}
-			if len(sequence.ClockValues) != wantClocks || wantClocks == 2 && (sequence.ClockValues[0] != side.clock || sequence.ClockValues[1] != side.clock) {
-				t.Fatalf("%s sequence %d used clock values %q", side.name, sequence.Seq, sequence.ClockValues)
+			if !slices.Equal(sequence.ClockValues, clocks[sequence.Seq]) {
+				t.Fatalf("%s sequence %d used clock values %q, want %q", side.name, sequence.Seq, sequence.ClockValues, clocks[sequence.Seq])
 			}
 		}
-		if reconciled[0].Canonical != 9281-2*27+2*7 {
-			t.Fatalf("%s canonical total %d", side.name, reconciled[0].Canonical)
+		token := uint64(len("<clock>"))
+		if want := side.bytes - 2*uint64(len(side.project)) - 3*uint64(len(side.issueCreate)) + 5*token; reconciled[0].Canonical != want {
+			t.Fatalf("%s canonical total %d, want %d", side.name, reconciled[0].Canonical, want)
 		}
 	}
 	if differences := storedFixtureDifferences(base, head); len(differences) != 0 {
 		t.Fatalf("the real clock-only stream-byte difference compared as %v", differences)
+	}
+}
+
+// The f16a6408 run's issue.created times were written with five and six fractional digits; this
+// copies that one-digit change into each of the event's three approved paths of the head fixture.
+func TestStreamBytesReconcileTheIssueCreatedClockPaths(t *testing.T) {
+	t.Parallel()
+	base, head := streamBytesCaptures(t)
+	renameEverywhere(&head, "2026-12-13T07:55:15.128985Z", "2026-12-13T07:55:15.12898Z")
+	answer := operationAt(t, head, "natstail", streamInfoAnswer)
+	answer.Payload = strings.Replace(answer.Payload, `"bytes":9279`, `"bytes":9276`, 1)
+	if differences := storedFixtureDifferences(base, head); len(differences) != 0 {
+		t.Fatalf("a clock-only length change on issue.created's approved paths compared as %v; reconciliation %+v",
+			differences, wirerecord.ReconcileStreamBytes(head))
 	}
 }
 
@@ -123,9 +139,9 @@ func TestStreamBytesReconciliationControls(t *testing.T) {
 			publication := operationAt(t, *head, "envoy-dispatch", publicationOf("notifications.dispatch.project.WIRE.project.created"))
 			publication.Payload = strings.Replace(publication.Payload, "project created", "project creatEd", 1)
 		}},
-		{"a non-approved time field changes length", "canonical size base", func(t *testing.T, head *wirerecord.Capture) {
-			publication := operationAt(t, *head, "envoy-dispatch", publicationOf("notifications.dispatch.issue.WIRE-1.issue.created"))
-			publication.Payload = strings.Replace(publication.Payload, `Z\",\"payload\"`, `0Z\",\"payload\"`, 1)
+		{"a time path outside the five approved paths changes length", "canonical size base", func(t *testing.T, head *wirerecord.Capture) {
+			publication := operationAt(t, *head, "envoy-dispatch", publicationOf("notifications.dispatch.server.started"))
+			publication.Payload = strings.Replace(publication.Payload, `07:55:01Z`, `07:55:01.5Z`, 1)
 		}},
 		{"two publications claim one sequence", "two copies of the sequence differ", func(t *testing.T, head *wirerecord.Capture) {
 			listener := head.Programs["envoy-listener"]

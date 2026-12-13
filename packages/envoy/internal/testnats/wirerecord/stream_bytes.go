@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,10 +19,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// projectCreatedSubject is the one stored message whose clock paths may explain a size difference:
-// the fixture's project.created event. Its decoded envelope payload holds created_at at its root and
-// in its nested payload, written by PostgreSQL with as many fractional digits as the time needs.
-const projectCreatedSubject = "notifications.dispatch.project.WIRE.project.created"
+// approvedClockPaths are the only stored-message paths whose values may explain a size difference:
+// times in the decoded envelope payload of the fixture's project.created and issue.created events,
+// which PostgreSQL writes with as many fractional digits as the time needs. Each path names a key
+// of the decoded payload, then optionally a key of its nested payload object.
+var approvedClockPaths = map[string][][]string{
+	"notifications.dispatch.project.WIRE.project.created": {{"created_at"}, {"payload", "created_at"}},
+	"notifications.dispatch.issue.WIRE-1.issue.created":   {{"created_at"}, {"payload", "created_at"}, {"payload", "updated_at"}},
+}
 
 // clockToken stands for an approved clock value when a canonical size is counted.
 const clockToken = "<clock>"
@@ -160,36 +165,90 @@ func readMessage(response json.RawMessage) (storedMessage, bool) {
 	return *answer.Message, true
 }
 
-// approvedClocks are the values of the approved clock paths of a stored message: $.created_at and
-// $.payload.created_at of the project.created event's decoded envelope payload, each an RFC 3339
-// time, which JSON writes with no escape, so its length in the stored bytes is its own.
+// TimePath is one RFC 3339 time a stored message holds, by its path in the decoded envelope.
+type TimePath struct {
+	Seq     uint64 `json:"seq"`
+	Subject string `json:"subject"`
+	Path    string `json:"path"`
+	Value   string `json:"value"`
+}
+
+// StoredTimePaths lists every time-valued path of every stored message reads holds, decoding a
+// "payload" field that holds JSON text, as the evidence that the approved clock paths are the only
+// paths whose length can vary between runs.
+func StoredTimePaths(reads LeaderReads) []TimePath {
+	var paths []TimePath
+	for _, read := range reads.Reads {
+		message, ok := readMessage(read.Response)
+		if !ok {
+			continue
+		}
+		var envelope any
+		if json.Unmarshal(message.Data, &envelope) != nil {
+			continue
+		}
+		var walk func(path string, node any)
+		walk = func(path string, node any) {
+			switch value := node.(type) {
+			case map[string]any:
+				for _, key := range slices.Sorted(maps.Keys(value)) {
+					child := value[key]
+					if text, isText := child.(string); isText && key == "payload" {
+						var decoded any
+						if json.Unmarshal([]byte(text), &decoded) == nil {
+							child = decoded
+						}
+					}
+					walk(path+"."+key, child)
+				}
+			case []any:
+				for i, item := range value {
+					walk(path+"["+strconv.Itoa(i)+"]", item)
+				}
+			case string:
+				if _, err := time.Parse(time.RFC3339Nano, value); err == nil {
+					paths = append(paths, TimePath{Seq: message.Sequence, Subject: message.Subject, Path: path, Value: value})
+				}
+			}
+		}
+		walk("$", envelope)
+	}
+	return paths
+}
+
+// approvedClocks are the values of the approved clock paths of a stored message (approvedClockPaths),
+// each an RFC 3339 time, which JSON writes with no escape, so its length in the stored bytes is its
+// own.
 func approvedClocks(subject string, data []byte) ([]string, error) {
-	if subject != projectCreatedSubject {
+	paths, approved := approvedClockPaths[subject]
+	if !approved {
 		return nil, nil
 	}
 	var envelope struct {
 		Payload string `json:"payload"`
 	}
 	if err := json.Unmarshal(data, &envelope); err != nil {
-		return nil, fmt.Errorf("the project.created envelope does not decode: %w", err)
+		return nil, fmt.Errorf("the %s envelope does not decode: %w", subject, err)
 	}
-	var event struct {
-		CreatedAt string `json:"created_at"`
-		Payload   struct {
-			CreatedAt string `json:"created_at"`
-		} `json:"payload"`
-	}
+	var event map[string]any
 	if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil {
-		return nil, fmt.Errorf("the project.created payload does not decode: %w", err)
+		return nil, fmt.Errorf("the %s payload does not decode: %w", subject, err)
 	}
-	values := []string{event.CreatedAt, event.Payload.CreatedAt}
-	for _, value := range values {
+	values := make([]string, 0, len(paths))
+	for _, path := range paths {
+		var node any = event
+		for _, key := range path {
+			object, _ := node.(map[string]any)
+			node = object[key]
+		}
+		value, _ := node.(string)
 		if _, err := time.Parse(time.RFC3339Nano, value); err != nil {
-			return nil, fmt.Errorf("an approved clock path holds %q, no RFC 3339 time", value)
+			return nil, fmt.Errorf("the approved clock path $.%s of %s holds %q, no RFC 3339 time", strings.Join(path, "."), subject, value)
 		}
 		if !bytes.Contains(data, []byte(value)) {
 			return nil, fmt.Errorf("the approved clock value %q is not written as itself in the stored bytes", value)
 		}
+		values = append(values, value)
 	}
 	return values, nil
 }
