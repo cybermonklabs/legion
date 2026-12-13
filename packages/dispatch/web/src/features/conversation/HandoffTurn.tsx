@@ -2,6 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 
 import { api } from "../../api/client";
+import { ScrollingText } from "../../components/ScrollingText";
+import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
@@ -62,6 +64,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
           markdown={handoff.data.body}
           surface="conversation-handoff-body"
           tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
+          wholeText
         />
       </div>
     );
@@ -77,11 +80,14 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
                 markdown={text}
                 surface="conversation-handoff-body"
                 tree={trees !== undefined && Object.hasOwn(trees, path) ? trees[path] : undefined}
+                wholeText
               />
             ) : shape === "json" ? (
               // The session's data, as the JSON it is: the reading list's
               // `conversation-handoff-data`.
-              <pre className={handoffPre}>{text}</pre>
+              <ScrollingText className={handoffPre} name={HANDOFF_DATA_TEXT_LABEL}>
+                {text}
+              </ScrollingText>
             ) : (
               <span className="break-words whitespace-pre-wrap">
                 {/* A number, a boolean or null, as its JSON text: the reading list's

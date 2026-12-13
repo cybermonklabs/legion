@@ -28,6 +28,7 @@ go_library(
         "design_news.go",
         "effects.go",
         "engine.go",
+        "forward_merge.go",
         "gate.go",
         "gate_basis.go",
         "hold_began.go",
@@ -59,6 +60,7 @@ go_library(
         "run_end.go",
         "scope.go",
         "silence.go",
+        "stale_todo.go",
         "standing.go",
         "status_repair.go",
         "step_models.go",
@@ -163,6 +165,7 @@ go_test(
         "close_events_test.go",
         "close_root_test.go",
         "close_test.go",
+        "close_wait_failed_read_test.go",
         "close_wait_test.go",
         "closed_check_failed_test.go",
         "closed_unmerged_test.go",
@@ -186,6 +189,7 @@ go_test(
         "earlier_owner_plan_test.go",
         "earlier_owner_scope_test.go",
         "early_merge_test.go",
+        "echo_under_close_test.go",
         "engine_test.go",
         "entry_test.go",
         "every_claim_test.go",
@@ -197,6 +201,7 @@ go_test(
         "finished_member_handover_test.go",
         "first_step_test.go",
         "followed_wake_test.go",
+        "forward_read_test.go",
         "gate_basis_events_test.go",
         "gate_basis_left_root_test.go",
         "gate_basis_replay_test.go",
@@ -340,6 +345,8 @@ go_test(
         "retro_lingering_tree_test.go",
         "retro_task_test.go",
         "return_counts_test.go",
+        "review_partial_read_test.go",
+        "review_range_deployment_test.go",
         "review_range_plan_test.go",
         "review_range_reset_test.go",
         "review_range_test.go",
@@ -433,7 +440,7 @@ go_test(
         "working_copy_at_send_test.go",
         "working_copy_directory_full_stop_test.go",
         "working_copy_line_break_test.go",
-        "working_copy_role_test.go",
+        "working_copy_name_test.go",
         "workspace_after_release_test.go",
     ],
     data = [
@@ -453,6 +460,7 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],  # keep
     deps = [
         "//packages/daemon/internal/api",
@@ -493,17 +501,6 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "waiting_line_words_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 

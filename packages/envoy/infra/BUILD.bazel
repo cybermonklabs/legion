@@ -23,10 +23,8 @@ filegroup(
 exports_files(
     [
         "README.md",
-        "docs/nats-hub.md",
     ],
     visibility = [
-        "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/bus/kvrecords:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
