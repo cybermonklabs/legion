@@ -119,9 +119,10 @@ const daemonURL = (() => {
   }
 })();
 
-/** pi-legion's report interval (`SESSION_ACTIVITY_PERIOD_MS` in
- *  `packages/pi-legion/extensions/legion.ts`), by which `report` tells it from the bundles' other
- *  intervals. */
+/** pi-legion's report interval (`SESSION_ACTIVITY_PERIOD_MS`, in
+ *  `packages/pi-legion/src/session-activity-period.ts`, or in
+ *  `packages/pi-legion/extensions/legion.ts` in a bundle that predates that file), by which
+ *  `report` tells it from the bundles' other intervals. */
 const SESSION_ACTIVITY_PERIOD_MS = 5_000;
 /** How long `report` waits for a child that wrote its marker to exit. */
 const CHILD_EXIT_BOUND_MS = 10_000;
@@ -565,8 +566,14 @@ function field(command: Command, key: "name" | "pidFile" | "flagFile" | "markerF
   return value;
 }
 
-/** pi-legion's report interval: the one it arms at 5 s once its boot `claims/ready` answered. Its
- *  stall sweep runs at 5 s too, armed before the claim boots. */
+/** pi-legion's report interval: the first one it arms at 5 s once its boot `claims/ready`
+ *  answered. A bundle that predates `CAPABILITY_TICK_MS`
+ *  (`packages/pi-legion/src/capability-schedule.ts`) arms that interval alone, and ticks its
+ *  capability schedule on it; a later bundle, when its claim has a capability, arms the capability
+ *  schedule's own 5 s interval right after it, at the same session_start
+ *  (`packages/pi-legion/extensions/legion.ts`). A pass that is not the report interval sends no
+ *  `claims/activity`, so `report` answers it as not sent. The stall sweep runs at 5 s too, armed
+ *  before the claim boots. */
 function activityPass(): () => void | Promise<void> {
   const passes = timers.filter(
     (timer) =>
@@ -576,9 +583,9 @@ function activityPass(): () => void | Promise<void> {
       timer.afterReady
   );
   const [pass] = passes;
-  if (passes.length !== 1 || pass === undefined) {
+  if (pass === undefined || passes.length > 2) {
     throw new Error(
-      `${LEGION} armed ${passes.length} report intervals after its claim's ready, not one`
+      `${LEGION} armed ${passes.length} intervals of ${SESSION_ACTIVITY_PERIOD_MS} ms after its claim's ready, not one or two`
     );
   }
   return pass.callback;

@@ -140,7 +140,7 @@ const (
 	// child.
 	staleOldBootWithin = 15 * time.Minute
 	// staleReportWithin bounds a pane's activity report: it reads its jobs every five seconds
-	// (pi-legion/extensions/legion.ts, SESSION_ACTIVITY_PERIOD_MS) and at each turn's end.
+	// (SESSION_ACTIVITY_PERIOD_MS, pi-legion/src/session-activity-period.ts) and at each turn's end.
 	staleReportWithin = time.Minute
 	// staleSweepWithin bounds one sweep of the daemon: once a minute (daemon.go, the orphan
 	// sweep's ticker), plus a minute of margin for a sweep that runs long.

@@ -2,7 +2,10 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -294,6 +298,49 @@ func TestAStaleClaimsActivityKeepsItsFences(t *testing.T) {
 		wantRefusal(t, worker.reportOver(left, settledAt(time.Now())), http.StatusForbidden, claim.InvalidSecret.Message)
 		rowReads(t, h, worker.token, current, job, "after the report sent with the left launch's secret")
 	})
+}
+
+// A failed read of whether a stale claim's launch installs a plugin sends its report to the
+// claim's machine all the same, so the report keeps the machine's session fence: a report from
+// another session is refused and leaves the running work as it was. The claim's own report that
+// nothing runs is written, and raises no refresh, since a read that failed decides nothing.
+func TestAFailedInstallReadKeepsActivityFencedAndRaisesNothing(t *testing.T) {
+	h := newDrainHarness(t)
+	worker := staleIdleWorker(t, h)
+	generation := h.stored(worker.token).Generation
+	running := runningJob(time.Now().Add(-time.Hour))
+	if known, err := h.store.PutClaimActivity(t.Context(), worker.token, generation, running); err != nil || !known {
+		t.Fatalf("record the stale worker's running work = %t, %v", known, err)
+	}
+	var raised []claim.Token
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
+		PromptAgents: testPromptAgents, PluginRelaunchable: true, ClaimActivity: h.store,
+		NoPluginInstall: func(context.Context, supervise.Claim) (bool, error) {
+			return false, errors.New("the issue's plan could not be read")
+		},
+		RaiseStaleRefresh: func(_ context.Context, token claim.Token, _ string) { raised = append(raised, token) },
+		State:             fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}).Handler
+
+	settled := claim.SessionActivity{At: time.Now().UTC().Truncate(time.Microsecond)}
+	answer := h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
+		ClaimToken: worker.token, SessionID: "ses_another", Secret: worker.secret, Activity: settled,
+	}, nil)
+	wantRefusal(t, answer, http.StatusForbidden, claim.InvalidSecret.Message)
+	rowReads(t, h, worker.token, generation, running, "after another session's report while the plan read fails")
+
+	answer = worker.reportOver(worker.secret, settled)
+	if answer.Code != http.StatusNoContent {
+		t.Fatalf("the claim's own report while the plan read fails = %d %s, want 204", answer.Code, answer.Body)
+	}
+	rowReads(t, h, worker.token, generation, settled, "after the claim's own report while the plan read fails")
+	if len(raised) != 0 {
+		t.Fatalf("the settled report raised the refresh of %v while the plan read failed, want nothing raised", raised)
+	}
 }
 
 // staleCredentialRow is one route of the table, as the walk below sends it an idle stale claim's

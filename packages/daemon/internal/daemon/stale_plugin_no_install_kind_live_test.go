@@ -617,13 +617,14 @@ func (d *noInstallDaemonLog) Write(p []byte) (int, error) {
 // runtime is the daemon's runtime factory for cfg: the Agent Sandbox runtime on the kind cluster,
 // as the kind proofs build theirs (burstableLiveRuntime), over the stream and the store the daemon
 // hands it, at the address its pods dial, recording each start in a kept pod as boot's own factory
-// does (keptPodStart), and with the runtime's own agent command in place of those proofs' sleep
-// stub. Its log is the daemon's, so the drift warnings the sweeps read are in it.
+// does (keptPodStart), reading each role's App through the reader the boot hands it as that
+// factory does (sandboxRuntime's RoleApps), and with the runtime's own agent command in place of
+// those proofs' sleep stub. Its log is the daemon's, so the drift warnings the sweeps read are in it.
 func (r *noInstallKind) runtime(cfg config.Config) runtimeFactory {
-	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source,
+	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 		rt, _, err := burstableLiveRuntime(ctx, cfg, r.rc, listener, r.leakCheckAPI, slog.New(r.logs), burstableLiveRepository, func(opts *sandbox.Options) {
-			opts.Store, opts.StreamURL, opts.Agent = st, address, nil
+			opts.Store, opts.StreamURL, opts.Agent, opts.RoleApps = st, address, nil, roleApps
 			opts.KeptPodStart = keptPodStart(st, opts.Project)
 		})
 		if err != nil {

@@ -394,7 +394,7 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 		ClaimReady:      func(c supervise.Claim) { *readied = append(*readied, c) },
 		PromptAgents:    testPromptAgents,
 		PodUpdateRounds: func() PodUpdateRounds { return *rounds },
-		RaiseStaleRefresh: func(token claim.Token, trigger string) {
+		RaiseStaleRefresh: func(_ context.Context, token claim.Token, trigger string) {
 			*raised = append(*raised, raisedRefresh{token: token, trigger: trigger})
 		},
 		CapabilityReported: func(ctx context.Context, _ supervise.Claim, report capabilities.Report) {

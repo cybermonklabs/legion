@@ -1,5 +1,6 @@
-import type { Agent, IssueCollaboratorAgent } from "../../api/types";
+import type { IssueCollaboratorAgent } from "../../api/types";
 import type { AgentText } from "./AgentName";
+import type { AgentRow } from "./agent-registry";
 import { REF_PICKER_DEFAULT_WORDS, type RefPickerWords } from "./ref-picker";
 import { recordedRoles, roleHolders } from "./role-holders";
 
@@ -15,8 +16,13 @@ import { recordedRoles, roleHolders } from "./role-holders";
  * A module of its own rather than part of the field: the field hosts the picker, so the picker
  * cannot read these from the field without the two importing each other (`noImportCycles`).
  *
- * It costs no read of its own: the pair of sources is the shared registry query
- * (`agentsQuery`, which the shell polls) and the issue's collaborators, both already fetched.
+ * It costs no read of its own: the pair of sources is a registry read the host holds - the full
+ * list while a picker or the mention options are open (`useAgentRows`), else the states of the
+ * parties a draft names (`useAgentStates`) - and the issue's collaborators, both already fetched.
+ *
+ * The host supplies `useCachedAgentText()`, which resolves registry titles without registering
+ * candidates before the picker filters them. Drawn references and addressed parties hold their
+ * own names.
  */
 export interface MentionOption {
   readonly capabilities: readonly string[];
@@ -26,10 +32,11 @@ export interface MentionOption {
   /** The name of the session the option is, or of the one holding its role, as `useAgentText`
    *  gives it: the filter matches it, and a role option's detail tooltip names it. */
   readonly holder: string;
-  /** When the session the option names was last seen, ISO (`Agent.last_seen` is epoch
-   *  milliseconds): the picker draws it after `detail` as a relative `<Timestamp>`, the exact
-   *  time on its `title` (`RefRowDetail`), and it is no search term. Undefined for a role nobody
-   *  is running, which has no session running to have been seen. */
+  /** When the session the option names was last seen, ISO (`last_seen` is epoch milliseconds):
+   *  the picker draws it after `detail` as a relative `<Timestamp>`, the exact time on its
+   *  `title` (`RefRowDetail`), and it is no search term. Undefined for a role nobody is running,
+   *  which has no session running to have been seen, and for a live session the states read
+   *  lists, which carries no seen time. */
   readonly lastSeen?: string;
   /** The session the option is, or, for a role, the session holding it (the newest one for a
    *  role nobody holds): `AgentName` draws it. */
@@ -42,9 +49,41 @@ export interface MentionOption {
   readonly title: string;
 }
 
+type OptionRow = Pick<
+  AgentRow,
+  "capabilities" | "dir" | "last_seen" | "roles" | "session_id" | "title"
+>;
+
+function optionOf(
+  agent: OptionRow,
+  text: Pick<AgentText["cached"], "sessionText">,
+  target: string,
+  title: string
+): MentionOption {
+  return {
+    capabilities: agent.capabilities ?? [],
+    detail: agent.dir,
+    holder: text.sessionText(agent.session_id, agent.title),
+    ...(agent.last_seen === null ? {} : { lastSeen: new Date(agent.last_seen).toISOString() }),
+    sessionId: agent.session_id,
+    sessionTitle: agent.title,
+    target,
+    title,
+  };
+}
+
+function bySeen(left: OptionRow, right: OptionRow): number {
+  if (left.last_seen !== right.last_seen) {
+    if (left.last_seen === null) return 1;
+    if (right.last_seen === null) return -1;
+    return right.last_seen - left.last_seen;
+  }
+  return left.title.localeCompare(right.title);
+}
+
 function roleOptions(
-  agents: readonly Agent[],
-  text: Pick<AgentText, "sessionText">
+  agents: readonly OptionRow[],
+  text: Pick<AgentText["cached"], "sessionText">
 ): MentionOption[] {
   return [...roleHolders(agents).entries()]
     .sort(([left], [right]) => {
@@ -56,38 +95,25 @@ function roleOptions(
           ? -1
           : 1;
     })
-    .map(([role, agent]) => ({
-      capabilities: agent.capabilities ?? [],
-      detail: agent.dir,
-      holder: text.sessionText(agent.session_id, agent.title),
-      lastSeen: new Date(agent.last_seen).toISOString(),
-      sessionId: agent.session_id,
-      sessionTitle: agent.title,
-      target: `role:${role}`,
-      title: role,
-    }));
+    .map(([role, agent]) => optionOf(agent, text, `role:${role}`, role));
 }
 
 export function mentionOptions(
-  agents: readonly Agent[],
-  text: Pick<AgentText, "sessionText">
+  agents: readonly OptionRow[],
+  text: Pick<AgentText["cached"], "sessionText">
 ): MentionOption[] {
   return [
     ...roleOptions(agents, text),
     ...[...agents]
-      .sort(
-        (left, right) => right.last_seen - left.last_seen || left.title.localeCompare(right.title)
-      )
-      .map((agent) => ({
-        capabilities: agent.capabilities ?? [],
-        detail: agent.dir,
-        holder: text.sessionText(agent.session_id, agent.title),
-        lastSeen: new Date(agent.last_seen).toISOString(),
-        sessionId: agent.session_id,
-        sessionTitle: agent.title,
-        target: `session:${agent.session_id}`,
-        title: text.sessionText(agent.session_id, agent.title),
-      })),
+      .sort(bySeen)
+      .map((agent) =>
+        optionOf(
+          agent,
+          text,
+          `session:${agent.session_id}`,
+          text.sessionText(agent.session_id, agent.title)
+        )
+      ),
   ];
 }
 
@@ -108,9 +134,9 @@ export function mentionOptions(
  * `REF_PICKER_ASK_ANSWER_WORDS`, whose answer is kept for the role's next session).
  */
 export function stoppedRoleOptions(
-  live: readonly Agent[],
+  live: readonly OptionRow[],
   collaborators: readonly IssueCollaboratorAgent[],
-  text: Pick<AgentText, "sessionText">,
+  text: Pick<AgentText["cached"], "sessionText">,
   notRunning: RefPickerWords["stoppedRole"] = REF_PICKER_DEFAULT_WORDS.stoppedRole
 ): MentionOption[] {
   const held = roleHolders(live);

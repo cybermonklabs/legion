@@ -348,7 +348,7 @@ func TestHeldStaleClaimsTakeNoRefreshCredit(t *testing.T) {
 			admitted = append(admitted, token)
 		}}
 
-	s.refreshStalePlugins(s.claims, "sweep")
+	s.refreshStalePlugins(t.Context(), s.claims, "sweep")
 
 	want := make([]claim.Token, 0, rate)
 	for _, c := range settled {
@@ -412,7 +412,7 @@ func TestTheStalePluginPassNamesWhatItPosted(t *testing.T) {
 		}
 	}
 
-	s.refreshStalePlugins(s.claims, "boot")
+	s.refreshStalePlugins(t.Context(), s.claims, "boot")
 	lines := passLines()
 	if len(lines) != 1 {
 		t.Fatalf("the boot pass wrote %d pass lines, want one: %v", len(lines), lines)
@@ -428,7 +428,7 @@ func TestTheStalePluginPassNamesWhatItPosted(t *testing.T) {
 		m, _ := sup.Machine(c.Token)
 		m.Wait()
 	}
-	s.refreshStalePlugins(s.claims, "sweep")
+	s.refreshStalePlugins(t.Context(), s.claims, "sweep")
 	lines = passLines()
 	if len(lines) != 2 {
 		t.Fatalf("after the sweep's pass the passes wrote %d lines, want two: %v", len(lines), lines)
@@ -436,7 +436,7 @@ func TestTheStalePluginPassNamesWhatItPosted(t *testing.T) {
 	wantLine(lines[1], "sweep", 2, 0, 2)
 
 	// A pass that posts nothing writes nothing.
-	s.refreshStalePlugins(nil, "sweep")
+	s.refreshStalePlugins(t.Context(), nil, "sweep")
 	if lines = passLines(); len(lines) != 2 {
 		t.Fatalf("a pass that posted nothing wrote a line; the passes wrote %d, want two: %v", len(lines), lines)
 	}
@@ -487,8 +487,10 @@ func TestASettledReportRaisesTheRefreshOfAWorkerTheLaneTakes(t *testing.T) {
 			token := rig.tokens[role]
 			handler := api.NewServer("127.0.0.1", 0, api.Options{
 				Supervisor: rig.sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
-				NoPluginInstall: func(c supervise.Claim) bool { return noPluginInstall(rig.s.cfg, c) },
-				ClaimActivity:   rig.st, Log: quietLogger(), RaiseStaleRefresh: rig.s.raiseStaleRefresh,
+				NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
+					return noPluginInstall(ctx, rig.s.cfg, rig.s.backends, c)
+				},
+				ClaimActivity: rig.st, Log: quietLogger(), RaiseStaleRefresh: rig.s.raiseStaleRefresh,
 			}).Handler
 
 			settled := claim.SessionActivity{At: time.Now().UTC().Truncate(time.Microsecond)}
