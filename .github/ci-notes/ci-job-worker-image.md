@@ -113,7 +113,7 @@ Its `:(exclude)` pathspecs exclude tools' test files, testdata and both helper p
 
 ## A dispatch that carries an audit request
 
-The dispatch input `audit` of `.github/workflows/ci.yaml` holds one JSON object, `{"mode": "none", "values": {}}`, whose mode is `none`, `daily` or `network`; an empty input reads as mode `none` with no values.
+The dispatch input `.github/workflows/ci.yaml#audit` holds one JSON object, `{"mode": "none", "values": {}}`, whose mode is `none`, `daily` or `network`; an empty input reads as mode `none` with no values.
 A called workflow's `github` context is its caller's, so each job that reads the request reads `github.event.inputs.audit`, and `.github/workflows/ci.yaml` forwards it to no called workflow.
 `.github/actions/proof-values` refuses the job when the input is not one JSON object, holds a key but `mode` and `values`, names another mode, or names a value outside the five image proof values its step lists.
 It exports `SOURCE_DATE_EPOCH` and `DISPATCH_BUILD`: the request's value, else the checked-out commit's timestamp and full id.
