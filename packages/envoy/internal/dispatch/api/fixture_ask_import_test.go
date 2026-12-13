@@ -825,6 +825,35 @@ func TestFixtureAskImportKeepsItsReceiptOnAKeyedRepeat(t *testing.T) {
 	}
 }
 
+// The first approval document holds the ordinary request's path-document role, so a deleted one
+// is refused 410 ARTIFACT_DELETED under its owner's lock. A deleted second document is kept,
+// as the ordinary request keeps its second document. Both versions use the same writer.
+// Control: writeFixtureAsk's artifactDeletedError check for index == 0.
+func TestFixtureAskImportRefusesAnApprovalOfADeletedDocument(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := fixtureImportServer(t)
+	issue := createInteractionIssue(t, handler, "COPY", "Deleted approval document", "Spec v1\n")
+	design := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "design.md", "Design v1\n").Artifact
+	removedDocument(t, handler, design.ID)
+	deleted := model.AskApprovalDocument{ArtifactID: design.ID, Name: "design.md", Version: 1, RequestedVersion: 1}
+	spec := model.AskApprovalDocument{ArtifactID: issue.PrimaryArtifactID, Name: "spec.md", Version: 1, RequestedVersion: 1}
+	for _, path := range fixtureAskPaths {
+		approval := fixtureAskBody(issue.Key, "Approve the deleted lead document at "+path+"?")
+		approval.Ask.Kind = "approval"
+		approval.Ask.Approval = &fixtureAskApproval{Documents: []model.AskApprovalDocument{deleted}}
+		requireFixtureRefusal(t, handler, database, path, approval, http.StatusGone, apicode.ArtifactDeleted)
+
+		approval = fixtureAskBody(issue.Key, "Approve the spec with a deleted second document at "+path+"?")
+		approval.Ask.Kind = "approval"
+		approval.Ask.Approval = &fixtureAskApproval{Documents: []model.AskApprovalDocument{spec, deleted}}
+		receipt := requireFixtureItem[fixtureAskReceipt](t, handler, path, approval)
+		if receipt.Ask.Approval == nil || len(receipt.Ask.Approval.Documents) != 2 ||
+			receipt.Ask.Approval.Documents[1].ArtifactID != design.ID {
+			t.Fatalf("approval at %s = %+v, want its deleted second document retained", path, receipt.Ask.Approval)
+		}
+	}
+}
+
 func TestFixtureAskImportLeavesOrdinaryAsksAndApprovalsUnchanged(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := fixtureImportServer(t)

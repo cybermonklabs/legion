@@ -42,7 +42,8 @@ body: |-
   document version and marking every imported event, including reviews, already published so the
   outbox never delivers it. A resolved ask, standalone or block, that names a current answer is
   refused with 400 ARTIFACT_INPUT before any write; a standalone ask's earlier answers are answer
-  history.
+  history. A deleted first approval document is refused with 410 ARTIFACT_DELETED; a deleted
+  second document is kept, as in an ordinary approval request.
   Prior-approved snapshots keep their source version, carries_version, timestamp and approver.
   Artifact-import events, including block-ask settlement and historical reference publication,
   also start published so the outbox never delivers them. Decision events stamp an imported

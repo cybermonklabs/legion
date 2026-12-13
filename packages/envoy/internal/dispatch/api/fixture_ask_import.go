@@ -787,6 +787,14 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 			if err != nil {
 				return model.Ask{}, err
 			}
+			// The first document holds the role of the ordinary approval request's own document,
+			// which that route refuses 410 ARTIFACT_DELETED when its delete marked it, right after
+			// reading it (loadArtifactForRequest). That route refuses no deleted second document.
+			if index == 0 {
+				if err := artifactDeletedError(loaded); err != nil {
+					return model.Ask{}, err
+				}
+			}
 			if loaded.Kind != "doc" || loaded.SessionID != nil {
 				return model.Ask{}, errorf(apicode.ArtifactInput, "approval document %s must be an issue or project document", loaded.ID)
 			}

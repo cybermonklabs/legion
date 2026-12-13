@@ -473,7 +473,9 @@
 // multiple, urgency, anchor, edited_at, asked_of/asked_of_by/asked_of_at, answer, answer_history,
 // resolution and approval metadata, and the whole preassigned ids map. Block asks (block_id != nil)
 // are refused here and belong to POST /api/v1/artifacts/_test/import. A resolved ask names no
-// current answer: a source resolved ask holds none, and its earlier answers are answer_history.
+// current answer: a source resolved ask holds none, and its earlier answers are answer_history. A
+// deleted first approval document is refused 410 ARTIFACT_DELETED; a deleted second document is
+// kept, as in an ordinary approval request.
 //
 // Source question text and any supplied answer text, resolution reason or review reason are checked
 // against their fixed SHA-256 digests before deriving mapped references from the whole map. The
