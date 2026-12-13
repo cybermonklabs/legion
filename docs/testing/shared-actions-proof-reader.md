@@ -383,7 +383,7 @@ Any other shape, a mix of the two, or a label with no name fails the source, nam
 
 The provider names each run's selection from its event fields alone.
 These classifications describe the historical event-fields producer.
-Current named and release runs record workload selection in `ci-targets`; their evidence concerns that selected workload, not full CI, and creates no head, base or measurement proof route in this reader.
+Current `ci.yaml` runs, including named and release runs, upload `ci-targets` but no `event-fields` artifact, so this reader refuses them as unavailable head, base and measurement evidence before it classifies their selection.
 A pull request's own run is a `pull_request` event with a pull request that has a number and `selects_as_pull_request` true.
 A selected dispatch is a `workflow_dispatch` with a pull request that has no number, its labels the ones the dispatch was given, and `selects_as_pull_request` true, which only the producer before #8936 recorded.
 An ordinary dispatch is a `workflow_dispatch` with no pull request, `selects_as_pull_request` false and no active specialized scope; it requests the full eligible population.

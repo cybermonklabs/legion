@@ -438,7 +438,7 @@ func TestPushStepRecoversTheHeadsNativeFailureAfterAHardStop(t *testing.T) {
 			during: func(t *testing.T, run *prepushRunning) {
 				var held struct {
 					Runner, Consumer, Launcher, Follower int
-					Group                               string
+					Group                                string
 				}
 				if !run.waitFor(func() bool {
 					body, err := os.ReadFile(ready)
