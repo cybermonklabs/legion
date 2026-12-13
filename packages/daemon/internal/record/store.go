@@ -4528,24 +4528,49 @@ func (s *Postgres) GatesForArtifact(ctx context.Context, tx pgx.Tx, artifactID s
 // condition is the indexed prefilter, and the row as read decides, as GatesRestingOn's does: a row
 // whose basis an earlier release moved still names the document in basis_artifact_id, but reads
 // back with no basis (basisAsWritten), so it is no step on that document and is left out.
-func (s *Postgres) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
+//
+// ancestor is the issue the document is of. Under a shared scope the read is allowed where the scope
+// holds ancestor's key (treelock.ProjectReadOfAncestors), since every writer of a step resting on
+// it holds that key; a row the read finds resting on another ancestor needs that one's key too.
+func (s *Postgres) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, ancestor, artifactID string) ([]DesignGate, error) {
+	if err := treelock.ProjectReadOfAncestors(ctx, tx, ancestor); err != nil {
 		return nil, err
 	}
 	gates, err := gatesWhere(ctx, tx, "basis_artifact_id = $1", artifactID, "on the ancestor's document "+artifactID)
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(gates, func(gate DesignGate) bool { return gate.Basis == nil }), nil
+	gates = slices.DeleteFunc(gates, func(gate DesignGate) bool { return gate.Basis == nil })
+	return gates, guardOtherAncestors(ctx, tx, ancestor, gates)
+}
+
+// guardOtherAncestors is treelock.ProjectReadOfAncestors of the ancestors gates' bases name other
+// than ancestor, whose key the caller already holds.
+func guardOtherAncestors(ctx context.Context, tx pgx.Tx, ancestor string, gates []DesignGate) error {
+	var others []string
+	for _, gate := range gates {
+		if gate.Basis != nil && gate.Basis.Issue != ancestor && !slices.Contains(others, gate.Basis.Issue) {
+			others = append(others, gate.Basis.Issue)
+		}
+	}
+	if len(others) == 0 {
+		return nil
+	}
+	return treelock.ProjectReadOfAncestors(ctx, tx, others...)
 }
 
 // GatesByPendingAsk is every gate pending on ask, the ancestor's open approval request, of every
-// tree, in issue and then step order.
-func (s *Postgres) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
+// tree, in issue and then step order. ancestor is the issue the request is on, and the read is
+// guarded as GatesForBasisArtifact's is.
+func (s *Postgres) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ancestor, ask string) ([]DesignGate, error) {
+	if err := treelock.ProjectReadOfAncestors(ctx, tx, ancestor); err != nil {
 		return nil, err
 	}
-	return gatesWhere(ctx, tx, "basis_pending_ask = $1", ask, "pending on request "+ask)
+	gates, err := gatesWhere(ctx, tx, "basis_pending_ask = $1", ask, "pending on request "+ask)
+	if err != nil {
+		return nil, err
+	}
+	return gates, guardOtherAncestors(ctx, tx, ancestor, gates)
 }
 
 // GatesOnBasisOfOtherProjects is every gate of an issue of project, which Dispatch does not show
@@ -4603,8 +4628,11 @@ func (s *Postgres) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project strin
 // read decides: a pending row an earlier release's write of a person's approval opened still
 // names its ancestor in basis_issue, but reads back with no basis (basisAsWritten), and so rests
 // on nothing.
+//
+// Under a shared scope the read is allowed where the scope holds each ancestor's key
+// (treelock.ProjectReadOfAncestors), since every writer of a step resting on an ancestor holds it.
 func (s *Postgres) GatesRestingOn(ctx context.Context, tx pgx.Tx, ancestors ...string) ([]DesignGate, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
+	if err := treelock.ProjectReadOfAncestors(ctx, tx, ancestors...); err != nil {
 		return nil, err
 	}
 	gates, err := gatesWhere(ctx, tx, "rests_on && $1::text[] or basis_issue = any($1)", ancestors, "resting on "+strings.Join(ancestors, ", "))
@@ -7526,6 +7554,30 @@ func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project s
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list pending Dispatch status writes: %w", err)
+	}
+	return pending, nil
+}
+
+// PendingStatusWritesOf is PendingStatusWrites of key's own rows: every Dispatch status write of
+// issue key the outbox has not finished, oldest first. It reads one issue's rows by their issue
+// column, so it needs no project-read guard.
+func (s *Postgres) PendingStatusWritesOf(ctx context.Context, tx pgx.Tx, key string) ([]OutboxRow, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox where kind = $1 and issue = $2 order by id`,
+		string(OutboxKindDispatchStatus), key)
+	if err != nil {
+		return nil, fmt.Errorf("list pending Dispatch status writes of %s: %w", key, err)
+	}
+	defer rows.Close()
+	pending := []OutboxRow{}
+	for rows.Next() {
+		row, err := scanOutbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list pending Dispatch status writes of %s: %w", key, err)
+		}
+		pending = append(pending, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list pending Dispatch status writes of %s: %w", key, err)
 	}
 	return pending, nil
 }

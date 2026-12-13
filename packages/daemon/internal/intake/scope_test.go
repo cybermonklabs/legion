@@ -34,6 +34,7 @@ const (
 func wantScopes() map[string][]scopeCase {
 	pr := treelock.ForPullRequests(treelock.PullRequestRef{Repo: scopeRepo, Number: 7})
 	issue := treelock.ForIssues(scopeIssue)
+	issueIfRecordedWithKey := treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, IssueKeys: []string{scopeIssue}}
 	exclusive := treelock.Exclusive()
 	one := func(fact Fact, want treelock.Scope) []scopeCase { return []scopeCase{{fact: fact, want: want}} }
 	return map[string][]scopeCase{
@@ -75,23 +76,25 @@ func wantScopes() map[string][]scopeCase {
 		// The facts that name their issue.
 		"DefectReport":     one(DefectReport{Issue: scopeIssue}, issue),
 		"DefectWithdrawal": one(DefectWithdrawal{Issue: scopeIssue}, issue),
-		"Handover":         one(Handover{Issue: scopeIssue}, issue),
-		// An update of an issue at work that carries the legion label takes its tree; an update
-		// that shows the issue accepted or not carrying the label is a cue whose read of the steps
-		// resting on it crosses trees (workflow's readBasisOnCue), so it runs exclusive.
+		// A move between trees runs exclusive (spec R2).
+		"Handover": one(Handover{Issue: scopeIssue}, exclusive),
+		// An update of an issue that carries the legion label takes its tree; an update of an
+		// issue without the label takes its tree where it is recorded and its own issue key, under
+		// which the leave cue's read of the steps resting on it is allowed (the ancestor guard).
 		"DispatchIssue": {
 			{name: "a labelled issue at work", fact: DispatchIssue{Key: scopeIssue, Status: "in_progress", HandedOver: true}, want: issue},
 			{name: "a labelled issue in todo", fact: DispatchIssue{Key: scopeIssue, Status: "todo", HandedOver: true}, want: issue},
-			{name: "an issue without the label", fact: DispatchIssue{Key: scopeIssue, Status: "in_progress"}, want: exclusive},
-			{name: "a labelled issue Dispatch shows done", fact: DispatchIssue{Key: scopeIssue, Status: "done", HandedOver: true}, want: exclusive},
-			{name: "a labelled issue Dispatch shows in retro", fact: DispatchIssue{Key: scopeIssue, Status: "retro", HandedOver: true}, want: exclusive},
+			{name: "an issue without the label", fact: DispatchIssue{Key: scopeIssue, Status: "in_progress"}, want: issueIfRecordedWithKey},
+			{name: "a labelled issue Dispatch shows done", fact: DispatchIssue{Key: scopeIssue, Status: "done", HandedOver: true}, want: issue},
+			{name: "a labelled issue Dispatch shows in retro", fact: DispatchIssue{Key: scopeIssue, Status: "retro", HandedOver: true}, want: issue},
 		},
-		// An artifact event reads the steps of other roots resting on the document (exclusive).
-		"DispatchArtifact":          one(DispatchArtifact{Key: scopeIssue}, exclusive),
+		// An artifact event reads the steps of other roots resting on the document, which the
+		// ancestor guard allows under the document's issue's key.
+		"DispatchArtifact":          one(DispatchArtifact{Key: scopeIssue}, issueIfRecordedWithKey),
 		"GateAboveDispatch":         one(GateAboveDispatch{Read: DispatchArtifact{Key: scopeIssue}}, issue),
 		"PendingBasisRead":          one(PendingBasisRead{Issue: scopeIssue}, issue),
 		"BasisChangesRead":          one(BasisChangesRead{Issue: scopeIssue}, issue),
-		"ReparentRead":              one(ReparentRead{Issue: scopeIssue}, issue),
+		"ReparentRead":              one(ReparentRead{Issue: scopeIssue}, exclusive),
 		"DispatchAskOpened":         one(DispatchAskOpened{Key: scopeIssue}, issue),
 		"DispatchAskRestored":       one(DispatchAskRestored{Key: scopeIssue}, issue),
 		"DispatchAskClosed":         one(DispatchAskClosed{Key: scopeIssue}, issue),

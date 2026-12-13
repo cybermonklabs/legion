@@ -4,6 +4,7 @@ go_library(
     name = "store",
     srcs = [
         "capabilities.go",
+        "census.go",
         "claim_agent.go",
         "claim_sessions.go",
         "claims.go",
