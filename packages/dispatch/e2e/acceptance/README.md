@@ -528,28 +528,38 @@ A stop with no responder and a `nothing_to_stop` answer must change no delivery 
 `message.withdrawn` event. A `stopped` answer must withdraw exactly its reported messages,
 append one event per message, deliver those events on the open page's live socket and mark
 each turn withdrawn without a reload.
-The old-window row opens an unread agent root outside the newest fifty conversations.
-The session is pinned so the rail keeps a registry reader mounted if the pane empties.
-It records the response window and selected surface after the real read mark, an edit
-refusal, withdrawal-driven refresh and a registry update. An empty surface is recorded as
-empty, not called a complete thread. Before the withdrawal it deletes one reply by SQL,
-since direct messages take no delete through the API; only a refresh that reads the
-conversation again shows that deletion.
-At each of those stages, and once more after Bob signs in and opens the same row, it also
-records two reads made together: the reader's own Inbox row and
-`GET /api/v1/messages/{root}` with `Dispatch-Trees: 1`, beside the expanded pane's messages.
-The row fails after writing its evidence when a stage's two reads never agree within 15 s.
+The selected-conversation proof runs in `inbox-thread-old-client.multiprocess.e2e.ts`, where
+process B can execute frozen existing-server code. The single-build spec retains its other
+23 rows. Keep the original old-window failure and controls as reproduction evidence; do not
+rerun that failure merely to confirm it.
 
-The base empties this pane after the withdrawal refresh. That is a defect, not parity. The
-named correction `selected-agent-current`, defined by spec v5 and Verification v6, judges this
-row against the authoritative read instead of the base's pane.
-With the reader's row listed and a 200 read, the pane must stay selected, settled and expanded.
-It must draw exactly the read's messages, in order, each with the same deleted, edited,
-withdrawn and unread marks and the same rendered words.
-A refused or unavailable read must leave no message drawn. A reader whose own Inbox does not
-list the row, Bob here, must have nothing selected or drawn.
-The list window, the read mark, the edit refusal and the other old-window evidence still
-equal the base's.
+The three `selected conversation:` rows cover retention/updates, a computed selected response
+delivered last, and a computed list response delivered last. Every expected conversation read
+uses B's `GET /api/v1/messages/{root}` with `Dispatch-Trees: 1`. Same-reader Inbox admission
+and unread state come separately from B's `/api/v1/me/replies?kind=agent&state=inbox`; registry
+names come from the registry owner. The harness checks B's binary COMMIT and the proxy's
+response attribution. An existing route on A is not an independent oracle: the candidate
+changes helpers shared by its generic and root-filter reads.
+
+Under Spec v6 / Verification v7, compare after the eligible marks and every refresh,
+withdrawal and rename. The selected result must match B's ordered bodies and deleted,
+edited, withdrawn and unread state. A separate Bob context checks reader-specific admission
+and shaping. Preserve current refusal/unavailable controls and compare with a nonempty
+same-reader base-page conversation for relative update application. Both contexts receive
+corresponding live events together, with unheld HTTP responses; slower application fails
+without adding a numerical update deadline or a reselect/reload step.
+
+The stale-response rows fetch and buffer the real old answer before changing state, then
+fulfill it after the newer selected result. The old list must contain the selected root,
+older content and unread/New state before the eligible marks. Record every subsequent DOM
+state as well as requestAnimationFrame observations: a temporary old-state overwrite still fails.
+The rows also retain the draft, focus/caret, fold and selection and send the kept draft to
+check its stored parent and delivery target.
+
+Capture conversation request paths, parameters and returned root/member IDs through these
+steps. Extra pages, larger limits and unrelated hydration fail even if the final visible
+window is unchanged. Ordinary reads must match a window read independently from B. Pair
+this wire check with the Go statement/EXPLAIN scale check for server selection/hydration.
 The reader rows attach redacted owner-list and focused-read responses. They compare the
 same reader's status, seeded objects, focused reply-block fields and rendered Inbox outcome
 after project visibility changes. A base refusal must remain a refusal; candidate-only
@@ -577,9 +587,8 @@ Keep the complete output directory from each build. The comparison reads either 
 file or all `parity.json` files recursively under a directory:
 
 ```bash
-bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-results>
 bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-results> \
-  --correction=selected-agent-current
+  --correction=selected-agent-current --selected-proof=<two-build-results>
 bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <base-results> --base
 bun test e2e/__tests__/inbox-thread-parity.test.ts
 ```
@@ -611,19 +620,24 @@ bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> "$controls/expe
 Repeat the last command with each name above. Each must report its named difference and
 exit 1. Do not use the generated expected snapshot as a candidate run.
 
-The correction's own controls take the candidate results and must each exit 1 with a failure
-that begins `selected-agent-current:`. The names are `selected-blank`, `selected-stale` (the
-withdrawal stage keeps the pane drawn before it), `selected-withdrawn`, `selected-deleted`,
-`selected-access` (403), `selected-not-found` (404), `selected-unavailable` (503),
-`selected-reader`, `selected-other-conversation` and `selected-cross-reader`:
+The correction's controls take the single-build candidate results and the paired proof
+artifacts. Each must exit 1. The original names remain: `selected-blank`, `selected-stale`,
+`selected-withdrawn`, `selected-deleted`, `selected-access` (403), `selected-not-found` (404),
+`selected-unavailable` (503), `selected-reader`, `selected-other-conversation` and
+`selected-cross-reader`. The new proof controls are `proof-oracle` (the same wrong answer
+from candidate code), `proof-extra-page`, `proof-larger-limit`, `proof-unrelated-read`,
+`proof-stale-selected`, `proof-stale-list`, `proof-slower-refresh`,
+`proof-slower-withdrawal` and `proof-slower-rename`.
 
 ```bash
 bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-results> \
-  --correction=selected-agent-current --control=selected-stale "$controls/selected-stale.json"
+  --correction=selected-agent-current --selected-proof=<two-build-results> \
+  --control=proof-oracle "$controls/proof-oracle.json"
 ```
 
-For old-client compatibility, build the frozen base and give both its binary and its web
-bundle to the two-process harness, from the repository root, in the same build Job:
+For old-client compatibility and the frozen selected-conversation proof, build the frozen
+base and give both its binary and web bundle to the two-process harness. Run from the
+repository root in the same build Job:
 The checkout must hold the base's ancestor chain and the release-floor tag. A
 `legion-remote-test.sh --pr-base main` Job fetches both histories whole, and its `origin` is a
 local stand-in that holds no tag, so fetch the tag from its `github` remote first:
@@ -637,7 +651,7 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
   DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \
   DISPATCH_E2E_WEB_DIST_B=/work/base-dispatch/web \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
-    --output /work/out/old-client
+    --project=chromium --workers=1 --retries=0 --output /work/out/old-client
 ```
 
 For the old-client rows, `dispatch-e2e-page=b` takes each page and asset from the frozen base,

@@ -2,6 +2,14 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+export const FROZEN_THREAD_BASE = "d74020d5b382d8832dd4d0c84ea2475bffa7722f";
+
+export interface FrozenConversationSource {
+  commit: string;
+  process: "a" | "b";
+  path: string;
+  membershipPath: string;
+}
 export interface Turn {
   id: string;
   text: string;
@@ -30,6 +38,7 @@ export interface ConversationStage {
     status: number;
     code: string | null;
     turns: ConversationTurn[];
+    source?: FrozenConversationSource;
   };
   drawn: {
     reader: string;
@@ -47,12 +56,81 @@ export interface SelectedAgentCorrection {
   root: string;
   stages: ConversationStage[];
 }
+export interface ConversationRequest {
+  method: string;
+  path: string;
+  status: number;
+  roots: string[];
+  members: string[];
+}
+export interface ConversationReadScope {
+  session: string;
+  root: string;
+  members: string[];
+  windows: string[][];
+  requests: ConversationRequest[];
+}
+export interface ConversationInteraction {
+  draft: string | null;
+  focused: boolean;
+  start: number | null;
+  end: number | null;
+}
+export interface ConversationObservation {
+  at: number;
+  drawn: ConversationStage["drawn"];
+  title?: string;
+  interaction?: ConversationInteraction;
+  frame?: boolean;
+}
+export interface StaleConversationResponse {
+  old: ConversationStage["authoritative"];
+  current: ConversationStage["authoritative"];
+  returned: ConversationTurn[];
+  listRoots: string[];
+  oldUnread: boolean;
+  computedAt: number;
+  markedAt: number;
+  changedAt: number;
+  appliedAt: number;
+  releasedAt: number;
+  deliveredAt: number;
+  finishedAt: number;
+  before: ConversationInteraction;
+  after: ConversationInteraction;
+  expectedParent: string;
+  actualParent: string;
+  observations: ConversationObservation[];
+}
+export interface RelativeConversationUpdate {
+  kind: "refresh" | "withdrawal" | "registry-rename";
+  reader: string;
+  selected: { startedAt: number; appliedAt: number };
+  control: { startedAt: number; appliedAt: number };
+  selectedContent: ConversationStage["authoritative"];
+  controlContent: ConversationStage["authoritative"];
+  selectedEvents: string[];
+  controlEvents: string[];
+  selectedResponsePolicy: "unheld" | "held";
+  controlResponsePolicy: "unheld" | "held";
+  titles?: { expected: string; selected: string; control: string };
+}
+export interface SelectedConversationProof {
+  kind: "retention" | "stale-selected" | "stale-list";
+  reader: string;
+  root: string;
+  stages: ConversationStage[];
+  scope: ConversationReadScope;
+  stale?: StaleConversationResponse;
+  updates?: RelativeConversationUpdate[];
+}
 export interface ParityRecord {
   key: string;
   surface?: Surface;
   evidence?: { [key: string]: Json };
   legacy?: { source: string; members: string[] };
   correction?: SelectedAgentCorrection;
+  selectedProof?: SelectedConversationProof;
 }
 export interface ParitySnapshot {
   schema: 1;
@@ -80,6 +158,15 @@ export const CONTROLS = [
   "selected-reader",
   "selected-other-conversation",
   "selected-cross-reader",
+  "proof-oracle",
+  "proof-extra-page",
+  "proof-larger-limit",
+  "proof-unrelated-read",
+  "proof-stale-selected",
+  "proof-stale-list",
+  "proof-slower-refresh",
+  "proof-slower-withdrawal",
+  "proof-slower-rename",
 ] as const;
 export type Control = (typeof CONTROLS)[number];
 
@@ -231,6 +318,226 @@ export function conversationStageDifferences(
   return out;
 }
 
+function frozenOracleDifferences(
+  read: ConversationStage["authoritative"],
+  path: string,
+  out: string[]
+): void {
+  differences(FROZEN_THREAD_BASE, read.source?.commit, `${path}.oracle.commit`, out);
+  differences("b", read.source?.process, `${path}.oracle.process`, out);
+  differences(`/api/v1/messages/${read.root}`, read.source?.path, `${path}.oracle.path`, out);
+  differences(
+    "/api/v1/me/replies?kind=agent&state=inbox",
+    read.source?.membershipPath,
+    `${path}.oracle.membership`,
+    out
+  );
+}
+
+export function conversationReadDifferences(scope: ConversationReadScope): string[] {
+  const out: string[] = [];
+  if (scope.requests.length === 0 || scope.windows.length === 0)
+    out.push("selected-proof:reads: missing observed requests or frozen window");
+  for (const [index, read] of scope.requests.entries()) {
+    const path = `selected-proof:reads.${index}`;
+    const url = new URL(read.path, "http://fixture");
+    const sessionPath = `/api/v1/agents/${scope.session}/messages`;
+    differences("GET", read.method, `${path}.method`, out);
+    if (read.status <= 0) out.push(`${path}: the observed conversation response did not complete`);
+    if (url.pathname === sessionPath && url.search === "") {
+      if (!scope.windows.some((roots) => JSON.stringify(roots) === JSON.stringify(read.roots)))
+        out.push(`${path}: ordinary window membership differs from every frozen window`);
+      continue;
+    }
+    const selected =
+      (url.pathname === sessionPath &&
+        [...url.searchParams.keys()].length === 1 &&
+        url.searchParams.get("root") === scope.root) ||
+      (scope.members.some((id) => url.pathname === `/api/v1/messages/${id}`) && url.search === "");
+    if (!selected) {
+      out.push(`${path}: extra page, larger limit or unrelated conversation read ${read.path}`);
+      continue;
+    }
+    if (read.roots.some((root) => root !== scope.root))
+      out.push(`${path}: selected read hydrated another root`);
+    if (read.members.some((member) => !scope.members.includes(member)))
+      out.push(`${path}: selected read hydrated an unrelated member`);
+  }
+  return out;
+}
+
+function selectedProofChecks(proofs: SelectedConversationProof[], complete: boolean): string[] {
+  const out: string[] = [];
+  if (complete)
+    differences(
+      ["retention", "stale-list", "stale-selected"],
+      proofs.map((proof) => proof.kind).sort(),
+      "selected-proof:coverage",
+      out
+    );
+  for (const proof of proofs) {
+    const path = `selected-proof:${proof.kind}`;
+    differences("alice", proof.reader, `${path}.reader`, out);
+    differences("agent/root", proof.root, `${path}.root`, out);
+    differences(proof.root, proof.scope.root, `${path}.reads.root`, out);
+    out.push(...conversationReadDifferences(proof.scope));
+    if (proof.stages.length === 0) out.push(`${path}: missing content stages`);
+    for (const stage of proof.stages) {
+      frozenOracleDifferences(stage.authoritative, `${path}.${stage.key}`, out);
+      out.push(...conversationStageDifferences(stage, proof.reader, proof.root));
+    }
+    if (proof.kind === "retention") {
+      differences(
+        [
+          "selected",
+          "read",
+          "edit-refused",
+          "refresh",
+          "withdrawn",
+          "registry-updated",
+          "other-reader",
+        ],
+        proof.stages.map((stage) => stage.key),
+        `${path}.stages`,
+        out
+      );
+      const initial = proof.stages.find((stage) => stage.key === "selected")?.authoritative;
+      const read = proof.stages.find((stage) => stage.key === "read")?.authoritative;
+      const withdrawn = proof.stages.find((stage) => stage.key === "withdrawn")?.authoritative;
+      if (!initial?.turns.some((turn) => turn.unread))
+        out.push(`${path}: the selected fixture has no unread content`);
+      if (read?.turns.some((turn) => turn.unread))
+        out.push(`${path}: eligible read marks did not clear the selected unread set`);
+      if (!withdrawn?.turns.some((turn) => turn.withdrawn))
+        out.push(`${path}: the frozen oracle observed no withdrawal`);
+      if (!withdrawn?.turns.some((turn) => turn.deleted))
+        out.push(`${path}: the frozen oracle observed no deletion`);
+      differences(
+        ["refresh", "withdrawal", "registry-rename"],
+        proof.updates?.map((update) => update.kind),
+        `${path}.updates`,
+        out
+      );
+      for (const update of proof.updates ?? []) {
+        const at = `${path}.${update.kind}`;
+        frozenOracleDifferences(update.selectedContent, `${at}.selected`, out);
+        frozenOracleDifferences(update.controlContent, `${at}.control`, out);
+        differences(proof.reader, update.reader, `${at}.reader`, out);
+        differences(proof.reader, update.selectedContent.reader, `${at}.selected.reader`, out);
+        differences(proof.reader, update.controlContent.reader, `${at}.control.reader`, out);
+        differences(
+          update.selectedContent.turns.map(({ id: _id, ...turn }) => turn),
+          update.controlContent.turns.map(({ id: _id, ...turn }) => turn),
+          `${at}.control-content`,
+          out
+        );
+        differences(update.selectedEvents, update.controlEvents, `${at}.delivery.events`, out);
+        if (update.kind !== "registry-rename" && update.selectedEvents.length === 0)
+          out.push(`${at}: missing equal live-event delivery`);
+        differences("unheld", update.selectedResponsePolicy, `${at}.delivery.selected`, out);
+        differences("unheld", update.controlResponsePolicy, `${at}.delivery.control`, out);
+        differences(
+          update.selected.startedAt,
+          update.control.startedAt,
+          `${at}.delivery.start`,
+          out
+        );
+        const selected = update.selected.appliedAt - update.selected.startedAt;
+        const control = update.control.appliedAt - update.control.startedAt;
+        if (!Number.isFinite(selected) || !Number.isFinite(control) || selected < 0 || control < 0)
+          out.push(`${at}: missing update application`);
+        else if (selected > control)
+          out.push(`${at}: selected update is slower than the nonempty base control`);
+        if (update.controlContent.turns.length === 0) out.push(`${at}: empty base control`);
+        if (update.kind === "registry-rename") {
+          if (update.titles === undefined || update.titles.expected === "")
+            out.push(`${at}: missing registry name evidence`);
+          else {
+            differences(
+              update.titles.expected,
+              update.titles.selected,
+              `${at}.selected-title`,
+              out
+            );
+            differences(update.titles.expected, update.titles.control, `${at}.control-title`, out);
+          }
+        }
+      }
+      continue;
+    }
+    const stale = proof.stale;
+    if (stale === undefined) {
+      out.push(`${path}: missing computed stale response`);
+      continue;
+    }
+    frozenOracleDifferences(stale.old, `${path}.old`, out);
+    frozenOracleDifferences(stale.current, `${path}.current`, out);
+    differences(stale.old.turns, stale.returned, `${path}.old-response`, out);
+    if (
+      ![
+        stale.computedAt,
+        stale.markedAt,
+        stale.changedAt,
+        stale.appliedAt,
+        stale.releasedAt,
+        stale.deliveredAt,
+        stale.finishedAt,
+      ].every(Number.isFinite) ||
+      stale.computedAt >= stale.changedAt ||
+      stale.changedAt > stale.appliedAt ||
+      stale.appliedAt > stale.releasedAt ||
+      stale.releasedAt > stale.deliveredAt ||
+      stale.deliveredAt > stale.finishedAt
+    )
+      out.push(`${path}: invalid computed-response delivery order`);
+    if (
+      proof.kind === "stale-list" &&
+      (stale.computedAt >= stale.markedAt ||
+        stale.markedAt > stale.changedAt ||
+        !stale.listRoots.includes(proof.root) ||
+        !stale.oldUnread ||
+        !stale.old.turns.some((turn) => turn.unread))
+    )
+      out.push(`${path}: old-list did not preserve the selected root and pre-mark unread state`);
+    if (JSON.stringify(stale.old.turns) === JSON.stringify(stale.current.turns))
+      out.push(`${path}: old and new states are indistinguishable`);
+    differences(stale.before, stale.after, `${path}.interaction`, out);
+    differences(stale.expectedParent, stale.actualParent, `${path}.delivery-target`, out);
+    const observations = stale.observations.filter(
+      (observation) => observation.at >= stale.releasedAt && observation.at <= stale.finishedAt
+    );
+    if (observations.length === 0) out.push(`${path}: no observation after late delivery`);
+    for (const observation of observations) {
+      const failures = conversationStageDifferences(
+        {
+          key: "late-response",
+          authoritative: stale.current,
+          drawn: { ...observation.drawn, pending: false },
+        },
+        proof.reader,
+        proof.root
+      );
+      if (failures.length > 0) out.push(`${path}: stale overwrite: ${failures.join("; ")}`);
+      if (observation.interaction !== undefined)
+        differences(
+          stale.before,
+          observation.interaction,
+          `${path}.interaction-after-delivery`,
+          out
+        );
+    }
+  }
+  return out;
+}
+
+export function selectedProofDifferences(proofs: SelectedConversationProof[]): string[] {
+  return selectedProofChecks(proofs, true);
+}
+
+export function selectedProofPartDifferences(proof: SelectedConversationProof): string[] {
+  return selectedProofChecks([proof], false);
+}
+
 export function isThreadRegistryRead(url: URL, session: string): boolean {
   return (
     url.pathname === "/api/v1/agents" ||
@@ -372,6 +679,24 @@ export function compareParity(
   return result;
 }
 
+export function compareFrozenParity(base: ParitySnapshot, candidate: ParitySnapshot): string[] {
+  // The original base row records the defect; only the paired frozen proof judges its correction.
+  const ordinary = (snapshot: ParitySnapshot): ParitySnapshot => ({
+    ...snapshot,
+    records: snapshot.records.filter(
+      (record) => record.key !== "agent/old-window" && record.selectedProof === undefined
+    ),
+  });
+  return [
+    ...compareParity(ordinary(base), ordinary(candidate)),
+    ...selectedProofDifferences(
+      candidate.records.flatMap((record) =>
+        record.selectedProof === undefined ? [] : [record.selectedProof]
+      )
+    ),
+  ];
+}
+
 export function negativeControl(snapshot: ParitySnapshot, control: Control): ParitySnapshot {
   const copy = structuredClone(snapshot);
   const legacy = copy.records.find((record) => record.legacy !== undefined);
@@ -382,9 +707,80 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
     if (value === undefined) throw new Error(`control ${control} needs ${what}`);
     return value;
   };
+  if (control.startsWith("proof-")) {
+    const proofs = copy.records.flatMap((record) =>
+      record.selectedProof === undefined ? [] : [record.selectedProof]
+    );
+    const retention = need(
+      proofs.find((proof) => proof.kind === "retention"),
+      "retention proof"
+    );
+    if (control === "proof-oracle") {
+      const stage = need(
+        retention.stages.find((stage) => stage.key === "withdrawn"),
+        "withdrawn stage"
+      );
+      stage.authoritative.source = {
+        commit: "candidate",
+        process: "a",
+        path: "/api/v1/agents/session/messages?root=agent/root",
+        membershipPath: "/api/v1/me/replies?kind=agent&state=inbox",
+      };
+      stage.authoritative.turns = [
+        {
+          id: retention.root,
+          body: "Common wrong answer",
+          deleted: false,
+          edited: false,
+          withdrawn: false,
+          unread: false,
+        },
+      ];
+      stage.drawn.turns = structuredClone(stage.authoritative.turns);
+    } else if (
+      control === "proof-extra-page" ||
+      control === "proof-larger-limit" ||
+      control === "proof-unrelated-read"
+    ) {
+      retention.scope.requests.push({
+        method: "GET",
+        path:
+          control === "proof-unrelated-read"
+            ? "/api/v1/messages/unrelated"
+            : `/api/v1/agents/${retention.scope.session}/messages?${control === "proof-extra-page" ? "offset=50" : "limit=200"}`,
+        status: 200,
+        roots: ["unrelated"],
+        members: ["unrelated"],
+      });
+    } else if (control === "proof-stale-selected" || control === "proof-stale-list") {
+      const kind = control === "proof-stale-list" ? "stale-list" : "stale-selected";
+      const stale = need(proofs.find((proof) => proof.kind === kind)?.stale, kind);
+      const observation = need(
+        stale.observations.find(
+          (entry) => entry.at >= stale.releasedAt && entry.at <= stale.finishedAt
+        ),
+        "an observation after stale delivery"
+      );
+      observation.drawn.turns = structuredClone(stale.old.turns);
+    } else {
+      const kind =
+        control === "proof-slower-refresh"
+          ? "refresh"
+          : control === "proof-slower-withdrawal"
+            ? "withdrawal"
+            : "registry-rename";
+      const update = need(
+        retention.updates?.find((entry) => entry.kind === kind),
+        kind
+      );
+      update.selected.appliedAt = update.control.appliedAt + 1;
+    }
+    return copy;
+  }
   if (control.startsWith("selected-")) {
     const correction = need(
-      copy.records.find((record) => record.key === "agent/old-window")?.correction,
+      copy.records.find((record) => record.key === "agent/old-window")?.correction ??
+        copy.records.find((record) => record.selectedProof?.kind === "retention")?.selectedProof,
       "a selected-agent-current recording"
     );
     const stage = (key: string) =>
@@ -502,15 +898,24 @@ if (import.meta.main) {
     const corrections = args.filter((arg) => arg.startsWith("--correction="));
     if (corrections.some((arg) => arg !== "--correction=selected-agent-current"))
       throw new Error(`unknown correction ${corrections.join(" ")}`);
+    const proofPaths = args.filter((arg) => arg.startsWith("--selected-proof="));
+    if (proofPaths.length > 1 || (proofPaths.length > 0 && corrections.length === 0))
+      throw new Error("--selected-proof requires the named selected-agent-current correction");
     const [basePath, candidatePath, option, output] = args.filter(
-      (arg) => !arg.startsWith("--correction=")
+      (arg) => !arg.startsWith("--correction=") && !arg.startsWith("--selected-proof=")
     );
     if (basePath === undefined || candidatePath === undefined)
       throw new Error(
-        "usage: bun e2e/acceptance/inbox-thread-parity-compare.ts <base.json|directory> <candidate.json|directory> [--correction=selected-agent-current] [--base|--expected-candidate <output.json>|--control=<name> <output.json>]"
+        "usage: bun e2e/acceptance/inbox-thread-parity-compare.ts <base.json|directory> <candidate.json|directory> [--correction=selected-agent-current --selected-proof=<two-build-results>] [--base|--expected-candidate <output.json>|--control=<name> <output.json>]"
       );
     const base = await snapshots(basePath);
     let candidate = await snapshots(candidatePath);
+    if (proofPaths[0] !== undefined) {
+      const paired = await snapshots(proofPaths[0].slice("--selected-proof=".length));
+      candidate.records.push(
+        ...paired.records.filter((record) => record.selectedProof !== undefined)
+      );
+    }
     if (option?.startsWith("--control=")) {
       const control = option.slice("--control=".length) as Control;
       if (!CONTROLS.includes(control) || output === undefined)
@@ -531,7 +936,10 @@ if (import.meta.main) {
         : corrections.length > 0
           ? "selected-agent-current"
           : "candidate";
-    const failures = compareParity(base, candidate, mode);
+    const failures =
+      mode === "selected-agent-current"
+        ? compareFrozenParity(base, candidate)
+        : compareParity(base, candidate, mode);
     for (const failure of failures) console.error(`FAIL: ${failure}`);
     console.log(
       `${failures.length === 0 ? "PASS" : "FAIL"}: Inbox parity, ${base.records.length} records, ${base.updates.length} live updates`

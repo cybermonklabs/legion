@@ -1,7 +1,20 @@
 import { writeFile } from "node:fs/promises";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
-import type { BrowserContext, Locator, Page, Response, TestInfo } from "@playwright/test";
 import type {
+  APIResponse,
+  BrowserContext,
+  Locator,
+  Page,
+  Request,
+  Response,
+  Route,
+  TestInfo,
+} from "@playwright/test";
+import type {
+  ConversationInteraction,
+  ConversationObservation,
+  ConversationReadScope,
+  ConversationRequest,
   ConversationStage,
   ConversationTurn,
   Json,
@@ -12,10 +25,12 @@ import type {
 } from "./acceptance/inbox-thread-parity-compare";
 import {
   conversationStageDifferences,
+  FROZEN_THREAD_BASE,
   isThreadRegistryRead,
   reversePinDifferences,
   threadRegistryHasTitle,
 } from "./acceptance/inbox-thread-parity-compare";
+import { processPinHeader, responseAttributionHeader } from "./harness-processes";
 import { inboxPane, selectRow } from "./inbox-pane";
 import type { ParitySeed, ParityThread } from "./inbox-thread-parity-seed";
 import { THREAD_SESSION } from "./inbox-threads";
@@ -406,22 +421,35 @@ export async function readAuthoritativeConversation(
   context: BrowserContext,
   reader: string,
   thread: ParityThread,
-  aliases: Record<string, string>
+  aliases: Record<string, string>,
+  frozenCommit: string
 ): Promise<ConversationStage["authoritative"]> {
+  expect(frozenCommit, "the content oracle must run frozen existing-server code").toBe(
+    FROZEN_THREAD_BASE
+  );
   const alias = (id: string) => aliases[id] ?? id;
-  const listed = await context.request.get("/api/v1/me/replies?kind=agent&state=inbox");
+  const membershipPath = "/api/v1/me/replies?kind=agent&state=inbox";
+  const listed = await context.request.get(membershipPath, {
+    headers: { [processPinHeader]: "b" },
+  });
+  expectFrozenResponse(listed);
   expect(listed.status()).toBe(200);
   const rows = field(await listed.json(), "rows");
   const row = (Array.isArray(rows) ? rows : []).find(
     (candidate) => field(candidate, "thread_id") === thread.id
   );
+  if (row !== undefined) {
+    expect(field(row, "kind")).toBe("agent");
+    expect(field(field(row, "session"), "id")).toBe(THREAD_SESSION.session_id);
+  }
   const unreadIds = field(row, "unread_reply_ids");
   const unread = new Set(
     Array.isArray(unreadIds) ? unreadIds.filter((id) => text(id) !== null) : []
   );
   const response = await context.request.get(`/api/v1/messages/${thread.id}`, {
-    headers: { "Dispatch-Trees": "1" },
+    headers: { "Dispatch-Trees": "1", [processPinHeader]: "b" },
   });
+  expectFrozenResponse(response);
   const answer: unknown = await response.json();
   const replies = field(answer, "replies");
   const messages =
@@ -434,6 +462,12 @@ export async function readAuthoritativeConversation(
     admitted: row !== undefined,
     status: response.status(),
     code: response.status() === 200 ? null : text(field(answer, "code")),
+    source: {
+      commit: frozenCommit,
+      process: "b",
+      path: `/api/v1/messages/${alias(thread.id)}`,
+      membershipPath,
+    },
     turns: messages.map(
       (message): ConversationTurn => ({
         id: alias(message.id),
@@ -448,59 +482,188 @@ export async function readAuthoritativeConversation(
   };
 }
 
-/** What the Inbox pane draws for the conversation row `thread.row`, as the page's own reader. */
+interface ConversationWindow extends Window {
+  __selectedConversation?: {
+    row: string;
+    observations: ConversationObservation[];
+    read: () => ConversationObservation;
+    stop: () => void;
+  };
+}
+
+export async function watchConversation(
+  page: Page,
+  thread: ParityThread,
+  aliases: Record<string, string>
+): Promise<void> {
+  await page.evaluate(
+    async ({ row, root, session, aliases }) => {
+      const host = window as ConversationWindow;
+      host.__selectedConversation?.stop();
+      const whoami: unknown = await (await fetch("/auth/whoami")).json();
+      const reader =
+        whoami !== null && typeof whoami === "object" && "login" in whoami
+          ? String(whoami.login)
+          : "";
+      const words = (node: Element) => (node.textContent ?? "").replace(/\s+/g, " ").trim();
+      const alias = (id: string) => aliases[id] ?? id;
+      const read = (): ConversationObservation => {
+        const pane = document.querySelector('[data-testid="inbox-pane"]');
+        const selected =
+          document.querySelector(`[data-inbox-row="${row}"][data-inbox-selected="true"]`) !== null;
+        const shown = pane?.querySelector("[data-inbox-thread]") ?? null;
+        const body = selected || shown?.getAttribute("data-inbox-thread") === root ? shown : null;
+        const fold = [...(pane?.querySelectorAll("button") ?? [])].find((button) =>
+          /^Show (\d+ earlier replies|fewer replies)$/.test(words(button))
+        );
+        const turns = [...(body?.querySelectorAll("[data-inbox-thread-turn]") ?? [])].map(
+          (node) => {
+            const copy = node.cloneNode(true) as Element;
+            const byline = copy.firstElementChild;
+            const deleted = copy.querySelector("[data-post-deleted]") !== null;
+            const withdrawn = copy.querySelector('[data-testid="agent-reply-withdrawn"]') !== null;
+            const edited = byline !== null && /(^|\W)edited(\W|$)/.test(words(byline));
+            byline?.remove();
+            for (const note of copy.querySelectorAll(
+              '[data-testid="agent-reply-withdrawn"], [data-testid="agent-reply-accepted"]'
+            ))
+              note.closest("p")?.remove();
+            return {
+              id: alias(node.getAttribute("data-inbox-thread-turn") ?? ""),
+              body: deleted ? "" : words(copy),
+              deleted,
+              edited,
+              withdrawn,
+              unread: node.hasAttribute("data-inbox-thread-unread"),
+            };
+          }
+        );
+        const pending = pane?.querySelector('[aria-busy="true"], [data-markdown-pending]') != null;
+        const input = pane?.querySelector(
+          '[data-inbox-agent-composer] textarea, [data-inbox-agent-composer] [role="textbox"]'
+        );
+        const focused =
+          input !== null &&
+          input !== undefined &&
+          (input === document.activeElement || input.contains(document.activeElement));
+        const selection = getSelection();
+        const name = pane?.querySelector(`a[href="/agents/${session}/live"]`);
+        return {
+          at: Date.now(),
+          drawn: {
+            reader,
+            root: body === null ? null : alias(body.getAttribute("data-inbox-thread") ?? ""),
+            selected,
+            unavailable: selected && !pending && turns.length === 0,
+            pending,
+            expanded: fold === undefined || fold.getAttribute("aria-expanded") === "true",
+            turns,
+          },
+          title: name === null || name === undefined ? "" : words(name),
+          interaction: {
+            draft:
+              input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement
+                ? input.value
+                : (input?.textContent ?? null),
+            focused,
+            start:
+              input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement
+                ? input.selectionStart
+                : focused
+                  ? (selection?.anchorOffset ?? null)
+                  : null,
+            end:
+              input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement
+                ? input.selectionEnd
+                : focused
+                  ? (selection?.focusOffset ?? null)
+                  : null,
+          },
+        };
+      };
+      const observations: ConversationObservation[] = [];
+      let previous = "";
+      let frame: number | undefined;
+      const sample = (frameObserved = false) => {
+        const observation = read();
+        const value = JSON.stringify({
+          drawn: observation.drawn,
+          title: observation.title,
+          interaction: observation.interaction,
+        });
+        if (!frameObserved && value === previous) return;
+        previous = value;
+        observations.push({ ...observation, frame: frameObserved });
+      };
+      const schedule = () => {
+        if (frame !== undefined) return;
+        frame = requestAnimationFrame(() => {
+          frame = undefined;
+          sample(true);
+        });
+      };
+      const observer = new MutationObserver(() => {
+        sample();
+        schedule();
+      });
+      observer.observe(document, {
+        attributes: true,
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+      document.addEventListener("focusin", schedule, true);
+      document.addEventListener("selectionchange", schedule);
+      host.__selectedConversation = {
+        row,
+        observations,
+        read,
+        stop: () => {
+          observer.disconnect();
+          if (frame !== undefined) cancelAnimationFrame(frame);
+          document.removeEventListener("focusin", schedule, true);
+          document.removeEventListener("selectionchange", schedule);
+        },
+      };
+      sample();
+    },
+    { row: thread.row, root: thread.id, session: THREAD_SESSION.session_id, aliases }
+  );
+}
+
+export async function conversationObservation(page: Page): Promise<ConversationObservation> {
+  return page.evaluate(() => {
+    const state = (window as ConversationWindow).__selectedConversation;
+    if (state === undefined) throw new Error("the selected conversation observer is not installed");
+    const observation = state.read();
+    state.observations.push(observation);
+    return observation;
+  });
+}
+
+export async function conversationObservations(page: Page): Promise<ConversationObservation[]> {
+  return page.evaluate(async () => {
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => frame.resolve());
+    await frame.promise;
+    const state = (window as ConversationWindow).__selectedConversation;
+    if (state === undefined) throw new Error("the selected conversation observer is not installed");
+    state.observations.push({ ...state.read(), frame: true });
+    return state.observations;
+  });
+}
+
 export async function readDrawnConversation(
   page: Page,
   thread: ParityThread,
   aliases: Record<string, string>
 ): Promise<ConversationStage["drawn"]> {
-  return page.evaluate(
-    async ({ row, aliases }) => {
-      const whoami: unknown = await (await fetch("/auth/whoami")).json();
-      const login =
-        typeof whoami === "object" && whoami !== null && "login" in whoami ? whoami.login : null;
-      const alias = (id: string) => aliases[id] ?? id;
-      const words = (node: Element) => (node.textContent ?? "").replace(/\s+/g, " ").trim();
-      const pane = document.querySelector('[data-testid="inbox-pane"]');
-      const body = pane?.querySelector("[data-inbox-thread]") ?? null;
-      const fold = [...(pane?.querySelectorAll("button") ?? [])].find((button) =>
-        /^Show (\d+ earlier replies|fewer replies)$/.test(words(button))
-      );
-      const turns = [...(body?.querySelectorAll("[data-inbox-thread-turn]") ?? [])].map((node) => {
-        const copy = node.cloneNode(true) as Element;
-        const byline = copy.firstElementChild;
-        const deleted = copy.querySelector("[data-post-deleted]") !== null;
-        const withdrawn = copy.querySelector('[data-testid="agent-reply-withdrawn"]') !== null;
-        const edited = byline !== null && /(^|\W)edited(\W|$)/.test(words(byline));
-        byline?.remove();
-        for (const note of copy.querySelectorAll(
-          '[data-testid="agent-reply-withdrawn"], [data-testid="agent-reply-accepted"]'
-        ))
-          note.closest("p")?.remove();
-        return {
-          id: alias(node.getAttribute("data-inbox-thread-turn") ?? ""),
-          body: deleted ? "" : words(copy),
-          deleted,
-          edited,
-          withdrawn,
-          unread: node.hasAttribute("data-inbox-thread-unread"),
-        };
-      });
-      const pending = pane?.querySelector('[aria-busy="true"], [data-markdown-pending]') != null;
-      const selected =
-        document.querySelector(`[data-inbox-row="${row}"][data-inbox-selected="true"]`) !== null;
-      return {
-        reader: typeof login === "string" ? login : "",
-        root: body === null ? null : alias(body.getAttribute("data-inbox-thread") ?? ""),
-        selected,
-        unavailable: selected && !pending && turns.length === 0,
-        pending,
-        expanded: fold === undefined || fold.getAttribute("aria-expanded") === "true",
-        turns,
-      };
-    },
-    { row: thread.row, aliases }
+  const installed = await page.evaluate(
+    (row) => (window as ConversationWindow).__selectedConversation?.row === row,
+    thread.row
   );
+  if (!installed) await watchConversation(page, thread, aliases);
+  return (await conversationObservation(page)).drawn;
 }
 
 /**
@@ -514,12 +677,19 @@ export async function recordConversationStage(
   context: BrowserContext,
   reader: string,
   thread: ParityThread,
-  aliases: Record<string, string>
+  aliases: Record<string, string>,
+  frozenCommit: string
 ): Promise<{ stage: ConversationStage; agreed: boolean }> {
   let stage: ConversationStage | undefined;
   const read = async () => {
     await expandConversation(page);
-    const authoritative = await readAuthoritativeConversation(context, reader, thread, aliases);
+    const authoritative = await readAuthoritativeConversation(
+      context,
+      reader,
+      thread,
+      aliases,
+      frozenCommit
+    );
     stage = { key, authoritative, drawn: await readDrawnConversation(page, thread, aliases) };
     return conversationStageDifferences(stage, "alice", aliases[thread.id] ?? thread.id);
   };
@@ -547,12 +717,19 @@ export async function recordReversePinStage(
   thread: ParityThread,
   aliases: Record<string, string>,
   upstream: ReversePinStage["upstream"],
-  answer: ReversePinStage["answer"]
+  answer: ReversePinStage["answer"],
+  frozenCommit: string
 ): Promise<{ entry: ReversePinStage; agreed: boolean }> {
   let entry: ReversePinStage | undefined;
   const read = async () => {
     await expandConversation(page);
-    const authoritative = await readAuthoritativeConversation(context, "alice", thread, aliases);
+    const authoritative = await readAuthoritativeConversation(
+      context,
+      "alice",
+      thread,
+      aliases,
+      frozenCommit
+    );
     const drawn = await readDrawnConversation(page, thread, aliases);
     const release = await inboxPane(page)
       .getByRole("status")
@@ -570,4 +747,292 @@ export async function recordReversePinStage(
     );
   if (entry === undefined) throw new Error(`the ${key} check was never read`);
   return { entry, agreed };
+}
+
+function expectFrozenResponse(response: APIResponse): void {
+  const value = response.headers()[responseAttributionHeader.toLowerCase()];
+  if (value === undefined) throw new Error("the frozen oracle response has no proxy attribution");
+  const attribution: unknown = JSON.parse(value);
+  expect(field(attribution, "process"), "the oracle must not execute candidate helpers").toBe("b");
+}
+
+export async function frozenConversationWindow(
+  context: BrowserContext,
+  aliases: Record<string, string>
+): Promise<string[]> {
+  const response = await context.request.get(
+    `/api/v1/agents/${THREAD_SESSION.session_id}/messages`,
+    { headers: { [processPinHeader]: "b" } }
+  );
+  expectFrozenResponse(response);
+  expect(response.status()).toBe(200);
+  const value: unknown = await response.json();
+  if (!Array.isArray(value)) throw new Error("the frozen window is not a conversation list");
+  return value.map((row) => {
+    const id = text(field(field(row, "message"), "id"));
+    if (id === null) throw new Error("the frozen window has a root without an id");
+    return aliases[id] ?? id;
+  });
+}
+
+export function conversationMembership(value: unknown): { roots: string[]; members: string[] } {
+  const rows = Array.isArray(value) ? value : [value];
+  const roots: string[] = [];
+  const members: string[] = [];
+  for (const row of rows) {
+    const root = text(field(field(row, "message"), "id"));
+    if (root === null) continue;
+    roots.push(root);
+    members.push(root);
+    const replies = field(row, "replies");
+    if (Array.isArray(replies))
+      for (const reply of replies) {
+        const id = text(field(reply, "id"));
+        if (id !== null) members.push(id);
+      }
+  }
+  return { roots, members };
+}
+
+export function returnedConversation(
+  value: unknown,
+  root: string,
+  before: ConversationStage["authoritative"],
+  aliases: Record<string, string>
+): ConversationTurn[] {
+  const rows = Array.isArray(value) ? value : [value];
+  const row = rows.find((row) => field(field(row, "message"), "id") === root);
+  if (row === undefined) throw new Error("the computed old response does not contain its root");
+  const replies = field(row, "replies");
+  const unread = new Set(before.turns.filter((turn) => turn.unread).map((turn) => turn.id));
+  return [field(row, "message"), ...(Array.isArray(replies) ? replies : [])].map((value) => {
+    const message = readMessage(value);
+    const id = aliases[message.id] ?? message.id;
+    return {
+      id,
+      body:
+        message.deletedAt === null ? renderedWords(message.tree).replace(/\s+/g, " ").trim() : "",
+      deleted: message.deletedAt !== null,
+      edited: message.editedAt !== null && message.deletedAt === null,
+      withdrawn: withdrawnFor(message.deliveries, THREAD_SESSION.session_id),
+      unread: unread.has(id),
+    };
+  });
+}
+
+export function watchConversationReads(
+  page: Page,
+  thread: ParityThread,
+  aliases: Record<string, string>
+): {
+  finish: (members: string[], windows: string[][]) => Promise<ConversationReadScope>;
+} {
+  const requests: ConversationRequest[] = [];
+  const pending: Promise<void>[] = [];
+  const normalize = (value: string) => {
+    let result = value;
+    for (const [id, alias] of Object.entries(aliases)) result = result.replaceAll(id, alias);
+    return result;
+  };
+  const capture = (request: Request) => {
+    const url = new URL(request.url());
+    if (
+      request.method() !== "GET" ||
+      !/^\/api\/v[12]\/(agents\/[^/]+\/messages|messages\/[^/]+)$/.test(url.pathname)
+    )
+      return;
+    const read: ConversationRequest = {
+      method: request.method(),
+      path: normalize(`${url.pathname}${url.search}`),
+      status: 0,
+      roots: [],
+      members: [],
+    };
+    requests.push(read);
+    pending.push(
+      request
+        .response()
+        .then(async (response) => {
+          if (response === null) return;
+          read.status = response.status();
+          const value: unknown = await response.json();
+          const membership = conversationMembership(value);
+          read.roots = membership.roots.map((id) => aliases[id] ?? id);
+          read.members = membership.members.map((id) => aliases[id] ?? id);
+        })
+        .catch(() => {
+          read.status = 0;
+        })
+    );
+  };
+  page.on("request", capture);
+  return {
+    finish: async (members, windows) => {
+      page.off("request", capture);
+      await Promise.all(pending);
+      return {
+        session: THREAD_SESSION.session_id,
+        root: aliases[thread.id] ?? thread.id,
+        members,
+        windows,
+        requests,
+      };
+    },
+  };
+}
+
+export interface ComputedConversationRead {
+  arrived: () => Promise<{ value: unknown; computedAt: number }>;
+  release: () => Promise<number>;
+}
+
+export async function holdComputedConversationRead(
+  page: Page,
+  matches: (url: URL) => boolean
+): Promise<ComputedConversationRead> {
+  type Computed = { route: Route; response: APIResponse; value: unknown; computedAt: number };
+  const ready = Promise.withResolvers<Computed | Error>();
+  let armed = true;
+  await page.route(matches, async (route) => {
+    if (!armed || route.request().method() !== "GET") return route.fallback();
+    armed = false;
+    try {
+      const response = await route.fetch();
+      const value: unknown = await response.json();
+      ready.resolve({ route, response, value, computedAt: Date.now() });
+    } catch (error) {
+      ready.resolve(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+  const arrived = async () => {
+    const result = await ready.promise;
+    if (result instanceof Error) throw result;
+    return result;
+  };
+  let released: Promise<number> | undefined;
+  return {
+    arrived,
+    release: () => {
+      released ??= (async () => {
+        const held = await arrived();
+        const delivered = page.waitForResponse(
+          (response) => response.request() === held.route.request()
+        );
+        const [response] = await Promise.all([
+          delivered,
+          held.route.fulfill({ response: held.response }),
+        ]);
+        await response.finished();
+        return Date.now();
+      })();
+      return released;
+    },
+  };
+}
+
+export async function holdAgentReadMark(page: Page): Promise<{
+  arrived: Promise<unknown>;
+  release: () => Promise<number>;
+}> {
+  const ready = Promise.withResolvers<Route>();
+  const release = Promise.withResolvers<void>();
+  let armed = true;
+  await page.route(`**/api/v1/me/agents/${THREAD_SESSION.session_id}/state`, async (route) => {
+    if (
+      !armed ||
+      route.request().method() !== "PUT" ||
+      !Array.isArray(route.request().postDataJSON()?.read_replies)
+    )
+      return route.fallback();
+    armed = false;
+    ready.resolve(route);
+    await release.promise;
+    await route.continue();
+  });
+  return {
+    arrived: ready.promise.then((route) => route.request().postDataJSON() as unknown),
+    release: async () => {
+      const route = await ready.promise;
+      const marked = page.waitForResponse((response) => response.request() === route.request());
+      release.resolve();
+      const response = await marked;
+      expect(response.ok()).toBe(true);
+      return Date.now();
+    },
+  };
+}
+
+export async function holdConversationEvents(page: Page): Promise<{
+  hold: () => void;
+  events: () => { id: string; type: string; message: string | null }[];
+  release: () => void;
+}> {
+  type Queued = { send: (frame: string | Buffer) => void; frame: string | Buffer };
+  const queued: Queued[] = [];
+  let held = false;
+  await page.routeWebSocket(
+    (url) => url.pathname === "/ws/live",
+    (route) => {
+      const server = route.connectToServer();
+      server.onMessage((frame) => {
+        const value: unknown = JSON.parse(frame.toString());
+        if (held && field(value, "type") === "event")
+          queued.push({ send: (frame) => route.send(frame), frame });
+        else route.send(frame);
+      });
+    }
+  );
+  return {
+    hold: () => {
+      held = true;
+    },
+    events: () =>
+      queued.map(({ frame }) => {
+        const value: unknown = JSON.parse(frame.toString());
+        const event = field(value, "event");
+        return {
+          id: text(field(value, "id")) ?? "",
+          type: text(field(event, "type")) ?? "",
+          message:
+            text(field(field(event, "payload"), "message_id")) ??
+            text(field(field(event, "payload"), "id")),
+        };
+      }),
+    release: () => {
+      held = false;
+      for (const { send, frame } of queued.splice(0)) send(frame);
+    },
+  };
+}
+
+export async function conversationInteraction(page: Page): Promise<ConversationInteraction> {
+  const interaction = (await conversationObservation(page)).interaction;
+  if (interaction === undefined) throw new Error("the conversation interaction was not recorded");
+  return interaction;
+}
+
+export async function whileObservingResponse(
+  page: Page,
+  matches: (response: Response) => boolean | Promise<boolean>,
+  action: () => Promise<unknown>
+): Promise<Response> {
+  const [response] = await Promise.all([page.waitForResponse(matches), action()]);
+  return response;
+}
+
+export async function frozenRegistryTitle(
+  context: BrowserContext,
+  session: string
+): Promise<string> {
+  const response = await context.request.get("/api/v1/agents", {
+    headers: { [processPinHeader]: "b" },
+  });
+  expectFrozenResponse(response);
+  expect(response.status()).toBe(200);
+  const value: unknown = await response.json();
+  if (!Array.isArray(value)) throw new Error("the frozen registry did not return its list");
+  const row = value.find((row) => field(row, "session_id") === session);
+  const title = text(field(row, "title"));
+  if (title === null) throw new Error("the frozen registry did not name the selected session");
+  return title;
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { BrowserContext } from "@playwright/test";
 import {
   createAgentMessage,
@@ -18,7 +19,7 @@ import {
   type PressSeed,
   seedInboxOpenPress,
 } from "./inbox-open-press-seed";
-import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import { agentRowId, asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect } from "./test";
@@ -67,10 +68,11 @@ function uuid(kind: number, node: number): string {
 
 /** Pushes the agent root out of the session list's newest-fifty window with fifty newer
  *  conversations, and pins the session so the rail keeps a registry reader mounted. */
-export async function evictAgentRoot(): Promise<void> {
+export async function evictAgentRoot(): Promise<string[]> {
   await putAgentState(THREAD_SESSION.session_id, { pinned: true });
+  const roots: string[] = [];
   for (let start = 0; start < 50; start += 10) {
-    await Promise.all(
+    const added = await Promise.all(
       Array.from({ length: 10 }, (_, offset) =>
         createAgentMessage(THREAD_SESSION.session_id, {
           body: `Newer conversation ${start + offset + 1}.`,
@@ -78,7 +80,9 @@ export async function evictAgentRoot(): Promise<void> {
         })
       )
     );
+    roots.push(...added.map((read) => read.id));
   }
+  return roots;
 }
 
 /** Where the session list's window holds `root`, as `process` (either process when absent)
@@ -280,4 +284,65 @@ export async function focusedThread(thread: ParityThread, login = "alice") {
   }
   if (thread.issue === null) throw new Error("an issue message must have an issue owner");
   return getMessage(thread.issue, thread.id, { login });
+}
+
+export async function seedConversationControl(
+  thread: ParityThread,
+  aliases: Record<string, string>
+): Promise<ParityThread> {
+  const rows = JSON.parse(
+    await sql(`with recursive conversation as (
+      select id, in_reply_to, created_at, 0 as depth from messages where id = ${sqlLiteral(thread.id)}::uuid
+      union all
+      select child.id, child.in_reply_to, child.created_at, parent.depth + 1
+      from messages child join conversation parent on child.in_reply_to = parent.id
+    ) select jsonb_agg(jsonb_build_object('id', id, 'parent', in_reply_to) order by depth, created_at, id)
+      from conversation`)
+  ) as { id: string; parent: string | null }[];
+  const body = await sql(`select body from messages where id = ${sqlLiteral(thread.id)}::uuid`);
+  const root = await createAgentMessage(
+    THREAD_SESSION.session_id,
+    { body, delivery: "aside" },
+    { process: "a" }
+  );
+  const mapping = new Map<string, string>([[thread.id, root.id]]);
+  const prefix = randomUUID().slice(0, 24);
+  // Equal-time replies use id order, which the control must preserve too.
+  for (const [index, row] of rows
+    .filter((row) => row.id !== thread.id)
+    .sort((left, right) => left.id.localeCompare(right.id))
+    .entries())
+    mapping.set(row.id, `${prefix}${String(index + 1).padStart(12, "0")}`);
+  const mapped = (id: string) => {
+    const value = mapping.get(id);
+    if (value === undefined) throw new Error(`the control has no corresponding message for ${id}`);
+    return value;
+  };
+  for (const row of rows) {
+    if (row.id === thread.id) continue;
+    if (row.parent === null) throw new Error("a control reply has no parent");
+    await sql(`insert into messages
+      (id, issue_key, author, body, in_reply_to, target, created_at, edited_at, deleted_at, deleted_by)
+      select ${sqlLiteral(mapped(row.id))}::uuid, issue_key, author, body,
+        ${sqlLiteral(mapped(row.parent))}::uuid, target, created_at, edited_at, deleted_at, deleted_by
+      from messages where id = ${sqlLiteral(row.id)}::uuid`);
+    await sql(`insert into user_agent_reply_read (login, session_id, reply_id)
+      select login, session_id, ${sqlLiteral(mapped(row.id))}::uuid
+      from user_agent_reply_read where reply_id = ${sqlLiteral(row.id)}::uuid on conflict do nothing`);
+  }
+  for (const [old, copy] of mapping)
+    aliases[copy] = (aliases[old] ?? old).replace(/^agent\//, "control/");
+  await sql(
+    `update messages set created_at = (select created_at from messages where id = ${sqlLiteral(thread.id)}::uuid) where id = ${sqlLiteral(root.id)}::uuid`,
+    `update messages set created_at = now() where id = ${sqlLiteral(mapped(thread.blocks[0]))}::uuid`
+  );
+  return {
+    ...thread,
+    id: root.id,
+    row: agentRowId(root.id),
+    members: thread.members.map(mapped),
+    selected: mapped(thread.selected),
+    subtree: thread.subtree.map(mapped),
+    blocks: thread.blocks.map(mapped),
+  };
 }

@@ -1,8 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   type ConversationStage,
+  compareFrozenParity,
   compareParity,
   expectedCandidate,
+  FROZEN_THREAD_BASE,
   isThreadRegistryRead,
   type Json,
   negativeControl,
@@ -10,6 +15,8 @@ import {
   type ReversePinStage,
   reversePinDifferences,
   type SelectedAgentCorrection,
+  type SelectedConversationProof,
+  selectedProofDifferences,
   threadRegistryHasTitle,
 } from "../acceptance/inbox-thread-parity-compare";
 
@@ -513,4 +520,326 @@ describe("the selected session's registry observation", () => {
     ])
       expect(threadRegistryHasTitle(body, "selected", "Renamed session")).toBe(false);
   });
+});
+
+function frozenProofs(): SelectedConversationProof[] {
+  const current = selectedConversation().records.at(-1)?.correction?.stages[3];
+  if (current === undefined) throw new Error("missing selected stage fixture");
+  const stage = structuredClone(current);
+  stage.authoritative.source = {
+    commit: FROZEN_THREAD_BASE,
+    process: "b",
+    path: "/api/v1/messages/agent/root",
+    membershipPath: "/api/v1/me/replies?kind=agent&state=inbox",
+  };
+  const old = structuredClone(stage.authoritative);
+  old.turns[0].withdrawn = false;
+  old.turns[1] = message("agent/reply", "Reply current", true);
+  const interaction = { draft: "Kept draft", focused: true, start: 2, end: 5 };
+  const scope = {
+    session: "session",
+    root: "agent/root",
+    members: ["agent/root", "agent/reply"],
+    windows: [["other/root"]],
+    requests: [
+      {
+        method: "GET",
+        path: "/api/v1/agents/session/messages",
+        status: 200,
+        roots: ["other/root"],
+        members: ["other/root", "other/reply"],
+      },
+      {
+        method: "GET",
+        path: "/api/v1/agents/session/messages?root=agent/root",
+        status: 200,
+        roots: ["agent/root"],
+        members: ["agent/root", "agent/reply"],
+      },
+    ],
+  };
+  const stages = [
+    "selected",
+    "read",
+    "edit-refused",
+    "refresh",
+    "withdrawn",
+    "registry-updated",
+  ].map((key) => {
+    const value = { ...structuredClone(stage), key };
+    if (key === "selected" || key === "read" || key === "edit-refused" || key === "refresh") {
+      value.authoritative.turns = [
+        message("agent/root", "Root current"),
+        message("agent/reply", "Reply current", key === "selected"),
+      ];
+      value.drawn.turns = structuredClone(value.authoritative.turns);
+    }
+    return value;
+  });
+  const other = structuredClone(stage);
+  other.key = "other-reader";
+  other.authoritative.reader = "bob";
+  other.authoritative.admitted = false;
+  other.drawn = {
+    ...other.drawn,
+    reader: "bob",
+    selected: false,
+    root: null,
+    turns: [],
+  };
+  const updates = (["refresh", "withdrawal", "registry-rename"] as const).map((kind) => ({
+    kind,
+    reader: "alice",
+    selected: { startedAt: 100, appliedAt: 110 },
+    control: { startedAt: 100, appliedAt: 112 },
+    selectedContent: structuredClone(stage.authoritative),
+    controlContent: structuredClone(stage.authoritative),
+    selectedEvents: ["event-1"],
+    controlEvents: ["event-1"],
+    selectedResponsePolicy: "unheld" as const,
+    controlResponsePolicy: "unheld" as const,
+    ...(kind === "registry-rename"
+      ? { titles: { expected: "Renamed", selected: "Renamed", control: "Renamed" } }
+      : {}),
+  }));
+  const common = { reader: "alice", root: "agent/root", scope };
+  return [
+    { ...structuredClone(common), kind: "retention", stages: [...stages, other], updates },
+    ...(["stale-selected", "stale-list"] as const).map((kind) => ({
+      ...structuredClone(common),
+      kind,
+      stages: [structuredClone(stage)],
+      stale: {
+        old: structuredClone(old),
+        current: structuredClone(stage.authoritative),
+        returned: structuredClone(old.turns),
+        listRoots: ["agent/root"],
+        oldUnread: true,
+        computedAt: 10,
+        markedAt: 20,
+        changedAt: 30,
+        appliedAt: 40,
+        releasedAt: 50,
+        deliveredAt: 60,
+        finishedAt: 70,
+        before: interaction,
+        after: interaction,
+        expectedParent: "agent/reply",
+        actualParent: "agent/reply",
+        observations: [{ at: 65, drawn: structuredClone(stage.drawn) }],
+      },
+    })),
+  ];
+}
+
+describe("the frozen selected-conversation proof", () => {
+  test("accepts independent content, bounded reads, late stale answers and relative updates", () => {
+    expect(selectedProofDifferences(frozenProofs())).toEqual([]);
+  });
+
+  test("rejects a candidate oracle even when the wrong actual and expected content agree", () => {
+    const proofs = frozenProofs();
+    const stage = proofs[0].stages[0];
+    stage.authoritative.source = {
+      commit: "candidate",
+      process: "a",
+      path: "/api/v1/agents/session/messages?root=agent/root",
+      membershipPath: "/api/v1/me/replies?kind=agent&state=inbox",
+    };
+    stage.authoritative.turns = [message("agent/root", "Common wrong content")];
+    stage.drawn.turns = structuredClone(stage.authoritative.turns);
+    expect(selectedProofDifferences(proofs).some((failure) => failure.includes("oracle"))).toBe(
+      true
+    );
+  });
+
+  for (const path of [
+    "/api/v1/agents/session/messages?offset=50",
+    "/api/v1/agents/session/messages?limit=200",
+    "/api/v1/messages/unrelated",
+  ]) {
+    test(`rejects an extra unrelated read at ${path}`, () => {
+      const proofs = frozenProofs();
+      proofs[0].scope.requests.push({
+        method: "GET",
+        path,
+        status: 200,
+        roots: ["other/root"],
+        members: ["other/root"],
+      });
+      expect(selectedProofDifferences(proofs).some((failure) => failure.includes("reads"))).toBe(
+        true
+      );
+    });
+  }
+
+  for (const kind of ["stale-selected", "stale-list"] as const) {
+    test(`rejects a ${kind} answer that overwrites the newer rendered state`, () => {
+      const proofs = frozenProofs();
+      const stale = proofs.find((proof) => proof.kind === kind)?.stale;
+      if (stale === undefined) throw new Error("missing stale fixture");
+      stale.observations[0].drawn.turns = structuredClone(stale.old.turns);
+      expect(
+        selectedProofDifferences(proofs).some((failure) => failure.includes("overwrite"))
+      ).toBe(true);
+    });
+  }
+
+  test("rejects a held request that was not computed before the write", () => {
+    const proofs = frozenProofs();
+    const stale = proofs[1].stale;
+    if (stale === undefined) throw new Error("missing stale fixture");
+    stale.computedAt = 35;
+    expect(selectedProofDifferences(proofs).some((failure) => failure.includes("order"))).toBe(
+      true
+    );
+  });
+
+  test("rejects an old list captured after marks or without its old root and New state", () => {
+    for (const change of ["after-marks", "missing-root", "read"] as const) {
+      const proofs = frozenProofs();
+      const stale = proofs[2].stale;
+      if (stale === undefined) throw new Error("missing stale fixture");
+      if (change === "after-marks") stale.markedAt = 5;
+      else if (change === "missing-root") stale.listRoots = [];
+      else stale.oldUnread = false;
+      expect(selectedProofDifferences(proofs).some((failure) => failure.includes("old-list"))).toBe(
+        true
+      );
+    }
+  });
+
+  for (const kind of ["refresh", "withdrawal", "registry-rename"] as const) {
+    test(`rejects a slower-than-control ${kind}`, () => {
+      const proofs = frozenProofs();
+      const update = proofs[0].updates?.find((entry) => entry.kind === kind);
+      if (update === undefined) throw new Error("missing update fixture");
+      update.selected.appliedAt = update.control.appliedAt + 1;
+      expect(selectedProofDifferences(proofs).some((failure) => failure.includes("slower"))).toBe(
+        true
+      );
+    });
+  }
+
+  test("rejects incomplete proof coverage and unequal delivery", () => {
+    const proofs = frozenProofs();
+    expect(selectedProofDifferences(proofs.slice(0, 2)).length).toBeGreaterThan(0);
+    const update = proofs[0].updates?.[0];
+    if (update === undefined) throw new Error("missing update fixture");
+    update.controlEvents = ["different-event"];
+    expect(selectedProofDifferences(proofs).some((failure) => failure.includes("delivery"))).toBe(
+      true
+    );
+  });
+});
+
+describe("the executable frozen proof bundle", () => {
+  const bundle = () => {
+    const snapshot = candidate();
+    snapshot.records.push(
+      ...frozenProofs().map((selectedProof) => ({
+        key: `agent/selected-proof/${selectedProof.kind}`,
+        selectedProof,
+      }))
+    );
+    return snapshot;
+  };
+
+  test("replaces the historical empty-pane record only with a complete frozen proof", () => {
+    expect(compareFrozenParity(selectedBase(), bundle())).toEqual([]);
+    expect(compareFrozenParity(selectedBase(), candidate()).length).toBeGreaterThan(0);
+  });
+
+  for (const control of [
+    "proof-oracle",
+    "proof-extra-page",
+    "proof-larger-limit",
+    "proof-unrelated-read",
+    "proof-stale-selected",
+    "proof-stale-list",
+    "proof-slower-refresh",
+    "proof-slower-withdrawal",
+    "proof-slower-rename",
+    "selected-blank",
+    "selected-stale",
+    "selected-withdrawn",
+    "selected-deleted",
+    "selected-access",
+    "selected-not-found",
+    "selected-unavailable",
+    "selected-reader",
+    "selected-other-conversation",
+    "selected-cross-reader",
+  ] as const) {
+    test(`rejects the executable ${control} control`, () => {
+      expect(
+        compareFrozenParity(selectedBase(), negativeControl(bundle(), control)).length
+      ).toBeGreaterThan(0);
+    });
+  }
+});
+
+test("the CLI requires and judges frozen paired proof artifacts and their controls", async () => {
+  const scratch = process.env.TMPDIR;
+  if (scratch === undefined) throw new Error("the CLI fixture requires TMPDIR");
+  const directory = await mkdtemp(join(scratch, "selected-proof-cli-"));
+  try {
+    const basePath = join(directory, "base.json");
+    const candidatePath = join(directory, "candidate.json");
+    const pairedPath = join(directory, "paired");
+    await mkdir(pairedPath);
+    await writeFile(basePath, JSON.stringify(selectedBase()));
+    await writeFile(candidatePath, JSON.stringify(candidate()));
+    await writeFile(
+      join(pairedPath, "parity.json"),
+      JSON.stringify({
+        schema: 1,
+        fixture: "inbox-thread-parity-1",
+        records: frozenProofs().map((selectedProof) => ({
+          key: `agent/selected-proof/${selectedProof.kind}`,
+          selectedProof,
+        })),
+        updates: [],
+      })
+    );
+    const script = fileURLToPath(
+      new URL("../acceptance/inbox-thread-parity-compare.ts", import.meta.url)
+    );
+    const run = async (args: string[]) => {
+      const child = Bun.spawn([process.execPath, script, basePath, candidatePath, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [code, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      return { code, stdout, stderr };
+    };
+    const paired = [`--selected-proof=${pairedPath}`];
+    expect((await run(paired)).code).toBe(2);
+    expect((await run(["--correction=selected-agent-current"])).code).toBe(1);
+    const args = ["--correction=selected-agent-current", ...paired];
+    const passing = await run(args);
+    expect(passing.code, passing.stderr).toBe(0);
+    for (const control of [
+      "proof-oracle",
+      "proof-unrelated-read",
+      "proof-stale-selected",
+      "proof-stale-list",
+      "proof-slower-refresh",
+      "proof-slower-withdrawal",
+      "proof-slower-rename",
+    ]) {
+      const failed = await run([
+        ...args,
+        `--control=${control}`,
+        join(directory, `${control}.json`),
+      ]);
+      expect(failed.code, `${failed.stdout}\n${failed.stderr}`).toBe(1);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

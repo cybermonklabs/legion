@@ -7,36 +7,66 @@ import {
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
 } from "@legion/contracts/dispatch-api-constants";
-import type { BrowserContext, Page, Request, Response } from "@playwright/test";
+import type { Browser, BrowserContext, Page, Request, Response, TestInfo } from "@playwright/test";
 import {
+  type ConversationObservation,
+  type ConversationStage,
+  conversationStageDifferences,
+  FROZEN_THREAD_BASE,
   isThreadRegistryRead,
   type Json,
+  type RelativeConversationUpdate,
   type ReversePinStage,
   reversePinDifferences,
+  type SelectedConversationProof,
+  selectedProofPartDifferences,
 } from "./acceptance/inbox-thread-parity-compare";
 import { pollAgentListEvery, setLiveSessions } from "./agents";
-import { baseUrl, rotateLiveSockets } from "./api";
+import { baseUrl, replyToMessageDelivery, rotateLiveSockets } from "./api";
 import { apiPinCookie, binaryB, pagePinCookie, processPinHeader } from "./harness-processes";
 import { inboxPane, selectRow } from "./inbox-pane";
 import {
   agentRootWindow,
   evictAgentRoot,
   PARITY_KINDS,
+  type ParitySeed,
+  type ParityThread,
+  seedConversationControl,
   seedThreadParity,
 } from "./inbox-thread-parity-seed";
 import {
+  type ComputedConversationRead,
+  conversationInteraction,
+  conversationMembership,
+  conversationObservation,
+  conversationObservations,
+  expandThread,
+  frozenConversationWindow,
+  frozenRegistryTitle,
+  holdAgentReadMark,
+  holdComputedConversationRead,
+  holdConversationEvents,
   normalizedJson,
   openParityThread,
+  readAuthoritativeConversation,
+  recordConversationStage,
   recordReversePinStage,
+  returnedConversation,
+  showReplyBox,
   waitForRegistryTitle,
+  watchConversation,
+  watchConversationReads,
+  whileObservingResponse,
   writeParity,
 } from "./inbox-thread-parity-snapshot";
-import { THREAD_SESSION } from "./inbox-threads";
+import { sessionActor, THREAD_SESSION } from "./inbox-threads";
+import { sql } from "./psql";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
+import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 import { signIn } from "./users";
 
-const BASE = "d74020d5b382d8832dd4d0c84ea2475bffa7722f";
+const BASE = FROZEN_THREAD_BASE;
 
 test.setTimeout(180_000);
 test.use({ trace: "off" });
@@ -196,6 +226,14 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
     const releaseRoot = Promise.withResolvers<void>();
     const releaseRegistry = Promise.withResolvers<void>();
     let upstream: "a" | "b" = "a";
+    let failed = false;
+    let failure: unknown;
+    let cleanupErrors: string[] = [];
+    const lifecycle: { event: string; at: number }[] = [];
+    const disconnected = () => lifecycle.push({ event: "browser-disconnected", at: Date.now() });
+    browser.on("disconnected", disconnected);
+    context.on("close", () => lifecycle.push({ event: "reader-context-closed", at: Date.now() }));
+    writer.on("close", () => lifecycle.push({ event: "writer-context-closed", at: Date.now() }));
     try {
       for (const client of [context, writer]) {
         await client.addCookies([
@@ -210,6 +248,7 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
       await evictAgentRoot();
       expect((await agentRootWindow(thread.id, "a")).position).toBeGreaterThanOrEqual(50);
       const page = await context.newPage();
+      page.on("crash", () => lifecycle.push({ event: "reader-page-crashed", at: Date.now() }));
       const openMarks = await watchCompletedOpens(page);
       let heldRoot = false;
       let hold = true;
@@ -240,18 +279,20 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
           marks.push(normalizedJson(request.postDataJSON(), seed.aliases));
       });
       await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" });
-      const marked = page.waitForResponse(
+      const mark = await whileObservingResponse(
+        page,
         (response) =>
           response.request().method() === "PUT" &&
           new URL(response.url()).pathname ===
-            `/api/v1/me/agents/${THREAD_SESSION.session_id}/state`
+            `/api/v1/me/agents/${THREAD_SESSION.session_id}/state`,
+        async () => {
+          await page.goto("/?assignee=everyone");
+          await openParityThread(page, seed, thread);
+          await expect.poll(openMarks).toBeGreaterThan(0);
+          await expect(inboxPane(page).locator("[data-inbox-agent-composer]")).toBeVisible();
+          await inboxPane(page).locator("[data-inbox-thread-turn]").last().scrollIntoViewIfNeeded();
+        }
       );
-      await page.goto("/?assignee=everyone");
-      await openParityThread(page, seed, thread);
-      await expect.poll(openMarks).toBeGreaterThan(0);
-      await expect(inboxPane(page).locator("[data-inbox-agent-composer]")).toBeVisible();
-      await inboxPane(page).locator("[data-inbox-thread-turn]").last().scrollIntoViewIfNeeded();
-      const mark = await marked;
       expect(mark.ok()).toBe(true);
       expect([...mark.request().postDataJSON().read_replies].sort()).toEqual(
         thread.members.slice(6).sort()
@@ -278,11 +319,16 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
         })
         .toBe(true);
       const beforeMarks = await openMarks();
-      const firstOld = page.waitForResponse((response) => isRootRead(new URL(response.url())));
-      upstream = "b";
-      await apiPin(context, "b");
-      releaseRoot.resolve();
-      const firstAnswer = await windowAnswer(await firstOld, thread.id);
+      const firstOld = await whileObservingResponse(
+        page,
+        (response) => isRootRead(new URL(response.url())),
+        async () => {
+          upstream = "b";
+          await apiPin(context, "b");
+          releaseRoot.resolve();
+        }
+      );
+      const firstAnswer = await windowAnswer(firstOld, thread.id);
       expect(firstAnswer.holdsRoot).toBe(false);
       await rotateLiveSockets({ process: "a" });
       await expect.poll(() => liveOn("b"), { timeout: 15_000 }).toBe(true);
@@ -296,7 +342,8 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
           thread,
           seed.aliases,
           target,
-          answer
+          answer,
+          BASE
         );
         entries.push(result.entry);
         agreements.push([key, result.agreed]);
@@ -307,27 +354,13 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
       const renamed = "Release bot during a two-build release";
       let answer: NonNullable<ReversePinStage["answer"]>;
       if (change === "withdrawal") {
-        const refreshed = page.waitForResponse(
-          (response) => response.request().method() === "GET" && isRootRead(new URL(response.url()))
+        const refreshed = await whileObservingResponse(
+          page,
+          (response) =>
+            response.request().method() === "GET" && isRootRead(new URL(response.url())),
+          () => interruptThreads(writer, [thread.id], "reverse-pin/withdrawal", info, seed.aliases)
         );
-        const configured = await writer.request.post(
-          `/api/v1/agents/${THREAD_SESSION.session_id}/stream/_test/publish?as=interrupt`,
-          {
-            headers: { Origin: new URL(baseUrl).origin, "Idempotency-Key": randomUUID() },
-            data: { v: 1, outcome: "stopped", withdrawn: [thread.id] },
-          }
-        );
-        expect(configured.ok()).toBe(true);
-        const stopped = await writer.request.post(
-          `/api/v2/agents/${THREAD_SESSION.session_id}/interrupts`,
-          {
-            headers: { Origin: new URL(baseUrl).origin, "Idempotency-Key": randomUUID() },
-            data: { turn_id: "reverse-pin/withdrawal" },
-          }
-        );
-        expect(stopped.status()).toBe(200);
-        expect(await stopped.json()).toMatchObject({ outcome: "stopped", withdrawn: [thread.id] });
-        answer = await windowAnswer(await refreshed, thread.id);
+        answer = await windowAnswer(refreshed, thread.id);
         expect(answer.holdsRoot).toBe(false);
         protectedReads.push({ kind: "withdrawal", path: answer.path, upstream: answer.upstream });
       } else if (change === "registry rename") {
@@ -345,16 +378,20 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
             });
           }
         );
-        const registry = page.waitForResponse((response) => response.request() === heldRegistry);
-        await setLiveSessions([{ ...THREAD_SESSION, title: renamed }]);
-        await expect
-          .poll(() => heldRegistry !== undefined, {
-            timeout: 15_000,
-            message: "the candidate's scoped registry read must reach the hold",
-          })
-          .toBe(true);
-        releaseRegistry.resolve();
-        const refreshed = await registry;
+        const refreshed = await whileObservingResponse(
+          page,
+          (response) => response.request() === heldRegistry,
+          async () => {
+            await setLiveSessions([{ ...THREAD_SESSION, title: renamed }]);
+            await expect
+              .poll(() => heldRegistry !== undefined, {
+                timeout: 15_000,
+                message: "the candidate's scoped registry read must reach the hold",
+              })
+              .toBe(true);
+            releaseRegistry.resolve();
+          }
+        );
         expect(refreshed.status()).toBe(404);
         const refusal = await refreshed.json();
         expect(refusal.code).toBe("NOT_FOUND");
@@ -378,32 +415,39 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
         ).toBeVisible();
         // B's missing states route says nothing of the conversation: its actual root answer
         // must still show whether this selected root is outside the old window.
-        const probe = page.waitForResponse((response) => isRootRead(new URL(response.url())));
-        await page.evaluate(async (path) => {
-          const response = await fetch(path, { headers: { "Dispatch-Trees": "1" } });
-          await response.arrayBuffer();
-        }, `${messagePath}?root=${thread.id}`);
-        answer = await windowAnswer(await probe, thread.id);
+        const probe = await whileObservingResponse(
+          page,
+          (response) => isRootRead(new URL(response.url())),
+          () =>
+            page.evaluate(async (path) => {
+              const response = await fetch(path, { headers: { "Dispatch-Trees": "1" } });
+              await response.arrayBuffer();
+            }, `${messagePath}?root=${thread.id}`)
+        );
+        answer = await windowAnswer(probe, thread.id);
         expect(answer.holdsRoot).toBe(false);
       } else {
         const body = "A new reply during a two-build release.";
-        const refreshed = page.waitForResponse(
+        const refreshed = await whileObservingResponse(
+          page,
           async (response) =>
             response.request().method() === "GET" &&
             new URL(response.url()).pathname === messagePath &&
-            JSON.stringify(await response.json()).includes(body)
-        );
-        const replied = await writer.request.post(
-          `/api/v1/agents/${THREAD_SESSION.session_id}/messages`,
-          {
-            headers: { Origin: new URL(baseUrl).origin, "Idempotency-Key": randomUUID() },
-            data: { body, delivery: "aside", in_reply_to: thread.id },
+            JSON.stringify(await response.json()).includes(body),
+          async () => {
+            const replied = await writer.request.post(
+              `/api/v1/agents/${THREAD_SESSION.session_id}/messages`,
+              {
+                headers: { Origin: new URL(baseUrl).origin, "Idempotency-Key": randomUUID() },
+                data: { body, delivery: "aside", in_reply_to: thread.id },
+              }
+            );
+            expect(replied.status()).toBe(201);
+            const reply: { id: string } = await replied.json();
+            seed.aliases[reply.id] = "reverse-pin/reply";
           }
         );
-        expect(replied.status()).toBe(201);
-        const reply: { id: string } = await replied.json();
-        seed.aliases[reply.id] = "reverse-pin/reply";
-        answer = await windowAnswer(await refreshed, thread.id);
+        answer = await windowAnswer(refreshed, thread.id);
         expect(answer.holdsRoot).toBe(true);
         protectedReads.push({ kind: "reply", path: answer.path, upstream: answer.upstream });
       }
@@ -455,11 +499,714 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
       ]);
       expect(agreements.filter(([, agreed]) => !agreed).map(([key]) => key)).toEqual([]);
       expect(errors).toEqual([]);
+    } catch (error) {
+      failed = true;
+      failure = error;
+      lifecycle.push({ event: "primary-failure", at: Date.now() });
+      await info.attach("reverse-pin-primary-failure", {
+        body: String(error),
+        contentType: "text/plain",
+      });
     } finally {
       releaseRoot.resolve();
       releaseRegistry.resolve();
-      await context.close();
-      await writer.close();
+      const closed = await Promise.allSettled([context.close(), writer.close()]);
+      browser.off("disconnected", disconnected);
+      cleanupErrors = closed.flatMap((result) =>
+        result.status === "rejected" ? [String(result.reason)] : []
+      );
+      await info.attach("reverse-pin-lifecycle", {
+        body: JSON.stringify({ lifecycle, cleanupErrors }),
+        contentType: "application/json",
+      });
     }
+    if (failed) throw failure;
+    if (cleanupErrors.length > 0) throw new Error(cleanupErrors.join("\n"));
+  });
+}
+
+async function interruptThreads(
+  writer: BrowserContext,
+  ids: string[],
+  turn: string,
+  info: TestInfo,
+  aliases: Record<string, string>
+): Promise<void> {
+  const headers = {
+    Origin: new URL(baseUrl).origin,
+    "Idempotency-Key": randomUUID(),
+    [processPinHeader]: "a",
+  };
+  const configured = await writer.request.post(
+    `/api/v1/agents/${THREAD_SESSION.session_id}/stream/_test/publish?as=interrupt`,
+    { headers, data: { v: 1, outcome: "stopped", withdrawn: ids } }
+  );
+  const configuration = await configured.text();
+  await info.attach(`interrupt-configuration-${turn.replaceAll("/", "-")}`, {
+    body: JSON.stringify({ status: configured.status(), body: configuration }),
+    contentType: "application/json",
+  });
+  expect(configured.ok(), configuration).toBe(true);
+  const stopped = await writer.request.post(
+    `/api/v2/agents/${THREAD_SESSION.session_id}/interrupts`,
+    {
+      headers: { ...headers, "Idempotency-Key": randomUUID() },
+      data: { turn_id: turn },
+    }
+  );
+  const answer: unknown = await stopped.json();
+  await info.attach(`interrupt-answer-${turn.replaceAll("/", "-")}`, {
+    body: JSON.stringify(normalizedJson({ status: stopped.status(), body: answer }, aliases)),
+    contentType: "application/json",
+  });
+  expect(stopped.status(), JSON.stringify(answer)).toBe(200);
+  expect(answer).toMatchObject({ outcome: "stopped", withdrawn: ids });
+}
+
+interface SelectedFixture {
+  context: BrowserContext;
+  writer: BrowserContext;
+  page: Page;
+  thread: ParityThread;
+  seed: ParitySeed;
+  newer: string[];
+  control: { context: BrowserContext; page: Page; thread: ParityThread } | null;
+  contexts: BrowserContext[];
+}
+
+async function withSelectedFixture(
+  browser: Browser,
+  info: TestInfo,
+  withControl: boolean,
+  run: (fixture: SelectedFixture) => Promise<void>
+): Promise<void> {
+  if (binaryB === undefined) throw new Error("the selected proof requires the frozen B build");
+  expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+  const contexts: BrowserContext[] = [];
+  let failure: unknown;
+  let failed = false;
+  let cleanupErrors: string[] = [];
+  try {
+    const makeContext = async (pageBuild: "a" | "b", apiBuild: "a" | "b") => {
+      const context = await browser.newContext();
+      contexts.push(context);
+      await context.addCookies([
+        { name: pagePinCookie, url: baseUrl, value: pageBuild },
+        { name: apiPinCookie, url: baseUrl, value: apiBuild },
+      ]);
+      await signIn(context, "alice");
+      await pollAgentListEvery(context, 1_000);
+      return context;
+    };
+    const context = await makeContext("a", "a");
+    const writer = await makeContext("a", "a");
+    const seed = await seedThreadParity(context, baseUrl);
+    const thread = seed.threads.agent;
+    const newer = await evictAgentRoot();
+    const controlContext = withControl ? await makeContext("b", "b") : null;
+    const controlThread = withControl ? await seedConversationControl(thread, seed.aliases) : null;
+    const page = await context.newPage();
+    const control =
+      controlContext === null || controlThread === null
+        ? null
+        : { context: controlContext, page: await controlContext.newPage(), thread: controlThread };
+    await run({ context, writer, page, thread, seed, newer, control, contexts });
+  } catch (error) {
+    failure = error;
+    failed = true;
+  } finally {
+    const closed = await Promise.allSettled(contexts.map((context) => context.close()));
+    cleanupErrors = closed.flatMap((result) =>
+      result.status === "rejected" ? [String(result.reason)] : []
+    );
+    if (cleanupErrors.length > 0) {
+      await info.attach("selected-proof-cleanup-errors", {
+        body: JSON.stringify(cleanupErrors),
+        contentType: "application/json",
+      });
+    }
+  }
+  if (failed) throw failure;
+  if (cleanupErrors.length > 0) throw new Error(cleanupErrors.join("\n"));
+}
+
+async function openSelected(fixture: SelectedFixture): Promise<void> {
+  await fixture.page.goto("/?assignee=everyone");
+  await watchConversation(fixture.page, fixture.thread, fixture.seed.aliases);
+  await openParityThread(fixture.page, fixture.seed, fixture.thread);
+  await expandThread(fixture.page);
+  await inboxPane(fixture.page).locator("[data-inbox-thread-turn]").last().scrollIntoViewIfNeeded();
+}
+
+async function currentStage(
+  key: string,
+  fixture: SelectedFixture,
+  reader = "alice"
+): Promise<ConversationStage> {
+  const { stage, agreed } = await recordConversationStage(
+    key,
+    fixture.page,
+    fixture.context,
+    reader,
+    fixture.thread,
+    fixture.seed.aliases,
+    BASE
+  );
+  expect(agreed, `${key}: selected content must match the frozen same-reader oracle`).toBe(true);
+  return stage;
+}
+
+async function applyWithoutInteraction(
+  page: Page,
+  thread: ParityThread,
+  aliases: Record<string, string>,
+  expected: ConversationStage["authoritative"],
+  since: number,
+  title?: string
+): Promise<ConversationObservation> {
+  let applied: ConversationObservation | undefined;
+  await expect
+    .poll(async () => {
+      applied = (await conversationObservations(page)).find(
+        (observation) =>
+          observation.frame === true &&
+          observation.at >= since &&
+          (title === undefined || observation.title === title) &&
+          conversationStageDifferences(
+            { key: "update", authoritative: expected, drawn: observation.drawn },
+            "alice",
+            aliases[thread.id] ?? thread.id
+          ).length === 0
+      );
+      return applied !== undefined;
+    })
+    .toBe(true);
+  if (applied === undefined) throw new Error("the selected update has no observed application");
+  return applied;
+}
+
+async function writeUnrelated(writer: BrowserContext, body: string): Promise<string> {
+  const response = await writer.request.post(
+    `/api/v1/agents/${THREAD_SESSION.session_id}/messages`,
+    {
+      headers: {
+        Origin: new URL(baseUrl).origin,
+        "Idempotency-Key": randomUUID(),
+        [processPinHeader]: "a",
+      },
+      data: { body, delivery: "aside" },
+    }
+  );
+  expect(response.status()).toBe(201);
+  const message: { id: string } = await response.json();
+  return message.id;
+}
+
+async function keepDraft(page: Page, draft: string): Promise<void> {
+  const input = await showReplyBox(page);
+  await input.fill(draft);
+  await input.focus();
+  await input.evaluate((node) => {
+    if (node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement)
+      node.setSelectionRange(2, 5);
+    else {
+      const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode();
+      if (text === null) throw new Error("the draft has no text selection");
+      getSelection()?.setBaseAndExtent(text, 2, text, 5);
+    }
+  });
+}
+
+async function sendKeptDraft(
+  fixture: SelectedFixture,
+  draft: string,
+  before: ConversationStage["authoritative"]
+): Promise<{ expectedParent: string; actualParent: string; members: string[] }> {
+  const response = await whileObservingResponse(
+    fixture.page,
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `/api/v1/agents/${THREAD_SESSION.session_id}/messages`,
+    () => inboxPane(fixture.page).getByRole("button", { name: "Send", exact: true }).click()
+  );
+  expect(response.status()).toBe(201);
+  const stored = await fixture.context.request.get(`/api/v1/messages/${fixture.thread.id}`, {
+    headers: { [processPinHeader]: "b", "Dispatch-Trees": "1" },
+  });
+  expect(stored.status()).toBe(200);
+  const value: {
+    replies?: {
+      id: string;
+      body: string;
+      in_reply_to: string | null;
+      target: string | null;
+      deliveries?: { delivery: string }[];
+    }[];
+  } = await stored.json();
+  const sent = value.replies?.find((reply) => reply.body === draft);
+  if (sent === undefined) throw new Error("the kept draft was not stored in its selected thread");
+  expect(sent.target).toBe(`session:${THREAD_SESSION.session_id}`);
+  expect(sent.deliveries?.at(-1)?.delivery).toBe("aside");
+  const expectedParent = before.turns.at(-1)?.id;
+  if (expectedParent === undefined) throw new Error("the sent reply has no expected parent");
+  const actualParent = fixture.seed.aliases[sent.in_reply_to ?? ""] ?? sent.in_reply_to ?? "";
+  expect(actualParent).toBe(expectedParent);
+  return {
+    expectedParent,
+    actualParent,
+    members: [...before.turns.map((turn) => turn.id), sent.id],
+  };
+}
+
+// SLOW(>=2s): the candidate retains an evicted root while a frozen base page supplies a nonempty, same-reader live-update control.
+test("selected conversation: frozen oracle, scoped reads and equal-delivery updates", async ({
+  browser,
+}, info) => {
+  test.skip(binaryB === undefined, "the selected proof runs with the frozen B server and page");
+  await withSelectedFixture(browser, info, true, async (fixture) => {
+    const { page, context, thread, seed, writer, control } = fixture;
+    if (control === null)
+      throw new Error("the relative update proof needs its nonempty base control");
+    const capture = watchConversationReads(page, thread, seed.aliases);
+    const controlCapture = watchConversationReads(control.page, control.thread, seed.aliases);
+    const windows = [await frozenConversationWindow(context, seed.aliases)];
+    const initial = await agentRootWindow(thread.id, "b");
+    expect(initial.position).toBeGreaterThanOrEqual(50);
+    expect(initial.unread).toBe(true);
+    const selectedEvents = await holdConversationEvents(page);
+    const controlEvents = await holdConversationEvents(control.page);
+    const selectedMark = await holdAgentReadMark(page);
+    const controlMark = await holdAgentReadMark(control.page);
+    await openSelected(fixture);
+    await control.page.goto("/?assignee=everyone");
+    await watchConversation(control.page, control.thread, seed.aliases);
+    await openParityThread(control.page, seed, control.thread);
+    await expandThread(control.page);
+    await inboxPane(control.page)
+      .locator("[data-inbox-thread-turn]")
+      .last()
+      .scrollIntoViewIfNeeded();
+    const stages: ConversationStage[] = [await currentStage("selected", fixture)];
+    const selectedPayload = (await selectedMark.arrived) as { read_replies: string[] };
+    const controlPayload = (await controlMark.arrived) as { read_replies: string[] };
+    expect(selectedPayload.read_replies.map((id) => seed.aliases[id] ?? id).sort()).toEqual(
+      stages[0].authoritative.turns
+        .filter((turn) => turn.unread)
+        .map((turn) => turn.id)
+        .sort()
+    );
+    const oldControl = await readAuthoritativeConversation(
+      control.context,
+      "alice",
+      control.thread,
+      seed.aliases,
+      BASE
+    );
+    expect(controlPayload.read_replies.map((id) => seed.aliases[id] ?? id).sort()).toEqual(
+      oldControl.turns
+        .filter((turn) => turn.unread)
+        .map((turn) => turn.id)
+        .sort()
+    );
+    await Promise.all([selectedMark.release(), controlMark.release()]);
+    stages.push(await currentStage("read", fixture));
+    expect((await agentRootWindow(thread.id, "b")).position).toBe(-1);
+    windows.push(await frozenConversationWindow(context, seed.aliases));
+    const refused = await context.request.patch(`/api/v1/messages/${thread.id}`, {
+      headers: {
+        Origin: new URL(baseUrl).origin,
+        "Idempotency-Key": randomUUID(),
+        [processPinHeader]: "a",
+      },
+      data: { body: "An attempted edit of the selected old conversation." },
+    });
+    expect(refused.status()).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "NOT_AN_ISSUE_MESSAGE" });
+    stages.push(await currentStage("edit-refused", fixture));
+    const draft = "Draft kept through selected conversation updates.";
+    await keepDraft(page, draft);
+    await keepDraft(control.page, draft);
+    const before = await conversationInteraction(page);
+    let reloads = 0;
+    for (const tab of [page, control.page])
+      tab.on("framenavigated", (frame) => {
+        if (frame === tab.mainFrame()) reloads += 1;
+      });
+    const updates: RelativeConversationUpdate[] = [];
+    for (const kind of ["refresh", "withdrawal", "registry-rename"] as const) {
+      let selectedKeys: string[] = [];
+      let controlKeys: string[] = [];
+      let startedAt: number;
+      let title: string | undefined;
+      expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
+      expect(await control.page.evaluate(() => document.visibilityState)).toBe("visible");
+      if (kind === "registry-rename") {
+        title = "Release bot after independent registry update";
+        startedAt = Date.now();
+        await setLiveSessions([{ ...THREAD_SESSION, title }]);
+        await expect
+          .poll(() => frozenRegistryTitle(context, THREAD_SESSION.session_id))
+          .toBe(title);
+      } else {
+        selectedEvents.hold();
+        controlEvents.hold();
+        let eventType: string;
+        let selectedMessage: string;
+        let controlMessage: string;
+        if (kind === "refresh") {
+          const changed = [thread.members[6], control.thread.members[6]];
+          await sql(`update messages set body = 'The corresponding reply refreshed.', edited_at = now()
+            where id in (${changed.map(sqlLiteral).join(",")})`);
+          const trigger = await writeUnrelated(
+            writer,
+            "An unrelated event refreshes both windows."
+          );
+          eventType = "message.created";
+          selectedMessage = trigger;
+          controlMessage = trigger;
+        } else {
+          await sql(`update messages set body = '', deleted_at = now(), deleted_by = author
+            where id in (${[thread.members[7], control.thread.members[7]].map(sqlLiteral).join(",")})`);
+          await interruptThreads(
+            writer,
+            [thread.id, control.thread.id],
+            "selected-proof/withdrawal",
+            info,
+            seed.aliases
+          );
+          eventType = "message.withdrawn";
+          selectedMessage = thread.id;
+          controlMessage = control.thread.id;
+        }
+        await expect
+          .poll(() =>
+            selectedEvents
+              .events()
+              .some((event) => event.type === eventType && event.message === selectedMessage)
+          )
+          .toBe(true);
+        await expect
+          .poll(() =>
+            controlEvents
+              .events()
+              .some((event) => event.type === eventType && event.message === controlMessage)
+          )
+          .toBe(true);
+        selectedKeys = selectedEvents
+          .events()
+          .filter((event) => event.type === eventType && event.message === selectedMessage)
+          .map((event) => `${event.type}:corresponding-message`);
+        controlKeys = controlEvents
+          .events()
+          .filter((event) => event.type === eventType && event.message === controlMessage)
+          .map((event) => `${event.type}:corresponding-message`);
+        windows.push(await frozenConversationWindow(context, seed.aliases));
+        startedAt = Date.now();
+        selectedEvents.release();
+        controlEvents.release();
+      }
+      const expected = await readAuthoritativeConversation(
+        context,
+        "alice",
+        thread,
+        seed.aliases,
+        BASE
+      );
+      const baseControl = await readAuthoritativeConversation(
+        control.context,
+        "alice",
+        control.thread,
+        seed.aliases,
+        BASE
+      );
+      const [selected, appliedControl] = await Promise.all([
+        applyWithoutInteraction(page, thread, seed.aliases, expected, startedAt, title),
+        applyWithoutInteraction(
+          control.page,
+          control.thread,
+          seed.aliases,
+          baseControl,
+          startedAt,
+          title
+        ),
+      ]);
+      updates.push({
+        kind,
+        reader: "alice",
+        selected: { startedAt, appliedAt: selected.at },
+        control: { startedAt, appliedAt: appliedControl.at },
+        selectedContent: expected,
+        controlContent: baseControl,
+        selectedEvents: selectedKeys,
+        controlEvents: controlKeys,
+        selectedResponsePolicy: "unheld",
+        controlResponsePolicy: "unheld",
+        ...(title === undefined
+          ? {}
+          : {
+              titles: {
+                expected: title,
+                selected: selected.title ?? "",
+                control: appliedControl.title ?? "",
+              },
+            }),
+      });
+      stages.push(
+        await currentStage(
+          kind === "withdrawal"
+            ? "withdrawn"
+            : kind === "registry-rename"
+              ? "registry-updated"
+              : "refresh",
+          fixture
+        )
+      );
+      windows.push(await frozenConversationWindow(context, seed.aliases));
+    }
+    expect(await conversationInteraction(page)).toEqual(before);
+    expect(reloads).toBe(0);
+    const bob = await browser.newContext();
+    fixture.contexts.push(bob);
+    await bob.addCookies([
+      { name: pagePinCookie, url: baseUrl, value: "a" },
+      { name: apiPinCookie, url: baseUrl, value: "a" },
+    ]);
+    await signIn(bob, "bob");
+    const other = await bob.newPage();
+    await other.goto(`/?assignee=everyone&item=${encodeURIComponent(thread.row)}`);
+    await watchConversation(other, thread, seed.aliases);
+    const otherStage = await recordConversationStage(
+      "other-reader",
+      other,
+      bob,
+      "bob",
+      thread,
+      seed.aliases,
+      BASE
+    );
+    expect(otherStage.agreed).toBe(true);
+    stages.push(otherStage.stage);
+    const members = [
+      ...new Set(stages.flatMap((stage) => stage.authoritative.turns.map((turn) => turn.id))),
+    ];
+    const proof: SelectedConversationProof = {
+      kind: "retention",
+      reader: "alice",
+      root: seed.aliases[thread.id],
+      stages,
+      scope: await capture.finish(members, windows),
+      updates,
+    };
+    const controlScope = await controlCapture.finish(
+      [...new Set(updates.flatMap((update) => update.controlContent.turns.map((turn) => turn.id)))],
+      windows
+    );
+    await writeParity(info, [
+      {
+        key: "agent/selected-proof/retention",
+        selectedProof: proof,
+        evidence: {
+          initial,
+          marks: normalizedJson(selectedPayload, seed.aliases),
+          controlReads: normalizedJson(controlScope, seed.aliases),
+          reloads,
+        },
+      },
+    ]);
+    expect(selectedProofPartDifferences(proof)).toEqual([]);
+  });
+});
+
+for (const kind of ["stale-selected", "stale-list"] as const) {
+  // SLOW(>=2s): real marks evict an unread root, then a precomputed response is delivered after newer selected content without reselecting.
+  test(`selected conversation: computed ${kind} response is delivered last`, async ({
+    browser,
+  }, info) => {
+    test.skip(binaryB === undefined, "the selected proof requires the frozen B content oracle");
+    await withSelectedFixture(browser, info, false, async (fixture) => {
+      const { page, context, writer, seed, thread } = fixture;
+      const capture = watchConversationReads(page, thread, seed.aliases);
+      const windows = [await frozenConversationWindow(context, seed.aliases)];
+      const events = await holdConversationEvents(page);
+      const marks = await holdAgentReadMark(page);
+      await openSelected(fixture);
+      await currentStage("selected", fixture);
+      await marks.arrived;
+      const firstMarkedAt = await marks.release();
+      await currentStage("read", fixture);
+      expect((await agentRootWindow(thread.id, "b")).position).toBe(-1);
+      windows.push(await frozenConversationWindow(context, seed.aliases));
+      const messagePath = `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
+      const isWindow = (url: URL) => url.pathname === messagePath && url.search === "";
+      const isSelected = (url: URL) =>
+        url.pathname === messagePath && url.searchParams.get("root") === thread.id;
+      let markedAt = firstMarkedAt;
+      let held: ComputedConversationRead;
+      let old: ConversationStage["authoritative"];
+      let computed: { value: unknown; computedAt: number };
+      if (kind === "stale-selected") {
+        held = await holdComputedConversationRead(page, isSelected);
+        await writeUnrelated(writer, "Refresh the omitted root before computing its old answer.");
+        computed = await held.arrived();
+        old = await readAuthoritativeConversation(context, "alice", thread, seed.aliases, BASE);
+        windows.push(await frozenConversationWindow(context, seed.aliases));
+      } else {
+        await whileObservingResponse(
+          page,
+          (response) => response.request().method() === "GET" && isWindow(new URL(response.url())),
+          () => writeUnrelated(writer, "Prepare a cached window that omits the selected root.")
+        );
+        await currentStage("prepared", fixture);
+        const nextMark = await holdAgentReadMark(page);
+        events.hold();
+        const body = "An unread reply before the computed old list.";
+        await replyToMessageDelivery(thread.id, { attempt: 1, body }, sessionActor(), {
+          followUp: true,
+        });
+        const unread = await readAuthoritativeConversation(
+          context,
+          "alice",
+          thread,
+          seed.aliases,
+          BASE
+        );
+        const reply = unread.turns.find((turn) => turn.body === body);
+        if (reply === undefined) throw new Error("the frozen oracle has no new unread reply");
+        await sql(`update messages set created_at = '2026-01-01T00:11:00Z'
+          where id = ${sqlLiteral(reply.id)}::uuid`);
+        expect((await agentRootWindow(thread.id, "b")).position).toBeGreaterThanOrEqual(50);
+        held = await holdComputedConversationRead(page, isWindow);
+        await expect
+          .poll(() =>
+            events
+              .events()
+              .some(
+                (event) =>
+                  event.type === "message.answered" &&
+                  (event.message === thread.id || event.message === reply.id)
+              )
+          )
+          .toBe(true);
+        windows.push(await frozenConversationWindow(context, seed.aliases));
+        events.release();
+        computed = await held.arrived();
+        old = await readAuthoritativeConversation(context, "alice", thread, seed.aliases, BASE);
+        const nextPayload = (await nextMark.arrived) as { read_replies: string[] };
+        expect(nextPayload.read_replies.map((id) => seed.aliases[id] ?? id).sort()).toEqual(
+          old.turns
+            .filter((turn) => turn.unread)
+            .map((turn) => turn.id)
+            .sort()
+        );
+        markedAt = await nextMark.release();
+        expect((await agentRootWindow(thread.id, "b")).position).toBe(-1);
+        windows.push(await frozenConversationWindow(context, seed.aliases));
+      }
+      const oldRows = Array.isArray(computed.value) ? computed.value : [computed.value];
+      const oldRow = oldRows.find(
+        (row: { message?: { id?: string } }) => row.message?.id === thread.id
+      ) as { unread?: boolean } | undefined;
+      const membership = conversationMembership(computed.value);
+      const returned = returnedConversation(computed.value, thread.id, old, seed.aliases);
+      const changedAt = Date.now();
+      await sql(`update messages set body = '', deleted_at = now(), deleted_by = author
+        where id = ${sqlLiteral(thread.members[7])}::uuid`);
+      await interruptThreads(writer, [thread.id], `selected-proof/${kind}`, info, seed.aliases);
+      if (kind === "stale-selected") {
+        const response = await writer.request.post(messagePath, {
+          headers: {
+            Origin: new URL(baseUrl).origin,
+            "Idempotency-Key": randomUUID(),
+            [processPinHeader]: "a",
+          },
+          data: {
+            body: "The newer selected result arrives before the old answer.",
+            delivery: "aside",
+            in_reply_to: thread.id,
+          },
+        });
+        expect(response.status()).toBe(201);
+      }
+      const current = await readAuthoritativeConversation(
+        context,
+        "alice",
+        thread,
+        seed.aliases,
+        BASE
+      );
+      windows.push(await frozenConversationWindow(context, seed.aliases));
+      const applied = await applyWithoutInteraction(page, thread, seed.aliases, current, changedAt);
+      const draft = "Draft kept through the late computed response.";
+      await keepDraft(page, draft);
+      const before = await conversationInteraction(page);
+      const releasedAt = Date.now();
+      const deliveredAt = await held.release();
+      if (kind === "stale-selected") {
+        events.hold();
+        await sql(`update messages set created_at = now() + interval '1 minute'
+          where id in (${fixture.newer.map(sqlLiteral).join(",")})`);
+        windows.push(await frozenConversationWindow(context, seed.aliases));
+        await writeUnrelated(
+          writer,
+          "Read the same bounded window after the root leaves it again."
+        );
+        await expect
+          .poll(() => events.events().some((event) => event.type === "message.created"))
+          .toBe(true);
+        events.release();
+        await expect.poll(async () => (await agentRootWindow(thread.id, "b")).position).toBe(-1);
+      }
+      await applyWithoutInteraction(page, thread, seed.aliases, current, deliveredAt);
+      const after = await conversationInteraction(page);
+      const finishedAt = Date.now();
+      const observations = await conversationObservations(page);
+      const sent = await sendKeptDraft(fixture, draft, current);
+      const sentState = await readAuthoritativeConversation(
+        context,
+        "alice",
+        thread,
+        seed.aliases,
+        BASE
+      );
+      await applyWithoutInteraction(page, thread, seed.aliases, sentState, finishedAt);
+      windows.push(await frozenConversationWindow(context, seed.aliases));
+      const final = {
+        key: kind,
+        authoritative: current,
+        drawn: (await conversationObservation(page)).drawn,
+      };
+      final.drawn = observations.at(-1)?.drawn ?? final.drawn;
+      const proof: SelectedConversationProof = {
+        kind,
+        reader: "alice",
+        root: seed.aliases[thread.id],
+        stages: [final],
+        scope: await capture.finish(
+          [...new Set([...old.turns.map((turn) => turn.id), ...sent.members])],
+          windows
+        ),
+        stale: {
+          old,
+          current,
+          returned,
+          listRoots: membership.roots.map((id) => seed.aliases[id] ?? id),
+          oldUnread: oldRow?.unread === true,
+          computedAt: computed.computedAt,
+          markedAt,
+          changedAt,
+          appliedAt: applied.at,
+          releasedAt,
+          deliveredAt,
+          finishedAt,
+          before,
+          after,
+          expectedParent: sent.expectedParent,
+          actualParent: sent.actualParent,
+          observations,
+        },
+      };
+      await writeParity(info, [{ key: `agent/selected-proof/${kind}`, selectedProof: proof }]);
+      expect(selectedProofPartDifferences(proof)).toEqual([]);
+    });
   });
 }

@@ -4,12 +4,8 @@ import { writeFile } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import type { LiveServerFrame } from "../web/src/api/types";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
-import type {
-  ConversationStage,
-  Json,
-  ParityRecord,
-} from "./acceptance/inbox-thread-parity-compare";
-import { pollAgentListEvery, setLiveSessions } from "./agents";
+import type { Json, ParityRecord } from "./acceptance/inbox-thread-parity-compare";
+import { setLiveSessions } from "./agents";
 import {
   baseUrl,
   createArtifactComment,
@@ -28,8 +24,6 @@ import {
 } from "./api";
 import { inboxPane, selectRow } from "./inbox-pane";
 import {
-  agentRootWindow,
-  evictAgentRoot,
   focusedThread,
   PARITY_KINDS,
   type ParityThread,
@@ -41,11 +35,9 @@ import {
   openParityThread,
   readAskMenu,
   readThreadSurface,
-  recordConversationStage,
   showReplyBox,
   threadSelector,
   updateDelay,
-  waitForRegistryTitle,
   watchReplyView,
   watchThreadSurface,
   watchUpdate,
@@ -756,141 +748,4 @@ test("a stopped turn withdraws exactly its reported messages live; no-answer and
       },
     },
   ]);
-});
-
-// SLOW(>=2s): fifty newer conversations push the unread root past the conversation read's newest fifty before its real dwell, withdrawal refresh, registry poll and a second reader's open.
-test("an unread agent root outside the newest fifty: read, withdrawal refresh and registry change while selected", async ({
-  page,
-  context,
-}, info) => {
-  await pollAgentListEvery(context, 1_000);
-  const seed = await seedThreadParity(context, baseUrl);
-  const thread = seed.threads.agent;
-  await evictAgentRoot();
-  const conversationWindow = () => agentRootWindow(thread.id);
-  const initial = await conversationWindow();
-  expect(initial.position).toBeGreaterThanOrEqual(50);
-  expect(initial.unread).toBe(true);
-  const withdrawnLive = new Set<string>();
-  page.on("websocket", (socket) => {
-    if (!isLiveSocketUrl(new URL(socket.url()))) return;
-    socket.on("framereceived", ({ payload }) => {
-      const frame = JSON.parse(payload.toString()) as LiveServerFrame;
-      if (frame.type === "event" && frame.event.type === "message.withdrawn") {
-        const withdrawn = frame.event.payload.message_id;
-        if (typeof withdrawn === "string") withdrawnLive.add(withdrawn);
-      }
-    });
-  });
-  const transitions: Json[] = [];
-  const stages: ConversationStage[] = [];
-  const agreement: [string, boolean][] = [];
-  const correct = async (key: string, reader = "alice") => {
-    const { stage, agreed } = await recordConversationStage(
-      key,
-      page,
-      context,
-      reader,
-      thread,
-      seed.aliases
-    );
-    stages.push(stage);
-    agreement.push([key, agreed]);
-  };
-  const record = async (key: string, surface = readThreadSurface(page)) => {
-    await expect(page.locator(`[data-inbox-row="${thread.row}"]`)).toHaveAttribute(
-      "data-inbox-selected",
-      "true"
-    );
-    transitions.push({
-      key,
-      conversationWindow: await conversationWindow(),
-      drawn: await inboxPane(page).locator(threadSelector(thread)).count(),
-      surface: normalizedJson(await surface, seed.aliases),
-    });
-  };
-  const marked = page.waitForResponse(
-    (response) =>
-      response.request().method() === "PUT" &&
-      new URL(response.url()).pathname === `/api/v1/me/agents/${THREAD_SESSION.session_id}/state`
-  );
-  await page.goto("/?assignee=everyone");
-  const first = openParityThread(page, seed, thread);
-  await record("selected", first);
-  await correct("selected");
-  await inboxPane(page)
-    .locator("[data-inbox-thread-turn], [data-reply]")
-    .last()
-    .scrollIntoViewIfNeeded();
-  const mark = await marked;
-  expect(mark.ok()).toBe(true);
-  const marks = normalizedJson(mark.request().postDataJSON(), seed.aliases);
-  expect([...mark.request().postDataJSON().read_replies].sort()).toEqual(
-    thread.members.slice(6).sort()
-  );
-  await record("read");
-  await correct("read");
-  const edited = await context.request.patch(`/api/v1/messages/${thread.id}`, {
-    headers: { Origin: new URL(baseUrl).origin, "Idempotency-Key": randomUUID() },
-    data: { body: "An attempted edit of the selected old conversation." },
-  });
-  expect(edited.status()).toBe(409);
-  const editRefusal = await edited.json();
-  expect(editRefusal.code).toBe("NOT_AN_ISSUE_MESSAGE");
-  await record("edit-refused");
-  await correct("edit-refused");
-  // Direct messages take no delete through the API, so SQL deletes one: only a refresh that reads
-  // the conversation again can show it, which a pane kept from before the refresh cannot.
-  await sql(
-    `update messages set deleted_at = now(), deleted_by = author, body = '' where id = ${sqlLiteral(thread.members[7])}::uuid`
-  );
-  const origin = new URL(baseUrl).origin;
-  const answer = await context.request.post(
-    `/api/v1/agents/${THREAD_SESSION.session_id}/stream/_test/publish?as=interrupt`,
-    {
-      headers: { Origin: origin, "Idempotency-Key": randomUUID() },
-      data: { v: 1, outcome: "stopped", withdrawn: [thread.id] },
-    }
-  );
-  expect(answer.ok()).toBe(true);
-  const stopped = await context.request.post(
-    `/api/v2/agents/${THREAD_SESSION.session_id}/interrupts`,
-    {
-      headers: { Origin: origin, "Idempotency-Key": randomUUID() },
-      data: { turn_id: "parity/old-window" },
-    }
-  );
-  expect(stopped.status()).toBe(200);
-  expect(await stopped.json()).toMatchObject({ outcome: "stopped", withdrawn: [thread.id] });
-  await expect.poll(() => withdrawnLive.has(thread.id)).toBe(true);
-  await record("withdrawn");
-  await correct("withdrawn");
-  const renamed = "Release bot after registry update";
-  const registry = waitForRegistryTitle(page, THREAD_SESSION.session_id, renamed);
-  await setLiveSessions([{ ...THREAD_SESSION, title: renamed }]);
-  await registry;
-  await record("registry-updated");
-  await correct("registry-updated");
-  await signIn(context, "bob");
-  const otherInbox = page.waitForResponse(
-    (response) =>
-      response.request().method() === "GET" &&
-      new URL(response.url()).pathname === "/api/v1/me/replies"
-  );
-  await page.goto(`/?assignee=everyone&item=${encodeURIComponent(thread.row)}`);
-  await (await otherInbox).finished();
-  await correct("other-reader", "bob");
-  await writeParity(info, [
-    {
-      key: "agent/old-window",
-      evidence: { initial, marks, editRefusal: editRefusal.code, refreshed: true, transitions },
-      correction: {
-        kind: "selected-agent-current",
-        reader: "alice",
-        root: seed.aliases[thread.id] ?? thread.id,
-        stages,
-      },
-    },
-  ]);
-  expect(agreement.filter(([, agreed]) => !agreed).map(([key]) => key)).toEqual([]);
 });
