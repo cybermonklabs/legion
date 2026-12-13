@@ -107,13 +107,14 @@ jobs:
           go build ./cmd/dispatch ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
           GOFLAGS='' go build -o /dev/null ./internal/testnats/cmd/calloutd
         working-directory: packages/envoy
+      # Prelink the provisioner too so fixture creation does not compile beside real-clock rows.
       # why: .github/ci-notes/ci-caches.md#the-session-stall-native-builds-and-trimpath
-      - name: Build natsd and the listener the Envoy stacks start
+      - name: Build the Envoy stack binaries
         env:
           # Reuse the untrimmed objects restored by go-envoy.
           GOFLAGS: ''
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
-        run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
+        run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
         working-directory: packages/envoy
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -122,11 +123,10 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
+      # Dispatch-stack targets own PostgreSQL; bun_test_followers still uses this job's service.
+      # LEGION_ENVOY_STACK_BIN names the natsd, fixturebuckets and listener linked above, so the
+      # real-clock suites and role takeover smoke build none of them beside their rows.
       # why: .github/ci-notes/ci-caches.md#the-session-stall-native-builds-and-trimpath
-      # LEGION_ENVOY_STACK_BIN (--test_env) names the directory the step "Build natsd and the
-      # listener the Envoy stacks start" linked the two into, so the four stall suites, the
-      # newer-subject delivery suite, the role topics suite and the smoke start them and build
-      # neither.
       #
       # The four stall suites' guards (envoy-client's NATS stall, the session state rig's,
       # claude-envoy's and pi-envoy's) each follow one rule: six times the worst reading, under the

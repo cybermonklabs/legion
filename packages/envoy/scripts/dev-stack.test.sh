@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/dev-stack.test.sh
 #
-# Checks dev-stack.sh's credential isolation and explicit NATS claim cleanup with local stand-ins.
-# The run owns its signing records and the second box's credential stores. PostgreSQL passwords
+# Checks dev-stack.sh's credential isolation, callout bootstrap and explicit NATS claim cleanup
+# with its shell driver and local stand-ins.
+# Each run owns its signing records and the second box's credential stores. PostgreSQL passwords
 # reach psql through PGPASSWORD, client-secret files stay private, and no broker, listener,
 # Dispatch, env or python3 argument reveals a password or bearer token.
 #
 # The stand-ins report the startup lines the driver needs without opening network sockets.
+# NATS stand-ins share a store and an address lease; the listener starts only after that store is
+# provisioned through the live server's endpoint, and an unretained lease is lost at bootstrap stop.
 set -euo pipefail
 # Give the stack a process group of its own so a failed cleanup can stop its descendants.
 set -m
@@ -273,39 +276,68 @@ ISSUER
 echo "fake broker: environ=$(tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort | tr '\n' ' ')" >&2
 echo "fake broker: cmdline=$(tr '\0' ' ' </proc/$$/cmdline)" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
+if [[ -n "${BROKER_NATS_URLS:-}" ]]; then
+  echo "the NATS auth service is answering" >&2
+fi
 BROKER
       ;;
     natsd)
       cat >"$target" <<'NATSD'
 #!/usr/bin/env bash
+set -euo pipefail
+run="${0%/bin/*}"
 echo "[INF] Starting nats-server" >&2
-# The ports it was given, bound as nats-server binds them: -1 is its own choice, which this stub's
-# PID stands for, and any other port is that port. Its address is one of its own outside
-# 127.0.0.1, as the real natsd claims one when it is given no -a.
-client=$$ host="127.66.$(($$ / 250 % 250 + 1)).$(($$ % 250 + 1))" claim_dir="" claim_for=""
+# PIDs stand for kernel-chosen ports. Each first start claims a non-default loopback host;
+# -a reuses it, but only while its owner's lease survives the bootstrap server stopping.
+client=$$ host="127.66.$(($$ / 250 % 250 + 1)).$(($$ % 250 + 1))"
+owner=$$ explicit=false store="" monitor="" callout=false claim_dir=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    -p) [[ "$2" == -1 ]] || client="$2"; shift 2 ;;
+    -a) host="$2"; explicit=true; shift 2 ;;
     -claim-dir) claim_dir="$2"; shift 2 ;;
-    -claim-for) claim_for="$2"; shift 2 ;;
-    -p)
-      [[ "$2" == -1 ]] || client="$2"
-      shift 2
-      ;;
-    *) shift ;;
+    -claim-for) owner="$2"; shift 2 ;;
+    -store_dir) store="$2"; shift 2 ;;
+    -m) monitor="$2"; [[ "$monitor" != -1 ]] || monitor=$((client + 1)); shift 2 ;;
+    -callout-keys) callout=true; shift 2 ;;
+    *) echo "fake natsd: unexpected argument $1" >&2; exit 2 ;;
   esac
 done
-if [[ -n "$claim_dir" ]]; then
-  mkdir -p -- "$claim_dir"
-  chmod 700 "$claim_dir"
-  printf '%s\n' "$claim_for" >"$claim_dir/$host"
-  # A normal shutdown must still hold its claim until this process exits.
-  trap '[[ -f "$claim_dir/$host" ]] && printf "stopped\n" >"$claim_dir.stopped"' EXIT
+mkdir -p "$store"
+if [[ "$explicit" == true ]]; then
+  [[ -f "$store/claim-owner" && "$host" == "$(<"$store/claim-host")" ]] &&
+    kill -0 "$(<"$store/claim-owner")" 2>/dev/null || {
+      echo "fake natsd: bootstrap address lease was lost to another stack" >&2
+      exit 1
+    }
+else
+  printf '%s\n' "$host" >"$store/claim-host"
+  printf '%s\n' "$owner" >"$store/claim-owner"
+  if [[ -n "$claim_dir" ]]; then
+    mkdir -p -- "$claim_dir"
+    chmod 700 "$claim_dir"
+    printf '%s\n' "$owner" >"$claim_dir/$host"
+    # A normal shutdown must still hold its claim until this process exits.
+    trap '[[ -f "$claim_dir/$host" ]] && printf "stopped\n" >"$claim_dir.stopped"' EXIT
+  fi
 fi
+server_cleanup() {
+  # A lease owned by the bootstrap server dies with it; one owned by the driver survives.
+  if [[ "$(<"$store/claim-owner")" == "$$" ]]; then
+    rm -f "$store/claim-owner"
+  fi
+  rm -f "$run/nats-endpoint" "$run/nats-pid" "$run/nats-open"
+}
+printf '%s\n' "$store" >"$run/nats-store-path"
+printf '%s\n' "$host:$client" >"$run/nats-endpoint"
+printf '%s\n' "$$" >"$run/nats-pid"
+[[ "$callout" == true ]] || touch "$run/nats-open"
+[[ -z "$monitor" ]] || echo "[INF] Starting http monitor on $host:$monitor" >&2
 echo "[INF] Listening for client connections on $host:$client" >&2
 echo "[INF] Server is ready" >&2
 if [[ -n "$claim_dir" ]]; then
   sleeper=""
-  trap '[[ -e "$claim_dir.ignore-term" ]] || { kill "$sleeper" 2>/dev/null; exit 0; }' TERM INT
+  trap '[[ -e "$claim_dir.ignore-term" ]] || { kill "$sleeper" 2>/dev/null; server_cleanup; exit 0; }' TERM INT
   # A forced stop can kill this shell without its trap; any remaining sleep ends within 0.1 s.
   while :; do
     sleep 0.1 &
@@ -318,6 +350,14 @@ NATSD
     listener)
       cat >"$target" <<'LISTENER'
 #!/usr/bin/env bash
+run="${0%/bin/*}"
+store="$(cat "$run/nats-store-path")"
+if [[ ! -f "$store/copied-buckets" ||
+  "${NATS_URLS:-}" != "nats://$(cat "$run/nats-endpoint")" ]] ||
+  ! kill -0 "$(cat "$run/nats-pid")" 2>/dev/null; then
+  echo "fake listener: its NATS has no provisioned copied buckets or is not serving" >&2
+  exit 1
+fi
 printf '{"level":"INFO","msg":"listener API auth: none","nats":"%s"}\n' "${NATS_URLS:-}" >&2
 echo "fake listener: environ=$(tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort | tr '\n' ' ')" >&2
 echo "fake listener: cmdline=$(tr '\0' ' ' </proc/$$/cmdline)" >&2
@@ -345,6 +385,24 @@ CLIENT
       chmod +x "$target"
       continue
       ;;
+    # Provision the live, unauthenticated server's store. The listener consumes this state,
+    # so skipping provisioning or addressing a different endpoint prevents startup.
+    fixturebuckets)
+      cat >"$target" <<'FIXTUREBUCKETS'
+#!/usr/bin/env bash
+set -euo pipefail
+run="${0%/bin/*}"
+if [[ $# != 2 || "$1" != -url || "$2" != "nats://$(cat "$run/nats-endpoint")" ||
+  ! -f "$run/nats-open" ]] || ! kill -0 "$(cat "$run/nats-pid")" 2>/dev/null; then
+  echo "fake fixturebuckets: no unauthenticated NATS at the supplied endpoint" >&2
+  exit 1
+fi
+store="$(cat "$run/nats-store-path")"
+touch "$store/copied-buckets"
+FIXTUREBUCKETS
+      chmod +x "$target"
+      continue
+      ;;
     *)
       echo "fake go: unhandled build target $package" >&2
       exit 1
@@ -353,7 +411,7 @@ CLIENT
   # Stop the stand-in's sleep when the driver stops the server.
   cat >>"$target" <<'IDLE'
 sleeper=""
-trap 'kill "$sleeper" 2>/dev/null; exit 0' TERM INT
+trap 'kill "$sleeper" 2>/dev/null; if declare -F server_cleanup >/dev/null; then server_cleanup; fi; exit 0' TERM INT
 sleep 999999 &
 sleeper=$!
 wait "$sleeper"
@@ -383,6 +441,7 @@ wait_for_ready() {
   local log_file="$1"
   for _ in $(seq 1 150); do
     rig_banner_complete "$log_file" "${DEV_STACK_BANNER[@]}" && return 0
+    kill -0 "$instance_pid" 2>/dev/null || return 1
     sleep 0.1
   done
   return 1
@@ -543,5 +602,23 @@ for shutdown in graceful forced; do
   fi
   printf 'PASS: %s NATS cleanup released only this stack'"'"'s claim and retained the caller'"'"'s directory\n' "$shutdown"
 done
+
+log_callout="${temporary_dir}/callout.log"
+psql_calls_callout="${temporary_dir}/psql-calls-callout"
+argv_callout="${temporary_dir}/argv-callout"
+: >"$argv_callout"
+DEV_STACK_TEST_ARGV_FILE="$argv_callout" run_instance "$log_callout" "$psql_calls_callout" --callout
+assert_instance_ready 'callout startup' "$log_callout" "$psql_calls_callout"
+bootstrap_address="$(sed -n 's/.*Listening for client connections on \([^ ]*\)$/\1/p' "$work_dir/logs/natsd-buckets.log")"
+[[ -n "$bootstrap_address" ]] || fail "callout startup reported no bootstrap address"
+callout_url="$(exported "$log_callout" NATS_URLS)"
+[[ "$callout_url" == "nats://${bootstrap_address%:*}:"* ]] ||
+  fail "callout startup moved from its claimed bootstrap host: $bootstrap_address -> $callout_url"
+[[ "$(exported "$log_callout" DEV_STACK_CALLOUT)" == 1 &&
+  "$(exported "$log_callout" NATS_AUTH)" == broker ]] ||
+  fail "callout startup did not export its authenticated stack"
+printf 'PASS: callout startup provisions the reported address and retains its lease across bootstrap restart\n'
+kill -TERM "$instance_pid"
+wait_for_exit
 
 printf 'ALL PASS: dev-stack.test.sh\n'
