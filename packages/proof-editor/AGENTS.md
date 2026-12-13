@@ -33,5 +33,7 @@ Dispatch's document editor.
   `--phase patches` stops after the patch comparison and leaves the bound uninstalled, for a run against a mutated dependency tree.
   `--keep` leaves the Go inputs on disk.
   It needs `go` on the `PATH`, because it builds pmdoc's test binary to put to Go each document whose reading the bound changes.
-  It needs a network to install the unpatched packages under the oracle directory, unless a tree at the same versions is already there.
+  It needs a network to install unpatched reading dependencies under the oracle directory, unless a tree at the same versions is already there.
+  The installer pins each dependency, including transitive and installed optional or peer dependencies, to the version this workspace resolves.
+  Before comparison, the guard refuses an oracle with any different dependency version, naming the package and both versions.
   It needs `curl` and a network to download the CommonMark examples into `$TMPDIR`, unless an earlier run left them there.

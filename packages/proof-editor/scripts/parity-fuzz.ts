@@ -52,7 +52,16 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { boundBlockNesting } from "../src/block-nesting.js";
 import { directiveContainerSyntax } from "../src/directive-container.js";
-import { locate, packages, patchState, type Tree } from "./parity-oracle.js";
+import {
+  checkVersions,
+  type Dependency,
+  dependencyTree,
+  locate,
+  oracleManifest,
+  packages,
+  patchState,
+  type Tree,
+} from "./parity-oracle.js";
 
 const packageDirectory = join(import.meta.dir, "..");
 const repository = join(packageDirectory, "..", "..");
@@ -86,20 +95,11 @@ function options(): Settings {
 }
 
 /**
- * Installs the unpatched packages under `$TMPDIR`, at the versions the workspace resolves, and
- * answers where they stand. A tree already there at those versions is kept.
+ * Installs the unpatched reading dependencies under `$TMPDIR`, including their transitive
+ * dependencies, at the versions the workspace resolves. A matching installation is kept.
  */
-function installOracle(directory: string, at: Tree): Tree {
-  const dependencies: Record<string, string> = {};
-  for (const name of ["remark-parse", "remark-gfm", ...packages.map((one) => one.name)]) {
-    dependencies[name] = JSON.parse(readFileSync(join(at[name], "package.json"), "utf8")).version;
-  }
-  // The point of this tree: the same versions as the workspace resolves, none of them patched.
-  const manifest = `${JSON.stringify(
-    { name: "proof-editor-parity-oracle", private: true, dependencies, overrides: dependencies },
-    null,
-    2
-  )}\n`;
+function installOracle(directory: string, expected: Record<string, Dependency>): Tree {
+  const manifest = oracleManifest(expected);
   mkdirSync(directory, { recursive: true });
   const manifestPath = join(directory, "package.json");
   const installed = join(directory, "node_modules");
@@ -113,6 +113,7 @@ function installOracle(directory: string, at: Tree): Tree {
     });
     if (install.exitCode !== 0) throw new Error(`bun install in ${directory} failed`);
   }
+  checkVersions(expected, directory);
   return locate(directory);
 }
 
@@ -546,7 +547,7 @@ interface Family {
 
 const settings = options();
 const patchedAt = locate(packageDirectory);
-const oracleAt = installOracle(settings.oracle, patchedAt);
+const oracleAt = installOracle(settings.oracle, dependencyTree(packageDirectory));
 patchState(patchedAt, true);
 patchState(oracleAt, false);
 console.log(`patched: ${dirname(dirname(patchedAt.micromark))}`);
