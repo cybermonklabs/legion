@@ -572,7 +572,12 @@ type loneCRActRoute struct {
 	name, branch, symbol string
 	viaBody, personOnly  bool
 	// actorFirst: the handler resolves the body actor before the act session (asks.go:520, :553).
-	actorFirst     bool
+	actorFirst bool
+	// skipsCompare: an equal PUT returns before actSessionFromBody's session compare
+	// (v2_asks.go:879, :923), so the warning build takes a broker's interior CR there too.
+	skipsCompare bool
+	// approve: the route needs approve, which a broker token holds only as a confirmed box sign-in.
+	approve        bool
 	keyed          bool
 	ordinaryStatus int
 	personEntry    string
@@ -604,9 +609,12 @@ func loneCRActCases(routes []loneCRActRoute) []loneCRFieldCase {
 				row.forms = []string{loneCRFormInterior, loneCRFormLeading, loneCRFormTrailing, loneCRFormOnly, loneCRFormOrdinary}
 				row.refuses = []string{loneCRFormLeading, loneCRFormTrailing, loneCRFormOnly}
 				row.compat = map[string]loneCRCompatAnswer{loneCRFormInterior: mismatch}
-				if route.actorFirst && route.viaBody {
+				switch {
+				case route.actorFirst && route.viaBody:
 					row.refuses = []string{loneCRFormLeading, loneCRFormTrailing}
 					row.compat[loneCRFormOnly] = mismatch
+				case route.skipsCompare:
+					row.refuses, row.compat = loneCRAllFourRefused, nil
 				}
 			case route.actorFirst && route.viaBody:
 				entry, row.code = "", "ACTOR_KIND"
@@ -636,7 +644,11 @@ func loneCRActCases(routes []loneCRActRoute) []loneCRFieldCase {
 				}
 				var request *http.Request
 				if broker {
-					request = rig.caller.presenting(t, method, path, rig.brokerToken, body)
+					token := rig.brokerToken
+					if route.approve {
+						token = rig.approveToken
+					}
+					request = rig.caller.presenting(t, method, path, token, body)
 				} else {
 					request = loneCRJSONRequest(t, method, path, body, "", rig.personal.Token, "")
 				}
@@ -765,8 +777,9 @@ var loneCRRow2Routes = []loneCRActRoute{
 	loneCRMarkRoute("issue", true, func(t *testing.T, rig *loneCRFieldRig) (string, map[string]any) {
 		return rig.newIssue(t, rig.project(t, "BMK"), "").Key, map[string]any{"pinned": true}
 	}),
+	// A broker token may mark only its own session's agent conversation (403 SESSION_SCOPE otherwise).
 	loneCRMarkRoute("agent", false, func(*testing.T, *loneCRFieldRig) (string, map[string]any) {
-		return uuid.NewString(), map[string]any{"pinned": true}
+		return brokerTestSession, map[string]any{"pinned": true}
 	}),
 	loneCRMarkRoute("ask", false, func(t *testing.T, rig *loneCRFieldRig) (string, map[string]any) {
 		key := rig.newIssue(t, rig.project(t, "BMK"), "").Key
@@ -812,24 +825,26 @@ var loneCRRow2Routes = []loneCRActRoute{
 	loneCRAskStateRoute("declined", false),
 	loneCRAskStateRoute("declined", true),
 	{
-		name: "PUT /api/v2/asks/{id}/state an equal answer (no-op compare)", branch: "state:answered/", symbol: "warnLoneCRActSession", viaBody: true, keyed: true,
+		name: "PUT /api/v2/asks/{id}/state an equal answer (no-op compare)", branch: "state:answered/", symbol: "warnLoneCRActSession", viaBody: true, keyed: true, skipsCompare: true,
 		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			ask := loneCRAnsweredAsk(t, rig, false)
 			return http.MethodPut, "/api/v2/asks/" + ask + "/state", loneCRWithActor(map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil}, actor), loneCRUnchangedApartFromKeys
 		},
 	},
 	{
-		name: "PUT /api/v2/asks/{id}/state an equal decline (no-op compare)", branch: "state:declined/", symbol: "warnLoneCRActSession", viaBody: true, keyed: true,
+		name: "PUT /api/v2/asks/{id}/state an equal decline (no-op compare)", branch: "state:declined/", symbol: "warnLoneCRActSession", viaBody: true, keyed: true, skipsCompare: true,
 		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			ask := loneCRAnsweredAsk(t, rig, true)
 			return http.MethodPut, "/api/v2/asks/" + ask + "/state", loneCRWithActor(map[string]any{"state": "declined", "reason": "No view."}, actor), loneCRUnchangedApartFromKeys
 		},
 	},
-	loneCRCredentialStateRoute("approved"),
-	loneCRCredentialStateRoute("denied"),
-	loneCRCredentialStateRoute("dismissed"),
+	// Approving or denying needs approve, and the one session-proving broker token that holds it, a
+	// confirmed box sign-in, is refused those two states (CreatesCredentialStates, approve_policy.go:252).
+	loneCRCredentialStateRoute("approved", true),
+	loneCRCredentialStateRoute("denied", true),
+	loneCRCredentialStateRoute("dismissed", false),
 	{
-		name: "PUT /api/v2/issues/{key}/decisions/{block_id}/state", branch: "state:kept/", symbol: "actingPerson", keyed: true,
+		name: "PUT /api/v2/issues/{key}/decisions/{block_id}/state", branch: "state:kept/", symbol: "actingPerson", keyed: true, approve: true,
 		personEntry: "r02-put-api-v2-issues-key-decisions-block-id-state-q-session-state-kept-person-token", brokerEntry: "r02-put-api-v2-issues-key-decisions-block-id-state-q-session-state-kept-broker-own-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			key := rig.newIssue(t, rig.project(t, "BKP"), "A spec.\n").Key
@@ -929,9 +944,9 @@ func loneCRAskStateRoute(state string, viaBody bool) loneCRActRoute {
 	return route
 }
 
-func loneCRCredentialStateRoute(state string) loneCRActRoute {
+func loneCRCredentialStateRoute(state string, personOnly bool) loneCRActRoute {
 	return loneCRActRoute{
-		name: "PUT /api/v2/credential-requests/{id}/state", branch: "state:" + state + "/", symbol: "actingPerson", keyed: true,
+		name: "PUT /api/v2/credential-requests/{id}/state", branch: "state:" + state + "/", symbol: "actingPerson", keyed: true, personOnly: personOnly,
 		personEntry: "r02-put-api-v2-credential-requests-id-state-q-session-state-" + state + "-person-token",
 		brokerEntry: "r02-put-api-v2-credential-requests-id-state-q-session-state-" + state + "-broker-own-session",
 		prepare: func(*testing.T, *loneCRFieldRig, map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {

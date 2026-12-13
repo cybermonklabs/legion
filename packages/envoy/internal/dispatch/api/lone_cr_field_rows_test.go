@@ -235,13 +235,14 @@ type loneCRFieldRig struct {
 	probes        []loneCRFieldProbe
 	logs          *logBuffer
 
-	brokerRig   *brokerTokenRig
-	controller  *controllerAPIRig
-	broker      *fakeBrokerRig
-	brokerCalls func() int
-	caller      *brokerCaller
-	brokerToken string
-	personal    agentTokenResponse
+	brokerRig    *brokerTokenRig
+	controller   *controllerAPIRig
+	broker       *fakeBrokerRig
+	brokerCalls  func() int
+	caller       *brokerCaller
+	brokerToken  string
+	approveToken string
+	personal     agentTokenResponse
 
 	files         *loneCRRecordingFileStore
 	githubProbe   *loneCRHTTPProbe
@@ -281,8 +282,9 @@ func newLoneCRBrokerFieldRig(t *testing.T, options testServerOptions, probes ...
 	options.documentClock = docClock
 	brokerRig := newBrokerTokenRigOn(t, options)
 	caller := newBrokerCaller(t)
-	const token = "lone-cr-person-broker-token"
+	const token, approveToken = "lone-cr-person-broker-token", "lone-cr-sign-in-approve-token"
 	brokerRig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
+	brokerRig.broker.Says(approveToken, signInApproveAnswer(caller.jkt))
 	personal := mintPersonalToken(t, brokerRig.handler, brokerTestPerson, actingTokenName, nil)
 	return &loneCRFieldRig{
 		handler:       brokerRig.handler,
@@ -294,6 +296,7 @@ func newLoneCRBrokerFieldRig(t *testing.T, options testServerOptions, probes ...
 		brokerRig:     brokerRig,
 		caller:        caller,
 		brokerToken:   token,
+		approveToken:  approveToken,
 		personal:      personal,
 		revisions:     map[string]int{},
 		cachedProj:    map[string]string{},
@@ -552,6 +555,15 @@ func requireLoneCRCompatRefusal(t *testing.T, label string, response *httptest.R
 
 func requireLoneCRLogClean(t *testing.T, label, added, sent string) {
 	t.Helper()
+	// The access log's path field is the request's own escaped path (accesslog.go:787), logged
+	// whatever the answer, so a value sent in the path is checked everywhere but there.
+	var kept []string
+	for _, field := range strings.Fields(added) {
+		if !strings.HasPrefix(field, "path=") {
+			kept = append(kept, field)
+		}
+	}
+	added = strings.Join(kept, " ")
 	if added == "" {
 		return
 	}
