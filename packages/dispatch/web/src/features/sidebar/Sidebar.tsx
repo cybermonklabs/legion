@@ -3,17 +3,11 @@ import { type ReactNode, useContext, useState, useSyncExternalStore } from "reac
 import { Link, useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
-import {
-  meInboxQuery,
-  prioritySummaryQuery,
-  projectsQuery,
-  userAgentStateQuery,
-} from "../../api/queries";
+import { prioritySummaryQuery, projectsQuery, userAgentStateQuery } from "../../api/queries";
 import type { AuthenticatedUser } from "../../api/types";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PinButton } from "../../components/PinButton";
-import { useIsHuman } from "../../hooks/useIsHuman";
 import {
   railAccentText,
   railActiveBg,
@@ -68,7 +62,7 @@ function PinnedAgentRow({
   sessionId: string;
   unread: number;
 }): ReactNode {
-  const name = useAgentText().sessionText(sessionId, undefined);
+  const name = useAgentText(sessionId).sessionText(sessionId, undefined);
   return (
     <li
       aria-current={selected ? "page" : undefined}
@@ -204,10 +198,10 @@ export function Sidebar({
   user: AuthenticatedUser;
 }): ReactNode {
   const location = useLocation();
-  // The reader's own Inbox, the one read's, which the Needs-you count and the Inbox page share: a
-  // person's alone, so an agent's credential reads none.
-  const human = useIsHuman();
-  const inbox = useQuery({ ...meInboxQuery(), enabled: human });
+  // The navigation waits on its own two lists alone. The Inbox number is a sum of count reads,
+  // which the Inbox link reads itself (`RailInboxLink`) and draws once they answer, and no gate
+  // below waits on it: a count read that fails, as one from a server built before it answers
+  // 404, hides no navigation.
   const pinned = useQuery({
     queryKey: ["issues", "pinned"],
     queryFn: () => api.listIssues({ pinned: true }),
@@ -256,7 +250,7 @@ export function Sidebar({
       </button>
     );
 
-  if ((human && inbox.isPending) || pinned.isPending || projects.isPending) {
+  if (pinned.isPending || projects.isPending) {
     return (
       <>
         {hideControl}
@@ -269,7 +263,7 @@ export function Sidebar({
       </>
     );
   }
-  if ((human && inbox.isError) || pinned.isError || projects.isError) {
+  if (pinned.isError || projects.isError) {
     return (
       <>
         {hideControl}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -140,6 +141,13 @@ type QuestionMapMeta struct {
 	// answers as a document no row holds does: no question, and no validator, so neither its
 	// revisions nor its owner reach the reader.
 	Visible bool
+	// Slug and Name are the document's own, and DeletedAt and DeletedBy its deleted mark
+	// (deleted_at, deleted_by, read through model.DeletedPostMark), both nil for a live document,
+	// read in the map's own statement, so a caller that refuses a deleted document
+	// (api.readQuestionMap) sends no statement of its own for it.
+	Slug, Name string
+	DeletedAt  *time.Time
+	DeletedBy  *model.Actor
 	// DocumentRev is the document's revision from question_document_revisions.
 	DocumentRev int64
 	// OwnerIssueKey and OwnerArtifactID name the document's owner: its issue_key when an issue
@@ -186,6 +194,12 @@ func (m QuestionMapMeta) HasPendingCopies() bool {
 	return len(m.pendingCopies) > 0
 }
 
+// deleted reports whether the document's delete marked it, as the API's refusal reads a mark: its
+// time and its actor both set.
+func (m QuestionMapMeta) deleted() bool {
+	return m.DeletedAt != nil && m.DeletedBy != nil
+}
+
 // QuestionMap is the question map of the document doc: each question block id its latest version
 // declares (a `:::ask{#id …}` block outside fenced and indented code, pmdoc.QuestionBlocks) to the
 // reference a `dispatch://` address of its ask makes, as text.Extract reads that address, so a
@@ -215,8 +229,10 @@ func (m QuestionMapMeta) HasPendingCopies() bool {
 //
 // It answers for who. A document who may not see has no question, as one no row holds has none,
 // so not even its block ids are answered, and an ask who may not see is no question of it, nor is
-// a copied ask whose own document who may not see. The asks this transaction has queued are the
-// writer's own, read by the index for no person.
+// a copied ask whose own document who may not see. A document its delete marked answers no
+// question either, whoever reads it, and reads no copied ask: its caller refuses one who may see
+// by the mark (DeletedAt and DeletedBy, which api's artifactDeletedError reads). The asks this
+// transaction has queued are the writer's own, read by the index for no person.
 //
 // cache keeps the parsed blocks of the versions the read meets (DefaultQuestionBlocksCache, or a
 // test's own), and must not be nil.
@@ -253,16 +269,18 @@ func questionMap(ctx context.Context, q store.Queryer, who *model.Actor, doc str
 //     a text with a `#` candidate sends nothing for this read.
 //  2. One statement, from a one-row values list left joined to artifacts, so a document whose
 //     row this write has only queued still gives a row: whether who may see the document, the
-//     owner columns its asks' addresses read, its kept document/owner/project revisions, the
-//     newest non-null-markdown version's number and stamp (with its markdown returned only when
+//     owner columns its asks' addresses read, its name and deleted mark, its kept
+//     document/owner/project revisions, the newest non-null-markdown version's number and stamp
+//     (with its markdown returned only when
 //     (number, stamp) is not among cache's bound pairs, or was bumped by this transaction), as
 //     three arrays the block id, id and issue of every ask on a block of it that who may see, and,
 //     as two arrays, the block id and source ask of every block node of it holding a standing
 //     copied_from tuple.
 //  3. The rules each of those parts answered by, in their order, in Go: a document with no stored
-//     row drops its entries from cache; a reader is answered nothing for a document no row holds or
-//     one it may not see; a stored text is needed where none is queued (cache's snapshot on a hit,
-//     or a parse offered to cache on a miss, QuestionBlocksCache.versionBlocks); a queued block ask
+//     row drops its entries from cache; a reader is answered nothing for a document no row holds,
+//     one it may not see or one its delete marked; a stored text is needed where none is queued
+//     (cache's snapshot on a hit, or a parse offered to cache on a miss,
+//     QuestionBlocksCache.versionBlocks); a queued block ask
 //     wins over the stored ask of its block; a block ask counts only for a block the latest version
 //     declares, and only where the artifacts row exists.
 //  4. Every declared block with no ask of its own that copies one is kept as a pending copy of
@@ -308,8 +326,16 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		cachedNumbers, cachedStamps, cachedByNum = cache.snapshot(cacheKey)
 		numParam := args.param(cachedNumbers)
 		stampParam := args.param(cachedStamps)
+		// A reader is answered nothing for a document it may not see or one its delete marked (the
+		// return after the statement), so the statement sends neither's markdown, which that return
+		// would throw away. The read for no person, the resolver's, still reads a deleted document's
+		// blocks, so there the mark skips nothing.
+		skipped := `not dv.visible`
+		if who != nil {
+			skipped += ` or (a_deletion.deleted_at is not null and a_deletion.deleted_by is not null)`
+		}
 		latestSelect = `v.number, coalesce(vs.stamp, 0)::bigint, coalesce(vs.own, false),
-			case when v.number is null or not dv.visible then null::text
+			case when v.number is null or ` + skipped + ` then null::text
 			     when not coalesce(vs.own, false) and exists (
 			         select 1 from unnest(` + numParam + `::int[], ` + stampParam + `::bigint[]) as cached(number, stamp)
 			         where cached.number = v.number and cached.stamp = coalesce(vs.stamp, 0)
@@ -334,7 +360,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	askVisible := args.andVisible(who, "ask", `k.id::text`)
 	query := `
 		select dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
-		       a.issue_key,
+		       a.issue_key, coalesce(a.name, ''), a_deletion.deleted_at, a_deletion.deleted_by,
 		       ` + documentRevisionSQL(`d.id`) + `,
 		       ` + ownerRevisionSQL(`a.issue_key`, `case when a.issue_key is null then a.id end`) + `,
 		       ` + projectRevisionSQL(`a.project_key`) + `,
@@ -343,6 +369,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		       coalesce(cp.block_ids, '{}'), coalesce(cp.ask_ids, '{}')
 		from (values (` + key + `::uuid)) d (id)
 		left join artifacts a on a.id = d.id
+		left join artifact_deletions a_deletion on a_deletion.artifact_id = a.id
 		cross join lateral (select ` + docVisible + ` as visible) dv` + latestJoin + `
 		cross join lateral (
 			select array_agg(k.block_id order by k.block_id) as block_ids,
@@ -361,7 +388,9 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	var (
 		visible, stored              bool
 		project, docIssueKey         *string
-		slug                         string
+		slug, name                   string
+		deletedAt                    *time.Time
+		deletedBy                    []byte
 		docRev, ownerRev, projectRev int64
 		versionNumber                *int32
 		versionStamp                 int64
@@ -372,7 +401,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		copiedBlockIDs, copiedAskIDs []string
 	)
 	if err := q.QueryRow(ctx, query, args.values...).Scan(
-		&visible, &stored, &project, &slug, &docIssueKey,
+		&visible, &stored, &project, &slug, &docIssueKey, &name, &deletedAt, &deletedBy,
 		&docRev, &ownerRev, &projectRev,
 		&versionNumber, &versionStamp, &versionOwn, &storedMarkdown,
 		&blockIDs, &askIDs, &issueKeys, &copiedBlockIDs, &copiedAskIDs,
@@ -382,10 +411,16 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	meta := QuestionMapMeta{
 		Stored:      stored,
 		Visible:     stored && visible,
+		Slug:        slug,
+		Name:        name,
 		DocumentRev: docRev,
 		OwnerRev:    ownerRev,
 		ProjectRev:  projectRev,
 		document:    doc,
+	}
+	var err error
+	if meta.DeletedAt, meta.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
+		return QuestionMapMeta{}, fmt.Errorf("decode the deleted mark of document %s: %w", doc, err)
 	}
 	if docIssueKey != nil {
 		meta.OwnerIssueKey = *docIssueKey
@@ -398,7 +433,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	if !stored {
 		cache.dropDocument(cacheKey)
 	}
-	if who != nil && (!stored || !visible) {
+	if who != nil && (!stored || !visible || meta.deleted()) {
 		return meta, nil
 	}
 	if !queued {

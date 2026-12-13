@@ -1,9 +1,8 @@
 /**
  * The open asks the Inbox lists. The reader's own come from the one read, `GET /api/v1/me/inbox`,
- * as their Reply and Agent rows do (`useInboxThreadRows`) and as the two numbers the Inbox entry
- * adds up (`useNeedsYouCount`, `useUnreadThreadCount`); every other person's come from the read of
- * the open asks, `GET /api/v1/asks/open`, which the page makes only while its filter shows them or
- * once its assignee control has opened, which counts them beside each person.
+ * as their Reply and Agent rows do (`useInboxThreadRows`); every other person's come from the read
+ * of the open asks, `GET /api/v1/asks/open`, which the page makes only while its filter shows them
+ * or once its assignee control has opened, which counts them beside each person.
  */
 
 import { meInboxAsks } from "@legion/contracts/dispatch-api-constants";
