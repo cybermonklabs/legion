@@ -241,7 +241,7 @@ func readStoredAt(ctx context.Context, reader storedReader, subject string, seq 
 	}
 	stored, err := reader.NextStoredMessage(ctx, ">", seq)
 	if err != nil {
-		return bus.StoredMessage{}, fmt.Errorf("read sequence %d for %s: %w", seq, subject, err)
+		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
 	}
 	if stored.Sequence != seq {
 		return bus.StoredMessage{}, fmt.Errorf("the stream holds nothing at sequence %d, and its next message is at %d", seq, stored.Sequence)

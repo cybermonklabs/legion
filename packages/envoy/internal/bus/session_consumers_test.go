@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/shapetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestReduceFilterSubjects(t *testing.T) {
@@ -2502,7 +2503,7 @@ func loadConsumerListShapes(t *testing.T) consumerListShapes {
 		switch {
 		case strings.HasPrefix(name, sessionConsumerPrefix):
 			shapes.sessionRecord = record
-		case strings.HasPrefix(name, consumernames.ListenerDurablePrefix):
+		case strings.HasPrefix(name, listenerwire.ListenerDurablePrefix):
 			shapes.listenerRecord = record
 		}
 	}
@@ -2560,7 +2561,7 @@ func (s consumerListShapes) session(t *testing.T, i int) listPosition {
 // listener- before s-.
 func (s consumerListShapes) listener(t *testing.T, i int) listPosition {
 	t.Helper()
-	name := ListenerDurable(fmt.Sprintf("machine-%03d", i))
+	name := listenerwire.ListenerDurable(fmt.Sprintf("machine-%03d", i))
 	return listPosition{name: name, record: renamedRecord(t, s.listenerRecord, name, false), recordName: name}
 }
 
