@@ -875,12 +875,12 @@ test("a no-front-matter read keeps the content and original source places", asyn
           { path: [0], from: start, to: start + 3 },
           { path: [1], from: start + 3 + ending.length, to: end },
         ]);
-        expect(
-          content.syntax?.children?.map(({ type, from, to }) => ({ type, from, to }))
-        ).toEqual([
-          { type: "thematicBreak", from: start, to: start + 3 },
-          { type: "heading", from: start + 3 + ending.length, to: end },
-        ]);
+        expect(content.syntax?.children?.map(({ type, from, to }) => ({ type, from, to }))).toEqual(
+          [
+            { type: "thematicBreak", from: start, to: start + 3 },
+            { type: "heading", from: start + 3 + ending.length, to: end },
+          ]
+        );
         const inline = read(true, true);
         expect(inline.doc).toMatchObject({
           type: "doc",

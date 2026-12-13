@@ -483,12 +483,35 @@ func TestNoFrontMatterReadsKeepTheirTreePlacesAndElements(t *testing.T) {
 			}
 			refused := row.mark + strings.Join([]string{"---", "::leaf", "", "---", ""}, row.ending)
 			_, err := readMarkdown(refused, readOptions{at: fromStart, syntax: true})
-			if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "line 2") {
+			var refusal *mdengine.Refusal
+			if !errors.Is(err, ErrSchema) || !errors.As(err, &refusal) || refusal.Line != 2 {
 				t.Errorf("content read: %v, want the line-2 schema refusal", err)
 			}
 			if _, err := readMarkdown(refused, readOptions{frontmatter: true, at: fromStart, syntax: true}); err != nil {
 				t.Errorf("front-matter read: %v, want the leaf line kept in front matter", err)
 			}
 		})
+	}
+}
+
+func TestSharedReadsSeparateFrontMatterPolicy(t *testing.T) {
+	const markdown = "---\nx\n---\n"
+	reads := engineReadsWith(t, freshSharedReads(), func() {
+		for _, frontmatter := range []bool{false, true, false, true} {
+			reading, err := readMarkdown(markdown, readOptions{frontmatter: frontmatter, budget: readBackBudget(), at: fromStart, syntax: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "hr"
+			if frontmatter {
+				want = "frontmatter"
+			}
+			if len(reading.doc.Children) == 0 || reading.doc.Children[0].Type != want {
+				t.Errorf("frontmatter=%t: %+v, want the first block to be %s", frontmatter, reading.doc, want)
+			}
+		}
+	})
+	if reads != 2 {
+		t.Errorf("alternating front-matter reads made %d engine reads, want 2", reads)
 	}
 }
