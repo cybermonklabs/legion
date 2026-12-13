@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testsessionproxy",
+    testonly = True,
+    srcs = [
+        "admin.go",
+        "credentials.go",
+        "instance.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testsessionproxy",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@org_golang_google_api//sqladmin/v1beta4",
+    ],
+)

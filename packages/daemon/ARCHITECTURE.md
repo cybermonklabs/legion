@@ -46,6 +46,9 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - `internal/claim` is a leaf: it imports no other Legion package, so the runtime, the worker stream, the supervisor and the API can all speak about claims without one of them becoming the root of the rest.
 
+- `internal/testsessionproxy` shares local credential, certificate and PostgreSQL peers between `launcher` and `sessionproxy` tests.
+  It imports neither production package, so launcher tests can exercise the built-in connector without a production test hook.
+
 - `internal/stateevent` is below every package that writes a state event: the tests of `internal/record` import `internal/store`, so `internal/store` cannot import `internal/record`, and the shape both use is written once in `internal/stateevent`.
 
 - `internal/supervise` reads no configuration and knows neither the worker stream nor any runtime's implementation: its limits and timeouts are constructor parameters, its connections are `runtime.Conns` and its runtime is `runtime.Runtime`.

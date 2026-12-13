@@ -50,6 +50,7 @@ go_test(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testsessionproxy",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/tlstimeout",
@@ -58,7 +59,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_google_cloud_go_cloudsqlconn//:cloudsqlconn",
         "@org_golang_google_api//googleapi",
-        "@org_golang_google_api//sqladmin/v1beta4",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
