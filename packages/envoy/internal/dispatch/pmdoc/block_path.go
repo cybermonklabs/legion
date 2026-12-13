@@ -300,11 +300,12 @@ func (d ValidDocument) BlockPathIndexAndTableRows() (*BlockPathIndex, map[string
 	if d.doc == nil {
 		return BlockPathIndexAndTableRows(nil)
 	}
-	nodeCount, idCount := countBlockNodes(d.doc)
 	walker := blockPathIndexWalker{
 		index: &BlockPathIndex{
-			nodes: make([]blockPathNode, 0, nodeCount),
-			byID:  make(map[string]int32, idCount),
+			nodes: make([]blockPathNode, 0, countBlockNodes(d.doc)),
+			// Unsized: duplicate ids keep their first block, so the id count would over-allocate a
+			// map whose weight HeapBytes reads from its entries.
+			byID: map[string]int32{},
 		},
 		rows:  map[string][]TableRow{},
 		spans: &tableSpans{budget: maxSpanCells},
@@ -366,20 +367,15 @@ func (idx *BlockPathIndex) HeapBytes(positions map[*TablePosition]struct{}) int6
 	return weight
 }
 
-func countBlockNodes(parent *Node) (nodes, ids int) {
+func countBlockNodes(parent *Node) int {
+	nodes := 0
 	for _, child := range parent.Children {
 		if isInlineNodeType(child.Type) {
 			continue
 		}
-		nodes++
-		if _, hasID := child.Attrs.BlockID.Get(); hasID {
-			ids++
-		}
-		childNodes, childIDs := countBlockNodes(child)
-		nodes += childNodes
-		ids += childIDs
+		nodes += 1 + countBlockNodes(child)
 	}
-	return nodes, ids
+	return nodes
 }
 
 type blockPathIndexWalker struct {
