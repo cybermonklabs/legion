@@ -613,6 +613,14 @@ func (c cursor) heldBy(seq int64) bool {
 	return seq != 0 && c.readHolder != nil && *c.readHolder == seq
 }
 
+// passedRun reports whether message, at stream sequence seq, is of another run than the cursor's at
+// or below its stream position: the fill that set the position passed it, having taken the
+// cursor's own run, so its delivery calls for no read of its own (applyBatch, judgeCrowded). 0, a
+// message with no JetStream metadata, is none.
+func (c cursor) passedRun(message stateMessage, seq int64) bool {
+	return seq > 0 && c.streamSeq != nil && seq <= *c.streamSeq && c.run != nil && message.Run != *c.run
+}
+
 // skippedAbove reports whether a message of the store stateID that the intake acknowledged
 // unapplied past stateMaxWaiting carried a sequence above seq (skippedStateIDs, skippedSeqs).
 func (c cursor) skippedAbove(stateID string, seq int64) bool {
