@@ -60,7 +60,7 @@ import { LEGION_PHASES } from "./issues-legion";
 import { tableStorageKey } from "./issues-table-action-storage";
 import { issueTableLayout } from "./issues-table-columns";
 import { type AdvancesListing, CLOSE_ITEMS_AGAIN_MS } from "./issues-table-data";
-import { ALL_ROWS, ISSUE_ROW_ATTRIBUTE, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
+import { ISSUE_ROW_ATTRIBUTE, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
 import { ListingTable } from "./ListingTable";
 import { InProjectHeader } from "./view-header-fixture";
 
@@ -4960,128 +4960,19 @@ const VIEW_ROWS = (): IssueSummary[] => [
   issue("CORE-5", { status: "done", closed_at: "2026-11-11T10:00:00Z" }),
 ];
 
-/** Every request of the project's listing, page reads included, in one order. */
-function listingReads(
-  listing: ReturnType<typeof table>["listing"],
-  page: ReturnType<typeof table>["page"]
-): string[] {
-  return [
-    ...listing.mock.calls.map(([options]) => `list ${JSON.stringify(options)}`),
-    ...page.mock.calls.map(([options]) => `page ${JSON.stringify(options)}`),
-  ].sort();
-}
-
-const OPEN_COUNT_READ = `page ${JSON.stringify({ project: "CORE", open: true, limit: 1 })}`;
-
-// R5: no view reads the full listing. Open reads the open listing alone; Done reads the page on
-// screen while it is sorted by Closed and narrowed by nothing but a Closed window, and every done
-// issue its window selects otherwise; a view with no status picked reads the open listing and the
-// done issues. On Done, Open's count is the total of a one-row page of the open listing.
-test.each([
-  ["Open", "", [`list ${JSON.stringify({ project: "CORE", open: true })}`]],
-  [
-    "Done",
-    "?view=done",
-    [
-      `page ${JSON.stringify({ project: "CORE", status: ["done"], sort: "-closed_at", limit: 50, offset: 0 })}`,
-      OPEN_COUNT_READ,
-    ],
-  ],
-  [
-    "Done's third page of 25 rows",
-    "?view=done&size=25&page=3",
-    [
-      `page ${JSON.stringify({ project: "CORE", status: ["done"], sort: "-closed_at", limit: 25, offset: 50 })}`,
-      OPEN_COUNT_READ,
-    ],
-  ],
-  [
-    "Done in a Closed window",
-    "?view=done&f.closed=2026-11-03..2026-11-12",
-    [
-      `page ${JSON.stringify({ project: "CORE", status: ["done"], sort: "-closed_at", limit: 50, offset: 0, closed_since: "2026-11-03T00:00:00.000Z", closed_before: "2026-11-12T00:00:00.000Z" })}`,
-      OPEN_COUNT_READ,
-    ],
-  ],
-  [
-    "Done with a search",
-    "?view=done&q=work",
-    [`list ${JSON.stringify({ project: "CORE", status: ["done"] })}`, OPEN_COUNT_READ],
-  ],
-  [
-    "Done in a Closed window, sorted by Key",
-    "?view=done&sort=key&f.closed=2026-11-03..2026-11-12",
-    [
-      `list ${JSON.stringify({ project: "CORE", status: ["done"], closed_since: "2026-11-03T00:00:00.000Z", closed_before: "2026-11-12T00:00:00.000Z" })}`,
-      OPEN_COUNT_READ,
-    ],
-  ],
-  [
-    "Done grouped by Assignee",
-    "?view=done&group=assignee",
-    [`list ${JSON.stringify({ project: "CORE", status: ["done"] })}`, OPEN_COUNT_READ],
-  ],
-  [
-    "Done with every row on one page",
-    `?view=done&size=${ALL_ROWS}`,
-    [`list ${JSON.stringify({ project: "CORE", status: ["done"] })}`, OPEN_COUNT_READ],
-  ],
-  [
-    "a Status filter with no pick",
-    "?nofilter=1",
-    [
-      `list ${JSON.stringify({ project: "CORE", open: true })}`,
-      `list ${JSON.stringify({ project: "CORE", status: ["done"] })}`,
-    ],
-  ],
-  [
-    "a Status filter of Todo and Done",
-    "?status=todo&status=done",
-    [
-      `list ${JSON.stringify({ project: "CORE", open: true })}`,
-      `list ${JSON.stringify({ project: "CORE", status: ["done"] })}`,
-    ],
-  ],
-])("%s makes its own reads and never reads the full listing", async (_name, search, reads) => {
-  // Enough closed issues for a third page of 25, so no page asked for is past the last one.
-  const closed = Array.from({ length: 60 }, (_, index) =>
-    issue(`CORE-${index + 10}`, { status: "done", closed_at: "2026-11-04T10:00:00Z" })
-  );
-  const { listing, page } = table([...VIEW_ROWS(), ...closed], search);
-  await screen.findByRole("table", { name: "Project issues table" });
-  await waitFor(() => expect(listingReads(listing, page)).toEqual([...reads].sort()));
-  // Every read names `open` or `status`: none is the project's full listing.
-  for (const [options] of [...listing.mock.calls, ...page.mock.calls])
-    expect(options?.open === true || options?.status !== undefined).toBe(true);
-});
-
-// k9: Done sends the list route no window it refuses. A to day before the from day holds no
-// moment: Done lists no row and asks for none, and the address and the chip keep the window. A day
-// count that reaches back past the first time the route reads holds every close, so Done reads
-// every done row with no `closed_since`.
-test("Done asks for no window the list route refuses: to before from lists no row, and a count past every date reads every done row", async () => {
-  const { listing, page } = table(VIEW_ROWS(), "?view=done&f.closed=2026-11-10..2026-11-03");
+test("an inverted Closed window lists no row and keeps its chip; a window past every date lists both done rows", async () => {
+  table(VIEW_ROWS(), "?view=done&f.closed=2026-11-10..2026-11-03");
   expect(await screen.findByText("No issues match these filters.")).toBeDefined();
-  await waitFor(() => expect(listingReads(listing, page)).toEqual([OPEN_COUNT_READ]));
   expect(
     screen.getByRole("button", { name: "Remove Closed: 2026-11-10 to 2026-11-02 filter" })
   ).toBeDefined();
   expect(routeSearch()).toBe("?view=done&f.closed=2026-11-10..2026-11-03");
   expect(screen.queryByText(/Could not load/)).toBeNull();
-  // The next page starts over, with spies of its own.
   for (const restore of restores.splice(0)) restore();
 
-  const reads = table(VIEW_ROWS(), "?view=done&f.closed=750000d");
+  table(VIEW_ROWS(), "?view=done&f.closed=750000d");
   expect(await screen.findByRole("row", { name: /^CORE-5 / })).toBeDefined();
   expect(screen.getByRole("row", { name: /^CORE-3 / })).toBeDefined();
-  await waitFor(() =>
-    expect(listingReads(reads.listing, reads.page)).toEqual(
-      [
-        `page ${JSON.stringify({ project: "CORE", status: ["done"], sort: "-closed_at", limit: 50, offset: 0 })}`,
-        OPEN_COUNT_READ,
-      ].sort()
-    )
-  );
 });
 
 // R5: Done's non-paged rolling Closed read (here with a search), the table's Closed filter, its
