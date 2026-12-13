@@ -1,0 +1,88 @@
+{
+  "mergeBase": "5db63392d6bc885353cf42b1ee9e8aabbc9b494f",
+  "entries": [
+    {
+      "id": "DecisionCard",
+      "file": "features/decision-card/DecisionCard.tsx",
+      "route": "/issues/{issueKey}",
+      "rootSelector": "[data-decision-card]",
+      "requiredPlaces": ["issue", "kind", "who", "time", "status"],
+      "expectedWords": [
+        { "place": "issue", "words": "Keep header geometry stable" },
+        { "place": "kind", "words": "Decision" },
+        { "place": "status", "words": "Waiting for review" }
+      ],
+      "orderedFields": [
+        {
+          "place": "issue",
+          "selectors": ["h3"]
+        },
+        {
+          "place": "time",
+          "selectors": ["time"]
+        }
+      ]
+    },
+    {
+      "id": "AnswerRow",
+      "file": "features/answers/AnswersPage.tsx",
+      "route": "/answers",
+      "rootSelector": "main .design-card-header",
+      "requiredPlaces": ["issue", "time", "status"],
+      "expectedWords": [
+        { "place": "issue", "words": "{issueKey}" },
+        { "place": "issue", "words": "Header state geometry issue" }
+      ],
+      "orderedFields": [
+        {
+          "place": "issue",
+          "tokens": ["{issueKey}", "Header state geometry issue"]
+        }
+      ]
+    },
+    {
+      "id": "IssueCard",
+      "file": "features/project/IssueBoard.tsx",
+      "route": "/projects/STAT",
+      "rootSelector": "a[href*='/issues/{issueKey}']",
+      "requiredPlaces": [],
+      "expectedWords": [
+        { "place": "root", "words": "{issueKey}" },
+        { "place": "root", "words": "Header state geometry issue" }
+      ],
+      "orderedFields": [
+        {
+          "place": "root",
+          "tokens": ["{issueKey}", "Header state geometry issue"]
+        }
+      ]
+    },
+    {
+      "id": "BroadcastsPage",
+      "file": "features/agents/BroadcastsPage.tsx",
+      "route": "/agents/broadcasts",
+      "rootSelector": "main .design-row",
+      "requiredPlaces": [],
+      "expectedWords": [
+        { "place": "root", "words": "Broadcast baseline message" }
+      ],
+      "orderedFields": [
+        {
+          "place": "root",
+          "selectors": ["time"]
+        }
+      ]
+    },
+    {
+      "id": "AgentRow",
+      "file": "features/agents/AgentsPage.tsx",
+      "route": "/agents",
+      "rootSelector": "main [data-agent-name]",
+      "requiredPlaces": [],
+      "expectedWords": [
+        { "place": "root", "words": "Header states live agent" }
+      ],
+      "orderedFields": []
+    }
+  ]
+}

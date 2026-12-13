@@ -324,15 +324,18 @@ export function PopoverPopup({
       return;
     }
     const place = () => {
-      if (!closeOnTabExit || typeof sideOffset !== "number") return;
       const element = ownership.anchor();
       if (!(element instanceof HTMLElement) || !element.isConnected) {
-        close("gone");
+        if (closeOnTabExit) close("gone");
         return;
       }
       const at = element.getBoundingClientRect();
       if (at.width === 0 && at.height === 0 && popupElement.getBoundingClientRect().height > 0) {
         close("gone");
+        return;
+      }
+      if (!closeOnTabExit || typeof sideOffset !== "number") return;
+      if (popupElement.scrollHeight + popupElement.offsetHeight - popupElement.clientHeight <= 0) {
         return;
       }
       const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;

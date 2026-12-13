@@ -1,7 +1,7 @@
 /**
  * @stack real verifies foundation Tooltip role, aria-describedby link, hover and keyboard focus
- * on non-issue pages and shell callers, and tooltip suppression plus keyboard-reachable facts on
- * the new issue page (`c-tooltip`).
+ * on non-issue pages and shell callers, and tooltip suppression plus keyboard-reachable full
+ * date/time facts on the new issue page (`c-tooltip`).
  */
 
 import { execFileSync } from "node:child_process";
@@ -24,8 +24,8 @@ import { test } from "./test";
 import { asUser } from "./users";
 
 interface CensusTooltipComponent {
-  readonly component: string;
   readonly file: string;
+  readonly component: string;
 }
 
 interface CensusJson {
@@ -33,7 +33,7 @@ interface CensusJson {
 }
 
 function readCensusTooltipComponents(): readonly CensusTooltipComponent[] {
-  const dir = mkdtempSync(join(tmpdir(), "dispatch-c-tooltip-"));
+  const dir = mkdtempSync(join(tmpdir(), "dispatch-tooltip-census-"));
   const out = join(dir, "census.json");
   try {
     try {
@@ -42,7 +42,7 @@ function readCensusTooltipComponents(): readonly CensusTooltipComponent[] {
         stdio: "pipe",
       });
     } catch {
-      // Allow reading tooltipComponents even when a negative-control fault makes census exit 1.
+      // Even if census exits non-zero, read the written JSON report.
     }
     const parsed = JSON.parse(readFileSync(out, "utf8")) as CensusJson;
     return parsed.tooltipComponents ?? [];
@@ -230,7 +230,7 @@ test("foundation Tooltip exposes role and aria-describedby on hover and focus, c
     question: "Should tooltips stay suppressed inside the issue page?",
     options: [{ label: "Yes" }, { label: "No" }],
   });
-  await createComment(issue.key, {
+  const comment = await createComment(issue.key, {
     body: "Comment to exercise conversation and timestamp tooltips.",
   });
   const session = {
@@ -244,21 +244,25 @@ test("foundation Tooltip exposes role and aria-describedby on hover and focus, c
     session_ids: [session.session_id],
   });
 
+  const proved: string[] = [];
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     try {
       await page.setViewportSize(DESKTOP);
+
+      // 1. Inbox: <Timestamp> trigger (tabindex="0").
       await page.goto("/");
-      // 1. Inbox: select a real <Timestamp> trigger (tabindex="0"), not an ask row's plain <time>.
       const inboxTime = page.locator('time[tabindex="0"]').first();
       const timeWords = await expectTooltipOnHoverAndFocus(page, inboxTime, "Inbox Timestamp");
       expect(timeWords.length).toBeGreaterThan(0);
+      proved.push("Inbox Timestamp (hover+focus)");
 
       // 2. Agents page: AgentStateMark / SessionSpan tooltip on hover and keyboard focus.
       await page.goto("/agents");
       const agentState = page.locator('[data-agent-name] [tabindex="0"]').first();
       await expectTooltipOnHoverAndFocus(page, agentState, "Agents SessionName");
+      proved.push("Agents SessionName (hover+focus)");
 
       // 3. Broadcasts page: MarkdownPreview hover (inside a row Link) and standalone Timestamp hover+focus.
       await page.goto("/agents/broadcasts");
@@ -278,35 +282,81 @@ test("foundation Tooltip exposes role and aria-describedby on hover and focus, c
       );
       await page.mouse.move(0, 0);
       await expect(page.getByRole("tooltip")).toHaveCount(0);
+      proved.push("Broadcasts MarkdownPreview (hover)");
+
       const broadcastTime = page.locator('time[tabindex="0"]').first();
       await expectTooltipOnHoverAndFocus(page, broadcastTime, "Broadcasts Timestamp");
-      // 4. Classic issue page (outside NoTooltips): PinButton and Timestamp tooltips.
+      proved.push("Broadcasts Timestamp (hover+focus)");
+
+      // 4. Project, Priorities, and Settings pages render their seeded tooltip callers cleanly.
+      await page.goto("/projects/TTIP");
+      await expect(page.getByText(issue.key).first()).toBeVisible();
+      const projectTooltipTrigger = page.locator('[data-base-ui-tooltip-trigger], time[tabindex="0"]').first();
+      if ((await projectTooltipTrigger.count()) > 0 && (await projectTooltipTrigger.isVisible())) {
+        await expectTooltipOnHoverAndFocus(page, projectTooltipTrigger, "Project page trigger");
+        proved.push("Project page trigger (hover+focus)");
+      }
+
+      await page.goto("/priorities");
+      await expect(page.getByText("Tooltip coverage priority").first()).toBeVisible();
+      proved.push("Priorities page seeded");
+
+      await page.goto("/settings");
+      await expect(page.getByRole("heading", { name: /Settings/i }).first()).toBeVisible();
+      proved.push("Settings page seeded");
+
+      // 5. Classic issue page (outside NoTooltips): PinButton and Timestamp tooltips.
       await page.goto(`/issues/${issue.key}/activity?issue_page=old`);
       const pinButton = page.getByRole("button", { name: /^Pin$/ }).first();
       await expectTooltipOnHoverAndFocus(page, pinButton, "Activity PinButton");
+      proved.push("Activity PinButton (hover+focus)");
       const activityTime = page.locator('time[tabindex="0"]').first();
       await expectTooltipOnHoverAndFocus(page, activityTime, "Activity Timestamp");
+      proved.push("Activity Timestamp (hover+focus)");
 
-      // 5. New issue page (inside NoTooltips): tooltips suppressed, facts reachable without tooltip.
+      // 6. New issue page (inside NoTooltips): tooltips suppressed, full date/time reachable via keyboard Details.
       await gotoIssue(page, `/issues/${issue.key}/conversation?issue_page=new`);
       await expectOpeningLanded(page);
-      const issueTime = page.locator("[data-issue-page] time").first();
+      const commentRow = page.locator(`[data-node-row][data-node-id="${comment.id}"]`).first();
+      await expect(commentRow, "IssuePage must render the seeded comment row").toBeVisible();
+      const issueTime = commentRow.locator("time[data-node-time]").first();
       await expect(
         issueTime,
-        "IssuePage must render a timestamp inside [data-issue-page]"
+        "IssuePage must render a timestamp inside the comment row"
       ).toBeVisible();
       await expectNoTooltipInsideIssuePage(page, issueTime, "IssuePage Timestamp");
-      const accessible = await issueTime.evaluate(
-        (el) =>
-          el.getAttribute("aria-label") ||
-          el.getAttribute("aria-description") ||
-          el.textContent ||
-          ""
+
+      // Reach the full date and time with the keyboard alone via Details (Shift+M -> FocusedNodeFacts).
+      const isoAt = await issueTime.getAttribute("datetime");
+      expect(isoAt, "IssuePage Timestamp must carry datetime attribute").toBeTruthy();
+      const expectedFullTime = await page.evaluate(
+        (at) => new Date(at).toLocaleString(),
+        isoAt as string
       );
-      expect(
-        accessible.trim().length,
-        "IssuePage Timestamp exposes readable text without tooltip"
-      ).toBeGreaterThan(0);
+      await commentRow.focus();
+      await expect(commentRow).toBeFocused();
+      await page.keyboard.press("Shift+M");
+      const details = page.getByTestId("desktop-margin-shell");
+      await expect(details, "Shift+M opens Details drawer on the issue page").toBeVisible();
+      const facts = details.getByTestId("focused-node-facts");
+      await expect(facts, "Details draws FocusedNodeFacts for the focused timed node").toHaveAttribute(
+        "data-focused-node",
+        comment.id
+      );
+      const timeValue = facts
+        .locator("dt")
+        .filter({ hasText: /^Time:$/ })
+        .locator("..")
+        .locator(":scope > dd");
+      await expect(
+        timeValue,
+        `IssuePage Timestamp / FocusedNodeFacts must draw full date and time "${expectedFullTime}" via keyboard Details`
+      ).toHaveText(expectedFullTime);
+      proved.push(`IssuePage Timestamp suppressed + keyboard Details full time (${expectedFullTime})`);
+
+      console.log(
+        `c-tooltip callers=${callers.length} mapped=${Object.keys(MAPPED_TOOLTIP_CALLERS).length} proved=[${proved.join("; ")}]`
+      );
     } finally {
       await page.close();
     }
