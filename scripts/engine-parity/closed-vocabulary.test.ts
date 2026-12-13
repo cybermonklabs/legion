@@ -12,8 +12,9 @@ import { dataProof } from "./data-proof.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
 import { htmlAfterBreak } from "./html-after-break.ts";
 import { tagAlone } from "./html-paragraph.ts";
-import { listSpacing } from "./list-spacing.ts";
+import { MAIN_REFUSAL_CLASSES, mainRefusals } from "./main-refusals.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
+import { renderingOverLimit, STORE_LIMIT } from "./rendering-limit.ts";
 import { framingOnly, snippetFence } from "./snippet-fence.ts";
 import { tableRowLine } from "./table-row-line.ts";
 import { URL_END_CANDIDATES, URL_END_WRITTEN } from "./url-end-inputs.ts";
@@ -320,48 +321,101 @@ describe("the table-row line class", () => {
   });
 });
 
-describe("the list-spacing class", () => {
-  const guard = {
-    refusal: {
-      message:
-        "schema: an empty list item followed by a blank line inside another list item, where " +
-        "goldmark ends the outer item and the browser editor does not",
-    },
-  };
+describe("main's refusal classes", () => {
   const tree = { tree: paragraph(text("para")) };
+  const typedBlocks = new Set(["callout"]);
 
-  test("a text main's guard refuses is counted with each field's answer at main and the head", () => {
-    expect(
-      listSpacing(
+  test("each class is recognized by main's own refusal, with every caller's answer", () => {
+    for (const { name, words } of MAIN_REFUSAL_CLASSES) {
+      const guard = { refusal: { message: `outside Proof schema: ${words[0]}` } };
+      expect(
+        mainRefusals(
+          {
+            "read:parse": guard,
+            "read:written": { refusal: { message: "another refusal" } },
+            "read:display_latest": tree,
+            "fact:outline": { value: 1 },
+            "read:inline": { unsupported: "not a text" },
+          },
+          {
+            "read:parse": tree,
+            "read:written": tree,
+            "read:display_latest": tree,
+            "fact:outline": { refusal: { message: "refused" } },
+            "read:inline": { unsupported: "not a text" },
+          },
+          typedBlocks
+        )
+      ).toEqual([
+        [name, "fact:outline", "answers", "refuses otherwise"],
+        [name, "read:display_latest", "falls back block by block", "answers"],
+        [name, "read:inline", "no answer", "no answer"],
+        [name, "read:parse", "refuses with the class's words", "answers"],
+        [name, "read:written", "refuses otherwise", "answers"],
+      ]);
+    }
+  });
+
+  test("the head's answer tells a typed block, literal text and refusal reasons apart", () => {
+    const entry = MAIN_REFUSAL_CLASSES.find(({ name }) => name === "malformed-directive");
+    if (!entry) throw Error("the malformed-directive class is missing");
+    const guard = { refusal: { message: `outside Proof schema: ${entry.words[0]}` } };
+    const variants: [object, string][] = [
+      [{ tree: { type: "doc", content: [{ type: "callout" }] } }, "opens a typed block"],
+      [{ tree: paragraph(text(":::callout{#} Body. :::")) }, "answers as literal directive text"],
+      [guard, "refuses with the class's words"],
+      [
+        { refusal: { message: 'typed block "callout" does not declare attribute "title\tkind"' } },
+        "refuses with an undeclared attribute",
+      ],
+      [
         {
-          "read:parse": guard,
-          "read:written": { refusal: { message: "another refusal" } },
-          "read:display_latest": tree,
-          "fact:outline": { value: 1 },
-          "read:inline": { unsupported: "not a text" },
+          refusal: {
+            message: "line 1 opens a block inside 100 blocks; a document nests at most 100 blocks",
+          },
         },
-        {
-          "read:parse": tree,
-          "read:written": tree,
-          "read:display_latest": tree,
-          "fact:outline": { refusal: { message: "refused" } },
-          "read:inline": { unsupported: "not a text" },
-        }
-      )
-    ).toEqual([
-      ["fact:outline", "answers", "refuses"],
-      ["read:display_latest", "falls back block by block", "answers"],
-      ["read:inline", "no answer", "no answer"],
-      ["read:parse", "refuses the shape", "answers"],
-      ["read:written", "refuses otherwise", "answers"],
-    ]);
+        "refuses with the nesting bound",
+      ],
+    ];
+    for (const [answer, label] of variants) {
+      expect(mainRefusals({ "read:parse": guard }, { "read:parse": answer }, typedBlocks)).toEqual([
+        ["malformed-directive", "read:parse", "refuses with the class's words", label],
+      ]);
+    }
+  });
+
+  test("a display answer falls back only where main's whole-document read refused", () => {
+    const guard = { refusal: { message: MAIN_REFUSAL_CLASSES[0]?.words[0] ?? "" } };
+    const result = mainRefusals(
+      { "read:parse": tree, "read:written": guard, "read:display_latest": tree },
+      { "read:parse": tree, "read:written": tree, "read:display_latest": tree },
+      typedBlocks
+    );
+    expect(result.find(([, field]) => field === "read:display_latest")?.[2]).toBe("answers");
   });
 
   test("a text main refuses for another reason, or reads, is not counted", () => {
     expect(
-      listSpacing({ "read:parse": { refusal: { message: "another refusal" } } }, {})
-    ).toBeUndefined();
-    expect(listSpacing({ "read:parse": tree }, { "read:parse": tree })).toBeUndefined();
+      mainRefusals({ "read:parse": { refusal: { message: "another refusal" } } }, {}, typedBlocks)
+    ).toEqual([]);
+    expect(mainRefusals({ "read:parse": tree }, { "read:parse": tree }, typedBlocks)).toEqual([]);
+  });
+});
+
+describe("the rendering over 1 MiB class", () => {
+  const within = "a".repeat(STORE_LIMIT);
+  const over = `${within}a`;
+
+  test("the bound includes 1 MiB and counts rendered UTF-8 bytes, not characters", () => {
+    expect(renderingOverLimit(within, within, over)).toEqual({ base: false, head: true });
+    expect(renderingOverLimit(over, within, over)).toBeUndefined();
+    expect(
+      renderingOverLimit("a", "é".repeat(STORE_LIMIT / 2), "é".repeat(STORE_LIMIT / 2 + 1))
+    ).toEqual({ base: false, head: true });
+  });
+
+  test("a text one side does not render is not compared", () => {
+    expect(renderingOverLimit("a", undefined, over)).toBeUndefined();
   });
 });
 
@@ -427,6 +481,19 @@ describe("the snippet-fence class", () => {
     ).toEqual({ inClass: true, afterHtml: true, hits: 1, framing: 1, other: 0 });
   });
 
+  test("main's scanner pairing the fences otherwise covers the fence lines and misses the code", () => {
+    const mispaired = [
+      { Start: markdown.indexOf("```-->"), End: markdown.indexOf("`y"), Block: true },
+      { Start: markdown.lastIndexOf("```"), End: markdown.length, Block: true },
+    ];
+    expect(snippetFence(markdown, mispaired, [block], [], [])?.inClass).toBe(true);
+  });
+
+  test("a head block that main covers but for whitespace is not in the class", () => {
+    const shorter = { ...block, End: block.End - 1 };
+    expect(snippetFence(markdown, [shorter], [block], [], [])?.inClass).toBe(false);
+  });
+
   test("a block both read, or a text whose facts one side lacks, is not in the class", () => {
     expect(snippetFence(markdown, [block], [block], [], [])).toEqual({
       inClass: false,
@@ -460,7 +527,8 @@ describe("a counts-only report", () => {
     Block: true,
   };
   const fenceTree = paragraph(text("note"));
-  const fenceRecord = (ranges: unknown[], answer: string) => ({
+  // Its rendering stays small at main and passes 1 MiB at the head.
+  const fenceRecord = (ranges: unknown[], answer: string, markdown: string) => ({
     id: fenceID,
     source,
     reads: { parse: { tree: fenceTree } },
@@ -468,6 +536,7 @@ describe("a counts-only report", () => {
       code_ranges: { value: ranges },
       snippet_fence_hits: { value: [{ Line: 6, Answer: answer }] },
     },
+    write: { markdown },
   });
   const source = "production:comment";
   const jsonl = (name: string, values: unknown[]) => {
@@ -599,7 +668,7 @@ describe("a counts-only report", () => {
     replacementRecord,
     listReference,
     proofHtml,
-    fenceRecord([], "`\uE000y\uE001-z` one two three"),
+    fenceRecord([], "`\uE000y\uE001-z` one two three", "note\n"),
   ]);
   const candidate = jsonl("head.jsonl", [
     {
@@ -630,7 +699,7 @@ describe("a counts-only report", () => {
     replacementRecord,
     listCandidate,
     proofHtml,
-    fenceRecord([fenceBlock], "```\n`\uE000y\uE001-z` one two three"),
+    fenceRecord([fenceBlock], "```\n`\uE000y\uE001-z` one two three", "x".repeat(STORE_LIMIT + 1)),
   ]);
   const browser = jsonl("browser.jsonl", [
     { id, source, reads: { parse: { tree: paragraph(text(TEXT)) } } },
@@ -752,17 +821,23 @@ describe("a counts-only report", () => {
     expect(lines.filter((line) => line.endsWith("\trefusal-to-stored-paragraph\t2"))).toEqual([]);
   });
 
-  test("it counts the list-spacing texts with each field's answer at main and the head", () => {
+  test("it counts each main-refusal class, zero included, with each field's answer", () => {
+    expect(lines).toContain("production:comment\tempty-item-blank-line-in-item\t1");
+    expect(lines).toContain("production:comment\tmalformed-directive\t0");
+    expect(lines).toContain(
+      "production:comment\tempty-item-blank-line-in-item\tread:parse\trefuses with the class's words\tanswers\t1"
+    );
+    expect(lines).toContain(
+      "production:comment\tempty-item-blank-line-in-item\tread:display_latest\tfalls back block by block\tanswers\t1"
+    );
+  });
+
+  test("it counts a text whose head rendering alone crosses 1 MiB", () => {
     expect(
       rowUnder(
-        "empty-item-blank-line-in-item: an empty list item followed by a blank line inside " +
-          "another list item"
+        "rendering-over-1mib: stored texts within the 1 MiB bound whose rendering is over it"
       )
-    ).toBe("production:comment\t1");
-    expect(lines).toContain("production:comment\tread:parse\trefuses the shape\tanswers\t1");
-    expect(lines).toContain(
-      "production:comment\tread:display_latest\tfalls back block by block\tanswers\t1"
-    );
+    ).toBe("production:comment\t1\t0\t1\t1");
   });
 
   test("it counts the written data-proof tag and its caller outcomes", () => {

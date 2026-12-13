@@ -24,8 +24,9 @@ import {
   type ReplacementConsequence,
   type TagAlone,
 } from "./html-paragraph.ts";
-import { type HeadAnswer, LIST_SPACING_CLASS, type MainAnswer } from "./list-spacing.ts";
+import { type HeadAnswer, MAIN_REFUSAL_CLASSES, type MainAnswer } from "./main-refusals.ts";
 import { BOUNDARY_MARKS, type BoundaryRange } from "./nel-boundary.ts";
+import { RENDERING_LIMIT_CLASS } from "./rendering-limit.ts";
 import { SNIPPET_FENCE_CLASS, type SnippetFence } from "./snippet-fence.ts";
 import { TABLE_ROW_LINE_CLASS, type TableRowLine } from "./table-row-line.ts";
 
@@ -57,8 +58,10 @@ export interface RecordResult {
   tableRowLine?: TableRowLine;
   /** Written authored, flagged or approved tags, read as inline HTML or as marks. */
   dataProof?: { reading: DataProof; kinds: ("authored" | "flagged" | "approved")[] };
-  /** An empty list item followed by a blank line inside another list item: each field's answer. */
-  listSpacing?: [string, MainAnswer, HeadAnswer][];
+  /** Each class main refuses by its own words: [class, field, main's answer, the head's]. */
+  mainRefusals?: [string, string, MainAnswer, HeadAnswer][];
+  /** A text within the store's 1 MiB bound: whether each revision's rendering is over it. */
+  rendering?: { base: boolean; head: boolean };
   /** A code block main's code reader misses and the head's reads, with its search hits. */
   snippetFence?: SnippetFence;
   blockCuts?: BlockCuts;
@@ -123,8 +126,9 @@ export class Counts {
     Record<DataProof | "texts" | "authored" | "flagged" | "approved", number>
   > = {};
   dataProofOutcomes: Record<string, number> = {};
-  listSpacingTexts: Record<string, number> = {};
-  listSpacingFields: Record<string, number> = {};
+  mainRefusalTexts: Record<string, number> = {};
+  mainRefusalFields: Record<string, number> = {};
+  rendering: Record<string, { texts: number; base: number; head: number; headOnly: number }> = {};
   snippetFence: Record<
     string,
     {
@@ -183,14 +187,27 @@ export class Counts {
       for (const key of Object.keys(result.blockCuts) as (keyof BlockCuts)[])
         row[key] += result.blockCuts[key];
     }
-    // Every class of texts gets a row, so a class that holds none prints zero.
-    if (result.text && !result.operation) this.listSpacingTexts[group] ??= 0;
-    if (result.listSpacing) {
-      this.listSpacingTexts[group] = (this.listSpacingTexts[group] ?? 0) + 1;
-      for (const [field, main, head] of result.listSpacing) {
-        const key = `${group}\t${field}\t${main}\t${head}`;
-        this.listSpacingFields[key] = (this.listSpacingFields[key] ?? 0) + 1;
-      }
+    // Every class of texts gets a row in each refusal class, so a class that holds none prints 0.
+    if (result.text && !result.operation) {
+      for (const { name } of MAIN_REFUSAL_CLASSES) this.mainRefusalTexts[`${group}\t${name}`] ??= 0;
+    }
+    const refusalClasses = new Set<string>();
+    for (const [name, field, main, head] of result.mainRefusals ?? []) {
+      refusalClasses.add(name);
+      const key = `${group}\t${name}\t${field}\t${main}\t${head}`;
+      this.mainRefusalFields[key] = (this.mainRefusalFields[key] ?? 0) + 1;
+    }
+    for (const name of refusalClasses) {
+      this.mainRefusalTexts[`${group}\t${name}`] =
+        (this.mainRefusalTexts[`${group}\t${name}`] ?? 0) + 1;
+    }
+    if (result.rendering) {
+      this.rendering[group] ??= { texts: 0, base: 0, head: 0, headOnly: 0 };
+      const row = this.rendering[group];
+      row.texts++;
+      if (result.rendering.base) row.base++;
+      if (result.rendering.head) row.head++;
+      if (result.rendering.head && !result.rendering.base) row.headOnly++;
     }
     if (result.dataProof) {
       for (const [field, kind] of result.outcomes) {
@@ -332,15 +349,26 @@ export class Counts {
       lines.push("", "input class\tfield\tkind\tdifference\tcount");
       for (const [key, count] of byKey(this.labels)) lines.push(`${key}\t${count}`);
     }
-    if (Object.keys(this.listSpacingTexts).length > 0) {
+    if (Object.keys(this.mainRefusalTexts).length > 0) {
       lines.push(
         "",
-        `${LIST_SPACING_CLASS}: an empty list item followed by a blank line inside another list item`,
-        "input class\ttexts"
+        "main-refusal classes: the texts main refuses, by main's own refusal words",
+        ...MAIN_REFUSAL_CLASSES.map(({ name, heading }) => `${name}: ${heading}`),
+        "input class\tclass\ttexts"
       );
-      for (const [group, texts] of byKey(this.listSpacingTexts)) lines.push(`${group}\t${texts}`);
-      lines.push("", "input class\tfield\tmain\thead\ttexts");
-      for (const [key, texts] of byKey(this.listSpacingFields)) lines.push(`${key}\t${texts}`);
+      for (const [key, texts] of byKey(this.mainRefusalTexts)) lines.push(`${key}\t${texts}`);
+      lines.push("", "input class\tclass\tfield\tmain\thead\ttexts");
+      for (const [key, texts] of byKey(this.mainRefusalFields)) lines.push(`${key}\t${texts}`);
+    }
+    if (Object.keys(this.rendering).length > 0) {
+      lines.push(
+        "",
+        `${RENDERING_LIMIT_CLASS}: stored texts within the 1 MiB bound whose rendering is over it`,
+        "input class\ttexts compared\tmain's rendering over\tthe head's rendering over\tthe head's alone"
+      );
+      for (const [group, row] of byKey(this.rendering)) {
+        lines.push(`${group}\t${row.texts}\t${row.base}\t${row.head}\t${row.headOnly}`);
+      }
     }
     if (Object.keys(this.snippetFence).length > 0) {
       lines.push(

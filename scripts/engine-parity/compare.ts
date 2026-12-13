@@ -42,12 +42,13 @@ import {
 } from "./closed.ts";
 import { Counts, type Kind, type RecordResult } from "./counts.ts";
 import { dataProof } from "./data-proof.ts";
-import { createParityEngine, type JSONNode } from "./engine.ts";
+import { createParityEngine, type JSONNode, readBlockSchema } from "./engine.ts";
 import { htmlAfterBreak, htmlBlockLine } from "./html-after-break.ts";
 import { holdsStandaloneBR, type ReplacementConsequence, tagAlone } from "./html-paragraph.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
-import { type FieldAnswer, listSpacing } from "./list-spacing.ts";
+import { type FieldAnswer, mainRefusals } from "./main-refusals.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
+import { renderingOverLimit } from "./rendering-limit.ts";
 import { serve } from "./serve.ts";
 import { snippetFence } from "./snippet-fence.ts";
 import { tableRowLine } from "./table-row-line.ts";
@@ -90,6 +91,19 @@ const stage = values.stage === "2" ? 2 : 1;
 const countsOnly = values["counts-only"];
 const { schema } = await createParityEngine(values.root, "headless");
 const vocabulary = vocabularyOf(schema);
+const blockSchema = readBlockSchema(values.root as string);
+const typedBlocks = new Set<string>(
+  blockSchema !== null &&
+    typeof blockSchema === "object" &&
+    "types" in blockSchema &&
+    Array.isArray(blockSchema.types)
+    ? blockSchema.types.flatMap((type: unknown) =>
+        type !== null && typeof type === "object" && "name" in type && typeof type.name === "string"
+          ? [type.name]
+          : []
+      )
+    : []
+);
 const replacementReference = values["replacement-reference"]
   ? records<EditRecord>(values["replacement-reference"]).next().value
   : undefined;
@@ -1094,8 +1108,14 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
         }
         return answers;
       };
-      const spacing = listSpacing(fieldsOf(reference), fieldsOf(candidate));
-      if (spacing) result.listSpacing = spacing;
+      const refusals = mainRefusals(fieldsOf(reference), fieldsOf(candidate), typedBlocks);
+      if (refusals.length > 0) result.mainRefusals = refusals;
+      const rendering = renderingOverLimit(
+        input.md,
+        reference.write?.markdown,
+        candidate.write?.markdown
+      );
+      if (rendering) result.rendering = rendering;
       const fence = snippetFence(
         input.md,
         reference.facts?.code_ranges?.value,
