@@ -301,6 +301,11 @@ func recordedDrillReads(t *testing.T) mergebotgithub.Reads {
 	} else if err != nil {
 		t.Fatal(err)
 	}
+	return recordedDrillReadsAt(t, dir)
+}
+
+func recordedDrillReadsAt(t *testing.T, dir string) mergebotgithub.Reads {
+	t.Helper()
 	read := func(name string) []byte {
 		t.Helper()
 		data, err := os.ReadFile(filepath.Join(dir, name))
@@ -336,7 +341,10 @@ func recordedDrillReads(t *testing.T) mergebotgithub.Reads {
 		case r.URL.Path == "/repos/"+repo+"/actions/runs/100/artifacts":
 			_, _ = w.Write(artifacts)
 		case archives[r.URL.Path] != nil:
-			_, _ = w.Write(archives[r.URL.Path])
+			w.Header().Set("Location", "http://"+r.Host+"/storage"+r.URL.Path)
+			w.WriteHeader(http.StatusFound)
+		case strings.HasPrefix(r.URL.Path, "/storage/") && archives[strings.TrimPrefix(r.URL.Path, "/storage")] != nil:
+			_, _ = w.Write(archives[strings.TrimPrefix(r.URL.Path, "/storage")])
 		default:
 			t.Errorf("unexpected drill read %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -396,5 +404,33 @@ func TestExecutedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 	}
 	if spawns == 0 {
 		t.Fatal("recorded drill has no execution spawns")
+	}
+}
+
+func TestRecordedDrillReplayUsesArtifactRedirects(t *testing.T) {
+	dir := t.TempDir()
+	failed := stagingZip(t, "failed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/x.go"]}]}`))
+	executed := stagingZip(t, "executed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"`+strings.Repeat("a", 64)+`","cache_hit":false}]}]}`))
+	jobs := []byte(`{"total_count":1,"jobs":[{"name":"test-arm64 (1)","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/501","status":"completed","conclusion":"failure","steps":[{"name":"Judge this leg","status":"completed","conclusion":"failure"}]}]}`)
+	artifacts, err := json.Marshal(map[string]any{"total_count": 2, "artifacts": []any{
+		map[string]any{"id": 1, "name": "bazel-failed-501", "size_in_bytes": len(failed), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(failed))},
+		map[string]any{"id": 2, "name": "bazel-executed-501", "size_in_bytes": len(executed), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(executed))},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"jobs.json": jobs, "artifacts.json": artifacts, "failed.zip": failed, "executed.zip": executed} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := recordedDrillReadsAt(t, dir).ForStaging(nil)
+	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1})
+	if err != nil || len(failures.Jobs) != 1 || len(failures.Jobs[0].TargetsFile) == 0 {
+		t.Fatalf("failed-target replay = %+v, %v", failures, err)
+	}
+	targets, err := reads.ExecutedTargets(t.Context(), repo, 100)
+	if err != nil || len(targets) != 1 || len(targets[0].Spawns) != 1 {
+		t.Fatalf("executed-target replay = %+v, %v", targets, err)
 	}
 }
