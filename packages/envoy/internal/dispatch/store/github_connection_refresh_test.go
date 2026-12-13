@@ -209,11 +209,12 @@ func TestAnUnlinkDefeatsAHeldRefresh(t *testing.T) {
 func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	t.Parallel()
 	fault := commitfault.New()
+	const write = "token_generation = token_generation + 1"
 	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
 		config.ConnConfig.DialFunc = fault.Wrap(nil)
 		config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
+		config.ConnConfig.Tracer = heldCallWatch{}
 	})
-	const write = "token_generation = token_generation + 1"
 	const rotated = "rotated_access_not_a_secret"
 	connections := NewGitHubConnections(database.Pool, testSigningKey)
 	principal := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
@@ -290,20 +291,16 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 		refreshing, c := expiredConnection(t, database)
 		provider := &heldProvider{answer: rotatedPair}
 		answered := make(chan error, 1)
+		ctx, call := heldCallContext(WithTransactionTracking(t.Context()))
 		fault.Arm(commitfault.Held, write)
 		go func() {
-			_, err := refreshing.Refresh(WithTransactionTracking(t.Context()), c, provider)
+			_, err := refreshing.Refresh(ctx, c, provider)
 			answered <- err
 		}()
 		held := testwait.Receive(t, "the refresh's held commit", fault.Held)
 		// The held commit's transaction locks alice's row until it ends: the refresh's next statement
-		// on that row waits for it, whatever that statement is.
-		testwait.Eventually(t, "a statement of the refresh to wait on the row its held commit locks, or the refresh to answer", func() bool {
-			var waiting int
-			err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
-				where datname = current_database() and wait_event_type = 'Lock' and query like '%github_connections%'`).Scan(&waiting)
-			return len(answered) != 0 || err == nil && waiting == 1
-		})
+		// on that row queues behind it.
+		call.awaitQueuedBehindItsCommit(t, database, answered)
 		select {
 		case err := <-answered:
 			_ = held.Release()
