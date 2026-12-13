@@ -65,6 +65,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
           surface="conversation-handoff-body"
           tableKey={`handoff:${handoffId}`}
           tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
+          wholeText
         />
       </div>
     );
@@ -81,6 +82,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
                 surface="conversation-handoff-body"
                 tableKey={`handoff:${handoffId}:${path}`}
                 tree={trees !== undefined && Object.hasOwn(trees, path) ? trees[path] : undefined}
+                wholeText
               />
             ) : shape === "json" ? (
               // The session's data, as the JSON it is: the reading list's

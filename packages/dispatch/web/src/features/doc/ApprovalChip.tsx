@@ -251,6 +251,7 @@ function ReviewsDialog({
                         // tables' views apart from the others'.
                         tableKey={`review:${review.id}`}
                         tree={review.reason_tree}
+                        wholeText
                       />
                     </div>
                   )}

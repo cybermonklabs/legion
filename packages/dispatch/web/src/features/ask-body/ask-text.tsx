@@ -46,10 +46,11 @@ export interface AskText {
 export type AskTextRenderer = (text: AskText) => ReactNode;
 
 /** The renderer of today's surfaces and the Inbox: `MarkdownBody`, handed each text's fields as
- *  they are, so it is drawn with the props `main` draws that text with. Each row is a mount of
- *  its own, which is how the reading list's unit test ties it to this file
- *  (`features/refs/surface-lists.test.ts`). The ask's texts are several bodies of one record, so
- *  each is keyed apart by its surface and its place (`AskText.place`). */
+ *  they are, so it is drawn with the props `main` draws that text with. Each text of an ask is a
+ *  whole stored text (`MarkdownBody`'s `wholeText`). Each row is a mount of its own, which is how
+ *  the reading list's unit test ties it to this file (`features/refs/surface-lists.test.ts`). The
+ *  ask's texts are several bodies of one record, so each is keyed apart by its surface and its
+ *  place (`AskText.place`). */
 export const markdownText: AskTextRenderer = ({ place, ...fields }) => {
   const { source, surface } = fields;
   const text = {
@@ -61,19 +62,19 @@ export const markdownText: AskTextRenderer = ({ place, ...fields }) => {
   };
   switch (text.surface) {
     case "answered-ask":
-      return <MarkdownBody {...text} surface="answered-ask" />;
+      return <MarkdownBody {...text} surface="answered-ask" wholeText />;
     case "ask-answer-history":
-      return <MarkdownBody {...text} surface="ask-answer-history" />;
+      return <MarkdownBody {...text} surface="ask-answer-history" wholeText />;
     case "ask-card-question":
-      return <MarkdownBody {...text} surface="ask-card-question" />;
+      return <MarkdownBody {...text} surface="ask-card-question" wholeText />;
     case "ask-edit-history":
-      return <MarkdownBody {...text} surface="ask-edit-history" />;
+      return <MarkdownBody {...text} surface="ask-edit-history" wholeText />;
     case "ask-option-text":
-      return <MarkdownBody {...text} surface="ask-option-text" />;
+      return <MarkdownBody {...text} surface="ask-option-text" wholeText />;
     case "earlier-chosen-option":
-      return <MarkdownBody {...text} surface="earlier-chosen-option" />;
+      return <MarkdownBody {...text} surface="earlier-chosen-option" wholeText />;
     case "resolved-ask":
-      return <MarkdownBody {...text} surface="resolved-ask" />;
+      return <MarkdownBody {...text} surface="resolved-ask" wholeText />;
   }
 };
 

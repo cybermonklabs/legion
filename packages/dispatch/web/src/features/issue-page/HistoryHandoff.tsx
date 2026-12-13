@@ -267,6 +267,7 @@ function HandoffFields({
           surface="issue-page-history-handoff-body"
           tableKey={`handoff:${handoffId}`}
           tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
+          wholeText
         />
       </div>
     );
@@ -306,6 +307,7 @@ function HandoffFields({
                     tree={
                       trees !== undefined && Object.hasOwn(trees, path) ? trees[path] : undefined
                     }
+                    wholeText
                   />
                 </div>
               ) : row.shape === "json" ? (

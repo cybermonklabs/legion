@@ -213,6 +213,7 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
       softBreaks="line"
       surface="agent-turn-text"
       tableKey={usePartTableKey()}
+      wholeText
     />
   );
 };
@@ -228,6 +229,7 @@ const Reasoning: ReasoningMessagePartComponent = ({ text }) => {
         softBreaks="line"
         surface="agent-turn-reasoning"
         tableKey={usePartTableKey()}
+        wholeText
       />
     </div>
   );
