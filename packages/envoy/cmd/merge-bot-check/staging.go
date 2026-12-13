@@ -233,6 +233,10 @@ func checkStaging(r *stagingRecord, o options) result {
 	}
 	for name, legs := range selection.Legs {
 		for leg, selectedLeg := range legs {
+			if selectedLeg.Labels == nil {
+				out.unread("leg %s labels are unreadable", legJob(name, leg))
+				continue
+			}
 			if len(selectedLeg.Labels) == 0 {
 				continue
 			}
