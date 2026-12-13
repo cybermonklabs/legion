@@ -265,6 +265,7 @@ class ParserControls(unittest.TestCase):
     def test_original_stopped_objects_are_preserved_without_publishing_config(self):
         p = supervisor.Prototype.__new__(supervisor.Prototype)
         p.baseline_docker_interfaces = None
+        p.before, p.object_snapshots = None, {}
         row = canary()
         row["State"] = {"Status": "exited", "Running": False, "Restarting": False}
         row["HostConfig"]["RestartPolicy"] = {"Name": "no"}
@@ -1328,6 +1329,61 @@ class PIDControls(unittest.TestCase):
         self.assertEqual(done.stdout, b"")
 
 
+    def test_namespace_observation_uses_real_pidfd_without_changing_process_receipts(self):
+        reader, writer = os.pipe()
+        child = None
+        held = None
+        try:
+            child = subprocess.Popen([sys.executable, "-c", "import os,sys; os.read(int(sys.argv[1]),1)", str(reader)],
+                                     pass_fds=(reader,), stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            held = protocol.HeldProcess(child.pid)
+            self.assertEqual(set(held.identity), {"pid", "parent", "start_ticks", "netns"})
+            observed = protocol.process_namespaces(held)
+            for kind in ("mnt", "net"):
+                info = Path("/proc/self/ns/" + kind).stat()
+                self.assertEqual(observed[kind], (info.st_dev, info.st_ino))
+            held.identity["start_ticks"] += 1
+            with self.assertRaisesRegex(protocol.Unsupported, "^process-incarnation-changed$"):
+                protocol.process_namespaces(held)
+        finally:
+            os.close(reader)
+            os.close(writer)
+            if child is not None:
+                child.wait(timeout=5)
+            if held is not None:
+                held.close()
+
+    def test_namespace_observation_rejects_an_incarnation_changed_during_the_read(self):
+        identity = {"pid": 22, "parent": 10, "start_ticks": 100, "netns": 44}
+        held = mock.Mock(identity=identity, fd=8)
+        with mock.patch.object(protocol, "live", return_value=True), \
+                mock.patch.object(protocol, "process", side_effect=[identity, identity | {"start_ticks": 101}]), \
+                mock.patch.object(protocol.os, "open", return_value=9), \
+                mock.patch.object(protocol.os, "fstat", return_value=mock.Mock(st_dev=1, st_ino=44)), \
+                mock.patch.object(Path, "stat", return_value=mock.Mock(st_dev=1, st_ino=44)), \
+                mock.patch.object(protocol.os, "close") as close:
+            with self.assertRaisesRegex(protocol.Unsupported, "^process-incarnation-changed$"):
+                protocol.process_namespaces(held)
+        self.assertEqual(close.call_args_list, [mock.call(9), mock.call(9)])
+
+    def test_missing_exited_and_changed_namespace_observations_refuse(self):
+        identity = {"pid": 22, "parent": 10, "start_ticks": 100, "netns": 44}
+        held = mock.Mock(identity=identity, fd=8)
+        for change in ("missing", "exited", "incarnation", "namespace"):
+            with self.subTest(change=change):
+                with mock.patch.object(protocol, "live", return_value=change != "exited"), \
+                        mock.patch.object(protocol, "process", return_value=
+                                          identity | ({"start_ticks": 101} if change == "incarnation" else {})), \
+                        mock.patch.object(protocol.os, "open", side_effect=
+                                          FileNotFoundError() if change == "missing" else None, return_value=9), \
+                        mock.patch.object(protocol.os, "fstat", return_value=mock.Mock(st_dev=1, st_ino=44)), \
+                        mock.patch.object(Path, "stat", return_value=mock.Mock(st_dev=1, st_ino=45)), \
+                        mock.patch.object(protocol.os, "close"):
+                    with self.assertRaises((OSError, protocol.Unsupported)):
+                        protocol.process_namespaces(held)
+
+
 class ConfiguredInputControls(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR"))
@@ -1584,6 +1640,7 @@ def native_service_properties(fragment, dropins=(), environment_files=()):
         "Slice": variant("s", "system.slice"),
         "Delegate": variant("b", True),
         "PrivateNetwork": variant("b", False),
+        "PrivateMounts": variant("b", False),
         "NetworkNamespacePath": variant("s", ""),
         "MainPID": variant("u", 100),
     }
@@ -1636,6 +1693,7 @@ class ServiceConfigurationControls(unittest.TestCase):
         p.report, p.events, p.out = {"phase": "service-transition"}, [], None
         p.dropins, p.created_dirs = [], []
         p.directory, p.host_ns = self.directory, 1
+        p.host_mount, p.object_snapshots = (77, 88), {}
         p.save = lambda: None
         p.fact = lambda kind, **fields: p.events.append({"kind": kind, **fields})
         p.runner = lambda: []
@@ -1685,6 +1743,8 @@ class ServiceConfigurationControls(unittest.TestCase):
                     [["/private", ["x", 1], False, 0, 0, 0, 0, 1, 1, 0]]}),
                 ("Service", "MainPID", {"type": "u", "data": True}),
                 ("Service", "PrivateNetwork", {"type": "b", "data": "no"}),
+                ("Service", "PrivateMounts", None),
+                ("Service", "PrivateMounts", {"type": "s", "data": "no"}),
                 ("Service", "EnvironmentFiles", {"type": "a(sb)", "data": [["/private", 1]]})):
             with self.subTest(interface=interface, property=key):
                 unit, service = copy.deepcopy((self.unit, self.service))
@@ -1723,7 +1783,7 @@ class ServiceConfigurationControls(unittest.TestCase):
             "FragmentPath": str(self.dropin), "DropInPaths": [],
             "JoinsNamespaceOf": ["private.service"], "Environment": ["PRIVATE_SETTING=changed"],
             "EnvironmentFiles": [], "User": "private-user", "Group": "private-group", "Slice": "private.slice",
-            "Delegate": False, "PrivateNetwork": True, "NetworkNamespacePath": "/private/namespace",
+            "Delegate": False, "PrivateNetwork": True, "PrivateMounts": True, "NetworkNamespacePath": "/private/namespace",
         }
         for name in ("ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload"):
             commands = copy.deepcopy(self.service[name]["data"])
@@ -1815,12 +1875,13 @@ class ServiceConfigurationControls(unittest.TestCase):
         directory = self.directory / "docker.service.d"
         directory.mkdir()
         path = directory / "90-owned.conf"
-        body = ("[Service]\nNetworkNamespacePath=" + self.p.netpath + "\n").encode()
+        body = ("[Service]\nNetworkNamespacePath=" + self.p.netpath + "\nPrivateMounts=no\n").encode()
         path.write_bytes(body)
         identity = path.lstat()
         self.p.dropins = [(path, identity, protocol.hashed(body))]
         self.unit["DropInPaths"]["data"].append(str(path))
         self.service["NetworkNamespacePath"]["data"] = self.p.netpath
+        self.service["PrivateMounts"]["data"] = False
         after = self.project()
         after["identity"]["netns"] = self.p.namespace
         return path, body, after
@@ -1856,6 +1917,59 @@ class ServiceConfigurationControls(unittest.TestCase):
                     self.p.namespace = old_namespace
                     after = self.project()
                     after["identity"]["netns"] = self.p.namespace
+
+    def test_private_mounts_owned_delta_restores_the_original_true_value(self):
+        self.service["PrivateMounts"]["data"] = True
+        self.p.before["services"]["docker.service"] = self.project()
+        path, body, after = self.own_override()
+        with mock.patch.object(supervisor, "live", return_value=True), \
+                mock.patch.object(supervisor.os, "geteuid", return_value=path.stat().st_uid):
+            self.assertTrue(self.compare(after, confined=True))
+            leaf, = [row for row in self.p.report["service_comparisons"][-1]["fixed_leaves"]
+                     if row["property"] == "PrivateMounts" and row["scope"] == "property"]
+            self.assertEqual((leaf["before_sha256"], leaf["expected_sha256"]),
+                             (protocol.hashed(True), protocol.hashed(False)))
+            self.assertTrue(leaf["expected_delta"])
+            for invalid_body in (body.replace(b"PrivateMounts=no\n", b""),
+                                 body.replace(b"PrivateMounts=no", b"PrivateMounts=yes"),
+                                 body + b"PrivateNetwork=no\n"):
+                path.write_bytes(invalid_body)
+                self.p.dropins = [(path, path.lstat(), protocol.hashed(invalid_body))]
+                self.assertFalse(self.compare(self.project(), confined=True))
+        self.unit["DropInPaths"]["data"].remove(str(path))
+        self.service["NetworkNamespacePath"]["data"] = ""
+        self.assertFalse(self.compare(self.project()))
+        self.service["PrivateMounts"]["data"] = True
+        self.assertTrue(self.compare(self.project()))
+
+    def test_confined_service_namespace_guards_publish_only_boolean_equalities(self):
+        self.p.namespace, self.p.netpath = 44, "/proc/900/ns/net"
+        self.service["NetworkNamespacePath"]["data"] = self.p.netpath
+        identity = {"pid": 100, "parent": 1, "start_ticks": 10, "netns": 44}
+        held = mock.Mock(identity=identity)
+        readlink = os.readlink
+        for name, executable in (("docker.service", "dockerd"), ("containerd.service", "containerd")):
+            for mount, network in (((77, 88), 44), ((78, 88), 44), ((77, 89), 44), ((77, 88), 45)):
+                with self.subTest(service=name, mount=mount, network=network):
+                    unit = systemd.decode_properties(self.unit, self.service)
+                    with mock.patch.object(supervisor, "HeldProcess", return_value=held), \
+                            mock.patch.object(supervisor.os, "readlink", side_effect=lambda path, **options:
+                                "/private/" + executable if str(path) == "/proc/100/exe" else readlink(path, **options)), \
+                            mock.patch.object(supervisor, "file_hash", return_value=("exe", 1)), \
+                            mock.patch.object(Path, "read_bytes", return_value=b"private-argv\0"), \
+                            mock.patch.object(supervisor, "process", return_value=identity), \
+                            mock.patch.object(supervisor, "process_namespaces", return_value={"mnt": mount, "net": (9, network)}):
+                        if mount == self.p.host_mount and network == self.p.namespace:
+                            self.p.service_snapshot(name, unit, confined=True)
+                        else:
+                            with self.assertRaisesRegex(protocol.Unsupported, "^existing-engine-namespace-mismatch$"):
+                                self.p.service_snapshot(name, unit, confined=True)
+                    witness = self.p.events[-1]
+                    self.assertEqual(set(witness), {"kind", "service", "confined",
+                                                   "runner_mount_equal", "expected_network_equal"})
+                    self.assertIs(witness["runner_mount_equal"], mount == self.p.host_mount)
+                    self.assertIs(witness["expected_network_equal"], network == self.p.namespace)
+                    self.assertNotIn("private-", json.dumps(witness))
 
     def test_unknown_values_and_private_paths_never_enter_service_leaves(self):
         self.unit["PrivateFutureProperty"] = {"type": "s", "data": "/private/unknown-value"}
@@ -1968,6 +2082,7 @@ class ServiceConfigurationControls(unittest.TestCase):
                             if str(path) == "/proc/100/exe" else readlink(path, **options)), \
                         mock.patch.object(supervisor, "file_hash", return_value=("exe", 1)), \
                         mock.patch.object(Path, "read_bytes", return_value=b"dockerd\0"), \
+                        mock.patch.object(supervisor, "process_namespaces", return_value={"mnt": (77, 88), "net": (9, 1)}), \
                         mock.patch.object(supervisor, "process", return_value=
                                           identity | ({"start_ticks": 11} if change == "incarnation" else {})):
                     with self.assertRaisesRegex(protocol.Unsupported, "^" + code + "$"):
@@ -2210,7 +2325,7 @@ class ServiceConfigurationControls(unittest.TestCase):
             "FragmentPath": str(self.dropin), "DropInPaths": self.unit["DropInPaths"]["data"][1:],
             "JoinsNamespaceOf": ["private.service"], "Environment": ["PRIVATE_SETTING=changed"],
             "EnvironmentFiles": [], "User": "private-user", "Group": "private-group", "Slice": "private.slice",
-            "Delegate": False, "PrivateNetwork": True, "NetworkNamespacePath": "/private/namespace",
+            "Delegate": False, "PrivateNetwork": True, "PrivateMounts": True, "NetworkNamespacePath": "/private/namespace",
         }
         for name in ("ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload"):
             commands = copy.deepcopy(self.service[name]["data"])
@@ -2268,6 +2383,7 @@ class LifecycleControls(unittest.TestCase):
         p.firewall_snapshots = []
         p.interface_snapshots, p.baseline_docker_interfaces = {}, None
         p.route_snapshots = {}
+        p.object_snapshots = {}
         p.canary_activity_started = False
         p.restored, p.restoring, p.mutated = False, False, True
         p.bazel, p.bazel_private_started, p.nsfd = "original-bazel", True, 15
@@ -2750,7 +2866,7 @@ class LifecycleControls(unittest.TestCase):
         self.p.before["services"] = {name: service_for_name(record, name) for name in ("docker.service", "containerd.service")}
         properties = ("FragmentPath", "DropInPaths", "ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload",
                       "Environment", "EnvironmentFiles", "User", "Group", "Slice", "Delegate",
-                      "PrivateNetwork", "NetworkNamespacePath", "JoinsNamespaceOf")
+                      "PrivateNetwork", "PrivateMounts", "NetworkNamespacePath", "JoinsNamespaceOf")
         changes = [("property", name) for name in properties] + [
             ("file-bytes", "FragmentPath"), ("file-bytes", "DropInPaths"), ("file-bytes", "EnvironmentFiles"),
             ("file-order", "DropInPaths"), ("file-member", "DropInPaths"),
@@ -3090,6 +3206,62 @@ class LifecycleControls(unittest.TestCase):
         self.assertNotIn(directory.name, json.dumps(self.p.report))
         self.assertNotIn("Directory not empty", json.dumps(self.p.report))
 
+    def test_failed_owned_termination_retains_confined_services_and_keeper(self):
+        for failure in ("client", "shutdown", "server", "recovery", "removal"):
+            with self.subTest(failure=failure):
+                self.setUp()
+                p = self.p
+                directory = p.directory / "owned.service.d"
+                directory.mkdir()
+                path = directory / "owned.conf"
+                path.write_bytes(b"[Service]\nPrivateMounts=no\n")
+                p.dropins = [(path, path.lstat(), protocol.hashed(path.read_bytes()))]
+                p.created_dirs = [(directory, directory.lstat())]
+                p.snapshot = mock.Mock(side_effect=AssertionError("unconfined-verification-forbidden"))
+                if failure == "client":
+                    p.owned[10].stop.side_effect = OSError(errno.EIO, "private-stop-error")
+                elif failure == "shutdown":
+                    p.run = mock.Mock(side_effect=OSError(errno.EIO, "private-shutdown-error"))
+                elif failure == "server":
+                    p.server.stop.side_effect = OSError(errno.EIO, "private-server-error")
+                elif failure == "recovery":
+                    p.canary_intents["private-canary-name"] = {"id": None, "mode": "bridge"}
+                    p.run = lambda argv, **options: (1, b"private-lookup-error")
+                else:
+                    p.canaries["1" * 64] = "original-identity"
+                    p.remove_canary = mock.Mock(side_effect=OSError(errno.EIO, "private-removal-error"))
+                with self.assertRaisesRegex(protocol.Unsupported, "^restoration-failed$"):
+                    self.perform()
+                self.assertFalse(p.report["owned_cleanup_proven"])
+                self.assertEqual(p.report["restoration"], "failed-or-unknown")
+                self.assertEqual(p.report["keeper_release"], "retained-restoration-unproven")
+                self.assertEqual((p.keeper_pid, p.keeper_pipe, p.nsfd), (900, 14, 15))
+                self.assertFalse(p.restored or p.services_restored)
+                self.assertTrue(path.is_file() and directory.is_dir())
+                self.assertFalse(any(isinstance(call, tuple) and call[0] in ("start", "stop", "daemon-reload")
+                                     for call in self.calls))
+                p.snapshot.assert_not_called()
+                self.assertNotIn("keeper-release", self.calls)
+                self.assertNotIn("private-", json.dumps(p.report))
+                if failure == "recovery":
+                    self.assertIn("private-canary-name", p.canary_intents)
+
+    def test_failed_canary_lookup_never_becomes_absence_or_cleanup_authority(self):
+        for cid in (None, "1" * 64):
+            with self.subTest(created_id=cid):
+                self.setUp()
+                self.p.canary_intents["private-name"] = {"id": cid, "mode": "bridge"}
+                self.p.run = lambda argv, **options: (1, b"private-inspection-unavailable")
+                self.p.remove_canary = mock.Mock()
+                with self.assertRaisesRegex(protocol.Unsupported, "^restoration-failed$"):
+                    self.perform()
+                self.assertIn("private-name", self.p.canary_intents)
+                self.p.remove_canary.assert_not_called()
+                self.assertEqual(self.p.report["keeper_release"], "retained-restoration-unproven")
+                self.assertFalse(any(isinstance(call, tuple) and call[0] in ("start", "stop", "daemon-reload")
+                                     for call in self.calls))
+                self.assertNotIn("private-", json.dumps(self.p.report))
+
     def test_real_keeper_is_released_after_existing_gate_passes(self):
         self.real_keeper_state(True)
 
@@ -3144,6 +3316,154 @@ class LifecycleControls(unittest.TestCase):
                 os.close(writer)
             if held is not None:
                 held.close()
+
+
+class ObjectRestorationControls(unittest.TestCase):
+    def setUp(self):
+        LifecycleControls.setUp(self)
+        self.containers = [canary()]
+        container = self.containers[0]
+        container["State"] = {"Status": "exited", "Running": False, "Restarting": False}
+        container["HostConfig"]["RestartPolicy"] = {"Name": "no"}
+        container["NetworkSettings"] = {"Networks": {"private-network": {"EndpointID": "private-endpoint"}}}
+        self.networks = [
+            {"Id": "2" * 64, "Name": "private-network", "Created": "private-created", "Driver": "bridge",
+             "Scope": "local", "Options": {"com.docker.network.bridge.name": "docker0"},
+             "IPAM": {"Driver": "default", "Config": [{"Subnet": "192.0.2.0/24", "Gateway": "192.0.2.1"}]},
+             "Containers": {}, "Labels": {"private-label": "private-value"}},
+            {"Id": "3" * 64, "Name": "private-other-network", "Driver": "host", "Options": {}}]
+        self.volumes = [{"Name": "private-volume", "Driver": "local", "CreatedAt": "private-created",
+                         "Mountpoint": "/private/volume", "Labels": {"private-label": "private-value"}}]
+
+        def docker(*args):
+            inventories = {("ps", "-aq", "--no-trunc"): [row["Id"] for row in self.containers],
+                           ("network", "ls", "-q", "--no-trunc"): [row["Id"] for row in self.networks],
+                           ("volume", "ls", "-q"): [row["Name"] for row in self.volumes]}
+            return "\n".join(inventories[args])
+
+        def document(argv):
+            if argv[:3] == ["docker", "container", "inspect"]:
+                return copy.deepcopy([row for row in self.containers if row["Id"] == argv[3]])
+            rows = self.networks if argv[:3] == ["docker", "network", "inspect"] else self.volumes
+            return copy.deepcopy(rows)
+
+        self.p.docker, self.p.document = docker, document
+        self.p.before["objects"] = self.p.objects()
+
+    def comparison(self):
+        after = self.p.objects()
+        self.assertFalse(self.p.restoration_matches("objects", self.p.before["objects"], after))
+        row = self.p.events[-1]
+        self.assertEqual(row["kind"], "object-comparison")
+        self.assertFalse(row["matched"])
+        self.assertTrue(row["projection_available"])
+        self.assertTrue(row["changed_leaves"])
+        self.assertEqual(self.p.report["restoration_difference"]["category"], "objects")
+        for private in ("private-", "/private/", "PUBLIC=value", "192.0.2.", "com.docker.network.bridge.name"):
+            self.assertNotIn(private, json.dumps(self.p.report | {"facts": self.p.events}))
+        for leaf in row["changed_leaves"]:
+            self.assertIn(leaf["object_kind"], ("container", "network", "volume"))
+            self.assertRegex(leaf["id_sha256"], r"^[0-9a-f]{64}$")
+            for side in ("before", "after"):
+                value = leaf[side + "_sha256"]
+                if leaf[side + "_present"]:
+                    self.assertRegex(value, r"^[0-9a-f]{64}$")
+                else:
+                    self.assertIsNone(value)
+        return row["changed_leaves"]
+
+    def test_original_projection_and_public_receipt_shape_remain_exact(self):
+        original = self.p.before["objects"]
+        self.assertEqual(set(original), {"containers", "container_config", "networks", "network_config", "volumes", "volume_config"})
+        self.assertEqual(original["network_config"], protocol.hashed(self.networks))
+        self.assertEqual(original["volume_config"], protocol.hashed(self.volumes))
+        self.assertTrue(self.p.restoration_matches("objects", original, self.p.objects()))
+        self.assertFalse(self.p.events)
+        self.assertNotIn("PUBLIC=value", json.dumps(original))
+        self.assertNotIn("/private/", json.dumps(original))
+
+    def test_each_object_kind_reports_changed_fixed_and_unknown_fields_without_runtime_exceptions(self):
+        changes = (
+            ("container", lambda: self.containers[0]["Config"].update(Env=["private-env"])),
+            ("container", lambda: self.containers[0]["HostConfig"].update(OomKillDisable=True)),
+            ("container", lambda: self.containers[0].update(Created="private-new-created")),
+            ("network", lambda: self.networks[0].update(Created="private-new-created")),
+            ("network", lambda: self.networks[0].update(private_unknown={"private-child": ["private-new"]})),
+            ("network", lambda: self.networks[0]["Containers"].update({"private-container": {"Name": "private-name"}})),
+            ("volume", lambda: self.volumes[0].update(Mountpoint="/private/changed")),
+            ("volume", lambda: self.volumes[0].update(private_unknown={"Name": "private-new"})),
+        )
+        for kind, change in changes:
+            with self.subTest(kind=kind, change=changes.index((kind, change))):
+                self.setUp()
+                change()
+                leaves = self.comparison()
+                self.assertTrue(all(row["object_kind"] == kind for row in leaves))
+                self.assertTrue(any(row["before_sha256"] != row["after_sha256"] for row in leaves))
+                if kind == "network" and "private_unknown" in self.networks[0]:
+                    self.assertTrue(any({"key_sha256": protocol.hashed("private_unknown")} in row["path"] for row in leaves))
+
+    def test_added_removed_and_replaced_objects_keep_membership_and_identity_differences(self):
+        for kind in ("container", "network", "volume"):
+            for action in ("add", "remove", "replace"):
+                with self.subTest(kind=kind, action=action):
+                    self.setUp()
+                    rows = {"container": self.containers, "network": self.networks, "volume": self.volumes}[kind]
+                    key = "Name" if kind == "volume" else "Id"
+                    prior = rows[0][key]
+                    if action == "remove":
+                        rows.pop(0)
+                    elif action == "replace":
+                        rows[0][key] = "private-replacement" if key == "Name" else "f" * 64
+                    else:
+                        added = copy.deepcopy(rows[0])
+                        added[key] = "private-added" if key == "Name" else "e" * 64
+                        rows.append(added)
+                    leaves = self.comparison()
+                    self.assertTrue(any(row["before_present"] != row["after_present"] for row in leaves))
+                    self.assertTrue(any(row["path"][0] == {"field": "inventory-order"} for row in leaves))
+                    if action != "add":
+                        self.assertTrue(any(row["id_sha256"] == protocol.hashed(prior) and
+                                            row["before_present"] and not row["after_present"] for row in leaves))
+
+    def test_inspection_and_nested_array_order_remain_strict_and_field_named(self):
+        for change in ("inspection-order", "array-order", "unknown-membership", "type"):
+            with self.subTest(change=change):
+                self.setUp()
+                if change == "inspection-order":
+                    self.networks.reverse()
+                elif change == "array-order":
+                    self.containers[0]["Config"]["Cmd"].reverse()
+                elif change == "unknown-membership":
+                    self.networks[0]["Labels"]["private-new-label"] = "private-new-value"
+                else:
+                    self.networks[0]["Containers"] = []
+                leaves = self.comparison()
+                self.assertTrue(any(any("field" in segment for segment in row["path"]) for row in leaves))
+                if change == "inspection-order":
+                    self.assertTrue(all(row["path"][-1] == {"field": "inspection-order"} for row in leaves))
+
+    def test_missing_private_projection_fails_closed_and_cannot_publish_raw_components(self):
+        self.networks[0]["Created"] = "private-changed-created"
+        after = self.p.objects()
+        self.p.object_snapshots.clear()
+        self.assertFalse(self.p.restoration_matches("objects", self.p.before["objects"], after))
+        witness = self.p.events[-1]
+        self.assertFalse(witness["projection_available"])
+        self.assertFalse(witness["matched"])
+        self.assertTrue(witness["component_changes"])
+        self.assertNotIn("private-", json.dumps(self.p.report | {"facts": self.p.events}))
+
+    def test_raw_projection_is_a_bounded_private_copy_not_public_fact_data(self):
+        baseline = self.p.before["objects"]
+        baseline_hash = protocol.hashed(baseline)
+        original = copy.deepcopy(self.p.object_snapshots[baseline_hash])
+        for index in range(5):
+            self.networks[0]["Created"] = "private-created-" + str(index)
+            self.p.objects()
+            self.assertLessEqual(len(self.p.object_snapshots), 2)
+            self.assertEqual(self.p.object_snapshots[baseline_hash], original)
+        self.assertFalse(self.p.events)
 
 
 class InterfaceRestorationControls(unittest.TestCase):
@@ -3974,7 +4294,8 @@ class UntouchedPreflightControls(unittest.TestCase):
                     next(word.partition("=")[2] for word in args if word.startswith("--entrypoint="))]
                 row["Config"]["Cmd"] = list(args[args.index(self.pin) + 1:])
                 row["HostConfig"]["NetworkMode"] = mode
-                row["State"] = {"Pid": 300 if mode == "host" else 301}
+                row["State"] = {"Pid": 300 if mode == "host" else 301, "Running": True}
+                row["NetworkSettings"] = {"Networks": {mode: {}}}
                 containers[row["Id"]] = row
                 return row["Id"]
             row = containers[args[1] if args[0] in ("start", "exec") else args[-1]]
@@ -4229,7 +4550,7 @@ class MechanicsStageControls(unittest.TestCase):
         overrides = {}
         for name in ("docker.service", "containerd.service"):
             path = p.directory / (name + ".conf")
-            path.write_bytes(("[Service]\nNetworkNamespacePath=" + p.netpath + "\n").encode())
+            path.write_bytes(("[Service]\nNetworkNamespacePath=" + p.netpath + "\nPrivateMounts=no\n").encode())
             overrides[name] = {"file": systemd.file_evidence(path), "namespace_sha256": protocol.hashed(p.netpath)}
         p.owned_service_override = lambda name: overrides[name]
         original_snapshot, original_run = p.snapshot, p.run
@@ -4245,6 +4566,7 @@ class MechanicsStageControls(unittest.TestCase):
                     configuration["properties"]["DropInPaths"]["sha256"] = protocol.hashed(
                         [overrides[name]["file"]["path_sha256"]])
                     configuration["properties"]["NetworkNamespacePath"]["sha256"] = protocol.hashed(p.netpath)
+                    configuration["properties"]["PrivateMounts"]["sha256"] = protocol.hashed(False)
             return state
 
         def run(argv, **options):
@@ -4321,6 +4643,135 @@ class MechanicsStageControls(unittest.TestCase):
         self.assertEqual(self.execute(), 128 + signal.SIGTERM)
         self.assertFalse(self.p.report["diagnostic"]["complete"])
         self.assertEqual(self.p.report["restoration"], "verified")
+
+
+class CanaryNamespaceControls(unittest.TestCase):
+    def setUp(self):
+        UntouchedPreflightControls.setUp(self)
+        self.containers, self.removed = UntouchedPreflightControls.container_backend(self)
+        p = self.p
+        p.nsfd, p.namespace, p.host_mount = 15, 44, (77, 88)
+        p.ctr = ["ctr", "--address", "/run/containerd/containerd.sock"]
+        p.network_state = lambda: None
+        self.rows[("host", 4)]["netns"] = 44
+        self.shim_mount, self.shim_net = p.host_mount, p.namespace
+        self.shim_exe = "/usr/bin/containerd-shim-runc-v2"
+        self.shim_argv = None
+        self.identities = {
+            300: {"pid": 300, "parent": 100, "start_ticks": 10, "netns": 44},
+            301: {"pid": 301, "parent": 100, "start_ticks": 11, "netns": 2},
+            100: {"pid": 100, "parent": 1, "start_ticks": 9, "netns": 44}}
+        self.handles = {}
+        self.stale = False
+        self.shim_missing = False
+        read_bytes, readlink = Path.read_bytes, os.readlink
+
+        def held(pid):
+            if pid == 100 and self.shim_missing:
+                raise ProcessLookupError(errno.ESRCH, "private-shim-lookup-error")
+            handle = mock.Mock(identity=copy.deepcopy(self.identities[pid]), fd=pid)
+            self.handles[pid] = handle
+            return handle
+
+        def command(path):
+            if str(path) == "/proc/100/cmdline":
+                cid = next(iter(p.canaries))
+                return self.shim_argv if self.shim_argv is not None else (
+                    b"/usr/bin/containerd-shim-runc-v2\0-namespace\0moby\0-id\0" + cid.encode() +
+                    b"\0-address\0/run/containerd/containerd.sock\0")
+            return read_bytes(path)
+
+        def process(pid):
+            row = self.identities[pid].copy()
+            if self.stale and pid in (300, 301):
+                row["start_ticks"] += 1
+            return row
+
+        for patch in (
+                mock.patch.object(supervisor, "HeldProcess", side_effect=held),
+                mock.patch.object(supervisor, "process", side_effect=process),
+                mock.patch.object(supervisor, "live", return_value=True),
+                mock.patch.object(supervisor, "process_namespaces", side_effect=lambda held: {
+                    "mnt": self.shim_mount, "net": (9, self.shim_net)}),
+                mock.patch.object(Path, "read_bytes", command),
+                mock.patch.object(supervisor.os, "readlink", side_effect=lambda path, **options:
+                    self.shim_exe if str(path) == "/proc/100/exe" else readlink(path, **options))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_actual_parent_bound_shim_matches_both_namespace_guards_without_public_identities(self):
+        for mode in ("bridge", "host"):
+            self.p.probe(mode, 4, "during")
+        witnesses = [row for row in self.p.events if row["kind"] == "canary-shim-namespace-equality"]
+        self.assertEqual(len(witnesses), 4)
+        for row in witnesses:
+            self.assertEqual(set(row), {"kind", "id_sha256", "runner_mount_equal", "expected_network_equal"})
+            self.assertIs(row["runner_mount_equal"], True)
+            self.assertIs(row["expected_network_equal"], True)
+        self.assertEqual(len(self.removed), 2)
+        self.assertFalse(self.p.owned)
+        self.handles[100].stop.assert_not_called()
+        self.handles[100].signal.assert_not_called()
+
+    def test_shim_mount_or_network_mismatch_refuses_before_payload_and_keeps_owned_removal(self):
+        for mount, network in (((78, 88), 44), ((77, 89), 44), ((77, 88), 45)):
+            with self.subTest(mount=mount, network=network):
+                self.setUp()
+                self.shim_mount, self.shim_net = mount, network
+                with self.assertRaisesRegex(protocol.Unsupported, "^canary-shim-namespace-mismatch$"):
+                    self.p.probe("bridge", 4, "during")
+                self.assertEqual(len(self.removed), 1)
+                self.assertFalse(any(row["kind"] == "container-loopback" for row in self.p.events))
+                witness, = [row for row in self.p.events if row["kind"] == "canary-shim-namespace-equality"]
+                self.assertIs(witness["runner_mount_equal"], mount == self.p.host_mount)
+                self.assertIs(witness["expected_network_equal"], network == self.p.namespace)
+
+    def test_missing_unsupported_ambiguous_and_stale_shim_discovery_never_falls_back(self):
+        for change in ("missing-parent", "missing-process", "unsupported", "missing-argv",
+                       "duplicate-id", "wrong-id", "wrong-address", "stale"):
+            with self.subTest(change=change):
+                self.setUp()
+                if change == "missing-parent":
+                    self.identities[301]["parent"] = 1
+                elif change == "missing-process":
+                    self.shim_missing = True
+                elif change == "unsupported":
+                    self.shim_exe = "/private/other-shim"
+                elif change == "stale":
+                    self.stale = True
+                else:
+                    cid = f"{1:064x}".encode()
+                    self.shim_argv = (b"/usr/bin/containerd-shim-runc-v2\0-namespace\0moby\0-id\0" + cid +
+                                      b"\0-address\0/run/containerd/containerd.sock\0")
+                    if change == "missing-argv":
+                        self.shim_argv = b"containerd-shim-runc-v2\0"
+                    elif change == "duplicate-id":
+                        self.shim_argv = self.shim_argv.replace(b"-namespace\0moby", b"-id\0" + b"1" * 64)
+                    elif change == "wrong-id":
+                        self.shim_argv = self.shim_argv.replace(cid, b"2" * 64)
+                    else:
+                        self.shim_argv = self.shim_argv.replace(b"/run/containerd", b"/private/containerd")
+                with self.assertRaises((OSError, protocol.Unsupported)):
+                    self.p.probe("bridge", 4, "during")
+                self.assertEqual(len(self.removed), 1)
+                self.assertFalse(any(row["kind"] == "container-loopback" for row in self.p.events))
+                self.assertFalse(self.p.owned)
+                self.assertNotIn("private-", json.dumps(self.p.report | {"facts": self.p.events}))
+
+    def test_shim_revalidation_rejects_exec_or_process_changes_after_the_canary(self):
+        original = self.p.docker
+
+        def docker(*args, **options):
+            result = original(*args, **options)
+            if args[0] == "exec" and args[4] == supervisor.TCP_PROGRAM:
+                self.shim_exe = "/private/replaced-shim"
+            return result
+
+        self.p.docker = docker
+        with self.assertRaisesRegex(protocol.Unsupported, "^canary-shim-executable-changed$"):
+            self.p.probe("bridge", 4, "during")
+        self.assertEqual(len(self.removed), 1)
+        self.assertFalse(self.p.canaries or self.p.owned)
 
 
 class CanaryDiagnosticControls(unittest.TestCase):
@@ -4696,16 +5147,19 @@ class EntryWitnessControls(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR")) as temporary:
             directory = Path(temporary)
             valid_name = f"90-pi-netns-pi-netns-private-control-net-{namespace}-pid-987654321.conf"
-            valid_body = "[Service]\nNetworkNamespacePath=/proc/987654321/ns/net\n"
+            valid_body = "[Service]\nNetworkNamespacePath=/proc/987654321/ns/net\nPrivateMounts=no\n"
             cases = [
                 (valid_name, valid_body, namespace, "0", True),
                 (valid_name, valid_body, namespace + 1, "0", False),
                 (valid_name, valid_body, namespace, "1000", False),
                 ("90-pi-netns-pi-netns-private-control.conf", valid_body, namespace, "0", False),
-                (valid_name, "[Service]\nNetworkNamespacePath=/proc/987654322/ns/net\n", namespace, "0", False),
-                (valid_name, "[Service]\nNetworkNamespacePath=/proc/987654321/ns/mnt\n", namespace, "0", False),
-                (valid_name, "[Service]\nNetworkNamespacePath=/proc/self/ns/net\n", namespace, "0", False),
+                (valid_name, valid_body.replace("987654321/ns/net", "987654322/ns/net"), namespace, "0", False),
+                (valid_name, valid_body.replace("987654321/ns/net", "987654321/ns/mnt"), namespace, "0", False),
+                (valid_name, valid_body.replace("987654321/ns/net", "self/ns/net"), namespace, "0", False),
                 (valid_name, valid_body + "PrivateNetwork=yes\n", namespace, "0", False),
+                (valid_name, valid_body.replace("PrivateMounts=no\n", ""), namespace, "0", False),
+                (valid_name, valid_body.replace("PrivateMounts=no", "PrivateMounts=yes"), namespace, "0", False),
+                (valid_name, valid_body + "PrivateMounts=no\n", namespace, "0", False),
             ]
             for name, body, inode, owner, selected in cases:
                 with self.subTest(name=name, body=body, inode=inode, owner=owner):
@@ -4717,6 +5171,16 @@ class EntryWitnessControls(unittest.TestCase):
                                           capture_output=True)
                     self.assertEqual(done.returncode, 0 if selected else 1, done.stderr)
                     self.assertEqual(done.stdout, b"")
+            link = directory / valid_name
+            target = directory / "owned-target"
+            target.write_text(valid_body)
+            link.unlink()
+            link.symlink_to(target)
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", script, "witness", str(link), str(namespace)],
+                                  env={"PATH": os.environ["PATH"], "WITNESS_OWNER": "0", "WITNESS_PATH": str(link)},
+                                  capture_output=True)
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertEqual(done.stdout, b"")
 
 
 class NativeEvidenceControls(unittest.TestCase):

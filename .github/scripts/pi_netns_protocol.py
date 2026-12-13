@@ -22,6 +22,9 @@ executable, argv and output-base inode; its resolved client path selects host
 shutdown without depending on the launcher's PATH. Launcher identity comparisons
 are observations, not shutdown authority. The receipt stays private and proves
 no native execution. Mechanics uses only a fixed identity/loopback payload.
+Mount-namespace identities stay private; placement evidence contains equality
+booleans only. Original object projections stay private and exact equality is
+unchanged; per-object diagnostics hash values and dynamic field names.
 """
 import errno
 import hashlib
@@ -76,6 +79,28 @@ CANARY_RUNTIME_SCHEMA.update({
         "BlkioDeviceReadBps", "BlkioDeviceReadIOps", "BlkioDeviceWriteBps", "BlkioDeviceWriteIOps")},
     "BlkioWeightDevice": dict.fromkeys(("Path", "Weight")),
 })
+OBJECT_SCHEMAS = {
+    "container": {
+        **dict.fromkeys(("Id", "Created", "Name", "Image", "status")),
+        "Config": {
+            **dict.fromkeys(("Hostname", "Domainname", "User", "AttachStdin", "AttachStdout", "AttachStderr",
+                             "ExposedPorts", "Tty", "OpenStdin", "StdinOnce", "Env", "Cmd", "Healthcheck",
+                             "ArgsEscaped", "Image", "Volumes", "WorkingDir", "Entrypoint", "NetworkDisabled",
+                             "MacAddress", "OnBuild", "Labels", "StopSignal", "StopTimeout", "Shell")),
+            "Healthcheck": dict.fromkeys(("Test", "Interval", "Timeout", "StartPeriod", "StartInterval", "Retries"))},
+        "HostConfig": CANARY_RUNTIME_SCHEMA,
+        "Mounts": dict.fromkeys(("Type", "Name", "Source", "Destination", "Driver", "Mode", "RW", "Propagation")),
+        "networks": None},
+    "network": {
+        **dict.fromkeys(("Name", "Id", "Created", "Scope", "Driver", "EnableIPv4", "EnableIPv6", "Internal",
+                         "Attachable", "Ingress", "ConfigOnly", "Containers", "Options", "Labels",
+                         "Peers", "Services", "Status")),
+        "IPAM": {"Driver": None, "Options": None,
+                 "Config": dict.fromkeys(("Subnet", "IPRange", "Gateway", "AuxiliaryAddresses"))},
+        "ConfigFrom": {"Network": None}},
+    "volume": dict.fromkeys(("Name", "Driver", "Mountpoint", "CreatedAt", "Status", "Labels", "Scope",
+                             "Options", "UsageData")),
+}
 CANARY_START_ERROR_RULES = (
     ("executable-not-found", "oci-exec-path-missing-v1",
      rb'(?:\A|: )exec: "(?:python3|/usr/bin/perl)": executable file not found in \$PATH(?:: unknown)?(?=\r?\n|\Z)'),
@@ -302,6 +327,23 @@ def process(pid):
     require(fields[0] != "Z", "process-exited")
     return {"pid": int(pid), "parent": int(fields[1]), "start_ticks": int(fields[19]),
             "netns": (path / "ns/net").stat().st_ino}
+
+
+def process_namespaces(held):
+    require(live(held.fd) and process(held.identity["pid"]) == held.identity, "process-incarnation-changed")
+    result = {}
+    for kind in ("mnt", "net"):
+        path = Path(f"/proc/{held.identity['pid']}/ns/{kind}")
+        descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            info = os.fstat(descriptor)
+            result[kind] = (info.st_dev, info.st_ino)
+            current = path.stat()
+            require(result[kind] == (current.st_dev, current.st_ino), "process-namespace-changed")
+        finally:
+            os.close(descriptor)
+    require(process(held.identity["pid"]) == held.identity and live(held.fd), "process-incarnation-changed")
+    return result
 
 
 def live(fd):
@@ -667,33 +709,59 @@ def canary_configuration(row, image, image_id, image_env, mode, name):
             host.get("SecurityOpt") == ["no-new-privileges"], "changed-proof-canary")
 
 
-def canary_runtime_changes(before, after):
-    def leaves(value, path, schema, result):
-        if isinstance(value, dict) and value:
-            for key, child in value.items():
-                known = isinstance(schema, dict) and key in schema
-                segment = ("field", key) if known else ("key_sha256", hashed(key))
-                leaves(child, path + (segment,), schema[key] if known else None, result)
-        elif isinstance(value, list) and value:
-            for index, child in enumerate(value):
-                leaves(child, path + (("index", index),), schema, result)
-        else:
-            result[path] = hashed(value)
+def hashed_leaves(value, path, schema, result):
+    if isinstance(value, dict) and value:
+        for key, child in value.items():
+            known = isinstance(schema, dict) and key in schema
+            segment = ("field", key) if known else ("key_sha256", hashed(key))
+            hashed_leaves(child, path + (segment,), schema[key] if known else None, result)
+    elif isinstance(value, list) and value:
+        for index, child in enumerate(value):
+            hashed_leaves(child, path + (("index", index),), schema, result)
+    else:
+        result[path] = hashed(value)
 
+
+def changed_hash_leaves(old, new):
+    return [{"path": [{kind: value} for kind, value in path],
+             "before_present": path in old, "after_present": path in new,
+             "before_sha256": old.get(path), "after_sha256": new.get(path)}
+            for path in sorted(old.keys() | new.keys())
+            if (path in old) != (path in new) or old.get(path) != new.get(path)]
+
+
+def object_changes(before, after):
+    changed = []
+    for kind in OBJECT_SCHEMAS:
+        identity_key = "Name" if kind == "volume" else "Id"
+        old, new = {}, {}
+        for snapshot, result in ((before, old), (after, new)):
+            for index, identity in enumerate(snapshot[kind + "_inventory"]):
+                leaves = result.setdefault(hashed(identity), {})
+                hashed_leaves(index, (("field", "inventory-order"), ("index", index)), None, leaves)
+            occurrences = {}
+            for index, row in enumerate(snapshot[kind]):
+                identity = hashed(row.get(identity_key)) if isinstance(row, dict) else hashed(None)
+                occurrence = occurrences.get(identity, 0)
+                occurrences[identity] = occurrence + 1
+                leaves = result.setdefault(identity, {})
+                root = (("field", "inspection"), ("index", occurrence))
+                hashed_leaves(index, root + (("field", "inspection-order"),), None, leaves)
+                hashed_leaves(row, root, OBJECT_SCHEMAS[kind], leaves)
+        for identity in sorted(old.keys() | new.keys()):
+            for leaf in changed_hash_leaves(old.get(identity, {}), new.get(identity, {})):
+                changed.append({"object_kind": kind, "id_sha256": identity, **leaf})
+    return changed
+
+
+def canary_runtime_changes(before, after):
     old, new = {}, {}
     root = (("field", "HostConfig"),)
-    leaves(before, root, CANARY_RUNTIME_SCHEMA, old)
-    leaves(after, root, CANARY_RUNTIME_SCHEMA, new)
-    changed = []
-    for path in sorted(old.keys() | new.keys()):
-        if (path in old) != (path in new) or old.get(path) != new.get(path):
-            changed.append({
-                "path": [{kind: value} for kind, value in path],
-                "before_present": path in old, "after_present": path in new,
-                "before_sha256": old.get(path), "after_sha256": new.get(path)})
+    hashed_leaves(before, root, CANARY_RUNTIME_SCHEMA, old)
+    hashed_leaves(after, root, CANARY_RUNTIME_SCHEMA, new)
     before_hash, after_hash = hashed(before), hashed(after)
     return {"before_sha256": before_hash, "after_sha256": after_hash,
-            "changed": before_hash != after_hash, "changed_leaves": changed}
+            "changed": before_hash != after_hash, "changed_leaves": changed_hash_leaves(old, new)}
 
 
 def native_command(words, plan, selection):

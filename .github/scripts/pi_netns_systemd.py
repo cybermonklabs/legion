@@ -38,7 +38,7 @@ COMMANDS = ("ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload")
 UNIT_FIXED = {"FragmentPath": "s", "DropInPaths": "as", "JoinsNamespaceOf": "as"}
 SERVICE_FIXED = {**dict.fromkeys(COMMANDS, "a(sasbttttuii)"), "Environment": "as",
                  "EnvironmentFiles": "a(sb)", "User": "s", "Group": "s", "Slice": "s",
-                 "Delegate": "b", "PrivateNetwork": "b", "NetworkNamespacePath": "s"}
+                 "Delegate": "b", "PrivateNetwork": "b", "PrivateMounts": "b", "NetworkNamespacePath": "s"}
 COMMAND_RUNTIME_FIELDS = ("StartTimestamp", "StartTimestampMonotonic", "ExitTimestamp", "ExitTimestampMonotonic",
                           "PID", "Code", "Status")
 FIXED_PROPERTIES = (*UNIT_FIXED, *SERVICE_FIXED)
@@ -320,12 +320,13 @@ def configuration_comparison(service, before, after, *, override=None, confined=
         expected_properties["DropInPaths"] = {"present": True, "sha256": hashed(
             [row["path_sha256"] for row in expected_files["DropInPaths"]])}
         expected_properties["NetworkNamespacePath"] = {"present": True, "sha256": override["namespace_sha256"]}
+        expected_properties["PrivateMounts"] = {"present": True, "sha256": hashed(False)}
     leaves = []
     identities = []
     for name in FIXED_PROPERTIES:
         leaves.append(comparison_leaf(name, "property", old_properties.get(name), new_properties.get(name),
                                       expected_properties.get(name), expected_delta=confined and name in
-                                      ("DropInPaths", "NetworkNamespacePath")))
+                                      ("DropInPaths", "NetworkNamespacePath", "PrivateMounts")))
     for name in ("FragmentPath", "DropInPaths", "EnvironmentFiles"):
         original, current, wanted = old_files.get(name), new_files.get(name), expected_files.get(name)
         leaves.append(comparison_leaf(name, "file-membership", original, current, wanted))

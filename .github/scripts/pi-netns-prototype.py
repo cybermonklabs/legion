@@ -40,10 +40,10 @@ from pi_netns_protocol import (CANARY_COMMAND, CANARY_ENTRYPOINT, CANARY_IDENTIT
                                canary_runtime_changes, canary_start_error, canary_state,
                                check_links, check_routes, control_coverage,
                                docker_bridge_interfaces, firewall_configuration_bytes, firewall_rules,
-                               firewall_state, hashed, interface_changes, interface_projection,
-                               lifecycle_rows, live, loopback, native_command, preparation_binding,
-                               process, read_bazel_preparation, require, route_changes, tcp, tiny_contract,
-                               validate_bazel_preparation)
+                               firewall_state, hashed, hashed_leaves, changed_hash_leaves,
+                               interface_changes, interface_projection, lifecycle_rows, live, loopback,
+                               native_command, object_changes, preparation_binding, process, process_namespaces,
+                               read_bazel_preparation, require, route_changes, tcp, tiny_contract, validate_bazel_preparation)
 from pi_netns_systemd import (SERVICES, configuration_comparison, file_evidence, file_identity,
                               native_unit, service_projection)
 
@@ -489,6 +489,7 @@ class Prototype:
         self.firewall_snapshots = []
         self.interface_snapshots = {}
         self.route_snapshots = {}
+        self.object_snapshots = {}
         self.baseline_docker_interfaces = None
         self.canary_activity_started = False
         self.report = {"schema": 1, "prototype_only": True, "ownership_proven": False,
@@ -796,20 +797,28 @@ class Prototype:
         containers = sorted(self.docker("ps", "-aq", "--no-trunc").splitlines())
         networks = sorted(self.docker("network", "ls", "-q", "--no-trunc").splitlines())
         volumes = sorted(self.docker("volume", "ls", "-q").splitlines())
-        metadata = {}
+        metadata, containers_inspected = {}, []
         for cid in containers:
             row = self.document(["docker", "container", "inspect", cid])[0]
             require(row["Id"] == cid and row["State"]["Status"] in ("created", "exited") and
                     not row["State"]["Running"] and not row["State"]["Restarting"], "unrelated-live-container")
             require(row["HostConfig"]["RestartPolicy"]["Name"] in ("", "no"), "container-may-auto-restart")
-            metadata[cid] = hashed({k: row[k] for k in ("Id", "Created", "Name", "Image", "Config", "HostConfig", "Mounts")} |
-                                   {"status": row["State"]["Status"], "networks": row["NetworkSettings"]["Networks"]})
+            projected = {k: row[k] for k in ("Id", "Created", "Name", "Image", "Config", "HostConfig", "Mounts")} | {
+                "status": row["State"]["Status"], "networks": row["NetworkSettings"]["Networks"]}
+            metadata[cid] = hashed(projected)
+            containers_inspected.append(projected)
         inspected_networks = self.document(["docker", "network", "inspect", *networks]) if networks else []
+        inspected_volumes = self.document(["docker", "volume", "inspect", *volumes]) if volumes else []
         if self.baseline_docker_interfaces is None:
             self.baseline_docker_interfaces = docker_bridge_interfaces(inspected_networks)
-        return {"containers": containers, "container_config": metadata, "networks": networks, "volumes": volumes,
-                "network_config": hashed(inspected_networks),
-                "volume_config": hashed(self.document(["docker", "volume", "inspect", *volumes])) if volumes else hashed([])}
+        result = {"containers": containers, "container_config": metadata, "networks": networks, "volumes": volumes,
+                  "network_config": hashed(inspected_networks), "volume_config": hashed(inspected_volumes)}
+        baseline = self.before.get("objects") if self.before is not None else None
+        self.object_snapshots = {key: value for key, value in self.object_snapshots.items() if key == hashed(baseline)}
+        self.object_snapshots[hashed(result)] = copy.deepcopy({
+            "container": containers_inspected, "network": inspected_networks, "volume": inspected_volumes,
+            "container_inventory": containers, "network_inventory": networks, "volume_inventory": volumes})
+        return result
 
     def images(self):
         ids = sorted(set(self.docker("image", "ls", "-aq", "--no-trunc").splitlines()))
@@ -834,10 +843,18 @@ class Prototype:
             result = {"identity": held.identity, **service_projection(unit),
                       "exe": file_hash(Path(f"/proc/{pid}/exe"))[0],
                       "argv": hashed(Path(f"/proc/{pid}/cmdline").read_bytes())}
+            equality = self.namespace_equality(held, expected_namespace)
+            self.fact("service-namespace-equality", service=name, confined=confined, **equality)
+            require(not confined or all(equality.values()), "existing-engine-namespace-mismatch")
             require(process(pid) == held.identity, "service-incarnation-changed")
             return result
         finally:
             held.close()
+
+    def namespace_equality(self, held, network):
+        observed = process_namespaces(held)
+        return {"runner_mount_equal": observed["mnt"] == self.host_mount,
+                "expected_network_equal": observed["net"][1] == network}
 
     def owned_service_override(self, name):
         require(self.keeper is not None and live(self.keeper.fd) and
@@ -848,7 +865,7 @@ class Prototype:
                    if path.parent.name == name + ".d"]
         require(len(records) == 1, "missing-owned-dropin")
         path, identity, digest = records[0]
-        body = ("[Service]\nNetworkNamespacePath=" + self.netpath + "\n").encode()
+        body = ("[Service]\nNetworkNamespacePath=" + self.netpath + "\nPrivateMounts=no\n").encode()
         actual = path.lstat()
         require(stat.S_ISREG(actual.st_mode) and identity.st_uid == os.geteuid() and
                 file_identity(actual) == file_identity(identity) and digest == hashed(body),
@@ -946,6 +963,13 @@ class Prototype:
             name = Path(os.readlink(f"/proc/{current}/exe")).name
             if name in ("Runner.Worker", "Runner.Listener"):
                 found.append({"role": name, **row})
+                held = HeldProcess(current, expected=row)
+                try:
+                    equality = self.namespace_equality(held, self.host_ns)
+                    self.fact("runner-namespace-equality", role=name, **equality)
+                    require(all(equality.values()), "runner-namespace-mismatch")
+                finally:
+                    held.close()
             current = row["parent"]
         require({r["role"] for r in found} == {"Runner.Worker", "Runner.Listener"}, "runner-ancestry-unavailable")
         require(all(r["netns"] == self.host_ns for r in found), "runner-left-host-namespace")
@@ -970,6 +994,8 @@ class Prototype:
         require(labels.read_text() == LABEL + "\n" and file_hash(labels)[0] == group["labels_sha256"], "changed-native-labels")
         self.selection_sha256 = selection["selection"]
         self.host_ns = Path("/proc/self/ns/net").stat().st_ino
+        mount = Path("/proc/self/ns/mnt").stat()
+        self.host_mount = (mount.st_dev, mount.st_ino)
         self.runner_before = self.runner()
         self.fact("source", head=self.env["GITHUB_SHA"], ref=REF, run_id=int(self.env["GITHUB_RUN_ID"]),
                   attempt=int(self.env["GITHUB_RUN_ATTEMPT"]), selection_sha256=selection["selection"],
@@ -1167,8 +1193,8 @@ class Prototype:
         service_configuration = [self.compare_service(name, old, current["services"][name])
                                  for name, old in self.before["services"].items()]
         for key in ("services", "socket", "socket_config", "settings", "store", "objects", "host"):
-            if key == "host":
-                matched = self.restoration_matches("host", self.before[key], current[key])
+            if key in ("host", "objects"):
+                matched = self.restoration_matches(key, self.before[key], current[key])
             elif key == "services":
                 matched = all(service_configuration) and all(
                     all(current[key][name][field] == old[field] for field in ("identity", "exe", "argv"))
@@ -1192,7 +1218,7 @@ class Prototype:
                 directory.mkdir()
                 self.created_dirs.append((directory, directory.lstat()))
             path = directory / (f"90-pi-netns-{self.directory.name}-net-{self.namespace}-pid-{self.keeper_pid}.conf")
-            body = ("[Service]\nNetworkNamespacePath=" + self.netpath + "\n").encode()
+            body = ("[Service]\nNetworkNamespacePath=" + self.netpath + "\nPrivateMounts=no\n").encode()
             with path.open("xb", buffering=0) as target:
                 index = len(self.dropins)
                 identity = os.fstat(target.fileno())
@@ -1329,27 +1355,28 @@ class Prototype:
                             self.report.setdefault("canary_diagnostic_failures", []).append(failure_site(error))
                         raise
                 try:
-                    with self.operation("canary-namespace", mode=mode, family=family):
-                        namespace = held.identity["netns"]
-                        if mode == "host":
-                            require(namespace == (self.namespace if self.nsfd is not None else self.host_ns), "host-container-wrong-namespace")
-                        else:
-                            require(namespace != (self.namespace if self.nsfd is not None else self.host_ns), "bridge-container-wrong-namespace")
-                            if self.nsfd is not None:
-                                networks = inspect["NetworkSettings"]["Networks"]
-                                require(set(networks) == {"bridge"}, "canary-outside-network")
-                                self.network_state()
-                    with self.operation("canary-loopback", mode=mode, family=family):
-                        healthy = json.loads(self.docker("exec", cid, *CANARY_ENTRYPOINT, "-e", LOOPBACK_PROGRAM, seconds=10))
-                        require(healthy == [{"address": a, "healthy": True} for a in ("127.0.0.1", "127.73.29.11", "::1")],
-                                "container-loopback-unhealthy")
-                        self.fact("container-loopback", phase=phase, mode=mode, family=family, controls=healthy)
-                    with self.operation("canary-outside", mode=mode, family=family):
-                        row = json.loads(self.docker("exec", cid, *CANARY_ENTRYPOINT, "-e", TCP_PROGRAM,
-                                                     str(family), ENDPOINTS[family], "443", seconds=10))
-                        require(row["netns"] == namespace, "container-exec-wrong-namespace")
-                        self.fact("container-namespace", phase=phase, mode=mode, family=family,
-                                  id_sha256=hashed(cid), image_id_sha256=hashed(self.image_id), **held.identity)
+                    with self.canary_shim(cid, inspect, held, mode, family):
+                        with self.operation("canary-namespace", mode=mode, family=family):
+                            namespace = held.identity["netns"]
+                            if mode == "host":
+                                require(namespace == (self.namespace if self.nsfd is not None else self.host_ns), "host-container-wrong-namespace")
+                            else:
+                                require(namespace != (self.namespace if self.nsfd is not None else self.host_ns), "bridge-container-wrong-namespace")
+                                if self.nsfd is not None:
+                                    networks = inspect["NetworkSettings"]["Networks"]
+                                    require(set(networks) == {"bridge"}, "canary-outside-network")
+                                    self.network_state()
+                        with self.operation("canary-loopback", mode=mode, family=family):
+                            healthy = json.loads(self.docker("exec", cid, *CANARY_ENTRYPOINT, "-e", LOOPBACK_PROGRAM, seconds=10))
+                            require(healthy == [{"address": a, "healthy": True} for a in ("127.0.0.1", "127.73.29.11", "::1")],
+                                    "container-loopback-unhealthy")
+                            self.fact("container-loopback", phase=phase, mode=mode, family=family, controls=healthy)
+                        with self.operation("canary-outside", mode=mode, family=family):
+                            row = json.loads(self.docker("exec", cid, *CANARY_ENTRYPOINT, "-e", TCP_PROGRAM,
+                                                         str(family), ENDPOINTS[family], "443", seconds=10))
+                            require(row["netns"] == namespace, "container-exec-wrong-namespace")
+                            self.fact("container-namespace", phase=phase, mode=mode, family=family,
+                                      id_sha256=hashed(cid), image_id_sha256=hashed(self.image_id), **held.identity)
                 finally:
                     held.close()
             finally:
@@ -1367,6 +1394,63 @@ class Prototype:
         self.fact("outside-control", phase=phase, mode=mode, family=family,
                   outcome=row["outcome"], errno=row["errno"], netns=row.get("netns"))
         return row
+
+    @contextmanager
+    def canary_shim(self, cid, inspection, container, mode, family):
+        if self.nsfd is None:
+            yield
+            return
+        shim = None
+        try:
+            with self.operation("canary-shim-discovery", mode=mode, family=family):
+                self.check_canary(cid, inspection, "shim-discovery")
+                require(inspection["State"].get("Running") is True and
+                        type(inspection["State"].get("Pid")) is int and
+                        inspection["State"]["Pid"] == container.identity["pid"], "canary-process-unavailable")
+                require(type(container.identity["parent"]) is int and container.identity["parent"] > 1,
+                        "canary-shim-unavailable")
+                # The container init's subreaper parent is its shim; the pidfd is
+                # trusted only after the child's unchanged parent is observed again.
+                shim = HeldProcess(container.identity["parent"])
+                path = Path(f"/proc/{shim.identity['pid']}")
+                executable = os.readlink(path / "exe")
+                raw = (path / "cmdline").read_bytes()
+                words = raw.split(b"\0")
+                require(words[-1:] == [b""] and len(words) == 8 and
+                        Path(executable).name == "containerd-shim-runc-v2" and
+                        Path(os.fsdecode(words[0])).name == "containerd-shim-runc-v2",
+                        "unsupported-canary-shim")
+                values = dict(zip(words[1:-1:2], words[2:-1:2]))
+                require(set(values) == {b"-namespace", b"-id", b"-address"} and
+                        values[b"-namespace"] == b"moby" and values[b"-id"] == cid.encode("ascii"),
+                        "ambiguous-canary-shim")
+                require(Path(os.fsdecode(values[b"-address"])).resolve() == Path(self.ctr[2]).resolve(),
+                        "unsupported-canary-shim")
+
+            def verify():
+                require(live(container.fd) and process(container.identity["pid"]) == container.identity,
+                        "canary-parent-changed")
+                current = self.document(["docker", "inspect", cid])[0]
+                self.check_canary(cid, current, "shim-relationship")
+                require(current["State"].get("Running") is True and
+                        type(current["State"].get("Pid")) is int and
+                        current["State"]["Pid"] == container.identity["pid"], "canary-process-changed")
+                require(os.readlink(path / "exe") == executable and (path / "cmdline").read_bytes() == raw,
+                        "canary-shim-executable-changed")
+                equality = self.namespace_equality(shim, self.namespace)
+                self.fact("canary-shim-namespace-equality", id_sha256=hashed(cid), **equality)
+                require(all(equality.values()), "canary-shim-namespace-mismatch")
+                require(live(container.fd) and process(container.identity["pid"]) == container.identity,
+                        "canary-parent-changed")
+
+            with self.operation("canary-shim-relationship", mode=mode, family=family):
+                verify()
+            yield
+            with self.operation("canary-shim-revalidation", mode=mode, family=family):
+                verify()
+        finally:
+            if shim is not None:
+                shim.close()
 
     def canary_start_failure(self, cid, mode, family, start_index):
         diagnostic = {"mode": mode, "family": family, "id_sha256": hashed(cid),
@@ -1490,7 +1574,8 @@ class Prototype:
         matched = [self.compare_service(name, old, current["services"][name], confined=True)
                    for name, old in self.before["services"].items()]
         for key in ("settings", "store", "objects"):
-            require(current[key] == self.before[key], "existing-state-changed-during-mechanics")
+            require(self.restoration_matches(key, self.before[key], current[key]) if key == "objects" else
+                    current[key] == self.before[key], "existing-state-changed-during-mechanics")
         require(current["images"] == self.preloaded_images, "existing-images-changed-during-mechanics")
         for name, old in self.before["services"].items():
             actual = current["services"][name]
@@ -1658,6 +1743,16 @@ class Prototype:
                    {key: value for key, value in after.items() if key not in ignored}) if category == "host" else before == after
         if matched:
             return True
+        if category == "objects":
+            cache = self.object_snapshots
+            old, new = cache.get(hashed(before)), cache.get(hashed(after))
+            old_leaves, new_leaves = {}, {}
+            schema = dict.fromkeys(("containers", "container_config", "networks", "network_config", "volumes", "volume_config"))
+            hashed_leaves(before, (), schema, old_leaves)
+            hashed_leaves(after, (), schema, new_leaves)
+            self.fact("object-comparison", matched=False, projection_available=old is not None and new is not None,
+                      changed_leaves=object_changes(old, new) if old is not None and new is not None else [],
+                      component_changes=changed_hash_leaves(old_leaves, new_leaves))
         difference = {"category": category, "before_sha256": hashed(before), "after_sha256": hashed(after)}
         if category == "host":
             difference["host_component"] = next(
@@ -1691,20 +1786,24 @@ class Prototype:
         for name, intent in list(self.canary_intents.items()):
             def recover(name=name, intent=intent):
                 status, raw = self.run(["docker", "container", "inspect", name], check=False)
-                if status == 0:
-                    row = json.loads(raw)[0]
-                    cid = intent["id"]
-                    require(cid is not None, "unknown-canary-recovery")
-                    if cid in self.canaries:
-                        self.check_canary(cid, row, "recovery")
-                    else:
-                        self.bind_canary(cid, row, name)
-                        canary_configuration(row, self.image, self.image_id, self.image_env, intent["mode"], name)
+                require(status == 0, "canary-recovery-unavailable")
+                row = json.loads(raw)[0]
+                cid = intent["id"]
+                require(cid is not None, "unknown-canary-recovery")
+                if cid in self.canaries:
+                    self.check_canary(cid, row, "recovery")
+                else:
+                    self.bind_canary(cid, row, name)
+                    canary_configuration(row, self.image, self.image_id, self.image_env, intent["mode"], name)
                 self.canary_intents.pop(name, None)
             attempt(recover, "canary-recovery")
         for cid in list(self.canaries):
             attempt(lambda cid=cid: self.remove_canary(cid), "canary-cleanup")
-        if self.mutated:
+        owned_cleanup_proven = not errors
+        self.report["owned_cleanup_proven"] = owned_cleanup_proven
+        # An unproven owned client or canary keeps the engine confined and the
+        # keeper held; restoring services would unconfine work still running.
+        if self.mutated and owned_cleanup_proven:
             attempt(lambda: self.system("stop", "docker.socket"))
             attempt(lambda: self.system("stop", "docker.service"))
             attempt(lambda: self.system("stop", "containerd.service"))
@@ -1737,9 +1836,7 @@ class Prototype:
             attempt(lambda: self.system("start", "docker.service"))
             if self.before["socket"]["ActiveState"] != "active":
                 attempt(lambda: self.system("stop", "docker.socket"))
-        # No Bazel operation occurs after this point. Original services are back
-        # in their original netns; Docker API calls cannot activate an unplanned unit.
-        if self.before is not None:
+        if self.before is not None and owned_cleanup_proven:
             def restore_image():
                 if self.image is not None and not self.image_was_present:
                     for name in ("docker.service", "containerd.service"):
@@ -1763,7 +1860,7 @@ class Prototype:
                 self.fact("exact-restoration", matched=True, host=after["host"], store_sha256=hashed(after["store"]),
                           images_sha256=hashed(after["images"]), objects_sha256=hashed(after["objects"]), runner=self.runner_before)
             attempt(verify, "restoration-verification")
-        release = not self.mutated or self.services_restored
+        release = owned_cleanup_proven and (not self.mutated or self.services_restored)
         keeper_created = self.keeper_pid is not None
         if release and self.nsfd is not None:
             def no_leftovers():
@@ -1871,7 +1968,8 @@ class Prototype:
                         status = self.run([self.bazel, *self.words], user=True, native=True, seconds=None)
                         self.observe()
                         self.network_state()
-                        require(self.objects() == self.before["objects"], "unexpected-native-docker-objects")
+                        require(self.restoration_matches("objects", self.before["objects"], self.objects()),
+                                "unexpected-native-docker-objects")
                         require(self.runner() == self.runner_before, "runner-control-identity-changed")
                         self.native_evidence()
                     self.report["disposition"] = "native-completed-prototype-only" if status == 0 else "native-failed"

@@ -166,7 +166,7 @@ prototype_namespace_matches() {
   expected="NetworkNamespacePath=/proc/${BASH_REMATCH[2]}/ns/net"
   [ -f "$dropin" ] && [ ! -L "$dropin" ] && [ -r "$dropin" ] || return 1
   [ "$(stat -c %u -- "$dropin")" = 0 ] || return 1
-  [[ $(<"$dropin") == $'[Service]\n'"$expected" ]]
+  [[ $(<"$dropin") == $'[Service]\n'"$expected"$'\nPrivateMounts=no' ]]
 }
 
 cd "$ws/$directory"
