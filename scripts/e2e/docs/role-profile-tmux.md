@@ -55,7 +55,7 @@ The clone that each workspace runs contains none of these stand-in files.
 | --- | --- |
 | `<leg>-boot` | The configuration loads and the daemon serves. |
 | `<leg>-…-sends-its-first-request` | Each released launch sends a request with tools. |
-| `rebuilt-the-controller-hears-another-session-as-its-profile-says` | The controller drops a peer's message and receives a person's message. |
+| `rebuilt-the-controller-hears-another-session-as-its-profile-says` | The controller receives a peer's message sent to its session and a person's message. |
 | `rebuilt-the-architect-dispatches-the-package-simplification-persona` | The normal architect reads `ce-simplify-code`, its dispatch instructions and its complete package-owned Code Reuse Reviewer persona, then dispatches that actual read result to the offered generic `task` agent, whose own model request must contain the complete brief. |
 | `rebuilt-the-reviewer-loads-the-structure-audit-through-its-own-tool` | The reviewer's own read returns the hidden structure-audit skill. |
 | `<leg>-each-prompt-is-the-selected-composition` | The actual request contains the role, backend, repository file, addressing and deployment instructions. |

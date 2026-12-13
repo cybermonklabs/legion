@@ -32,14 +32,14 @@ func roleRank(role string) int {
 	return len(Roles)
 }
 
-// roleGrammar is the grammar of an issue's role, one of Roles or a role the deployment defines:
-// the role grammar, which Dispatch's step write takes too (internal/dispatch/workflowstore), every
-// name of it but the controller's, sub-owner included. The daemon's claim.IsRole also refuses
-// sub-owner, the name it reserves for a task's sub-owner, so the daemon builds no token of it.
-// claim.IsRole and isStepRole in packages/contracts both refuse the names an issue pod uses for
-// itself (claim.PodNames), which the daemon's loader refuses as a role's name, so no claim or step
-// of such a role exists for this package to read. The controller's name is of the grammar and is
-// no role of an issue (IsRole).
+// roleGrammar is the grammar of an issue's role, one of Roles, a role the deployment defines or a
+// role the issue's plan defines: the role grammar, which Dispatch's step write takes too
+// (internal/dispatch/workflowstore), every name of it but the controller's, sub-owner included.
+// The daemon's claim.IsRole also refuses sub-owner, the name it reserves for a task's sub-owner, so
+// the daemon builds no token of it. claim.IsRole and isStepRole in packages/contracts both refuse
+// the names an issue pod uses for itself (claim.PodNames), which the daemon's loader refuses as a
+// role's name, so no claim or step of such a role exists for this package to read. The
+// controller's name is of the grammar and is no role of an issue (IsRole).
 const roleGrammar = `[a-z][a-z0-9-]{0,31}`
 
 // MaxRoleBytes is the longest name the role grammar takes.
@@ -52,11 +52,11 @@ const RolePattern = `^` + roleGrammar + `$`
 
 var rolePattern = regexp.MustCompile(RolePattern)
 
-// IsRole reports whether role is a role of an issue: one of Roles, or a role the deployment
-// defines in its settings, a name of RolePattern. The controller's name is of the grammar and is
-// the project's, no issue's, so it is none. It takes sub-owner, which the daemon's claim.IsRole
-// also refuses, so no token of it is built. It is the one rule each reader of an issue's role in
-// Envoy takes.
+// IsRole reports whether role is a role of an issue: one of Roles, a role the deployment defines
+// in its settings, or a role the issue's plan defines in a `plan_role` block, a name of
+// RolePattern. The controller's name is of the grammar and is the project's, no issue's, so it is
+// none. It takes sub-owner, which the daemon's claim.IsRole also refuses, so no token of it is
+// built. It is the one rule each reader of an issue's role in Envoy takes.
 func IsRole(role string) bool {
 	return role != "controller" && rolePattern.MatchString(role)
 }
@@ -71,11 +71,12 @@ var claimTokenPattern = regexp.MustCompile(`^legion-([a-z0-9]+)-([a-z][a-z0-9]*)
 
 // CutClaimToken splits a Legion claim token of an issue into the Legion project token it carries,
 // the Dispatch issue key it names (upper case, ACME-7) and the name of its agent. The agent's name
-// is the role of the agent's first step, one of Roles or a role the deployment defines, and stays
-// the agent's whatever role its later steps are on, so a token whose last part is no role of an
-// issue (IsRole), the controller's name among them, is no claim of an issue: ok is false for it
-// and for every token of another shape. It is the one split of a claim token in Envoy, which the
-// Legion agent registry's entries and the broker's reading of a pod's issue both take.
+// is the role of the agent's first step, one of Roles, a role the deployment defines or a role the
+// issue's plan defines, and stays the agent's whatever role its later steps are on, so a token
+// whose last part is no role of an issue (IsRole), the controller's name among them, is no claim
+// of an issue: ok is false for it and for every token of another shape. It is the one split of a
+// claim token in Envoy, which the Legion agent registry's entries and the broker's reading of a
+// pod's issue both take.
 func CutClaimToken(token string) (project, issue, agent string, ok bool) {
 	match := claimTokenPattern.FindStringSubmatch(token)
 	if match == nil || !IsRole(match[4]) {
