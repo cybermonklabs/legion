@@ -1361,6 +1361,14 @@ html:has([data-issue-page])
   contain-intrinsic-block-size: auto 720px;
 }
 
+/* Once Development's rows reveal, a row off screen keeps its size and skips style, layout and
+   paint until it is near the view, so the reveal draws the rows on screen; the final stage
+   removes the mark and draws every row as the page lays it out. */
+[data-details-staging~="rows"] [data-margin-section="development"] > div > * {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 32px;
+}
+
 [data-details-staging] [data-details-part] {
   content-visibility: hidden;
   contain-intrinsic-block-size: auto 160px;
