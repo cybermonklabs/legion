@@ -321,55 +321,63 @@ func TestACommandBarUploadThatSaysWhatItReplacesIsNoUnguardedReplacement(t *test
 	}
 }
 
-// TestACommandBarWriteBackNeverWritesOverADocumentMadeUnderTheSlugOfTheOneItRead: an undo's write
-// back names the document it read by its id (ExpectArtifact of goingCondition), which the upload
-// route decides under the owner's lock, beside the token its read returned, which the write checks.
-// Where that document was removed and another made under its slug since the read - holding the
-// very content read, as two documents made by typing the same title do - the write back is
-// refused, 409 DOCUMENT_CHANGED, though it names the other document's own token, which alone would
-// let it through, and the other document keeps its one empty version. Naming the document the
-// name finds, the same write back lands. An expected document with no token is refused, 400
+// TestACommandBarWriteBackNeverWritesOverADocumentOtherThanTheOneItRead: an undo's write back names
+// the document it read by its id (ExpectArtifact of goingCondition), which the upload route decides
+// under the owner's lock, beside the token its read returned, which the write checks. A write back
+// whose name finds another document than the one it names is refused, 409 DOCUMENT_CHANGED, though
+// it carries the found document's own token, which alone would let it through, and that document
+// keeps its one empty version. A document deleted since the read keeps its slug, so the write back
+// to it is refused, 410 ARTIFACT_DELETED, and nothing is written. Naming the document the name
+// finds, the same write back lands. An expected document with no token is refused, 400
 // ARTIFACT_INPUT, with nothing written.
-func TestACommandBarWriteBackNeverWritesOverADocumentMadeUnderTheSlugOfTheOneItRead(t *testing.T) {
+func TestACommandBarWriteBackNeverWritesOverADocumentOtherThanTheOneItRead(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createArtifactIssue(t, handler)
-	read := emptyDocument(t, handler, issue.Key, "notes.md")
-	held := readDocumentPrecondition(t, handler, read.ID).Markdown
-	removedDocument(t, handler, read.ID)
-	made := emptyDocument(t, handler, issue.Key, "notes.md")
-	if made.Slug != read.Slug || made.ID == read.ID || readDocumentPrecondition(t, handler, made.ID).Markdown != held {
-		t.Fatalf("the document made after the removal is %s at slug %s, want another document at the removed one's slug %s holding its content", made.ID, made.Slug, read.Slug)
-	}
+	found := emptyDocument(t, handler, issue.Key, "notes.md")
+	other := emptyDocument(t, handler, issue.Key, "other.md")
+	deleted := emptyDocument(t, handler, issue.Key, "draft.md")
+	held := readDocumentPrecondition(t, handler, found.ID).Markdown
 	target := "/api/v1/issues/" + issue.Key + "/artifacts"
-	// writeBack sends the write back carrying condition, its body naming token where token is not nil.
-	writeBack := func(condition goingCondition, token map[string]string) (int, string) {
-		body := map[string]any{"name": read.Slug, "content": "# Notes\n\nWritten back.\n"}
+	// writeBack sends the write back to name carrying condition, its body naming token where token
+	// is not nil.
+	writeBack := func(name string, condition goingCondition, token map[string]string) (int, string) {
+		body := map[string]any{"name": name, "content": "# Notes\n\nWritten back.\n"}
 		if token != nil {
 			body["precondition"] = token
 		}
 		return goingConditioned(t, handler, "alice", goingJSONSend(t, http.MethodPost, target, body), condition)
 	}
-	// untouched fails t unless the made document still holds its one empty version.
+	// untouched fails t unless the found document still holds its one empty version.
 	untouched := func(t *testing.T, after string) {
 		t.Helper()
-		if versions, text := len(readDocument(t, handler, made.ID).Versions), readDocumentPrecondition(t, handler, made.ID).Markdown; versions != 1 || text != held {
-			t.Fatalf("after %s the document made under the slug holds %d versions reading %q, want its one version reading %q", after, versions, text, held)
+		if versions, text := len(readDocument(t, handler, found.ID).Versions), readDocumentPrecondition(t, handler, found.ID).Markdown; versions != 1 || text != held {
+			t.Fatalf("after %s the document the name finds holds %d versions reading %q, want its one version reading %q", after, versions, text, held)
 		}
 	}
-	token := uploadBase(t, handler, made.ID)
-	status, answer := writeBack(goingCondition{WriteBack: true, ExpectArtifact: read.ID}, token)
+	token := uploadBase(t, handler, found.ID)
+	status, answer := writeBack(found.Slug, goingCondition{WriteBack: true, ExpectArtifact: other.ID}, token)
 	if status != http.StatusConflict || goingAnswerCode(t, answer) != "DOCUMENT_CHANGED" {
-		t.Fatalf("the write back naming the removed document answered %d %s, want 409 DOCUMENT_CHANGED", status, answer)
+		t.Fatalf("the write back naming another document answered %d %s, want 409 DOCUMENT_CHANGED", status, answer)
 	}
-	untouched(t, "the write back naming the removed document")
-	status, answer = writeBack(goingCondition{WriteBack: true, ExpectArtifact: made.ID}, nil)
+	untouched(t, "the write back naming another document")
+	deletedToken := uploadBase(t, handler, deleted.ID)
+	removedDocument(t, handler, deleted.ID)
+	status, answer = writeBack(deleted.Slug, goingCondition{WriteBack: true, ExpectArtifact: deleted.ID}, deletedToken)
+	if status != http.StatusGone || goingAnswerCode(t, answer) != "ARTIFACT_DELETED" {
+		t.Fatalf("the write back to the document deleted since its read answered %d %s, want 410 ARTIFACT_DELETED", status, answer)
+	}
+	restoredDocument(t, handler, deleted.ID)
+	if versions := len(readDocument(t, handler, deleted.ID).Versions); versions != 1 {
+		t.Fatalf("the document deleted before the write back holds %d versions once restored, want its one version", versions)
+	}
+	status, answer = writeBack(found.Slug, goingCondition{WriteBack: true, ExpectArtifact: found.ID}, nil)
 	if status != http.StatusBadRequest || goingAnswerCode(t, answer) != "ARTIFACT_INPUT" {
 		t.Fatalf("the write back naming a document and no token answered %d %s, want 400 ARTIFACT_INPUT", status, answer)
 	}
 	untouched(t, "the write back naming a document and no token")
-	status, answer = writeBack(goingCondition{WriteBack: true, ExpectArtifact: made.ID}, token)
-	if versions := len(readDocument(t, handler, made.ID).Versions); status != http.StatusCreated || versions != 2 {
+	status, answer = writeBack(found.Slug, goingCondition{WriteBack: true, ExpectArtifact: found.ID}, token)
+	if versions := len(readDocument(t, handler, found.ID).Versions); status != http.StatusCreated || versions != 2 {
 		t.Fatalf("the write back naming the document the name finds answered %d %s and left %d versions, want 201 and its version 2", status, answer, versions)
 	}
 }

@@ -1442,7 +1442,8 @@ func (u goingUndoer) document(write goingLandedWrite, prepared goingPrepared, li
 		// artifactByNameOrSlugSQL), so the name could reach that other document. A slug is one
 		// artifact's alone within its owner (artifacts_ref_key_key) and never changes, so the slug
 		// reaches the document read above while it stands; the condition names that document by
-		// its id too, so one made under its slug after it was removed is never written over.
+		// its id too, so the write back never writes another one, and a document deleted since
+		// the read keeps its slug and refuses the write back, 410 ARTIFACT_DELETED.
 		return goingLineOf(line, fields), &goingUndoSend{route: route, values: values,
 			body: map[string]any{"name": artifact.Slug, "content": before.Content, "summary": goingUndoReason,
 				"precondition": map[string]any{"document": token}},

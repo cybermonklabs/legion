@@ -1070,8 +1070,8 @@ func (s *server) storeArtifact(
 		return
 	} else if input.expectArtifact != "" && artifact.ID != input.expectArtifact {
 		// Decided under the lock above, before the write checks the token the upload names: a
-		// document removed and another made under its slug since the write back's read is never
-		// written over, even where it carries the very token named.
+		// write back whose name finds another document than the one it read is never written
+		// over, even where it carries the very token named.
 		s.writeHandlerError(w, r, errorf(apicode.DocumentChanged,
 			"%q finds another document than the one this upload was to write over, so nothing was written", input.name))
 		return
