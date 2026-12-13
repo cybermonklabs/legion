@@ -40,6 +40,7 @@ import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
 import { issueAsk } from "./inbox-fixture";
+import { mockMissingCommentReads } from "./inbox-page-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {
   dismissesThread,
@@ -71,7 +72,8 @@ afterEach(() => {
 
 /** A client holding everything the Inbox reads, with `asks` open and `rows` in the Inbox's own
  *  thread read (`seedInbox`). The refetch a landed press triggers is answered from the same
- *  rows. */
+ *  rows. The reading column's read of the thread it is on, by its root, finds no comment: no row
+ *  of this file asserts a thread's comments. */
 function seeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): QueryClient {
   const client = new QueryClient({
     defaultOptions: {
@@ -79,6 +81,7 @@ function seeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): Qu
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
+  restores.push(mockMissingCommentReads());
   return seedInbox(client, rows, asks, restores);
 }
 

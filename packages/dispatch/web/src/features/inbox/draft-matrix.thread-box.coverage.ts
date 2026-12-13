@@ -16,16 +16,17 @@ const REASONS = {
   4: "4. A standing box's reply is its own address, so it draws no Cancel reply (asserted absent).",
   5: "5. The box has no anchor, so it draws no Close (asserted absent below).",
   6: "6. An Agent row's box always answers a message of its thread (`agentReplyTo`), and its `AgentMessageComposer` draws the issue picker only while it answers none, so it draws no issue picker (asserted absent below).",
-  7: "7. `CommentThreadBody` and `AgentThreadBody` draw a loading line or an error in place of the thread while its read is out or failed, which unmounts the box as the move to another row does, and the box drawn when the read lands again is the one that row draws.",
+  7: "7. `CommentThreadBody` and `AgentThreadBody` draw a loading line or an error in place of the thread while its read is out or failed, which unmounts the box as the move to another row does, and the box drawn when the read lands again is the one that row draws. An Agent row's thread whose root the session's list answer leaves out is read by that root (`agentConversationQuery`) and drawn meanwhile from the last list answer that held it, which keeps the box (the row \"an Agent row's conversation leaves the session's list, then is read by its root\"). Where no list answer held it, the loading line stands while that read is out; and a refusal of that read, whether or not a list answer held the conversation, draws in place of the thread the error, or, where the server's build does not read a conversation by its root yet (`isNotOfferedYet`), the line that a release is rolling out.",
   8: "8. Which end of the thread the box sits at (`composerFirst`, from `useThreadOrder`) is the reader's thread order, which a pick in the Inbox's display menu changes for every reader on the page at once, and another tab's pick for this tab's readers (`useUserPreference`). A pick moves the box to the other end of the thread on screen, at the same thread and under the same send name (`threadSendKey`), so the box there holds what the box held, as the box drawn on the move to another row and back does; the shell draws no thread before it knows who is signed in, and another person is the sign-in file's row.",
   9: "9. An Agent row's box is drawn only while its session is in the live list; a session that leaves it and comes back unmounts and draws the box again at the same thread, as the move to another row and back does.",
-  10: "10. A thread in a document is drawn inside the document's page where its block is found and beside it where the document fails or the block is gone (`ThreadPane`, `DocumentPane`, `ProofDocument`, keyed by the document); moving between the two draws the box afresh at the same thread, as the move to another row and back does, and a version or an admission that hides the document's page keeps the box mounted at its thread. Whether the document's editor shares the reader's presence (`ProofDocument`'s `awareness`: never in a pane, and not in the compact layout) is read as the editor is made, and it changes only the presence and cursors the editor shares and draws, so it moves no box.",
-  11: "11. A box answers its thread's root; a read that no longer holds the root draws no box, since there is no message left to answer, and a read that holds it again draws the box at the same thread, as the move to another row and back does.",
+  10: "10. A comment thread anchored in a document is drawn once, through a portal into an element its pane owns (`DocumentPaneBody`), where the pane has a thread (`thread !== undefined`), which `ThreadDocumentBody` gives it only with an anchor: the element stands alone above the document while the document is read and built, moves into the slot under the thread's block once the editor draws it, and stays alone where the document cannot be read or holds no such block. Moving the element moves no React instance, so the box is the very box at the same thread through each of those moves (the rows \"the thread drawn alone before its document, then placed under its block\" and \"the thread drawn alone before its document, then the document cannot be read\"). In the Inbox the pane is drawn by the column's one owner of its document (`DocumentOwner`, which `ReadingPane` draws around every row's flow), never by `DocumentPane` itself (`hand === undefined` holds only outside that owner), so a move between rows of one document keeps the pane mounted and gives its portal the next row's thread, whose box is keyed by that thread: the box is drawn afresh at that thread's send name, as on the move to another row and back. A decision block's Reply row (`AskThreadPane`'s `if (ask !== undefined && isDecisionAsk(ask) && ask.id === thread.thread_id)`) gives the pane no anchor and so no thread, and what its pane falls back to (`ThreadBodyContent`: under a retired document's note where the question's facts could not be read, `if (unreadable)`, and where the document fails and is not retired) is the ask's own thread, whose `ThreadBody` draws the ask's card (`AskThreadBody`) and no box.",
+  11: "11. A box answers its thread's root, and the thread is read by that root (`GET /api/v1/comments/{id}`, `CommentThreadBody`), which answers the root with its replies or fails, as (7) says: no read holds the thread without its root, so the box's reply is its own thread's root while the box is drawn.",
   12: "12. The Inbox page draws a thread's box in one place for the row the reader is on: in the reading column beside the list from the column's width (`columns`), and below it in the reading view that stands in the list's place (`readingView`), both the same `ReadingPane`; the drawer draws it in each thread row's card (`renderRow`'s `if (mode !== \"cards\")`), in a drawer that closing takes away (`InboxDrawer`); and the page is drawn on its own route (`app.tsx`'s `/` and `/credentials/*`). A resize across that width, opening a row or going back to the list, closing the drawer, leaving the page, a column with no row selected or an empty list, and the Inbox's loading line or error unmount the box as the move to another row does, and the box drawn on return is the one that row draws, at the same thread's send name. The list stays mounted, hidden, under the reading view (`<div hidden={readingView}>`), and a card of the drawer is never under it.",
   13: "13. Below the reading column's width the Inbox page lists short rows, which draw no box, and the one row the reader opens is read in place of the list in the column's own `ReadingPane` (`readingView`), so its box is the column's and what ends it is (12)'s. On a phone that view is `PhoneReadingView` in place of `ReadingView` (`InboxBody`'s `phonePage`), which draws the same `ReadingPane` under its strip, and the page draws the Inbox's own bar in place of its heading (`PhoneInboxBar`); a resize across the phone's width draws the pane afresh at the same row, as the move to another row and back does. There the Inbox's header is that one bar (`InboxBody`'s `phonePage`), with the chips of a narrowed list in Filter inside the bar's options, and the list's first band draws no heading over its first row: the header, the chips and a band's heading hold no box, and the words the bar's search box holds are the address's (`filter.q`), so a resize across that width keeps them and moves no box. The selection bar's leading and overflow actions change neither the open row nor its box as they are drawn. The drawer (`pane={false}`) draws every thread row as a card that draws its thread's own box at every width (`ThreadRowCard`), so no move takes a box from one row to another there, and each box stays at its thread while its row is listed; what ends a card's box is (12)'s: closing the drawer the compact header's Peek opens (`inboxDrawerOpen`), the row leaving the list. The box's own moves are the same `ThreadBody`'s as the rows above. The layout's other branches in `Inbox` (its `mode`), `usePaneSelection` and `useReadingViewLanding` pick, focus and scroll the row, open and close the reading view through the address and its history entry (`inboxOverList`, `inboxDefaultPick`), draw the list beside the column, and end the line that says the open row left (`rowLeft`), and move no box. A row that leaves the Inbox by no act of the reader's while its reading view is open closes the view and shows the plain-text line \"This item left your Inbox.\" (`onOpenRowLeft`), which holds no box. The app shell's forms are the sign-in file's.",
-  14: "14. A root its author deleted takes no reply (`409 POST_DELETED`), so no box is drawn under it, as the margin's card draws no reply composer there, and the box leaves the page as a read without the root takes it (11): a reply the reader kept for the thread - typed in the box, or a send refused or stopped - is drawn itself in its place, saying the comment was deleted, with Discard my draft and no Send (`KeptReplyToDeleted`); `ThreadBody.test.tsx`'s \"a comment thread whose root is deleted draws no box, and keeps the reply typed there\" holds it.",
+  14: "14. A root its author deleted takes no reply (`409 POST_DELETED`), so no box is drawn under it, as the margin's card draws no reply composer there, and the box leaves the page as the move to another row takes it: a reply the reader kept for the thread - typed in the box, or a send refused or stopped - is drawn itself in its place, saying the comment was deleted, with Discard my draft and no Send (`KeptReplyToDeleted`); `ThreadBody.test.tsx`'s \"a comment thread whose root is deleted draws no box, and keeps the reply typed there\" holds it.",
   15: "15. In the reading column or reading view, the row keys select the next or previous row when there is one (`move`). When a step leaves a thread, its box goes off screen and its draft stays at that thread, as in the move to another row and back. With no column or reading view, the keys move focus only, except in the Dismissed view: there a step to a row the window has not drawn scrolls the window to that row first, and then moves the focus to it, a scroll of the window as (16) says.",
   16: "16. The Dismissed view (`DismissedWindow`) draws a window over the loaded rows. A row keeps its own key; scrolling a card out unmounts its box, and scrolling back draws it at the same thread's send name, as the move to another row and back does. The count rules out an index past the loaded rows. Switching to or from Dismissed is the row leaving the list, as in (13). The scroller (list column, drawer or page) and the list's offset in it change where the window is drawn, not the thread any box belongs to.",
+  17: "17. A thread of a project document anchored to no text finds the document's id through the document's own read (`useProjectArtifact`, `ThreadBody`), and its box is addressed to that document (`owner`): until the read answers, `CommentThreadBody` draws the thread with no box (`owner === undefined`), and the box drawn once it answers is the one the move to another row and back draws, at the same thread's send name; a read that fails before any answer draws no thread at all, as the move to another row does. An answer once read stays through a later refetch, so a drawn box is never taken away by one.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -58,8 +59,8 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[11] }
   ),
   ...answers(
-    "CommentThreadBody | CommentThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | conditional | !(root === undefined) ? …",
-    { reason: REASONS[11] }
+    "CommentThreadBody | CommentThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | conditional | !(owner === undefined) ? …",
+    { reason: REASONS[17] }
   ),
   ...answers(
     "CommentThreadBody | CommentThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | conditional | !(postDeletion(root) !== null) ? …",
@@ -97,11 +98,18 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[8],
   }),
   ...answers(
-    "AgentThreadBody | AgentMessageComposer | early return | if (messages.isPending) return …",
+    "AgentThreadBody | AgentMessageComposer | early return | if (messages.isPending || (evicted && !answered && !refused && read === undefined)) return …",
+    cells(
+      `${HOST} · an Agent row's conversation leaves the session's list, then is read by its root`
+    ),
     { reason: REASONS[7] }
   ),
   ...answers(
-    "AgentThreadBody | AgentMessageComposer | early return | if (messages.isError) return …",
+    "AgentThreadBody | AgentMessageComposer | early return | if (refused && isNotOfferedYet(focused.error)) return …",
+    { reason: REASONS[7] }
+  ),
+  ...answers(
+    "AgentThreadBody | AgentMessageComposer | early return | if (messages.isError || refused) return …",
     { reason: REASONS[7] }
   ),
   ...answers("AgentThreadBody | AgentMessageComposer | address prop | agent={agent}", {
@@ -133,54 +141,28 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · the column moves to another row, then back · an Agent row's box`)
   ),
   ...answers(
-    "ThreadBodyContent | ThreadBody | address prop | thread={thread}",
+    "ThreadBodyContent | ThreadBody | address prop | thread={pane.thread}",
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers(
-    "ProofDocument | ThreadBody | conditional | !(anchoredThread === undefined || anchoredHost === undefined) ? …",
+    "ThreadDocumentBody | ThreadBody | conditional | !(anchor === undefined) ? …",
+    cells(`${HOST} · the thread drawn alone before its document, then placed under its block`),
     { reason: REASONS[10] }
   ),
   ...answers(
-    "ProofDocument | ThreadBody | conditional | <article hidden={version !== undefined || admissionHidesEditor}>",
+    "ThreadDocumentBody | ThreadBody | address prop | thread={thread}",
+    cells(`${HOST} · the thread drawn alone before its document, then placed under its block`),
     { reason: REASONS[10] }
   ),
   ...answers(
-    "ProofDocument | - | form | (!page || (globalThis.document.documentElement.clientWidth > 0 && window.matchMedia(COMPACT_VIEWPORT_QUERY).matches)) ? …",
+    "DocumentPaneBody | ThreadBody | conditional | (thread !== undefined) ? …",
+    cells(`${HOST} · the thread drawn alone before its document, then placed under its block`),
+    cells(`${HOST} · the thread drawn alone before its document, then the document cannot be read`),
     { reason: REASONS[10] }
   ),
-  ...answers("PaneDocument | ThreadBody | key | <ProofDocument key={artifact.id}>", {
+  ...answers("DocumentPane | ThreadBody | conditional | (hand === undefined) ? …", {
     reason: REASONS[10],
   }),
-  ...answers(
-    "DocumentPane | ThreadBody | conditional | !(!document.ready || artifact === undefined || user === undefined) ? …",
-    { reason: REASONS[10] }
-  ),
-  ...answers("DocumentPane | ThreadBody | conditional | (paneBody === undefined) ? …", {
-    reason: REASONS[10],
-  }),
-  ...answers(
-    "DocumentPane | ThreadBody | early return | if (failed || (anchoredThread !== undefined && blockFound === false)) return …",
-    { reason: REASONS[10] }
-  ),
-  ...answers("DocumentPane | ThreadBody | conditional | !(paneBody === undefined) ? …", {
-    reason: REASONS[10],
-  }),
-  ...answers(
-    'ThreadPane | ThreadBody | early return | if (row.kind === "agent") return …',
-    cells(`${HOST} · the column moves to another row, then back`)
-  ),
-  ...answers(
-    'ThreadPane | ThreadBody | early return | if (row.kind === "ask") return …',
-    cells(`${HOST} · the column moves to another row, then back`)
-  ),
-  ...answers(
-    "ThreadPane | ThreadBody | conditional | if (inDocument && !anchor.orphaned && blockId !== null && blockId !== undefined)",
-    { reason: REASONS[10] }
-  ),
-  ...answers(
-    "ThreadPane | ThreadBody | address prop | thread={thread}",
-    cells(`${HOST} · the column moves to another row, then back`)
-  ),
   ...answers("ThreadRowCard | ThreadBody | address prop | thread={thread}", {
     reason: REASONS[13],
   }),
@@ -189,26 +171,40 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers(
-    "DocumentPane | ThreadBodyContent | conditional | if (failed || (anchoredThread !== undefined && blockFound === false))",
+    "DocumentPaneBody | ThreadBodyContent | early return | if (thread !== undefined) return …",
     { reason: REASONS[10] }
   ),
-  ...answers("ThreadDocumentBody | ThreadBodyContent | address prop | thread={thread}", {
+  ...answers("DocumentPaneBody | ThreadBodyContent | early return | if (unreadable) return …", {
+    reason: REASONS[10],
+  }),
+  ...answers("DocumentPaneBody | ThreadBodyContent | conditional | if (unreadable)", {
+    reason: REASONS[10],
+  }),
+  ...answers("DocumentPaneBody | ThreadBodyContent | conditional | if (failed && !retired)", {
+    reason: REASONS[10],
+  }),
+  ...answers("DocumentPane | ThreadBodyContent | conditional | (hand === undefined) ? …", {
     reason: REASONS[10],
   }),
   ...answers(
-    'ReadingPane | ThreadPane | conditional | if (row.kind === "thread")',
+    'ReadingFlow | ThreadPane | conditional | if (row.kind === "thread")',
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers(
-    "ReadingPane | ThreadPane | address prop | thread={row.thread}",
+    "ReadingFlow | ThreadPane | address prop | thread={row.thread}",
+    cells(`${HOST} · the column moves to another row, then back`)
+  ),
+  ...answers(
+    "ReadingPane | ReadingFlow | address prop | row={row}",
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers("ThreadCardRow | ThreadRowCard | address prop | thread={thread}", {
     reason: REASONS[13],
   }),
-  ...answers("AskThreadPane | ThreadBodyPane | early return | if (decision) return …", {
-    reason: REASONS[10],
-  }),
+  ...answers(
+    "AskThreadPane | ThreadBodyPane | early return | if (ask !== undefined && isDecisionAsk(ask) && ask.id === thread.thread_id) return …",
+    { reason: REASONS[10] }
+  ),
   ...answers(
     'ThreadPane | ThreadBodyPane | conditional | if (row.kind === "agent")',
     cells(`${HOST} · the column moves to another row, then back · an Agent row's box`)
@@ -225,7 +221,11 @@ export const coverage: readonly CoverageEntry[] = [
     "ThreadPane | ThreadBodyPane | early return | if (inDocument && !anchor.orphaned && blockId !== null && blockId !== undefined) return …",
     { reason: REASONS[10] }
   ),
-  ...answers("AskThreadPane | ThreadDocumentBody | conditional | if (decision)", {
+  ...answers(
+    "AskThreadPane | ThreadDocumentBody | conditional | if (ask !== undefined && isDecisionAsk(ask) && ask.id === thread.thread_id)",
+    { reason: REASONS[10] }
+  ),
+  ...answers("AskThreadPane | ThreadDocumentBody | address prop | anchor={undefined}", {
     reason: REASONS[10],
   }),
   ...answers("AskThreadPane | ThreadDocumentBody | address prop | thread={thread}", {
@@ -241,6 +241,11 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers(
     "ThreadPane | ThreadDocumentBody | conditional | if (inDocument && !anchor.orphaned && blockId !== null && blockId !== undefined)",
+    { reason: REASONS[10] }
+  ),
+  ...answers(
+    "ThreadPane | ThreadDocumentBody | address prop | anchor={{ blockId, markId: anchor.mark_id }}",
+    cells(`${HOST} · the thread drawn alone before its document, then placed under its block`),
     { reason: REASONS[10] }
   ),
   ...answers("ThreadPane | ThreadDocumentBody | address prop | thread={row}", {
@@ -383,12 +388,14 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers(
-    "ThreadBody | CommentThreadBody | early return | if (document === undefined || artifactId === undefined) return …",
-    cells(`${HOST} · the column moves to another row, then back`)
+    "ThreadBody | CommentThreadBody | early return | if (document === undefined || (artifactId === undefined && artifact.isError)) return …",
+    cells(`${HOST} · the column moves to another row, then back`),
+    { reason: REASONS[17] }
   ),
   ...answers(
-    'ThreadBody | CommentThreadBody | address prop | owner={{ artifactId, kind: "artifact", project: document.project }}',
-    cells(`${HOST} · the column moves to another row, then back`)
+    'ThreadBody | CommentThreadBody | address prop | owner={ artifactId === undefined ? undefined : { artifactId, kind: "artifact", project: document.project } }',
+    cells(`${HOST} · the column moves to another row, then back`),
+    { reason: REASONS[17] }
   ),
   ...answers("InboxDrawer | Inbox | early return | if (!open) return …", { reason: REASONS[12] }),
   ...answers("InboxDrawer | Inbox | address prop | filter={filter}", { reason: REASONS[12] }),

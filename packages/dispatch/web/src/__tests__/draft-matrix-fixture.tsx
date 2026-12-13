@@ -33,6 +33,7 @@ import type {
 } from "../api/types";
 import { ConversationTab } from "../features/conversation/ConversationTab";
 import { draftStoresReloaded, draftStoresSignedIn } from "../features/conversation/unsent-drafts";
+import type { CreateEditor } from "../features/doc/editor";
 import { DocumentRuntime } from "../features/doc/runtime";
 import { ReadingPane } from "../features/inbox/ReadingPane";
 import { Margin } from "../features/margin/Margin";
@@ -50,7 +51,7 @@ import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/write-store";
 import { SEND_KIND_WORDS, UNKEYED_RETRY_NOTE } from "../features/writes/write-words";
 import { commentDeliveryFields, commentThreadPage } from "./comment-fixture";
-import { fakeDocumentRuntime } from "./document-runtime";
+import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
 import { sameKeyRetryWords } from "./kept-sends-harness";
 
 /** Dispatch refusing a send outright, as a 400 does: no attempt follows under its key. */
@@ -511,24 +512,32 @@ export interface InboxColumn {
   /** Ends the page as a reload does and loads it again over the same tab on `row`, with the
    *  query client the file's `newClient` makes for the next load (`endAsAReload`). */
   readonly reload: (row: MyReplyRow) => void;
+  /** The document runtime the column is drawn over, whose room a row syncs (`sync`). */
+  readonly runtime: FakeDocumentRuntime;
   readonly unmount: () => void;
 }
 
 /** The Inbox reading column on `row` over `client`, as the Inbox draws it beside its list, for the
  *  reader: inside the margin's provider, over a document runtime for a thread written in a
- *  document. A reload draws it again over `newClient()`, as the next load of the tab makes its own
- *  query client. */
+ *  document, whose editor `createEditor`, when given, wraps (as one drawing the block a thread is
+ *  anchored to does). A reload draws it again over `newClient()`, as the next load of the tab
+ *  makes its own query client. */
 export function drawInboxColumn(
   client: QueryClient,
   row: MyReplyRow,
-  newClient: () => QueryClient
+  newClient: () => QueryClient,
+  createEditor?: (inner: CreateEditor) => CreateEditor
 ): InboxColumn {
   let shownClient = client;
   const fake = fakeDocumentRuntime({ text: "The live document" });
+  const runtime =
+    createEditor === undefined
+      ? fake.runtime
+      : { ...fake.runtime, createEditor: createEditor(fake.runtime.createEditor) };
   const tree = (shown: MyReplyRow) => (
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider client={shownClient}>
-        <DocumentRuntime.Provider value={fake.runtime}>
+        <DocumentRuntime.Provider value={runtime}>
           <MarginProvider>
             <ReadingPane
               onAnswered={() => {}}
@@ -551,6 +560,7 @@ export function drawInboxColumn(
       shownClient = newClient();
       view = render(tree(shown));
     },
+    runtime: fake,
     unmount: () => view.unmount(),
   };
 }

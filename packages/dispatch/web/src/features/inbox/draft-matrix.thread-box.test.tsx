@@ -35,7 +35,10 @@
  * | The thread's read fails or waits, then recovers  | no (7) | no (7)  | no (7)  |
  * | The thread's replies are ordered the other way   | no (8) | no (8)  | no (8)  |
  * | Its session leaves the live list, then returns   | no (9) | no (9)  | no (9)  |
- * | The thread is drawn in its document, or beside   | no (10)| no (10) | no (10) |
+ * | Its root leaves its session's list (kept)        | cell   | cell    | cell    |
+ * | Drawn alone, then placed under its block (kept)  | cell   | cell    | cell    |
+ * | Drawn alone, then its document unreadable (kept) | cell   | cell    | cell    |
+ * | The pane moves between items of its document     | no (10)| no (10) | no (10) |
  * | The thread's root is no longer read              | no (11)| no (11) | no (11) |
  * | The Inbox resized, closed or left, then back     | no (12)| no (12) | no (12) |
  * | The page reloaded, then back (off)               | cell   | cell    | cell    |
@@ -44,10 +47,13 @@
  * (off) marks a host move that takes the box off the screen: the column draws another thread's
  * box in its place. (on) marks one that keeps the same box on screen at another address; the
  * refused or stopped draft stays in its field there, with Send saying it was written for an
- * earlier message, so no line is needed. The reload rows end the whole page, as any reload does
- * (`endAsAReload`), and load it again over the same tab: a new query client and write store over
- * the tab's `sessionStorage`, with the reader signed in as before. They are the boxes' lifetimes
- * the census finds (`lifetime.ts`).
+ * earlier message, so no line is needed. (kept) marks one that keeps the very box the reader wrote
+ * in on screen at the same address: the field is the same element, holding the draft and its
+ * note. Its root leaving its session's list is an Agent row's move; a thread drawn alone and then
+ * placed or fallen back is a comment thread anchored in its issue's document. The reload rows end
+ * the whole page, as any reload does (`endAsAReload`), and load it again over the same tab: a new
+ * query client and write store over the tab's `sessionStorage`, with the reader signed in as
+ * before. They are the boxes' lifetimes the census finds (`lifetime.ts`).
  *
  * The numbered reasons - the moves this host cannot make, and the moves and forms the composer
  * census found that the rows above do not make - are `REASONS` in
@@ -56,7 +62,7 @@
  */
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -66,6 +72,7 @@ import {
   HELD,
   type Held,
   holdInInboxBox,
+  type InboxColumn,
   inboxBoxField,
   inboxNote,
   inboxPane,
@@ -76,8 +83,10 @@ import {
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
+import { agentConversationQuery } from "../../api/queries";
 import type {
   Agent,
+  Artifact,
   Comment,
   IssueDetails,
   Message,
@@ -86,6 +95,8 @@ import type {
   MyReplyThreadRow,
 } from "../../api/types";
 import type { SentRequest } from "../conversation/send-request";
+import type { CreateEditor } from "../doc/editor";
+import { specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow } from "../threads/replies-fixture";
 import { installInboxApiMocks } from "./inbox-fixture";
@@ -159,6 +170,41 @@ const otherRow = commentRow({
   ref: "/issues/CORE-2?comment=comment-9",
   thread_id: "comment-9",
 });
+
+/** The first comment thread, anchored to "three attempts" in its issue's spec: the column draws it
+ *  alone at its press, and then in the document, under the block that text is in. */
+const anchoredRow = commentRow({
+  anchor: {
+    artifact_id: specArtifact.id,
+    block_id: "budget",
+    mark_id: "mark-1",
+    orphaned: false,
+    quote: "three attempts",
+    version: 1,
+  },
+});
+
+/** Draws the anchored thread's block, `budget`, as the editor draws the block a thread is anchored
+ *  to: its node view, holding the slot the thread is placed in. */
+function drawAnchoredBlock(inner: CreateEditor): CreateEditor {
+  return async (root, options) => {
+    const handle = await inner(root, options);
+    const schema = handle.view.state.schema;
+    const paragraph = schema.node("paragraph", { blockId: "budget" }, [
+      schema.text("Each lease gets three attempts."),
+    ]);
+    const nodeView = handle.view.props.nodeViews?.paragraph?.(
+      paragraph,
+      handle.view,
+      () => 0,
+      [],
+      null as never
+    );
+    if (nodeView === undefined) throw new Error("no paragraph node view");
+    root.replaceChildren(nodeView.dom);
+    return handle;
+  };
+}
 
 /** The Planner session, live, which takes a Send. */
 const planner: Agent = {
@@ -238,6 +284,8 @@ interface Column {
    *  the same reader, with a new query client (`endAsAReload`, `signedInAsReader`). */
   readonly reload: (row: MyReplyRow) => void;
   readonly restore: () => void;
+  /** The document runtime the column is drawn over, whose room a row syncs. */
+  readonly runtime: InboxColumn["runtime"];
   readonly user: UserEvent;
 }
 
@@ -259,16 +307,25 @@ function commentsClient(): QueryClient {
  * The Inbox reading column on `row`, over the two comment threads and the Planner's thread.
  * Every write is refused, so a send pressed here comes back refused; `stopped`, when given, is
  * sent through the held-send store under its name before the column is drawn and stopped once
- * late, as the reader's Stop trying does, so the box mounts showing it.
+ * late, as the reader's Stop trying does, so the box mounts showing it. `documentRead`, when
+ * given, is the read of the anchored thread's document, whose editor draws its block; with none,
+ * every document read fails.
  */
 async function openColumn(
   row: MyReplyRow,
-  stopped?: { readonly key: MutationKey; readonly request: SentRequest }
+  stopped?: { readonly key: MutationKey; readonly request: SentRequest },
+  documentRead?: Promise<Artifact>
 ): Promise<Column> {
   const user = userEvent.setup();
   const client = commentsClient();
+  // The document's own reads of its blocks and of its issue's asks, answered empty from the cache
+  // under the document page's keys.
+  client.setQueryData(["artifact", specArtifact.id, "blocks"], []);
+  client.setQueryData(["asks", "CORE-1"], []);
   const reads = [
-    spyOn(api, "getArtifact").mockRejectedValue(new Error("no document seeded")),
+    documentRead === undefined
+      ? spyOn(api, "getArtifact").mockRejectedValue(new Error("no document seeded"))
+      : spyOn(api, "getArtifact").mockReturnValue(documentRead),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "",
       token: "",
@@ -295,7 +352,12 @@ async function openColumn(
   }
   createComment.mockRejectedValue(REFUSAL);
   createAgentMessage.mockRejectedValue(REFUSAL);
-  const column = drawInboxColumn(client, row, commentsClient);
+  const column = drawInboxColumn(
+    client,
+    row,
+    commentsClient,
+    documentRead === undefined ? undefined : drawAnchoredBlock
+  );
   return {
     get client() {
       return column.client;
@@ -312,6 +374,7 @@ async function openColumn(
       listAgentMessages.mockRestore();
       for (const read of reads) read.mockRestore();
     },
+    runtime: column.runtime,
     user,
   };
 }
@@ -333,6 +396,57 @@ for (const held of HELD) {
         back: { note: held === "typed" ? "none" : held, text: BODY },
         other: true,
       });
+    } finally {
+      column.restore();
+    }
+  });
+}
+
+/** The box the reader wrote in, as the column shows it after a move that keeps it: the very field,
+ *  holding the draft and its note. */
+function keptBox(field: HTMLTextAreaElement, name: "Reply" | "Comment" = "Reply") {
+  return { note: inboxNote(), same: inboxBoxField(name) === field, text: field.value };
+}
+
+const kept = (held: Held) => ({ note: held === "typed" ? "none" : held, same: true, text: BODY });
+
+// A comment thread anchored in its issue's document is drawn alone at its press, while the
+// document is read and built, and its element is then moved whole into the slot under its block,
+// or kept alone where the document cannot be read (`DocumentPaneBody`): the host's moves, which
+// keep the very box the reader wrote in, at the same thread, with its draft and its note.
+for (const held of HELD) {
+  test(`${HOST} · the thread drawn alone before its document, then placed under its block · ${held}`, async () => {
+    const documentRead = Promise.withResolvers<Artifact>();
+    const column = await openColumn(anchoredRow, stoppedComment(held), documentRead.promise);
+    try {
+      await holdInInboxBox(column.user, held);
+      const field = inboxBoxField("Reply");
+      const early = field.closest("[data-inbox-pane-early]") !== null;
+      await act(async () => documentRead.resolve(specArtifact));
+      await waitFor(() => expect(column.runtime.connections).toHaveLength(1));
+      act(() => column.runtime.sync());
+      await waitFor(() => expect(field.closest("[data-dispatch-thread-slot]")).not.toBeNull());
+      expect({ early, ...keptBox(field) }).toEqual({ early: true, ...kept(held) });
+    } finally {
+      column.restore();
+    }
+  });
+}
+
+for (const held of HELD) {
+  test(`${HOST} · the thread drawn alone before its document, then the document cannot be read · ${held}`, async () => {
+    const documentRead = Promise.withResolvers<Artifact>();
+    const column = await openColumn(anchoredRow, stoppedComment(held), documentRead.promise);
+    try {
+      await holdInInboxBox(column.user, held);
+      const field = inboxBoxField("Reply");
+      const early = field.closest("[data-inbox-pane-early]") !== null;
+      await act(async () => {
+        documentRead.reject(new Error("the document is gone"));
+        await documentRead.promise.catch(() => {});
+      });
+      await waitFor(() => expect(field.closest("[data-inbox-pane-fallback]")).not.toBeNull());
+      expect({ early, ...keptBox(field) }).toEqual({ early: true, ...kept(held) });
     } finally {
       column.restore();
     }
@@ -361,6 +475,40 @@ for (const held of HELD) {
       expect({ back: { note: inboxNote(), text: field.value }, other }).toEqual({
         back: { note: held === "typed" ? "none" : held, text: BODY },
         other: "",
+      });
+    } finally {
+      column.restore();
+    }
+  });
+}
+
+// The session's list answers its newest conversations and its unread ones, so an answer can leave
+// the Planner thread's root out; the thread is then read by its root (`agentConversationQuery`),
+// and drawn from the last list answer that held it until that read lands. Neither moves the box:
+// it stays the one the reader wrote in, at the same reply, with its draft and its note.
+for (const held of HELD) {
+  test(`${HOST} · an Agent row's conversation leaves the session's list, then is read by its root · ${held}`, async () => {
+    const column = await openColumn(plannerAgentRow(), stoppedAgent(held));
+    try {
+      await holdInInboxBox(column.user, held, "Comment");
+      const field = inboxBoxField("Comment");
+      const byRoot = Promise.withResolvers<MessageRead[]>();
+      column.listAgentMessages.mockImplementation(async (_session, _press, root) =>
+        root === undefined ? [] : byRoot.promise
+      );
+      await act(() => column.client.invalidateQueries());
+      await waitFor(() =>
+        expect(column.listAgentMessages.mock.calls.some(([, , root]) => root === "message-1")).toBe(
+          true
+        )
+      );
+      const whileOut = keptBox(field, "Comment");
+      await act(async () => byRoot.resolve(plannerThread(["reply-1"])));
+      const focused = agentConversationQuery("planner", "message-1").queryKey;
+      await waitFor(() => expect(column.client.getQueryState(focused)?.status).toBe("success"));
+      expect({ answered: keptBox(field, "Comment"), whileOut }).toEqual({
+        answered: kept(held),
+        whileOut: kept(held),
       });
     } finally {
       column.restore();
