@@ -321,6 +321,7 @@ function PaintedBody({
       rawHtml: "text",
       references,
       softBreaks,
+      // wholeText describes referenceText, while the literal paint draws markdown.
       wholeText: wholeText && referenceText === markdown,
     }
   );

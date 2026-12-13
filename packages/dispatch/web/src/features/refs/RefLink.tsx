@@ -586,7 +586,7 @@ function linkRunReferences(
  * a search split is no longer one text node for this pass to read; its link holds the server's
  * marks where the server put them.
  *
- * Parsed text nodes are pieces of their document. A pending paint holds the literal source in
+ * Parsed text nodes are pieces of their document. A literal paint holds the source in
  * one text node instead, so its caller supplies that source's extent: a whole source's leading
  * U+FEFF is a byte order mark, not a character against which a bare key cannot start.
  */

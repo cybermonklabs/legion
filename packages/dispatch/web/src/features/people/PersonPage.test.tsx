@@ -1,4 +1,4 @@
-import { beforeAll, expect, onTestFinished, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -266,72 +266,43 @@ test("a row whose comment its author deleted keeps its place as the deleted line
 // The person nodes read sends `title_piece` beside `title_tree` for a first line after its
 // text's first byte, where a leading U+FEFF is text, and omits it for a line that starts the text,
 // where the mark is a byte order mark the server drops.
-test("a node's line reads its references by the extent the person nodes read names", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Cut the release",
-  });
-  onTestFinished(() => getIssueSummary.mockRestore());
-  const title = "\ufeffCORE-1 ships Friday.";
-  for (const row of [
-    {
-      node: commentNode("comment-piece", {
-        title,
-        title_piece: true,
-        title_tree: displayTree(`\n${title}`),
-      }),
-      whole: false,
-    },
-    {
-      node: commentNode("comment-whole", {
-        title,
-        title_tree: displayTree("CORE-1 ships Friday."),
-      }),
-      whole: true,
-    },
-  ]) {
-    const listPersonNodes = spyOn(api, "listPersonNodes").mockResolvedValue({
-      limit: 50,
-      offset: 0,
-      person: "alice",
-      rows: [row.node],
-      total: 1,
+for (const whole of [true, false]) {
+  test(`a ${whole ? "whole" : "piece"} node's line reads its references by the extent the person nodes read names`, async () => {
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+      documents: [],
+      key: "CORE-1",
+      project: "CORE",
+      status: "in_progress",
+      title: "Cut the release",
     });
-    const view = render(
-      <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-      >
-        <MemoryRouter initialEntries={["/people/alice"]}>
-          <ReferenceNamesProvider>
-            <Routes>
-              <Route element={<PersonPage />} path={PERSON_PATH} />
-            </Routes>
-          </ReferenceNamesProvider>
-        </MemoryRouter>
-      </QueryClientProvider>
-    );
+    const title = "\ufeffCORE-1 ships Friday.";
+    const id = whole ? "comment-whole" : "comment-piece";
+    const page = renderPage([
+      commentNode(id, {
+        title,
+        ...(whole
+          ? { title_tree: displayTree("CORE-1 ships Friday.") }
+          : { title_piece: true, title_tree: displayTree(`\n${title}`) }),
+      }),
+    ]);
     try {
-      const list = await view.findByRole("list", { name: "Person nodes" });
-      const [drawn] = within(list).getAllByRole("listitem");
-      if (drawn === undefined) throw new Error("the page drew no row for the node");
-      if (row.whole) {
-        await waitFor(() =>
+      if (whole) {
+        await waitFor(() => {
+          const drawn = page.row(id);
+          if (!(drawn instanceof HTMLElement)) throw new Error("the page drew no row for the node");
           expect(
             within(drawn).getByRole("link", { name: "CORE-1, In progress, Cut the release" })
-          ).toHaveAttribute("href", "/issues/CORE-1")
-        );
+          ).toHaveAttribute("href", "/issues/CORE-1");
+        });
         expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
       } else {
-        await waitFor(() => expect(drawn.textContent).toContain("ships Friday."));
+        await waitFor(() => expect(page.row(id)?.textContent).toContain("ships Friday."));
         expect(getIssueSummary).not.toHaveBeenCalled();
-        expect(drawn.querySelector("[data-dispatch-ref]")).toBeNull();
+        expect(page.row(id)?.querySelector("[data-dispatch-ref]")).toBeNull();
       }
     } finally {
-      view.unmount();
-      listPersonNodes.mockRestore();
+      page.restore();
+      getIssueSummary.mockRestore();
     }
-  }
-});
+  });
+}

@@ -848,8 +848,6 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			reader.firstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
 		}
 	})
-	// The rule goes out only beside the tree it was read by: the page reads the line's references
-	// by it, and a caller that asked for no trees reads the bytes it read before.
 	for index := range response.Rows {
 		row := &response.Rows[index]
 		row.SubjectPiece = row.SubjectPiece && len(row.SubjectTree) != 0

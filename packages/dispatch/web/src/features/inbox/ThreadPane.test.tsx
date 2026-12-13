@@ -87,15 +87,7 @@ function threadNamingNoBlock(orphaned: boolean): MyReplyThreadRow {
   };
 }
 
-/** Draws the pane over `thread`, hands `check` the document body's fall-back once it has drawn
- *  the quote, as a card draws it, and holds that nothing read the document or opened it. */
-async function drawFallback(
-  thread: MyReplyThreadRow,
-  check: (body: HTMLElement) => void
-): Promise<void> {
-  // On the fake clock from before the first render, so the settle the pane would wait out
-  // before a document read is a timer this row moves the clock past.
-  jest.useFakeTimers();
+function renderThread(children: ReactNode) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -105,13 +97,24 @@ async function drawFallback(
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <DocumentRuntime.Provider value={fake.runtime}>
-          <MarginProvider>
-            <ThreadPane thread={thread} />
-          </MarginProvider>
+          <MarginProvider>{children}</MarginProvider>
         </DocumentRuntime.Provider>
       </QueryClientProvider>
     </MemoryRouter>
   );
+  return { fake, view };
+}
+
+/** Draws the pane over `thread`, hands `check` the document body's fall-back once it has drawn
+ *  the quote, as a card draws it, and holds that nothing read the document or opened it. */
+async function drawFallback(
+  thread: MyReplyThreadRow,
+  check: (body: HTMLElement) => void
+): Promise<void> {
+  // On the fake clock from before the first render, so the settle the pane would wait out
+  // before a document read is a timer this row moves the clock past.
+  jest.useFakeTimers();
+  const { fake, view } = renderThread(<ThreadPane thread={thread} />);
   try {
     await tick(DOCUMENT_SETTLE_MS * 2);
     const pane = screen.getByTestId("inbox-pane");
@@ -197,51 +200,32 @@ const subjectReaders: readonly {
   },
 ];
 
-function drawSubject(reader: (typeof subjectReaders)[number], thread: MyReplyThreadRow) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  const fake = fakeDocumentRuntime({ text: "The live document" });
-  return render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <DocumentRuntime.Provider value={fake.runtime}>
-          <MarginProvider>{reader.draw(thread)}</MarginProvider>
-        </DocumentRuntime.Provider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-}
-
 for (const reader of subjectReaders) {
-  test(`the ${reader.name} reads a subject's references by the extent its row names`, async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(core1);
-    try {
-      const piece = drawSubject(reader, subjectThread(true));
+  for (const piece of [true, false]) {
+    test(`the ${reader.name} reads a ${piece ? "piece" : "whole"} subject's references by the extent its row names`, async () => {
+      const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(core1);
+      const { view } = renderThread(reader.draw(subjectThread(piece)));
       try {
-        await waitFor(() =>
-          expect(reader.line(piece.container)?.textContent).toContain("ships Friday.")
-        );
-        expect(getIssueSummary.mock.calls.map(([key]) => key)).not.toContain("CORE-1");
-        expect(reader.line(piece.container)?.querySelector("[data-dispatch-ref]")).toBeNull();
+        if (piece) {
+          await waitFor(() =>
+            expect(reader.line(view.container)?.textContent).toContain("ships Friday.")
+          );
+          expect(getIssueSummary.mock.calls.map(([key]) => key)).not.toContain("CORE-1");
+          expect(reader.line(view.container)?.querySelector("[data-dispatch-ref]")).toBeNull();
+        } else {
+          await waitFor(() => {
+            const line = reader.line(view.container);
+            if (line === null) throw new Error(`the ${reader.name} drew no subject line`);
+            expect(
+              within(line).getByRole("link", { name: "CORE-1, In progress, Cut the release" })
+            ).toHaveAttribute("href", "/issues/CORE-1");
+          });
+          expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
+        }
       } finally {
-        piece.unmount();
+        view.unmount();
+        getIssueSummary.mockRestore();
       }
-
-      const whole = drawSubject(reader, subjectThread(false));
-      try {
-        await waitFor(() => {
-          const line = reader.line(whole.container);
-          if (line === null) throw new Error(`the ${reader.name} drew no subject line`);
-          expect(
-            within(line).getByRole("link", { name: "CORE-1, In progress, Cut the release" })
-          ).toHaveAttribute("href", "/issues/CORE-1");
-        });
-        expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
-      } finally {
-        whole.unmount();
-      }
-    } finally {
-      getIssueSummary.mockRestore();
-    }
-  });
+    });
+  }
 }

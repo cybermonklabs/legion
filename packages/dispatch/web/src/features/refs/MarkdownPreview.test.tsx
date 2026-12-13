@@ -414,60 +414,90 @@ test("a line break inside a paragraph reads as a space, so nothing after it fall
   }
 });
 
-test("a pending whole text links a key past its byte order mark before its parse answers", async () => {
-  const worker = installFakeParseWorker();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
-  const markdown = `\ufeffCORE-1 ${"pending ".repeat(400)}`;
-  const { preview, view } = renderPreview({ lines: 2, markdown, wholeText: true });
-  try {
-    await act(() => worker.waitForRequests(1));
-    await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-1"));
-    // Only the literal source keeps the U+FEFF as text; a parsed paint, from the worker or any
-    // later fallback, drops it, so the link must be in the literal paint itself.
-    await waitFor(() => {
-      expect(preview()).toHaveAttribute("data-markdown-pending", "true");
-      expect(preview().textContent?.startsWith("\ufeff")).toBe(true);
-      expect(preview().querySelector('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveAttribute(
-        "href",
-        "/issues/CORE-1"
-      );
-    });
-    await act(() => worker.answer(0));
-    await waitFor(() => expect(preview()).not.toHaveAttribute("data-markdown-pending"));
-    expect(preview().querySelector(CORE_1_DRAWN)).not.toBeNull();
-  } finally {
-    restoreParseWorker();
-    view.unmount();
-    getIssueSummary.mockRestore();
-  }
-});
-
-// The control of the row above: a piece keeps its leading U+FEFF as a character, so the key
-// right after it starts no reference and only the later one is linked. A literal paint that read
-// every source as whole would link both.
-test("a pending piece keeps a key right after its byte order mark as text and links a later one", async () => {
-  const worker = installFakeParseWorker();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
-  const markdown = `\ufeffCORE-1 cites CORE-1 ${"pending ".repeat(400)}`;
-  const { preview, view } = renderPreview({ lines: 2, markdown });
-  try {
-    await act(() => worker.waitForRequests(1));
-    await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-1"));
-    await waitFor(() => {
-      expect(preview()).toHaveAttribute("data-markdown-pending", "true");
-      expect(preview().textContent?.startsWith("\ufeffCORE-1 ")).toBe(true);
+for (const { title, markdown, wholeText } of [
+  {
+    title: "a refused whole text links a key past its byte order mark in its literal fallback",
+    markdown: '\ufeffCORE-1 <span data-dispatch="bogus">a span</span>',
+    wholeText: true,
+  },
+  {
+    title:
+      "a refused piece keeps a key right after its byte order mark as text and links a later one",
+    markdown: '\ufeffCORE-1 cites CORE-1 <span data-dispatch="bogus">a span</span>',
+    wholeText: false,
+  },
+]) {
+  test(title, async () => {
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+    const { preview, view } = renderPreview({ lines: 2, markdown, wholeText });
+    try {
+      await waitFor(() => {
+        expect(preview()).toHaveAttribute("data-markdown-fallback", "true");
+        expect(preview()).not.toHaveAttribute("data-markdown-pending");
+        expect(preview().textContent?.startsWith("\ufeff")).toBe(true);
+        expect(preview().querySelector('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveAttribute(
+          "href",
+          "/issues/CORE-1"
+        );
+      });
+      expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
       expect(preview().querySelectorAll('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveLength(
         1
       );
-    });
-    await act(() => worker.answer(0));
-    await waitFor(() => expect(preview()).not.toHaveAttribute("data-markdown-pending"));
-  } finally {
-    restoreParseWorker();
-    view.unmount();
-    getIssueSummary.mockRestore();
-  }
-});
+      expect(preview().firstChild?.textContent).toBe(wholeText ? "\ufeff" : "\ufeffCORE-1 cites ");
+      expect(preview()).toHaveTextContent('<span data-dispatch="bogus">a span</span>');
+      expect(preview().querySelector("span[data-dispatch]")).toBeNull();
+    } finally {
+      view.unmount();
+      getIssueSummary.mockRestore();
+    }
+  });
+}
+
+for (const { title, markdown, wholeText } of [
+  {
+    title: "a pending whole text links a key past its byte order mark before its parse answers",
+    markdown: `\ufeffCORE-1 ${"pending ".repeat(400)}`,
+    wholeText: true,
+  },
+  {
+    title:
+      "a pending piece keeps a key right after its byte order mark as text and links a later one",
+    markdown: `\ufeffCORE-1 cites CORE-1 ${"pending ".repeat(400)}`,
+    wholeText: false,
+  },
+]) {
+  test(title, async () => {
+    const worker = installFakeParseWorker();
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+    const { preview, view } = renderPreview({ lines: 2, markdown, wholeText });
+    try {
+      await act(() => worker.waitForRequests(1));
+      await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-1"));
+      await waitFor(() => {
+        expect(preview()).toHaveAttribute("data-markdown-pending", "true");
+        expect(preview().textContent?.startsWith("\ufeff")).toBe(true);
+        expect(preview().querySelector('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveAttribute(
+          "href",
+          "/issues/CORE-1"
+        );
+        expect(preview().querySelectorAll('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveLength(
+          1
+        );
+        if (!wholeText) {
+          expect(preview().textContent?.startsWith("\ufeffCORE-1 ")).toBe(true);
+        }
+      });
+      await act(() => worker.answer(0));
+      await waitFor(() => expect(preview()).not.toHaveAttribute("data-markdown-pending"));
+      expect(preview().querySelector(CORE_1_DRAWN)).not.toBeNull();
+    } finally {
+      restoreParseWorker();
+      view.unmount();
+      getIssueSummary.mockRestore();
+    }
+  });
+}
 
 // Past `markdownWorkerThreshold` the preview's body is parsed off the page, so this row drives
 // the faked worker (`parse-worker-fixture.ts`): the clamp it proves - the whole body parsed,

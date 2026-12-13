@@ -271,7 +271,7 @@ export type RenderedMarkdownOptions = {
   /** What the link pass may link in the painted text (`ReferenceLinking`): what the surface's
    *  own reading of its source cites and what is known about it (`useTextReferences`). */
   references: ReferenceLinking;
-  /** Whether a pending literal source is a whole text, read past its byte order mark. Parsed
+  /** Whether a literal source paint is a whole text, read past its byte order mark. Parsed
    *  text nodes remain pieces of their document. */
   wholeText?: boolean;
 } & (
@@ -729,10 +729,10 @@ export function useRenderedMarkdown(
       setPictureAnchors(anchors.pictures);
     }
 
-    function showSource(extent?: TextExtent): void {
+    function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
       setAskHosts(NO_ASK_HOSTS);
-      setAnchors(portalAnchors(element, decorate, references, host, extent));
+      setAnchors(portalAnchors(element, decorate, references, host, { wholeText }));
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
@@ -933,7 +933,7 @@ export function useRenderedMarkdown(
             // Do not put literal text beside the formatted batches already reaching the page.
             return;
           }
-          showSource({ wholeText });
+          showSource();
           return;
         }
         readyRender.current = render;

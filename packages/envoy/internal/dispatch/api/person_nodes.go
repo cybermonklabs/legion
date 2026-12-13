@@ -439,7 +439,7 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 // mode of the row's kind (texttrees.ModeOfKind): a comment's in the body mode its body is read in,
 // every other kind's in the latest one. It is read by the rule it was cut by (TitlePiece): as the
 // whole text it starts where it starts the node's text, and as a piece of it otherwise
-// (firstLineIn). That rule goes out only beside the tree it was read by.
+// (firstLineIn).
 func personNodeTitleTrees(rows []personNode, trees bool) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
