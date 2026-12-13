@@ -47,6 +47,10 @@ const expectInvalidFields = (overrides: Record<string, unknown>, expectedFields:
 };
 
 describe("EnvelopeSchema", () => {
+  test("refuses a format below one", () => {
+    expectInvalidFields({ format: 0 }, ["format"]);
+  });
+
   test("accepts the envoy envelope shape", () => {
     const item = EnvelopeSchema.parse(buildEnvelope());
 

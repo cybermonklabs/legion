@@ -1,4 +1,5 @@
-import { isDigestHex, textBytes } from "./envoy-native-text";
+import { decodeEnvelope } from "./envelope.generated";
+import { isDigestHex, isWellFormedText, nestsPastGoDepth, textBytes } from "./envoy-native-text";
 import { sha256Hex } from "./sha256";
 
 /**
@@ -74,6 +75,55 @@ export function positionPublicationId(sourceStreamId: string, sourceSeq: bigint)
   };
 }
 
+/** Selects a source's id, falling back to its position when its message id has no UTF-8 text. */
+export function sourcePublicationId(
+  msgId: string | Uint8Array | undefined,
+  sourceStreamId: string,
+  sourceSeq: bigint
+): { publicationId: PublicationId; msgIdRefused: boolean } {
+  if (msgId === undefined || msgId.length === 0) {
+    return { publicationId: positionPublicationId(sourceStreamId, sourceSeq), msgIdRefused: false };
+  }
+  try {
+    return {
+      publicationId: msgIdPublicationId(wireText(msgId, "message id")),
+      msgIdRefused: false,
+    };
+  } catch {
+    return { publicationId: positionPublicationId(sourceStreamId, sourceSeq), msgIdRefused: true };
+  }
+}
+
+/** `value`'s text: bytes decoded strictly, or a string that has a UTF-8 encoding. Anything else
+ *  is refused, since a lenient decoder would write U+FFFD for it, a text the wire never held. */
+function wireText(value: string | Uint8Array, what: string): string {
+  if (typeof value !== "string") {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(value);
+  }
+  if (!isWellFormedText(value)) throw new TypeError(`${what} has no UTF-8 encoding`);
+  return value;
+}
+
+/**
+ * The stated sender `publicationDigest` takes: `sender.session_id`, unchanged, of a body that is a
+ * supported envelope as `EnvelopeSchema` reads it (`decodeEnvelope`), and the empty sender for any
+ * other body or an envelope that names no sender. Fan-out and the role service hash it, so its Go
+ * twin, `native.StatedSender`, reads by the same rule, and three more readings keep the two alike:
+ * a body with no UTF-8 text is no envelope, as is one nested deeper than Go's encoding/json reads
+ * (`nestsPastGoDepth`), and a sender with no UTF-8 encoding gives the empty sender rather than a
+ * replaced text.
+ */
+export function statedSender(body: string | Uint8Array): string {
+  try {
+    const text = wireText(body, "an envelope body");
+    if (nestsPastGoDepth(text)) return "";
+    const sender = decodeEnvelope(text).sender?.session_id ?? "";
+    return isWellFormedText(sender) ? sender : "";
+  } catch {
+    return "";
+  }
+}
+
 type DigestInput =
   | { readonly text: string }
   | { readonly seq: bigint }
@@ -138,7 +188,7 @@ export function textDigest(tag: string, texts: readonly string[]): string {
  */
 export function publicationDigest(
   sender: string,
-  publicationId: PublicationId,
+  publicationId: PublicationId | { readonly kind: "msg_id"; readonly text: Uint8Array },
   destinationSubject: string
 ): string {
   const kind = PUBLICATION_ID_KINDS[publicationId.kind];
@@ -146,7 +196,7 @@ export function publicationDigest(
   return domainDigest(PUBLICATION_DIGEST_TAG, [
     { text: sender },
     { kind },
-    { text: publicationId.text },
+    { text: wireText(publicationId.text, "message id") },
     { text: destinationSubject },
   ]);
 }

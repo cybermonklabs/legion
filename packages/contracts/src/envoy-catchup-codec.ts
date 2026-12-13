@@ -12,6 +12,7 @@ import {
   CATCHUP_LIMITS,
   CATCHUP_PASS_OUTCOMES,
   CATCHUP_RECORD_PROTOCOL,
+  CATCHUP_RECOVERY_METADATA_PREFIX,
   CATCHUP_REFUSAL_CODES,
   CATCHUP_REFUSAL_REASONS,
   CATCHUP_RETRY_REFUSALS,
@@ -57,6 +58,7 @@ import {
   type StoredReadPage,
 } from "./envoy-native-frames";
 import {
+  ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_SESSION_MAILBOX_PREFIX,
   isContextId,
   isNativeSessionId,
@@ -409,6 +411,20 @@ export interface CatchupOwnerRetirementRequest {
   readonly revision: number;
 }
 
+/** An unversioned restore record in a stream's configuration metadata. */
+export interface CatchupRecoveryRecord {
+  readonly recovery_id: string;
+  readonly previous_stream_id: string;
+  readonly stream_id: string;
+  readonly restored_through: number;
+}
+
+/** The context bucket's restore also names its source epoch and pre-restore sync result. */
+export interface CatchupBucketRecoveryRecord extends CatchupRecoveryRecord {
+  readonly epoch: number;
+  readonly sync_completed: boolean;
+}
+
 /** Each catch-up wire type by its name, which `decodeCatchup` and `encodeCatchup` take. */
 export interface CatchupWireTypes {
   CatchupTailRequest: CatchupTailRequest;
@@ -446,6 +462,8 @@ export interface CatchupWireTypes {
   CatchupContextCreation: CatchupContextCreation;
   CatchupContextSync: CatchupContextSync;
   CatchupOwnerRetirementRequest: CatchupOwnerRetirementRequest;
+  CatchupRecoveryRecord: CatchupRecoveryRecord;
+  CatchupBucketRecoveryRecord: CatchupBucketRecoveryRecord;
 }
 
 /** The words of each closed list a field names. */
@@ -466,6 +484,8 @@ export const CATCHUP_CLOSED_LISTS: Record<CatchupClosedListName, readonly string
 /** Go's zero time, which a Go value writes for no time at all. */
 const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
 const WORD = /^[a-z][a-z0-9_-]*$/;
+// Go's unicode.IsGraphic minus unicode.IsSpace: the same alphabet native's marker digest takes.
+const RECOVERY_ID = /^[\p{L}\p{M}\p{N}\p{P}\p{S}]+$/u;
 
 type Fields = Record<string, unknown>;
 
@@ -601,7 +621,12 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown): unkn
     case "context":
       return text(isContextId, "a context id");
     case "stream_id":
-      return text(isStreamId, "a stream identity");
+      return text((t) => (type.allowEmpty && t === "") || isStreamId(t), "a stream identity");
+    case "recovery_id":
+      return text(
+        (t) => RECOVERY_ID.test(t) && utf8Bytes(t) <= type.maxBytes,
+        `one graphic word of at most ${type.maxBytes} UTF-8 bytes`
+      );
     case "count":
       if (!isWholeNumber(value, type.max) || value < type.min) {
         fail(what, `not a whole number from ${type.min} to ${type.max}`);
@@ -699,13 +724,20 @@ function decodeShape(what: string, shapeName: string, value: unknown): Fields {
       fail(what, `unknown ${name} version ${JSON.stringify(fields[name])}`);
     }
   }
-  if (shape.kind !== "body") {
+  if (shapeName === "CatchupRecoveryRecord") refuseBucketRecoveryFields(what, fields);
+  if (shape.kind !== "body" && shape.kind !== "recovery_record") {
     for (const key of Object.keys(fields)) {
       if (!known.has(key)) fail(what, `unknown field ${key}`);
     }
   }
   const out: Fields = {};
   for (const field of shape.fields) {
+    // The existing recovery reader treats an omitted or null previous identity as empty.
+    // Encoders still write the explicit empty string in the four-field form.
+    if (field.type.of === "stream_id" && field.type.allowEmpty && fields[field.name] == null) {
+      out[field.name] = "";
+      continue;
+    }
     if (!(field.name in fields)) {
       if (field.optional) continue;
       fail(what, `missing field ${field.name}`);
@@ -759,8 +791,22 @@ function sessionMailbox(what: string, subject: string, sid: string): void {
 
 const READ_STARTS = [["since"], ["stream_id", "after_seq"]] as const;
 
+function refuseBucketRecoveryFields(what: string, fields: object): void {
+  for (const key of ["epoch", "sync_completed"]) {
+    if (key in fields) fail(what, `${key} belongs only to the context bucket`);
+  }
+}
+
+/** A restore replaces an identity, never the identity with itself. */
+function recoveryRecordRule(what: string, out: Fields): void {
+  const record = out as Named<"previous_stream_id" | "stream_id">;
+  if (record.previous_stream_id === record.stream_id) fail(what, "a restore replaces itself");
+}
+
 /** The rule of each shape beyond its fields' own. */
 const RULES: Record<string, (what: string, out: Fields) => void> = {
+  CatchupRecoveryRecord: recoveryRecordRule,
+  CatchupBucketRecoveryRecord: recoveryRecordRule,
   CatchupRefusal(what, out) {
     const code = (out as Named<"code">).code as CatchupRefusalCode;
     const retry = (CATCHUP_RETRY_REFUSALS as readonly string[]).includes(code);
@@ -931,9 +977,29 @@ export function encodeCatchup<K extends CatchupWireTypeName>(
   type: K,
   value: CatchupWireTypes[K]
 ): string {
+  if (type === "CatchupRecoveryRecord") refuseBucketRecoveryFields(type, value);
   const text = encodeShape(type, value);
   decodeCatchup(type, text);
   return text;
+}
+
+/** Decode one metadata entry for its stream. The key must name the record's destination.
+ * Only the context bucket takes epoch and sync_completed. Unknown fields keep the existing
+ * recovery reader's compatibility; the canonical encoder writes only the declared fields. */
+export function decodeCatchupRecoveryRecord(
+  stream: string,
+  key: string,
+  text: string
+): CatchupRecoveryRecord | CatchupBucketRecoveryRecord {
+  const type =
+    stream === `KV_${ENVOY_CONTEXT_RECORDS_BUCKET}`
+      ? "CatchupBucketRecoveryRecord"
+      : "CatchupRecoveryRecord";
+  const record = decodeCatchup(type, text);
+  if (key !== CATCHUP_RECOVERY_METADATA_PREFIX + record.stream_id) {
+    fail(type, "metadata key does not name stream_id");
+  }
+  return record;
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {

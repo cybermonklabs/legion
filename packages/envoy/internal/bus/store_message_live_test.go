@@ -266,3 +266,61 @@ func TestStoreMessageIsUnacknowledgedWhenItsAnswerIsLostAndSentAgainIsADuplicate
 		t.Errorf("the stream holds %d copies, want 1", held)
 	}
 }
+
+// A write on a subject no stream captures is ErrNoStreamResponder beside nats.ErrNoResponders,
+// not an uncertain store or a room's ErrNoResponders. Once a stream captures the subject, the same
+// write stores one message at its first sequence.
+func TestStoredWritesNameNoStreamResponderAndStoreOnceAfterAStreamCapturesTheSubject(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		write func(context.Context, *Client, string, SubjectWrite) (uint64, error)
+	}{
+		{"StoreMessage", func(ctx context.Context, client *Client, stream string, msg SubjectWrite) (uint64, error) {
+			ack, err := client.StoreMessage(ctx, stream, msg, "req-1")
+			if err == nil && (ack.Stream != stream || ack.Duplicate || ack.Resent) {
+				return 0, errors.New("the first stored copy was answered as a duplicate, a resend or another stream")
+			}
+			return ack.Sequence, err
+		}},
+		{"PublishIfLastSubjectSequence", func(ctx context.Context, client *Client, stream string, msg SubjectWrite) (uint64, error) {
+			return client.PublishIfLastSubjectSequence(ctx, stream, msg, "", 0)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const stream, subject = "STORE_LATER", "uncaptured.request"
+			client, js := subjectStream(t, "UNRELATED", "elsewhere.>")
+			ctx := testwait.Context(t)
+			msg := SubjectWrite{Subject: subject, Data: []byte("request")}
+			seq, err := row.write(ctx, client, stream, msg)
+			if seq != 0 || !errors.Is(err, ErrNoStreamResponder) || !errors.Is(err, nats.ErrNoResponders) {
+				t.Errorf("the write with no capturing stream = %d, %v; want ErrNoStreamResponder beside nats.ErrNoResponders and no sequence", seq, err)
+			}
+			for _, other := range []error{ErrUnacknowledged, ErrStreamRefused, ErrRefused, ErrNoResponders} {
+				if errors.Is(err, other) {
+					t.Errorf("the write with no capturing stream = %v, want no %v", err, other)
+				}
+			}
+			handle, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: stream, Subjects: []string{subject}, Storage: jetstream.MemoryStorage})
+			if err != nil {
+				t.Fatalf("create the capturing stream: %v", err)
+			}
+			seq, err = row.write(ctx, client, stream, msg)
+			if err != nil || seq != 1 {
+				t.Fatalf("the same write after the stream captures the subject = %d, %v; want the first sequence", seq, err)
+			}
+			stored, err := client.MessageAt(ctx, stream, seq)
+			if err != nil || stored.Subject != subject || string(stored.Data) != string(msg.Data) {
+				t.Errorf("the stored message = %+v, %v; want %s holding %q", stored, err, subject, msg.Data)
+			}
+			info, err := handle.Info(ctx)
+			if err != nil {
+				t.Fatalf("read the capturing stream's state: %v", err)
+			}
+			if info.State.Msgs != 1 || info.State.LastSeq != 1 {
+				t.Errorf("the capturing stream's state = %+v, want one stored message at sequence 1", info.State)
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ import {
   CATCHUP_CONTEXT_SYNC_MAX_BYTES,
   CATCHUP_LIMITS,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
+  CATCHUP_RECOVERY_ID_MAX_BYTES,
   CATCHUP_SENDER_BURST_MAX,
   type CatchupVerb,
 } from "./envoy-catchup";
@@ -22,7 +23,7 @@ import {
  * `packages/envoy/listenerwire/catchup_generated.go`, which `listenerwire/catchup.go` decodes and
  * encodes by. A body or record is one JSON object whose fields are written in table order.
  *
- * Five kinds of shape keep two compatibility rules, those of the native decoders:
+ * Six kinds of shape keep the compatibility rules of the native decoders and recovery reader:
  * - `body`, a request, an answer and the objects in them: a decoder ignores a field it does not
  *   know, as `decodeRoleReceiptAnswer` and `decodeCatchupGap` do, so a field a later service adds
  *   is optional and a client already deployed still reads the answer;
@@ -39,6 +40,8 @@ import {
  * - `record_part`, an object inside a record, a context value or a budget record: no protocol of
  *   its own, and the refusal of a field it does not know, which it keeps where a body carries it
  *   too (a head's activation member, CatchupHeadTransfer, in a registration's answer).
+ * - `recovery_record`, the existing unversioned stream-metadata record: a decoder ignores unknown
+ *   fields, except that epoch and sync_completed belong only to the context bucket's shape.
  */
 
 /** The JSON type and rule of one field. */
@@ -51,8 +54,11 @@ export type CatchupFieldType =
   | { readonly of: "session" }
   /** A context id (`isContextId`). */
   | { readonly of: "context" }
-  /** A stream identity (`isStreamId`). */
-  | { readonly of: "stream_id" }
+  /** A stream identity (`isStreamId`); allowEmpty also reads an omitted or null previous
+   * identity as empty, matching the existing recovery reader. Encoders write the empty string. */
+  | { readonly of: "stream_id"; readonly allowEmpty?: true }
+  /** One word of graphic Unicode characters with no whitespace, bounded in UTF-8 bytes. */
+  | { readonly of: "recovery_id"; readonly maxBytes: number }
   /** A whole number from min to max, digits alone. */
   | { readonly of: "count"; readonly min: number; readonly max: number }
   | { readonly of: "bool" }
@@ -109,7 +115,13 @@ export interface CatchupField {
 }
 
 export interface CatchupShape {
-  readonly kind: "body" | "record" | "context_value" | "budget_record" | "record_part";
+  readonly kind:
+    | "body"
+    | "record"
+    | "context_value"
+    | "budget_record"
+    | "record_part"
+    | "recovery_record";
   /** An answer: `request_id`, then exactly one of `result` and `refusal`. */
   readonly answer?: true;
   /** The longest encoding a decoder takes, in bytes. */
@@ -269,7 +281,58 @@ const recordResult: CatchupFieldType = { of: "object", shape: "CatchupRecordResu
 /** The answer of a change once its record is stored: the native context commit answer. */
 const commitAnswer: CatchupFieldType = { of: "commit" };
 
+const recoveryFields: readonly CatchupField[] = [
+  {
+    name: "recovery_id",
+    go: "RecoveryID",
+    type: { of: "recovery_id", maxBytes: CATCHUP_RECOVERY_ID_MAX_BYTES },
+    doc: "The restore's id: one word of graphic Unicode characters with no whitespace, at most CatchupRecoveryIDMaxBytes UTF-8 bytes.",
+  },
+  {
+    name: "previous_stream_id",
+    go: "PreviousStreamID",
+    type: { of: "stream_id", allowEmpty: true },
+    doc: "The identity the snapshot held, empty for a snapshot that held no identity.",
+  },
+  {
+    name: "stream_id",
+    go: "StreamID",
+    type: { of: "stream_id" },
+    doc: "The identity this restore gave the stream, equal to its metadata key's suffix.",
+  },
+  {
+    name: "restored_through",
+    go: "RestoredThrough",
+    type: seq(),
+    doc: "The restored stream's last sequence before writers resumed, required even when zero.",
+  },
+];
+
 export const CATCHUP_SHAPES = {
+  CatchupRecoveryRecord: {
+    kind: "recovery_record",
+    doc: "A restore of a stream other than KV_envoy_context_records, stored under CatchupRecoveryMetadataPrefix and its new identity. Its four fields have no protocol or v.",
+    fields: recoveryFields,
+  },
+  CatchupBucketRecoveryRecord: {
+    kind: "recovery_record",
+    doc: "A restore of KV_envoy_context_records: the four stream-recovery fields plus the new source consumer's epoch and whether the replaced bucket's sync completed.",
+    fields: [
+      ...recoveryFields,
+      {
+        name: "epoch",
+        go: "Epoch",
+        type: seq(1),
+        doc: "The positive decimal epoch of envoy_context_heads_<epoch>, at most the native JSON integer maximum.",
+      },
+      {
+        name: "sync_completed",
+        go: "SyncCompleted",
+        type: { of: "bool" },
+        doc: "Whether the replaced bucket's pre-restore sync completed, required even when false.",
+      },
+    ],
+  },
   CatchupRefusal: {
     kind: "body",
     doc: "A refusal: its code, with retry_after_ms for each retry refusal and, for unavailable, the reason where one names its cause, retirement_seq for retired, and for a topic refusal the topic it refused.",
@@ -1352,5 +1415,7 @@ export const CATCHUP_WIRE_TYPES = [
   "CatchupContextCreation",
   "CatchupContextSync",
   "CatchupOwnerRetirementRequest",
+  "CatchupRecoveryRecord",
+  "CatchupBucketRecoveryRecord",
 ] as const satisfies readonly CatchupShapeName[];
 export type CatchupWireTypeName = (typeof CATCHUP_WIRE_TYPES)[number];

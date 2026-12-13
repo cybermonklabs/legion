@@ -1,6 +1,7 @@
 import { PROJECT_KEY_PATTERN } from "../src/dispatch-tools-constants";
 import {
   CATCHUP_AUTHORITY_PART_MAX_BYTES,
+  CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES,
   CATCHUP_BUDGET_ENTRIES_MAX,
   CATCHUP_BUDGET_ENTRY_MAX_BYTES,
   CATCHUP_BUDGET_KEY_DIGEST_TAG,
@@ -24,6 +25,9 @@ import {
   CATCHUP_PASS_OUTCOMES,
   CATCHUP_QUEUED_REQUEST_MAX_BYTES,
   CATCHUP_RECORD_PROTOCOL,
+  CATCHUP_RECOVERY_ID_MAX_BYTES,
+  CATCHUP_RECOVERY_METADATA_PREFIX,
+  CATCHUP_RECOVERY_RECORD_MAX_BYTES,
   CATCHUP_REFUSAL_CODES,
   CATCHUP_REFUSAL_REASONS,
   CATCHUP_REPLAY_HEADER,
@@ -161,6 +165,7 @@ const KINDS: Record<CatchupFieldType["of"], string> = {
   session: "catchupSession",
   context: "catchupContext",
   stream_id: "catchupStreamID",
+  recovery_id: "catchupRecoveryID",
   count: "catchupCount",
   bool: "catchupBool",
   time: "catchupTime",
@@ -184,6 +189,7 @@ const SHAPE_KINDS: Record<CatchupShape["kind"], string> = {
   context_value: "catchupContextValue",
   budget_record: "catchupBudgetRecord",
   record_part: "catchupRecordPart",
+  recovery_record: "catchupRecoveryRecord",
 };
 
 /** A word's Go name: each part between underscores capitalized, and deadletter as two words. */
@@ -222,6 +228,8 @@ const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
     "Compatibility: it carries v, CatchupBudgetRecordVersion, first, and a decoder refuses another v and a field it does not know; a record that gains a field, which is optional, takes a new v.",
   record_part:
     "Compatibility: that of the record, context value or budget record that holds it, which refuses a field it does not know.",
+  recovery_record:
+    "Compatibility: unversioned JSON, with unknown fields ignored as the existing recovery reader does. Only the context bucket's record may carry epoch and sync_completed.",
 };
 
 const shapes = CATCHUP_SHAPES as Record<string, CatchupShape>;
@@ -278,11 +286,15 @@ function lowerFirst(text: string): string {
 function renderFieldType(type: CatchupFieldType): string {
   const parts = [`kind: ${KINDS[type.of]}`];
   switch (type.of) {
+    case "stream_id":
+      if (type.allowEmpty) parts.push("allowEmpty: true");
+      break;
     case "count":
       parts.push(`min: ${type.min}`, `max: ${type.max}`);
       break;
     case "text":
     case "word":
+    case "recovery_id":
       if (type.maxBytes !== undefined) parts.push(`maxBytes: ${type.maxBytes}`);
       break;
     case "enum":
@@ -394,7 +406,7 @@ const (
 	CatchupOperatorKind   = ${JSON.stringify(CATCHUP_OPERATOR_KIND)}
 )
 
-// CatchupRecordProtocol is the protocol version every catch-up record carries,
+// CatchupRecordProtocol is the protocol version every versioned catch-up record carries,
 // CatchupContextValueVersion the v every value of a context's records carries,
 // CatchupBudgetRecordVersion the v a sender's budget record carries, and
 // CatchupUnavailableRetryAfterMs the retry_after_ms the endpoint answers unavailable with.
@@ -440,6 +452,18 @@ const (
 	CatchupBudgetEntryMaxBytes        = ${CATCHUP_BUDGET_ENTRY_MAX_BYTES}
 	CatchupBudgetRecordFieldsMaxBytes = ${CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES}
 	CatchupBudgetKeyDigestTag         = ${JSON.stringify(CATCHUP_BUDGET_KEY_DIGEST_TAG)}
+)
+
+// The restore metadata prefix, recovery-id UTF-8 bound and largest canonical encodings of the
+// declared fields. Recovery records are unversioned and keep unknown-field compatibility, so
+// these encoded maxima are not limits on input JSON including whitespace or future fields.
+// Generated from CATCHUP_RECOVERY_METADATA_PREFIX, CATCHUP_RECOVERY_ID_MAX_BYTES,
+// CATCHUP_RECOVERY_RECORD_MAX_BYTES and CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES.
+const (
+	CatchupRecoveryMetadataPrefix = ${JSON.stringify(CATCHUP_RECOVERY_METADATA_PREFIX)}
+	CatchupRecoveryIDMaxBytes = ${CATCHUP_RECOVERY_ID_MAX_BYTES}
+	CatchupRecoveryRecordMaxBytes = ${CATCHUP_RECOVERY_RECORD_MAX_BYTES}
+	CatchupBucketRecoveryRecordMaxBytes = ${CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES}
 )
 
 // The encoded maxima of the values of a context's records, each the encoding with every field at
