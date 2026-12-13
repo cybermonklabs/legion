@@ -46,6 +46,9 @@ type personNode struct {
 	// served (root-deletes.txt).
 	// kept for one release: person-node-title
 	Title string `json:"title"`
+	// TitlePiece preserves the cut's rule for both trees so a U+FEFF inside the node's text is
+	// not read as a byte order mark.
+	TitlePiece bool `json:"-"`
 	// FirstLineTree is FirstLine read as the tree a reader is shown, present only for a caller
 	// that sent `Dispatch-Trees: 1`: the page's preview draws the line through the one renderer
 	// every stored text is drawn with. The line is a cut, which no writer stores a tree of, so it
@@ -432,7 +435,7 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 			return personNodes{}, false, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
-		row.FirstLine = refs.FirstLineWithin(body, s.deps.Origins, personNodeFirstLineRunes)
+		row.FirstLine, row.TitlePiece = refs.FirstLineWithin(body, s.deps.Origins, personNodeFirstLineRunes)
 		// kept for one release: person-node-title
 		row.Title = row.FirstLine
 		row.CreatedAt = row.CreatedAt.UTC()
@@ -459,9 +462,9 @@ func shapePersonNodeLines(trees bool, rows []personNode) {
 		for index := range rows {
 			row := &rows[index]
 			mode := texttrees.ModeOfKind(row.Kind)
-			reader.textIn(mode, &row.FirstLineTree, row.FirstLine)
+			reader.firstLineIn(mode, &row.FirstLineTree, row.FirstLine, row.TitlePiece)
 			// kept for one release: person-node-title
-			reader.textIn(mode, &row.TitleTree, row.Title)
+			reader.firstLineIn(mode, &row.TitleTree, row.Title, row.TitlePiece)
 		}
 	})
 }

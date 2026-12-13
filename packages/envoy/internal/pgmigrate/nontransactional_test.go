@@ -242,6 +242,57 @@ func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {
 	return conn
 }
 
+// A concurrent build clears each timeout the server supports, then restores it. PostgreSQL 16 has
+// no transaction_timeout; 17 and later do, and must still have that setting cleared and restored.
+func TestConcurrentBuildRestoresTimeoutsSupportedByServer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	var transactionTimeout *string
+	if err := conn.QueryRow(ctx, `select current_setting('transaction_timeout', true)`).Scan(&transactionTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := currentSettings(ctx, conn, []string{"pgmigrate_missing_setting"}); err == nil {
+		t.Fatal("an unknown setting other than transaction_timeout was silently skipped")
+	}
+	if _, err := conn.Exec(ctx, `create table timeout_items (id integer);
+		create function check_concurrent_timeouts() returns event_trigger language plpgsql as $$
+		begin
+			if current_setting('statement_timeout') <> '0'
+				or coalesce(current_setting('transaction_timeout', true), '0') <> '0' then
+				raise exception 'build timeout settings not cleared';
+			end if;
+		end $$;
+		create event trigger check_concurrent_timeouts on ddl_command_start
+			when tag in ('CREATE INDEX') execute function check_concurrent_timeouts();
+		set statement_timeout = '7min'`); err != nil {
+		t.Fatal(err)
+	}
+	if transactionTimeout != nil {
+		if _, err := conn.Exec(ctx, `set transaction_timeout = '8min'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	migration := Migration{Name: "0001_timeout.up.sql", SQL: "create index concurrently if not exists timeout_items_id on timeout_items (id)", NonTransactional: true}
+	if err := ExecNonTransactional(ctx, conn, migration, nil); err != nil {
+		t.Fatalf("build on server with transaction_timeout=%v: %v", transactionTimeout, err)
+	}
+	var statementTimeout string
+	var restoredTransactionTimeout *string
+	if err := conn.QueryRow(ctx, `select current_setting('statement_timeout'), current_setting('transaction_timeout', true)`).Scan(&statementTimeout, &restoredTransactionTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if statementTimeout != "7min" {
+		t.Errorf("statement_timeout = %q, want 7min", statementTimeout)
+	}
+	if transactionTimeout == nil && restoredTransactionTimeout != nil {
+		t.Errorf("server gained transaction_timeout: %q", *restoredTransactionTimeout)
+	}
+	if transactionTimeout != nil && (restoredTransactionTimeout == nil || *restoredTransactionTimeout != "8min") {
+		t.Errorf("transaction_timeout = %v, want 8min", restoredTransactionTimeout)
+	}
+}
+
 // ExecNonTransactional builds the index with lock_timeout at IndexBuildLockTimeout, five minutes,
 // the build's bound and not LockTimeout's five seconds, each text setting at its value
 // (textSettings), session_authorization, role and search_path at the values that RESET gives them

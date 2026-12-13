@@ -487,8 +487,8 @@ func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (displa
 		return displaymodel.MyReplyRow{}, fmt.Errorf("decode my agent reply author: %w", err)
 	}
 	row.Ref = "/agents/" + session + "/live"
-	row.Subject = refs.FirstLine(subject, origins)
-	row.Reply.FirstLine = refs.FirstLine(body, origins)
+	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
+	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
 	row.Unread = row.UnreadCount > 0
 	row.Session = &model.MyReplySession{ID: session}
 	return row, nil

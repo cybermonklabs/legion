@@ -342,10 +342,10 @@ func (s *server) listMeInbox(w http.ResponseWriter, r *http.Request) {
 	shapeBuilt(trees, func(built *displayTreeReader) {
 		for _, entry := range response.Entries {
 			if entry.Thread != nil {
-				built.text(&entry.Thread.SubjectTree, entry.Thread.Subject)
+				built.firstLineIn(texttrees.ModeOfKind(entry.Thread.Kind), &entry.Thread.SubjectTree, entry.Thread.Subject, entry.Thread.SubjectPiece)
 			}
 			if entry.Agent != nil {
-				built.text(&entry.Agent.SubjectTree, entry.Agent.Subject)
+				built.firstLineIn(texttrees.ModeOfKind("comment"), &entry.Agent.SubjectTree, entry.Agent.Subject, entry.Agent.SubjectPiece)
 			}
 		}
 	})

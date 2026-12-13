@@ -2052,7 +2052,7 @@ services_up() {
     # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
     docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
-      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 \
+      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7 \
       -c max_connections="$needs" -c pg_textsearch.compress_segments=off >>"$S/containers"
     # The hub's nats-server (lib/nats-image.sh reads testnats.HubImage): the listener and the daemon
     # refuse a nats-server below the floor packages/envoy/natsversion holds, every 2.10 among them.
@@ -4532,11 +4532,12 @@ batch_case_cell() {
 # pack leaves out every other entry (a symlink, a FIFO, a socket), and names them. It leaves out,
 # by name, the places the run's credentials can be, without reading what is in them: every
 # directory named secrets (the daemon stand-in's boot token, the owner's Envoy token and gh
-# configuration), every directory named home (the label's HOME, copied, and the owner's
-# state/home), pane.env and the launch's texts/launch-request.json and texts/launch-answer.json,
-# which can carry the batch's NATS URL with its credential. The scorer reads none of them. The
-# pack keeps daemon-request.json, which the scorer reads: it names neither the batch's NATS nor
-# its Postgres, which the label's entry gets in its environment alone (daemon_request).
+# configuration), every directory named home (the label's HOME, copied, which every pane of the
+# run runs under, since the daemon moves no pane's home or XDG directory), pane.env and the
+# launch's texts/launch-request.json and texts/launch-answer.json, which can carry the batch's NATS
+# URL with its credential. The scorer reads none of them. The pack keeps daemon-request.json,
+# which the scorer reads: it names neither the batch's NATS nor its Postgres, which the label's
+# entry gets in its environment alone (daemon_request).
 
 # store_scored_run NAME stores the run NAME when RT_STORE is set. It resolves $maps/runs/NAME once
 # to the run's directory under $work/runs (map_run). The pack keeps that directory and its service

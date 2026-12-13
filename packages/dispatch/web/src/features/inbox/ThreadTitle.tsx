@@ -120,6 +120,7 @@ export function ThreadTitle({
         source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
         surface="inbox-thread-title"
         tree={thread.subject_tree}
+        wholeText
       />
     ) : (
       <span className="inline min-w-0 truncate italic" data-post-deleted="" title={deletedWords}>
