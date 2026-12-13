@@ -78,11 +78,14 @@ func (r *protocolRig) heldConsumer(t *testing.T, name string, seqs []uint64) for
 	consumer := r.awaitLed(t, name)
 	batch, err := consumer.Fetch(protocolMessages, jetstream.FetchMaxWait(10*time.Second))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%s (nats-server %s): fetch %s: %v", t.Name(), natsserver.VERSION, name, err)
 	}
 	var msgs []jetstream.Msg
 	for msg := range batch.Messages() {
 		msgs = append(msgs, msg)
+	}
+	if err := batch.Error(); err != nil {
+		t.Fatalf("%s (nats-server %s): fetch %s batch: %v (delivered %d of %d)", t.Name(), natsserver.VERSION, name, err, len(msgs), protocolMessages)
 	}
 	if len(msgs) != protocolMessages {
 		t.Fatalf("%s delivered %d of %d", name, len(msgs), protocolMessages)
@@ -164,13 +167,16 @@ func (r *protocolRig) delivered(t *testing.T, name string, until []uint64) []uin
 		}
 		batch, err := consumer.Fetch(protocolMessages, jetstream.FetchMaxWait(time.Second))
 		if err != nil {
-			continue
+			t.Fatalf("%s (nats-server %s): fetch %s: %v", t.Name(), natsserver.VERSION, name, err)
 		}
 		for msg := range batch.Messages() {
 			if meta, err := msg.Metadata(); err == nil {
 				seqs = append(seqs, meta.Sequence.Stream)
 			}
 			_ = msg.Ack()
+		}
+		if err := batch.Error(); err != nil {
+			t.Fatalf("%s (nats-server %s): fetch %s batch: %v (delivered sequences %v)", t.Name(), natsserver.VERSION, name, err, seqs)
 		}
 	}
 	slices.Sort(seqs)
