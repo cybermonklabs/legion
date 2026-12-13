@@ -21,14 +21,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A deployment review role whose claim runs no step reviews no head while no pull request is
-// recorded, as main launched every deployment role: an idle critic relaunched after its step before
-// the implementer passed (a pod replacement or a wake for a message relaunches it), an idle critic
-// whose step comes after the implementer, and a critic of an issue the daemon holds no record of.
-// The built-in reviewer is still refused a launch with no pull request.
+// An idle custom review role can be relaunched before there is a pull request. The built-in
+// reviewer still requires one, and neither rule depends on whether the issue has plan rows.
 func TestAnIdleDeploymentReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-1"
+	const head = "1111111111111111111111111111111111111111"
+	const base = "2222222222222222222222222222222222222222"
 	for _, tc := range []struct {
 		name       string
 		words      string
@@ -38,6 +37,8 @@ func TestAnIdleDeploymentReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 		role       claim.Role
 		agent      claim.Agent
 		refused    bool
+		planned    planwords.Type
+		prepared   bool
 	}{
 		{name: "the idle critic", words: "critic implementer", moved: true, role: "critic", agent: "critic"},
 		{name: "the built-in reviewer", words: "critic implementer", moved: true, role: claim.RoleReviewer, agent: "reviewer", refused: true},
@@ -46,6 +47,10 @@ func TestAnIdleDeploymentReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 		{name: "a critic of an issue with no plan rows", unplanned: true, role: "critic", agent: "critic"},
 		{name: "the built-in reviewer of an issue with no plan rows", unplanned: true, role: claim.RoleReviewer, agent: "reviewer", refused: true},
 		{name: "the built-in reviewer of an unrecorded issue", unrecorded: true, role: claim.RoleReviewer, agent: "reviewer", refused: true},
+		{name: "the plan's idle critic before the implementer", words: "critic implementer", moved: true, role: "critic", agent: "critic", planned: planwords.TypeReview},
+		{name: "the plan's idle critic after the implementer", words: "implementer critic", role: "critic", agent: "critic", planned: planwords.TypeReview},
+		{name: "the plan's idle testing role", words: "implementer critic", role: "critic", agent: "critic", planned: planwords.TypeTesting},
+		{name: "the plan's idle critic with a pull request", words: "critic implementer", moved: true, role: "critic", agent: "critic", planned: planwords.TypeReview, prepared: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -71,15 +76,34 @@ func TestAnIdleDeploymentReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 			} else if !tc.unrecorded {
 				standAtTheImplementer(t, pool, records, cfg, key, tc.words, tc.moved)
 			}
-			w := readRuntime(pool, "", quietLogger())
+			if tc.planned != "" {
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return records.PutPlanRoles(ctx, tx, key, 1, 0, []record.PlanRole{{Issue: key, Generation: 1,
+						Role: "critic", Type: tc.planned, Prompt: "# Critic"}})
+				}); err != nil {
+					t.Fatal(err)
+				}
+				cfg.Roles = nil
+			}
+			if tc.prepared {
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := records.AssignTaskBranch(ctx, tx, key, 1, "default"); err != nil {
+						return err
+					}
+					return records.PutPullRequest(ctx, tx, openOn(86, "legion/"+key, head))
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w := readRuntime(pool, reviewBasesServer(t, base, openOn(86, "legion/"+key, head)), quietLogger())
 			composer, err := prompts.New(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
 			builder := specs{
-				project: "capture", prompts: composer, appOwners: noAppOwners,
-				reviewCommits: w.reviewCommits,
-				roleOf:        cfg.RoleOf, reviewsRecordedHead: cfg.Deployment().ReviewsRecordedHead,
+				stateDir: t.TempDir(), project: "capture", prompts: composer, appOwners: noAppOwners,
+				reviewCommits: w.reviewCommits, planRole: planRoleOnPool(pool),
+				roleOf: cfg.RoleOf, deployment: cfg.Deployment(),
 				repository: func(context.Context, string) (launchRepository, error) {
 					return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 				},
@@ -95,8 +119,16 @@ func TestAnIdleDeploymentReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || spec.ReviewHead != "" || spec.ReviewBase != "" {
-				t.Fatalf("the idle critic's relaunch reviews %q..%q, %v; want a launch with no review commits before any pull request", spec.ReviewBase, spec.ReviewHead, err)
+			wantHead, wantBase := "", ""
+			if tc.prepared {
+				wantHead, wantBase = head, base
+			}
+			if err != nil || spec.ReviewHead != wantHead || spec.ReviewBase != wantBase {
+				t.Fatalf("the idle critic's relaunch reviews %q..%q, %v; want %q..%q", spec.ReviewBase, spec.ReviewHead, err, wantBase, wantHead)
+			}
+			reviews := tc.planned == planwords.TypeReview || tc.planned == ""
+			if !spec.PhaseCommits.Known || spec.PhaseCommits.Commits == reviews {
+				t.Fatalf("the idle critic's commit policy = %+v, want commits=%t", spec.PhaseCommits, !reviews)
 			}
 		})
 	}

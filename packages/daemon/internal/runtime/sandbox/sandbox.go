@@ -103,7 +103,7 @@ type Runtime struct {
 	// two runtimes of one process keep their own.
 	issueRoles      []claim.Role
 	roleApps        appauth.RoleApps
-	reviewRoleOf    func(claim.Role) bool
+	roleCommits     plan.RoleCommits
 	roleConfigFiles map[claim.Role][]string
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
@@ -259,6 +259,13 @@ type Runtime struct {
 	// with the watch's record when the process is let go or the claim's next launch begins
 	// (forget, forgetIf). Memory only; a restarted daemon answers none.
 	sessions map[claim.Token]launchedSession
+	// reviewRoles is, by claim, what the runtime keeps of the claim's latest launch for its pod's
+	// drift: whether each role the drift asked about is a review role on the claim's issue
+	// (keepReviewRole, launchReviewRole). The launch writes its own role's answer (relaunch), and a
+	// drift of a process this runtime did not launch, as after a restart, reads and writes one. It
+	// holds one entry for each claim: the claim's next launch replaces it (relaunch's forget, then
+	// its own answer), and its release drops it (Release's forget). Memory only.
+	reviewRoles map[claim.Token]keptReview
 	// dispatchTokenClaims is, by claim, the incarnation of its live generation whose start carried
 	// DISPATCH_TOKEN in its Files (DispatchTokens' LiveLaunches): set when a launch's start is sent,
 	// from that launch's own decision (launchedDispatchToken), and at each observation of a live
@@ -562,7 +569,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
-		reviewRoleOf:    opts.ReviewRole,
+		roleCommits:     opts.RoleCommits,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
@@ -581,6 +588,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
+		reviewRoles: map[claim.Token]keptReview{},
 		slotFences:  map[slotKey]*slotFence{},
 		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
@@ -1346,14 +1354,16 @@ func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at run
 	return started, nil
 }
 
-// reviewRole is whether role is a review role: the reviewer, or a review role the deployment
-// defines (Options.ReviewRole, which reads the deployment's role types), and only the reviewer
-// where no such rule was given.
-func (r *Runtime) reviewRole(role claim.Role) bool {
-	if r.reviewRoleOf != nil {
-		return r.reviewRoleOf(role)
+// reviewRole is whether role is a review worker on issue (Options.RoleCommits,
+// plan.RoleCommits.ReviewsRecordedHead): the reviewer, and a role of type review the deployment or
+// the issue's plan defines, by the plan's definition where the plan defines the name; the reviewer
+// alone where no reading was given. A read that fails is the error, naming the role and the issue.
+func (r *Runtime) reviewRole(ctx context.Context, issue string, role claim.Role) (bool, error) {
+	reviews, err := r.roleCommits.ReviewsRecordedHead(ctx, issue, role)
+	if err != nil {
+		return false, fmt.Errorf("read whether %s reviews a recorded head on %s: %w", role, issue, err)
 	}
-	return (plan.Deployment{}).ReviewsRecordedHead(role)
+	return reviews, nil
 }
 
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
@@ -1378,8 +1388,9 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // hold LEGION_WORKSPACE pointed at its retired private clone, where a clean reply would hide
 // uncommitted work in the ordinary issue workspace: for a legacy or unrecorded-contract reviewer
 // whose shim reports no work, the read goes to another reader of the same pod (podWorkspaceWork),
-// with the same mergedHeads, before clean is answered. Deployment review roles already used the
-// shared workspace, so their clean answers return directly. A shim read that finds work is the
+// with the same mergedHeads, before clean is answered. Each role of type review that the deployment
+// or the issue's plan defines (the plan's type decides for a name both define) always used the
+// shared workspace, so its clean answer returns directly. A shim read that finds work is the
 // answer, without counts read across stores, and every other error of the claim's shim is the
 // answer, and the caller asks again later.
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {

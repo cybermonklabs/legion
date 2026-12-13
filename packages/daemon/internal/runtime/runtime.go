@@ -608,12 +608,15 @@ type IssuePodTaskBranches interface {
 	PodLacksTaskBranch(issue string) (pod string, lacks bool)
 }
 
-// IssuePodReviewCommits answers whether the issue's Sandbox holds a live pod in which role, a review
-// role a deployment defines, waits for a role-init that prepares its recorded review commits: that
-// pod's uid, the one reason role waits by there (the Sandbox runtime's Contracts.ReviewRolesGap),
-// and true. The pod's record of its maker decides it, as that rule reads the record: a missing, an
-// unreadable or a lower record; the image the pod runs decides nothing. A runtime with no pods
-// (tmux) does not implement it.
+// IssuePodReviewCommits answers whether the issue's Sandbox holds a live pod in which role would
+// wait for a role-init that prepares its recorded review commits, were role a review role on issue:
+// that pod's uid, the one reason role waits by there (the Sandbox runtime's
+// Contracts.ReviewRolesGap), and true. It reads no role's definition: whether role is a review role
+// on issue (a role of type review the deployment or the issue's plan defines) is the caller's to
+// read, which internal/daemon's readPodPlanRoles reads only for a role this answers true for. The
+// pod's record of its maker decides it, as that rule reads the record: a missing, an unreadable or
+// a lower record; the image the pod runs decides nothing. A runtime with no pods (tmux) does not
+// implement it.
 type IssuePodReviewCommits interface {
 	PodLacksReviewCommits(issue string, role claim.Role) (pod string, reason DriftReason, lacks bool)
 }
@@ -1194,9 +1197,11 @@ func (k Known) Validate() error {
 // project does not name, for a launch with no repository, and for the controller, which works
 // neither. Backend is the harness the process runs (`worker_backends`, or Oh My Pi for a role
 // the plan of Issue defines; Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the
-// commits a review role's launch is given, the reviewer's or that of a review role the deployment
-// defines: the recorded head of the pull request internal/daemon's recordedReviewPR selects (the
-// task pull request of the step the claim's agent runs as its role, or the issue's pull request
+// commits a review role's launch is given, the reviewer's or that of a role of type review the
+// deployment or the plan of Issue defines, the plan's definition deciding where both define the
+// name (plan.RoleCommits): the recorded head of the pull request internal/daemon's
+// recordedReviewPR selects (the task pull request of the step the claim's agent runs as its role,
+// or the issue's pull request
 // where its agent runs no step) and that pull request's base tip read from the forge
 // (internal/daemon's specs reads them, reviewCommits); "" for every other role, for a review claim
 // whose agent runs a step of another role, and for a launch with no repository. The Sandbox
@@ -1216,7 +1221,12 @@ func (k Known) Validate() error {
 // MergedHeads are the final heads of the issue's merged pull requests at launch.
 // A runtime.PodWorkspaceReader receives them before replacing the issue pod, so its
 // workspace-taken notice does not count merged heads as work taken by the replacement.
-// Other runtimes carry none.
+// Other runtimes carry none. PhaseCommits is the launch's one answer to whether Role commits in
+// its phase on Issue, which also says whether Role is a review role given ReviewHead and
+// ReviewBase (plan.ReviewWorker). Every later reader of the same launch takes it from the spec and
+// does not read it again: supervise's Machine.spawnSpec and the Sandbox runtime's relaunch.
+// internal/daemon's specs sets it for each worker's launch. A launch that leaves it unknown, the
+// controller's or a test builder's, has each of those readers read it itself.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -1244,6 +1254,14 @@ type SpawnSpec struct {
 	Model             string
 	MergedHeads       []string
 	PlanRole          bool
+	PhaseCommits      PhaseCommits
+}
+
+// PhaseCommits is a launch's answer to whether its role commits to its issue's shared working copy
+// in its phase (plan.RoleCommits): Commits, where Known. The zero value is no answer.
+type PhaseCommits struct {
+	Known   bool
+	Commits bool
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an

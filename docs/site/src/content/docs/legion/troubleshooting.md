@@ -1640,7 +1640,7 @@ The metaedit fills an author that is empty: an `@` that jj makes with no identit
 An adoption can also make one role the author of edits that another role left in `@`.
 
 **Which tasks adopt the working copy.**
-The daemon adopts only for a task that names a phase, and only for the role that owns that phase and commits in it (`RoleCommitsInPhase`):
+The daemon adopts only for a task that names a phase, and only for the role that owns that phase and commits in it (`plan.Deployment.CommitsInPhase`, read with the role the issue's plan defines):
 
 - the phase start that a move into the phase sends to its role;
 
@@ -1680,7 +1680,7 @@ A task that must start the shared working copy at its issue's branch (`Delivery.
 The daemon holds either task while another claim of the same issue holds adoption: while that claim is in a turn, unless it is an architect, or while a prompt is on its way to it.
 An architect's live turn alone does not hold another claim's adoption, so the architect can stay active while a phase worker runs.
 An architect's send in flight and any background work that the architect reports still hold adoption.
-A review claim, the built-in reviewer's or one of a review role the deployment defines, works in the same shared working copy, so its turn and its send in flight hold adoption too, though its own phase task adopts nothing.
+A review claim, the reviewer's or that of a role of type review that the deployment or the issue's plan defines (the plan's type decides for a name both define), works in the same shared working copy, so its turn and its send in flight hold adoption too, though its own phase task adopts nothing.
 
 When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
 The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.

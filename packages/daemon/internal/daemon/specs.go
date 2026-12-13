@@ -192,9 +192,16 @@ type specs struct {
 	// issue's workspace a launch finds missing, not checked out, or still carrying a checkout
 	// marker there (outbox.ensureWorkspace, through the workflow); nil for a daemon with no
 	// workflow, whose launches work no repository.
-	hostWorkspaces      bool
-	ensureWorkspace     func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	reviewsRecordedHead func(claim.Role) bool
+	hostWorkspaces  bool
+	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
+	// deployment is the deployment's roles (config.Config.Deployment), by which a launch reads
+	// whether a claim's role commits in its phase on its issue (plan.Deployment.CommitsInPhase) with
+	// the role of the issue's plan its one resolution read (resolveClaimRole, claimRole.planned): a
+	// review role — the reviewer, or a role of type review the deployment or the issue's plan
+	// defines, the plan's definition deciding where both define the name — is given the commits it
+	// reviews (reviewCommits) and, on the daemon's host, its review environment
+	// (reviewerEnvironment). The zero value reads the built-in roles alone.
+	deployment stepplan.Deployment
 	// prepareReview fills the issue workspace's shared object store with the two commits a tmux
 	// review role's launch reads, base and head, where it lacks them (outbox.ensureReviewObjects,
 	// through the workflow); nil for a daemon with no workflow. reviewGit is the compiled Git
@@ -366,20 +373,22 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	reviews := (stepplan.Deployment{}).ReviewsRecordedHead(c.Role)
-	if s.reviewsRecordedHead != nil {
-		reviews = s.reviewsRecordedHead(c.Role)
-	}
+	// Whether the role commits in its phase, and so whether it reviews a recorded head, is read from
+	// that one resolution, and the spec carries the answer to every later reader of this launch
+	// (runtime.SpawnSpec.PhaseCommits).
+	commits := s.deployment.CommitsInPhase(c.Role, resolved.planned)
+	reviews := stepplan.ReviewWorker(c.Role, commits)
 	// A role the deployment or the claim's issue's plan defines runs the model its definition gives
 	// it; Legion's roles name none and run the profile's own (runtime.SpawnSpec.Model). A role the
 	// plan defines runs on Oh My Pi and takes none of the settings the deployment keys by its name
 	// (runtime.SpawnSpec.PlanRole).
 	spec := runtime.SpawnSpec{
-		Env:      map[string]string{},
-		Secrets:  maps.Clone(s.secrets),
-		Model:    resolved.def.Model,
-		Backend:  runtime.Backend(resolved.def.Backend),
-		PlanRole: resolved.source == stepplan.SourcePlan,
+		Env:          map[string]string{},
+		Secrets:      maps.Clone(s.secrets),
+		Model:        resolved.def.Model,
+		Backend:      runtime.Backend(resolved.def.Backend),
+		PlanRole:     resolved.source == stepplan.SourcePlan,
+		PhaseCommits: runtime.PhaseCommits{Known: true, Commits: commits},
 	}
 	// One read of the record, for the repository the launch works, its default branch and the
 	// correction the next task names beside it (addressingFragment): the three are of one row,
@@ -531,11 +540,12 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 // borrows the issue PR's head. An agent with no running step reads the issue's pull request, so a
 // reviewer past its step still follows that head in accepting, merging and retro. With no plan
 // rows, or no record of the issue, it reads the no-plan-rows task's. pr is nil where the store
-// records no pull request. While no pull request is recorded, a role the deployment defines
-// reviews no head at its own step before its task's implementer step, when its agent runs no step,
-// and for an issue with no plan rows or no record. Its own step after that implementer step
-// reviews the pull request that the implementer opened (followsItsImplementer), so it is refused
-// a launch with none, as the built-in reviewer is in every state.
+// records no pull request. While no pull request is recorded, a role of type review that the
+// deployment or the issue's plan defines (the plan's type decides for a name both define) reviews
+// no head at its own step before its task's implementer step, when its agent runs no step, and for
+// an issue with no plan rows or no record. Its own step after that implementer step reviews the
+// pull request that the implementer opened (followsItsImplementer), so it is refused a launch with
+// none, as the built-in reviewer is in every state.
 func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews bool, err error) {
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		pr, reviews = nil, false
@@ -614,9 +624,10 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role cla
 
 // reviewCommits is the head of the pull request recordedReviewPR selects and the base tip GitHub
 // answers for it (readReviewBase): the running step's task pull request, or the issue's when the
-// agent runs no step. It answers "" and "" for a running step of another role, and for a
-// deployment role with no recorded pull request except at its own step after its task's
-// implementer step. Every other missing pull request is refused.
+// agent runs no step. It answers "" and "" for a running step of another role, and for a role of
+// type review that the deployment or the issue's plan defines (the plan's type decides for a name
+// both define) with no recorded pull request except at its own step after its task's implementer
+// step. Every other missing pull request is refused.
 func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role claim.Role, token claim.Token) (head, base string, err error) {
 	pr, reviews, err := w.recordedReviewPR(ctx, issue, role, token)
 	if err != nil || !reviews {

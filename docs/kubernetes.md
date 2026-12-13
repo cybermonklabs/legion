@@ -3886,12 +3886,12 @@ A release that raises no floor reaches each running issue pod at its idle releas
 The controller's pod is outside the floor: no round covers it, and its next launch that installs no plugin replaces it on another image ("Pinning a release that drops what a running pod still uses" above).
 
 The contract floor remains the `reviewer-own-clone` entry (id 20261130013039).
-The reviewer, and each deployment role of type `review`, starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
+The reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) start in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
 Fresh and resumed review roles use the ordinary workspace launch and backend session-resume paths.
 A review role can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
 The recorded head and base are those of the pull request of the review role's own step's task, a task branch's included.
 A claim whose agent runs a step of another role is given no head.
-While no pull request is recorded, a deployment review role is given no head at its own step before its task's implementer step, when its agent runs no step, and for an issue with no plan rows or no record.
+While no pull request is recorded, a role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) is given no head at its own step before its task's implementer step, when its agent runs no step, and for an issue with no plan rows or no record.
 Its own step after that implementer step is refused a launch with no pull request, as a built-in reviewer is in every state.
 When the agent runs no step, including after its review step in accepting, merging or retro, it is given the issue pull request's head and base.
 
@@ -3922,7 +3922,7 @@ A relaunch whose launch still gives the review role another head is not raised a
 A review role's phase task adopts no working copy, and its turns, sends and background jobs hold another role's adoption of the shared checkout as every role's do.
 For idle release and replacement, `sandbox.Runtime.WorkspaceWork` first asks the role's own shim to read its workspace.
 A built-in reviewer whose recorded plugin contract equals this daemon's uses that answer directly.
-Every deployment review role uses its own shim's answer directly, regardless of its recorded contract.
+Each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) uses its own shim's answer directly, regardless of its recorded contract.
 A legacy or unrecorded-contract built-in reviewer can retain `LEGION_WORKSPACE` pointing at its retired private clone.
 If that reviewer's shim reports no work, the launcher also reads the ordinary issue workspace in the same recorded pod, with the same merged heads.
 A work-bearing or failed shim read returns directly.
@@ -3936,12 +3936,12 @@ Reviewers have no separate contract-floor launch or delivery wait.
 Until the general paced update round replaces a below-floor pod, reviewers launch, resume and receive tasks and held messages as other roles do, subject to the ordinary launch and delivery rules.
 All round openings follow the project's opening limits and pause holds.
 
-A deployment role of type `review` needs more than the floor: a pod whose role-init prepares the recorded review commits for every role told `LEGION_REVIEW_HEAD`, the targeted capability of contract entry `20261206090929_joined-step-reports` (`sandbox.Contracts.ReviewRolesGap`).
+A role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) needs more than the floor: a pod whose role-init prepares the recorded review commits for every role told `LEGION_REVIEW_HEAD`, the targeted capability of contract entry `20261206090929_joined-step-reports` (`sandbox.Contracts.ReviewRolesGap`).
 An older pod's role-init prepares them for the built-in reviewer alone.
 The Sandbox runtime refuses such a role's launch into an older pod until the pod's update round replaces it (`reviewRoleAwaitsCommits`, `internal/runtime/sandbox/relaunch.go`), and such a role whose process already runs there is handed no task and no held message there (`reviewRolePods.waits`, `internal/daemon/reviewer_pod.go`).
 The role's drift states the missing capability, and the normal update round opens over it.
 The daemon logs the wait once for the pod:
-`supervise: the issue pod is replaced before a deployment review role starts, because its role-init prepares no recorded review commits for that role`.
+`supervise: the issue pod is replaced before a review role the deployment or the issue's plan defines starts, because its role-init prepares no recorded review commits for that role`.
 This does not raise the project's general API floor, and it delays no reviewer, tester, implementer, architect or controller start.
 
 Pin the daemon and matching worker image together.
@@ -6286,8 +6286,8 @@ Under that setting a role in a pod that carries the exchange identity is told `D
 | `DISPATCH_TOKEN_FILE` | `/var/run/legion/private/g<generation>/DISPATCH_TOKEN` | `manifest.go`, over `generationDir`, `names.go` |
 | `LEGION_ROOT_WORKSPACE` | the runtime sets it in no container | — |
 | `LEGION_WORKSPACE` | `/legion/workspaces/<owner>/<repo>/<key-lower>` for every issue role | `agentEnv`, `podkind.go` |
-| `LEGION_REVIEW_HEAD` | the recorded head of the pull request of the role's own step's task, or of the issue's pull request where the role's agent runs no step, for the reviewer and each deployment role of type `review` alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
-| `LEGION_REVIEW_BASE` | the base tip from the same pull request record as the head, for the reviewer and each deployment role of type `review` alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
+| `LEGION_REVIEW_HEAD` | the recorded head of the pull request of the role's own step's task, or of the issue's pull request where the role's agent runs no step, for the reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
+| `LEGION_REVIEW_BASE` | the base tip from the same pull request record as the head, for the reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
 | `LEGION_REVIEW_GIT` | the compiled Git used to prepare the recorded commits and supplied to the optional `legion review-read` helper; set only for a role told `LEGION_REVIEW_HEAD` | `prepareReviewObjects`, `roleinit_linux.go` |
 | `LEGION_BOOT_TOKEN_FILE` | `/var/run/legion/private/g<generation>/LEGION_BOOT_TOKEN` | `launcherCommand`, `launcher.go` |
 | `LEGION_TERMINATION_GRACE_SECONDS` | the runtime sets it in no container; the pod's grace reaches the shim as its `--stop-grace` argument | `launcherCommand`, `launcher.go` |
@@ -6519,7 +6519,7 @@ The roles of an issue share one scratch, the state homes under its `state` direc
 — the four the issue's roles share, plus the shared Go pair
 — before Oh My Pi starts (`podsafety.EnsureScratch`), since a role told a temporary directory nothing created cannot run;
 `podsafety.EnsureStateHome` makes Oh My Pi's profile directory under the state home.
-A review role's role-init, the reviewer's or that of each deployment role of type `review`, makes none of them: its fill of the launch commits makes its own Git directory under the role's own `/tmp`, never under `TMPDIR`, so a review role that is the first role a new issue pod starts needs no scratch before its shim starts (`roleWorkspace`, `internal/launcher/roleinit_linux.go`).
+A review role's role-init, the reviewer's or that of each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define), makes none of them: its fill of the launch commits makes its own Git directory under the role's own `/tmp`, never under `TMPDIR`, so a review role that is the first role a new issue pod starts needs no scratch before its shim starts (`roleWorkspace`, `internal/launcher/roleinit_linux.go`).
 The volume's directories carry the set-group-ID bit, which the kubelet sets with the pod's `fsGroup`, and Linux gives that bit to every directory made under one:
 so `podsafety.EnsureScratch` clears it on `TMPDIR`, one it makes and one it finds on a retained volume, and a directory a role's tool makes `0700` in its temporary directory is exactly `0700`.
 It changes nothing else: not `TMPDIR`'s access bits, owner or group, not its parent, and not the other directories of the scratch.
@@ -7036,7 +7036,7 @@ the `roles` container's spec holds only what the kubelet resolves, which is `POD
 The shell starts in the issue's workspace, the container's working directory.
 The clone is at `/legion/repos/github.com/<owner>/<repo>` and the issue workspace is at `/legion/workspaces/<owner>/<repo>/<issue key lowercased>` (`workspace.Location`).
 No other issue's workspace is on this volume.
-Every issue role, including the reviewer and each deployment role of type `review`, starts in this workspace.
+Every issue role, including the reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define), starts in this workspace.
 Every role can write the issue's shared clone and workspace, so a role can plant configuration there that starts a program
 — for jj a legacy `config.toml` without its `config-id` or a workspace's `.jj/repo` file pointing at a repository of the role's own, for git a filter, fsmonitor or promisor remote, for `omp` an extension under the workspace's `.omp/` — and a `jj`, `git` or `omp` run in this shell obeys it, as user 1000 outside every role's namespaces, with every role's credentials in reach.
 No flag makes a jj read safe: `--ignore-working-copy --no-pager` still verifies a signature through a planted `signing.backends.gpg.program`, and the migration of a planted legacy file writes the pod's shared config home.

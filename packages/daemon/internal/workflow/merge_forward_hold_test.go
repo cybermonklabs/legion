@@ -441,7 +441,7 @@ func TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) 
 	t.Parallel()
 	pool := plannerStartedWhileTheSecondMergeIsAsked(t)
 	issue, pr := storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")
-	fence, fenced := mergedForwardRefusal(issue, claim.RolePlanner, phase.Planning, conflictHead, &pr, false)
+	fence, fenced := mergedForwardRefusal(issue, claim.RolePlanner, phase.Planning, conflictHead, &pr)
 	if !fenced || fence.Role != claim.RolePlanner || !fence.Wait || fence.Head != forwardHead || fence.Base != "main" ||
 		fence.Replaced != conflictHead || fence.Landed != forwardHead {
 		t.Errorf("the fence of the planner's completion at %s is %+v (fenced %t), want the planner told to wait for the open merge of main onto %s, the head that replaced %s",
@@ -512,7 +512,7 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 	if worker, held := heldWorker(issue, pr); held {
 		t.Errorf("on the closed pull request the held rule names the %s, want nobody: no landing can come", worker)
 	}
-	fence, fenced := mergedForwardRefusal(issue, claim.RolePlanner, phase.Planning, conflictHead, &pr, false)
+	fence, fenced := mergedForwardRefusal(issue, claim.RolePlanner, phase.Planning, conflictHead, &pr)
 	if !fenced || fence.Wait || fence.Replaced != conflictHead || fence.Landed != forwardHead {
 		t.Errorf("the fence of the planner's completion at %s on the closed pull request is %+v (fenced %t), want it refused and told to work at %s, not to wait",
 			conflictHead, fence, fenced, forwardHead)
@@ -543,7 +543,12 @@ func TestAMergedForwardRefusalUsesTheDeploymentsReviewPolicy(t *testing.T) {
 			pr.HeadSHA = forwardHead
 			engine := withDeployment(readsAfter(7 * time.Minute))
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				fence, refused, err := engine.mergedForwardRefusalOf(ctx, tx, issue, tc.role, phase.Step, conflictHead, &pr)
+				s, err := firstScope(ctx, tx, engine, issue)
+				if err != nil {
+					return err
+				}
+				deployment := s.walk.deployment(engine.cfg.Deployment)
+				fence, refused, err := engine.mergedForwardRefusalOf(ctx, tx, issue, deployment, tc.role, phase.Step, conflictHead, &pr)
 				if err != nil {
 					return err
 				}
@@ -552,7 +557,7 @@ func TestAMergedForwardRefusalUsesTheDeploymentsReviewPolicy(t *testing.T) {
 					t.Errorf("%s's completion fence = %+v, refused %t; want a refusal of %s at %s with Reviews=%t and no open-merge wait",
 						tc.role, fence, refused, conflictHead, forwardHead, tc.reviews)
 				}
-				if fence, refused, err := engine.mergedForwardRefusalOf(ctx, tx, issue, tc.role, phase.Step, forwardHead, &pr); err != nil {
+				if fence, refused, err := engine.mergedForwardRefusalOf(ctx, tx, issue, deployment, tc.role, phase.Step, forwardHead, &pr); err != nil {
 					return err
 				} else if refused || fence != (mergedForwardFence{}) {
 					t.Errorf("%s's completion at the new head = %+v, refused %t; want no refusal", tc.role, fence, refused)

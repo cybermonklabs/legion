@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -300,9 +302,12 @@ type launch struct {
 	// which workspace-init provisions on the issue's volume (WorkspaceDir) and which every role of
 	// the pod is told as LEGION_WORKSPACE, or the root of the controller's own volume, TreeRoot.
 	workspace string
-	// reviewRole is whether the launch's role is a review role (Runtime.reviewRole): the reviewer,
-	// or a review role the deployment defines, which is told the recorded commits it reviews
-	// (issuePod.agentEnv).
+	// reviewRole is whether the launch's role is a review role on its issue: the reviewer, or a role
+	// of type review the deployment or the issue's plan defines (the plan's type decides for a name
+	// both define). prepare sets it from the spec's one answer of whether the role commits in its
+	// phase (runtime.SpawnSpec.PhaseCommits). Such a role is told the recorded commits it reviews
+	// (issuePod.agentEnv) and starts only in a pod whose role-init prepares them
+	// (reviewRoleAwaitsCommits).
 	reviewRole bool
 	// secrets are the claim's launch credentials, each reaching the agent as a `<NAME>_FILE`
 	// pointer into its generation's private directory: the boot token, the spec's but the providers
@@ -581,7 +586,11 @@ func (l launch) slot() claim.Agent {
 
 // A secret named for the provisioning token is refused here: it is the one key the runtime writes
 // whose pointer the worker container is never told, so the shared refusal does not cover it.
-func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
+// Whether the role is a review role is the spec's one answer of whether it commits in its phase
+// (runtime.SpawnSpec.PhaseCommits), and, for a spec that carries none, the controller's or a test
+// builder's, one read of it here (Options.RoleCommits), before the frame check, so that check
+// counts the review variables. A read that fails fails the launch.
+func (r *Runtime) prepare(ctx context.Context, spec runtime.SpawnSpec) (launch, error) {
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
 	}
@@ -591,8 +600,16 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if _, ok := spec.Secrets[provisionTokenKey]; ok {
 		return launch{}, refuse("secret %s is a key the runtime writes itself", provisionTokenKey)
 	}
+	commits := spec.PhaseCommits.Commits
+	if !spec.PhaseCommits.Known {
+		var err error
+		if commits, err = r.roleCommits.InPhase(ctx, spec.Issue, spec.Role); err != nil {
+			return launch{}, refuse("read whether %s commits in its phase on %s: %w", spec.Role, spec.Issue, err)
+		}
+	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH, reviewRole: r.reviewRole(spec.Role)}
+	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH,
+		reviewRole: plan.ReviewWorker(spec.Role, commits)}
 	if spec.Role != claim.RoleController {
 		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
 	}

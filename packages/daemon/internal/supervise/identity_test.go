@@ -651,7 +651,7 @@ func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 	deployment.Roles["security-reviewer"] = plan.RoleDef{Name: "security-reviewer", Type: plan.TypeReview}
 	deployment.Roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
-	commits := deployment.CommitsInPhase
+	commits := deployment.CommitsOf(nil)
 
 	const (
 		issue          = "LEGION-209"

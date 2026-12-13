@@ -245,24 +245,33 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 	})
 }
 
-// The outbox composes each hold and landed message with the deployment's review policy.
-func TestMergeForwardMessagesUseTheDeploymentsReviewPolicy(t *testing.T) {
+// The outbox composes each hold and landed message with its role's review policy, read for the
+// row's issue (supervise.Deps.RoleCommits): the deployment's type of the role, and, where the
+// issue's plan defines the role, the plan's type over the deployment's. A review role is told that
+// its process starts again at the new head, and every other role is told as a writer is.
+func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		role    claim.Role
-		typ     planwords.Type
-		reviews bool
+		name              string
+		role              claim.Role
+		deployed, planned planwords.Type
+		reviews           bool
 	}{
-		{role: "critic", typ: planwords.TypeReview, reviews: true},
-		{role: "checker", typ: planwords.TypeTesting},
+		{name: "the deployment's review role", role: "critic", deployed: planwords.TypeReview, reviews: true},
+		{name: "the deployment's testing role", role: "checker", deployed: planwords.TypeTesting},
+		{name: "the plan's review role over the deployment's testing role", role: "critic", deployed: planwords.TypeTesting, planned: planwords.TypeReview, reviews: true},
+		{name: "the plan's testing role over the deployment's review role", role: "critic", deployed: planwords.TypeReview, planned: planwords.TypeTesting},
 	} {
-		t.Run(string(tc.role), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			planned := map[claim.Role]planwords.Type{}
+			if tc.planned != "" {
+				planned[tc.role] = tc.planned
+			}
 			for _, step := range []record.MergeForwardStep{record.MergeForwardHold, record.MergeForwardLanded} {
 				t.Run(string(step), func(t *testing.T) {
 					t.Parallel()
-					deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
-					deployment.Roles[string(tc.role)] = planwords.RoleDef{Name: string(tc.role), Type: tc.typ}
+					deployment, planRole := planRolesFixture("LEGION-208", map[claim.Role]planwords.Type{tc.role: tc.deployed}, planned, nil)
 					asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Step,
 						Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
 					payload := record.MergeForwardMessage{Role: tc.role, Step: step, Head: asked.Head, Base: asked.Base,
@@ -272,20 +281,18 @@ func TestMergeForwardMessagesUseTheDeploymentsReviewPolicy(t *testing.T) {
 					}
 					publisher := &holderPublisher{}
 					runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Step, "in_progress", record.PullRequestOpen, asked)
-					runner.deployment, sup.deps.RoleCommits = deployment, deployment.CommitsInPhase
+					runner.deployment, sup.deps.RoleCommits = deployment, roleCommits(deployment, planRole)
 					token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", tc.role)
 					enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now().Add(-time.Minute)))
-					drainAt(t, runner, 0, "the deployment role's merge-forward message")
+					drainAt(t, runner, 0, "the role's merge-forward message")
 					_, delivered := publisher.snapshot()
 					if len(delivered) != 1 || delivered[0].topic != notify.RoleTopicPrefix+string(token) {
 						t.Fatalf("delivered %+v, want one message to %s", delivered, token)
 					}
-					want := payload.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, tc.reviews)
-					other := payload.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, !tc.reviews)
-					if delivered[0].message != want {
+					if want := payload.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, tc.reviews); delivered[0].message != want {
 						t.Fatalf("%s's %s message differs from MessageOf with reviews=%t", tc.role, step, tc.reviews)
 					}
-					if delivered[0].message == other {
+					if other := payload.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, !tc.reviews); delivered[0].message == other {
 						t.Fatalf("%s's %s message equals MessageOf with reviews=%t", tc.role, step, !tc.reviews)
 					}
 					if left := outboxRows(t, pool); left != 0 {

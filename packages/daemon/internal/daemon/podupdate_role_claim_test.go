@@ -1150,10 +1150,11 @@ func TestAPodWaitNoticeSaysNoDeploymentDefinedARoleItsReadingDidNotAsk(t *testin
 			waiters: func(t *testing.T) []podWaiter {
 				waiting := []record.WaitingStart{{Role: checkerRole, Slot: implementer}}
 				var asked []claim.Role
-				plans := readPodPlanRoles(context.Background(), func(_ context.Context, _ string, role claim.Role) (record.PlanRole, bool, error) {
+				reader := &supervision{runtime: rt, log: quietLogger(), planRole: func(_ context.Context, _ string, role claim.Role) (record.PlanRole, bool, error) {
 					asked = append(asked, role)
 					return record.PlanRole{}, false, nil
-				}, podUpdateIssue, waiting)
+				}}
+				plans := reader.readPodPlanRoles(context.Background(), podUpdateIssue, waiting, nil)
 				if plans.err() != nil || !slices.Equal(asked, []claim.Role{checkerRole}) {
 					t.Fatalf("the walk's reading asked the plan for %v and failed with %v, want one read of the checker, which answers", asked, plans.err())
 				}
