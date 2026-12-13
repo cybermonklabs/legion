@@ -607,7 +607,8 @@ func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
 // unusedPausePod, or only roles the pod lacks via store.PausePodHold.RolesOnly and
 // pods.IdleView.PauseRolesOnly), the release of an unused held pod (workflow.UnownedPodRelease),
 // which, for a pod-owned disk, takes the pod only after the launcher's all-heads read of its disk
-// (workspace.ReadAllWork) finds nothing that origin lacks. A failed end is logged and the hold stays.
+// (workspace.ReadAllWork) finds nothing that origin lacks. Where a start waits on such a pod, the
+// walk tells the controller (tellPauseHeldWait). A failed end is logged and the hold stays.
 func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 	holds, err := p.store.OpenPausePodHolds(ctx, p.project)
 	if err != nil {

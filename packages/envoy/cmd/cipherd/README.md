@@ -442,6 +442,11 @@ Each compatibility writer class executes its source INSERT/UPDATE statements ove
 an independently authenticated restricted login, with only its inventoried grants.
 The separate `psql` refusal check supplies TCP connection settings through libpq
 environment variables, never a credential-bearing argument or `SET ROLE`.
+It runs `psql` with `VERBOSITY=sqlstate`, which prints each server error and notice as its
+severity and SQLSTATE alone, and takes a refusal's code only from the first `ERROR` line on
+stderr, the error `ON_ERROR_STOP` ended the script at, when that code is `42501`, `40001`,
+`40P01`, `55P03` or `23505`; it discards stdout and keeps psql's exit as it returned it.
+It scans stderr bytes directly and retains only the matching canonical SQLSTATE literal.
 Maintenance operations retain the existing owner actor rather than granting DDL to that login.
 The combined `migration_0026_0033_and_maintenance_sql` writer row runs both 0033 dismissal
 INSERTs on fresh, undismissed expired source rows, each changing at least one row, and
@@ -549,7 +554,7 @@ For the fast local privilege and evidence-verdict checks and driver smoke, on a 
 ```sh
 BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   go test -tags=hotreadsprocess -vet=off ./cmd/cipherd \
-  -run '^TestMembership(AnchorRightsExact|DriverSmoke|ObserverJudgesTheActualRunner|ObserverLabelsTransactions|ReadbackPreservesReadyOnActiveMaintenanceFailure|HistoryRequiresTheOmissionCause|HistoryRejectsIncompleteReports|HistoryNullablePredicatesRemainAssertions|HistoryNullableIdentitiesRemainAssertions|FreshBootTraceJudgment|FreshBootRequiresItsCause|FreshBootWitnessReadsServingPrefix|LegacyUpgradeRequiresNativeCause|ScaleFiniteResumption|CommandDeadlineAttribution)$' -count=1 -timeout=60s -v
+  -run '^TestMembership(AnchorRightsExact|DriverSmoke|PSQLNativeSQLState|ObserverJudgesTheActualRunner|ObserverLabelsTransactions|ReadbackPreservesReadyOnActiveMaintenanceFailure|HistoryRequiresTheOmissionCause|HistoryRejectsIncompleteReports|HistoryNullablePredicatesRemainAssertions|HistoryNullableIdentitiesRemainAssertions|FreshBootTraceJudgment|FreshBootRequiresItsCause|FreshBootWitnessReadsServingPrefix|LegacyUpgradeRequiresNativeCause|ScaleFiniteResumption|CommandDeadlineAttribution)$' -count=1 -timeout=60s -v
 ```
 
 These local tests start no brokers and load no historical corpus.
@@ -559,6 +564,10 @@ mutation anchor, missing/extra membership rows, ordering keys, per-page order an
 cursor corruption.
 `TestMembershipAnchorRightsExact` checks the restricted login's exact privileges
 and rejects generation-marker UPDATE and PUBLIC function EXECUTE until each is revoked.
+`TestMembershipPSQLNativeSQLState` runs that `psql` check as a restricted TCP login and
+requires the stopping error's own SQLSTATE: `40001` for a `RAISE` whose message names `42501`,
+`42501` for an actual privilege refusal, and no code for an unlisted error or a script with no
+error, whatever allowlisted code a message, detail, hint, context, notice or result row holds.
 These privilege controls do not establish native M4 proof.
 `TestMembershipObserverJudgesTheActualRunner` runs `store.MigrateAll` with a size-one pool
 on an empty database through the observer.

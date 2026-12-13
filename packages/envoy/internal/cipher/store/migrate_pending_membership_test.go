@@ -37,8 +37,15 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 				and exists(select 1 from pending_membership_generations where generation=pending_membership_version() and not ready)`).Scan(&exists); err != nil || !exists {
 				t.Fatalf("serving boot must create both membership relations and an incomplete current generation without initializing it: exists=%v error=%v", exists, err)
 			}
-			membershipExec(t, s, `insert into credential_requests(id,kind,approver,body,expires_at)
-    select lpad(n::text,8,'0'),'launcher_credential','approver@example.com','{}',now()+interval '1 day' from generate_series(1,2001) n`)
+			// Every case's corpus crosses the 1,000-row write batches. completed_activation's also
+			// crosses one reconciliation read page, so each of reconciliation's three read loops
+			// reads a second, nonempty page before its empty one.
+			rows := 2001
+			if name == "completed_activation" {
+				rows = pendingMembershipReconcileBatchRows + 1
+			}
+			membershipExec(t, s, fmt.Sprintf(`insert into credential_requests(id,kind,approver,body,expires_at)
+    select lpad(n::text,8,'0'),'launcher_credential','approver@example.com','{}',now()+interval '1 day' from generate_series(1,%d) n`, rows))
 			var report PendingMembershipReport
 			run := func() error { var err error; report, err = s.migrateAll(ctx, migrationFiles); return err }
 			switch name {
@@ -164,6 +171,17 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 					t.Fatal(err)
 				}
 				membershipComplete(t, s)
+				// A reconciliation that stopped after its first page would report fewer anchors or
+				// source records than the database holds once the run has committed.
+				var anchors, records int64
+				if err := s.Pool.QueryRow(ctx, `select (select count(*) from pending_memberships),(select count(*) from credential_requests)`).Scan(&anchors, &records); err != nil {
+					t.Fatal(err)
+				}
+				if anchors <= pendingMembershipReconcileBatchRows || records <= pendingMembershipReconcileBatchRows ||
+					!report.Reconciled || report.ReconciledAnchors != anchors || report.ReconciledRecords != records {
+					t.Fatalf("reconciliation readback=%+v, want every one of %d anchors and %d source records, past one %d-row page",
+						report, anchors, records, pendingMembershipReconcileBatchRows)
+				}
 				before := membershipSnapshot(t, s)
 				if err := run(); err != nil {
 					t.Fatal(err)
@@ -172,6 +190,22 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 					t.Fatalf("completed migrate wrote again: before=%s after=%s", before, after)
 				}
 				membershipExec(t, s, `insert into credential_requests(id,kind,approver,body,expires_at) values ('new-login','launcher_credential','approver@example.com','{}',now()+interval '1 day')`)
+				membershipComplete(t, s)
+				// Only the active-entry loop can find an orphan. Use the database's ordering to
+				// prove it follows more than one page of the valid entries checked above.
+				membershipExec(t, s, `update pending_membership_generations set ready=false where generation=pending_membership_version()`)
+				membershipExec(t, s, `insert into pending_membership_entries(record_id,approver,created_at) values('orphan','approver@example.com',now())`)
+				var entriesBeforeOrphan int64
+				if err := s.Pool.QueryRow(ctx, `select count(*) from pending_membership_entries where record_id<'orphan'`).Scan(&entriesBeforeOrphan); err != nil || entriesBeforeOrphan <= pendingMembershipReconcileBatchRows {
+					t.Fatalf("entries before orphan=%d error=%v, want more than one %d-row reconciliation page", entriesBeforeOrphan, err, pendingMembershipReconcileBatchRows)
+				}
+				if err := run(); err == nil || report.Ready || report.FailingStage != "reconciliation" {
+					t.Fatalf("orphan past the first active-entry page returned report=%+v error=%v, want refusal at reconciliation", report, err)
+				}
+				membershipExec(t, s, `delete from pending_membership_entries where record_id='orphan'`)
+				if err := run(); err != nil {
+					t.Fatal(err)
+				}
 				membershipComplete(t, s)
 			case "seed_trigger_after_pending_grant":
 				// A later migration requires triggers still absent, then grants a restricted

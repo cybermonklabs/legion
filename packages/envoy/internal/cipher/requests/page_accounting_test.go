@@ -621,10 +621,10 @@ func accountingObstructions(t *testing.T, f *accountingFixture, factor int, larg
 					enrollment_id,now()-interval '2 days',now()-interval '1 day' from accounting_grants`, pgx.QueryExecModeSimpleProtocol, f.bodyIDs[0]); err != nil {
 				return err
 			}
-			if err := stages.Exec("history_requests", tx, `insert into requests(id,enrollment_id,record_id,reason,state,rules_version,lifetime_seconds,created_at)
-				select request_id,enrollment_id,record_id,'hot-history','granted','v1',
-					case when i%4=0 then 43200 else 900 end,
-					case when i%4=0 then (select applied_at from broker_schema_migrations where version=13)-interval '1 hour' else now()-interval '1 day' end from accounting_grants`, pgx.QueryExecModeSimpleProtocol); err != nil {
+			if err := stages.Run("history_requests", func() error {
+				_, err := loadAccountingHistoryRequests(t, tx)
+				return err
+			}); err != nil {
 				return err
 			}
 			if err := stages.Exec("history_request_secrets", tx, `insert into request_secrets(request_id,name,decision,source) select request_id,'HISTORY_KEY','automatic','memory' from accounting_grants`, pgx.QueryExecModeSimpleProtocol); err != nil {

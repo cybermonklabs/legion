@@ -105,12 +105,18 @@ func membershipPSQL(t *testing.T, dsn, sql string) (int, string) {
 	if needOptions {
 		env = append(env, "PGOPTIONS="+membershipPSQLOptions(u))
 	}
-	cmd := exec.Command("psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose")
+	// VERBOSITY=sqlstate has libpq print each server error and notice as its severity and
+	// SQLSTATE alone ("ERROR:  42501"), with no message, detail, hint or context, so no text
+	// the SQL or the server chose can stand for a code. Results go to stdout, which is
+	// discarded. ON_ERROR_STOP ends the script at its first error, so the first ERROR line on
+	// stderr is the native error.
+	cmd := exec.Command("psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=sqlstate")
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(sql)
-	raw, err := cmd.CombinedOutput()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	exit := 0
-	if err != nil {
+	if err := cmd.Run(); err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			exit = ee.ExitCode()
@@ -119,14 +125,20 @@ func membershipPSQL(t *testing.T, dsn, sql string) (int, string) {
 		}
 	}
 	code := ""
-	for _, candidate := range []string{"42501", "40001", "40P01", "55P03", "23505"} {
-		if bytes.Contains(raw, []byte(candidate)) {
-			code = candidate
+	for line := range bytes.Lines(stderr.Bytes()) {
+		if state, ok := bytes.CutPrefix(line, []byte("ERROR:  ")); ok {
+			state = bytes.TrimSuffix(state, []byte("\n"))
+			for _, allowed := range [...]string{"42501", "40001", "40P01", "55P03", "23505"} {
+				if bytes.Equal(state, []byte(allowed)) {
+					code = allowed
+					break
+				}
+			}
 			break
 		}
 	}
-	// stdout/stderr may contain a SQL value or a synthetic password in a server
-	// error. Keep only the allowlisted SQLSTATE and native process exit.
+	// stderr may hold a connection failure's text, which can name the login. Keep only the
+	// allowlisted SQLSTATE and native process exit.
 	return exit, code
 }
 
@@ -139,6 +151,43 @@ func membershipPSQLOptions(u *url.URL) string {
 		}
 	}
 	return strings.Join(options, " ")
+}
+
+// TestMembershipPSQLNativeSQLState runs membershipPSQL's real psql as a restricted TCP login on a
+// disposable migrated database. The code it answers is the SQLSTATE of the error that stopped the
+// script, or none where that SQLSTATE is not allowlisted or no error stopped it: an allowlisted code
+// in the error's message, detail, hint or context, in a notice's SQLSTATE or in a result row is
+// never answered in its place. It starts no broker.
+func TestMembershipPSQLNativeSQLState(t *testing.T) {
+	t.Parallel()
+	dsn := storetest.URL(t)
+	db := membershipConnect(t, dsn)
+	membershipSQL(t, db, `create table membership_process_roles(role_name name primary key)`)
+	role := membershipRestrictedRole(t, db, dsn)
+	const decoys = `select '42501' as result_decoy;
+do $$ begin raise notice 'synthetic 42501 decoy' using errcode='42501'; end $$;
+`
+	for _, tc := range []struct {
+		name, sql string
+		exit      int
+		code      string
+	}{
+		// psql exits 3 when ON_ERROR_STOP ends the script at an error.
+		{"listed_state_over_its_message", `do $$ begin raise exception 'synthetic 42501 decoy' using errcode='40001'; end $$;`, 3, "40001"},
+		{"listed_state_over_decoys", decoys + `do $$ begin raise exception 'synthetic 42501 decoy' using errcode='40P01', detail='42501', hint='42501'; end $$;`, 3, "40P01"},
+		{"actual_insufficient_privilege", `do $$ begin raise notice 'synthetic 40001 decoy' using errcode='40001'; end $$;
+delete from credential_requests where false;`, 3, "42501"},
+		{"unlisted_state_after_decoys", decoys + `do $$ begin execute 'select 1/0 -- 42501'; end $$;`, 3, ""},
+		{"no_native_error", decoys, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exit, code := membershipPSQL(t, role.dsn, tc.sql)
+			t.Logf("exit=%d sqlstate=%q", exit, code)
+			if exit != tc.exit || code != tc.code {
+				t.Fatalf("membershipPSQL answered exit=%d sqlstate=%q, want exit=%d sqlstate=%q", exit, code, tc.exit, tc.code)
+			}
+		})
+	}
 }
 
 func (s *membershipSuite) compatibilityHistory(t *testing.T) {
