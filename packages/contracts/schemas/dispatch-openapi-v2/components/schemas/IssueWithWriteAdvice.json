@@ -99,6 +99,15 @@
     "last_seq": {
       "type": "integer"
     },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "number": {
       "type": "integer"
     },
@@ -186,6 +195,7 @@
     "labels",
     "parent",
     "blocked_by",
+    "needs",
     "advances",
     "advances_revision",
     "assignee",

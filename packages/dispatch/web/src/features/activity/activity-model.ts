@@ -1,4 +1,4 @@
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor, DispatchEvent } from "../../api/types";
 import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delivery";
@@ -56,6 +56,14 @@ function describe(
   event: DispatchEvent,
   previousStatus: string | undefined
 ): string | SentencePart[] {
+  // The issue's events are read as this build's union with no check of the type (`getIssueEvents`
+  // in `api/client.ts`), so an event of a type a later build of Dispatch added reaches here too. It
+  // reads as its type, as the server wrote it; the switch below answers every type this build
+  // knows, and the compiler holds it to the union.
+  const type: string = event.type;
+  if (!isEventType(type)) {
+    return `recorded event ${type}`;
+  }
   switch (event.type) {
     case "project.created":
       return `created project ${event.payload.key}`;
@@ -141,6 +149,8 @@ function describe(
       return `renamed ${event.payload.previous_name} to ${event.payload.artifact.name}`;
     case "artifact.removed":
       return `removed ${event.payload.artifact.name}`;
+    case "artifact.restored":
+      return `restored ${event.payload.artifact.name}`;
     case "document.retired":
       return `retired ${event.payload.name}`;
     case "artifact.version":
@@ -354,8 +364,12 @@ function describe(
       // The reason is shown as the characters it is, as the result it withdraws is: the reading
       // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).
       return `retracted the result of check ${event.payload.check_block_id} at ${event.payload.commit_sha}: ${event.payload.reason}`;
-    case "issue.pull_request_attribution_changed":
-      return `moved pull request ${event.payload.repo}#${event.payload.number} from ${event.payload.from ?? "no issue"} to ${event.payload.to ?? "no issue"}, decided by ${event.payload.source}`;
+    case "issue.pull_request_attribution_changed": {
+      const { repo, number, from, to, source, reason } = event.payload;
+      // The reason is drawn as characters: the reading list's
+      // `attribution-move-reason` (`DISPATCH_READING_SURFACES`).
+      return `moved pull request ${repo}#${number} from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;
+    }
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "closed");
     // Same rule as the issue timeline's line: the outbox, as a system actor, reports an event's
