@@ -1177,6 +1177,8 @@ filegroup(
         "approved_version_news_part_one_steps_live_test.go",
         "approved_version_news_seed_live_test.go",
         "approved_version_news_sessions_live_test.go",
+        "live_settlement_admission_test.go",
+        "live_settlement_test.go",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
