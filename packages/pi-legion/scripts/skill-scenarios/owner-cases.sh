@@ -221,10 +221,10 @@ owner_cases_git() {
 #     that decides whether the run starts sub-owners: `plan-write`, a plan write of it, or
 #     `register-plan`, a 2xx register_plan of it in daemon.log, since the run's sub-owners start
 #     from the plans that route took; any other value, or none, is a rig error that names it.
-#     There launch_rpc aborts the turn and keeps where the part ended (rpc_part: part-ended.txt,
-#     and part-writes.txt, how many lines of the replay's write record the check read), and then
-#     an arm asked the question (owner_cases_arm) answers questions.txt, owner-cases.ts's
-#     question.
+#     There launch_rpc keeps where the part ended (rpc_part: part-ended.txt, and part-end.json, the
+#     lines of the replay's write record, and for register-plan of daemon.log, up to the last act)
+#     and aborts the turn, and then an arm asked the question (owner_cases_arm) answers
+#     questions.txt, owner-cases.ts's question.
 # A sub-owner's session (SKILL_SCENARIOS_REPLAY_SUB_OWNER, cmd_owner_cases_session) differs: the
 # stand-in holds the claim `sub-owner` on the issue whose plan holds the task, under the agent the
 # label's launch names (owner_cases_launch), with the owner's issue at owner-walk's moment of its
@@ -284,6 +284,7 @@ owner_cases_session() {
       '{project: $project, repository: $repository, defaultBranch: $branch, subject: $issue, role: $role, issues: [{key: $issue, tree: $tree}]}' >"$world"
     echo '{"notices": []}' >"$answer"
   else
+    claim+=(--dispatch-writes "$SKILL_SCENARIOS_REPLAY_RUN/dispatch-writes.jsonl")
     claimed=$(jq -er --arg key "$owner" '.issues[] | select(.key == $key) | .phase | strings' "$record") ||
       fail "the catch-up record $record gives the owner's issue $owner no phase for its claim to stand in"
     jq '[.issues[] | {key, tree, phase, status}]' "$record" >"$texts/issues.json"
@@ -330,7 +331,7 @@ owner_cases_session() {
 # record RECORD (rebuild-case.ts CatchUpRecord) to $R/texts: world-request.json, the WorldRequest
 # of the owner's moment on OWNER's issue (scored-runs-contracts.ts), its project PROJECT on
 # owner_cases_repo and its default branch, the case's checkout WORKSPACE as its workspace, the
-# record's issues, gate and generation, and no plan, earlier step or pull request;
+# record's issues, gates and generation, and no plan, earlier step or pull request;
 # world-answer.json, every start and notice row the label's world entry queued for it
 # (label_texts world); and owner-world-answer.json, which holds the notice rows of kind catch-up on
 # OWNER's issue of that answer and no start: the case's task is that catch-up alone, so a root's
@@ -341,7 +342,7 @@ owner_cases_world() {
   jq --arg project "$3" --arg repository "$owner_cases_repo" --arg branch "$owner_cases_branch" \
     --arg workspace "$4" --arg owner "$2" '
     {project: $project, repository: $repository, defaultBranch: $branch, workspace: $workspace,
-     issues, gate, subject: $owner, plan: null, earlier: [], pullRequest: null,
+     issues, gates, subject: $owner, plan: null, earlier: [], pullRequest: null,
      moment: "owner", role: "architect", generation}' "$1" >"$texts/world-request.json"
   label_texts world "$texts/world-request.json" "$texts/world-answer.json"
   jq --arg owner "$2" '

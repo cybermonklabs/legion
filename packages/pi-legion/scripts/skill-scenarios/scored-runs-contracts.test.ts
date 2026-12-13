@@ -164,13 +164,16 @@ const WORLD_REQUEST = {
       phase: null,
     },
   ],
-  gate: {
-    issue: "DEMO-1",
-    step: "spec",
-    version: 2,
-    approved: true,
-    artifactId: "spec-demo-1",
-  },
+  gates: [
+    {
+      step: "spec",
+      gated: true,
+      version: 2,
+      approved: 2,
+      artifact: "spec-demo-1",
+      open: true,
+    },
+  ],
   subject: "DEMO-2",
   plan: PLAN,
   earlier: [
@@ -329,26 +332,27 @@ test("a world request with a plan and no task id does not parse", () => {
   ).toEqual([]);
 });
 
-test("a world request whose gate has no artifactId does not parse", () => {
-  const gate = WORLD_REQUEST.gate as Record<string, unknown>;
+test("a world request keeps registered and unregistered gate entries and refuses an empty artifact", () => {
+  const gate = WORLD_REQUEST.gates[0];
   expect(
     parsing({
-      "a gate with its artifactId": [WorldRequest, WORLD_REQUEST],
-      "no gate": [WorldRequest, { ...WORLD_REQUEST, gate: null }],
+      "a registered gate": [WorldRequest, WORLD_REQUEST],
+      "no gates": [WorldRequest, { ...WORLD_REQUEST, gates: [] }],
+      "an unregistered gate": [
+        WorldRequest,
+        {
+          ...WORLD_REQUEST,
+          gates: [{ step: "spec", gated: true, unregistered: true, open: false }],
+        },
+      ],
     })
-  ).toEqual(["a gate with its artifactId", "no gate"]);
+  ).toEqual(["a registered gate", "no gates", "an unregistered gate"]);
   expect(
-    parsing({
-      "a gate with no artifactId": [
-        WorldRequest,
-        { ...WORLD_REQUEST, gate: without(gate, "artifactId") },
-      ],
-      "a gate with an empty artifactId": [
-        WorldRequest,
-        { ...WORLD_REQUEST, gate: { ...gate, artifactId: "" } },
-      ],
-    })
-  ).toEqual([]);
+    WorldRequest.safeParse({
+      ...WORLD_REQUEST,
+      gates: [{ ...gate, artifact: "" }],
+    }).success
+  ).toBe(false);
 });
 
 test("parseManifest reads each of the seven verbs, and refuses another verb, naming its line", () => {

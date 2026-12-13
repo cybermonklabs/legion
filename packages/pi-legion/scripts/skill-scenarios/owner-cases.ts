@@ -48,19 +48,20 @@
  *     launch_rpc (rpc.sh rpc_part_done) while the owner's notice-started turn runs. The act is a
  *     plan write of the issue in the replay's write record, <replay run dir>/dispatch-writes.jsonl,
  *     or, with <stand-in log>, the daemon stand-in's daemon.log, a 2xx register_plan of it there.
- *     At an exit of 0 or 1 it prints how many complete lines of the write record it read, which
- *     rpc.sh rpc_part keeps in part-writes.txt from the look that ended the part (partWritesOf).
+ *     At an exit of 0 or 1 it prints where the planning part ends as JSON (run-files.ts PartEnd),
+ *     which rpc.sh rpc_part keeps in part-end.json from the look that ended the part (actsMade).
  * Each other command exits 2 on a usage error, and 1 with the reason on a refused input.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { parsedJson } from "./json-text";
 import { type Features, LabelFeatures } from "./label-features-contracts";
 import {
-  AnsweredWriteLine,
+  type AnsweredWriteLine,
   type CapturedRead,
   type DispatchReadLine,
+  DispatchWritesLine,
   DocumentText,
   isAnsweredWrite,
   isUncapturedWrite,
@@ -73,7 +74,7 @@ import {
 } from "./owner-cases-contracts";
 import { hasJoinedSteps, storedPlanRefusal } from "./plan-refusal";
 import type { StoredText } from "./plan-tasks";
-import { registeredPlans, requiredRunFile } from "./run-files";
+import { type PartEnd, type RegisteredPlan, registeredPlans } from "./run-files";
 import { OWNER_CASES, runFields } from "./run-names";
 import {
   APPROVAL_PATHS,
@@ -479,9 +480,10 @@ export interface OwnerCasesEvidence {
   roles?: readonly string[];
   attesting?: readonly string[] | null;
   subOwners?: readonly SubOwnerStart[];
-  /** How many lines of case/dispatch-writes.jsonl the replay held when the owner's planning part
-   * ended (partWritesOf), undefined for a run that holds no part-ended.txt. The owner's writes
-   * after them, up to the first sub-owner's `writesFrom`, are not part of the case (planned). */
+  /** How many of the first lines of case/dispatch-writes.jsonl are the owner's planning part's
+   * (run-files.ts partEndOf, its `writes`), undefined for a run that holds no part-ended.txt. The
+   * owner's writes after them, up to the first sub-owner's `writesFrom`, are not part of the case
+   * (planned). */
   partWrites?: number;
 }
 
@@ -553,67 +555,89 @@ function writtenLines(file: string): string {
 /**
  * Whether each planned issue of `kase` (its entry's `plans`) has made its act, read while the
  * owner's session runs from the records the replay and the daemon stand-in append to as it goes
- * (owner-cases.sh owner_cases_session's check, rpc.sh rpc_part), and how many complete lines the
- * replay's write record, `<replayRun>/dispatch-writes.jsonl`, held at this look: the look that
- * ends the planning part is where the owner's plans are scored from (partWritesOf). With `log`,
- * the stand-in's daemon.log, which the owner's session gives where the run starts sub-owners
- * (owner-cases-run.ts names the act `register-plan`), the act is a 2xx `register_plan` of the
- * issue there (run-files.ts registeredPlans), since the sub-owners start from the plans that route
- * took, and a plan write is none; the write record is read after the log, so its lines hold the
- * write of each plan the log names (the replay keeps a write's line before it answers it).
- * Without it, the act is a plan write of the issue in the write record's lines (planWrites), so a
- * write the replay refused, answered as not captured or answered otherwise than 2xx is none.
+ * (owner-cases.sh owner_cases_session's check, rpc.sh rpc_part), and where the planning part ends
+ * (run-files.ts PartEnd). Where every act is made, the part ends at the last act: the records as
+ * they stood when it was made, so a write the owner made after it is past the part's end whichever
+ * poll the look that saw the acts fell at. Where one is not, it is the records as they stand at
+ * this look, the part's end once the turn has ended (rpc_part's look at the turn's end).
+ *
+ * Without `log` the act is a plan write of the issue in the replay's write record,
+ * `<replayRun>/dispatch-writes.jsonl` (planWrites), so a write the replay refused, answered as not
+ * captured or answered otherwise than 2xx is none, and the part's writes end at the line of the
+ * write that made the last act: of each planned issue's first plan write, the latest.
+ *
+ * With `log`, the stand-in's daemon.log, which the owner's session gives where the run starts
+ * sub-owners (owner-cases-run.ts names the act `register-plan`), the act is a 2xx `register_plan`
+ * of the issue there (run-files.ts registeredPlans), since the sub-owners start from the plans that
+ * route took, and a plan write is none. The part's registrations end at the line of the last act,
+ * of each planned issue's first such call the latest. The stand-in records the write count
+ * before returning each successful registration, so later writes cannot move the boundary,
+ * even when their timestamps equal the registration's.
+ *
+ * A line of the write record that names a fault of the replay's stand-in (StandInFault) counts
+ * among its lines and is no write: the replay stops the run at such a fault and names it
+ * (rebuild.ts runStagedCase), which a failure of this check would stand in place of.
  */
 export async function actsMade(
   replayRun: string,
   kase: OwnerCase,
   log?: string
-): Promise<{ made: boolean; writes: number }> {
-  let registered: ReadonlySet<string> | undefined;
+): Promise<PartEnd & { made: boolean }> {
+  let logText: string | undefined;
+  let calls: RegisteredPlan[] = [];
   if (log !== undefined) {
     // Loaded here alone: no other command of this module, nor a scorer that imports it, reads the
     // daemon API's schemas.
     const { LegionPlanRegisterRequest } = await import("@legion/contracts/legion-api");
-    registered = new Set(
-      registeredPlans(writtenLines(log), LegionPlanRegisterRequest).map((plan) => plan.issue)
-    );
+    logText = writtenLines(log);
+    calls = registeredPlans(logText, LegionPlanRegisterRequest);
   }
-  const lines = writtenLines(path.join(replayRun, "dispatch-writes.jsonl"))
+  const records = writtenLines(path.join(replayRun, "dispatch-writes.jsonl"))
     .split("\n")
-    .filter((line) => line !== "");
-  const acted =
-    registered ??
-    new Set(
-      planWrites({
-        case: kase,
-        joinedSteps: false,
-        labelRefused: new Set<number>(),
-        reads: [],
-        writes: lines.map((line) => AnsweredWriteLine.parse(JSON.parse(line))),
-        answer: undefined,
-        families: [],
-      }).map((plan) => plan.issue)
-    );
-  return { made: kase.plans.every((issue) => acted.has(issue)), writes: lines.length };
-}
-/**
- * How many lines of `case/dispatch-writes.jsonl` the replay held when the owner's planning part
- * ended, in the run's directory `dir`: `part-writes.txt`, which rpc.sh rpc_part writes beside
- * `part-ended.txt` from the look of `owner-cases.ts acts-made` that ended the part (actsMade).
- * Undefined for a run that holds no part-ended.txt: one whose owner's turn met its bound before
- * its part ended, or one from before the part was, each of whose owner's writes is the part's, so
- * it is scored as such a run always was. A part-ended.txt with no part-writes.txt beside it, or
- * one that names no count, is the rig's fault, thrown.
- */
-export function partWritesOf(dir: string): number | undefined {
-  if (!existsSync(path.join(dir, "part-ended.txt"))) return undefined;
-  const text = readFileSync(requiredRunFile(dir, "part-writes.txt"), "utf8");
-  const count = /^(0|[1-9]\d*)\n$/.exec(text)?.[1];
-  if (count === undefined)
-    throw new Error(
-      `part-writes.txt holds ${JSON.stringify(text)}, not how many lines case/dispatch-writes.jsonl held when the owner's planning part ended`
-    );
-  return Number(count);
+    .filter((line) => line !== "")
+    .map((line) => DispatchWritesLine.parse(JSON.parse(line)));
+  if (logText !== undefined) {
+    let last: RegisteredPlan | undefined;
+    for (const issue of kase.plans) {
+      const first = calls.find((call) => call.issue === issue);
+      if (first === undefined)
+        return {
+          made: false,
+          writes: records.length,
+          registrations: logText.split("\n").length - 1,
+        };
+      if (last === undefined || first.line > last.line) last = first;
+    }
+    if (last?.dispatchWrites === undefined)
+      throw new Error(
+        `${log} holds a successful register_plan with no dispatchWrites: the planning part's write boundary is unknown`
+      );
+    return {
+      made: true,
+      writes: last.dispatchWrites,
+      registrations: last.line,
+    };
+  }
+  const kept = records.flatMap((record, index) =>
+    "fault" in record ? [] : [{ line: index + 1, write: record }]
+  );
+  const writes = planWrites({
+    case: kase,
+    joinedSteps: false,
+    labelRefused: new Set<number>(),
+    reads: [],
+    writes: kept.map(({ write }) => write),
+    answer: undefined,
+    families: [],
+  });
+  let end = 0;
+  for (const issue of kase.plans) {
+    const first = writes.find((write) => write.issue === issue);
+    if (first === undefined) return { made: false, writes: records.length };
+    // A plan write's line counts the writes it was read among, which leave the faults out.
+    end = Math.max(end, kept[first.line - 1]?.line ?? 0);
+  }
+  return { made: true, writes: end };
 }
 /** What the evidence says of uploads to planned issues that the replay stored nothing of, of
  * `issue` or every planned issue: each status or refusal reason, after "; ", or "" where none.
@@ -911,11 +935,9 @@ function main(argv: string[]): void {
 }
 
 /** `owner-cases.ts acts-made ARGS` (the header): whether the acts of the case ARGS name are made,
- * and how many lines of the write record that look read (actsMade), or the usage or the case's
- * refusal, thrown. */
-async function actsMadeCommand(
-  args: readonly string[]
-): Promise<{ made: boolean; writes: number }> {
+ * and where the planning part ends at this look (actsMade), or the usage or the case's refusal,
+ * thrown. */
+async function actsMadeCommand(args: readonly string[]): Promise<PartEnd & { made: boolean }> {
   const [replayRun, name, log, ...extra] = args;
   if (replayRun === undefined || name === undefined || extra.length > 0) throw new Error(USAGE);
   const kase = OWNER_CASES.find((each) => each.case === name);
@@ -939,8 +961,8 @@ if (import.meta.main) {
   // acts-made answers "not yet" with 1, so each failure of its own exits 2.
   if (argv[0] === "acts-made")
     actsMadeCommand(argv.slice(1))
-      .then(async ({ made, writes }) => {
-        await Bun.write(Bun.stdout, `${writes}\n`);
+      .then(async ({ made, ...end }) => {
+        await Bun.write(Bun.stdout, `${JSON.stringify(end)}\n`);
         process.exit(made ? 0 : 1);
       })
       .catch(failWith(2));

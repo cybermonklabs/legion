@@ -40,6 +40,7 @@ function stageDeps(
   return {
     parser,
     fetchCommits: unreachable,
+    mainAt: unreachable,
     blockSchema: unreachable,
     dispatch: unreachable,
     present: unreachable,

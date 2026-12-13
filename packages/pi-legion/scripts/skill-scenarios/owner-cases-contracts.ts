@@ -40,18 +40,19 @@ const ownerCaseName = (key: string, set: OwnerCasesSet) =>
 /** One case of `worlds/owner-cases/cases.json`: its name, its first planned issue, the issue the
  * owner is the architect of (the one its session's title names, "Legion architect · <key>"), the
  * root of the owner's tree, every planned issue (the first planned issue first), the kind of owner,
- * the set, what production Dispatch served at the turn's start (`served`), the exact changed fact
+ * the set, what production Dispatch served at the case's moment (`served`), the exact changed fact
  * of a rebuilt case of B2 (`fact`, absent where it changes none), and for a case of split the
  * turn's own links (`links`). A root owner's tree is its own issue.
  *
  * `served` is the deployment's last successful apply of Dispatch's server image that ended before
- * the turn's start: `image`, the image that apply ran, by its digest; `commit`, the
- * cybermonklabs/legion commit that image was built from, its source revision; and `appliedAt`, when
- * that apply ended. A run builds the case's Dispatch parser and stages its block schema at
+ * the case's moment: `image`, the image that apply ran, by its digest; `commit`, its source
+ * revision; `appliedAt`, when that apply ended; and `until`, when the next successful apply ended,
+ * null only when there is no later apply. A missing until leaves the served commit at the moment
+ * unknown and refuses the launch. A run builds the parser and stages its block schema at
  * `commit`, which its bundle names as `world.served` (rebuild.ts, owner-cases-run.ts
  * entryDifferences). The case list document on Dispatch names each case's apply record and how its
  * commit was read (README.md, "The served commit"). Every case names one but a case of split whose
- * turn started before the first deploy record, which names none: no record shows what production
+ * moment is before the first deploy record, which names none: no record shows what production
  * served then, so its parser and schema come from the case's own commit.
  *
  * `links` are the `blocked_by` links between two children of the owner's work that the turn made
@@ -73,6 +74,7 @@ export const OwnerCase = z
         commit: commitId,
         image: z.string().regex(/^ghcr\.io\/cybermonklabs\/legion\/envoy@sha256:[0-9a-f]{64}$/),
         appliedAt: instant,
+        until: instant.nullable().optional(),
       })
       .optional(),
     links: z.array(z.strictObject({ child: issueKey, blocker: issueKey })).optional(),
@@ -94,7 +96,7 @@ export const OwnerCase = z
       if (kase.served === undefined)
         fault(
           "served",
-          `a case of ${kase.set} names the commit production Dispatch served at the turn's start`
+          `a case of ${kase.set} names the commit production Dispatch served at the case's moment`
         );
       if (kase.links !== undefined) fault("links", `a case of ${kase.set} names no links`);
       return;

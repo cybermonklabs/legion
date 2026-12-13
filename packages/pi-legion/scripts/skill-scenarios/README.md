@@ -158,7 +158,7 @@ Optional `world.task: "stored"` gives the launcher the stored task text (see the
 A planning case may give `world.task: "catch-up"` in its place, which no other moment takes: its owner starts on the catch-up the head's daemon writes for an owner of its tree launched at the case's moment, never on a message of the real session.
 Such a world names its acts, `world.acts`, each `{ "issue", "document", "version" }`: one for each planned issue (`world.plans`, else `[issue.key]`), the slug of the issue's plan document and the version of it that the real turn wrote, which the case scores.
 Acts on a world of any other `world.task`, a catch-up world without them, and acts that leave out a planned issue, name one twice or name another issue are refused.
-Its bundle holds no stored task (`task`, which it refuses beside `catch-up`) and holds `catchUp` instead (`rebuild-case.ts` `CatchUpRecord`): the issues of the owner's tree as the daemon recorded them at the case's moment, each `{ "key", "title", "parent", "tree", "status", "phase" }`, the root's design gate or `null`, and the owner issue's `generation`.
+Its bundle holds no stored task (`task`, which it refuses beside `catch-up`) and holds `catchUp` instead (`rebuild-case.ts` `CatchUpRecord`): the owner and its descendants as the daemon recorded them at the case's moment, each `{ "key", "title", "parent", "tree", "status", "phase" }`, the root owner's gate list, and the owner issue's `generation`.
 The record must hold the owner's issue (`world.owner`, else `issue.key`), and a bundle of any other `world.task` holds none.
 The stage checks the case's time against its moment, writes the record, and reads no task entry of the session ("A catch-up case's start", below).
 
@@ -525,12 +525,14 @@ Keep those records under the same access restrictions as the original case.
 
 ### The served commit
 
-A case's served commit is the commit of the Dispatch that production ran at the turn's start: the commit of the image the deployment ran then, not the commit that merged that image's pin, since a merged pin reaches production only when the deployment next applies it.
-It is the source revision, the `org.opencontainers.image.revision` label of the image's linux/amd64 config, of the image of the deployment's last successful apply of Dispatch's server image that ended before the turn's start.
-A planning case names it as `world.served`, and an owner case's entry of `cases.json` as `served`: its `commit`, the `image` by its digest, and `appliedAt`, when that apply ended.
-A turn that started before the first deploy record has no served commit, since no record shows what production served then: neither its world nor its entry names one, and its parser and schema come from the case's own commit; only a case of split may be one, and every other entry names its served commit.
+A case's served commit is the commit of the Dispatch that production ran at the case's moment, not the commit that merged that image's pin: a merged pin reaches production only when the deployment next applies it.
+It is the source revision, the `org.opencontainers.image.revision` label of the image's linux/amd64 config, of the deployment's last successful apply of Dispatch's server image that ended before the moment.
+A planning case names it as `world.served`. An owner case's entry of `cases.json` names `served`: its `commit`, the `image` by its digest, `appliedAt`, when that apply ended, and `until`, when the next successful apply ended, null only when there is no later apply.
+The launcher refuses a moment at or past `until`. A missing `until` leaves the served commit at the moment unknown and refuses the launch; the current real case entries have none and need their deployment intervals recorded before another launch.
+A case before the first deploy record has no served commit: neither its world nor its entry names one, and its parser and schema come from the case's own commit; only a case of split may be one.
 The case list document on Dispatch names each case's apply record and the reads of the image's config that gave its commit.
-The owner still works in a checkout of the case's own commit, the one its turn ran in; the stage stages the case's block schema from the served commit, and the run builds its parser there (above).
+For a catch-up case, the stage resolves the newest first-parent commit of `main` whose committer time is at or before `at`. This chain records main's successive tips rather than the earlier commits of merged branches. A different input `commit` refuses the case with a `commit` row in `rebuild.jsonl` naming both hashes and the moment.
+The owner works in that commit's checkout. The stage reads the block schema from the served commit, and the run builds its parser there.
 
 ### A catch-up case's start
 
@@ -543,21 +545,21 @@ The stage then writes the case's record of the catch-up (`catchUp`, `catch-up-ca
 
 - The tree and each issue's phase come from Dispatch's record of the daemon's observations, `GET /api/v2/projects/<project>/legion/observations`, read in the present as the versions are, page by page until the pages hold the answer's `total`; a read Dispatch does not answer 200 stops the stage, naming it.
   The newest value of an issue's field at the moment is its newest row in `[2026-11-03T00:00:00Z, <at> + 1 µs)`: Dispatch records microseconds, so that window holds every row it recorded by the moment and none after it.
-  The root is the owner issue's newest `tree` value, and the record's issues are those whose newest `tree` value is the root, the root first and the others in key order, each at its newest `phase` value.
-  So an issue whose tree moved to another root by the moment, or was written `null` because it left the daemon's state, is not listed, nor is a planned issue the daemon recorded no tree of, and a change after the moment is not seen.
+  The root is the owner issue's newest `tree` value. The stage reads each tree member's issue at the cut, then keeps only the owner and its descendants, following those reads' `parent` links, as the daemon's `TreeCatchUp` does.
+  An issue whose tree moved away by the moment, or was written `null` because it left the daemon's state, is not listed, nor is a planned issue with no recorded tree. Changes after the moment are not seen. Only an owned issue needs a recorded phase.
 
 - Each issue's `title`, `status` and `parent` come from its issue read at the cut, which the stage adds to the capture, so the bundle serves it too; the root's `parent` is `null`, and each issue's `tree` is the root.
 
-- The `generation` and the gate come from the owner's own newest catch-up at or before the moment in the case's session: the newest `envoy-message` entry whose card's summary is `catch-up on <owner>`, the owner's issue; that entry's time is T.
-  The stage reads the card with envoy-client's `readInboundCard`, which decodes the card's TOON beside the code that writes it: its summary, `catch_up.generation` and `catch_up.gates`, a list of the daemon's gate entries (`record.CatchUpGate`).
-  A child owner's gate is `null`; a root owner's is `null` where the catch-up's `spec` step is unregistered, which the label's world states as unregistered, and otherwise `{ "issue": "<root>", "step": "spec", "version", "approved", "artifactId" }`: the step's `version` and `artifact`, approved where its `approved` is that version.
+- The `generation` and the gates come from the owner's newest catch-up at or before the moment: the newest `envoy-message` entry whose card's summary is `catch-up on <owner>`; its time is T.
+  The stage uses envoy-client's `readInboundCard` to decode its TOON, including `catch_up.generation` and `catch_up.gates` (`record.CatchUpGate`).
+  The bundle and world request keep that gate list unchanged: step, gated, unregistered, artifact, version, approved, open, pending and basis. A child owner's list is empty. The world seeds each registered row, including criteria beside spec, an approval of an older version, and an ancestor's standing approval or pending request. Unregistered entries create no row.
 
 Of the session up to the moment, the stage reads the owner's catch-ups and the owner's own `register_gate` calls (below) alone, never a task entry, which such a case names none of (`session.entry`), and stages no text of it.
 It refuses the case where the catch-up cannot be written from the record as of the moment, with a row naming the reason, for example `{"event": "catch-up", "result": "refused", "reason": "the session holds no catch-up before the moment: …"}`, and an error naming the case:
 
 - the daemon recorded no tree of the owner's issue at the moment, or a `null` one, or no tree of the root as the root itself;
 
-- the daemon recorded no phase of an issue of the tree at the moment, or a `null` one, or Dispatch's read of that issue at the cut answers no issue;
+- an owned issue has no recorded phase at the moment, or its observed phase is `""`, which the head daemon's `issues_phase_check` cannot represent; the refusal names the case, issue and quoted phase. Empty or absent phases outside the owner's subtree do not refuse the case. A missing issue read at the cut also refuses it;
 
 - the session holds no catch-up on the owner at or before the moment;
 
@@ -569,7 +571,7 @@ It refuses the case where the catch-up cannot be written from the record as of t
 
 - for a root owner, a change of the approval of the root's spec, its primary document, between its documents list at T and at the moment (`GET /api/v1/issues/<root>/artifacts` read at each cut), or a read of either cut that answers no documents list;
 
-- a child owner's catch-up that states gate steps; a root's whose gates are other than one gated `spec` step; a `spec` step on a basis, an ancestor's approval or its approval request (a list form whose entry names `basis`, or `pending`); or a `spec` step whose `approved` version is not its latest: the label's world plants one version, approved or not, and no basis.
+- a child's catch-up states gates, or a registered gate names no document or version, or a pending basis names no approval request. The stage does not refuse criteria, older approved versions or basis gates merely because they differ from a single approved spec.
 
 ## Real owners' planning turns (owner-cases)
 
@@ -648,8 +650,11 @@ Set `SKILL_SCENARIOS_OWNER_CASES_BUNDLES` to a directory of the cases' staged bu
 The launcher refuses a bundle without `world.writes: "answered"` or without `world.task: "catch-up"` (one with `stored` would start the owner on a message of the real session, and one with none on nothing), and one whose issue, owner (`world.owner`), planned issues (`world.plans`) or served commit (`world.served`, none among them) differ from its entry of `cases.json`, which names none for a turn of split before the first deploy record, whose turn (`at`) did not start after its entry's `served.appliedAt`, where its entry names one, or that holds no issue read of a planned issue that its turn did not file (`world.filed`).
 Set `SKILL_SCENARIOS_OWNER_CASES_GUIDANCE` to the plan guidance file for arms `h`, `d`, `r` and `a`, a required input of the Job; the run's built-from records its sha256 as `plan-guidance`.
 Set `SKILL_SCENARIOS_OWNER_CASES_LIST` to another case list of the form of `cases.json`, and `run-names.ts`, `owner-cases.ts`, `rig.sh` and `scored-job.sh` read its cases in place of that file's.
-The tests' own list is `testdata/owner-cases.json` (`owner-cases-fixture.ts`), which `packages/pi-legion/.env.test` sets the variable to: Bun reads that file into the environment `bun test` starts with, run from `packages/pi-legion`, so a test's own process reads the tests' list, and so does each process it starts with no environment of its own, and a change of the scenario's cases changes no test.
-It holds no case of B3 or of split, so the twelve's and B2's run counts stay its own; a test of B3 hands a process it starts `testdata/owner-cases-b3.json`, the tests' five cases of B3 after one case of the twelve, as the variable, and a test of split `testdata/owner-cases-split.json`, the tests' six cases of split, with planted served commits, after one case of the twelve.
+The tests' own list is `testdata/owner-cases.json` (`owner-cases-fixture.ts`).
+Run tests from `packages/pi-legion`, where Bun loads `.env.test` before any imports and selects that list for the test process and its children.
+A root-level invocation must explicitly set `SKILL_SCENARIOS_OWNER_CASES_LIST` to the fixture's absolute path before starting Bun; changing `process.env` after readers have loaded does not change their case list.
+Test subprocesses with an environment of their own receive the fixture list explicitly; a B3 or split test supplies its own list.
+The default fixture holds no case of B3 or split, so the twelve's and B2's run counts stay its own; `testdata/owner-cases-b3.json` and `testdata/owner-cases-split.json` each hold their set after one case of the twelve, with planted served intervals.
 
 Before applying any control, `scored-job.sh` reads the original source head's features through its own `label-texts.sh` (`rig.sh source-features`), building its binaries under `SKILL_SCENARIOS_TEXTS_BIN`, which then holds every label's binaries in place of its profile's `label-texts/`.
 `label-features.ts` probes keyed reviewer steps, two tasks without `needs`, and a task with `owner="architect"` through `plan-check`.
@@ -702,23 +707,33 @@ The line of an arm left with run cases that takes runs of such a set, `h` for B3
 Where the source head calls for one, its unrun set has an UNKNOWN cell, never a pass: B3's and split's under `head`, counting their 20 or 24 required H runs, and the twelve's and B2's under each label, counting their run cases' runs.
 
 Each run's files are in `<work>/runs/<16 hex digits>`, which the map names `<work>/maps/runs/owner-cases-<case>-<arm>-<family>-<label>-<n>`.
-`case/` is the rebuild's run directory, with `dispatch-reads.jsonl` and `dispatch-writes.jsonl`; beside it are `case.json`, `captured-reads.json`, `catch-up-record.json`, `task.txt`, `part-ended.txt` and `part-writes.txt` (below), `system-prompt.md`, `questions.txt` (arms `h` and `n`), `roles.json` and `roles/` (a case of B3), `daemon.log`, the daemon stand-in's log, the transcript under `sessions/`, `out.txt`, and, for each sub-owner the run started, `sub-owners/<issue>/<task>/`, which holds the same files of its own session (no `catch-up-record.json`, `part-ended.txt` or `part-writes.txt`) and `sub-owner.json`, the file it was started with.
+Each run holds `case/`, the rebuild's directory with `dispatch-reads.jsonl` and `dispatch-writes.jsonl`, beside `case.json`, `captured-reads.json`, `catch-up-record.json`, `task.txt`, `part-ended.txt` and `part-end.json` (below), `system-prompt.md`, `questions.txt` (arms `h` and `n`), `roles.json` and `roles/` (a case of B3), the transcript under `sessions/` and `out.txt`.
+The owner's service logs, including the daemon stand-in's `daemon.log`, are outside that directory in `<work>/run-logs/<16 hex digits>`, resolved by `runEvidenceDir`; unpacked archives can hold them inside the run.
+Each sub-owner has `sub-owners/<issue>/<task>/`, which holds its session's files and service logs and `sub-owner.json`, but no catch-up or planning-end record.
 
 The owner's session starts as a real case starts: on the catch-up the head's daemon writes for an owner of the case's tree launched at the case's moment, and on no message of the real session.
 `owner-cases-run.ts` writes the bundle's `catchUp` to `catch-up-record.json` and hands its path to the owner's session alone, as `SKILL_SCENARIOS_REPLAY_CATCH_UP`; no session gets a stored task, and none gets a replay variable its caller's environment held.
-The session makes from it the world request of the owner's moment (`texts/world-request.json`: the record's issues, gate and generation, the owner's issue its subject) and runs the label's own world entry on it (`label-texts.sh world`, `TestRigWorld`), which records the owner's issue at that generation and queues its catch-up as an architect's launch queues it.
+The session makes from it the world request of the owner's moment (`texts/world-request.json`: the record's issues, gates and generation, the owner's issue its subject) and runs the label's own world entry on it (`label-texts.sh world`, `TestRigWorld`), which records the owner's issue at that generation and queues its catch-up as an architect's launch queues it.
 Of that answer, `texts/owner-world-answer.json` holds the notice rows of kind `catch-up` on the owner's issue and no start row, so a root's start is not given; any count of them but one is a rig error naming the answer.
 The daemon stand-in holds the record's issues and the owner's claim at the owner's phase in the record.
 The label's launch publishes that one notice on the owner's role topic and nothing else, and `task.txt` is that publish as the owner receives it: the message of the publish keyed by the notice's row, a blank line, then the notice's payload as compact JSON (`jq -c`), so two runs of one record write the same bytes; any count of such publishes but one is a rig error.
 The notice starts the owner's first turn, and the rig sends it no prompt of its own.
 That turn's planning part ends once each planned issue of the case's entry has made its act (`owner-cases.ts acts-made <replay run dir> <case> [<stand-in log>]`, which reads the run's records as the replay and the stand-in write them): a plan write of it in `case/dispatch-writes.jsonl`, as `planWrites` reads one, or, where the run starts sub-owners, a 2xx `register_plan` of it in `daemon.log`, as `takePlans` reads one, since the sub-owners start from the plans that route took.
 `owner-cases-run.ts` decides which once, from the original source head's record, the record that decides whether it starts sub-owners (below), and hands the owner's session alone the act as `SKILL_SCENARIOS_REPLAY_PART_END`, `plan-write` or `register-plan`; the session reads no feature record for it, and refuses any other value, or none, as a rig error that names it.
-Once the acts are made, the rig sends Oh My Pi's RPC `abort`, waits for the session to settle and writes `part-ended.txt`, its time and `each act of the case was made`; where the turn ends first, it writes `the turn ended` instead, and a turn past its bound ends the run as any other does, with neither file.
-Beside it, `part-writes.txt` holds how many complete lines `case/dispatch-writes.jsonl` held at the look of `acts-made` that ended the part, which prints that count at each look (reading the write record after `daemon.log` for `register-plan`, and the replay keeps a write's line before it answers it), or at one more look once the turn ended: the record as it stood then, not at the abort, so a write the owner made in the instants before the abort took, or in its answer to the question, is past the part's end.
+Each look of `acts-made` prints where the part ends as JSON (`run-files.ts` `PartEnd`): where every act is made, at the last act, whichever poll the look that saw it fell at; where one is not, at the records as they stand at that look.
+For `plan-write` that is `writes`, the line of `case/dispatch-writes.jsonl` of the write that made the last act (of each planned issue's first plan write, the latest).
+For `register-plan` it is `registrations`, the line of the daemon stand-in's log of the last act (of each planned issue's first 2xx `register_plan`, the latest), and `writes`, the `dispatchWrites` count that line records.
+The owner's stand-in receives `--dispatch-writes <replay>/dispatch-writes.jsonl` and counts its complete lines before returning a successful registration.
+Later writes cannot move that boundary, even when their timestamps equal the registration's.
+An acts-made check whose last required registration carries no count refuses with the log named: its write boundary is unknown.
+A line that names a fault of the replay's stand-in counts among the write record's lines and is no write.
+Once a look finds the acts made, the rig writes, before anything waits, `part-end.json`, what that look printed, and `part-ended.txt`, its time and `each act of the case was made`, and then sends Oh My Pi's RPC `abort` and waits for the session to settle, so a session that does not settle before its bound still keeps where its part ended.
+Where the turn settles first, the look after it reads the records as the turn left them: `each act of the case was made` where they are made, so acts made within the turn's last poll still count, else `the turn ended`, with what that look printed.
+A turn past its bound before its part ended ends the run as any other does, with neither file.
 An arm asked the question is asked it then, and the sub-owners start once the owner's session ends, as below.
 
 Where the original source head holds sub-owners and its label launches them, a run starts each sub-owner its plans name once the owner's session ends, in the same replay of the case (`owner-cases-run.ts` `subOwnerSessions`).
-A plan names one where a task block of the newest version of a planned issue's plan that the label's own `register_plan` route took names an `owner`: the rig reads 2xx `/legion/v1/plans/register` lines of each session's `daemon.log`, taking the first document of an issue and only later versions of that same document, never an equal or older version or another document.
+A plan names one where a task block of the newest version of a planned issue's plan that the label's own `register_plan` route took names an `owner`: the rig reads 2xx `/legion/v1/plans/register` lines of each session's `daemon.log`, taking the first document of an issue and only later versions of that same document, never an equal or older version or another document; of the owner's `daemon.log` it reads the first `registrations` lines of its `part-end.json` alone, so a plan the owner registered after its planning part ended, in its answer to the question say, starts no sub-owner, as the scorer scores no write the owner made then (`owner-cases-run.ts` `takePlans`); an owner's `part-end.json` that names no `registrations` is a rig error.
 Legion runs no plan it did not take, so a run whose owner gave no plan the label took starts no sub-owner, and is scored as any other run.
 Of those plans, in the order of the case's planned issues and each plan's block order, the first such task whose sub-owner has not started starts next, through the same session command (`rig.sh owner-cases-session`) with `SKILL_SCENARIOS_REPLAY_SUB_OWNER` naming its `sub-owner.json` (its issue, its task and that plan) and a replay session of its own, whose reads of itself the replay answers as the owner's.
 The rig checks the issue key and task id before making that sub-owner's directory; a value outside `record-values.ts` `issueKey` or `taskId` is a rig error naming the value and the taken plan, and starts no sub-owner.
@@ -740,8 +755,8 @@ Each write the replay answered with a 2xx that stored a document's text (an uplo
 The scorer takes, for each planned issue, the final stored state of each of its documents among the writes that are part of the case, the document's last such row in log order: a document whose final state holds a `plan_task` block is a plan, and of several that the owner's session wrote, the one stored last is the issue's plan, whose tasks the program's items read and whose stored markdown the judge input quotes, as the case left it.
 So a document an edit left with no task is no plan any more, and a document that gains its tasks by an edit is one.
 Each such row of a planned issue whose text holds a task is a plan write, and `read` takes the first of them.
-The writes that are part of the case are the owner's up to the end of its planning part, the first lines of `case/dispatch-writes.jsonl` that `part-writes.txt` counts, and each sub-owner's (below), so a plan the owner revised after that end is not scored, and a sub-owner's write into the owner's document still is (`owner-cases.ts` `partWritesOf`, `planned`).
-A run with no `part-ended.txt`, one whose owner's turn met its bound before its part ended or one that ran before the part was, is scored on each of the owner's writes, as such a run always was, since each of them was the part's; a `part-ended.txt` with no `part-writes.txt` beside it, or one that names no count, is a rig error.
+The writes that are part of the case are the owner's up to the end of its planning part, the first lines of `case/dispatch-writes.jsonl` that `part-end.json`'s `writes` counts, and each sub-owner's (below), so a plan the owner revised after its last act is not scored, and a sub-owner's write into the owner's document still is (`run-files.ts` `partEndOf`, `owner-cases.ts` `planned`).
+A run with no `part-ended.txt`, one whose owner's turn met its bound before its part ended or one that ran before the part was, is scored on each of the owner's writes, as such a run always was, since each of them was the part's; a `part-ended.txt` with no `part-end.json` beside it, or one that is no `PartEnd`, is a rig error.
 A sub-owner's plan joins it: the rows from a sub-owner's `writesFrom` up to the next one's are its session's, and its plan of its issue is chosen of them as the owner's is; a sub-owner that writes its parts into the owner's document leaves that one plan of both, and one that writes a document of its own adds it, named as its in the evidence and the judge's input.
 Each item that reads plans reads each plan of the run, and fails where a sub-owner the run started wrote no plan of its issue.
 An upload the replay refused (`answered: false`), answered as not captured (`captured: false`) or answered with another status (a 409 or a 400, a refusal of Dispatch's own code among them) stored nothing and is no plan.

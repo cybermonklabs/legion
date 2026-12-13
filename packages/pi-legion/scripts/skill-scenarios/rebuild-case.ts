@@ -380,13 +380,13 @@ export type RebuildCase = z.infer<typeof RebuildCase>;
 
 /** The record of the catch-up the head's daemon writes for an owner launched at a case's moment:
  * the issues of the owner's tree as the daemon recorded them then, each with its key, title,
- * parent, tree, status and phase (WorldIssue), the root's design gate or null (WorldRequest's
- * gate), and the owner issue's generation as the daemon recorded it. The stage captures it
+ * parent, tree, status and phase (WorldIssue), the root's design gates (WorldRequest's
+ * gates), and the owner issue's generation as the daemon recorded it. The stage captures it
  * (catch-up-capture.ts catchUpRecord). The owner's session hands it to the label's world entry,
  * whose catch-up of the owner is the run's task (owner-cases.sh owner_cases_session). */
 export const CatchUpRecord = z.strictObject({
   issues: z.array(WorldIssue).min(1),
-  gate: WorldRequest.shape.gate,
+  gates: WorldRequest.shape.gates,
   generation: positive,
 });
 export type CatchUpRecord = z.infer<typeof CatchUpRecord>;

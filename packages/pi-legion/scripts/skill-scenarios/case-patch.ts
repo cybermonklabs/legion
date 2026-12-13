@@ -91,6 +91,30 @@ export async function fetchPublic(
   });
 }
 
+/** The newest first-parent commit of main whose committer time is at or before `at`. Main's
+ * first-parent chain records its successive tips, rather than the earlier commits of merged
+ * branches. Fetch its history without blobs and remove fetchPublic's shallow boundary so a
+ * case's own commit cannot hide a later tip at the moment. */
+export async function mainAt(at: string, directory: string): Promise<string> {
+  await caseGit(directory, [
+    "fetch",
+    "--quiet",
+    "--filter=blob:none",
+    "--unshallow",
+    "--no-tags",
+    PUBLIC_ORIGIN,
+    "refs/heads/main",
+  ]);
+  const tip = await caseGit(directory, [
+    "rev-list",
+    "--first-parent",
+    `--before=${at}`,
+    "-1",
+    "FETCH_HEAD",
+  ]);
+  return commitId.parse(tip.trim());
+}
+
 export async function checkoutDetached(
   commit: string,
   directory: string,

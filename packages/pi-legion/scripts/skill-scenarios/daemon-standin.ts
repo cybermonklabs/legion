@@ -64,7 +64,7 @@
  *
  * Usage: `bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role>
  * <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>]
- * [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]`
+ * [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>]`
  *
  * `bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller
  * [--label <checkout>] [--notices <launch answer>]` serves registration, ready, grants, state,
@@ -102,6 +102,9 @@
  * - `--dispatch` is the run's Dispatch and the file of its bearer token, which `register_plan`
  *   reads the plan from. With no token file it reads with no bearer: an owner-cases run's Dispatch
  *   is its case's replay stand-in (rebuild.ts), which takes none.
+ * - `--dispatch-writes` names an owner-cases replay's write log. A successful `register_plan`
+ *   records its complete-line count before returning, so the planning boundary does not depend
+ *   on the next poll or the precision of timestamps from two processes.
  *
  * A command line it cannot serve exits 2, naming what is wrong: a file of it (the boot token file,
  * `--issues`, `--label`'s plugin manifest, `--roles`, `--dispatch`'s token file) that it cannot
@@ -156,7 +159,7 @@ import {
 
 const GRANT_TTL_MS = 60_000;
 const USAGE =
-  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]\n" +
+  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>]\n" +
   "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>] [--notices <launch answer>]";
 
 function refuse(message: string): never {
@@ -183,6 +186,7 @@ const options: {
   roles?: string;
   dispatchUrl?: string;
   dispatchTokenFile?: string;
+  dispatchWrites?: string;
 } = {};
 const optionWords = firstOption < 0 ? [] : words.slice(firstOption);
 const take = (option: string): string => {
@@ -214,6 +218,9 @@ while (optionWords.length > 0) {
       break;
     case "--notices":
       options.notices = take(option);
+      break;
+    case "--dispatch-writes":
+      options.dispatchWrites = take(option);
       break;
     case "--dispatch":
       options.dispatchUrl = take(option);
@@ -1035,6 +1042,14 @@ const server = Bun.serve({
       ...(handoffId === undefined ? {} : { handoffId }),
       ...(handoffVersion === undefined ? {} : { handoffVersion }),
       ...(logged === undefined ? {} : { body: logged }),
+      ...(route === "/legion/v1/plans/register" &&
+      response.status >= 200 &&
+      response.status < 300 &&
+      options.dispatchWrites !== undefined
+        ? {
+            dispatchWrites: readFileSync(options.dispatchWrites, "utf8").split("\n").length - 1,
+          }
+        : {}),
     };
     await appendFile(logFile, `${JSON.stringify(line)}\n`);
     return response;

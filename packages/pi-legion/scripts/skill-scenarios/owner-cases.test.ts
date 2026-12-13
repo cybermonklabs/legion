@@ -96,9 +96,9 @@ describe("the cases", () => {
         ?.message
     ).toContain("a case of twelve names no links");
     expect(OwnerCase.safeParse({ ...split, served: undefined }).success).toBe(true);
-    expect(OwnerCase.safeParse({ ...twelve, served: undefined }).error?.message).toContain(
-      "a case of twelve names the commit production Dispatch served at the turn's start"
-    );
+    const missing = OwnerCase.safeParse({ ...twelve, served: undefined });
+    expect(missing.success).toBe(false);
+    expect(missing.error?.issues.map(({ path }) => path)).toEqual([["served"]]);
   });
 
   // Catches: an entry fact silently trimmed or accepted on a set whose fact is absent or comes
@@ -434,6 +434,7 @@ describe("acts-made", () => {
     at: "2026-11-27T21:21:00.000Z",
     path: "/legion/v1/plans/register",
     status,
+    dispatchWrites: 4,
     body: {
       grantId: "grant",
       issue,
@@ -514,28 +515,79 @@ describe("acts-made", () => {
     ).toEqual(exit(1));
   });
 
-  // Catches: a look that prints no count, or another than the complete lines of the write record
-  // it read (a line still being written counted, or the record left unread where the act is a
-  // register_plan), so part-writes.txt would put the end of the owner's planning part at another
-  // line of the record, whether or not that look ended the part.
-  test("acts-made prints how many complete lines of the write record it read at each look, its acts made or not", () => {
-    const [first = ""] = issues;
-    const all = issues.map(written);
+  // Catches: a part's end put at the look rather than at the act, so a write or a register_plan
+  // the owner made after its last act but before the look that saw it (up to a poll later) is
+  // scored, or starts sub-owners, or not, by where the poll fell: the end is each planned issue's
+  // first plan write, the latest of them, or with the stand-in's log each one's first 2xx
+  // register_plan, the latest, and the write count recorded before that call answered.
+  // Controls: replace `writes: end` or `writes: last.dispatchWrites` with
+  // `writes: records.length`, or replace `registrations: last.line` with the log's line count.
+  test("acts-made prints where the planning part ends: at the last act, not at the look, its acts made or not", () => {
+    const [first = "", second = ""] = issues;
+    const all = issues.map((issue) => written(issue));
     const partial = JSON.stringify(written(first)).slice(0, 40);
     const printed = (writes: string, log?: string) => {
       const { code, stdout } = look(writes, log);
       return { code, stdout };
     };
-    expect(printed(linesOf(all))).toEqual({ code: 0, stdout: "4\n" });
-    expect(printed(linesOf(all.slice(0, 3), partial))).toEqual({ code: 1, stdout: "3\n" });
-    const registrations = linesOf(issues.map((issue) => registered(issue)));
-    expect(printed(linesOf([...all, refused(first)]), registrations)).toEqual({
-      code: 0,
-      stdout: "5\n",
+    const end = (code: number, writes: number, registrations?: number) => ({
+      code,
+      stdout: `${JSON.stringify({ writes, registrations })}\n`,
     });
-    expect(printed(linesOf(all.slice(0, 2)), linesOf([registered(first)]))).toEqual({
+    expect(printed(linesOf(all))).toEqual(end(0, 4));
+    // A revision of the first plan after the last act is past the part's end.
+    expect(printed(linesOf([...all, written(first)]))).toEqual(end(0, 4));
+    // The part ends at the latest first plan write: the second plan's revision before the last
+    // issue's first plan is the part's, the first plan's after it is not.
+    const [, , third, fourth] = all;
+    expect(
+      printed(linesOf([all[0], all[1], written(second), third, fourth, written(first)]))
+    ).toEqual(end(0, 5));
+    // Acts not made: the records as they stand, a line still being written left out.
+    expect(printed(linesOf(all.slice(0, 3), partial))).toEqual(end(1, 3));
+
+    const registrations = issues.map((issue) => registered(issue));
+    const reregistered = registered(first);
+    // Equal timestamps cannot establish order across the two processes.
+    const sameInstant = registered(first).at;
+    expect(
+      printed(
+        linesOf([...all, { ...written(first), at: sameInstant }]),
+        linesOf([
+          { at: "2026-11-27T21:19:00.000Z", path: "/legion/v1/claims/ready", status: 204 },
+          ...registrations,
+          { ...reregistered, body: { ...reregistered.body, version: 2 }, dispatchWrites: 5 },
+        ])
+      )
+    ).toEqual(end(0, 4, 5));
+    expect(printed(linesOf(all.slice(0, 2)), linesOf([registered(first)]))).toEqual(end(1, 2, 1));
+    const { dispatchWrites: _, ...unknown } = registered(issues.at(-1) ?? "");
+    expect(look(linesOf(all), linesOf([...registrations.slice(0, -1), unknown])).code).toBe(2);
+  });
+
+  // Catches: a fault line of the replay's stand-in parsed as a write, so the check fails (exit 2)
+  // and rpc_part fails the run naming its own check, not the stand-in's fault the replay stops the
+  // run at; or a plan write's line counted among the writes alone, so a fault before it moves the
+  // part's end. The controls: in actsMade, `DispatchWritesLine.parse` replaced by
+  // `AnsweredWriteLine.parse`, the parse before it (exits 2); and `kept[first.line - 1]?.line ?? 0`
+  // replaced by `first.line` (prints 4).
+  test("acts-made reads a stand-in's fault line as no write, and counts it among the lines of the write record", () => {
+    const fault = {
+      at: "2026-11-27T21:20:00.000Z",
+      method: "POST",
+      path: "/api/v1/issues/INFRA-6215/comments",
+      fault: "the planted fault",
+    };
+    const [first, ...rest] = issues.map((issue) => written(issue));
+    expect(look(linesOf([first, fault, ...rest]))).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify({ writes: 5 })}\n`,
+      stderr: "",
+    });
+    expect(look(linesOf([first, fault]))).toEqual({
       code: 1,
-      stdout: "2\n",
+      stdout: `${JSON.stringify({ writes: 2 })}\n`,
+      stderr: "",
     });
   });
 });

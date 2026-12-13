@@ -11,6 +11,7 @@
  */
 import { isDeepStrictEqual } from "node:util";
 import { issueProject } from "@legion/contracts";
+import { LEGION_PHASES } from "@legion/contracts/legion-api";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import { z } from "zod";
 import type { DispatchCapture, PresentAnswer } from "./dispatch-capture";
@@ -20,7 +21,7 @@ import type { CapturedRead } from "./owner-cases-contracts";
 import { capturedBody, cliRoute } from "./planning-capture";
 import { parseInstant } from "./production-dispatch";
 import type { CaseAct, CatchUpRecord } from "./rebuild-case";
-import type { WorldIssue } from "./scored-runs-contracts";
+import { WorldGate, type WorldIssue } from "./scored-runs-contracts";
 import { contentText, entriesUpTo, TextContent } from "./transcript";
 
 /** Why the catch-up of a case cannot be written from the record as of its moment: the stage
@@ -168,21 +169,16 @@ function newestByIssue(rows: readonly Observation[]): Map<string, unknown> {
   return new Map(rows.map((row): [string, unknown] => [row.issue, row.value]));
 }
 
-/** The owner's tree as the daemon recorded it at a case's moment: its root, and each member with
- * its phase then, the root first and the others in key order. */
-export type RecordedTree = { readonly root: string; readonly members: ReadonlyMap<string, string> };
+/** The owner's recorded tree and each member's observed phase, including an empty phase.
+ * Phase requirements are checked after the issue reads identify the owner's descendants. */
+export type RecordedTree = {
+  readonly root: string;
+  readonly members: ReadonlyMap<string, string | undefined>;
+};
 
-/**
- * The tree of `owner`, the owner's issue, as the daemon recorded it at `at`, a case's moment: its
- * root, the owner issue's newest `tree` value at or before `at`, and each member, an issue whose
- * newest `tree` value then is the root, with its newest `phase` value then. The newest value at or
- * before `at` is the newest row of the issue and field in [OBSERVED_SINCE, `at` + 1 µs). So an
- * issue whose tree moved to another root by `at`, or was written null (it left the daemon's state),
- * is no member, and neither is an issue the daemon recorded no tree of, whatever the case plans;
- * a change after `at` is not seen. It refuses the case (CatchUpRefusal) where the daemon recorded
- * no tree of the owner's issue then, or a null one; where the root's own newest tree then is not
- * the root, so the record would hold no root; and where a member has no phase then, or a null one.
- */
+/** The owner's tree at `at`: newest tree observations at the moment, root first, then keys in
+ * order. A missing or null owner tree, or a root not recorded as its own tree, refuses the case.
+ * Phase observations are retained without interpreting an empty string as admitted. */
 export async function recordedTree(
   owner: string,
   at: string,
@@ -204,15 +200,11 @@ export async function recordedTree(
     .filter(([key, tree]) => tree === root && key !== root)
     .map(([key]) => key)
     .sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
-  const members = new Map<string, string>();
+  const members = new Map<string, string | undefined>();
   for (const key of [root, ...others]) {
     const rows = await observed(present, project, { field: "phase", issue: key, ...bounds });
     const phase = newestByIssue(rows).get(key);
-    if (typeof phase !== "string" || phase === "")
-      throw new CatchUpRefusal(
-        `the daemon recorded no phase of ${key}, an issue of the tree of ${root}, at the moment ${at}`
-      );
-    members.set(key, phase);
+    members.set(key, typeof phase === "string" ? phase : undefined);
   }
   return { root, members };
 }
@@ -226,36 +218,12 @@ function memberOf(value: unknown, key: string): unknown {
     : undefined;
 }
 
-/** One design-gate step as a catch-up states it (record.CatchUpGate,
- * packages/daemon/internal/record/outbox.go), each field the daemon leaves out when empty absent. */
-const GateEntry = z.strictObject({
-  step: z.string().min(1),
-  gated: z.boolean(),
-  unregistered: z.boolean().optional(),
-  artifact: z.string().min(1).optional(),
-  version: z.number().int().positive().optional(),
-  approved: z.number().int().positive().optional(),
-  open: z.boolean(),
-  pending: z.boolean().optional(),
-});
-type GateEntry = z.infer<typeof GateEntry>;
+/** Gate entries use the same record shape in the card, bundle and world request. */
+type GateEntry = WorldGate;
 
-/** The reason of a catch-up whose gate stands on a basis, an ancestor's approval or its open
- * approval request (record.CatchUpBasis), which a pending step waits on too. */
-const ON_A_BASIS =
-  "the catch-up's spec gate stands on a basis, an ancestor's approval or approval request, which the label's world does not plant";
-
-/**
- * The gate entries of `gates`, a catch-up's `gates` as the card's reader decodes it: a list of
- * record.CatchUpGate's steps. A list whose entry names a `basis` is refused as a gate on a basis,
- * and anything else that is no list of such steps as a form the stage does not read
- * (CatchUpRefusal), never guessed.
- */
 function catchUpGates(gates: unknown): GateEntry[] {
   if (gates === undefined) throw new CatchUpRefusal("the catch-up's card holds no gates");
-  if (Array.isArray(gates) && gates.some((entry) => memberOf(entry, "basis") !== undefined))
-    throw new CatchUpRefusal(ON_A_BASIS);
-  const entries = GateEntry.array().safeParse(gates);
+  const entries = WorldGate.array().safeParse(gates);
   if (!entries.success)
     throw new CatchUpRefusal(
       `the catch-up's gates have a form the stage does not read: ${JSON.stringify(gates)}`
@@ -407,46 +375,25 @@ function approvalText(approval: SpecApproval): string {
     : `${approval.state} of version ${approval.version}`;
 }
 
-/**
- * The gate a catch-up states, as the label's world plants it (WorldRequest `gate`), from `entries`,
- * its gate entries. A child's catch-up states none (TreeCatchUp: a child registers no gate), so a
- * child owner's gate is null, and an entry refuses it. A root's states the one step the label's
- * world gates, spec (TestRigWorld's deployment leaves `gates.design` unset): an unregistered one
- * is null, which the world states as unregistered, and a registered one is `{issue, step:
- * "spec", version, approved, artifactId}`, approved where a person approved its latest version.
- * The world plants one version, approved or not, and no basis, so it refuses an approved version
- * other than the latest, a step on a basis (pending among them), and every other list of steps.
- */
-function recordedGate(entries: readonly GateEntry[], owner: string, root: string) {
-  if (owner !== root) {
-    if (entries.length > 0)
+/** Keep every gate row the card states. Unregistered steps have no stored row; a registered
+ * step needs its document and version, and a pending basis needs the request it waits on,
+ * as record.Store.PutGate requires. The world's deployment steps follow the card's gated list. */
+function recordedGates(entries: readonly GateEntry[], owner: string, root: string): GateEntry[] {
+  if (owner !== root && entries.length > 0)
+    throw new CatchUpRefusal(
+      `the catch-up of ${owner}, an issue under ${root}, states gates, which a child's catch-up never does`
+    );
+  for (const entry of entries) {
+    if (!entry.unregistered && (entry.artifact === undefined || entry.version === undefined))
       throw new CatchUpRefusal(
-        `the catch-up of ${owner}, an issue under ${root}, states gate steps (${entries.map((entry) => entry.step).join(", ")}), which a child's catch-up never does`
+        `the catch-up's ${entry.step} gate is registered and names no document or no version`
       );
-    return null;
+    if (entry.pending && entry.basis?.ask === undefined)
+      throw new CatchUpRefusal(
+        `the catch-up's ${entry.step} gate is pending but names no basis approval request`
+      );
   }
-  const [entry, ...others] = entries;
-  if (entry === undefined || others.length > 0 || entry.step !== "spec" || !entry.gated)
-    throw new CatchUpRefusal(
-      `the catch-up's gates are not the one gated spec step the label's world plants: ${entries.length === 0 ? "none" : entries.map((each) => `${each.step}${each.gated ? "" : " (not gated)"}`).join(", ")}`
-    );
-  if (entry.pending === true) throw new CatchUpRefusal(ON_A_BASIS);
-  if (entry.unregistered === true) return null;
-  if (entry.artifact === undefined || entry.version === undefined)
-    throw new CatchUpRefusal(
-      "the catch-up's spec gate is registered and names no document or no version"
-    );
-  if (entry.approved !== undefined && entry.approved !== entry.version)
-    throw new CatchUpRefusal(
-      `the catch-up's spec gate holds approved version ${entry.approved} beside its latest version ${entry.version}: the label's world plants one version, approved or not`
-    );
-  return {
-    issue: root,
-    step: "spec",
-    version: entry.version,
-    approved: entry.approved === entry.version,
-    artifactId: entry.artifact,
-  };
+  return [...entries];
 }
 
 /** An issue read's members the record takes (the as-of issue read, `GET /api/v1/issues/{key}`). */
@@ -466,11 +413,11 @@ export function issueRead(key: string): string {
  * its title, status and parent (the root's parent null); a read that holds no issue refuses it. */
 function memberIssue(
   key: string,
-  phase: string,
+  phase: string | undefined,
   root: string,
   at: string,
   captured: readonly CapturedRead[]
-): WorldIssue {
+): Omit<WorldIssue, "phase"> & { phase: string | undefined } {
   const route = issueRead(key);
   const read = captured.find((each) => each.path === route);
   const issue = AsOfIssue.safeParse(capturedBody(read));
@@ -500,16 +447,42 @@ function memberIssue(
  * - the gate (recordedGate) and the generation from that catch-up.
  */
 export async function catchUpRecord(
-  { owner, at }: { owner: string; at: string },
+  { id, owner, at }: { id: string; owner: string; at: string },
   tree: RecordedTree,
   captured: readonly CapturedRead[],
   session: AsyncIterable<string>,
   { present, atCut }: { present: PresentRead; atCut: CutRead }
 ): Promise<CatchUpRecord> {
   const { root } = tree;
-  const issues = [...tree.members].map(([key, phase]) =>
+  const members = [...tree.members].map(([key, phase]) =>
     memberIssue(key, phase, root, at, captured)
   );
+  // TreeCatchUp lists the owner and record.Beneath(owner), not its root or siblings.
+  const owned = new Set([owner]);
+  for (;;) {
+    const before = owned.size;
+    for (const issue of members)
+      if (issue.parent !== null && owned.has(issue.parent)) owned.add(issue.key);
+    if (owned.size === before) break;
+  }
+  const issues: WorldIssue[] = [];
+  for (const issue of members) {
+    if (!owned.has(issue.key)) continue;
+    if (issue.phase === undefined)
+      throw new CatchUpRefusal(
+        `case ${id}: the daemon recorded no phase of ${issue.key} at the moment ${at}`
+      );
+    // The API also names virtual states that issues_phase_check cannot store.
+    if (
+      issue.phase === "unrecorded" ||
+      issue.phase === "integrating" ||
+      !LEGION_PHASES.some((phase) => phase === issue.phase)
+    )
+      throw new CatchUpRefusal(
+        `case ${id}: issue ${issue.key} has observed phase ${JSON.stringify(issue.phase)}: the head daemon cannot represent that phase`
+      );
+    issues.push({ ...issue, phase: issue.phase });
+  }
   const marks = await sessionMarks(session, owner, at);
   const last = marks.catchUp;
   if (last === undefined)
@@ -543,5 +516,5 @@ export async function catchUpRecord(
         `a change of the root's spec approval between the owner's last catch-up and the moment: ${approvalText(then)} at ${last.at}, ${approvalText(now)} at ${at}`
       );
   }
-  return { issues, gate: recordedGate(card.gates, owner, root), generation: card.generation };
+  return { issues, gates: recordedGates(card.gates, owner, root), generation: card.generation };
 }

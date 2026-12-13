@@ -18,10 +18,10 @@
 # A controller sets rpc_reports_activity=0 in its run; other claims report activity.
 # rpc_part_done, empty unless the caller sets it, is a command, as a bash array, that exits 0 once
 # the planning part of a notice-started turn is done, 1 while it is not, and at each look prints
-# where the records stood: an owner-cases owner's check that each planned issue made its act,
-# which prints how many lines of the replay's write record it read (owner-cases.sh
-# owner_cases_session, `owner-cases.ts acts-made`). launch_rpc ends that turn there (rpc_part),
-# and keeps what the look that ended the part printed.
+# where the part ends: an owner-cases owner's check that each planned issue made its act, which
+# prints the lines of the run's records that are the part's (owner-cases.sh owner_cases_session,
+# `owner-cases.ts acts-made`). launch_rpc ends that turn there (rpc_part), and keeps what the look
+# that ended the part printed.
 
 # launch_rpc's clock: seconds between two looks at a run's end, and the bound on the claim's
 # claims/ready.
@@ -193,31 +193,41 @@ rpc_part_look() {
   esac
 }
 
-# rpc_part SINCE DEADLINE waits, as rpc_wait does, for the notice-started turn that began at or
-# after SINCE to settle, and looks at each poll (rpc_part_look): once a look says the planning part
-# is done, it aborts the turn (rpc_abort) and waits for the session to settle. Where the turn
-# settles first, one more look reads the records as the turn left them. It then writes
-# part-writes.txt, what the look that ended the part printed, the records' state at that look and
-# not at the abort, so a write the turn made between the two is past the part's end; and
-# part-ended.txt, one line: rpc_now's time and `each act of the case was made`, or `the turn ended`
-# where the turn settled first. Past DEADLINE (bash's SECONDS) it returns 1 and writes neither, so
-# its caller ends the run at its bound (rpc_bound), as rpc_wait's does.
+# rpc_part_end WHY writes where the planning part ended: part-end.json, what the look that ended
+# it printed (rpc_part_mark, rpc_part's own), and part-ended.txt, one line, rpc_now's time and WHY.
+rpc_part_end() {
+  printf '%s\n' "$rpc_part_mark" >"$R/part-end.json"
+  printf '%s %s\n' "$(rpc_now)" "$1" >"$R/part-ended.txt"
+}
+
+# rpc_part SINCE DEADLINE checks the notice-started turn's acts first at each poll. Once a look
+# finds them made, it writes the part's end before aborting or waiting, so the cut survives a
+# session that does not settle before its bound. If the turn settles without that look finding
+# every act, one final look reads its final records: acts made in the last poll still end the
+# part as made; otherwise the turn's end does. Before either event a deadline writes no cut.
 rpc_part() {
-  local ended='the turn ended' rpc_part_mark=''
-  while ! rpc_settled "$1"; do
+  local rpc_part_mark=''
+  while :; do
     if rpc_part_look; then
-      rpc_abort
-      rpc_wait "$1" "$2" || return 1
-      ended='each act of the case was made'
-      break
+      rpc_part_end 'each act of the case was made'
+      rpc_settled "$1" || {
+        rpc_abort
+        rpc_wait "$1" "$2"
+      }
+      return
+    fi
+    if rpc_settled "$1"; then
+      if rpc_part_look; then
+        rpc_part_end 'each act of the case was made'
+      else
+        rpc_part_end 'the turn ended'
+      fi
+      return 0
     fi
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the run ended; see $R/omp-stderr.txt"
     [ "$SECONDS" -lt "$2" ] || return 1
     sleep "$rpc_poll"
   done
-  [ "$ended" != 'the turn ended' ] || rpc_part_look || :
-  printf '%s\n' "$rpc_part_mark" >"$R/part-writes.txt"
-  printf '%s %s\n' "$(rpc_now)" "$ended" >"$R/part-ended.txt"
 }
 
 # rpc_reminders prints how many reminders of Legion's the run's transcripts hold

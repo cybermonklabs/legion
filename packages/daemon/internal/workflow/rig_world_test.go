@@ -121,6 +121,73 @@ func TestRigWorld(t *testing.T) {
 			t.Errorf("the catch-up's reason = %q, want it to name %q", notice.Reason, want)
 		}
 	})
+
+	// The outbox row id belongs to the envelope, not the notice payload. Every payload byte is
+	// compared: two independent builds from one owner request must give each arm the same task.
+	// Control: in rigWorld's seedIssue, replace Title: issue.Title with
+	// Title: issue.Title + pool.Config().ConnConfig.Database. migratedPool clones a fresh
+	// database for each build, so TreeCatchUp's issue titles make the byte comparison fail.
+	t.Run("one owner request composes identical catch-up payloads", func(t *testing.T) {
+		world := rigOwnWorld()
+		world.PullRequest = nil
+		world.Moment, world.Role = "owner", string(claim.RoleArchitect)
+		generation := uint64(3)
+		world.Generation = &generation
+		first, second := rigWorld(t, world), rigWorld(t, world)
+		left, right := rigCatchUpPayload(t, first), rigCatchUpPayload(t, second)
+		if !bytes.Equal(left, right) {
+			t.Fatalf("one owner request composed different catch-ups:\n%s\n%s", left, right)
+		}
+		if notice := rigOneCatchUp(t, first); notice.CatchUp.Generation != generation {
+			t.Fatalf("the identical catch-ups state generation %d, want %d", notice.CatchUp.Generation, generation)
+		}
+	})
+
+	// Each row is reconstructed through the same store the daemon uses, then TreeCatchUp states
+	// it. Controls: omit seeded.ApprovedVersion, omit basis construction, or keep only spec in
+	// the gate seed loop, respectively.
+	t.Run("the owner's recorded gates", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			gates []record.CatchUpGate
+		}{
+			{"criteria beside spec", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 2, Approved: 2, Open: true},
+				{Step: record.DesignStepCriteria, Gated: true, Artifact: "rig-criteria", Version: 4, Open: false},
+			}},
+			{"an earlier approved version", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 4, Approved: 2, Open: false},
+			}},
+			{"an approved basis", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 2, Open: true,
+					Basis: &record.CatchUpBasis{Issue: "LEGION-9", Artifact: "rig-ancestor", Version: 3,
+						Approver: "user:rig", ApprovedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}},
+			}},
+			{"a pending basis", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 4, Approved: 2, Open: false, Pending: true,
+					Basis: &record.CatchUpBasis{Issue: "LEGION-9", Artifact: "rig-ancestor", Version: 3, Ask: "rig-ask"}},
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				world := rigOwnWorld()
+				world.Gates = tc.gates
+				world.PullRequest = nil
+				world.Moment, world.Role = "owner", string(claim.RoleArchitect)
+				got := rigOneCatchUp(t, rigWorld(t, world)).CatchUp.Gates
+				actual, err := json.Marshal(got)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := json.Marshal(tc.gates)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(actual, want) {
+					t.Fatalf("the catch-up's gates = %s, want %s", actual, want)
+				}
+			})
+		}
+	})
 }
 
 // rigWorldHead is the head of the own cases' pull request, which a review App's footer names.
@@ -135,7 +202,7 @@ func rigOwnWorld() rigWorldRequest {
 	return rigWorldRequest{
 		Project: "LEGION", Repository: "rig-owner/rig-repo", DefaultBranch: "trunk", Workspace: "/rig/workspaces/rig-owner/rig-repo/LEGION-1",
 		Issues:      []rigWorldIssue{{Key: root, Title: "The rig's root", Tree: root, Status: "in_progress", Phase: &admitted}},
-		Gate:        &rigWorldGate{Issue: root, Step: string(record.DesignStepSpec), Version: 1, Approved: true, ArtifactID: "rig-spec-document-5d1e"},
+		Gates:       []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true, Version: 1, Approved: 1, Open: true, Artifact: "rig-spec-document-5d1e"}},
 		Subject:     root,
 		PullRequest: &rigWorldPullRequest{Number: 7, Head: rigWorldHead},
 		Earlier:     []rigWorldStep{},
@@ -158,8 +225,8 @@ func rigOneStart(t *testing.T, answer rigWorldAnswer, role claim.Role) string {
 	return tasks[0]
 }
 
-// rigOneCatchUp is the notice of the one catch-up the answer holds, with its account of the tree.
-func rigOneCatchUp(t *testing.T, answer rigWorldAnswer) record.Notice {
+// rigCatchUpPayload is the byte-for-byte payload of the one catch-up the answer holds.
+func rigCatchUpPayload(t *testing.T, answer rigWorldAnswer) json.RawMessage {
 	t.Helper()
 	var catchUps []rigWorldNotice
 	for _, notice := range answer.Notices {
@@ -170,9 +237,16 @@ func rigOneCatchUp(t *testing.T, answer rigWorldAnswer) record.Notice {
 	if len(catchUps) != 1 {
 		t.Fatalf("the notices = %+v, want one catch-up", answer.Notices)
 	}
+	return catchUps[0].Payload
+}
+
+// rigOneCatchUp decodes the one catch-up's payload without its outbox envelope.
+func rigOneCatchUp(t *testing.T, answer rigWorldAnswer) record.Notice {
+	t.Helper()
+	payload := rigCatchUpPayload(t, answer)
 	var notice record.Notice
-	if err := json.Unmarshal(catchUps[0].Payload, &notice); err != nil || notice.CatchUp == nil {
-		t.Fatalf("the catch-up's payload %s holds no catch-up: %v", catchUps[0].Payload, err)
+	if err := json.Unmarshal(payload, &notice); err != nil || notice.CatchUp == nil {
+		t.Fatalf("the catch-up's payload %s holds no catch-up: %v", payload, err)
 	}
 	return notice
 }
@@ -186,7 +260,7 @@ type rigWorldRequest struct {
 	DefaultBranch string               `json:"defaultBranch"`
 	Workspace     string               `json:"workspace"`
 	Issues        []rigWorldIssue      `json:"issues"`
-	Gate          *rigWorldGate        `json:"gate"`
+	Gates         []record.CatchUpGate `json:"gates"`
 	Subject       string               `json:"subject"`
 	Plan          *rigWorldPlan        `json:"plan"`
 	Earlier       []rigWorldStep       `json:"earlier"`
@@ -214,14 +288,6 @@ type rigWorldIssue struct {
 	// Phase is nil for an issue in no Legion phase, which this label records at admitted, where
 	// every issue it records stands before its first phase starts (Engine.enterChild).
 	Phase *string `json:"phase"`
-}
-
-type rigWorldGate struct {
-	Issue      string `json:"issue"`
-	Step       string `json:"step"`
-	Version    int    `json:"version"`
-	Approved   bool   `json:"approved"`
-	ArtifactID string `json:"artifactId"`
 }
 
 type rigWorldPlan struct {
@@ -307,9 +373,9 @@ func writeRigWorldAnswer(t *testing.T, path string, answer rigWorldAnswer) {
 // rigWorld walks req through this label's engine on a database of its own and answers every
 // start row and every notice row of the subject, oldest first:
 //
-//   - the engine is returnEngine's, for the request's project, the design-gate steps of a
-//     deployment that leaves `gates.design` unset (config.Gates.Steps), the request's repository
-//     and the request's workspace, which WorkspaceDir answers for every issue;
+//   - the engine is returnEngine's, for the request's project, its repository and workspace.
+//     Gate entries carry the deployment's gated steps; criteria beside spec also joins by its
+//     registration (record.TreeSteps). An empty list keeps the default spec deployment;
 //   - each issue is recorded at its phase and status, the subject at its generation
 //     (generationOfSubject) and every other issue at 1, each root with its tree's lifecycle, then
 //     the gate and the subject's pull request;
@@ -327,6 +393,14 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	engine := returnEngine()
 	engine.cfg.Project = req.Project
 	engine.cfg.Steps = config.Gates{}.Steps()
+	if len(req.Gates) > 0 {
+		engine.cfg.Steps = nil
+		for _, gate := range req.Gates {
+			if gate.Gated && !record.JoinsByRegistration(engine.cfg.Steps, gate.Step) {
+				engine.cfg.Steps = append(engine.cfg.Steps, gate.Step)
+			}
+		}
+	}
 	engine.cfg.Repositories = fixedRepositories{served: map[string]string{req.Repository: req.DefaultBranch}}
 	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository) string { return req.Workspace }
 
@@ -347,11 +421,39 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 			seedTreeLifecycle(t, pool, issue.Key)
 		}
 	}
-	if gate := req.Gate; gate != nil {
-		seeded := record.DesignGate{Issue: gate.Issue, Step: record.DesignStep(gate.Step), ArtifactID: gate.ArtifactID,
-			LatestVersion: gate.Version, EverOpened: gate.Approved}
-		if gate.Approved {
-			seeded.ApprovedVersion = &gate.Version
+	for _, gate := range req.Gates {
+		if gate.Unregistered {
+			continue
+		}
+		root := req.Subject
+		for _, issue := range req.Issues {
+			if issue.Key == req.Subject {
+				root = issue.Tree
+				break
+			}
+		}
+		seeded := record.DesignGate{Issue: root, Step: gate.Step, ArtifactID: gate.Artifact,
+			LatestVersion: gate.Version, EverOpened: gate.Open || gate.Approved > 0}
+		if basis := gate.Basis; basis != nil {
+			stored := record.GateBasis{Issue: basis.Issue, ArtifactID: basis.Artifact, Version: basis.Version,
+				Approval: record.EventMark{Seq: 1, At: basis.ApprovedAt}, Approver: basis.Approver,
+				RegisteredAt: engine.cfg.Clock()}
+			if gate.Pending {
+				seeded = record.PendOnBasis(seeded, stored, basis.Ask)
+			} else {
+				seeded = record.OpenOnBasis(seeded, stored)
+			}
+		}
+		if gate.Approved > 0 && !seeded.OnBasis() {
+			approved := gate.Approved
+			seeded.ApprovedVersion = &approved
+		}
+		// A catch-up's standing can differ from the version rule in hash mode. Preserve the
+		// standing the daemon stated, rather than approving a version no person approved.
+		if record.ToldStanding(seeded) != gate.Open {
+			open := gate.Open
+			seeded.Verdict = &record.GateVerdict{Version: gate.Version, Current: open}
+			seeded.ToldOpen = &open
 		}
 		seedGate(t, pool, seeded)
 	}
@@ -415,8 +517,13 @@ func checkRigWorldRequest(t *testing.T, req rigWorldRequest) {
 			t.Fatalf("issue %s of the world request is in phase %q, which this label does not have", issue.Key, *issue.Phase)
 		}
 	}
-	if req.Gate != nil && req.Gate.ArtifactID == "" {
-		t.Fatal("the world request's gate names no artifactId")
+	for _, gate := range req.Gates {
+		if !gate.Unregistered && (gate.Artifact == "" || gate.Version <= 0) {
+			t.Fatalf("the world request's %s gate names no artifact or version", gate.Step)
+		}
+		if gate.Pending && (gate.Basis == nil || gate.Basis.Ask == "") {
+			t.Fatalf("the world request's %s gate is pending with no basis request", gate.Step)
+		}
 	}
 	if req.Plan == nil && len(req.Earlier) > 0 {
 		t.Fatal("the world request names earlier steps and no plan they are steps of")

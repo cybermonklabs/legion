@@ -43,6 +43,7 @@ import { parseInstant } from "./production-dispatch";
 import { type CaseParser, type Environment, keptParsers, rebuild, runStagedCase } from "./rebuild";
 import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
+import type { WorldGate } from "./scored-runs-contracts";
 import { fileRowLimit, rowLimit, rowWithLimit, SCRIPT_RUN } from "./test-limit";
 
 // Every parserFor call in a row reuses this build, made outside the row's guard.
@@ -135,6 +136,9 @@ function fixture(task = "Decide the next action.") {
       async fetchCommits(commits: readonly string[], directory: string) {
         fetches.push(commits);
         await mkdir(directory);
+      },
+      async mainAt(): Promise<never> {
+        throw new Error("the stage read main's history for a case that is no catch-up case");
       },
       blockSchema: async (_commit: string, _directory: string) =>
         readFile(repositorySchema, "utf8"),
@@ -2535,6 +2539,7 @@ type CatchUpStaging = {
   history?: readonly Observed[];
   session?: readonly string[];
   approvals?: Readonly<Record<string, unknown>>;
+  main?: string;
 };
 
 /**
@@ -2548,7 +2553,12 @@ type CatchUpStaging = {
  */
 async function stageCatchUp(
   input: RebuildCase,
-  { history = HISTORY, session = OWNER_SESSION, approvals = {} }: CatchUpStaging = {}
+  {
+    history = HISTORY,
+    session = OWNER_SESSION,
+    approvals = {},
+    main = planningKase.commit,
+  }: CatchUpStaging = {}
 ) {
   const { dir, deps, objects, fetches } = fixture();
   const presentReads: string[] = [];
@@ -2560,6 +2570,10 @@ async function stageCatchUp(
     {},
     {
       ...deps,
+      async mainAt(at) {
+        expect(at).toBe(input.at);
+        return main;
+      },
       present: presentDispatch(history, presentReads),
       async dispatch(_env, paths, cut) {
         captures.push({ cut, paths });
@@ -2630,7 +2644,7 @@ test("a staged bundle holds the stored task where world.task is stored, and its 
         phase: "planning",
       },
     ],
-    gate: null,
+    gates: [],
     generation: 2,
   };
   /** planningKase's staged bundle, its world.task TASK where given, and with it its acts where TASK
@@ -2722,17 +2736,36 @@ test("rebuild stages a catch-up case at the microsecond before its earliest act,
   }
 });
 
+// Control: remove the `if (main !== input.commit)` block in rebuild.
+test("a catch-up case uses main at its moment, and refuses a different commit with both in its record", async () => {
+  const input = catchUpKase();
+  const main = "a".repeat(40);
+  const refused = await stageCatchUp(input, { main });
+  expect(refused.staged).toBeUndefined();
+  expect(refused.result).toBeInstanceOf(Error);
+  expect(refused.record).toEqual([
+    {
+      case: input.id,
+      event: "commit",
+      result: "refused",
+      at: input.at,
+      commit: input.commit,
+      main,
+    },
+  ]);
+  expect((await stageCatchUp(input, { main: input.commit })).result).toBeUndefined();
+});
+
 // Catches: a catch-up record of other issues than those whose newest tree at the moment is the
 // owner's root, or at another phase than each one's newest then: an issue whose tree moved away
 // or that left the daemon's state before the moment listed, a change after the moment (a tree
 // joined, a phase moved on) seen, a row at the moment itself missed, a planned issue the daemon
 // recorded no tree of listed, a page of the record left unread, a title, status or parent not
 // the member's read at the cut, a root given its parent, or a member's read the bundle lacks.
-test("a catch-up record lists each issue whose newest tree at the moment is the owner's root, at its newest phase then, and the bundle serves each one's read", async () => {
+test("a catch-up record lists the owner and its descendants at their newest recorded phases, and the bundle serves each one's read", async () => {
   const { result, staged } = await stageCatchUp(catchUpKase());
   expect(result).toBeUndefined();
   expect(staged?.catchUp?.issues).toEqual([
-    listed("DEMO-1", null, "awaiting_children"),
     listed("DEMO-20", "DEMO-1", "planning"),
     listed("DEMO-21", "DEMO-20", "admitted"),
     listed("DEMO-23", "DEMO-20", "planning"),
@@ -2759,11 +2792,102 @@ test("a catch-up record's generation and gate are those of the owner's newest ca
     approvals: { [LAST_CATCH_UP]: approved, [CATCH_UP_AT]: approved },
   });
   expect(result).toBeUndefined();
-  expect({ generation: staged?.catchUp?.generation, gate: staged?.catchUp?.gate }).toEqual({
+  expect({ generation: staged?.catchUp?.generation, gates: staged?.catchUp?.gates }).toEqual({
     generation: 3,
-    gate: { issue: "DEMO-1", step: "spec", version: 2, approved: true, artifactId: "art-1" },
+    gates: [{ step: "spec", gated: true, version: 2, approved: 2, open: true, artifact: "art-1" }],
   });
 });
+
+// Control: remove `if (!owned.has(issue.key)) continue` in catchUpRecord.
+test("a child owner's phase requirement excludes its root and siblings, including an observed empty phase", async () => {
+  const history: Observed[] = [
+    ...HISTORY.filter(([key, field]) => key !== "DEMO-1" || field !== "phase"),
+    ["DEMO-40", "tree", "DEMO-1", "2026-11-30T23:30:00Z"],
+    ["DEMO-40", "phase", "", "2026-11-30T23:30:00Z"],
+  ];
+  const { result, staged } = await stageCatchUp(catchUpKase(), { history });
+  expect(result).toBeUndefined();
+  expect(staged?.catchUp?.issues.map(({ key }) => key)).toEqual(["DEMO-20", "DEMO-21", "DEMO-23"]);
+});
+
+// Control: replace recordedGates' return statement with `return []`. Each row then loses the
+// gate record whose document, approved version or basis the run must reconstruct.
+const RECORDED_GATES: [string, readonly string[], WorldGate[]][] = [
+  [
+    "criteria beside spec",
+    [
+      "gates[2]{step,gated,artifact,version,approved,open}:",
+      "  spec,true,art-1,2,2,true",
+      "  criteria,true,art-criteria,3,1,false",
+    ],
+    [
+      { step: "spec", gated: true, artifact: "art-1", version: 2, approved: 2, open: true },
+      {
+        step: "criteria",
+        gated: true,
+        artifact: "art-criteria",
+        version: 3,
+        approved: 1,
+        open: false,
+      },
+    ],
+  ],
+  [
+    "an approved version other than the latest",
+    ["gates[1]{step,gated,artifact,version,approved,open}:", "  spec,true,art-1,3,2,false"],
+    [{ step: "spec", gated: true, artifact: "art-1", version: 3, approved: 2, open: false }],
+  ],
+  ...[false, true].map<[string, readonly string[], WorldGate[]]>((pending) => [
+    pending ? "a pending basis" : "an approved basis",
+    [
+      "gates[1]:",
+      "  - step: spec",
+      "    gated: true",
+      "    artifact: art-1",
+      "    version: 3",
+      `    open: ${!pending}`,
+      ...(pending ? ["    pending: true"] : []),
+      "    basis:",
+      "      issue: DEMO-0",
+      "      artifact: art-0",
+      "      version: 2",
+      ...(pending
+        ? ["      ask: ask-1"]
+        : ["      approver: user:rig", '      approved_at: "2026-11-29T00:00:00Z"']),
+    ],
+    [
+      {
+        step: "spec",
+        gated: true,
+        artifact: "art-1",
+        version: 3,
+        open: !pending,
+        ...(pending ? { pending: true } : {}),
+        basis: {
+          issue: "DEMO-0",
+          artifact: "art-0",
+          version: 2,
+          ...(pending
+            ? { ask: "ask-1" }
+            : {
+                approver: "user:rig",
+                approved_at: "2026-11-29T00:00:00Z",
+              }),
+        },
+      },
+    ],
+  ]),
+];
+test.each(RECORDED_GATES)(
+  "rebuild stages a root catch-up with %s as its recorded gates",
+  async (_name, lines, gates) => {
+    const { result, staged } = await stageCatchUp(catchUpKase("DEMO-1"), {
+      session: rootSession(lines),
+    });
+    expect(result).toBeUndefined();
+    expect(staged?.catchUp?.gates).toEqual(gates);
+  }
+);
 
 /** Two catch-ups as the sessions of real owners hold them: a child's owner's, which states no
  * gate, and a root's owner's, whose spec step is gated and not registered yet. */
@@ -2843,6 +2967,25 @@ const READY_AGAIN: Observed = ["DEMO-20", "claim.architect", "ready", "2026-11-3
 /** Each case whose catch-up cannot be written as of its moment: what it lacks, its owner's
  * issue, how it is staged, and the reason its record names. */
 const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
+  // Control: remove the stored-phase refusal in catchUpRecord.
+  [
+    "an owned descendant whose observed phase the head daemon cannot represent",
+    "DEMO-20",
+    {
+      history: [...HISTORY, ["DEMO-21", "phase", "", "2026-12-01T00:00:00Z"]],
+    },
+    'case planning-case: issue DEMO-21 has observed phase "": the head daemon cannot represent that phase',
+  ],
+  ...["future-phase", "unrecorded", "integrating"].map<[string, string, CatchUpStaging, string]>(
+    (phase) => [
+      `an owned descendant with unrepresentable observed phase ${phase}`,
+      "DEMO-20",
+      {
+        history: [...HISTORY, ["DEMO-21", "phase", phase, "2026-12-01T00:00:00Z"]],
+      },
+      `case planning-case: issue DEMO-21 has observed phase ${JSON.stringify(phase)}: the head daemon cannot represent that phase`,
+    ]
+  ),
   [
     "no tree of the owner's issue",
     "DEMO-20",
@@ -2881,36 +3024,6 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
       approvals: { [CATCH_UP_AT]: { state: "approved", version: 1 } },
     },
     "a change of the root's spec approval between the owner's last catch-up and the moment: no approval at 2026-11-30T23:00:00.000Z, approved of version 1 at 2026-12-01T00:00:00Z",
-  ],
-  [
-    "a gate on a basis",
-    "DEMO-1",
-    {
-      session: rootSession([
-        "gates[1]:",
-        "  - step: spec",
-        "    gated: true",
-        "    artifact: art-1",
-        "    version: 2",
-        "    open: true",
-        "    basis:",
-        "      issue: DEMO-0",
-        "      artifact: art-0",
-        "      version: 1",
-      ]),
-    },
-    "the catch-up's spec gate stands on a basis",
-  ],
-  [
-    "an approved version other than the latest",
-    "DEMO-1",
-    {
-      session: rootSession([
-        "gates[1]{step,gated,artifact,version,approved,open}:",
-        "  spec,true,art-1,3,2,false",
-      ]),
-    },
-    "the catch-up's spec gate holds approved version 2 beside its latest version 3",
   ],
   [
     "a gate in a form the stage does not read",
@@ -2969,12 +3082,11 @@ test("a catch-up case's bundle holds its catch-up record and no task, and its st
   expect(staged).not.toHaveProperty("task");
   expect(staged?.catchUp).toEqual({
     issues: [
-      listed("DEMO-1", null, "awaiting_children"),
       listed("DEMO-20", "DEMO-1", "planning"),
       listed("DEMO-21", "DEMO-20", "admitted"),
       listed("DEMO-23", "DEMO-20", "planning"),
     ],
-    gate: null,
+    gates: [],
     generation: 3,
   });
   expect(staged?.world).toMatchObject({ task: "catch-up", acts: CATCH_UP_ACTS });

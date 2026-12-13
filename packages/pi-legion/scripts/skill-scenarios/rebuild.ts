@@ -20,6 +20,7 @@ import {
   checkoutDetached,
   checkoutFrom,
   fetchPublic,
+  mainAt,
   REPOSITORY,
 } from "./case-patch";
 import {
@@ -77,6 +78,8 @@ type Staging = {
 
 type RebuildDependencies = {
   fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
+  /** Main's first-parent tip at the case's moment, from the fetched repository's history. */
+  mainAt: (at: string, directory: string) => Promise<string>;
   /** The parser build check at `commit` (parser-build.ts checkParserBuild): `built: false` only
    *  where Go's compiler completes and rejects the program, which refuses the case. Unsupported
    *  glue declarations and all other failures (a checkout or fetch, a signal, a module download,
@@ -136,6 +139,7 @@ type CaseEvent =
   | { event: "scan"; result: ScanResult | "unavailable"; rules?: readonly string[] }
   | { event: "scan"; result: "refused"; policy: typeof BET_992; path: string }
   | { event: "moment"; result: "refused"; at: string; moment: string; act: ActWrite }
+  | { event: "commit"; result: "refused"; at: string; commit: string; main: string }
   | { event: "catch-up"; result: "refused"; reason: string }
   | { event: "staging" | "staged" | "deleted"; object: string; sha256: string };
 
@@ -333,6 +337,21 @@ export async function rebuild(
     ];
     const repository = path.join(scratch, "repository");
     await deps.fetchCommits(commits, repository);
+    if (catchUpActs !== undefined) {
+      const main = await deps.mainAt(input.at, repository);
+      if (main !== input.commit) {
+        await record({
+          event: "commit",
+          result: "refused",
+          at: input.at,
+          commit: input.commit,
+          main,
+        });
+        throw new Error(
+          `case ${input.id} commit ${input.commit} is not main at its moment ${input.at}: ${main}`
+        );
+      }
+    }
     // An issue the turn filed stood at no time the cut reads: the owner's issue names the
     // repository then (RebuildCase requires one).
     const checked = filedPlans(input).has(input.issue.key) ? owner : input.issue.key;
@@ -433,7 +452,7 @@ export async function rebuild(
         atCut: (paths: readonly string[], cut: string) => deps.dispatch(env, paths, cut),
       };
       catchUp = await refusing(() =>
-        catchUpRecord({ owner, at: input.at }, tree, dispatch, session, reads)
+        catchUpRecord({ id: input.id, owner, at: input.at }, tree, dispatch, session, reads)
       );
     }
     const { entry } = input.session;
@@ -1035,6 +1054,7 @@ async function main(): Promise<void> {
   };
   await rebuild(kase, directory, process.env, {
     fetchCommits: fetchPublic,
+    mainAt,
     parser: checkParserBuild,
     blockSchema: (commit, repository) =>
       caseGit(repository, ["show", `${commit}:${BLOCK_SCHEMA_FILE}`]),

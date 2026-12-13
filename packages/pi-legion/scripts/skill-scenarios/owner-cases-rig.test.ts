@@ -163,7 +163,12 @@ function childEntry(served: string, set?: string): string {
     ...CHILD,
     case: inSet === "b3" ? "infra6680b3" : CHILD.case,
     set: inSet,
-    served: { ...CHILD.served, commit: served },
+    served: {
+      ...CHILD.served,
+      commit: served,
+      appliedAt: "2026-11-20T09:00:00Z",
+      until: null,
+    },
   });
 }
 const AT = "2026-11-20T10:00:00Z";
@@ -200,7 +205,7 @@ const CATCH_UP = {
       phase: null,
     },
   ],
-  gate: null,
+  gates: [],
   generation: 2,
 };
 /** The message the label's launch publishes INFRA-5535's catch-up under, as the stand-in of the
@@ -320,7 +325,7 @@ function bundleFor(kase: OwnerCase, commit: string, fact: string | undefined): s
       status: "in_progress",
       phase: key === kase.owner ? "planning" : null,
     })),
-    gate: null,
+    gates: [],
     generation: 1,
   };
   return JSON.stringify(bundle);
@@ -969,6 +974,41 @@ describe("run_owner_cases", () => {
     }
   });
 
+  // Catches: a case launched with the parser and schema of a served commit that production
+  // Dispatch no longer served at the case's moment, because the next apply ended at or before it,
+  // or with an entry whose next apply is unknown, so that commit at the moment cannot be told. The
+  // control: the two `served.until` entries of entryDifferences taken out, after which each bundle
+  // here launches (the whole run below launches with `until: null`, no later apply).
+  test("an owner-cases run refuses an entry whose served commit was replaced by the case's moment, or whose next apply is unknown, naming why", () => {
+    if (CHILD?.served === undefined) throw new Error("infra6680 names no served commit");
+    const { until: _, ...unknown } = CHILD.served;
+    for (const [served, said] of [
+      [unknown, "served.until is missing: the served commit at the moment is unknown"],
+      [
+        { ...CHILD.served, until: AT },
+        `served.until ${AT}, not after at ${AT}: the served commit at the moment differs`,
+      ],
+    ] as const) {
+      const list = path.join(fresh("served-list"), "owner-cases.json");
+      writeFileSync(
+        list,
+        JSON.stringify(
+          OWNER_CASES.map((entry) => (entry.case === CHILD.case ? { ...entry, served } : entry))
+        )
+      );
+      const refused = runCase("infra6680-n-claude", {
+        SKILL_SCENARIOS_OWNER_CASES_LIST: list,
+        SKILL_SCENARIOS_OWNER_CASES_BUNDLES: bundles(bundleOf("c".repeat(40))),
+      });
+      expect({ said, code: refused.code }).toEqual({ said, code: 1 });
+      expect(refused.stderr).toContain(
+        "skill-scenarios: owner-cases-run.ts: the staged case of infra6680 differs from its entry of the case list: "
+      );
+      expect(refused.stderr).toContain(said);
+      expect(existsSync(path.join(refused.R, "case"))).toBe(false);
+    }
+  });
+
   for (const kase of OWNER_CASES.filter((each) => each.set === "b2" || each.case === "infra6680")) {
     const differences: readonly [string, string | undefined][] =
       kase.fact === undefined
@@ -1071,7 +1111,7 @@ describe("owner_cases_session", () => {
       ),
       "root=$1 here=$2 work=$3 R=$4 maps=$3/maps P=$3/profile co=$1 services_env=$5 profile=skills",
       "model_standin=standin/standin-model owner_cases_repo=cybermonklabs/legion owner_cases_branch=main",
-      "evidence=${OWNER_CASES_TEST_EVIDENCE:-$R} timeout_hook= rpc_cwd='' rpc_session='' rpc_part_done=()",
+      `evidence=\${OWNER_CASES_TEST_EVIDENCE:-$R} timeout_hook= rpc_cwd='' rpc_session='' rpc_part_done=()`,
       '. "$root/scripts/e2e/lib/rig.sh"',
       "eval \"$(declare -f start_process | sed '1s/^start_process/real_start_process/')\"",
       `start_process() { printf "%s\\n" "$*" >>"$R/started"; if [ "$1" = daemon ] && [ -n "\${PLANTED_DAEMON:-}" ]; then real_start_process daemon bash -c 'echo "listening on http://127.0.0.1:1"; exec sleep 600'; else real_start_process "$@"; fi; }`,
@@ -1134,7 +1174,7 @@ describe("owner_cases_session", () => {
       // The daemon stand-in: the owner's claim, at its phase in the record, on the replay's
       // Dispatch with no token file, with the record's issues; it listened.
       expect(read("started")).toBe(
-        `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-5535 architect cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9\n`
+        `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-5535 architect cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --dispatch-writes ${replay}/run/dispatch-writes.jsonl\n`
       );
       expect(read("logs/daemon.log")).toMatch(/^listening on http:\/\/127\.0\.0\.1:\d+$/m);
       expect(JSON.parse(read("texts/issues.json"))).toEqual(
@@ -1147,7 +1187,7 @@ describe("owner_cases_session", () => {
         defaultBranch: "main",
         workspace: path.join(replay, "checkout"),
         issues: CATCH_UP.issues,
-        gate: null,
+        gates: [],
         subject: "INFRA-5535",
         plan: null,
         earlier: [],
@@ -1263,6 +1303,7 @@ describe("owner_cases_session", () => {
           at: "2026-11-27T21:21:00.000Z",
           path: "/legion/v1/plans/register",
           status: 200,
+          dispatchWrites: 0,
           body: {
             grantId: "grant",
             issue: "INFRA-6680",
@@ -1279,7 +1320,7 @@ describe("owner_cases_session", () => {
         writeFileSync(path.join(evidence, "daemon.log"), registered);
         const completed = run(wait, check);
         expect(completed.code).toBe(0);
-        expect(completed.stdout).toBe("0\n");
+        expect(JSON.parse(completed.stdout)).toEqual({ writes: 0, registrations: 1 });
       }
     }
     for (const partEnd of ["", "register_plan"]) {
@@ -1675,7 +1716,7 @@ test("the daemon stand-in refuses a sub-owner's claim without an agent file, and
 test("takePlans keeps the newest taken version of the first document across session logs", async () => {
   const artifactId = "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80";
   const other = "6d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80";
-  const log = path.join(fresh("plans"), "daemon.log");
+  const dir = fresh("plans");
   const taken = new Map<string, { artifactId: string; version: number }>();
   const registered = (issue: string, artifactId: string, version: number, status = 200) => ({
     at: "2026-12-04T06:00:00Z",
@@ -1684,8 +1725,11 @@ test("takePlans keeps the newest taken version of the first document across sess
     body: { grantId: "grant", issue, artifactId, version },
   });
   const read = async (entries: object[]) => {
-    writeFileSync(log, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
-    await takePlans(log, ["RIG-1", "RIG-2"], taken, LegionPlanRegisterRequest);
+    writeFileSync(
+      path.join(dir, "daemon.log"),
+      entries.map((entry) => `${JSON.stringify(entry)}\n`).join("")
+    );
+    await takePlans(dir, ["RIG-1", "RIG-2"], taken, LegionPlanRegisterRequest);
   };
   await read([
     registered("RIG-1", artifactId, 1),
@@ -1706,6 +1750,49 @@ test("takePlans keeps the newest taken version of the first document across sess
   expect(taken.get("RIG-1")).toEqual({ artifactId, version: 3 });
   await read([registered("RIG-1", artifactId, 4)]);
   expect(taken.get("RIG-1")).toEqual({ artifactId, version: 4 });
+});
+
+// Catches: sub-owners started from a plan the owner registered after its planning part ended (in
+// its answer to the question, say), which is not the plan the scorer reads, since the scorer cuts
+// the owner's writes at the part's end. takePlans reads the owner's daemon.log up to the
+// `registrations` of its part-end.json alone, a sub-owner's directory (no part-ended.txt) whole,
+// and a part-end.json that names no registrations is the rig's fault. The control: in takePlans,
+// `.filter((plan) => cut === undefined || plan.line <= cut)` taken out.
+test("takePlans reads the owner's register_plan lines up to the end of its planning part, and a sub-owner's whole", async () => {
+  const artifactId = "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80";
+  const registered = (version: number) => ({
+    at: "2026-12-04T06:00:00Z",
+    path: "/legion/v1/plans/register",
+    status: 200,
+    body: { grantId: "grant", issue: "RIG-1", artifactId, version },
+  });
+  const takenFrom = async (end?: object) => {
+    const work = fresh("part-plans");
+    const dir = path.join(work, "runs/0123456789abcdef");
+    const evidence = path.join(work, "run-logs/0123456789abcdef");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(evidence, { recursive: true });
+    writeFileSync(path.join(dir, "daemon.log"), `${JSON.stringify(registered(9))}\n`);
+    writeFileSync(
+      path.join(evidence, "daemon.log"),
+      [1, 2, 3].map((version) => `${JSON.stringify(registered(version))}\n`).join("")
+    );
+    if (end !== undefined) {
+      writeFileSync(
+        path.join(dir, "part-ended.txt"),
+        "2026-12-04T06:00:00.000000Z 1796364000000 each act of the case was made\n"
+      );
+      writeFileSync(path.join(dir, "part-end.json"), `${JSON.stringify(end)}\n`);
+    }
+    const taken = new Map<string, { artifactId: string; version: number }>();
+    await takePlans(dir, ["RIG-1"], taken, LegionPlanRegisterRequest);
+    return taken.get("RIG-1");
+  };
+  expect(await takenFrom({ writes: 4, registrations: 2 })).toEqual({ artifactId, version: 2 });
+  expect(await takenFrom()).toEqual({ artifactId, version: 3 });
+  await expect(takenFrom({ writes: 4 })).rejects.toThrow(
+    "part-end.json names no registrations, the lines of daemon.log the owner's planning part holds"
+  );
 });
 
 describe("launch_rpc's directory and session", () => {
@@ -2051,7 +2138,15 @@ describe("owner-cases-run.ts", () => {
     test(`${kase.case} launches with its matching B2 fact and records that fact unchanged`, () => {
       if (kase.served === undefined) throw new Error(`${kase.case} names no served commit`);
       const origin = repository({ "README.md": "the case's commit\n" });
-      const entry = { ...kase, served: { ...kase.served, commit: origin.commit } };
+      const entry = {
+        ...kase,
+        served: {
+          ...kase.served,
+          commit: origin.commit,
+          appliedAt: "2026-11-20T09:00:00Z",
+          until: null,
+        },
+      };
       const went = path.join(fresh("went"), "went");
       const { result, R } = launch(
         origin,

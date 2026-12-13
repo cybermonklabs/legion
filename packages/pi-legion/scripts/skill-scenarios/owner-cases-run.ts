@@ -9,7 +9,7 @@
 //     of their own, since runStagedCase gives its launcher an environment of its own and rig.sh
 //     takes no DISPATCH_ variable from its caller (runSession). <case> is the case's entry of
 //     the case list (run-names.ts OWNER_CASES) as JSON. The rebuild builds the replay's Dispatch
-//     parser at the commit production Dispatch served at the turn's start, the entry's
+//     parser at the commit production Dispatch served at the case's moment, the entry's
 //     `served.commit`, which the bundle names as `world.served`, or at the case's own commit where
 //     neither names one. It reads the bundle and removes it
 //     before anything else, and refuses a bundle that lacks either opt-in a run of the scenario
@@ -20,7 +20,7 @@
 //     SKILL_SCENARIOS_REPLAY_CATCH_UP: the owner starts on the catch-up the label's daemon writes
 //     from it (owner-cases.sh owner_cases_session), and no session gets a stored task. It hands
 //     the owner's session the act its planning part ends at, in SKILL_SCENARIOS_REPLAY_PART_END
-//     (PartEnd), from the same record that decides whether the run starts sub-owners. A
+//     (PartAct), from the same record that decides whether the run starts sub-owners. A
 //     case of B3 must give the roles its deployment defines beyond Legion's own and the fact that
 //     names them (`world.roles`, `world.fact`), and a case of another set none (rolesRefusal): it
 //     writes each role's prompt to <run dir>/roles/<name>.md and the roles, each with its file, to
@@ -91,7 +91,7 @@ import { planVersion } from "./plan-version";
 import type { Environment } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
 import { issueKey, taskId } from "./record-values";
-import { exitOf, jsonLines, registeredPlans, runSessionDirs } from "./run-files";
+import { exitOf, jsonLines, partEndOf, registeredPlans, runSessionDirs } from "./run-files";
 import { runEvidenceDir } from "./scored-runs";
 import type { ParserBuilt, PlanRequest } from "./scored-runs-contracts";
 import type { SplitWorld } from "./split-world";
@@ -106,7 +106,7 @@ class SessionFailed extends Error {}
  * directory of its gh stand-in, its run directory, the case's checkout and the session the agent
  * runs under, whose reads of itself the replay's Dispatch answers; for the owner's session, the
  * file of the case's catch-up record (catchUpFile) and the act its planning part ends at
- * (PartEnd); for a case of B3, the file of the roles its launch takes (rolesFile); and for a
+ * (PartAct); for a case of B3, the file of the roles its launch takes (rolesFile); and for a
  * sub-owner's session, the file of the sub-owner it is (subOwnerSessions). Each name starts with
  * REPLAY_PREFIX. */
 const REPLAY_VARIABLES = {
@@ -128,7 +128,7 @@ const REPLAY_PREFIX = "SKILL_SCENARIOS_REPLAY_";
  * ends, since a sub-owner starts only from a plan version that route took; and `plan-write`, a
  * plan write of each, where it starts none. runCase decides it from the record that decides the
  * sub-owners' start, the original source head's, so the two never differ. */
-type PartEnd = "register-plan" | "plan-write";
+type PartAct = "register-plan" | "plan-write";
 
 /** case.json of the run (OwnerCasesRun): the case's name and its first planned issue, its kind and
  * set, the run's arm and family, the turn's start, the commit the case is rebuilt at, what the
@@ -254,13 +254,14 @@ async function catchUpFile(runDir: string, { catchUp }: StagedCase): Promise<str
 /** Each fact `bundle` gives otherwise than its entry of cases.json, `kase`: the case's issue, the
  * owner's issue and the planned issues in order (the bundle's keys, planning-capture.ts caseKeys),
  * which the capture follows while the claim and the scorer take the entry's; the commit production
- * Dispatch served at the turn's start (`world.served`, read by `servedOf`, the entry's
+ * Dispatch served at the case's moment (`world.served`, read by `servedOf`, the entry's
  * `served.commit`), which the run builds its parser at and the stage staged its block schema from,
  * a bundle that names none where the entry names one among them, and one that names one where the
  * entry names none, a turn before the first deploy record; an entry whose served image's apply did
- * not end before the turn's start (`at`, read by `instant`), so it was not what Dispatch served
- * then; the exact changed fact of a case of B2 (`world.fact`), absent where its entry names none
- * and on every case of the twelve; and each planned issue the bundle can neither serve nor file:
+ * not end before the case's moment (`at`, read by `instant`), or whose next apply ended by then,
+ * or is unknown, so the served commit at the moment is unknown; the exact changed fact of a
+ * case of B2 (`world.fact`), absent where its entry names none and on every case of the twelve;
+ * and each planned issue the bundle can neither serve nor file:
  * one it holds no issue read of and that its turn did not file (`world.filed`, `filed`), whose
  * plan the run could not write. B3 keeps its roles' fact, and split generates its own. */
 function entryDifferences(
@@ -279,6 +280,8 @@ function entryDifferences(
   );
   const applied = kase.served === undefined ? undefined : instant(kase.served.appliedAt);
   const start = instant(bundle.at);
+  const until = kase.served?.until;
+  const nextApply = typeof until === "string" ? instant(until) : undefined;
   return [
     ...(bundle.issue.key === kase.issue ? [] : [`issue ${bundle.issue.key}, not ${kase.issue}`]),
     ...(owner === kase.owner ? [] : [`owner ${owner}, not ${kase.owner}`]),
@@ -297,6 +300,16 @@ function entryDifferences(
     (applied !== undefined && start !== undefined && applied < start)
       ? []
       : [`served.appliedAt ${kase.served.appliedAt}, not before at ${bundle.at}`]),
+    ...(kase.served === undefined || until !== undefined
+      ? []
+      : ["served.until is missing: the served commit at the moment is unknown"]),
+    ...(until === undefined ||
+    until === null ||
+    (nextApply !== undefined && start !== undefined && start < nextApply)
+      ? []
+      : [
+          `served.until ${until}, not after at ${bundle.at}: the served commit at the moment differs`,
+        ]),
     ...(unserved.length === 0
       ? []
       : [
@@ -337,7 +350,7 @@ async function runSession(
     partEnd,
     rolesPath,
     subOwner,
-  }: { catchUp?: string; partEnd?: PartEnd; rolesPath: string | undefined; subOwner?: string },
+  }: { catchUp?: string; partEnd?: PartAct; rolesPath: string | undefined; subOwner?: string },
   what: string
 ): Promise<void> {
   const inherited = Object.fromEntries(
@@ -365,19 +378,31 @@ async function runSession(
   if (status !== 0) throw new SessionFailed(`${what} exited ${status}`);
 }
 
-/** Updates each issue's taken plan from the 2xx register_plan lines of one session's log
- * (registeredPlans). Once a document is taken, only a later version of that same document
- * replaces it. A session's log it cannot read is the rig's fault, thrown. */
+/** Updates each issue's taken plan from the 2xx register_plan lines of one session's log, the
+ * daemon.log of the session's directory `dir` (registeredPlans). Once a document is taken, only a
+ * later version of that same document replaces it. Of the owner's log it reads the lines of its
+ * planning part alone, the first `registrations` of its part-end.json (run-files.ts partEndOf), as
+ * the scorer reads the part's writes alone: a plan the owner registered after its part ended, in
+ * its answer to the question say, is no part of the case, so no sub-owner starts from it. A
+ * directory with no part-ended.txt, a sub-owner's, is read whole. A session's log it cannot read,
+ * or an owner's part-end.json that names no registrations, is the rig's fault, thrown. */
 export async function takePlans(
-  log: string,
+  dir: string,
   issues: readonly string[],
   taken: Map<string, { artifactId: string; version: number }>,
   registerPlan: typeof LegionPlanRegisterRequest
 ): Promise<void> {
-  for (const { issue, artifactId, version } of registeredPlans(
-    await readFile(log, "utf8"),
+  const end = partEndOf(dir);
+  const cut = end?.registrations;
+  if (end !== undefined && cut === undefined)
+    throw new Error(
+      `${path.join(dir, "part-end.json")} names no registrations, the lines of daemon.log the owner's planning part holds, which the sub-owners start from`
+    );
+  const registered = registeredPlans(
+    await readFile(path.join(runEvidenceDir(dir), "daemon.log"), "utf8"),
     registerPlan
-  )) {
+  ).filter((plan) => cut === undefined || plan.line <= cut);
+  for (const { issue, artifactId, version } of registered) {
     const held = taken.get(issue);
     if (
       issues.includes(issue) &&
@@ -399,11 +424,11 @@ async function linesOf(file: string): Promise<number> {
 
 /** Starts each sub-owner the run's taken plans name, once its owner's session has ended, in the
  * case world the replay still serves. The plan of each planned issue is the newest version the
- * label's own `register_plan` route took (takePlans, the owner's daemon.log first, from the run's
- * service logs, runEvidenceDir): Legion runs no plan it did not take, so a run whose owner gave
- * none starts no sub-owner. Of those plans, in the case's order of its planned issues and each
- * plan's block order, the first task that names an `owner` and whose sub-owner has not started
- * yet starts next, through `start` with its file
+ * label's own `register_plan` route took (takePlans, the owner's service log first, from
+ * runEvidenceDir, up to the end of its planning part): Legion runs no plan it did not take.
+ * Of those plans, in the case's order of its planned issues and each plan's block order, the
+ * first task that names an `owner` and whose sub-owner has not started yet starts next through
+ * `start` with its file
  * (`<dir>/sub-owner.json`: its issue, its task and that plan, as owner-cases.sh's
  * owner_cases_session gives it to the label's launch) and a session of its own (`newSession`).
  * Once it ends, the versions its own register_plan took are laid over the others, so a part that
@@ -421,7 +446,7 @@ async function subOwnerSessions(
   registerPlan: typeof LegionPlanRegisterRequest
 ): Promise<SubOwnerStart[]> {
   const taken = new Map<string, { artifactId: string; version: number }>();
-  await takePlans(path.join(runEvidenceDir(runDir), "daemon.log"), kase.plans, taken, registerPlan);
+  await takePlans(runDir, kase.plans, taken, registerPlan);
   const versions = new Map<string, Promise<PlanRequest>>();
   const versionOf = (artifactId: string, version: number) => {
     const key = `${artifactId} ${version}`;
@@ -470,7 +495,7 @@ async function subOwnerSessions(
       throw new Refusal(`${what} ended with no exit=0 or exit=bound in ${out}`);
     const { issue, task, role } = next;
     started.push(SubOwnerStart.parse({ issue, task, role, session, dir, writesFrom, exit: ended }));
-    await takePlans(path.join(runDir, dir, "daemon.log"), kase.plans, taken, registerPlan);
+    await takePlans(path.join(runDir, dir), kase.plans, taken, registerPlan);
   }
 }
 
@@ -492,7 +517,7 @@ async function runCase(
     { checkoutFrom, gitEnvironment },
     { openDispatchBlocks },
     { parseInstant },
-    { ownerCasesSet, partWritesOf, runPlans },
+    { ownerCasesSet, runPlans },
     { splitWorld },
     { checkLabelPlan, labelTree },
     { LegionPlanRegisterRequest },
@@ -555,7 +580,7 @@ async function runCase(
   // Whether the run starts sub-owners once the owner's session ends, decided once, from the
   // original source head's record: the owner's planning part ends at the act they start from.
   const startsSubOwners = sourceFeatures.features.subOwners.present;
-  const partEnd: PartEnd = startsSubOwners ? "register-plan" : "plan-write";
+  const partEnd: PartAct = startsSubOwners ? "register-plan" : "plan-write";
   // The sub-owners the run started, where it starts them.
   let started: SubOwnerStart[] | undefined;
   const planChecks: JoinedPlanCheck[] | undefined = label.features.joinedSteps.present
@@ -602,7 +627,7 @@ async function runCase(
           answer: undefined,
           families: [],
           subOwners: started,
-          partWrites: partWritesOf(runDir),
+          partWrites: partEndOf(runDir)?.writes,
         });
         const joined = [...plans].flatMap(([issue, each]) =>
           each.filter(hasJoinedSteps).map((plan) => ({ issue, plan }))

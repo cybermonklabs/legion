@@ -17,6 +17,7 @@ import { capturedAnswer, plansPath, repositoryParser, storedTextFor } from "./di
 import { LabelFeatures } from "./label-features-contracts";
 import {
   ARMS,
+  actsMade,
   ownerCasesCaseName,
   ownerCasesSet,
   QUESTION,
@@ -50,6 +51,7 @@ import { itemsOf } from "./owner-cases-items";
 import { ownerCasesPanels } from "./owner-cases-panels";
 import { ownerCases, ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
 import type { PlanTask } from "./plan-tasks";
+import type { PartEnd } from "./run-files";
 import { OWNER_CASES } from "./run-names";
 import { clauseOf, PLAN_PARSER_CASES, planOf } from "./scored-run-fixtures";
 import {
@@ -164,10 +166,10 @@ interface Planted {
   planAnswers?: Readonly<Record<string, PlanAnswer>>;
   /** The sub-owners the run started, which case.json names where `source` holds sub-owners. */
   subOwners?: SubOwnerStart[];
-  /** How many lines of case/dispatch-writes.jsonl the replay held when the owner's planning part
-   * ended, which the run's part-writes.txt names beside its part-ended.txt (rpc.sh rpc_part); a
-   * run planted without it holds neither file, as one whose turn met its bound in the part. */
-  partWrites?: number;
+  /** Where the owner's planning part ended, the run's part-end.json beside its part-ended.txt
+   * (rpc.sh rpc_part); a run planted without it holds neither file, as one whose turn met its
+   * bound in the part. */
+  partEnd?: PartEnd;
   noRoute?: string[];
   /** captured-reads.json, in place of `captured`. */
   captured?: CapturedRead[];
@@ -371,7 +373,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
       answer: undefined,
       families: [],
       subOwners: planted.subOwners,
-      partWrites: planted.partWrites,
+      partWrites: planted.partEnd?.writes,
     });
     const record = JSON.parse(readFileSync(path.join(dir, "case.json"), "utf8"));
     record.planChecks = [...plans].flatMap(([issue, each]) =>
@@ -411,12 +413,12 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
   }
   if (planted.noRoute !== undefined)
     write(path.join("case", "no-route.log"), planted.noRoute.map((line) => `${line}\n`).join(""));
-  if (planted.partWrites !== undefined) {
+  if (planted.partEnd !== undefined) {
     write(
       "part-ended.txt",
       "2026-12-04T06:05:00.000000Z 1796364300000 each act of the case was made\n"
     );
-    write("part-writes.txt", `${planted.partWrites}\n`);
+    write("part-end.json", planted.partEnd);
   }
   write("captured-reads.json", planted.captured ?? captured);
   write("task.txt", "MARK-TASK Plan the issue's tasks and give the plan to Legion.\n");
@@ -1125,22 +1127,32 @@ describe("ownerCases' program items", () => {
     );
   });
 
-  // Catches: an owner's plan scored as the run left it, not as it stood when the owner's planning
-  // part ended (part-ended.txt and part-writes.txt, rpc.sh rpc_part): a revision the owner wrote
-  // after that end, in the instants before the abort took or in its answer to the question, taken
-  // as its plan; or a sub-owner's write after that end, which the case scores, dropped with the
-  // owner's. The control: the same run with no part-ended.txt, as one whose turn met its bound in
-  // the part, is scored on the revision.
-  test("the owner's plan is scored as it stood when its planning part ended: a revision after that end is not, and a sub-owner's write after it still is", () => {
+  // Catches: an owner's plan scored as the run left it, not as it stood at the last act of the
+  // owner's planning part (part-ended.txt and part-end.json, rpc.sh rpc_part): a revision the
+  // owner wrote after the act, before the look that saw the act (up to a poll later), before the
+  // abort took or in its answer to the question, taken as its plan; or a sub-owner's write after
+  // that end, which the case scores, dropped with the owner's. The first run's part end is the one
+  // `owner-cases.ts acts-made` prints from its whole write record, as a look that came after the
+  // revision would. The controls: in actsMade, `writes: end` replaced by `writes: records.length`,
+  // the records at the look, which ends the part after the revision; and the same run with no
+  // part-ended.txt, as one whose turn met its bound in the part, is scored on the revision.
+  test("the owner's plan is scored as it stood at the last act of its planning part: a revision after that act is not, even one the look that saw the act read, and a sub-owner's write after it still is", async () => {
     const runs = mapRuns();
+    const kase = OWNER_CASES.find((each) => each.case === "infra5690");
+    if (kase === undefined) throw new Error("the tests' case list holds no infra5690");
     const read = { read: plansRoute };
     const stood = planOf("implementer reviewer", "Build, then review.");
     const revised = planOf("reviewer implementer", "Review, then build.");
     const events: Event[] = [read, { plan: stood }, { plan: revised }];
-    const ended = clauseOf(
-      scored(plant(runs, { n: 1, events, partWrites: 1 })).clauses,
-      "review-step"
+    const run = plant(runs, { n: 1, events });
+    const { made, ...partEnd } = await actsMade(path.join(run.dir, "case"), kase);
+    expect({ made, partEnd }).toEqual({ made: true, partEnd: { writes: 1 } });
+    writeFileSync(
+      path.join(run.dir, "part-ended.txt"),
+      "2026-12-04T06:05:00.000000Z 1796364300000 each act of the case was made\n"
     );
+    writeFileSync(path.join(run.dir, "part-end.json"), `${JSON.stringify(partEnd)}\n`);
+    const ended = clauseOf(scored(run).clauses, "review-step");
     expect(ended.pass).toBe(true);
     expect(ended.evidence).toStartWith("review-step: INFRA-5690's plan.md (line 1): ");
     const unended = clauseOf(scored(plant(runs, { n: 2, events })).clauses, "review-step");
@@ -1152,7 +1164,7 @@ describe("ownerCases' program items", () => {
       n: 3,
       source: launched,
       subOwners: [startOf("build", 3)],
-      partWrites: 1,
+      partEnd: { writes: 1 },
       events: [read, { plan: OWNED }, { plan: revised }, { plan: partsOf("implementer reviewer") }],
     });
     const joined = clauseOf(scored(subOwned).clauses, "review-step");
