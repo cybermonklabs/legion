@@ -164,7 +164,7 @@ function holdsLineBreak(node: Block): boolean {
 /** Whether `block` opens on the line after a paragraph without a blank line: a quote, a code
  *  block, a heading written on one line, a rule, a typed block, a footnote definition, or a list
  *  that can interrupt a paragraph, whose first item holds something. */
-function opensAfterParagraph(block: Block): boolean {
+export function opensAfterParagraph(block: Block): boolean {
   switch (block.type) {
     case "blockquote":
     case "code":

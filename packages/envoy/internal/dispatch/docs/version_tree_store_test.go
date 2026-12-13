@@ -126,37 +126,55 @@ func TestShutdownStoresEveryHeldVersionTreeBeforeItReturns(t *testing.T) {
 	service := New(testServiceDeps(database))
 	service.SetFormGate(formKept)
 	hold := service.HoldVersionTreesForTest()
-	defer hold.Release()
+	var shut chan error
+	shutDone := false
+	t.Cleanup(func() {
+		hold.Release()
+		switch {
+		case shutDone:
+		case shut != nil:
+			<-shut
+		default:
+			if err := service.Shutdown(context.Background()); err != nil {
+				t.Errorf("shutdown document service: %v", err)
+			}
+		}
+	})
+	seedServiceText(t, service, artifactID, "# Shutdown\n")
 
-	body := "# Shutdown drain\n\nEvery **held** tree lands before Shutdown returns.\n"
-	var stored string
+	precondition := liveDocumentToken(t, service, artifactID)
+	var written WrittenText
 	if err := joinedWrite(service, func(ctx context.Context) (err error) {
-		stored, err = service.SeedText(ctx, artifactID, body, model.Actor{Kind: "user", ID: "alice"})
+		written, err = WriteDocumentText(ctx, service, artifactID, "# Shutdown drain\n\nEvery **held** tree lands before Shutdown returns.\n",
+			model.Actor{Kind: "user", ID: "alice"}, nil, false, precondition)
 		return err
 	}); err != nil {
-		t.Fatalf("seed the document: %v", err)
+		t.Fatalf("upload the document: %v", err)
 	}
 	if own := testwait.Receive(t, "the version tree's store to reach the hold", hold.Reached); own {
-		t.Fatal("the seed stored its version tree on its own goroutine, not the store's worker")
+		t.Fatal("the upload stored its version tree on its own goroutine, not the store's worker")
 	}
 
-	shut := make(chan error, 1)
+	shut = make(chan error, 1)
 	go func() { shut <- service.Shutdown(context.Background()) }()
 	testwait.Receive(t, "Shutdown to wait for the held worker", hold.Awaited)
 	select {
 	case err := <-shut:
+		shutDone = true
 		t.Fatalf("Shutdown returned (%v) while a version tree's store was held", err)
 	default:
 	}
-	if _, held := tableVersionTree(t, database, stored); held {
+	if _, held := tableVersionTree(t, database, written.Markdown); held {
 		t.Fatal("text_trees held the tree while its store was held")
 	}
 
 	hold.Release()
-	if err := testwait.Receive(t, "Shutdown to return", shut); err != nil {
+	err := testwait.Receive(t, "Shutdown to return", shut)
+	shutDone = true
+	if err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
-	if _, held := tableVersionTree(t, database, stored); !held {
+	if _, held := tableVersionTree(t, database, written.Markdown); !held {
 		t.Fatal("text_trees holds no tree of the version once Shutdown has returned")
 	}
 }
@@ -197,12 +215,26 @@ func TestAnUploadAnswersBeforeItsVersionTreeIsStoredAndTheTreeIsTheFallbackReadi
 
 	hold := service.HoldVersionTreesForTest()
 	defer hold.Release()
-	got := testwait.Receive(t, "the upload to answer while version tree stores are held", upload("# Deferred\n\nA **version** whose display tree is stored off the upload.\n"))
+	held := upload("# Deferred\n\nA **version** whose display tree is stored off the upload.\n")
+	var got answer
+	reached := false
+	select {
+	case got = <-held:
+	case own := <-hold.Reached:
+		reached = true
+		if own {
+			hold.Release()
+			t.Fatal("the upload stored its version tree on its own goroutine, before it answered")
+		}
+		got = testwait.Receive(t, "the upload to answer while version tree stores are held", held)
+	}
 	if got.err != nil {
 		t.Fatalf("upload: %v", got.err)
 	}
-	if own := testwait.Receive(t, "the version tree's store to reach the hold", hold.Reached); own {
-		t.Fatal("the upload stored its version tree on its own goroutine")
+	if !reached {
+		if own := testwait.Receive(t, "the version tree's store to reach the hold", hold.Reached); own {
+			t.Fatal("the upload stored its version tree on its own goroutine")
+		}
 	}
 	t.Logf("the upload answered in %s with its version tree's store held", got.took.Round(time.Microsecond))
 	if _, held := tableVersionTree(t, database, got.written.Markdown); held {
