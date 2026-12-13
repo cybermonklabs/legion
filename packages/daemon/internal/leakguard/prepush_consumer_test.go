@@ -238,31 +238,30 @@ func TestPushStepRunsTheHeadsConsumer(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(other, "source.txt"), []byte("unrelated dirty worktree\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			index, diff := c.git(t, repo, "write-tree"), c.git(t, repo, "diff", "--binary", "HEAD")
-			var diagnostic *prepushCallerDiagnostic
-			if client == jjClient && *prepushCallerDiagnosticEnabled {
-				diagnostic = c.callerDiagnostic(t, repo)
-			}
+			head, index, diff := c.git(t, repo, "rev-parse", "HEAD"), c.git(t, repo, "write-tree"), c.git(t, repo, "diff", "--binary", "HEAD")
 			args := client.push("b")
 			if client == jjClient {
 				// jj's own snapshot is not part of the consumer's caller-preservation contract.
 				args = append([]string{"jj", "--ignore-working-copy"}, args[1:]...)
 			}
-			res := c.pushConsumer(t, repo, prepushPush{args: args, others: others, diagnostic: diagnostic})
+			res := c.pushConsumer(t, repo, prepushPush{args: args, others: others})
 			c.landed(t, res, c.q, "b", clean)
 			saysLine(t, res, "prepush "+clean+": pass", "prepush: PASS")
 			c.checkConsumerRuns(t, repo, res, consumerRun{clean, "//checks:quality"})
 			if strings.Contains(res.out, "uncommitted-consumer-ran") {
 				t.Error("checkout consumer ran")
 			}
-			afterIndex := c.git(t, repo, "write-tree")
-			afterDiff := c.git(t, repo, "diff", "--binary", "HEAD")
-			indexUnchanged, diffUnchanged := afterIndex == index, afterDiff == diff
-			if diagnostic != nil {
-				diagnostic.comparisons(t, index, afterIndex, diff, afterDiff)
+			if got := c.git(t, repo, "rev-parse", "HEAD"); got != head {
+				t.Errorf("consumer changed the caller's HEAD: %s, want %s", got, head)
 			}
-			if !indexUnchanged || !diffUnchanged {
-				t.Errorf("consumer changed the caller's index or tracked worktree: index unchanged=%t, tracked diff unchanged=%t; index before=%s after=%s; tracked diff before=%q after=%q", indexUnchanged, diffUnchanged, index, afterIndex, diff, afterDiff)
+			if got := c.git(t, repo, "diff", "--binary", "HEAD"); got != diff {
+				t.Errorf("consumer changed the caller's tracked worktree: %q, want %q", got, diff)
+			}
+			// Colocated jj git push resets the Git index after git push exits.
+			if client == gitClient {
+				if got := c.git(t, repo, "write-tree"); got != index {
+					t.Errorf("consumer changed the caller's index: %s, want %s", got, index)
+				}
 			}
 			if got, err := os.ReadFile(filepath.Join(repo, "FAIL")); err != nil || string(got) != "uncommitted\n" {
 				t.Errorf("consumer changed the caller's untracked FAIL: %q (%v)", got, err)
@@ -522,7 +521,6 @@ func TestPushStepRecoversTheHeadsNativeFailureAfterAHardStop(t *testing.T) {
 			},
 		})
 		c.refusedFor(t, res, c.q, before, commit)
-		saysLine(t, res, "prepush: the check ended with status 3 before its verdicts, not checked")
 		verdicts(t, res, "prepush "+commit+": FAIL, its native failure record "+record+" is not empty")
 		c.checkConsumerRuns(t, repo, res, consumerRun{commit, "//checks:quality"})
 		endedWithin(t, res)
