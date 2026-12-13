@@ -34,7 +34,7 @@ type writerFile struct {
 }
 
 type writerFixture struct {
-	root, leg, part, out, bazel, calls string
+	root, leg, part, out, bazel, calls, pwd string
 }
 
 func fixtureWrite(t *testing.T, path string, data []byte) {
@@ -59,7 +59,7 @@ func fixtureCopy(t *testing.T, from, to string) {
 func newWriterFixture(t *testing.T, shape, part string) writerFixture {
 	t.Helper()
 	dir := t.TempDir()
-	f := writerFixture{root: filepath.Join(dir, "workspace"), leg: filepath.Join(dir, "leg"), part: filepath.Join(dir, "part.txt"), out: filepath.Join(dir, "out", "failed-targets.json"), bazel: filepath.Join(dir, "bazel"), calls: filepath.Join(dir, "calls")}
+	f := writerFixture{root: filepath.Join(dir, "workspace"), leg: filepath.Join(dir, "leg"), part: filepath.Join(dir, "part.txt"), out: filepath.Join(dir, "out", "failed-targets.json"), bazel: filepath.Join(dir, "bazel"), calls: filepath.Join(dir, "calls"), pwd: filepath.Join(dir, "pwd")}
 	for _, file := range []string{"BUILD.bazel", "fail_test.sh", "flaky_test.sh", "pass_test.sh", "timeout_test.sh"} {
 		fixtureWrite(t, filepath.Join(f.root, file), nil)
 	}
@@ -77,7 +77,7 @@ func newWriterFixture(t *testing.T, shape, part string) writerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixtureWrite(t, f.bazel, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" >> '"+f.calls+"'\ncat '"+dump+"'\n"))
+	fixtureWrite(t, f.bazel, []byte("#!/bin/sh\npwd > '"+f.pwd+"'\nprintf '%s\\n' \"$@\" >> '"+f.calls+"'\ncat '"+dump+"'\n"))
 	if err := os.Chmod(f.bazel, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +122,15 @@ func requireFailure(t *testing.T, got writerFile, label, status string) writerTa
 	return got.Targets[0]
 }
 
+func requireQuery(t *testing.T, f writerFixture, labels string) {
+	t.Helper()
+	calls, err := os.ReadFile(f.calls)
+	want := "query\n--output=streamed_jsonproto\ndeps(set(" + labels + "))\n"
+	if err != nil || string(calls) != want {
+		t.Fatalf("query %q (%v), want %q", calls, err, want)
+	}
+}
+
 func TestFailedInputsWritesTheCapturedFailedTest(t *testing.T) {
 	f := newWriterFixture(t, "failure", "//:fail_test\n")
 	got := f.requireRun(t)
@@ -132,6 +141,7 @@ func TestFailedInputsWritesTheCapturedFailedTest(t *testing.T) {
 		!slices.Equal(got.GlobalSuffixes, []string{".bzl"}) {
 		t.Fatalf("written %+v", got)
 	}
+	requireQuery(t, f, `"//:fail_test"`)
 }
 
 func TestFailedInputsWritesNothingForALegWithNoFailure(t *testing.T) {
@@ -174,24 +184,63 @@ func TestFailedInputsAddsEachAlsoPathToEveryTarget(t *testing.T) {
 
 func TestFailedInputsCommandWritesTheFile(t *testing.T) {
 	f := newWriterFixture(t, "failure", "//:fail_test\n")
-	got := f.requireRun(t, "--startup-flag=--bazelrc=runtime.bazelrc", "--query-flag=--lockfile_mode=error", "--also=//:pass_test")
+	fixtureWrite(t, filepath.Join(f.root, "wrapper.py"), nil)
+	status, output := f.run(t, "--startup-flag=--bazelrc=runtime.bazelrc", "--query-flag=--lockfile_mode=error", "--also=//:pass_test", "--also-path=wrapper.py")
+	if status != 0 || !strings.Contains(output, "1 failed target") {
+		t.Fatalf("exit %d, output %s", status, output)
+	}
+	got := f.read(t)
 	target := requireFailure(t, got, "//:fail_test", "FAILED")
-	if !got.Complete || !slices.Contains(target.Inputs, "pass_test.sh") {
-		t.Fatalf("missing also inputs: %+v", got)
+	if !got.Complete || !slices.Equal(target.Inputs, []string{"BUILD.bazel", "fail_test.sh", "pass_test.sh", "wrapper.py"}) {
+		t.Fatalf("wrong combined inputs: %+v", got)
 	}
 	calls, err := os.ReadFile(f.calls)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"--bazelrc=runtime.bazelrc", "--lockfile_mode=error", "--output=streamed_jsonproto", "//:fail_test", "//:pass_test"} {
-		if !strings.Contains(string(calls), want) {
-			t.Errorf("query %q lacks %q", calls, want)
+	wantCalls := "--bazelrc=runtime.bazelrc\nquery\n--lockfile_mode=error\n--output=streamed_jsonproto\ndeps(set(\"//:fail_test\" \"//:pass_test\"))\n"
+	if string(calls) != wantCalls {
+		t.Fatalf("query arguments %q, want %q", calls, wantCalls)
+	}
+	pwd, err := os.ReadFile(f.pwd)
+	if err != nil || strings.TrimSpace(string(pwd)) != f.root {
+		t.Fatalf("query working directory %q (%v), want %q", pwd, err, f.root)
+	}
+	raw, err := os.ReadFile(f.out)
+	if err != nil || !bytes.HasSuffix(raw, []byte("\n")) {
+		t.Fatalf("evidence has no final newline: %q (%v)", raw, err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fields["reason"]; ok {
+		t.Fatalf("complete evidence contains reason: %s", raw)
+	}
+	if len(fields) != 7 {
+		t.Fatalf("unexpected evidence fields: %s", raw)
+	}
+	for _, name := range []string{"version", "complete", "global_names", "global_suffixes", "global_dirs", "packages", "targets"} {
+		if _, ok := fields[name]; !ok {
+			t.Fatalf("missing %s: %s", name, raw)
 		}
+	}
+	var encodedTargets []map[string]json.RawMessage
+	if err := json.Unmarshal(fields["targets"], &encodedTargets); err != nil || len(encodedTargets) != 1 {
+		t.Fatalf("invalid targets: %s (%v)", fields["targets"], err)
+	}
+	if len(encodedTargets[0]) != 3 || encodedTargets[0]["label"] == nil || encodedTargets[0]["status"] == nil || encodedTargets[0]["inputs"] == nil {
+		t.Fatalf("unexpected target fields: %s", fields["targets"])
 	}
 	unknown := f.requireRun(t, "--also=//:absent_steps")
 	target = requireFailure(t, unknown, "//:fail_test", "FAILED")
 	if unknown.Complete || !strings.Contains(unknown.Reason, "//:absent_steps") || !slices.Contains(target.Inputs, "fail_test.sh") {
 		t.Fatalf("missing also label: %+v", unknown)
+	}
+	calls, err = os.ReadFile(f.calls)
+	wantUnknown := "query\n--output=streamed_jsonproto\ndeps(set(\"//:fail_test\" \"//:absent_steps\"))\n"
+	if err != nil || !strings.HasSuffix(string(calls), wantUnknown) {
+		t.Fatalf("missing-label query %q (%v), want suffix %q", calls, err, wantUnknown)
 	}
 }
 
@@ -223,6 +272,7 @@ func TestFailedInputsReadsEachTestStatus(t *testing.T) {
 		t.Fatalf("timeout incomplete: %+v", got)
 	}
 	requireFailure(t, got, "//:timeout_test", "TIMEOUT")
+	requireQuery(t, f, `"//:timeout_test"`)
 }
 
 func TestFailedInputsWritesUnreadableInputs(t *testing.T) {
@@ -254,6 +304,14 @@ func TestFailedInputsWritesUnreadableInputs(t *testing.T) {
 		got := f.requireRun(t)
 		if got.Complete || !strings.Contains(strings.ToLower(got.Reason), "workspace") || len(got.Packages) != 0 {
 			t.Fatalf("unreadable workspace: %+v", got)
+		}
+	})
+	t.Run("passing run with unreadable workspace", func(t *testing.T) {
+		f := newWriterFixture(t, "cold", "//:pass_test\n")
+		f.root = filepath.Join(f.root, "missing")
+		got := f.requireRun(t)
+		if got.Complete || !strings.Contains(strings.ToLower(got.Reason), "workspace") || len(got.Targets) != 0 || len(got.Packages) != 0 {
+			t.Fatalf("passing run with unreadable workspace: %+v", got)
 		}
 	})
 }
@@ -291,6 +349,17 @@ func capturedStream(t *testing.T, shape string) *bep.Stream {
 	return s
 }
 
+func capturedQuery(t *testing.T, want ...string) func([]string) (*Graph, error) {
+	t.Helper()
+	return func(labels []string) (*Graph, error) {
+		t.Helper()
+		if !slices.Equal(labels, want) {
+			t.Errorf("query labels %q, want %q", labels, want)
+		}
+		return capturedGraph(t), nil
+	}
+}
+
 func streamOf(t *testing.T, events ...string) *bep.Stream {
 	t.Helper()
 	s, err := bep.Read(strings.NewReader(strings.Join(events, "\n") + "\n"))
@@ -322,7 +391,7 @@ func TestFailedInputsTellsALegThatDidNotRunEveryTarget(t *testing.T) {
 		`{"id":{"targetCompleted":{"label":"//:fail_test","configuration":{"id":"c"}}},"completed":{}}`,
 		`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}`,
 	}
-	got, reason := failedTargets(streamOf(t, events...), nil, func([]string) (*Graph, error) { return capturedGraph(t), nil })
+	got, reason := failedTargets(streamOf(t, events...), nil, capturedQuery(t, "//:fail_test"))
 	if !strings.Contains(reason, "BUILD_FAILURE") || len(got) != 1 || got[0].Status != "FAILED_TO_BUILD" {
 		t.Fatalf("build failure: %+v (%s)", got, reason)
 	}
@@ -333,7 +402,7 @@ func TestFailedInputsTellsALegThatDidNotRunEveryTarget(t *testing.T) {
 		{`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"INTERRUPTED","code":8}}}`},
 		{`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}}}`},
 	} {
-		got, reason := failedTargets(streamOf(t, lines...), nil, func([]string) (*Graph, error) { return capturedGraph(t), nil })
+		got, reason := failedTargets(streamOf(t, lines...), nil, capturedQuery(t, "//:fail_test"))
 		if reason == "" {
 			t.Errorf("unfinished stream: %+v", got)
 		}
@@ -423,7 +492,7 @@ func TestFailedInputsNamesRemoteAndBuildFailures(t *testing.T) {
 			if status == "FAILED_TO_BUILD" {
 				s.Completed[0].Success = false
 			}
-			got, reason := failedTargets(s, nil, func([]string) (*Graph, error) { return capturedGraph(t), nil })
+			got, reason := failedTargets(s, nil, capturedQuery(t, "//:fail_test"))
 			if reason != "" || len(got) != 1 || got[0].Status != status {
 				t.Fatalf("%+v (%s)", got, reason)
 			}
@@ -685,12 +754,12 @@ func TestFailedInputsRetainsFailuresWithUnreadableCanonicalOptions(t *testing.T)
 		}
 		fixtureWrite(t, path, []byte(strings.Join(kept, "\n")+"\n"))
 		got := f.requireRun(t)
-		if got.Complete || !strings.Contains(got.Reason, "canonical") || len(got.Targets) != 1 || got.Targets[0].Label != "//:fail_test" || !slices.Equal(got.Targets[0].Inputs, []string{"BUILD.bazel", "fail_test.sh"}) {
+		if got.Complete || !strings.Contains(got.Reason, "no canonical command line") || len(got.Targets) != 1 || got.Targets[0].Label != "//:fail_test" || !slices.Equal(got.Targets[0].Inputs, []string{"BUILD.bazel", "fail_test.sh"}) {
 			t.Fatalf("missing canonical: %+v", got)
 		}
 	})
 	for _, tc := range []struct{ name, added, reason string }{
-		{"duplicate canonical", `{"id":{},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[]}}`, "canonical"},
+		{"duplicate canonical", `{"id":{},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[]}}`, "second canonical command line"},
 		{"malformed options", `{"id":{},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"deleted_packages","optionValue":12}]}}]}}`, "cannot unmarshal"},
 		{"aborted pattern", `{"id":{"pattern":{}},"aborted":{"reason":"LOADING_FAILURE"}}`, "LOADING_FAILURE"},
 		{"unreadable stream", `{`, "event"},
@@ -793,11 +862,12 @@ func TestFailedInputsResolvesSymlinkedInputs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fixtureWrite(t, f.bazel, []byte("#!/bin/sh\ncat '"+dump+"'\n"))
+			fixtureWrite(t, f.bazel, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" >> '"+f.calls+"'\ncat '"+dump+"'\n"))
 			if err := os.Chmod(f.bazel, 0755); err != nil {
 				t.Fatal(err)
 			}
 			got := f.requireRun(t)
+			requireQuery(t, f, `"//:symlink_test"`)
 			target := requireFailure(t, got, "//:symlink_test", "FAILED")
 			if got.Complete != tc.complete {
 				t.Fatalf("symlink: %+v", got)

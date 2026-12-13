@@ -11,7 +11,11 @@ import (
 )
 
 func TestFailedInputsRequiresTheOrdinaryRunsStatus(t *testing.T) {
-	for _, tc := range []struct{ name, value string }{{"missing", ""}, {"not a number", "broken\n"}, {"different exit", "0\n"}} {
+	for _, tc := range []struct{ name, value, reason string }{
+		{"missing", "", "status"},
+		{"not a number", "broken\n", "status"},
+		{"different exit", "0\n", "BuildFinished"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newWriterFixture(t, "failure", "//:fail_test\n")
 			path := filepath.Join(f.leg, "ordinary", "status")
@@ -23,7 +27,7 @@ func TestFailedInputsRequiresTheOrdinaryRunsStatus(t *testing.T) {
 				fixtureWrite(t, path, []byte(tc.value))
 			}
 			got := f.requireRun(t)
-			if got.Complete || !strings.Contains(strings.ToLower(got.Reason), "status") || len(got.Targets) != 1 || got.Targets[0].Label != "//:fail_test" {
+			if got.Complete || !strings.Contains(got.Reason, tc.reason) || len(got.Targets) != 1 || got.Targets[0].Label != "//:fail_test" {
 				t.Fatalf("bad status: %+v", got)
 			}
 		})
@@ -34,7 +38,7 @@ func TestFailedInputsKeepsANonZeroRunWithNoFailedTargetUnexplained(t *testing.T)
 	f := newWriterFixture(t, "cold", "//:pass_test\n")
 	fixtureWrite(t, filepath.Join(f.leg, "ordinary", "status"), []byte("3\n"))
 	got := f.requireRun(t)
-	if got.Complete || len(got.Targets) != 0 || got.Reason == "" {
+	if got.Complete || len(got.Targets) != 0 || !strings.Contains(got.Reason, "nonzero with no failed target") {
 		t.Fatalf("unexplained nonzero run: %+v", got)
 	}
 }
@@ -120,9 +124,12 @@ func TestFailedInputsReadsWorkspaceStatusCommandInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(calls), "//:status.sh.inputs") {
-		t.Fatalf("query omitted status closure: %s", calls)
+	for _, query := range strings.Split(string(calls), "\n") {
+		if strings.Contains(query, "deps(set(") && strings.Contains(query, "//:fail_test") && strings.Contains(query, "//:status.sh.inputs") {
+			return
+		}
 	}
+	t.Fatalf("no dependency query names both the failed target and status closure: %s", calls)
 }
 
 func TestFailedInputsReadsCanonicalWorkspaceStatusCommand(t *testing.T) {
