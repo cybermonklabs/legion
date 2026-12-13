@@ -461,7 +461,7 @@ func TestMathWWWSpellingChangesOnlyAtAHeldGroupBoundary(t *testing.T) {
 		{"x", "www.a.b/}", "http://www.a.b/}", "$x$ www.a.b/}\n"},
 		{`\text{ok}`, "www.a.b/}", "http://www.a.b/}", "$\\text{ok}$ www.a.b/}\n"},
 		{`\text{a`, "www.a.b/{x}", "http://www.a.b/{x}", "$\\text{a$ www.a.b/{x}\n"},
-		{`\text{a`, "https://a.b/}", "https://a.b/}", "$\\text{a$\nhttps://a.b/}\n"},
+		{`\text{a`, "https://a.b/}", "https://a.b/}", "$\\text{a$\n<https://a.b/}>\n"},
 	} {
 		tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 			{Type: "math_inline", Children: mathText(row.source)},

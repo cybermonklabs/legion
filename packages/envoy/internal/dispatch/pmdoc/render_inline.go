@@ -1132,8 +1132,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}
-			if isAngleURLLink(n, marks, escapePipes) || (spelling.angleURLs || bounded[n]) && isBareURLLink(n, marks, escapePipes) {
-				// An autolink's text is literal to both parsers, so it takes no escape.
+			if isAngleURLLink(n, marks, escapePipes) || (spelling.angleURLs || bounded[n] || r.holdsFormula) && isBareURLLink(n, marks, escapePipes) {
+				// An autolink's text is literal to both parsers, so it takes no escape. A document
+				// holding a formula writes it in brackets, as the browser editor does.
 				r.writeSyntax("<" + n.Text + ">")
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue

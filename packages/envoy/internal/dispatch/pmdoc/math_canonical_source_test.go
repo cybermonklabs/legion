@@ -2295,6 +2295,10 @@ func mathAttentionCellRows() []mathWrittenTreeRow {
 			cell(text(" "), text("\uFEFF", "strike_through")), "$x$\n\n| h |\n| --- |\n| &#32;"+strike+" |\n"),
 		mathKeptTreeRow("an unmarked cell text with a space at each edge",
 			cell(text(" b c ")), "$x$\n\n| h |\n| --- |\n| &#32;b c&#32; |\n"),
+		mathKeptTreeRow("a cell's leading space before an autolink",
+			cell(text(" "), &Node{Type: "text", Text: "https://e.example/a", Marks: []Mark{{Type: "link",
+				Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://e.example/a"), Title: Null[string]()}}}}}),
+			"$x$\n\n| h |\n| --- |\n| &#32;<https://e.example/a> |\n"),
 	}
 }
 
