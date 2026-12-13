@@ -140,8 +140,7 @@ type Keeper struct {
 	mu sync.Mutex
 	// held is the live grant, nil where none is.
 	held *heldGrant
-	// ended is a grant Live or a refused call named ended, which Run drops at once.
-	ended  *endedGrant
+	// notify wakes Run when a grant is dropped outside it (end).
 	notify chan struct{}
 }
 
@@ -162,9 +161,6 @@ type heldGrant struct {
 	bounded bool
 }
 
-// endedGrant is a grant named ended before Run's next read of it, and why.
-type endedGrant struct{ grantID, reason string }
-
 // NewKeeper is the Keeper config describes, not yet asking (Run).
 func NewKeeper(config KeeperConfig) (*Keeper, error) {
 	if config.Cipher == nil || config.Cipher.Session == nil || config.Cipher.Signer == nil {
@@ -183,13 +179,15 @@ func NewKeeper(config KeeperConfig) (*Keeper, error) {
 }
 
 // Transport is the transport of the live grant: each call goes through Cipher's proxy under it,
-// none is sent while no grant is live (cipherclient.ErrNoGrant), and a call the proxy refuses for
-// the grant ends that grant at once, so no later call goes through it.
+// none is sent while no grant is live (cipherclient.ErrNoGrant) or once the held grant's stated end
+// has passed, and a call the proxy refuses for the grant ends that grant at once, so no later call
+// goes through it.
 func (k *Keeper) Transport() http.RoundTripper { return keeperTransport{k} }
 
 type keeperTransport struct{ k *Keeper }
 
 func (t keeperTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	t.k.dropEnded()
 	held := t.k.current()
 	response, err := t.k.rotating.RoundTrip(request)
 	if errors.Is(err, cipherclient.ErrProxyRefusedGrant) && held != nil {
@@ -197,7 +195,7 @@ func (t keeperTransport) RoundTrip(request *http.Request) (*http.Response, error
 		if !held.expiresAt.IsZero() && !t.k.config.Clock.Now().Before(held.expiresAt) {
 			reason = ReasonEnded
 		}
-		t.k.end(held.grantID, reason)
+		t.k.end(held, reason)
 	}
 	return response, err
 }
@@ -212,8 +210,13 @@ func (k *Keeper) Served(ctx context.Context) error {
 	}
 }
 
-// Covered reports whether a grant is live: its repositories are covered while one is.
-func (k *Keeper) Covered() bool { return k.current() != nil }
+// Covered reports whether a grant is live: its repositories are covered while one is. A held grant
+// whose stated end has passed is dropped here, so coverage ends at that end even while Run waits
+// for Cipher's answer to the next request.
+func (k *Keeper) Covered() bool {
+	k.dropEnded()
+	return k.current() != nil
+}
 
 func (k *Keeper) current() *heldGrant {
 	k.mu.Lock()
@@ -221,15 +224,13 @@ func (k *Keeper) current() *heldGrant {
 	return k.held
 }
 
-// end names grantID ended for reason only while it is still held.
-func (k *Keeper) end(grantID, reason string) bool {
-	k.mu.Lock()
-	if k.held == nil || k.held.grantID != grantID {
-		k.mu.Unlock()
+// end drops held for reason where it is still the held grant, and wakes Run to ask again: its
+// repositories are uncovered and no call goes through it from this moment, also while Run waits
+// for the answer to a request.
+func (k *Keeper) end(held *heldGrant, reason string) bool {
+	if !k.drop(held, reason) {
 		return false
 	}
-	k.ended = &endedGrant{grantID: grantID, reason: reason}
-	k.mu.Unlock()
 	select {
 	case k.notify <- struct{}{}:
 	default:
@@ -240,22 +241,24 @@ func (k *Keeper) end(grantID, reason string) bool {
 // errEnded is a grant Cipher served whose stated end has already passed on the Keeper's clock.
 var errEnded = errors.New("the served grant's stated end has passed")
 
-// Run asks for the grant and keeps it until ctx ends: a refusal is counted and logged at ERROR
-// once until a usable grant is served. Refused requests and unusable grants are asked again after
-// a wait that doubles from firstRetry to MaxRetry. A refusal naming a lifetime bound below the
-// lifetime asked for (GRANT_REQUIRES_LIFETIME's max_lifetime_seconds) is no refusal of the grant:
-// it is asked again at once within that bound, which each request but a successor asks for from
-// then on; one naming no bound, or none below, is a refusal. From the held grant's renewal moment
-// to its end each request is its successor (next). A served grant's transport takes the place of
-// the one before it, which is not revoked; the grant is asked again at once where it ended, was
-// refused by the proxy or was named ended early. A refused or unusable renewal leaves the previous
-// grant in use until its end, and so does a successor Cipher answers SUCCESSOR_NOT_LATER, which is
-// no refusal and is asked again after the same wait, each ending before the replaced grant's end;
-// after GRANT_NEVER_ENDS no successor of it is asked. A successor whose bound fell below the held
-// grant's lifetime is asked again at once as a request of the Keeper's own, while the held grant
-// stays in use, and one Cipher answers as naming no live grant (404 NOT_FOUND) drops the held
-// grant as revoked and is asked again at once the same way. Stopping clears coverage and transport
-// without revoking the grant or reporting a refusal.
+// Run asks for the grant and keeps it until ctx ends. Each refused or unserved answer is counted
+// and logged at ERROR once until a usable grant is served (refused); what follows decides only the
+// next request and the held grant. Refused requests and unusable grants are asked again after a
+// wait that doubles from firstRetry to MaxRetry. A refusal naming a lifetime bound below the
+// lifetime asked for (GRANT_REQUIRES_LIFETIME's max_lifetime_seconds) is asked again at once
+// within that bound, which each request but a successor asks for from then on; one naming no
+// bound, or none below, waits. From the held grant's renewal moment to its end each request is its
+// successor (next). A served grant's transport takes the place of the one before it, which is not
+// revoked; the grant is asked again at once where it ended, was refused by the proxy or was named
+// ended early. Cipher's decision refusing a renewal (decided) drops the held grant as refused at
+// that answer. An answer that is no decision (an unreachable broker, a cut-off answer, a 5xx) or
+// an unusable grant leaves the held grant in use until its end, and so does a successor Cipher
+// answers SUCCESSOR_NOT_LATER, which is asked again after the same wait, each ending before the
+// replaced grant's end; after GRANT_NEVER_ENDS no successor of it is asked. A successor whose bound
+// fell below the held grant's lifetime is asked again at once as a request of the Keeper's own,
+// while the held grant stays in use, and one Cipher answers as naming no live grant (404
+// NOT_FOUND) drops the held grant as revoked and is asked again at once the same way. Stopping
+// clears coverage and transport without revoking the grant or reporting a refusal.
 func (k *Keeper) Run(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
@@ -265,7 +268,7 @@ func (k *Keeper) Run(ctx context.Context) {
 	}
 	defer func() {
 		k.mu.Lock()
-		k.held, k.ended = nil, nil
+		k.held = nil
 		k.mu.Unlock()
 		k.rotating.Clear()
 		if k.config.Live != nil {
@@ -282,6 +285,7 @@ func (k *Keeper) Run(ctx context.Context) {
 			return
 		}
 		if err != nil {
+			k.refused(err, &logged)
 			var bound *cipherclient.LifetimeBoundError
 			var notLater *cipherclient.SuccessorNotLaterError
 			var endless *cipherclient.GrantNeverEndsError
@@ -309,8 +313,10 @@ func (k *Keeper) Run(ctx context.Context) {
 				// Half of what is left ends each wait before the replaced grant's end, and leaves
 				// time to ask again before it.
 				wait = min(wait, notLater.ReplacedExpiresAt.Sub(k.config.Clock.Now())/2)
-			default:
-				k.refused(err, &logged)
+			case decided(err):
+				if held := k.current(); held != nil {
+					k.drop(held, ReasonRefused)
+				}
 			}
 			if k.waitRetry(ctx, wait) {
 				return
@@ -333,17 +339,10 @@ func (k *Keeper) Run(ctx context.Context) {
 	}
 }
 
-// dropEnded drops the held grant where it was named ended, or where its stated end has passed.
+// dropEnded drops the held grant where its stated end has passed on the Keeper's clock.
 func (k *Keeper) dropEnded() {
 	held := k.current()
-	if held == nil {
-		return
-	}
-	if reason := k.takeEnded(held.grantID); reason != "" {
-		k.drop(held, reason)
-		return
-	}
-	if !held.expiresAt.IsZero() && !k.config.Clock.Now().Before(held.expiresAt) {
+	if held != nil && !held.expiresAt.IsZero() && !k.config.Clock.Now().Before(held.expiresAt) {
 		k.drop(held, ReasonEnded)
 	}
 }
@@ -379,6 +378,20 @@ func unknownGrant(answer cipherclient.GrantAnswer, err error) bool {
 	return answer.RequestID == "" && errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == "NOT_FOUND"
 }
 
+// decided reports whether err is Cipher's decision on the request: a refusal of its create the
+// broker itself answered (it names its answer id; net/http's own refusals and any proxy's name
+// none) with a 4xx status other than 408 and 429, which state no decision, or a request it decided
+// and did not grant (*cipherclient.DeniedError). An unreachable broker, a cut-off answer and a 5xx
+// are no decision.
+func decided(err error) bool {
+	var refusal *cipherclient.APIError
+	if errors.As(err, &refusal) {
+		return refusal.AnswerID != "" && refusal.Status >= 400 && refusal.Status < 500 && refusal.Status != http.StatusRequestTimeout && refusal.Status != http.StatusTooManyRequests
+	}
+	var denied *cipherclient.DeniedError
+	return errors.As(err, &denied)
+}
+
 // ask is one request, its answer line written.
 func (k *Keeper) ask(ctx context.Context, ask cipherclient.GrantAsk) (cipherclient.GrantAnswer, error) {
 	correlation := id.New()
@@ -389,8 +402,8 @@ func (k *Keeper) ask(ctx context.Context, ask cipherclient.GrantAsk) (cipherclie
 	return answer, err
 }
 
-// refused counts a refusal, logs the first since the last usable grant was served at ERROR, and
-// tells the repositories' reader they are uncovered where no grant is live.
+// refused counts a refused or unserved answer, logs the first since the last usable grant was
+// served at ERROR, and tells the repositories' reader they are uncovered where no grant is live.
 func (k *Keeper) refused(err error, logged *bool) {
 	if k.config.Metrics != nil {
 		k.config.Metrics.grantRefusals.Inc([2]string{"entry", k.config.Entry})
@@ -404,8 +417,9 @@ func (k *Keeper) refused(err error, logged *bool) {
 	}
 }
 
-// waitRetry waits wait, or until the live grant ends or is named ended, whichever comes first, and
-// reports whether ctx ended. A grant still live past a refused renewal stays in use until its end.
+// waitRetry waits wait, or until the live grant ends or is dropped, whichever comes first, and
+// reports whether ctx ended. A grant still live past an undecided renewal stays in use until its
+// end.
 func (k *Keeper) waitRetry(ctx context.Context, wait time.Duration) bool {
 	if held := k.current(); held != nil && !held.expiresAt.IsZero() {
 		wait = min(wait, held.expiresAt.Sub(k.config.Clock.Now()))
@@ -451,7 +465,7 @@ func (k *Keeper) serve(answer cipherclient.GrantAnswer) error {
 		held.renewAt = expiresAt.Add(-min(renewBefore, expiresAt.Sub(now)/2))
 	}
 	k.mu.Lock()
-	k.held, k.ended = held, nil
+	k.held = held
 	k.mu.Unlock()
 	k.rotating.Swap(transport)
 	k.once.Do(func() { close(k.served) })
@@ -464,16 +478,12 @@ func (k *Keeper) serve(answer cipherclient.GrantAnswer) error {
 // waitHeld waits until the Keeper asks again: at the held grant's renewal moment, before its end,
 // once; at its end, once that moment has passed, where the request then answered the same grant
 // (as Cipher answers an ordinary request while a grant of its names is live) or Cipher refused a
-// successor of it GRANT_NEVER_ENDS; and at once where the grant was named ended. A grant that ended
-// is dropped first. It reports whether ctx ended.
+// successor of it GRANT_NEVER_ENDS; and at once where the grant was dropped (end). A grant that
+// ended is dropped first. It reports whether ctx ended.
 func (k *Keeper) waitHeld(ctx context.Context) bool {
 	for {
 		held := k.current()
 		if held == nil {
-			return false
-		}
-		if ended := k.takeEnded(held.grantID); ended != "" {
-			k.drop(held, ended)
 			return false
 		}
 		if held.expiresAt.IsZero() {
@@ -509,25 +519,13 @@ func (k *Keeper) waitHeld(ctx context.Context) bool {
 	}
 }
 
-// takeEnded is the reason grantID was named ended, "" where it was not, and clears it.
-func (k *Keeper) takeEnded(grantID string) string {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.ended == nil || k.ended.grantID != grantID {
-		return ""
-	}
-	reason := k.ended.reason
-	k.ended = nil
-	return reason
-}
-
-// drop stops using held: no call goes through it from now, its repositories are uncovered, and the
-// event is told with its reason.
-func (k *Keeper) drop(held *heldGrant, reason string) {
+// drop stops using held, where it is still the held grant, and reports whether it was: no call
+// goes through it from now, its repositories are uncovered, and the event is told with its reason.
+func (k *Keeper) drop(held *heldGrant, reason string) bool {
 	k.mu.Lock()
 	if k.held != held {
 		k.mu.Unlock()
-		return
+		return false
 	}
 	k.held = nil
 	k.mu.Unlock()
@@ -536,6 +534,7 @@ func (k *Keeper) drop(held *heldGrant, reason string) {
 	if k.config.Uncovered != nil {
 		k.config.Uncovered(reason)
 	}
+	return true
 }
 
 // answerLine writes the answer line of one request: the instance, the profile, the enrollment, the

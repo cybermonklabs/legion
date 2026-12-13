@@ -149,7 +149,10 @@ body: |-
   The grant keeper asks for each renewal as the held grant's successor (`replaces`) at the
   lifetime Cipher stated for it, and keeps the held grant in use through `SUCCESSOR_NOT_LATER`
   and `GRANT_NEVER_ENDS`. A `GRANT_REQUIRES_LIFETIME` refusal whose `max_lifetime_seconds` is
-  below the lifetime asked for is asked again at once within that bound and counts as no refusal.
+  below the lifetime asked for is counted and asked again at once within that bound. Every refused
+  or unserved answer is counted. A renewal Cipher refuses drops the grant at that answer, one no
+  decision answers keeps it until its end, and a grant whose end passes, or that is ended, while
+  its renewal waits for an answer leaves its repositories uncovered at that moment.
   A successor Cipher answers `404 NOT_FOUND` drops the grant as revoked. The `intake grant`
   answer line names `replaces`, `max_lifetime_seconds` and the served grant's
   `grant_lifetime_seconds`.

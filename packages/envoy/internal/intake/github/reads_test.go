@@ -294,20 +294,22 @@ func (e *grantEnv) requests() int { return e.wire.Count(http.MethodPost + " /v1/
 
 // The processor's grant states (R13), each row on Cipher's rig with the processor's clock its own:
 // a first grant served covers its repositories; a refused request leaves them uncovered, is
-// counted, and is asked again until a grant is served; a grant whose renewal Cipher refuses stays
-// in use until its end and then leaves its repositories uncovered (ended); a call the proxy refuses
-// for a grant Cipher revoked leaves them uncovered at once (revoked) and a new grant is asked for;
-// a grant a read of the live grants no longer lists before its end, one moved to another enrollment
+// counted, and is asked again until a grant is served; a grant whose renewal Cipher refuses leaves
+// them uncovered at that answer (refused), while one whose renewal no decision answers stays in use;
+// a grant whose end passes, or that Cipher revokes, while its renewal waits for an answer leaves
+// them uncovered then (ended, revoked), and no call goes through it; a call the proxy refuses for a
+// grant Cipher revoked leaves them uncovered at once (revoked) and a new grant is asked for; a
+// grant a read of the live grants no longer lists before its end, one moved to another enrollment
 // among them, leaves them uncovered (ended_early) and a new grant is asked for; a grant is asked
 // again before its end as its successor, naming it and its lifetime, and a live read lists the
-// successor beside it; a request refused with a lifetime bound is asked again at once within it,
-// counted as no refusal; one refused GRANT_REQUIRES_LIFETIME naming no bound is a refusal, asked
-// again after the backoff with no lifetime guessed, until Cipher names one; a successor that would
-// not end later leaves the grant in use, counted as no refusal, and is asked again after the
-// backoff, before the grant's end; a cap lowered below the held grant's lifetime has a grant of the
-// Keeper's own asked at once at the bound while the held grant stays in use, and that grant's own
-// successor names the bound; and a successor of a grant Cipher revoked drops it as revoked and has
-// a grant of the Keeper's own asked at once.
+// successor beside it; a request refused with a lifetime bound is counted and asked again at once
+// within it; one refused GRANT_REQUIRES_LIFETIME naming no bound is asked again after the backoff
+// with no lifetime guessed, until Cipher names one; a successor that would not end later is counted,
+// leaves the grant in use, and is asked again after the backoff, before the grant's end; a cap
+// lowered below the held grant's lifetime has a grant of the Keeper's own asked at once at the bound
+// while the held grant stays in use, and that grant's own successor names the bound; and a
+// successor of a grant Cipher revoked drops it as revoked and has a grant of the Keeper's own asked
+// at once. Every refused or unserved answer is counted, and logged at ERROR once.
 func TestTheProcessorsGrantStateTable(t *testing.T) {
 	for _, row := range []grantRow{
 		{name: "first grant", secret: true, run: func(t *testing.T, env *grantEnv) {
@@ -327,7 +329,7 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 			env.clk.Advance(5 * time.Second)
 			waitServed(t, keeper)
 		}},
-		{name: "renewal refused, then ended", secret: true, run: func(t *testing.T, env *grantEnv) {
+		{name: "renewal refused", secret: true, options: []ciphertest.Option{ciphertest.WithAnswerIDs()}, run: func(t *testing.T, env *grantEnv) {
 			keeper := env.keeper(t)
 			waitServed(t, keeper)
 			end := servedEnd(t, env.log)
@@ -338,13 +340,77 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 			env.clk.Set(end.Add(-time.Minute))
 			testwait.Until(t, "the renewal's request", func() (int, bool) { return env.requests(), env.requests() >= 2 })
 			env.clk.AwaitArmed(t, "the wait after the refused renewal", 1)
-			if !keeper.Covered() || len(env.Reasons()) != 0 {
-				t.Fatalf("a refused renewal left covered %v, uncovered %v; want the grant in use until its end", keeper.Covered(), env.Reasons())
+			if n := counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`]; keeper.Covered() || !slices.Equal(env.Reasons(), []string{github.ReasonRefused}) || n != 1 {
+				t.Fatalf("a renewal Cipher refused left covered %v, uncovered %v, counted %d; want uncovered at that answer, refused, counted once", keeper.Covered(), env.Reasons(), n)
 			}
-			env.clk.Set(end)
-			testwait.Until(t, "the grant's end", func() ([]string, bool) {
-				return env.Reasons(), !keeper.Covered() && slices.Contains(env.Reasons(), github.ReasonEnded)
+		}},
+		{name: "renewal no decision answers", secret: true, run: func(t *testing.T, env *grantEnv) {
+			// The broker itself answers, with its answer id, but decides nothing.
+			var unavailable atomic.Bool
+			env.wire.base = grantWire(func(request *http.Request) (*http.Response, error) {
+				if !unavailable.Load() || request.Method != http.MethodPost || request.URL.Path != "/v1/requests" {
+					return http.DefaultTransport.RoundTrip(request)
+				}
+				if request.Body != nil {
+					_ = request.Body.Close()
+				}
+				body := `{"code":"UNAVAILABLE","error":"the broker cannot decide the request now"}`
+				header := http.Header{"Content-Type": {"application/json"}, cipherclient.AnswerIDHeader: {"answer-unavailable"}}
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: header, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Request: request}, nil
 			})
+			keeper := env.keeper(t)
+			waitServed(t, keeper)
+			end := servedEnd(t, env.log)
+			unavailable.Store(true)
+			env.clk.Set(end.Add(-time.Minute))
+			testwait.Until(t, "the renewal's request", func() (int, bool) { return env.requests(), env.requests() >= 2 })
+			armed := env.clk.AwaitArmed(t, "the wait after the undecided renewal", 1)
+			if n := counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`]; !keeper.Covered() || len(env.Reasons()) != 0 || n != 1 || !armed[0].Before(end) {
+				t.Fatalf("an undecided renewal left covered %v, uncovered %v, counted %d, asking again at %s; want the grant in use, counted once, asked again before its end %s", keeper.Covered(), env.Reasons(), n, armed[0], end)
+			}
+		}},
+		{name: "a renewal still unanswered at the grant's end", secret: true, run: func(t *testing.T, env *grantEnv) {
+			renewal, held := holdRenewal(t, env)
+			keeper := env.keeper(t)
+			waitServed(t, keeper)
+			end := servedEnd(t, env.log)
+			renewal.Store(true)
+			env.clk.Set(end.Add(-renewLead))
+			testwait.Receive(t, "the renewal held on its way to Cipher", held)
+			env.clk.Set(end)
+			if keeper.Covered() || !slices.Equal(env.Reasons(), []string{github.ReasonEnded}) {
+				t.Fatalf("at its end, with its renewal unanswered, the grant left covered %v, uncovered %v; want uncovered, ended", keeper.Covered(), env.Reasons())
+			}
+			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, rigAPI+"/repos/acme/proofs", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := keeper.Transport().RoundTrip(request); !errors.Is(err, cipherclient.ErrNoGrant) {
+				t.Fatalf("a call after the grant's end answered %v; want %v, sent through no grant", err, cipherclient.ErrNoGrant)
+			}
+		}},
+		{name: "a grant revoked while its renewal is unanswered", secret: true, run: func(t *testing.T, env *grantEnv) {
+			renewal, held := holdRenewal(t, env)
+			keeper := env.keeper(t)
+			waitServed(t, keeper)
+			first := servedGrant(t, env.log)
+			renewal.Store(true)
+			env.clk.Set(servedEnd(t, env.log).Add(-renewLead))
+			testwait.Receive(t, "the renewal held on its way to Cipher", held)
+			if err := env.cipher.Session.RevokeGrant(testwait.Context(t), env.cipher.Signer, first); err != nil {
+				t.Fatal(err)
+			}
+			recorder := github.NewRecorder(github.RecorderConfig{Installations: rigInstallations})
+			client, err := github.NewClient(github.ClientConfig{Transport: recorder.Transport(keeper.Transport(), github.CallRead, github.AuthInstallationToken), APIBase: rigAPI})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Get(testwait.Context(t), "/repos/{owner}/{repo}", "acme", "/repos/acme/proofs"); !errors.Is(err, cipherclient.ErrProxyRefusedGrant) {
+				t.Fatalf("a read through the revoked grant answered %v", err)
+			}
+			if keeper.Covered() || !slices.Equal(env.Reasons(), []string{github.ReasonRevoked}) {
+				t.Fatalf("a grant revoked while its renewal waits left covered %v, uncovered %v; want uncovered at once, revoked", keeper.Covered(), env.Reasons())
+			}
 		}},
 		{name: "revoked", secret: true, run: func(t *testing.T, env *grantEnv) {
 			keeper := env.keeper(t)
@@ -431,8 +497,8 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 				answers[1]["code"] != "granted" || answers[1]["lifetime_seconds"] != float64(3600) || answers[1]["grant_lifetime_seconds"] != float64(3600) {
 				t.Fatalf("covered %v with the answers %v; want a refusal naming 3600 seconds, then a grant of 3600 seconds asked at once", keeper.Covered(), answers)
 			}
-			if n := counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`]; n != 0 || len(env.log.Lines(t, grantRefusedLine, "")) != 0 || len(env.Reasons()) != 0 {
-				t.Fatalf("the refusal naming its bound was counted %d times, logged or told uncovered %v; want none of them", n, env.Reasons())
+			if n := counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`]; n != 1 || refusedAtError(t, env.log) != 1 || !slices.Equal(env.Reasons(), []string{github.ReasonRefused}) {
+				t.Fatalf("the refusal naming its bound was counted %d times, logged at ERROR %d times and told %v; want counted and logged once, and refused", n, refusedAtError(t, env.log), env.Reasons())
 			}
 		}},
 		{name: "refused naming no bound, then within the bound Cipher names", secret: false, run: func(t *testing.T, env *grantEnv) {
@@ -490,8 +556,8 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 			env.clk.AwaitArmed(t, "the wait of the grant served within the bound", 1)
 			answers := env.log.Lines(t, github.GrantLine, github.KindAnswer)
 			if !keeper.Covered() || len(answers) != 4 || answers[2]["max_lifetime_seconds"] != float64(3600) ||
-				answers[3]["code"] != "granted" || answers[3]["lifetime_seconds"] != float64(3600) || counted(t, env.counts, github.GrantRefusalsMetric)[refusals] != 2 {
-				t.Fatalf("covered %v with the answers %v; want the bound Cipher names asked within at once, and no further refusal counted", keeper.Covered(), answers)
+				answers[3]["code"] != "granted" || answers[3]["lifetime_seconds"] != float64(3600) || counted(t, env.counts, github.GrantRefusalsMetric)[refusals] != 3 {
+				t.Fatalf("covered %v with the answers %v; want the bound Cipher names asked within at once, and each of the three refusals counted", keeper.Covered(), answers)
 			}
 		}},
 		{name: "a successor that would not end later", secret: true, run: func(t *testing.T, env *grantEnv) {
@@ -520,8 +586,8 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 					t.Fatalf("the successor's answer line is %v; want %s naming %s", line, cipherclient.SuccessorNotLaterCode, first)
 				}
 			}
-			if n := counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`]; n != 0 || len(env.log.Lines(t, grantRefusedLine, "")) != 0 || !keeper.Covered() || len(env.Reasons()) != 0 {
-				t.Fatalf("the successor that would not end later was counted %d times or logged, or left covered %v, uncovered %v; want the grant in use and no refusal", n, keeper.Covered(), env.Reasons())
+			if n := counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`]; n != 2 || refusedAtError(t, env.log) != 1 || !keeper.Covered() || len(env.Reasons()) != 0 {
+				t.Fatalf("the successors that would not end later were counted %d times and logged at ERROR %d times, and left covered %v, uncovered %v; want each counted, logged once, and the grant in use", n, refusedAtError(t, env.log), keeper.Covered(), env.Reasons())
 			}
 		}},
 		{name: "the cap lowered below the held grant's lifetime", secret: true, options: []ciphertest.Option{ciphertest.WithGrantLifetime(30 * time.Minute)}, run: func(t *testing.T, env *grantEnv) {
@@ -541,8 +607,8 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 				t.Fatalf("the request after the lowered cap answered %v; want a grant of the Keeper's own of 3600 seconds, asked at once", own)
 			}
 			renewal := env.clk.AwaitArmed(t, "the renewal of the grant within the cap", 1)
-			if !keeper.Covered() || len(env.Reasons()) != 0 || counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`] != 0 {
-				t.Fatalf("the lowered cap left covered %v, uncovered %v; want the held grant in use until the new one was served, and no refusal counted", keeper.Covered(), env.Reasons())
+			if !keeper.Covered() || len(env.Reasons()) != 0 || counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`] != 1 {
+				t.Fatalf("the lowered cap left covered %v, uncovered %v; want the held grant in use until the new one was served, and the bounded successor counted once", keeper.Covered(), env.Reasons())
 			}
 			env.clk.Set(renewal[0])
 			successor := answersAfter(t, env.log, 4)[3]
@@ -567,8 +633,8 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 				t.Fatalf("the request after the unknown grant answered %v; want a grant of the Keeper's own, asked at once", own)
 			}
 			testwait.Until(t, "the new grant in use", func() (bool, bool) { return keeper.Covered(), keeper.Covered() })
-			if !slices.Equal(env.Reasons(), []string{github.ReasonRevoked}) || counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`] != 0 {
-				t.Fatalf("the unknown grant was told %v; want it dropped once as revoked, and no refusal counted", env.Reasons())
+			if !slices.Equal(env.Reasons(), []string{github.ReasonRevoked}) || counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`] != 1 {
+				t.Fatalf("the unknown grant was told %v; want it dropped once as revoked, and its refused successor counted once", env.Reasons())
 			}
 		}},
 	} {
@@ -587,6 +653,39 @@ func answersAfter(t *testing.T, log *lineLog, n int) []map[string]any {
 		answers := log.Lines(t, github.GrantLine, github.KindAnswer)
 		return answers, len(answers) >= n
 	})
+}
+
+// refusedAtError is how many grant refusals log holds at ERROR.
+func refusedAtError(t testing.TB, log *lineLog) int {
+	t.Helper()
+	n := 0
+	for _, line := range log.Lines(t, grantRefusedLine, "") {
+		if line["level"] == "ERROR" {
+			n++
+		}
+	}
+	return n
+}
+
+// holdRenewal makes env's route to Cipher hold each request once the returned flag is set, until
+// the request's context ends, so a renewal waits for its answer for as long as the row runs. The
+// channel takes a value as each held request reaches the hold.
+func holdRenewal(t *testing.T, env *grantEnv) (*atomic.Bool, <-chan struct{}) {
+	t.Helper()
+	hold := &atomic.Bool{}
+	held := make(chan struct{}, 8)
+	env.wire.base = grantWire(func(request *http.Request) (*http.Response, error) {
+		if !hold.Load() || request.Method != http.MethodPost || request.URL.Path != "/v1/requests" {
+			return http.DefaultTransport.RoundTrip(request)
+		}
+		select {
+		case held <- struct{}{}:
+		default:
+		}
+		<-request.Context().Done()
+		return nil, request.Context().Err()
+	})
+	return hold, held
 }
 
 // renewLead is how long before a grant's end of 12 hours the Keeper asks again.

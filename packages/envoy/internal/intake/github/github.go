@@ -10,15 +10,17 @@
 // package, starts the loop's calls only once the grant is served, and until then, and after a
 // refusal, logs the refusal at ERROR once, counts each in envoy_intake_grant_refusals_total{entry}
 // and asks again with a backoff of at most 5 minutes; a refusal naming a lifetime bound below the
-// one asked for is asked again at once within it. It asks again before the grant's end, which it
-// takes from Cipher's answer, as the grant's successor (`replaces`) at the grant's lifetime, swaps
-// the transport with no call failing for the swap and revokes no grant it replaced, and stops
-// using a grant that Cipher ended (a call the proxy refuses for it, or a successor Cipher answers
-// as naming no live grant) or that a read of the live grants no longer lists before its stated end
-// (Live). ReadGrants keeps the read entry's grants: one for each at most 100 tracked repositories
-// of one account, from the covered-repositories list its caller gives, never a whole account,
-// asked again when the list changes; a repository is covered only while a live grant names it, and
-// each event that leaves one uncovered is counted in envoy_intake_github_grant_refusals_total{reason}.
+// one asked for is counted and asked again at once within it. It asks again before the grant's
+// end, which it takes from Cipher's answer, as the grant's successor (`replaces`) at the grant's
+// lifetime, swaps the transport with no call failing for the swap and revokes no grant it replaced,
+// and stops using a grant at once, also while its next request waits for an answer, where its
+// stated end passes, Cipher refuses its renewal, Cipher ended it (a call the proxy refuses for it,
+// or a successor Cipher answers as naming no live grant) or a read of the live grants no longer
+// lists it before its stated end (Live). ReadGrants keeps the read entry's grants: one for each at
+// most 100 tracked repositories of one account, from the covered-repositories list its caller
+// gives, never a whole account, asked again when the list changes; a repository is covered only
+// while a live grant names it, and each event that leaves one uncovered is counted in
+// envoy_intake_github_grant_refusals_total{reason}.
 // Each answer to a grant request is one `intake grant` line of the kind answer, and each read of
 // the live grants one of the kind live.
 //

@@ -312,16 +312,19 @@ Coverage and transport lookups for unchanged groups keep answering during that w
 
 Pod enrollment retries wait at least the broker's `503` `Retry-After` header (capped at 1 minute) alongside the 5-second doubling backoff.
 Refused requests and unusable served grants keep the same retry wait: 5 seconds at first, doubling to a 5-minute cap.
-A `GRANT_REQUIRES_LIFETIME` refusal whose `max_lifetime_seconds` is below the lifetime asked for is no refusal: the request is asked again at once within that bound, and each later request but a successor asks for that bound.
-One that names no bound, from a broker from before the field, is a refusal; no lifetime is read from its words or guessed.
+Each refused or unserved answer is counted and, once until a usable grant is served, logged at ERROR; the cases below decide only when the next request goes and what becomes of the held grant.
+A `GRANT_REQUIRES_LIFETIME` refusal whose `max_lifetime_seconds` is below the lifetime asked for is asked again at once within that bound, and each later request but a successor asks for that bound.
+One that names no bound, from a broker from before the field, waits the retry wait; no lifetime is read from its words or guessed.
 Only serving a usable grant resets that wait and the first-refusal ERROR log.
 From a grant's renewal moment to its end, each request is its successor: it names the grant in `replaces` and asks for the grant's lifetime as Cipher stated it.
 A served successor takes the grant's place once its transport is usable, the grant is not revoked, and the live grants are read at once.
-A refused or unusable renewal leaves the previous grant in use until its stated end.
-So does `409 SUCCESSOR_NOT_LATER`, which is no refusal: the successor is asked again after the same retry wait, each wait ending before the grant's end.
+Apart from the answers the lines below name, Cipher's decision refusing a renewal (a `4xx` answer the broker itself gives, with its answer id, other than `408` and `429`, or a request it decided and did not grant) drops the grant as `refused` at that answer.
+A renewal that no decision answers (an unreachable broker, a cut-off answer or a `5xx`), or that serves an unusable grant, leaves the previous grant in use until its stated end.
+So does `409 SUCCESSOR_NOT_LATER`: the successor is asked again after the same retry wait, each wait ending before the grant's end.
 After `400 GRANT_NEVER_ENDS` no successor of the grant is asked.
 A successor refused `GRANT_REQUIRES_LIFETIME` with a bound below the grant's lifetime is asked again at once as a request of its own at that bound, the grant staying in use until the new one is served.
 A successor refused `404 NOT_FOUND` drops the grant as `revoked`, and a request of its own is asked at once.
+A grant whose stated end passes, or that a refused call or a live read ends, leaves its repositories uncovered at that moment, also while a request for the next grant waits for Cipher's answer, and no call goes through it after.
 
 The shared Cipher client reads a pending request's status immediately, asking the broker to hold each read for its existing 20-second limit.
 Only a pending reply returned before that hold gets the CLI's 2, 4, 8, then 10-second capped wait before the next read.
@@ -410,8 +413,8 @@ A failed listing removes no labels, so labels can accumulate during an outage; t
 |`intake github: the App's backoff does not read; read as none`|WARN|`key`, `error`|
 |`intake github: the processor's Dispatch credential renewal stopped`|ERROR|`error`|
 
-Each grant that Cipher refused or has not served counts in `envoy_intake_grant_refusals_total{entry}`; a refusal naming a lifetime bound below the one asked for, and a successor that would not end later, count as none.
-Each event that leaves a repository without a live read grant counts in `envoy_intake_github_grant_refusals_total{reason}`: `refused` (Cipher refused the request), `ended` (a grant ended with no new one served), `revoked` (a call failed on a grant Cipher ended before its stated end, or Cipher answered a successor of it `404 NOT_FOUND`), `ended_early` (a read of the live grants no longer lists a grant before its stated end) or `no_installation` (a covered repository of an account the hook list's installations do not name).
+Each grant that Cipher refused or has not served counts in `envoy_intake_grant_refusals_total{entry}`, each lifetime-bound refusal and each successor that would not end later among them.
+Each event that leaves a repository without a live read grant counts in `envoy_intake_github_grant_refusals_total{reason}`: `refused` (Cipher refused the request, a renewal among them), `ended` (a grant ended with no new one served), `revoked` (a call failed on a grant Cipher ended before its stated end, or Cipher answered a successor of it `404 NOT_FOUND`), `ended_early` (a read of the live grants no longer lists a grant before its stated end) or `no_installation` (a covered repository of an account the hook list's installations do not name).
 Dispatch reconciles and answers each repository the processor does not cover.
 
 ## The hand-over
