@@ -127,9 +127,8 @@ func (startup *startupState) openLeasePool() {
 	//     process).
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
 	//     the drain of the delivery change log's outbox (two drains take turns on the change
-	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings and
-	//     renameRepositories before this stage, and repairIssueAsks after the parent status fix in
-	//     buildAppContext.
+	//     log's lock and move each row once), retirePlainRefreshTokens and restoreDecidedWordings
+	//     before this stage, and repairIssueAsks after the parent status fix in buildAppContext.
 	leaseCallers, err := database.Pool.Leases()
 	if err != nil {
 		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)

@@ -111,49 +111,44 @@ func (r runDocumentRig) madeForRun(t *testing.T) model.Artifact {
 	return document
 }
 
-// A document a write made for a run created, and that a person then removed, is no longer the
-// run's (spec requirement r-interaction, R4). Alice's run makes a blank document on
-// her issue, which marks the document's node changed by the run: the run's ?to= lists the
-// document, its count is that list, and the document's ?from= lists the run. Alice removes the
-// document; its node is stated gone and the changed_by_run out of it retracted, so the run counts
-// nothing of it and lists nothing, and the census reads zero differences. A document made again
-// under the same title takes the same ref_key, which is the id of the same node: it brings the
-// node back live with no changed_by_run to the old run, so the run neither lists nor counts it,
-// its ?from= lists no run, and the census still reads zero differences. A removal that left the
-// node live counted the removed document while listing it no more, and one that left its
-// changed_by_run asserted listed the new document under the run that made the old one, both ways.
-func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRemoved(t *testing.T) {
+// A document a write made for a run created, and that a person then deleted, is still the run's,
+// counted and listed alike (spec requirement r-interaction, R4): the delete keeps the document's
+// row and makes no node statement, so its node stays live and its
+// changed_by_run stays asserted. Alice's run makes a blank document on her issue, which marks the
+// document's node changed by the run: the run's ?to= lists the document, its count is that list,
+// and the document's ?from= lists the run. Alice deletes the document: the run's ?to= still lists
+// it and counts what it lists, the document's ?from= still lists the run, its node is live and
+// states the one changed_by_run to the run, and the census reads zero differences. Her restore
+// leaves each as it was. A read that left the deleted document out of the list and in the count,
+// or the reverse, would part the count from the list behind it.
+func TestARunListsAndCountsADocumentItMadeThroughItsDeleteAndItsRestore(t *testing.T) {
 	t.Parallel()
-	rig := newRunDocumentRig(t, "GONE")
+	rig := newRunDocumentRig(t, "KEPT")
 	document := rig.madeForRun(t)
+	into := []string{graphstore.TupleChangedByRun + " artifact/" + document.ID}
+	out := []string{graphstore.KindInteraction + "/" + rig.run}
 
-	removedDocument(t, rig.handler, document.ID)
-	if listed := rig.intoRun(t, "after the removal"); len(listed) != 0 {
-		t.Errorf("after the removal alice's ?to= of her run lists %v, want nothing: the document is gone", listed)
+	for _, step := range []struct {
+		name string
+		take func()
+	}{
+		{"after the delete", func() { removedDocument(t, rig.handler, document.ID) }},
+		{"after the restore", func() { restoredDocument(t, rig.handler, document.ID) }},
+	} {
+		step.take()
+		if listed := rig.intoRun(t, step.name); !slices.Equal(listed, into) {
+			t.Errorf("%s alice's ?to= of her run lists %v, want %v: the run made the document, whose row and node stay", step.name, listed, into)
+		}
+		if listed := rig.outOfDocument(t, step.name, document.ID); !slices.Equal(listed, out) {
+			t.Errorf("%s alice's ?from= of the document lists the run %v, want %v", step.name, listed, out)
+		}
+		if state, changed := rig.storedNode(t, step.name, document.RefKey); state != graphstore.StateLive || len(changed) != 1 ||
+			changed[0].ToKind != graphstore.KindInteraction || changed[0].ToID != rig.run {
+			t.Errorf("%s the node of %s is %s and states the changed_by_run %+v, want it live and stating the one to run %s",
+				step.name, document.RefKey, state, changed, rig.run)
+		}
+		requireTheCensusAgreesOver(t, rig.database, step.name, graphstore.KindInteraction)
 	}
-	if state, changed := rig.storedNode(t, "after the removal", document.RefKey); state != graphstore.StateGone || len(changed) != 0 {
-		t.Errorf("after the removal the node of %s is %s and states the changed_by_run %+v, want it gone and stating none",
-			document.RefKey, state, changed)
-	}
-	requireTheCensusAgreesOver(t, rig.database, "after the removal", graphstore.KindInteraction)
-
-	again := emptyDocument(t, rig.handler, rig.issue, "notes.md")
-	if again.RefKey != document.RefKey || again.ID == document.ID {
-		t.Fatalf("the document made again is %s at %s, want a new document at the removed one's %s, so it is the same node",
-			again.ID, again.RefKey, document.RefKey)
-	}
-	if listed := rig.intoRun(t, "after the title was made again"); len(listed) != 0 {
-		t.Errorf("after the title was made again alice's ?to= of her run lists %v, want nothing: the run made only the removed document",
-			listed)
-	}
-	if listed := rig.outOfDocument(t, "after the title was made again", again.ID); len(listed) != 0 {
-		t.Errorf("after the title was made again alice's ?from= of the new document lists the run %v, want none", listed)
-	}
-	if state, changed := rig.storedNode(t, "after the title was made again", again.RefKey); state != graphstore.StateLive || len(changed) != 0 {
-		t.Errorf("after the title was made again the node of %s is %s and states the changed_by_run %+v, want it live and stating none",
-			again.RefKey, state, changed)
-	}
-	requireTheCensusAgreesOver(t, rig.database, "after the title was made again", graphstore.KindInteraction)
 }
 
 // A document a write made for a run created, and that was then retired (docs.RetireDocument,

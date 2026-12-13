@@ -139,9 +139,8 @@ func TestMergeBotRedGroupAnIncompleteFileDoesNotLand(t *testing.T) {
 }
 
 // A file of Bazel's own configuration that no graph edge reaches (the artifact's global names
-// and suffixes, from tools/bazelci/cmd/bazel-replay's globalFile), and any file under a global
-// directory (the workflows, which set every job's flags and services and are no input of any
-// target), reaches every failed target.
+// and suffixes), and any file under a global directory (the workflows, which set every job's
+// flags and services and are no input of any target), reaches every failed target.
 func TestMergeBotRedGroupAGlobalFileReachesEveryFailedTest(t *testing.T) {
 	t.Parallel()
 	for _, global := range []string{"MODULE.bazel", "packages/x/go.mod", "bazel/go/defs.bzl", ".github/workflows/ci-job-x.yaml"} {

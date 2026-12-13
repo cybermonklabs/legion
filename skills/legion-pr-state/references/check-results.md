@@ -76,7 +76,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    The subagent's neutrality review does not replace that decision.
    An accepted neutral cleanup needs neither an implementer-answer round nor an invented red regression test.
    It never permits approval of behaviour implemented by the deciding session.
-   Keep each repository's workflow-file, protection and last-push-approval restrictions.
+   Keep each repository's protection and last-push-approval restrictions.
 
 6. **Mark live checks only where compatible.**
    For a live `after_merge` or `default_branch` check, use `subject=production`, or `subject=graph` for Dispatch's stored graph.
