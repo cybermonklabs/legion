@@ -55,12 +55,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"is system:serviceaccount:<namespace>:<name> for a pod, <repository>/<workflow path>@<ref> for a workflow, " +
 			"or the Google account's address. If the CLI cannot read origins, or origins is absent, it recognizes " +
 			"dashboard links only at its configured address. Older builds can omit sign_in_required. " +
-			"A browser session's scopes are [\"person\", \"approve\", \"p0\"]. A personal token returns its stored " +
+			"A browser session's scopes are [\"person\", \"approve\", \"p0\", \"issue-create\"]. A personal token returns its stored " +
 			"scopes. A confirmed box sign-in returns [\"person\", \"approve\"], in that order. An ordinary broker " +
 			"token acting for a person without approve returns [\"person\"]. A Dispatch sign-in returns its " +
 			"approved scopes in sorted order: [\"p0\", \"person\"], [\"person\"], [\"p0\"] or []. The shared and " +
 			"service-account tokens return []. Other admitted broker tokens return [], except for the daemon's " +
-			"legion-status scope and a read-only token's added read. An approve-only token is refused with " +
+			"legion-status scope, the project controller's issue-create scope and a read-only token's added read. An approve-only token is refused with " +
 			"403 APPROVE_ONLY_TOKEN. A read-only token may call read routes and marked caller-introspection routes " +
 			"only. This route reports its cut, not historical data. Historical reads use that cut. " +
 			"Marked caller-introspection routes answer without a cut. Other reads refuse a cut token with " +
