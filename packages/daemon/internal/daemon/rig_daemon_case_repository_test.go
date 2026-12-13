@@ -154,9 +154,9 @@ func TestRigDaemonCaseStackedBase(t *testing.T) {
 	r.transfer(world, nil)
 	recordOutboxWrites(t, r.st.Pool())
 	commit := r.merge()
-	r.wantPhaseAfter("the stacked merge", phase.Merging)
-	if got := outboxWrites(t, r.st.Pool(), r.key, record.OutboxKindDispatchStatus); got != 0 {
-		t.Fatalf("the stacked merge wrote %d Dispatch status rows for %s, want none", got, r.key)
+	r.wantPhaseAfter("the stacked merge", phase.Done)
+	if got := outboxWrites(t, r.st.Pool(), r.key, record.OutboxKindDispatchStatus); got != 1 {
+		t.Fatalf("the stacked merge wrote %d Dispatch status rows for %s, want its done", got, r.key)
 	}
 	r.wantStackedMerge(commit)
 	r.wantStackedMergeNotice()

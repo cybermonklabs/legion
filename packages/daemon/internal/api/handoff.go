@@ -974,7 +974,15 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 				"Stop without an empty pull request or a completion claim. The previous merge does not authorize this completion.",
 				issue.GitHubRepo, branch)
 		} else {
-			message = fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
+			message = fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again. "+
+				"If the branch has no commit ahead of its base, GitHub cannot open the pull request. "+
+				"A root whose code all merges through its children can have such a branch. In that case:\n"+
+				"1. Create one empty commit on the issue branch: `jj -R \"$LEGION_WORKSPACE\" new @- -m '%s: the root of its children; no code of its own'`.\n"+
+				"2. Start the next working-copy commit: `jj -R \"$LEGION_WORKSPACE\" new`.\n"+
+				"3. Push the issue branch.\n"+
+				"4. Open the pull request.\n"+
+				"5. Complete again.",
+				issue.GitHubRepo, branch, issue.Key)
 		}
 		if recorded != nil && recorded.State == record.PullRequestClosed {
 			message += fmt.Sprintf(" pull request #%d is closed; your architect was told and decides this issue's phase.", recorded.Number)

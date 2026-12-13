@@ -85,6 +85,14 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - `sessionStatusWrite` in `internal/workflow/engine.go` sets back a tree session's lifecycle-status write and an outside session's write on a running root.
   An owning architect may end or park a child it owns; a person's move or the daemon's own status write can take a running tree out of the workflow.
 
+- A child's final task's own pull request merged into its parent's recorded branch closes the child once it awaits that merge (`internal/workflow/pullrequest.go`).
+  A hold from merging counts; earlier phases and a hold for children still need their normal decisions.
+  The close uses `record.CloseStatusWrite` and `leave`, as the owning architect's `done` does: its claims end, an owed or open retro is kept, and its production check follows the later merge that carries the change out of issue branches.
+  The close row posts its merge reason and writes Dispatch status through the existing retry and sequence fence, with a generation fence against a later reopen.
+  The next admission pass rejudges the parent's `awaiting_children` without waiting for the parent branch to merge.
+  `pr-merged-into-base` tells the architect what the daemon did, or why it left the issue open: the base is not its parent's, work before the final merge remains, linked pull requests still hold the close, or the current run closes on its checks.
+  A root still needs a person's close, and an issue already out of the workflow is not closed again.
+
 - The API requires an architect grant for `release_children`, `rerun_child`, `sign_off` and `close_root`, so a sub-owner cannot take them.
   `release_children` and `rerun_child` reach only issues below that architect's own issue (`internal/api/architect.go`).
 

@@ -80,8 +80,12 @@ func stackedBaseAcrossRepositoryRename(t *testing.T, name string) {
 	assertRecorded("before the child's merge", record.PullRequestOpen)
 
 	apply("child-merged", childMerge)
-	if got := storedIssue(t, pool, child); got.Phase != phase.Merging || got.Status != "retro" {
-		t.Fatalf("%s phase/status after its merge into %s = %s/%s, want merging/retro", child, shared, got.Phase, got.Status)
+	wantPhase, wantStatus := phase.Merging, "retro"
+	if name != baseRow {
+		wantPhase, wantStatus = phase.Done, record.DoneStatus
+	}
+	if got := storedIssue(t, pool, child); got.Phase != wantPhase || got.Status != wantStatus {
+		t.Fatalf("%s phase/status after its merge into %s = %s/%s, want %s/%s", child, shared, got.Phase, got.Status, wantPhase, wantStatus)
 	}
 	if got := storedIssue(t, pool, child).Merge; got.Merged() {
 		t.Fatalf("%s merge snapshot after its merge into %s = %+v, want none", child, shared, got)
@@ -90,8 +94,12 @@ func stackedBaseAcrossRepositoryRename(t *testing.T, name string) {
 		t.Fatalf("%s's pull request after its merge = %+v, want merged into %s, another issue's branch", child, got, shared)
 	}
 	assertStackedMergeNotice(t, pool, issue)
-	if writes := statusWrites(t, pool, child); len(writes) != 0 {
-		t.Fatalf("Dispatch status writes for %s = %+v, want none", child, writes)
+	writes := statusWrites(t, pool, child)
+	if name == baseRow && len(writes) != 0 {
+		t.Fatalf("Dispatch status writes for %s = %+v, want none: the base belongs to another issue", child, writes)
+	}
+	if name != baseRow && (len(writes) != 1 || writes[0].Kind != record.CloseStatusRow || writes[0].Status != record.DoneStatus) {
+		t.Fatalf("Dispatch status writes for %s = %+v, want one close", child, writes)
 	}
 	if check := productionCheck(t, pool, child); check != nil {
 		t.Fatalf("production check after %s's merge = %+v, want none", child, check)
@@ -112,8 +120,10 @@ func stackedBaseAcrossRepositoryRename(t *testing.T, name string) {
 		got.MergedIntoIssueBase {
 		t.Fatalf("premise: %s#%d after its merge = %+v, want merged into main at merge-102 at %s", newName, partner.Number, got, carrierAt)
 	}
-	if check := productionCheck(t, pool, child); check != nil {
+	if check := productionCheck(t, pool, child); name == baseRow && check != nil {
 		t.Fatalf("production check before %s's close = %+v, want none", child, check)
+	} else if name != baseRow && (check == nil || !check.Open() || check.MergeSHA != "merge-102") {
+		t.Fatalf("production check after the carrier merged = %+v, want open on merge-102", check)
 	}
 	apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: oldName, Seq: 2, Type: "issue.closed", Status: record.DoneStatus,
 		Title: issue.Title, Parent: root, Rank: issue.Rank, ActorSession: "session-" + root})

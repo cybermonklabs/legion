@@ -702,6 +702,38 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			issueStandsIn(t, r.pool, "LEGION-209", phase.Done)
 			assertRetroOwed(t, r.pool, "LEGION-209", 3, mark)
 		}},
+		{"a child merged into its parent's branch with its retro still owed", func(t *testing.T) {
+			const root, child = "LEGION-208", "LEGION-209"
+			r := newRetroRig(t)
+			r.root(t, phase.Implementing)
+			r.member(t, child, root, phase.Merging, 43)
+			seedRecord(t, r.pool, func(tx pgx.Tx) error {
+				return record.NewStore().MarkRunStarted(t.Context(), tx, child, 3, root, retroOpened.Add(-time.Minute), true)
+			})
+			seedRunClaim(t, r.pool, child, claim.RoleImplementer, 3, "working", "", "ses-implementer-"+child)
+			mark := lastOutboxID(t, r.pool)
+			merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-" + child,
+				MergeSHA: "merge-43", Base: claim.IssueBranch(root), MergedAt: retroOpened}
+			if result := r.apply("stacked-child-merged", merge); result.Refusal != nil {
+				t.Fatalf("stacked child merge refused: %+v", result.Refusal)
+			}
+			if issue := storedIssue(t, r.pool, child); issue.Phase != phase.Done || issue.Status != record.DoneStatus {
+				t.Fatalf("stacked child = %s/%s, want done/done", issue.Phase, issue.Status)
+			}
+			assertRetroOwed(t, r.pool, child, 3, mark)
+			if writes := statusWrites(t, r.pool, child); len(writes) != 1 || writes[0].Kind != record.CloseStatusRow ||
+				writes[0].Status != record.DoneStatus || writes[0].CloseGeneration != 3 {
+				t.Fatalf("status writes after the stacked merge = %+v, want one close at generation 3", writes)
+			}
+			assertStackedWait(t, r.pool, child, claim.IssueBranch(root), retroOpened)
+			if check := productionCheck(t, r.pool, child); check != nil {
+				t.Fatalf("production check before its parent's merge = %+v, want none", check)
+			}
+			if result := r.apply("redelivered-stacked-child-merge", merge); result.Refusal != nil {
+				t.Fatalf("redelivered stacked child merge refused: %+v", result.Refusal)
+			}
+			assertRetroOwed(t, r.pool, child, 3, mark)
+		}},
 		{"c3 a running root after its first phase, a person's done", func(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Admitted)

@@ -14,20 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The task's own pull request, which its issue also links in Dispatch, merged onto the branch of
-// another issue's open pull request is a stacked merge, as it is without the link: it closes
-// nothing, and the architect is told how to end the child (endChildWords), as
-// TestAMergeIntoAStackedBaseClosesNothing tells it for the same merge with no link. The rule of a
-// linked pull request (dispatch://INFRA-5910 D4) is for a linked pull request that is not the
-// task's own: the merge of the task's own pull request is the task's merge, linked or not, as
-// TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge's "a merge of the task's own pull request the
-// issue links" closes the issue at it.
-//
-// The fault it catches: a merge handler that takes every linked pull request merged into another
-// issue's branch for a linked pull request that is not the task's own (merged reads pr.Linked
-// alone), under which the architect is told that the close "is judged again" and the prompt tells
-// it to end nothing by hand, the judge closes nothing (closeAwaitingMerge returns on
-// MergedIntoIssueBase), and the child waits in merging with nobody told to end it.
 func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"
@@ -59,19 +45,22 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(
 
 	apply("github", "merged-43", intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: base,
 		MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)})
-	if got := storedIssue(t, pool, child); got.Phase != phase.Merging || got.Status != "retro" {
-		t.Fatalf("after the merge of %s's own #43 onto %s it stands in %s at %s, want merging at retro: a stacked merge closes nothing", child, base, got.Phase, got.Status)
+	if got := storedIssue(t, pool, child); got.Phase != phase.Done || got.Status != record.DoneStatus {
+		t.Fatalf("after the merge of %s's own linked #43 onto %s it stands in %s at %s, want done/done", child, base, got.Phase, got.Status)
 	}
 	notice := assertStackedMergeNotice(t, pool, issue)
-	for _, want := range []string{"#43", base, endChildWords} {
+	for _, want := range []string{"#43", base} {
 		if !strings.Contains(notice.Reason, want) {
-			t.Fatalf("after the merge of %s's own linked #43 onto %s the architect's notice = %q, want it to contain %q, as for the same merge with no link: nothing else ends the child",
+			t.Fatalf("after the merge of %s's own linked #43 onto %s the architect's notice = %q, want it to name %q",
 				child, base, notice.Reason, want)
 		}
 	}
 	if strings.Contains(notice.Reason, "judged again") {
 		t.Fatalf("after the merge of %s's own linked #43 onto %s the architect's notice = %q, want no word of a linked pull request that is not the task's own",
 			child, base, notice.Reason)
+	}
+	if writes := statusWrites(t, pool, child); len(writes) != 1 || writes[0].Kind != record.CloseStatusRow || writes[0].Status != record.DoneStatus {
+		t.Fatalf("Dispatch writes after the own linked merge = %+v, want one close", writes)
 	}
 }
 

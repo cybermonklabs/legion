@@ -239,10 +239,13 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   A merged answer ends that reader without a head follow, mergeability fact or review read.
   The merge-queue read and the read of linked pull requests also record merges.
   The task's start and handoff reads still apply no close without merging; that close needs its webhook.
-  A merge into a non-default branch that the daemon records as the head of another Legion
-  issue's pull request in the same project and repository closes nothing and tells the
-  architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
-  any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
+  A merge into a non-default branch recorded as the head of another Legion issue's pull request in the same project and repository tells the architect above a child, or the root's own architect, `pr-merged-into-base`.
+  If the final task's own pull request merged into its parent's branch and the child awaits that merge, the daemon writes `done` through its normal close path.
+  A hold from merging counts; earlier phases, a hold for children, a non-parent base, linked pull requests holding the close and an open next change do not.
+  The notice says what closed or why the issue stayed open.
+  The close keeps the child's retro and production-check handling and lets the parent's next admission pass rejudge `awaiting_children` without waiting for the parent branch to merge.
+  A root still needs a person's close.
+  A merge into any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
   beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
   `pr-merged` if the issue is not yet waiting on the merge, or `pr-holds-close` for each pull

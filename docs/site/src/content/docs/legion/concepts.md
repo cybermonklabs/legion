@@ -823,15 +823,22 @@ When a merge fails, the decision is the merger's, on GitHub's own answer: wait f
 waits for, merge again at the head it re-reads, or tell the architect what no worker can do — a
 repository setting or an App permission only a person can change.
 
-On a repository that deletes a merged branch, GitHub points a pull request whose base is another
-Legion issue's branch at the default branch by itself when the base merges. A merge into such a
-base, by a person or by a merger, closes nothing and moves no phase:
-the daemon records the merge and tells the architect that owns the issue (the architect above a
-child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
-and the base. The issue then ends by that architect's `done` on a child, or by a person's close on
-a root, without waiting for the base to merge; the production check, where the project runs one,
-waits for the merge that carries the change to the default branch or to a branch not recorded for
-another issue's pull request.
+On a repository that deletes a merged branch, GitHub points a pull request whose base is another Legion issue's branch at the default branch by itself when the base merges.
+A merge into a non-default branch recorded as the head of another issue's pull request, in the same project and repository, gets a `pr-merged-into-base` notice.
+The notice reaches the architect above a child, or a root's own architect.
+When the final task's own pull request merges into its parent's branch and the child awaits that merge, the daemon closes the child with `done`.
+A hold from merging counts as awaiting the merge; a hold for children does not.
+The close follows the same route as an owning architect's `done`: it ends the child's phase work, keeps an owed or open retro, and keeps the production-check worker where that check still needs it.
+The done write records a reason naming the merge and uses the daemon's existing retried, sequence-fenced status-write path.
+The notice says what the daemon did, so the architect does not need to close that child again.
+The parent's next admission pass rejudges `awaiting_children` once this child leaves the workflow; it does not wait for the parent branch to merge.
+
+The daemon leaves the issue open when this is not the final task's own pull request, the child has not reached merging or is held for its children, the base is not its parent's branch, linked pull requests still hold the close, or a next change is open.
+The notice explains why.
+The architect decides the remaining work; an open next change still closes on its checks or a person's decision, not the architect's `done`.
+A root still needs a person's close, and an issue already out of the workflow is not closed again.
+No stacked merge writes the issue's own merge snapshot.
+The production check, where the project runs one, uses a later merge that carries the change to the default branch or to a branch not recorded for another issue's pull request, and waits for that merge if it has not happened yet.
 
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
@@ -1218,10 +1225,9 @@ daemon refuses a backward move of a closed issue. A requirement that the retro f
 the architect of the tree's root, which puts it to you as one decision. A requirement that another
 open child of the same parent carries is pending and goes to no one. If the issue is still open but
 its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
-which starts the issue's next change. A pull request that merged into another issue's branch is the
-exception: that issue stays in `merging` until you, or for a child its architect, end it with
-`done`, so its retro sends an unmet requirement to the architect of the tree's root, as after a
-close.
+which starts the issue's next change.
+A pull request that merged into another issue's branch is the exception: the daemon closes an eligible child merged into its parent's branch as described above, while any issue left open still needs its remaining work or an owner's decision.
+Its retro sends an unmet requirement to the architect of the tree's root, as after a close, rather than opening a next change on that stacked merge.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
 starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays

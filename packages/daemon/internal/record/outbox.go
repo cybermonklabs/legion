@@ -4879,12 +4879,14 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 //
 // `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
 // into a non-default branch recorded as the head of another issue's pull request
-// in the same project and repository. The merge of the issue's own pull request closes no issue
-// and moves no phase; the merge of a pull request the issue links holds its close no longer, so
-// the close is judged again (dispatch://INFRA-5910 D4). The notice tells the architect
-// above a child, or a root's own architect, what the merge means for the issue and its production
-// check. Earlier releases decode outbox payloads strictly and refuse this kind, so the way back
-// of migration 20261130100000 deletes its unsent rows before rollback.
+// in the same project and repository. The daemon closes a child at the merge of its final task's
+// own pull request into its parent's branch once it awaits that merge and no linked pull request
+// holds its close; the child's checks still close an open next change. The notice tells the
+// architect above the child what the daemon did, or leaves the decision to it where those
+// conditions do not hold. A root's own architect is told without a close. A linked pull request's
+// merge holds the issue's close no longer, so the close is judged again. The notice also names the
+// production-check path. Earlier releases decode outbox payloads strictly and refuse this kind,
+// so the way back of migration 20261130100000 deletes its unsent rows before rollback.
 //
 // `workspace-kept` (WorkspaceKeptNotice) is a pod no role runs in that the daemon keeps for its
 // disk, or a pod an update round kept for its disk; `workspace-taken` (WorkspaceTakenNotice) is a

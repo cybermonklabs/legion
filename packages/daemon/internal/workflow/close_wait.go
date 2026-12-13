@@ -1572,8 +1572,8 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // before this one wrote reaches where its known merged_at is before the run's start; main's rule
 // decides there (D10), so an architect's done on such a child is set back as on main. A row whose
 // merge was recorded as one into another issue's branch (record.PullRequest.MergedIntoIssueBase)
-// is no merge of the issue: it moved no phase, and its architect ends the issue with done
-// (otherIssueBaseReason). It is the one statement of the rule for a child's architect's done
+// proves no merge of the issue for this door: its close is the stacked-child close or its
+// architect's decision (otherIssueBaseReason). It is the one statement of the rule for a child's architect's done
 // (closesByChecks) and a root's close_root (closeRootRefusal, which closeRoot and the route's
 // CloseRootRefusal both call).
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {

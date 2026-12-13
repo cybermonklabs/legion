@@ -532,7 +532,15 @@ func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1})
 	}
 
-	refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+	message := refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+	for _, command := range []string{
+		`jj -R "$LEGION_WORKSPACE" new @- -m 'LEGION-208: the root of its children; no code of its own'`,
+		"`jj -R \"$LEGION_WORKSPACE\" new`",
+	} {
+		if !strings.Contains(message, command) {
+			t.Fatalf("no-pull-request refusal = %q, want the remedy command %q", message, command)
+		}
+	}
 	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {
 		t.Fatalf("after the refusal LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with neither", at, row, pr)
 	}
@@ -738,9 +746,14 @@ func TestHandoffCompleteNamesTheClosedPullRequestTheRecordHolds(t *testing.T) {
 	written := implementer.writeHandoff("implement", 1)
 
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1}), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
-	want := "no open pull request on acme/widgets legion/LEGION-208; nothing was recorded. Open the pull request and complete again. pull request #42 is closed; your architect was told and decides this issue's phase."
-	if message != want {
-		t.Fatalf("refusal = %q, want %q", message, want)
+	for _, want := range []string{
+		"no open pull request on acme/widgets legion/LEGION-208",
+		`jj -R "$LEGION_WORKSPACE" new @- -m 'LEGION-208: the root of its children; no code of its own'`,
+		"pull request #42 is closed; your architect was told and decides this issue's phase.",
+	} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("refusal = %q, want it to contain %q", message, want)
+		}
 	}
 	at, row, pr := handoffRecord(t, h, "LEGION-208")
 	if at != phase.Implementing || row != nil || !reflect.DeepEqual(pr, before) {

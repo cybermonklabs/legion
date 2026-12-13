@@ -625,15 +625,17 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 // (transition, through startMove). So is a merge while a parent is held from merging for its
 // children, which awaits no merge (awaitsMerge): the release of that hold moves it into merging,
 // which takes the merge (StartHeldRetro, through startMove). A merge into the branch of another
-// issue's pull request (OtherIssueBase) is no merge of the issue: it records the pull request
-// merged with that decision (record.PullRequest.MergedIntoIssueBase), writes no merge snapshot,
-// and tells the owning architect once (otherIssueBaseReason). The merge there of a pull request the
+// issue's pull request (OtherIssueBase) writes no merge snapshot. Its recorded decision
+// (record.PullRequest.MergedIntoIssueBase) keeps later reads from taking it as the issue's merge.
+// A child awaiting its final task's merge into its parent's branch closes through leave, as an
+// owning architect's done would, unless its checks or linked pull requests still hold it.
+// The owning architect is told what happened once (otherIssueBaseReason). The merge there of a pull request the
 // issue links holds the issue's close no longer, as every merge of a linked pull request does
 // (dispatch://INFRA-5910 D4): the review round is asked again (reaskRound) and the wait of the
 // issue's merge is judged again (judgeMergeWait), and it opens no production check of its own,
-// since its change reaches the default branch only through the merge of that branch. Any other
-// merge there takes no merge, here or at a later move into merging (mergeClosesAtMove), moves no
-// phase and settles no review round. A task's own pull request that the issue also links is the
+// since its change reaches the default branch only through the merge of that branch. A merge
+// left to the architect takes no merge here or at a later move into merging
+// (mergeClosesAtMove), moves no phase and settles no review round. A task's own pull request that the issue also links is the
 // task's own (D2), so its merge is read as the task's merge with no link: merged there, it is a
 // stacked merge, and the architect is told how the issue leaves the workflow, as for the same
 // merge with no link. A merge of another pull request of the issue's set is mergedNotOwn's. In
@@ -758,9 +760,26 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 				return intake.Result{}, err
 			}
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.PRMergedIntoBaseNotice, Role: claim.RoleArchitect,
-			Reason: otherIssueBaseReason(*issue, pr, path, e.checkRole() != "")}); err != nil {
+		held, err := e.stackedChildCloseHold(ctx, tx, s, base, own)
+		if err != nil {
 			return intake.Result{}, err
+		}
+		closed := ""
+		if held == "" {
+			closed = fmt.Sprintf("Legion closed %s with done: its pull request %s merged at %s into `%s`, the branch of its parent %s's pull request.",
+				issue.Key, prName(pr.Repo, pr.Number), pr.MergeSHA, pr.Base, base.Issue)
+		}
+		reason := otherIssueBaseReason(*issue, pr, path, e.checkRole() != "", closed)
+		if held != "" && record.InWorkflow(*issue) && !claim.IsTreeRoot(issue.Key, issue.Tree) && !pr.Linked {
+			reason += " Legion left the child open because " + held + "."
+		}
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.PRMergedIntoBaseNotice, Role: claim.RoleArchitect, Reason: reason}); err != nil {
+			return intake.Result{}, err
+		}
+		if held == "" {
+			if err := e.closeStackedChild(ctx, tx, issue.Key, closed); err != nil {
+				return intake.Result{}, err
+			}
 		}
 		if pr.Linked {
 			if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
@@ -1033,13 +1052,55 @@ func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.Pu
 	return nil
 }
 
+// Only the task that merges can finish the child's work. Earlier steps and a hold for children
+// still need their normal decisions; a hold from merging can end at the merge (awaitsMerge).
+// A next change must keep its failed checks and defects open, as for an architect's done.
+func (e *Engine) stackedChildCloseHold(ctx context.Context, tx pgx.Tx, s TaskScope, base *record.PullRequest, own bool) (string, error) {
+	issue := s.issue
+	switch {
+	case !record.InWorkflow(issue):
+		return "the issue already left the workflow", nil
+	case claim.IsTreeRoot(issue.Key, issue.Tree):
+		return "a person closes a tree root", nil
+	case !own || !s.walk.Merges:
+		return "this is not the final task's own pull request", nil
+	case issue.Parent == nil || base.Issue != *issue.Parent:
+		return "the merge is not into its parent's branch", nil
+	case !awaitsMerge(issue):
+		return "its remaining phases or its hold for children still need to finish", nil
+	}
+	if byChecks, err := e.closesByChecks(ctx, tx, issue); err != nil || byChecks {
+		return "its current run closes by its checks or a person", err
+	}
+	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
+	if err != nil || len(holds) > 0 {
+		return "linked pull requests still hold its close", err
+	}
+	return "", nil
+}
+
+// This must use leave, as the owning architect's done does, so the retro, production-check wait
+// and claims receive the same close. Older status rows stay ordered before this close row:
+// dropping them could leave Dispatch short of the status this write observes.
+func (e *Engine) closeStackedChild(ctx context.Context, tx pgx.Tx, key, reason string) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, record.CloseStatusWrite(record.DoneStatus, issue.Status, reason, issue.Generation)); err != nil {
+		return err
+	}
+	issue.Status = record.DoneStatus
+	return e.leave(ctx, tx, *issue, record.DoneStatus, "Legion (at its merge into its parent's branch)")
+}
+
 // otherIssueBaseReason tells the architect what the merge means for the default branch and
 // how the issue leaves the workflow. A child's departure does not depend on the base merging. The
 // merge of a pull request the issue links that is not the task's own (merged reads the task's own
 // as not linked), in an issue not done yet, holds its close no longer and has the close judged
 // again (merged), so its words say that instead: the change reaches the default branch only
 // through the base's merge, and this merge opens no production check of its own.
-func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stackedCheckPath, checksProduction bool) string {
+func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stackedCheckPath, checksProduction bool, closed string) string {
 	if pr.Linked && issue.Phase != phase.Done {
 		reason := fmt.Sprintf("Pull request %s, which %s links, merged into `%s`. The merge of a linked pull request holds the issue's close no longer, so the close of %s is judged again. The change reaches the default branch only through the merge of `%s`, directly or through later base merges.",
 			prName(pr.Repo, pr.Number), issue.Key, pr.Base, issue.Key, pr.Base)
@@ -1048,7 +1109,10 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 		}
 		return reason
 	}
-	reason := fmt.Sprintf("Pull request #%d merged into `%s`. This merge closes nothing and moves no phase.", pr.Number, pr.Base)
+	reason := closed
+	if reason == "" {
+		reason = fmt.Sprintf("Pull request #%d merged into `%s`. This merge closes nothing and moves no phase.", pr.Number, pr.Base)
+	}
 	reason += stackedBaseMergeClause(issue.DefaultBranch, pr.Base)
 	if issue.Phase == phase.Done {
 		return reason + " The issue was already done before this merge. Do not write its status."
@@ -1056,6 +1120,12 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 	reason += stackedDefaultBranchClause(issue.DefaultBranch, path, checksProduction)
 	if checksProduction {
 		reason += stackedCheckClause(issue.DefaultBranch, path)
+	}
+	if closed != "" {
+		return reason
+	}
+	if record.OnNextChange(issue) || issue.Phase == phase.Verifying {
+		return reason + " Its current run closes by its checks or a person. Do not write done to end it."
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return reason + " " + endRootWords

@@ -128,11 +128,6 @@ func TestRigDaemon(t *testing.T) {
 			token, first.session, taken.session, spawned.Spec.Generation)
 	})
 
-	// The stacked merge: in merging, ACME-1's pull request merges into the branch of its parent
-	// ACME-0's open pull request (newStackedRigDaemon), which is no merge of ACME-1. The store
-	// records the pull request merged with that decision and holds no merge snapshot of ACME-1,
-	// which stays in merging with no Dispatch status written. An architect is told once, through a
-	// redelivery of the merge and a restart.
 	t.Run("the stacked merge", func(t *testing.T) {
 		t.Parallel()
 		r := newStackedRigDaemon(t)
@@ -141,9 +136,9 @@ func TestRigDaemon(t *testing.T) {
 		recordOutboxWrites(t, r.st.Pool())
 
 		commit := r.merge()
-		r.wantPhaseAfter("the stacked merge", phase.Merging)
-		if got := outboxWrites(t, r.st.Pool(), r.key, record.OutboxKindDispatchStatus); got != 0 {
-			t.Fatalf("the stacked merge wrote %d Dispatch status rows for %s, want none", got, r.key)
+		r.wantPhaseAfter("the stacked merge", phase.Done)
+		if got := outboxWrites(t, r.st.Pool(), r.key, record.OutboxKindDispatchStatus); got != 1 {
+			t.Fatalf("the stacked merge wrote %d Dispatch status rows for %s, want its done", got, r.key)
 		}
 		r.wantStackedMerge(commit)
 		r.wantStackedMergeNotice()
@@ -153,7 +148,7 @@ func TestRigDaemon(t *testing.T) {
 		r.wantStackedMergeNotice()
 
 		r.restart()
-		r.wantPhaseAfter("the boot sweep", phase.Merging)
+		r.wantPhaseAfter("the boot sweep", phase.Done)
 		r.wantStackedMerge(commit)
 		r.wantStackedMergeNotice()
 	})

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The daemon closes a child when its final task's own pull request merges into its parent's recorded branch while the child awaits that merge.
+  The close uses the normal retried Dispatch status write with a reason naming the merge, and keeps the child's retro and production-check handling.
+  The architect still gets pr-merged-into-base, saying what the daemon did or why it left the issue open.
+  HANDOFF_NO_PULL_REQUEST now gives the issue-keyed empty-commit commands for a root whose code all merges through its children, so its branch can open a pull request.
+time: 2026-12-13T02:45:35Z
+custom:
+  Issue: INFRA-6331
