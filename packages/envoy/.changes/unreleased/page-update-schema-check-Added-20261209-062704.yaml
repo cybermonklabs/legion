@@ -15,7 +15,10 @@ body: |-
   it in `doc_refused_clients` removes that client's structs from the refused clock on from every
   stored update, checkpoint and snapshot of the document, stores none of them again, and logs it
   once. Migration `20261209061329` adds both tables; the release before this one neither reads
-  nor writes them.
+  nor writes them. Migration `20261213085137` adds `doc_updates.held_back`, whether a stored row
+  holds such a part, so a catch-up reads the markers only when a row it reads may hold one. A row
+  the release before this one stores has no value, which reads as unknown, and a trigger clears
+  the value of every row whose bytes an update rewrites, as that release's compaction does.
 
   A page whose update is refused stops editing while one browser-store transaction removes the
   refused edit and its dependents. It keeps independent edits, reads the document again, and
