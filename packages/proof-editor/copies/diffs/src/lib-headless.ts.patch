@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib-headless.ts
 +++ b/src/lib-headless.ts
-@@ -13,155 +13,475 @@
+@@ -13,155 +13,483 @@
   * `createProofEditor`'s own shape.
   */
  
@@ -45,6 +45,7 @@
 +import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 +import { applyEngineReadOptions, type EngineReadOptions } from "./engine-read-options.js";
 +import { hardBreakHandlers } from "./hard-break-before-html.js";
++import { imageAltWriter } from "./image-alt.js";
 +import { attentionHandlers } from "./inline-attention.js";
 +import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 +import { remarkPlainAddresses } from "./plain-addresses.js";
@@ -490,6 +491,7 @@
 +    syntaxOf(processorOf("space", "refuse", false), source);
 +
 +  const wrapHandlers = options.wrapHandlers ?? ((handlers: Record<string, Handle>) => handlers);
++  const imageAlts = imageAltWriter(readWriterSyntax);
 +
 +  // The list's extensions of the Markdown syntax and of how it is written, in its order, since the
 +  // writer writes what they read.
@@ -512,6 +514,9 @@
 +        ...hardBreakHandlers(readWriterSyntax),
 +        // An autolink's address is written without escapes (./autolink-address.ts).
 +        ...autolinkHandlers(readWriterSyntax),
++        // An image's alt text keeps the spelling the server before the one engine wrote, where the
++        // whole writing reads back the same (./image-alt.ts).
++        ...imageAlts.handlers,
 +        // Text and the delimiter-run marks, as the live editor writes them: a character beside a
 +        // run that would keep it from opening or closing is a character reference, and a line
 +        // ending beside it is as it is (./inline-attention.ts).
@@ -528,6 +533,9 @@
 +    // A letter outside the Basic Multilingual Plane beside a run is one character reference
 +    // (./whole-character-references.ts).
 +    .use(remarkWholeCharacterReferences)
++    // Which alt spelling each image's handler writes, chosen by reading the whole writing back
++    // (./image-alt.ts).
++    .use(imageAlts.remarkImageAlts)
 +    // Last, so each textblock it reads back is written as the whole writing writes it: plain text
 +    // that a GFM literal autolink would read as a link stays plain (./plain-addresses.ts).
 +    .use(remarkPlainAddresses, readWriterSyntax);
