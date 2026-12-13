@@ -10,11 +10,11 @@ import (
 
 // engineWriteJSON is the input the engine's writer takes for doc: Node.JSON's bytes for every
 // attribute the writer reads, appended into one buffer. The engine builds each node and mark from
-// its type's declared attributes alone, and main's Go writer read only those too, so an attribute a
-// node or mark carries outside them (an annotation a Yjs peer set, or a malformed value of a
-// declared attribute) is left out: such a value can be one no JSON holds, which Node.JSON refuses,
-// and would refuse the write of a document the writer can write. Where nothing is carried, the
-// bytes are Node.JSON's, so the engine's answer and any key made of those bytes are the same.
+// its type's declared attributes alone, so an attribute a node or mark carries outside them (an
+// annotation a Yjs peer set, or a malformed value of a declared attribute) is left out: such a
+// value can be one no JSON holds, which Node.JSON refuses, and would refuse the write of a document
+// the writer can write. Where nothing is carried, the bytes are Node.JSON's, so the engine's answer
+// and any key made of those bytes are the same.
 // Node.JSON builds a tree of attribute maps that encoding/json then walks by reflection; a string
 // or a number that encoding/json writes otherwise than as its plain spelling, and any attribute
 // value but a string, a number, a bool, null or a list of numbers, is handed to encoding/json

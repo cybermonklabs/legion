@@ -5,11 +5,11 @@ import "testing"
 // The browser's engine (micromark's code-fenced) takes up to as many columns from each line of
 // fenced code as the opening fence stands past its container's content, and a line ending right
 // after them leaves the line empty. So a whitespace-only line holding fewer columns past what its
-// containers ate than the fence's indentation is an empty line of the code, where goldmark keeps
-// what it holds. A line of as many columns or more keeps those past the fence's indentation, and
-// a fence at its container's content keeps the whole line. On a blank line a list item eats up to
-// its content's offset, a footnote definition eats nothing, and a quote eats its `>` and one
-// optional space. Each row is what the engine reads in its markdown (checkCodeAndSpread).
+// containers ate than the fence's indentation is an empty line of the code. A line of as many
+// columns or more keeps those past the fence's indentation, and a fence at its container's content
+// keeps the whole line. On a blank line a list item eats up to its content's offset, a footnote
+// definition eats nothing, and a quote eats its `>` and one optional space. Each row is what the
+// engine reads in its markdown (checkCodeAndSpread).
 func TestFencedCodeDropsAWhitespaceLineShortOfTheFenceIndent(t *testing.T) {
 	t.Parallel()
 	checkCodeAndSpread(t, []codeAndSpreadRow{
@@ -47,7 +47,7 @@ func TestFencedCodeDropsAWhitespaceLineShortOfTheFenceIndent(t *testing.T) {
 		{name: "fence at the quote's content", markdown: "> ~~~\n>  \n> x\n", codes: []string{" \nx"}},
 		{name: "fence at the item's content", markdown: "-   ~~~\n   \n    x\n", codes: []string{"\nx"}},
 		{name: "fence past a footnote definition's label", markdown: "x[^f]\n\n[^f]:   ~~~\n     \n      x\n", codes: []string{"     \n  x"}},
-		// Documents of sjawhar/legion#2403's generator that the engine read so and goldmark did not.
+		// Documents of sjawhar/legion#2403's generator.
 		{
 			name:     "g22-g4662-round6",
 			markdown: "Text[^f] and[^g].\n\n1. >\n   >\n   > x\n\n   > :::callout{}\n   > ~~~\n   code\n   > \n   > ***\n\n   > \n   > :::\n\n[^f]: 1. - >\n         >\n         \n       :::callout{}\n         ~~~\n         code\n    \n         \n         ***\n       \n  :::\n         \n         :::callout{kind=\"note\" title=\"T\"}\n\n         \n         :::\n    [^g]:\n        ===\n        1. 1. ***\n           \n    [^g]:>\n            >\n            > ***\n            > ***\n    > note\n            [^g]:```\n                code\n                ```\n            y\n            ===\n    \n\n    [^f]: [^f]: > ~~~\n        [^f]: > ~~~\n            > code\n            >     indented\n            \n        \n            \n        indented\n\n        :::callout{kind=\"note\" title=\"T\"}\n        - ~~~\n          code\n        > x\n        > ```\n        code\n        > ```\n        > \n        \n        :::\n        \n    \n\nafter\n",

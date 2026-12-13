@@ -96,16 +96,6 @@ func TestRendererVersionGoldenHoldsTheCorpus(t *testing.T) {
 		t.Fatalf("%s holds renderer version %d, want RendererVersion %d", path, golden.RendererVersion, RendererVersion)
 	}
 	renderings, tokens := corpusRenderingAndTokenHashes(t)
-	// Two reds live here, and each message names the one rule for both. A change that edits what
-	// pmdoc's writer or parser does takes a new RendererVersion, even where the same change adds or
-	// removes corpus documents: such a change can alter what this build writes of a stored
-	// document (a parser change does through inlineWithEscapes, which keeps a run's spelling only
-	// where the run reads back as written), and neither hash tells whether it did. What the writer
-	// and the parser do also depends on code outside pmdoc: goldmark, golang.org/x/text and the
-	// packages pmdoc's BUILD.bazel lists. So only a change that changes no code the writer or the
-	// parser runs, in pmdoc or in a package or module pmdoc builds with, and that in pmdoc edits
-	// only testdata/corpus and the testdata files written from it, takes the new hash with the
-	// version left where it stands. The hashes are written by hand from the numbers below.
 	const remedy = "if the change edits what pmdoc's writer or parser does, raise RendererVersion past %d and write the new hash, " +
 		"even where it also adds or removes corpus documents; if it changes no code that pmdoc's writer or parser runs, " +
 		"in pmdoc or in a package or module pmdoc builds with, and in pmdoc edits only testdata/corpus and the testdata " +

@@ -11,9 +11,6 @@ import (
 const decisionBlock = ":::ask{urgency=\"med\"}\n" +
 	"Which transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n:::"
 
-// cardInTheTree is where the parse's own tree holds the first ask block: the top-level block
-// WalkAskBlocks finds an `ask` in, which is what a caller reading a body the parse stood on reads
-// (itemblocks.Check). FindDecisionCard answers the same place, from the tree goldmark read.
 func cardInTheTree(t *testing.T, markdown string) (DecisionCard, bool) {
 	t.Helper()
 	doc, err := Parse(markdown)
@@ -30,10 +27,6 @@ func cardInTheTree(t *testing.T, markdown string) (DecisionCard, bool) {
 	return DecisionCard{}, false
 }
 
-// Over a body the parse reads, FindDecisionCard answers what the parse's own tree says: the first
-// top-level block holding an `ask`, by its place and its type, and no card where the tree holds no
-// `ask`. So the rule answers one body one way, whether it reads the Proof tree a parse that stood
-// left or the goldmark tree a refusal left behind.
 func TestFindDecisionCardAnswersWhatTheParsedTreeHolds(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown string }{
@@ -69,10 +62,6 @@ func TestFindDecisionCardAnswersWhatTheParsedTreeHolds(t *testing.T) {
 	}
 }
 
-// A body the parse refuses is read all the same: the refusal is a verdict on the tree goldmark
-// built, and the reader draws its card from that same tree, so the card is found whether the body
-// is refused for a block the schema holds nothing like, for nesting past a bound, for the elements
-// it makes or for the cells its tables would be padded with.
 func TestFindDecisionCardReadsABodyTheParseRefuses(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -132,12 +121,6 @@ func TestFindDecisionCardReadsABodyTheParseRefuses(t *testing.T) {
 	}
 }
 
-// An opening line the browser reader opens an `ask` container on is an ask block wherever it
-// stands, whatever this parser's own grammar makes of that line: the reader draws its card from
-// the container it opened, so the card is found for an opener carrying no attributes, one written
-// with four colons, one carrying a label, and each of them inside a quote, a list item or a
-// callout. The place the card is named at is the one the reader draws it at, since the rewrite
-// keeps every line of the body and the order they stand in.
 func TestFindDecisionCardReadsEveryOpenerTheReaderOpensAnAskOn(t *testing.T) {
 	t.Parallel()
 	const question = "Which transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n"
@@ -145,8 +128,7 @@ func TestFindDecisionCardReadsEveryOpenerTheReaderOpensAnAskOn(t *testing.T) {
 		name, markdown string
 		position       int
 		blockType      string
-		// parses marks an opener goldmark's grammar refused that the engine's parse reads: an
-		// unquoted attribute value.
+		// parses marks a body Parse accepts: an opener with an unquoted attribute value.
 		parses bool
 	}{
 		{

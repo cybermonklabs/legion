@@ -42,6 +42,9 @@ type WrittenReadBack struct {
 	// read-back's strict policy, each place a byte offset into Markdown. It is shared with every
 	// other reader of that read (sharedReads): a caller that would change it changes a copy.
 	Syntax *SyntaxNode
+	// Read is the positioned read of Markdown (VersionRead) from the same read, sharing Tree's
+	// nodes; neither may be changed by a consumer of the read-back.
+	Read *VersionRead
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -157,10 +160,15 @@ func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 }
 
 // readStored reads the exact text a write stores, using the stored-markdown parser, with the
-// syntax tree from the same read.
+// syntax tree and the positioned read from the same read.
 func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
-	back, syntax, err := ParseRenderingWithSyntax(markdown)
-	return WrittenReadBack{Markdown: markdown, Tree: back, Syntax: syntax}, renderedNesting(doc, err)
+	reading, err := readRenderingWithSyntax(markdown)
+	if err != nil {
+		return WrittenReadBack{Markdown: markdown}, renderedNesting(doc, err)
+	}
+	read := placeVersion(markdown, reading)
+	ensureBlockIDs(reading.doc, mintBlockID)
+	return WrittenReadBack{Markdown: markdown, Tree: reading.doc, Syntax: reading.syntax, Read: read}, nil
 }
 
 // NewMisread names how after, which a write made from before, reads back otherwise where before

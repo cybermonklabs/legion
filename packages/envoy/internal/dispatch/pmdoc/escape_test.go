@@ -171,12 +171,6 @@ func TestRenderEscapesBlockFormsInAListNestedInABlockquote(t *testing.T) {
 	}
 }
 
-// GFM reads a single tilde as strikethrough too, and refuses a delimiter run of three: text
-// `~a~` came back struck, and struck text ending or starting with a tilde lost its strike. Such a
-// paragraph writes its tildes as references; a paragraph whose tildes pair with nothing - "about
-// ~200ms" - and an ordinary strikethrough keep the bytes they have always had. Runs of different
-// lengths pair by goldmark's rules though not the browser editor's, so they are written as
-// references too, which both read back.
 func TestRenderKeepsTildesAsTheyWereWritten(t *testing.T) {
 	t.Parallel()
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
@@ -1070,10 +1064,8 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 		// sjawhar/legion#1464 wrote it.
 		"x[^f2]\n\n[^f2]: > - a\n    >\n    >   ```\n    >   \n    >   ```\n",
 		"- :::callout{#t1 kind=\"note\" title=\"T\"}\n  > ```\n  > \n  > ```\n  :::\n",
-		// An empty code block in a typed block in a spread list item, in a document holding no shape
-		// this parser reads only as the browser editor does: that line spreads the item for the
-		// browser editor, which is spread already, and goldmark's looseness reads it here, so it
-		// stays as the writer before sjawhar/legion#1464 wrote it.
+		// An empty code block in a typed block in a spread list item: that line spreads the item,
+		// which is spread already, so it stays as the writer before sjawhar/legion#1464 wrote it.
 		"- a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  \n  ```\n  :::\n",
 		"1. a\n\n   :::callout{#t1 kind=\"note\" title=\"T\"}\n   ```\n   \n   ```\n   :::\n2. b\n",
 		// No blank lines after an item that ends in a list in a quote, where that list is spread by
