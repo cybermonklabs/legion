@@ -16,7 +16,9 @@ import {
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
+  type ChangeEvent,
   type ComponentPropsWithoutRef,
+  type CompositionEvent,
   createContext,
   type ReactNode,
   type RefObject,
@@ -795,8 +797,35 @@ type ComposerBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Input>
  *  text changes or the window resizes, but not when a DOM write alone changes its width. The
  *  keyboard-up layout widens it that way (`use-keyboard-overlay.ts`), so a draft that wrapped in
  *  the narrower box would keep the taller height and take the thread's room. A width change
- *  renders this box again, and only it, which measures it. */
-function ComposerBox({ inputRef, ...props }: ComposerBoxProps): ReactNode {
+ *  renders this box again, and only it, which measures it.
+ *
+ *  The input draws the composer text the store last published, and the store publishes a
+ *  keystroke's text only when the render that the keystroke started commits. A render of this box
+ *  that joins that pass, such as the width change or a parent's render, would draw the text from
+ *  before the keystroke and move the caret to the end. So the box draws the reader's own edit
+ *  until the store publishes something else, or until the composer holds a text of its own. */
+function ComposerBox({
+  inputRef,
+  onChange,
+  onCompositionEnd,
+  ...props
+}: ComposerBoxProps): ReactNode {
+  const aui = useAui();
+  const composer = aui.composer.__internal_getRuntime?.();
+  if (composer === undefined) throw new Error("The composer has no runtime to read its text from.");
+  const live = useSyncExternalStore(composer.subscribe, () => composer.getState().text);
+  const published = useAuiState((state) => state.composer.text);
+  const editing = useAuiState((state) => state.composer.isEditing);
+  const [edit, setEdit] = useState<{ text: string; replaced: string } | null>(null);
+  const pending = edit !== null && editing && published === edit.replaced && live === edit.text;
+  if (edit !== null && !pending) setEdit(null);
+  const remember = (
+    event: ChangeEvent<HTMLTextAreaElement> | CompositionEvent<HTMLTextAreaElement>
+  ) => {
+    if (!event.defaultPrevented && aui.composer.getState().isEditing) {
+      setEdit({ text: event.currentTarget.value, replaced: published });
+    }
+  };
   const [, setWidth] = useState(0);
   useEffect(() => {
     const node = inputRef.current;
@@ -807,7 +836,21 @@ function ComposerBox({ inputRef, ...props }: ComposerBoxProps): ReactNode {
     observer.observe(node);
     return () => observer.disconnect();
   }, [inputRef]);
-  return <ComposerPrimitive.Input {...props} ref={inputRef} />;
+  return (
+    <ComposerPrimitive.Input
+      {...props}
+      {...(pending ? { value: edit.text } : {})}
+      onChange={(event) => {
+        onChange?.(event);
+        remember(event);
+      }}
+      onCompositionEnd={(event) => {
+        onCompositionEnd?.(event);
+        remember(event);
+      }}
+      ref={inputRef}
+    />
+  );
 }
 
 /**
