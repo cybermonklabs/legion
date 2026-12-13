@@ -69,8 +69,9 @@ function answerReads() {
   );
 }
 
-/** One task after the loader could have flushed. Used only to assert that a pause held a read,
- *  after its query is observed fetching. It is not a delay that decides when a fact must arrive. */
+/** One task after the loader could have flushed. Used only to assert that the loader sent nothing:
+ *  that a pause or a hold kept a read back after its query is observed fetching, or that a window
+ *  focus asked for no read. It is not a delay that decides when a fact must arrive. */
 async function afterLoaderTurn(): Promise<void> {
   await act(async () => {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -134,6 +135,50 @@ test("a page with no document opens its margin reads at mount", async () => {
   } finally {
     view.unmount();
     client.clear();
+    reads.mockRestore();
+  }
+});
+
+// A page that gathers its reads keeps each record it reads fresh by events
+// (`readTogetherOptions`), so a tab shown again past the app's staleness, with no event, sends no
+// read of several records again for the comments it draws, and each keeps what it drew.
+test("a tab shown again with no event sends no batched read again for the Conversation page's healthy comments", async () => {
+  const client = appClient();
+  const ids = ["conversation-first", "conversation-second", "conversation-third"];
+  const reads = answerReads();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/conversation">
+        <MarginReadTogether gathered>
+          {ids.map((id) => (
+            <Record id={id} key={id} />
+          ))}
+        </MarginReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() => {
+      for (const id of ids) expect(view.getByLabelText(id)).toHaveTextContent(id);
+    });
+    expect(reads.mock.calls).toEqual([
+      [
+        [
+          "/api/v1/comments/conversation-first",
+          "/api/v1/comments/conversation-second",
+          "/api/v1/comments/conversation-third",
+        ],
+      ],
+    ]);
+    const sent = reads.mock.calls.length;
+    await focusPastStaleness(client);
+    await afterLoaderTurn();
+    expect(reads.mock.calls.slice(sent)).toEqual([]);
+    for (const id of ids) expect(view.getByLabelText(id)).toHaveTextContent(id);
+  } finally {
+    view.unmount();
+    client.clear();
+    restoreWindowFocus();
     reads.mockRestore();
   }
 });
@@ -424,8 +469,9 @@ test("a question map whose read failed is read again on a window focus through t
   const body = within(view.container);
   try {
     await waitFor(() => expect(client.getQueryState(mapKey)?.status).toBe("error"));
-    expect(client.getQueryState(mapKey)?.error).toMatchObject({ status: 503 });
     expect(reads.mock.calls).toEqual([[[COMMENT_MAP_READ]]]);
+    expect(getReferenceQuestions).not.toHaveBeenCalled();
+    expect(client.getQueryState(mapKey)?.error).toMatchObject({ status: 503 });
     await waitFor(() => expect(view.container).toHaveTextContent("Holding on #q2."));
     expect(body.queryByRole("link")).toBeNull();
     const sent = reads.mock.calls.length;
@@ -579,14 +625,16 @@ test("a read made while a text's question map is out waits, and goes in one requ
     await afterLoaderTurn();
     expect(reads).toHaveBeenCalledTimes(1);
     answerTheMap();
-    await waitFor(() => expect(body.getByRole("link").textContent).toBe(Q2_ASK.question));
-    await waitFor(() =>
-      expect(view.getByLabelText(LATE_COMMENT).textContent).toBe("A late comment.")
-    );
+    await waitFor(() => expect(reads.mock.calls.length).toBeGreaterThan(1));
     expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
       [COMMENT_MAP_READ],
       [DOCUMENT_MAP_READ, LATE_READ, Q2_ASK_READ].sort(),
     ]);
+    await waitFor(() => expect(body.getByRole("link").textContent).toBe(Q2_ASK.question));
+    await waitFor(() =>
+      expect(view.getByLabelText(LATE_COMMENT).textContent).toBe("A late comment.")
+    );
+    expect(reads).toHaveBeenCalledTimes(2);
   } finally {
     view.unmount();
     client.clear();
@@ -661,13 +709,15 @@ test("a read made while a text's shortened id is out waits, and goes in one requ
         }),
       });
     });
+    await waitFor(() => expect(reads).toHaveBeenCalled());
+    expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+      [LATE_READ, SHORTENED_READ].sort(),
+    ]);
     await waitFor(() =>
       expect(client.getQueryState(["comment", SHORTENED_WHOLE])?.status).toBe("success")
     );
     await waitFor(() => expect(view.getByLabelText(LATE_COMMENT).textContent).toBe(LATE_COMMENT));
-    expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
-      [LATE_READ, SHORTENED_READ].sort(),
-    ]);
+    expect(reads).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     client.clear();
