@@ -578,6 +578,7 @@ const UNREACHED_HOST: NativeHost = {
   handle: async () => "applied",
   reportGap: async () => "applied",
   follows: async () => [],
+  waitsForNewerReader: () => {},
 };
 
 describe("the bounded dial at a native session's start", () => {

@@ -5,10 +5,13 @@ body: |-
   reads through catch-up, writes its position and presence, sends role receipts for the roles it
   holds, and hands each copy and gap to the host's `NativeHost`; a copy the host must never see,
   an agent-input copy the origin rule refuses (`agent_input_refused`) or one whose body holds no
-  envelope `EnvelopeSchema` takes (`envelope_refused`), is dead-lettered before its position
-  passes it, or refused to the role service for a held role. `prepareSend` refuses a body of no
-  bytes (`empty`) and one that holds no such envelope (`envelope`) before anything is reserved or
-  published, and stores a send in ENVOY_NOTIFICATIONS under one publication id, with a sender
+  envelope (`envelope_refused`: the format-first `decodeEnvelope` refuses it, or Go's
+  `Envelope.Validate` reads one of its text fields as blank), is dead-lettered before its position
+  passes it, or refused to the role service for a held role; a copy whose envelope names a newer
+  `format` waits for a newer reader with no receipt, dead letter or position move, counted and
+  reported once to `waitsForNewerReader`. `prepareSend` refuses a body of no bytes (`empty`) and
+  one that holds no such envelope or names a newer format (`envelope`) before anything is reserved
+  or published, and stores a send in ENVOY_NOTIFICATIONS under one publication id, with a sender
   reservation where the deployment sets a rate, whose empty budget answers the retryable
   `unavailable` with the reason `sender_rate_limited` and its wait and publishes nothing;
   `follow` and `unfollow` change a context's follow set, each one change under a change id every

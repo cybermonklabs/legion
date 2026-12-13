@@ -493,10 +493,14 @@ in delivery order, writes the context's position and presence keys (`PositionKee
 its frames released by the role's committed position, and each copy's receipt sent to the role
 service (`RoleReceipts`).
 A copy the host must never see reaches no host: an agent-input copy the origin rule refuses
-(`agent_input_refused`), and a copy whose body holds no envelope the contracts' `EnvelopeSchema`
-takes (`envelope_refused`), a one-line message whose `payload_summary` is only white space among
-them. Such a copy is dead-lettered through catch-up, and its position passes it only once the dead
-letter is durable; a held role's goes to the role service as a refusal receipt instead.
+(`agent_input_refused`), and a copy whose body holds no envelope (`envelope_refused`): one the
+contracts' format-first `decodeEnvelope` refuses, or one whose text field Go's
+`listenerwire.Envelope.Validate` reads as blank, a one-line message whose `payload_summary` is only
+white space among them. Such a copy is dead-lettered through catch-up, and its position passes it
+only once the dead letter is durable; a held role's goes to the role service as a refusal receipt
+instead. A copy whose envelope names a newer `format` waits for a newer reader: no receipt, no dead
+letter and no position move, with nothing after it handed over, counted once (`newerFormat`) and
+reported once to the host's `waitsForNewerReader`.
 `prepareSend(subject, body)` reads a send's body once and draws its
 publication id; each `publish()` of it stores one message in ENVOY_NOTIFICATIONS under that id,
 reserving through the sender budget first where the deployment sets a rate, and settling the
@@ -527,8 +531,8 @@ real period, and every wire fact it uses comes from `@legion/contracts`.
 A host hands `startNativeSession` a `NativeHost`: `handle(copy)` shows and records one copy
 through the host's durable record and answers `applied`, `already-applied` or `wait`;
 `reportGap(gap)` does the same for a gap, which names what the host reads again from Dispatch
-(`reload`); and `follows()` names the topics the context's first registration takes as its
-follow set. The rest of
+(`reload`); `waitsForNewerReader(copy)` is told of a copy that waits for a newer reader; and
+`follows()` names the topics the context's first registration takes as its follow set. The rest of
 `NativeSessionOptions` is the session id, the decoded token answer (`decodeTokenAnswer`), the
 connection's servers and credential, the clock, the periods, the random source, the live buffer's
 bound, the presence metadata, the handler of agent-stream control messages

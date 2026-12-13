@@ -172,13 +172,19 @@ const STREAM_MESSAGE_EXCEEDS_MAXIMUM = 10054;
  *  `InvalidArgumentError` before it sends anything (protocol.js `publish`). */
 const MAX_PAYLOAD_EXCEEDED = "'payload' max_payload size exceeded";
 
-/** The envelope `body` holds, or why no recipient could read it. */
+/** The envelope `body` holds, or why no recipient could read it. A body of a format newer than
+ *  this library reads is refused too: the library cannot check what it would publish. */
 function readBody(
   body: Uint8Array
 ): { readonly envelope: Envelope } | { readonly refusal: NativeBodyRefusal } {
   if (body.length === 0) return { refusal: { reason: "empty" } };
   const read = readEnvelope(body);
-  return "envelope" in read ? read : { refusal: { reason: "envelope", detail: read.not } };
+  if ("envelope" in read) return read;
+  const detail =
+    "newerFormat" in read
+      ? `the body names envelope format ${read.newerFormat}, newer than this library reads`
+      : read.not;
+  return { refusal: { reason: "envelope", detail } };
 }
 
 /** A refusal nats.js made before sending: too large where it names the max payload. */

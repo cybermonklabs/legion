@@ -1,6 +1,12 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { HandleOutcome, NativeCopy, NativeGapReport, NativeHost } from "../../src/native/host";
+import type {
+  HandleOutcome,
+  NativeCopy,
+  NativeGapReport,
+  NativeHost,
+  NativeNewerFormatCopy,
+} from "../../src/native/host";
 
 /**
  * A host for the native library's tests: a `NativeHost` whose durable record is a file in a
@@ -44,7 +50,14 @@ const HOST_RETENTION_BASE_MS = 72 * 60 * 60 * 1000;
 
 /** One step of the host, in the order it took them. */
 export interface HostEvent {
-  readonly step: "called" | "effect" | "recorded" | "answered" | "crashed" | "pruned";
+  readonly step:
+    | "called"
+    | "effect"
+    | "recorded"
+    | "answered"
+    | "crashed"
+    | "pruned"
+    | "waits_for_newer_reader";
   readonly item: "copy" | "gap";
   readonly session: string;
   /** A copy's publication digest, or a gap's key ({@link gapKey}). */
@@ -55,6 +68,8 @@ export interface HostEvent {
   readonly replay?: boolean;
   readonly outcome?: HandleOutcome;
   readonly point?: HostCrashPoint;
+  /** The newer envelope format a copy that waits for a newer reader names. */
+  readonly format?: number;
 }
 
 /** The durable record: for each session, its handled copies and its reported gaps, each with the
@@ -221,6 +236,14 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
     retentionMs,
     handle: (copy: NativeCopy) => apply("copy", copy.session, copy.publicationDigest, copy.replay),
     reportGap: (gap: NativeGapReport) => apply("gap", gap.session, gapKey(gap), undefined),
+    waitsForNewerReader: (copy: NativeNewerFormatCopy) =>
+      event({
+        item: "copy",
+        session: copy.session,
+        key: copy.publicationDigest,
+        step: "waits_for_newer_reader",
+        format: copy.format,
+      }),
     follows: async () => [...follows],
     events: () =>
       readOr(eventsFile, "")

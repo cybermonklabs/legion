@@ -109,6 +109,7 @@ function recording(host: HostStandIn): { readonly host: NativeHost; readonly log
         return answer;
       },
       follows: () => host.follows(),
+      waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
     },
   };
 }

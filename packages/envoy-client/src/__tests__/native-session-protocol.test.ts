@@ -38,7 +38,9 @@ import {
   copyHeaders,
   envelopeBody,
   fence,
+  observe,
   PROJECT,
+  positionWhen,
   readPosition,
   requestsAnswered,
   START_MS,
@@ -75,6 +77,8 @@ const INPUT = sessionUser("sess-protocol-input");
 const ROLE_INPUT = sessionUser("sess-protocol-role-input");
 const ENVELOPE = sessionUser("sess-protocol-envelope");
 const ROLE_ENVELOPE = sessionUser("sess-protocol-role-envelope");
+const FORMATS = sessionUser("sess-protocol-formats");
+const ROLE_FORMAT = sessionUser("sess-protocol-role-format");
 const RETIRED = sessionUser("sess-protocol-retired");
 const UNKNOWN = sessionUser("sess-protocol-unknown");
 const PENDING = sessionUser("sess-protocol-pending");
@@ -106,6 +110,7 @@ function recording(host: HostStandIn): {
       },
       reportGap: (gap) => host.reportGap(gap),
       follows: () => host.follows(),
+      waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
     },
   };
 }
@@ -122,6 +127,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       ROLE_INPUT,
       ENVELOPE,
       ROLE_ENVELOPE,
+      FORMATS,
+      ROLE_FORMAT,
       RETIRED,
       UNKNOWN,
       PENDING,
@@ -221,6 +228,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       },
       reportGap: (gap) => stand.reportGap(gap),
       follows: () => stand.follows(),
+      waitsForNewerReader: (copy) => stand.waitsForNewerReader(copy),
     };
     const session = await startSession({
       cluster,
@@ -789,6 +797,130 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     expect(stand_.position).toBe(ordinary.sequence);
     expect(catchup.requestsOf("deadletter", ROLE_ENVELOPE)).toEqual([]);
     expect(session.counters().envelopeRefused).toBe(1);
+  });
+
+  test("format cases: a copy with no format field and one of format 1 reach the host, one of format 1 that does not parse is dead-lettered before the position passes it, and one of format 2 waits for a newer reader with no dead letter and no position move, counted and reported to the host once, with the copy after it waiting too", async () => {
+    const stand = hostStandIn({ directory: hostDirectory() });
+    const recorder = recording(stand);
+    const topic = agentSubject(PROJECT, FORMATS.sid);
+    const encoder = new TextEncoder();
+    const formatOne = JSON.parse(new TextDecoder().decode(copyEnvelope(topic, "format one")));
+    const absent = await storeCopy(cluster, harness, FORMATS, { label: "no format field" });
+    const one = await storeCopy(cluster, harness, FORMATS, {
+      label: "format one",
+      envelope: encoder.encode(JSON.stringify({ format: 1, ...formatOne })),
+    });
+    const broken = await storeCopy(cluster, harness, FORMATS, {
+      label: "format one broken",
+      envelope: encoder.encode(JSON.stringify({ format: 1, topic, payload_summary: "no event" })),
+    });
+    const newer = await storeCopy(cluster, harness, FORMATS, {
+      label: "format two",
+      envelope: encoder.encode(JSON.stringify({ format: 2, summary: { text: "a new shape" } })),
+    });
+    await storeCopy(cluster, harness, FORMATS, { label: "behind the format-two copy" });
+    const seen = await observe(cluster, open, FORMATS);
+    const controls: AgentStreamControl[] = [];
+    // The fence below goes through the server where the session confirmed its subscriptions.
+    const session = await startSession({
+      cluster,
+      user: FORMATS,
+      clock: drivenClock(START_MS),
+      host: recorder.host,
+      periods,
+      controls,
+      servers: [serverOf(harness)],
+    });
+    sessions.push(session);
+    const waits = () => stand.events().filter((event) => event.step === "waits_for_newer_reader");
+    await until("the format-two copy reported", () => waits().length > 0);
+    await positionWhen(
+      harness,
+      FORMATS,
+      "the broken copy's refused write",
+      (position) => position.mailbox_seq === broken.seq
+    );
+    const later = await storeCopy(cluster, harness, FORMATS, { label: "later" });
+    await until("the later copy on the live subject", () => seen.length > 0);
+    await fence(harness, FORMATS.sid, controls);
+    expect(waits()).toEqual([
+      expect.objectContaining({ session: FORMATS.sid, key: newer.digest, format: 2 }),
+    ]);
+    expect(shown(stand, FORMATS.sid)).toEqual([absent.digest, one.digest]);
+    expect(recorder.copies.map((copy) => copy.publicationDigest)).not.toContain(later.digest);
+    expect(catchup.requestsOf("deadletter", FORMATS).map((record) => record.request)).toEqual([
+      {
+        request_id: expect.any(String),
+        mailbox_seq: broken.seq,
+        reason: "envelope_refused",
+        detail: expect.stringContaining("event_id"),
+      },
+    ]);
+    expect(await readPosition(harness, FORMATS)).toMatchObject({
+      position: { mailbox_seq: broken.seq, outcome: "refused" },
+    });
+    expect(session.counters()).toMatchObject({ newerFormat: 1, envelopeRefused: 1 });
+  });
+
+  test("a held role's copy of format 2 waits for a newer reader: no host callback, no receipt, no dead letter, reported to the host once, and the role copy after it waits too", async () => {
+    const stand = hostStandIn({ directory: hostDirectory() });
+    const recorder = recording(stand);
+    const stand_ = roles as RoleStandIn;
+    stand_.setLease({
+      kind: "held",
+      sid: ROLE_FORMAT.sid,
+      ctx: ROLE_FORMAT.ctx,
+      generation: 1n,
+      epoch: 1n,
+    });
+    const controls: AgentStreamControl[] = [];
+    const session = await startSession({
+      cluster,
+      user: ROLE_FORMAT,
+      clock: drivenClock(START_MS),
+      host: recorder.host,
+      periods,
+      controls,
+      servers: [serverOf(harness)],
+      roleReads: rolePlaceholderReads(ROLE_FORMAT.sid, [stand_]),
+    });
+    sessions.push(session);
+    await until(
+      "the context's first read",
+      () => catchup.requestsOf("catchup", ROLE_FORMAT).length > 0
+    );
+    const topic = roleSubject(PROJECT, ROLE);
+    const newer = await stand_.storeCopy({
+      originSubject: topic,
+      sender: "sender-session",
+      publicationId: randomId128(),
+      originProject: PROJECT,
+      envelope: new TextEncoder().encode(JSON.stringify({ format: 2, text: "a new shape" })),
+    });
+    const ordinary = await stand_.storeCopy({
+      originSubject: topic,
+      sender: "sender-session",
+      publicationId: randomId128(),
+      originProject: PROJECT,
+      envelope: copyEnvelope(topic, "role mail"),
+    });
+    stand_.setPosition(newer.predecessor);
+    const before = stand_.receipts.length;
+    session.holdRole({
+      project: PROJECT,
+      role: ROLE,
+      pair: { holder_generation: 1n, holder_epoch: 1n },
+    });
+    await stand_.sendFrame(newer.sequence);
+    await stand_.sendFrame(ordinary.sequence);
+    const waits = () => stand.events().filter((event) => event.step === "waits_for_newer_reader");
+    await until("the format-two role copy reported", () => waits().length > 0);
+    await fence(harness, ROLE_FORMAT.sid, controls);
+    expect(waits()).toEqual([expect.objectContaining({ session: ROLE_FORMAT.sid, format: 2 })]);
+    expect(recorder.copies).toEqual([]);
+    expect(stand_.receipts.slice(before)).toEqual([]);
+    expect(catchup.requestsOf("deadletter", ROLE_FORMAT)).toEqual([]);
+    expect(session.counters()).toMatchObject({ newerFormat: 1, envelopeRefused: 0 });
   });
 
   test("a tail check answering retired or unknown registers the context again with the follow set its first registration took from the host, a new change under a change id of its own, and reports one gap of each kind", async () => {

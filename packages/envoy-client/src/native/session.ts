@@ -136,10 +136,11 @@ import { wireText } from "./wire-text";
  *    outstanding.
  * 7. Hand each accepted frame to the host in delivery order, one at a time: a copy with its
  *    verified origin, after which its position is written; a copy the host must never see, an
- *    agent-input copy the origin rule refuses or one whose body holds no envelope `EnvelopeSchema`
+ *    agent-input copy the origin rule refuses or one whose body holds no envelope `readEnvelope`
  *    takes (`envelope_refused`), is dead-lettered through catch-up and its position written as
- *    `refused` only once the dead letter is durable; a gap with its report; a replay with no
- *    position move. A marker
+ *    `refused` only once the dead letter is durable; a copy whose envelope names a newer format
+ *    waits for a newer reader, counted and reported to the host once, with nothing after it
+ *    handed over; a gap with its report; a replay with no position move. A marker
  *    of the context's own mailbox carries nothing for the host: no host call, and its position
  *    passes it as `accounted`. Once every frame a read brought is handled, a read that accounted
  *    for the mailbox through its tail moves the position as `accounted`: a merged read that
@@ -221,8 +222,11 @@ export interface NativeSessionCounters {
   readonly control: Readonly<Record<AgentStreamControlDropReason, number>>;
   /** The agent-input copies refused, by case. */
   readonly refused: Readonly<Record<AgentInputRefusalCase, number>>;
-  /** The copies refused because their body holds no envelope `EnvelopeSchema` takes. */
+  /** The copies refused because their body holds no envelope `readEnvelope` takes. */
   readonly envelopeRefused: number;
+  /** The copies that wait for a newer reader because their envelope names a newer format, each
+   *  counted once. */
+  readonly newerFormat: number;
   /** Dead letters the catch-up service answered `copy_not_found`: the copy was gone. */
   readonly deadLettersNotFound: number;
   /** The role adapter's drops. */
@@ -349,8 +353,9 @@ interface Attempt {
   answer?: CatchupFramesResult;
 }
 
-/** What `handle` made of one item: done, or wait for the host. */
-type Handled = "done" | "wait";
+/** What `handle` made of one item: done, wait for the host, or park behind a copy only a newer
+ *  reader can read, which no retry of this reader moves. */
+type Handled = "done" | "wait" | "parked";
 
 /** A header block as the contracts read one: each name with each value, in order. The native
  *  rig reads its frames' headers so too. */
@@ -461,6 +466,9 @@ class Session implements NativeSession {
   private readonly controlDrops = zeroCounts(AGENT_STREAM_CONTROL_DROP_REASONS);
   private readonly refusedCases = zeroCounts(AGENT_INPUT_REFUSAL_CASES);
   private envelopeRefused = 0;
+  private newerFormat = 0;
+  /** The copy the queue is parked behind, which the host was told waits for a newer reader. */
+  private parkedBehind: string | undefined;
   private deadLettersNotFound = 0;
   private presenceFailures = 0;
   /** The presence each put writes, made once at the start (`presenceEntry`). */
@@ -496,6 +504,7 @@ class Session implements NativeSession {
       control: { ...this.controlDrops },
       refused: { ...this.refusedCases },
       envelopeRefused: this.envelopeRefused,
+      newerFormat: this.newerFormat,
       deadLettersNotFound: this.deadLettersNotFound,
       roles: this.roles.counters(),
       receipts: this.receipts?.counters() ?? zeroCounts(ROLE_RECEIPT_COUNTERS),
@@ -1500,7 +1509,9 @@ class Session implements NativeSession {
       while (!this.stopped && this.registered && this.handing && !this.hostWaiting) {
         const work = this.queue[0];
         if (work === undefined) return;
-        if ((await this.handle(work)) === "wait") {
+        const handled = await this.handle(work);
+        if (handled === "parked") return;
+        if (handled === "wait") {
           this.hostWaiting = true;
           this.after(this.periods.hostRetryMs, () => {
             this.hostWaiting = false;
@@ -1561,6 +1572,7 @@ class Session implements NativeSession {
       return "done";
     }
     const verified = this.verifyCopy(accepted);
+    if ("newerFormat" in verified) return this.parkBehind(accepted, verified.newerFormat);
     if ("refused" in verified) return this.refuse(accepted, verified.refused);
     const answer = await this.show(accepted, verified.origin);
     if (answer === "wait") return "wait";
@@ -1579,6 +1591,7 @@ class Session implements NativeSession {
     const receipts = this.receipts as RoleReceipts;
     const { sequence } = accepted.frame;
     const verified = this.verifyCopy(accepted);
+    if ("newerFormat" in verified) return this.parkBehind(accepted, verified.newerFormat);
     if ("refused" in verified) {
       receipts.enqueue(hold, sequence, verified.refused);
       return "done";
@@ -1589,16 +1602,17 @@ class Session implements NativeSession {
   }
 
   /**
-   * The verified origin of a copy, or the permanent refusal that takes the copy's place, counted:
-   * an agent-input copy the origin rule refuses (`agent_input_refused` with its case), then a body
-   * that holds no envelope the contracts' `EnvelopeSchema` takes (`readEnvelope`), in the order Go's
-   * native client reads a copy. A body of format 1, which every envelope without a `format` field
-   * is, is parsed strictly, so a copy whose `payload_summary` is blank and that has no payload,
-   * which holds no text to read, is refused rather than shown.
+   * The verified origin of a copy, the newer format that makes it wait, or the permanent refusal
+   * that takes the copy's place, counted: an agent-input copy the origin rule refuses
+   * (`agent_input_refused` with its case), then a body `readEnvelope` reads as a newer format or
+   * as no envelope, in the order Go's native client reads a copy.
    */
   private verifyCopy(
     accepted: AcceptedCopy
-  ): { readonly origin: NativeOrigin } | { readonly refused: RoleReceiptRequestRefusal } {
+  ):
+    | { readonly origin: NativeOrigin }
+    | { readonly newerFormat: number }
+    | { readonly refused: RoleReceiptRequestRefusal } {
     const verified = copyOrigin(accepted);
     if ("refused" in verified) {
       const { reason, case: refusalCase } = verified.refused;
@@ -1607,8 +1621,34 @@ class Session implements NativeSession {
     }
     const read = readEnvelope(accepted.payload);
     if ("envelope" in read) return verified;
+    if ("newerFormat" in read) return read;
     this.envelopeRefused += 1;
     return { refused: envelopeRefusal(read.error) };
+  }
+
+  /**
+   * A copy of a format newer than this reader: it gets no receipt, no dead letter and no position
+   * move, and every item queued after it waits with it, since a position cannot pass a copy that
+   * was neither handled nor refused. The host is told once, and the copy counted once, however
+   * often a drain reaches it again.
+   */
+  private parkBehind(accepted: AcceptedCopy, format: number): Handled {
+    const { frame, session } = accepted;
+    const key = `${frame.mailbox_stream_id} ${frame.subject} ${frame.sequence}`;
+    if (this.parkedBehind === key) return "parked";
+    this.parkedBehind = key;
+    this.newerFormat += 1;
+    this.host.waitsForNewerReader({
+      session,
+      publicationDigest: frame.item.copy.publication_digest,
+      format,
+      mailbox: {
+        subject: frame.subject,
+        sequence: frame.sequence,
+        mailboxStreamId: frame.mailbox_stream_id,
+      },
+    });
+    return "parked";
   }
 
   /** Hands the host one accepted copy, keyed by the receiving session and its digest. */

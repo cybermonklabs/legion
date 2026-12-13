@@ -1,6 +1,22 @@
 import { expect, test } from "bun:test";
 import { CATCHUP_LIMITS, decodeCatchup, encodeCatchup } from "@legion/contracts";
+import vectors from "../../../contracts/fixtures/envelope-blank-fields.json";
 import { envelopeRefusal, readEnvelope } from "../native/envelope";
+
+// Go's native client decodes a copy through listenerwire.Envelope.Validate, whose verdicts on the
+// same vectors TestEnvelopeValidateTakesTheSharedBlankFieldVectors holds: a reader that took a
+// blank field the other refused would hand a host a copy with no text.
+test("the library's envelope reader takes exactly the shared blank-field vectors Go's Envelope.Validate takes", () => {
+  expect(vectors.cases.length).toBeGreaterThanOrEqual(18);
+  const encoder = new TextEncoder();
+  const verdicts = vectors.cases.map((vector) => ({
+    name: vector.name,
+    valid:
+      "envelope" in
+      readEnvelope(encoder.encode(JSON.stringify({ ...vectors.base, ...vector.set }))),
+  }));
+  expect(verdicts).toEqual(vectors.cases.map(({ name, valid }) => ({ name, valid })));
+});
 
 // Replacing a reader's error with a generic reason hides the field or parse failure; leaving a
 // control, lone surrogate or a partial UTF-8 character makes the dead-letter intake refuse it.

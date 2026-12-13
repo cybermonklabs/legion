@@ -1,11 +1,13 @@
 import {
   CATCHUP_LIMITS,
+  decodeEnvelope,
   type Envelope,
-  EnvelopeSchema,
   hasControlCharacter,
   type RoleReceiptRequestRefusal,
+  UnsupportedEnvelopeFormatError,
   utf8Bytes,
 } from "@legion/contracts";
+import { goBlankPattern } from "@legion/contracts/go-blank";
 import { wireText } from "./wire-text";
 
 /**
@@ -15,33 +17,68 @@ import { wireText } from "./wire-text";
  */
 export const ENVELOPE_REFUSED = "envelope_refused";
 
+/** What `readEnvelope` found in a body. */
+export type EnvelopeRead =
+  | { readonly envelope: Envelope }
+  /** The body names a format newer than this library reads: it waits for a newer reader. */
+  | { readonly newerFormat: number }
+  | { readonly not: string; readonly error: unknown };
+
 /**
- * The envelope `body` holds, or what the body is not: a short explanation for the sender and the
- * reader's error for a received copy's dead letter. It reads strict UTF-8 (`wireText`), then JSON,
- * then the contracts' `EnvelopeSchema`, whose blank-field checks match Go's
- * `listenerwire.Envelope.Validate`. A send's body is read before it is published, and a copy's
+ * The envelope `body` holds, the newer format it names, or what the body is not: a short
+ * explanation for the sender and the reader's error for a received copy's dead letter. It reads
+ * strict UTF-8 (`wireText`), then the contracts' format-first `decodeEnvelope`, then the text
+ * fields Go's `listenerwire.Envelope.Validate` refuses when `strings.TrimSpace` empties them,
+ * which `EnvelopeSchema` takes: Go's native client decodes a copy through that `Validate`, so both
+ * libraries refuse the same copies. A send's body is read before it is published, and a copy's
  * before the host is handed it.
  */
-export function readEnvelope(
-  body: Uint8Array
-): { readonly envelope: Envelope } | { readonly not: string; readonly error: unknown } {
+export function readEnvelope(body: Uint8Array): EnvelopeRead {
   let text: string;
   try {
     text = wireText(body);
   } catch (error) {
     return { not: "the body is no UTF-8", error };
   }
-  let value: unknown;
+  let envelope: Envelope;
   try {
-    value = JSON.parse(text);
+    envelope = decodeEnvelope(text);
   } catch (error) {
-    return { not: "the body is no JSON", error };
+    if (error instanceof UnsupportedEnvelopeFormatError) return { newerFormat: error.format };
+    if (error instanceof SyntaxError) return { not: "the body is no JSON", error };
+    return { not: `the body is no envelope${issuePath(error)}`, error };
   }
-  const parsed = EnvelopeSchema.safeParse(value);
-  if (parsed.success) return { envelope: parsed.data };
-  const [issue] = parsed.error.issues;
-  const where = issue === undefined || issue.path.length === 0 ? "" : ` at ${issue.path.join(".")}`;
-  return { not: `the body is no envelope${where}`, error: parsed.error };
+  const blank = blankField(envelope);
+  if (blank === undefined) return { envelope };
+  return {
+    not: `the body is no envelope at ${blank}`,
+    error: new Error(`${blank} is empty or only white space`),
+  };
+}
+
+/** ` at <path>` of the first issue of a schema error, or nothing. */
+function issuePath(error: unknown): string {
+  if (typeof error !== "object" || error === null || !("issues" in error)) return "";
+  const { issues } = error as { readonly issues: readonly { readonly path: PropertyKey[] }[] };
+  const [issue] = issues;
+  return issue === undefined || issue.path.length === 0 ? "" : ` at ${issue.path.join(".")}`;
+}
+
+/** The first text field `listenerwire.Envelope.Validate` refuses as blank, or undefined. */
+function blankField(envelope: Envelope): string | undefined {
+  const fields: readonly [string, string | undefined][] = [
+    ["event_id", envelope.event_id],
+    ["source_event_id", envelope.source_event_id],
+    ["topic", envelope.topic],
+    ["dedupe_key", envelope.dedupe_key],
+    ["payload_summary", envelope.payload_summary],
+    ["trace_id", envelope.trace_id],
+    ["sender.session_id", envelope.sender?.session_id],
+    ["role", envelope.role],
+    ["in_reply_to", envelope.in_reply_to],
+    ["supersedes", envelope.supersedes],
+  ];
+  return fields.find(([, value]) => value !== undefined && goBlankPattern.test(value))?.[0];
 }
 
 /**

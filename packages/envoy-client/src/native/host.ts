@@ -122,12 +122,25 @@ export type NativeGapReport =
       readonly reload: "session_mail";
     };
 
+/** A copy whose envelope names a format newer than this library reads. It waits for a newer
+ *  reader: no receipt, no dead letter, and no position moves past it. */
+export interface NativeNewerFormatCopy {
+  readonly session: string;
+  readonly publicationDigest: string;
+  /** The envelope's `format`. */
+  readonly format: number;
+  readonly mailbox: NativeCopy["mailbox"];
+}
+
 /** The host's side of the native library. */
 export interface NativeHost {
   /** Shows and records one copy, keyed by `copy.session` and `copy.publicationDigest`. */
   handle(copy: NativeCopy): Promise<HandleOutcome>;
   /** Shows and records one gap, a role gap keyed by the session and its gap identity. */
   reportGap(gap: NativeGapReport): Promise<HandleOutcome>;
+  /** Tells the host, once for each such copy, that the copy waits for a newer reader and that
+   *  nothing after it in the context's order reaches the host until one reads it. */
+  waitsForNewerReader(copy: NativeNewerFormatCopy): void;
   /** The topics the host follows, which the context's first registration takes as the follow set
    *  the library holds from then on: `follow` and `unfollow` change it, and every later
    *  registration sends it. */

@@ -10,10 +10,11 @@ import (
 )
 
 // TestEnvelopeValidateTakesTheSharedBlankFieldVectors reads
-// packages/contracts/fixtures/envelope-blank-fields.json, which src/envelope-blank-fields.test.ts
-// reads with EnvelopeSchema: a text field the two readers judge apart is a copy one of them refuses
-// and the other hands a host with no text. Each case is the base envelope with its set fields
-// decoded over it, as encoding/json writes only the fields a document names.
+// packages/contracts/fixtures/envelope-blank-fields.json, which the native TypeScript library's
+// envelope reader reads too (packages/envoy-client/src/__tests__/native-envelope.test.ts): a text
+// field the two native clients judge apart is a copy one of them refuses and the other hands a
+// host with no text. Each case is the base envelope with its set fields decoded over it, as
+// encoding/json writes only the fields a document names.
 func TestEnvelopeValidateTakesTheSharedBlankFieldVectors(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "contracts", "fixtures", "envelope-blank-fields.json"))

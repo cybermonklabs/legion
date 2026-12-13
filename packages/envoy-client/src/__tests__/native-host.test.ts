@@ -129,6 +129,7 @@ test("a host keyed by session and digest takes an accepted copy with its verifie
     },
     reportGap: async () => "applied",
     follows: async () => ["notifications.issue.INFRA.INFRA-1"],
+    waitsForNewerReader: () => {},
   };
   const m = activatedMachine();
   const frame = accepted(m, republished(sessionCopyHeaders(11n), 11n, 10n));
