@@ -14,6 +14,9 @@ body: |-
   authorized Dispatch request id. Daemon API contract entry: 20261208121822_force-start.
   Shared-token daemon mode cannot make a new decision or publish its result. Before rollback,
   follow docs/rollbacks/20261208121431_force_start_decisions.md and keep committed decisions.
+  Reapplying the outbox-kinds migration restores Force start publication while its decision
+  migration remains installed, preserving queued publications and accepting new ones when none
+  was queued.
 time: 2026-12-08T12:18:22Z
 custom:
     Issue: pr8049

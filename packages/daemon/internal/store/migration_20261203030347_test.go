@@ -6,7 +6,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -187,10 +190,8 @@ func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAg
 		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
 	}
 
-	// The roll forward inserts this file's forty-one kinds alone, and a pending row of any other kind
-	// would fail it. The delete stands in for the way back of the later migration that inserted the
-	// kind, which deletes the queued rows of that kind first and in a real rollback runs before this
-	// one.
+	// This later kind has no retained migration to restore it. Its release's way back must
+	// remove its pending rows before outbox_kinds is recreated.
 	execAll(t, store, `delete from outbox where kind = '`+later+`'`)
 	migrateThrough(t, store, migrations.OutboxKinds)
 	if got := timesRecorded(t, store, migrations.OutboxKinds); got != 1 {
@@ -205,5 +206,152 @@ func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAg
 	}
 	if err := queueRowOfKind(store, "nope"); !refusedForItsKind(err) {
 		t.Fatalf("queueing a row of a kind that is none after the roll forward = %v, want the foreign key to refuse it (23503)", err)
+	}
+}
+
+func TestTheOutboxKindsReapplicationKeepsForceStartPublications(t *testing.T) {
+	t.Parallel()
+	const (
+		forceStartVersion = 20261208121431
+		requestID         = "b812db76-195c-432d-a076-389a9ce25b14"
+		decisions         = `select row(request_id, project, issue, decision)::text from force_start_decisions order by request_id`
+		queued            = `select row(o.*)::text from outbox o order by id`
+		forceStartRecord  = `select row(v.*)::text from schema_version v where version = $1`
+	)
+	for _, tc := range []struct {
+		name    string
+		pending bool
+	}{
+		{name: "pending_publication", pending: true},
+		{name: "no_pending_publication"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := migratedStore(t)
+			execAll(t, store, `insert into force_start_decisions (request_id, project, issue, decision) values (
+				'`+requestID+`', 'LEGION', 'LEGION-950',
+				'{"request":{"request_id":"`+requestID+`","project":"LEGION","issue":"LEGION-950",
+					"actor":{"kind":"user","id":"operator@example.test"}},
+				  "result":{"request_id":"`+requestID+`","issue":"LEGION-950","state":"started","generation":1},
+				  "action":"force-start","decided_at":"2026-12-08T12:14:31Z"}')`)
+			beforeDecisions := rowsAsText(t, store, decisions)
+			beforeForceStart := rowsAsText(t, store, forceStartRecord, forceStartVersion)
+			queue := func(attempts int) int64 {
+				t.Helper()
+				var id int64
+				if err := store.Pool().QueryRow(t.Context(), `insert into outbox
+					(kind, issue, payload, attempts, next_at, last_error)
+					values ('force_start_publish', 'LEGION-950', jsonb_build_object('request_id', $1::text),
+						$2, '2026-12-08T12:14:31Z', 'publication interrupted') returning id`,
+					requestID, attempts).Scan(&id); err != nil {
+					t.Fatalf("queue force_start_publish: %v", err)
+				}
+				return id
+			}
+			var publicationID int64
+			if tc.pending {
+				publicationID = queue(3)
+			}
+			beforeOutbox := rowsAsText(t, store, queued)
+
+			conn := openWayBackConn(t, store)
+			runTheWaysBackInOrder(t, conn, releaseWayBack{stepCommitsVersion, stepCommitsRelease})
+			for _, wayBack := range []releaseWayBack{
+				{runPermitVersion, "run permits"},
+				{statusWriteIDsVersion, statusWriteIDsRelease},
+			} {
+				if _, err := conn.run(t, wayBackOf(t, wayBack.version, wayBack.release), "LEGION"); err != nil {
+					t.Fatalf("run the way back of %s: %v", wayBack.release, err)
+				}
+			}
+			runTheWaysBackInOrder(t, conn, releaseWayBack{signOffWakeVersion, "sign-off wake"})
+			runTheClaimTokenWaysBack(t, conn)
+			runTheWaysBackInOrder(t, conn,
+				releaseWayBack{checkOfEachMergeVersion, "production check of each merge"},
+				releaseWayBack{claimLaunchFailureTimesVersion, claimLaunchFailureTimesRelease},
+			)
+			runTheReleaseHoldsWayBack(t, conn)
+			runTheWaysBackInOrder(t, conn,
+				releaseWayBack{claimStartingSinceVersion, claimStartingSinceRelease},
+				releaseWayBack{capPromptVersion, capPromptRelease},
+				releaseWayBack{stackedMergeSnapshotsVersion, stackedMergeSnapshotsRelease},
+				releaseWayBack{treeRunVersion, treeRunRelease},
+				releaseWayBack{deliveryBranchVersion, deliveryBranchRelease},
+				releaseWayBack{waitedStartsVersion, waitedStartsRelease},
+				releaseWayBack{stepWaitVersion, stepWaitRelease},
+				releaseWayBack{taskHeldVersion, taskHeldRelease},
+				releaseWayBack{claimSessionAgentVersion, claimSessionAgentRelease},
+				releaseWayBack{phaseStepKeyVersion, phaseStepKeyRelease},
+			)
+			runTheOutboxKindsWayBack(t, conn)
+			if tableExists(t, store, "outbox_kinds") || timesRecorded(t, store, migrations.OutboxKinds) != 0 {
+				t.Fatal("the outbox kinds way back did not remove its table and version")
+			}
+			checkRetained := func(when string) {
+				t.Helper()
+				if got := rowsAsText(t, store, decisions); !slices.Equal(got, beforeDecisions) {
+					t.Fatalf("immutable decisions %s = %v, want them intact: %v", when, got, beforeDecisions)
+				}
+				if got := timesRecorded(t, store, forceStartVersion); got != 1 {
+					t.Fatalf("Force start version rows %s = %d, want its recorded version retained", when, got)
+				}
+				if got := rowsAsText(t, store, forceStartRecord, forceStartVersion); !slices.Equal(got, beforeForceStart) {
+					t.Fatalf("Force start migration record %s = %v, want the original record: %v", when, got, beforeForceStart)
+				}
+				if got := rowsAsText(t, store, queued); !slices.Equal(got, beforeOutbox) {
+					t.Fatalf("pending publications %s = %v, want them intact: %v", when, got, beforeOutbox)
+				}
+			}
+			checkRetained("after rollback")
+
+			if _, err := store.Migrate(t.Context()); err != nil {
+				t.Fatalf("reapply outbox kinds while Force start remains installed: %v", err)
+			}
+			checkRetained("after reapplication")
+			if !tc.pending {
+				publicationID = queue(0)
+			}
+			if err := queueRowOfKind(store, "nope"); !refusedForItsKind(err) {
+				t.Fatalf("queue an unknown kind after reapplication: %v, want the foreign key's refusal", err)
+			}
+
+			records := record.NewStore()
+			if err := Transact(t.Context(), store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var now time.Time
+				if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+					return err
+				}
+				row, claimed, err := records.ClaimRow(ctx, tx, publicationID, now, time.Minute)
+				if err != nil {
+					return err
+				}
+				if !claimed {
+					return fmt.Errorf("publication %d is not claimable after reapplication", publicationID)
+				}
+				payload, err := record.DecodeOutboxPayload(row)
+				if err != nil {
+					return err
+				}
+				publish, ok := payload.(record.ForceStartPublish)
+				if !ok || publish.RequestID != requestID {
+					return fmt.Errorf("publication payload = %+v, want request %s", payload, requestID)
+				}
+				decision, err := records.ForceStartDecision(ctx, tx, publish.RequestID)
+				if err != nil {
+					return err
+				}
+				if decision == nil || decision.Request.RequestID != requestID || decision.Result.State != "started" {
+					return fmt.Errorf("publication resolved decision %+v, want the retained start", decision)
+				}
+				return records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
+			}); err != nil {
+				t.Fatalf("consume the Force start publication after reapplication: %v", err)
+			}
+			if got := rowsAsText(t, store, queued); len(got) != 0 {
+				t.Fatalf("publications after consumption = %v, want the consumed row removed", got)
+			}
+			if got := rowsAsText(t, store, decisions); !slices.Equal(got, beforeDecisions) {
+				t.Fatalf("consuming publication changed immutable decisions: got %v, want %v", got, beforeDecisions)
+			}
+		})
 	}
 }

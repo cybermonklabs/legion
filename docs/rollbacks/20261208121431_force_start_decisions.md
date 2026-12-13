@@ -27,3 +27,8 @@ An earlier daemon ignores the new Dispatch request event and cannot report a sta
 Restore this release to process new requests.
 Requests whose deadline passed before a decision receive an expired refusal, not a late start.
 For a rollback that also clears run permits, apply the separate run-permit guide without deleting these decisions.
+
+A rollback that also runs [the outbox-kinds way back](20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table) keeps `force_start_publish` in the replacement check before dropping `outbox_kinds`.
+It keeps the immutable decisions and this migration's version.
+On roll forward, `20261203030347_outbox_kinds` restores `force_start_publish` when this migration's version is recorded or `force_start_decisions` still exists, even when no publication is queued.
+Any publication left queued survives that reapplication intact.

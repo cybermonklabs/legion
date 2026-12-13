@@ -29,11 +29,12 @@
 -- the way back of that migration: the ways back of a rollback run newest first, and each of theirs
 -- writes the check again, so run while this version stayed recorded, it would leave the database
 -- with the check and the foreign key together. The roll forward inserts this file's forty-one
--- kinds alone, so the way back of a later migration that inserted a kind runs before this one: it
--- deletes the queued outbox rows of that kind first, since the foreign key refuses the delete of a
--- kind a row still carries, then that kind's row of outbox_kinds, and that migration's version
--- row, so the roll forward inserts the kind again. Each statement of the transaction runs again
--- with no error.
+-- kinds, plus force_start_publish whenever 20261208121431_force_start_decisions remains installed
+-- (whose table, kind and version survive rollbacks without deleting decisions), so a later
+-- migration that inserts a kind and does roll back its version must run its way back before this
+-- one: it deletes queued rows of that kind first, since the foreign key refuses deleting a kind a
+-- row still carries, then that kind's row of outbox_kinds and its version row so the roll forward
+-- inserts it again. Each statement of the transaction runs again with no error.
 --
 -- begin;
 -- alter table outbox drop constraint if exists outbox_kind_fkey;
@@ -62,6 +63,16 @@ insert into outbox_kinds (kind) values
   ('state_change'), ('state_admission'), ('state_boot'), ('retro_bound'),
   ('project_controller_publish'), ('close_read'), ('close_wait_publish'), ('merge_read'),
   ('task_branch');
+
+-- Preserve force_start_publish on reapplication when 20261208121431_force_start_decisions
+-- remains installed (its immutable table, kind and version row intentionally survive rollbacks,
+-- even when no force_start_publish row is queued). On a fresh store migrating in order,
+-- 20261208121431 is not yet installed here and inserts the kind itself later.
+insert into outbox_kinds (kind)
+select 'force_start_publish'
+where exists (select 1 from schema_version where version = 20261208121431)
+   or to_regclass('force_start_decisions') is not null
+on conflict do nothing;
 
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_fkey foreign key (kind) references outbox_kinds (kind);
