@@ -173,9 +173,10 @@ func wantScopes() map[string][]scopeCase {
 		"CutoverMergerRepair":       one(CutoverMergerRepair{}, exclusive),
 		"OwnersAcceptanceRepair":    one(OwnersAcceptanceRepair{}, exclusive),
 		"ProjectUpdated":            one(ProjectUpdated{}, exclusive),
-		"ForeignIssue":              one(ForeignIssue{}, exclusive),
-		"RankDecisionRead":          one(RankDecisionRead{}, exclusive),
-		"RankExpired":               one(RankExpired{}, exclusive),
+		// A rank input of another project's issue: admission observes its rank (open class).
+		"ForeignIssue":     one(ForeignIssue{}, treelock.None()),
+		"RankDecisionRead": one(RankDecisionRead{}, exclusive),
+		"RankExpired":      one(RankExpired{}, exclusive),
 		// A base push takes no tree, and may read the open pull requests based on its branch; its
 		// handler runs it again exclusive where it finds one.
 		"BasePush": one(BasePush{Repo: scopeRepo, Branch: "main"}, treelock.ForBase(scopeRepo, "main")),
