@@ -14,7 +14,9 @@ for (const pageProcess of dispatchProcesses) {
       try {
         await runR9MemberMatrix(context, server, `${pageProcess}/${server}`);
       } finally {
-        console.log(`R9-CELL-TIME cell=${pageProcess}/${server} elapsed_ms=${Date.now() - started}`);
+        console.log(
+          `R9-CELL-TIME cell=${pageProcess}/${server} elapsed_ms=${Date.now() - started}`
+        );
         await context.close();
       }
     });

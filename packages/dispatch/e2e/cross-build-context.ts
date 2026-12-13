@@ -3,7 +3,11 @@ import { apiPinCookie, type DispatchProcess, pagePinCookie } from "./harness-pro
 import type { Browser, BrowserContext } from "./test";
 import { signIn } from "./users";
 
-export async function splitContext(browser: Browser, page: DispatchProcess, api: DispatchProcess): Promise<BrowserContext> {
+export async function splitContext(
+  browser: Browser,
+  page: DispatchProcess,
+  api: DispatchProcess
+): Promise<BrowserContext> {
   const context = await browser.newContext();
   await context.addCookies([
     { name: pagePinCookie, url: baseUrl, value: page },

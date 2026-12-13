@@ -230,7 +230,10 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
       policy.syntaxOnly === true,
       policy.elements
     );
-    const parse = (): { doc: ProseMirrorNode } | { answer: EngineAnswer } | { stop: EarlyElementStop } => {
+    const parse = ():
+      | { doc: ProseMirrorNode }
+      | { answer: EngineAnswer }
+      | { stop: EarlyElementStop } => {
       tracer.read = trace;
       try {
         // The assembly of the policy's `mintIds` mints or keeps ids itself (`blockId: null`), so
@@ -305,7 +308,11 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     if (blockRefusalAt !== undefined) {
       const line = lineBreaks(markdown.slice(0, blockRefusalAt)) + 1;
       return {
-        refusal: { message: `line ${line}: a block opens past the block bound`, line, kind: "nesting" },
+        refusal: {
+          message: `line ${line}: a block opens past the block bound`,
+          line,
+          kind: "nesting",
+        },
       };
     }
     // Only native openers can make a nesting refusal; ordinary lines need no second parse.
@@ -320,8 +327,12 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
       const first = read(source, { ...policy, elements: undefined }, false, false);
       if ("refusal" in first) {
         const { kind, message } = first.refusal;
-        if (kind === "nesting" || refusesTypedNesting(message) ||
-          (stop.phase === "inline" && kind === "inlineNesting")) return first;
+        if (
+          kind === "nesting" ||
+          refusesTypedNesting(message) ||
+          (stop.phase === "inline" && kind === "inlineNesting")
+        )
+          return first;
       }
     }
     return {

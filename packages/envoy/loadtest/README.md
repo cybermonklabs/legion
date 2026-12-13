@@ -1003,9 +1003,10 @@ Keep the stack free of other drives; its background work is still included, so t
 `ENGINE-LIMITS.md` gives nearest-rank p50, p90, p95, p99 and max elapsed time and mean/max CPU by operation and document.
 `engine-limits.json` keeps each sample, each generated document, the full Dispatch build record and a failure that ended the run.
 
-By default it then sends each costly inline shape and several tree-heavy shapes at the document limit.
-Each is followed by a health read, a small document write and a read-back of that document.
-It records the actual error code and whether Dispatch stayed alive, answered the health read and read the control back as written.
+By default it then writes a small control document and reads it back, then sends each costly inline shape and several tree-heavy shapes at the document limit.
+Each is followed by a health read, the same control written as a new document and a read-back of that document.
+It records the actual error code and whether Dispatch stayed alive, answered the health read and read the control back as it read the control before the inputs.
+A run whose first control is not read back stops there.
 `-over-limit=false` skips this part for a timing-only run.
 A shape that the server refuses under another bound, or finishes within the adapter's limits, is not proof of a CPU- or heap-limit stop.
 The adapter's own named CPU- and heap-limit tests supply the corresponding evidence when no server route can reach the limit.

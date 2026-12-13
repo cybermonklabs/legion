@@ -45,6 +45,10 @@ const (
 	elSettlePoll = 50 * time.Millisecond
 )
 
+// elControl is the small document written before the inputs past the limits and after each:
+// the engine answers correctly after an input when it reads this back as it did before them.
+const elControl = "Control: **strong** and *emphasis*.\n"
+
 // elInput is a document of one shape repeated to the document limit: head, unit as many times as
 // fit, then tail.
 type elInput struct {
@@ -110,15 +114,17 @@ type elSummary struct {
 
 // elFile is engine-limits.json.
 type elFile struct {
-	Started    time.Time       `json:"started"`
-	Ended      time.Time       `json:"ended"`
-	Build      json.RawMessage `json:"build"`
-	Samples    int             `json:"samples"`
-	Documents  []elDocument    `json:"documents"`
-	Records    []elRecord      `json:"records"`
-	Summaries  []elSummary     `json:"summaries"`
-	OverLimit  []elOverLimit   `json:"over_limit"`
-	Unfinished string          `json:"unfinished,omitempty"`
+	Started   time.Time       `json:"started"`
+	Ended     time.Time       `json:"ended"`
+	Build     json.RawMessage `json:"build"`
+	Samples   int             `json:"samples"`
+	Documents []elDocument    `json:"documents"`
+	Records   []elRecord      `json:"records"`
+	Summaries []elSummary     `json:"summaries"`
+	// ControlBefore is elControl as Dispatch read it back before the inputs past the limits.
+	ControlBefore string        `json:"control_before,omitempty"`
+	OverLimit     []elOverLimit `json:"over_limit"`
+	Unfinished    string        `json:"unfinished,omitempty"`
 }
 
 // elDocument is a document the drive generated: its name, its bytes and their sha256.
@@ -132,7 +138,7 @@ type elDocument struct {
 
 // elOverLimit is one input past a limit: the write's answer, then whether the server answered
 // the next request (its health read) and whether the next engine call answered correctly (a
-// small write, and its text read back as written).
+// small write, and its text read back as before the inputs).
 type elOverLimit struct {
 	Input        string    `json:"input"`
 	Bytes        int       `json:"bytes"`
@@ -140,7 +146,7 @@ type elOverLimit struct {
 	Health       elRecord  `json:"health"`
 	Control      elRecord  `json:"control"`
 	ControlRead  elRecord  `json:"control_read"`
-	ReadBack     bool      `json:"read_back_as_written"`
+	ReadBack     bool      `json:"read_back_as_before"`
 	DispatchLive bool      `json:"dispatch_live"`
 	At           time.Time `json:"at"`
 }
@@ -461,8 +467,8 @@ func (r *elRun) settlement(ctx context.Context, doc elDocument, sample int) {
 	})
 }
 
-// overLimit sends each input of elOverLimitInputs as a new document, then a health read, then a
-// small document written and read back.
+// overLimit writes elControl and reads it back, then sends each input of elOverLimitInputs as a
+// new document, then a health read, then elControl again.
 func (r *elRun) overLimit(ctx context.Context) error {
 	issue := r.request(ctx, http.MethodPost, "/api/v1/issues", "", map[string]any{
 		"project": r.project, "title": "Engine limits: inputs past the limits", "spec": "# Inputs past the limits\n",
@@ -474,6 +480,11 @@ func (r *elRun) overLimit(ctx context.Context) error {
 	if issue.status/100 != 2 || json.Unmarshal(issue.body, &made) != nil || made.Key == "" {
 		return fmt.Errorf("create the issue of the inputs past the limits: %s", issue)
 	}
+	before, _, text := r.control(ctx, made.Key, "control-before.md", elDocument{Name: "before the inputs", Issue: made.Key}, 0)
+	if text == "" {
+		return fmt.Errorf("the control before the inputs past the limits was not read back (write %d %s %s)", before.Status, before.Code, before.Note)
+	}
+	r.file.ControlBefore = text
 	for i, input := range elOverLimitInputs {
 		content := input.text(elDocumentLimit)
 		doc := elDocument{Name: input.Name, Bytes: len(content), Issue: made.Key}
@@ -487,29 +498,8 @@ func (r *elRun) overLimit(ctx context.Context) error {
 		result.Health = r.measure(ctx, "health after", doc, i, func(ctx context.Context) elAnswer {
 			return r.request(ctx, http.MethodGet, "/healthz", "", nil, nil)
 		})
-		control := fmt.Sprintf("Control %d after %s: **strong** and *emphasis*.\n", i, input.Name)
-		var written struct {
-			ID string `json:"id"`
-		}
-		result.Control = r.measure(ctx, "control write", doc, i, func(ctx context.Context) elAnswer {
-			answer := r.request(ctx, http.MethodPost, "/api/v1/issues/"+made.Key+"/artifacts", "", map[string]any{
-				"name": fmt.Sprintf("control-%02d.md", i), "content": control, "summary": "control",
-				"actor": sessionActor("ses-engine-limits"),
-			}, nil)
-			_ = json.Unmarshal(answer.body, &written)
-			return answer
-		})
-		if written.ID != "" {
-			var read struct {
-				Markdown string `json:"markdown"`
-			}
-			result.ControlRead = r.measure(ctx, "control read", doc, i, func(ctx context.Context) elAnswer {
-				answer := r.request(ctx, http.MethodGet, "/api/v1/artifacts/"+written.ID+"/text", "", nil, nil)
-				_ = json.Unmarshal(answer.body, &read)
-				return answer
-			})
-			result.ReadBack = read.Markdown == control
-		}
+		result.Control, result.ControlRead, text = r.control(ctx, made.Key, fmt.Sprintf("control-%02d.md", i), doc, i)
+		result.ReadBack = text == r.file.ControlBefore
 		_, result.DispatchLive = r.ticks()
 		r.file.OverLimit = append(r.file.OverLimit, result)
 		r.lg.Printf("past a limit, %s (%d bytes): %d %s in %.0f ms; health %d; control %d, read back %t; Dispatch live %t",
@@ -520,6 +510,35 @@ func (r *elRun) overLimit(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// control writes elControl as a new document of issue named name, and reads its text back; ""
+// where the write named no document or the read answered none.
+func (r *elRun) control(ctx context.Context, issue, name string, doc elDocument, sample int) (write, read elRecord, text string) {
+	var written struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	write = r.measure(ctx, "control write", doc, sample, func(ctx context.Context) elAnswer {
+		answer := r.request(ctx, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", "", map[string]any{
+			"name": name, "content": elControl, "summary": "control", "actor": sessionActor("ses-engine-limits"),
+		}, nil)
+		_ = json.Unmarshal(answer.body, &written)
+		return answer
+	})
+	if written.Artifact.ID == "" {
+		return write, read, ""
+	}
+	var got struct {
+		Markdown string `json:"markdown"`
+	}
+	read = r.measure(ctx, "control read", doc, sample, func(ctx context.Context) elAnswer {
+		answer := r.request(ctx, http.MethodGet, "/api/v1/artifacts/"+written.Artifact.ID+"/text", "", nil, nil)
+		_ = json.Unmarshal(answer.body, &got)
+		return answer
+	})
+	return write, read, got.Markdown
 }
 
 // measure waits for Dispatch to be quiet, sends one request, reads Dispatch's CPU across it, and
@@ -733,7 +752,8 @@ func elMarkdown(f elFile) string {
 			s.ElapsedMax, elFloat(s.CPUMean), elFloat(s.CPUMax), elFloat(s.CPUToQuietMean), elFloat(s.CPUToQuietMax))
 	}
 	if len(f.OverLimit) > 0 {
-		b.WriteString("\n## Inputs past the limits\n\n| input | bytes | answer | ms | CPU ms | health after | control write | read back as written | Dispatch live |\n")
+		fmt.Fprintf(&b, "\n## Inputs past the limits\n\nControl read before the inputs: %q.\n\n", f.ControlBefore)
+		b.WriteString("| input | bytes | answer | ms | CPU ms | health after | control write | read back as before | Dispatch live |\n")
 		b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 		for _, o := range f.OverLimit {
 			fmt.Fprintf(&b, "| %s | %d | %d %s | %.0f | %s | %d | %d | %t | %t |\n", o.Input, o.Bytes, o.Write.Status, o.Write.Code,

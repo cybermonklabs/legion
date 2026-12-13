@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"reflect"
-	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -26,26 +25,30 @@ type parityCutInput struct {
 }
 
 type parityCutBlock struct {
-	Context       string          `json:"context"`
-	ID            string          `json:"blockID,omitempty"`
-	From          int             `json:"from"`
-	To            int             `json:"to"`
-	Content       string          `json:"content"`
-	Refusal       string          `json:"refusal,omitempty"`
-	Body          json.RawMessage `json:"body,omitempty"`
-	Latest        json.RawMessage `json:"latest,omitempty"`
-	ParsedBody    json.RawMessage `json:"parsed_body,omitempty"`
-	ParsedLatest  json.RawMessage `json:"parsed_latest,omitempty"`
-	InPlaceBody   json.RawMessage `json:"in_place_body,omitempty"`
-	InPlaceLatest json.RawMessage `json:"in_place_latest,omitempty"`
+	Context       string               `json:"context"`
+	ID            string               `json:"blockID,omitempty"`
+	Type          string               `json:"type"`
+	Hash          string               `json:"hash,omitempty"`
+	Block         *model.ArtifactBlock `json:"block,omitempty"`
+	From          int                  `json:"from"`
+	To            int                  `json:"to"`
+	Content       string               `json:"content"`
+	Refusal       string               `json:"refusal,omitempty"`
+	Body          json.RawMessage      `json:"body,omitempty"`
+	Latest        json.RawMessage      `json:"latest,omitempty"`
+	ParsedBody    json.RawMessage      `json:"parsed_body,omitempty"`
+	ParsedLatest  json.RawMessage      `json:"parsed_latest,omitempty"`
+	InPlaceBody   json.RawMessage      `json:"in_place_body,omitempty"`
+	InPlaceLatest json.RawMessage      `json:"in_place_latest,omitempty"`
 }
 
 type parityCutRecord struct {
-	ID              string           `json:"id"`
-	Source          string           `json:"source"`
-	Refusal         string           `json:"refusal,omitempty"`
-	DocumentRefusal string           `json:"documentRefusal,omitempty"`
-	Blocks          []parityCutBlock `json:"blocks"`
+	ID               string           `json:"id"`
+	Source           string           `json:"source"`
+	Refusal          string           `json:"refusal,omitempty"`
+	DocumentRefusal  string           `json:"documentRefusal,omitempty"`
+	DocumentMarkdown string           `json:"documentMarkdown,omitempty"`
+	Blocks           []parityCutBlock `json:"blocks"`
 }
 
 // The baseline takes a prefix string; the head takes parser cuts and can refuse.
@@ -114,7 +117,7 @@ func parityItemCuts(input parityCutInput, record *parityCutRecord) {
 		if !pmdoc.IsTypedBlock(block.Type) {
 			continue
 		}
-		answer := parityCutBlock{Context: "item", From: block.From, To: block.To}
+		answer := parityCutBlock{Context: "item", Type: block.Type, Hash: block.Hash, From: block.From, To: block.To}
 		content, refused := parityCutCall(cut, reflect.ValueOf(block.Text), reflect.ValueOf(false), reflect.Zero(cut.Type().In(2)))
 		answer.Refusal = refused
 		if refused == "" {
@@ -141,6 +144,7 @@ func parityDocumentCuts(input parityCutInput, record *parityCutRecord) {
 		record.DocumentRefusal = fmt.Sprintf("%T", err)
 		return
 	}
+	record.DocumentMarkdown = markdown
 	texts := map[string]string{}
 	ranges := map[string]model.ArtifactBlock{}
 	var kinds []string
@@ -175,7 +179,7 @@ func parityDocumentCuts(input parityCutInput, record *parityCutRecord) {
 			shapeBuilt(true, func(reader *displayTreeReader) {
 				registerBlockTree(reader, pmdoc.DisplayLatest, &shown, tree.markdown, tree.source)
 			})
-			record.Blocks = append(record.Blocks, parityCutBlock{Context: "document", ID: id, From: block.From, To: block.To, Content: tree.markdown, Latest: json.RawMessage(shown), ParsedLatest: parityParsedCut(tree.markdown, pmdoc.DisplayLatest, tree.source, json.RawMessage(shown)), InPlaceLatest: latest[id]})
+			record.Blocks = append(record.Blocks, parityCutBlock{Context: "document", ID: id, Type: block.Type, Block: &block, From: block.From, To: block.To, Content: tree.markdown, Latest: json.RawMessage(shown), ParsedLatest: parityParsedCut(tree.markdown, pmdoc.DisplayLatest, tree.source, json.RawMessage(shown)), InPlaceLatest: latest[id]})
 		})
 		if err != nil {
 			record.DocumentRefusal = fmt.Sprintf("%T", err)
@@ -237,29 +241,9 @@ func parityCutsDump(inPath, outPath string) error {
 	return out.Close()
 }
 
-func parityCutsUsage() string {
-	var usage syscall.Rusage
-	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &usage)
-	return fmt.Sprintf(`{"cpu":%d,"rss":%d}`, (usage.Utime.Nano()+usage.Stime.Nano())/1000, int64(usage.Maxrss)*1024)
-}
-
 func TestEngineParityBlockCuts(t *testing.T) {
 	if os.Getenv("ENGINE_PARITY_SERVE") == "1" {
-		fmt.Printf("engine-parity-ready %s\n", parityCutsUsage())
-		scanner := bufio.NewScanner(os.Stdin)
-		for scanner.Scan() {
-			var request struct{ In, Out string }
-			if json.Unmarshal(scanner.Bytes(), &request) != nil {
-				t.Fatal("request is no JSON object")
-			}
-			if err := parityCutsDump(request.In, request.Out); err != nil {
-				t.Fatal(err)
-			}
-			fmt.Printf("engine-parity-done %s\n", parityCutsUsage())
-		}
-		if err := scanner.Err(); err != nil {
-			t.Fatal(err)
-		}
+		parityServe(t, parityCutsDump)
 		return
 	}
 	in, out := os.Getenv("ENGINE_PARITY_INPUT"), os.Getenv("ENGINE_PARITY_OUT")

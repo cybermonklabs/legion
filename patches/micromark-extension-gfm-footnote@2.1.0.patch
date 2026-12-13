@@ -1,8 +1,8 @@
 diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
-index caf14864b88a30af515a578a9536444d54c8a9f8..a1b89aed10b028e273dac2ddb0620c92590b0c24 100644
+index caf14864b88a30af515a578a9536444d54c8a9f8..cfc6c2783a04c08cb887d01aef14da01a47bdc00 100644
 --- a/dev/lib/syntax.js
 +++ b/dev/lib/syntax.js
-@@ -57,29 +57,62 @@ export function gfmFootnote() {
+@@ -57,29 +57,63 @@ export function gfmFootnote() {
   */
  function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
    const self = this
@@ -10,6 +10,7 @@ index caf14864b88a30af515a578a9536444d54c8a9f8..a1b89aed10b028e273dac2ddb0620c92
 +  const entryLength = self.events.length
 +  let index = entryLength
    const defined = self.parser.gfmFootnotes || (self.parser.gfmFootnotes = [])
++  const known = definedFootnotes(self.parser)
    /** @type {Token} */
    let labelStart
  
@@ -81,7 +82,16 @@ index caf14864b88a30af515a578a9536444d54c8a9f8..a1b89aed10b028e273dac2ddb0620c92
      }
    }
  
-@@ -113,6 +146,8 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
+@@ -99,7 +133,7 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
+       self.sliceSerialize({start: labelStart.end, end: self.now()})
+     )
+ 
+-    if (id.codePointAt(0) !== codes.caret || !defined.includes(id.slice(1))) {
++    if (id.codePointAt(0) !== codes.caret || !known.has(id.slice(1))) {
+       return nok(code)
+     }
+ 
+@@ -113,6 +147,8 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
  // To do: remove after micromark update.
  /** @type {Resolver} */
  function resolveToPotentialGfmFootnoteCall(events, context) {
@@ -90,11 +100,70 @@ index caf14864b88a30af515a578a9536444d54c8a9f8..a1b89aed10b028e273dac2ddb0620c92
    let index = events.length
    /** @type {Token | undefined} */
    let labelStart
+@@ -200,7 +236,7 @@ function resolveToPotentialGfmFootnoteCall(events, context) {
+  */
+ function tokenizeGfmFootnoteCall(effects, ok, nok) {
+   const self = this
+-  const defined = self.parser.gfmFootnotes || (self.parser.gfmFootnotes = [])
++  const known = definedFootnotes(self.parser)
+   let size = 0
+   /** @type {boolean} */
+   let data
+@@ -281,7 +317,7 @@ function tokenizeGfmFootnoteCall(effects, ok, nok) {
+       effects.exit('chunkString')
+       const token = effects.exit('gfmFootnoteCallString')
+ 
+-      if (!defined.includes(normalizeIdentifier(self.sliceSerialize(token)))) {
++      if (!known.has(normalizeIdentifier(self.sliceSerialize(token)))) {
+         return nok(code)
+       }
+ 
+@@ -333,6 +369,7 @@ function tokenizeGfmFootnoteCall(effects, ok, nok) {
+ function tokenizeDefinitionStart(effects, ok, nok) {
+   const self = this
+   const defined = self.parser.gfmFootnotes || (self.parser.gfmFootnotes = [])
++  const known = definedFootnotes(self.parser)
+   /** @type {string} */
+   let identifier
+   let size = 0
+@@ -475,7 +512,8 @@ function tokenizeDefinitionStart(effects, ok, nok) {
+       effects.consume(code)
+       effects.exit('definitionMarker')
+ 
+-      if (!defined.includes(identifier)) {
++      if (!known.has(identifier)) {
++        known.add(identifier)
+         defined.push(identifier)
+       }
+ 
+@@ -556,3 +594,22 @@ function tokenizeIndent(effects, ok, nok) {
+       : nok(code)
+   }
+ }
++
++/**
++ * The identifiers of `parser.gfmFootnotes`, which a definition, a call and a potential call each
++ * look up: looking each up in the array walks every definition before it.
++ *
++ * @param {TokenizeContext['parser']} parser
++ * @returns {Set<string>}
++ */
++function definedFootnotes(parser) {
++  const defined = parser.gfmFootnotes || (parser.gfmFootnotes = [])
++  if (
++    !parser._gfmFootnoteIdentifiers ||
++    parser._gfmFootnoteIdentifierArray !== defined
++  ) {
++    parser._gfmFootnoteIdentifiers = new Set(defined)
++    parser._gfmFootnoteIdentifierArray = defined
++  }
++  return parser._gfmFootnoteIdentifiers
++}
 diff --git a/lib/syntax.js b/lib/syntax.js
-index 5a8b1af5ea41c63aa4185d5b0afe143a894c938b..b028549805512207c1204a645260179c165d672c 100644
+index 5a8b1af5ea41c63aa4185d5b0afe143a894c938b..bce8879372ee1d0665a7b0c227266051aa7ce054 100644
 --- a/lib/syntax.js
 +++ b/lib/syntax.js
-@@ -59,23 +59,48 @@ export function gfmFootnote() {
+@@ -59,23 +59,49 @@ export function gfmFootnote() {
   */
  function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
    const self = this;
@@ -102,6 +171,7 @@ index 5a8b1af5ea41c63aa4185d5b0afe143a894c938b..b028549805512207c1204a645260179c
 +  const entryLength = self.events.length;
 +  let index = entryLength;
    const defined = self.parser.gfmFootnotes || (self.parser.gfmFootnotes = []);
++  const known = definedFootnotes(self.parser);
    /** @type {Token} */
    let labelStart;
  
@@ -139,12 +209,12 @@ index 5a8b1af5ea41c63aa4185d5b0afe143a894c938b..b028549805512207c1204a645260179c
 +      if (token.type === 'gfmFootnoteCall' || token.type === "labelLink" || token.type === "label" || token.type === "image" || token.type === "link") {
 +        break;
 +      }
-+    }
+     }
 +    if (floor > 0 && index < floor) {
 +      // Nothing here: whatever the earlier scan stopped on holds for this `]` too.
 +      index = stop.index;
 +      labelStart = stop.labelStart;
-     }
++    }
 +    self._gfmFootnoteCallStop = {
 +      seen: entryLength,
 +      index,
@@ -154,7 +224,16 @@ index 5a8b1af5ea41c63aa4185d5b0afe143a894c938b..b028549805512207c1204a645260179c
    }
    return start;
  
-@@ -103,6 +128,8 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
+@@ -90,7 +116,7 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
+       start: labelStart.end,
+       end: self.now()
+     }));
+-    if (id.codePointAt(0) !== 94 || !defined.includes(id.slice(1))) {
++    if (id.codePointAt(0) !== 94 || !known.has(id.slice(1))) {
+       return nok(code);
+     }
+     effects.enter('gfmFootnoteCallLabelMarker');
+@@ -103,6 +129,8 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
  // To do: remove after micromark update.
  /** @type {Resolver} */
  function resolveToPotentialGfmFootnoteCall(events, context) {
@@ -163,3 +242,61 @@ index 5a8b1af5ea41c63aa4185d5b0afe143a894c938b..b028549805512207c1204a645260179c
    let index = events.length;
    /** @type {Token | undefined} */
    let labelStart;
+@@ -172,7 +200,7 @@ function resolveToPotentialGfmFootnoteCall(events, context) {
+  */
+ function tokenizeGfmFootnoteCall(effects, ok, nok) {
+   const self = this;
+-  const defined = self.parser.gfmFootnotes || (self.parser.gfmFootnotes = []);
++  const known = definedFootnotes(self.parser);
+   let size = 0;
+   /** @type {boolean} */
+   let data;
+@@ -246,7 +274,7 @@ function tokenizeGfmFootnoteCall(effects, ok, nok) {
+     if (code === 93) {
+       effects.exit('chunkString');
+       const token = effects.exit('gfmFootnoteCallString');
+-      if (!defined.includes(normalizeIdentifier(self.sliceSerialize(token)))) {
++      if (!known.has(normalizeIdentifier(self.sliceSerialize(token)))) {
+         return nok(code);
+       }
+       effects.enter('gfmFootnoteCallLabelMarker');
+@@ -290,6 +318,7 @@ function tokenizeGfmFootnoteCall(effects, ok, nok) {
+ function tokenizeDefinitionStart(effects, ok, nok) {
+   const self = this;
+   const defined = self.parser.gfmFootnotes || (self.parser.gfmFootnotes = []);
++  const known = definedFootnotes(self.parser);
+   /** @type {string} */
+   let identifier;
+   let size = 0;
+@@ -417,7 +446,8 @@ function tokenizeDefinitionStart(effects, ok, nok) {
+       effects.enter('definitionMarker');
+       effects.consume(code);
+       effects.exit('definitionMarker');
+-      if (!defined.includes(identifier)) {
++      if (!known.has(identifier)) {
++        known.add(identifier);
+         defined.push(identifier);
+       }
+ 
+@@ -482,4 +512,20 @@ function tokenizeIndent(effects, ok, nok) {
+     const tail = self.events[self.events.length - 1];
+     return tail && tail[1].type === 'gfmFootnoteDefinitionIndent' && tail[2].sliceSerialize(tail[1], true).length === 4 ? ok(code) : nok(code);
+   }
++}
++
++/**
++ * The identifiers of `parser.gfmFootnotes`, which a definition, a call and a potential call each
++ * look up: looking each up in the array walks every definition before it.
++ *
++ * @param {TokenizeContext['parser']} parser
++ * @returns {Set<string>}
++ */
++function definedFootnotes(parser) {
++  const defined = parser.gfmFootnotes || (parser.gfmFootnotes = []);
++  if (!parser._gfmFootnoteIdentifiers || parser._gfmFootnoteIdentifierArray !== defined) {
++    parser._gfmFootnoteIdentifiers = new Set(defined);
++    parser._gfmFootnoteIdentifierArray = defined;
++  }
++  return parser._gfmFootnoteIdentifiers;
+ }
+\ No newline at end of file

@@ -22,7 +22,7 @@ const maxNesting = 100
 const maxTypedNesting = 32
 
 // maxInlineNesting is how many inline marks a textblock's markdown may open inside one another.
-// Emphasis, strong, strikethrough, links, images and code spans each count one, as goldmark nests
+// Emphasis, strong, strikethrough, links, images and code spans each count one, as the parser nests
 // them: a run of four `*` either side is two strong marks.
 //
 // The bound also refuses, at write, a body that would hold a reader's browser tab. The browser
