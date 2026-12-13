@@ -149,17 +149,18 @@ import (
 //     record told by the pending id, and reread joins the carry, the whole joined record, back
 //     untold; where the record is kept untold or replaced, the row and the carry give the same
 //     record back. After a refused write the rebuilt machine knows of no send or prompt
-//     outstanding and reads the stored confirmation as standing, which retires the task at the
-//     turn's end where that confirmation was in doubt: in the take-back cell it is the foreign
-//     turn's, and that task never reached the agent. That is the refusal's, not the join's, so the
-//     refused rows assert only the commits the next prompt names, the task's sent again or the
-//     next task's. A read of the row owed (rereadWait) is no cell: that decision touches neither
-//     memory nor the store. Nor is a refusal of another decision's claim write while a send
-//     adopts. The rebuild forgets that send and the prompts outstanding (giveBackHeld, build), so
-//     at the send's join confirmationInDoubt reads false and a record told by the pending id is
-//     replaced, though that send's own outcome can still pass fenceOutcome and a busy refusal
-//     then takes the confirmation back. That is doubt that lives only in memory, lost at the
-//     rebuild after a refused write, and it is not covered here.
+//     outstanding and holds the stored confirmation in doubt, and where that confirmation is the
+//     one the refused rewrite saw, the turn's end sends the task again under a new id
+//     (TestARefusedLeftEditsRewriteTakesBackOnlyTheConfirmationItInvalidated): in the take-back
+//     cell it is the foreign turn's, and that task never reached the agent. That is the refusal's,
+//     not the join's, so the refused rows assert only the commits the next prompt names, the
+//     task's sent again or the next task's. A read of the row owed (rereadWait) is no cell: that
+//     decision touches neither memory nor the store. Nor is a refusal of another decision's claim
+//     write while a send adopts. The rebuild forgets that send and the prompts outstanding
+//     (giveBackHeld, build), so at the send's join confirmationInDoubt reads false and a record
+//     told by the pending id is replaced, though that send's own outcome can still pass
+//     fenceOutcome and a busy refusal then takes the confirmation back. That is doubt that lives
+//     only in memory, lost at the rebuild after a refused write, and it is not covered here.
 func TestAStaleAdoptionUnderATurnThatConfirmedTheTaskStillTellsWhyTheProcessEnded(t *testing.T) {
 	const task, nextTask = "implement the plan", "the next task"
 	setup := func(t *testing.T) (*harness, *gatedAdoption, string) {

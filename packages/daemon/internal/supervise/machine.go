@@ -3002,9 +3002,12 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // (resultPending is false), so settle retires it.
 //
 // The read after a refused write also keeps one fact of memory's doubt: the confirmation that
-// stood when a refused leftEdits rewrite ran (restoredDoubt.invalidatedAt). It keeps that
-// only while the row holds that same confirmation under the same id and no clean result of the
-// task came. A daemon start has no such memory, so its doubt waits for the task's result.
+// stood when a refused leftEdits rewrite ran (restoredDoubt.invalidatedAt). It keeps that only
+// while the row holds that same confirmation under the same id, and drops it where a result of
+// the task under that id came after an earlier build kept it (ranTask). A result taken before the
+// rewrite is not seen there, since leftEdits moved ranTask to the new id first: the turn's end then
+// sends that task again, as the restored-result bound would later. A daemon start has no such
+// memory, so its doubt waits for the task's result.
 func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
