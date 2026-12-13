@@ -183,7 +183,7 @@
   "moduleExtensions": {
     "//bazel/postgres:extensions.bzl%postgres": {
       "general": {
-        "bzlTransitiveDigest": "3KTPrnhEUr0PwtcFQjJtF2YePXDA/brxObKWfb7X+2I=",
+        "bzlTransitiveDigest": "8GuGk5sM1ESApL8dv1MNVHdXiu8I2IxU24PpFXJ8bws=",
         "usagesDigest": "CpoC6sjywUv+9/Fjtw7uCmu39tDaiAk48ngcz/XJD9g=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
@@ -224,7 +224,7 @@
             "repoRuleId": "@@//bazel/postgres:extensions.bzl%_postgresql",
             "attributes": {
               "postgresql_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-x86_64-unknown-linux-gnu.tar.gz",
-              "postgresql_sha256": "53ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4",
+              "postgresql_sha256": "63ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4",
               "postgresql_strip_prefix": "postgresql-18.7.0-x86_64-unknown-linux-gnu",
               "pgvector_url": "https://conda.anaconda.org/conda-forge/linux-64/pgvector-0.8.6-h1b92c21_0.conda",
               "pgvector_sha256": "c822d543da828d00f48fd67973a8661edcc67342ea7bda8aa51d7d05ee6f4395",
