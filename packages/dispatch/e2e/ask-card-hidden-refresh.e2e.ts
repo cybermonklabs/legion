@@ -44,7 +44,7 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
         __show: () => void;
         __hiddenState: () => { hidden: boolean; reports: number; queued: number };
       };
-      const record = window as HiddenWindow;
+      const record = window as unknown as HiddenWindow;
       const NativeObserver = window.IntersectionObserver;
       const queued = new Map<IntersectionObserver, Set<Element>>();
       let hidden = true;
@@ -147,7 +147,7 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
     await expect.poll(() => starts).toEqual([true]);
     await expect.poll(() => pending.size).toBe(0);
     const beforeShow = await page.evaluate(() => {
-      const record = window as Window & {
+      const record = window as unknown as {
         __hiddenState: () => { hidden: boolean; reports: number; queued: number };
       };
       return record.__hiddenState();
@@ -172,7 +172,7 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
     collecting = true;
     const shownAt = Date.now();
     await page.evaluate(() => {
-      const record = window as Window & { __show: () => void };
+      const record = window as unknown as { __show: () => void };
       record.__show();
     });
     // The reads the show starts must not exceed the cards near the screen: the refresh it owes
