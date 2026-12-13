@@ -47,10 +47,13 @@
 # caller that reads only the receipt can compare those parts with another digest of them. A
 # --web-only request lists only web/index.html and the entry chunk, also when <dir> holds a full
 # build. A web/index.html that names no entry chunk, or more than one, fails the run without a
-# receipt. --receipt <file> writes these lines, each with its newline, to exactly <file> before
-# printing them, and fails if it cannot write them. It creates no parent directory. Without
-# --receipt it writes no receipt file, since callers that build in parallel must not share one.
-# --resolve rejects --receipt.
+# receipt. --receipt <file> first copies every immediate regular web/assets/*.js file, including
+# empty files, into a new <file>.scripts/ directory under the same base names. Nested scripts and
+# non-.js assets are excluded. A .js symlink or other non-regular member, or an entry outside that
+# immediate population, fails without a receipt. An existing snapshot or a failed copy also fails.
+# It then writes these receipt lines, each with its newline, to exactly <file> before printing
+# them, and fails if it cannot write them. It creates no parent directory. Without --receipt it
+# writes neither a receipt file nor a snapshot. --resolve rejects --receipt.
 #
 # Full builds refuse a commit that is not an ancestor of HEAD, and a commit older than the release
 # legion-envoy-v30.11.0, the oldest build either two-build test can run as the earlier side. That
@@ -96,13 +99,24 @@ entry_chunk() {
 
 # Write the receipt before printing it, so a failed write prints no success receipt.
 receipt() {
-  local parts=() digests lines entry
+  local parts=() digests lines entry script
   [[ -n "$web_only" ]] || parts=(envoy-dispatch dispatch.js)
   entry_chunk
   parts+=(web/index.html "$entry")
   digests=$(cd -- "$out" && sha256sum -- "${parts[@]}") || fail "sha256sum could not read the parts of the build in $out."
   printf -v lines 'build-dispatch-build: %s\n%s\n' "$1" "$digests"
   if [[ -n "$receipt" ]]; then
+    (
+      shopt -s nullglob dotglob
+      [[ "${entry#web/assets/}" != */* ]] ||
+        fail "$out/web/index.html names $entry, which is not an immediate file of $out/web/assets."
+      mkdir -- "$receipt.scripts" || fail "could not create the JavaScript snapshot $receipt.scripts."
+      for script in "$out/web/assets/"*.js; do
+        [[ -f "$script" && ! -L "$script" ]] || fail "$script is not a regular JavaScript file."
+        cp -- "$script" "$receipt.scripts/${script##*/}" ||
+          fail "could not copy $script into the JavaScript snapshot $receipt.scripts."
+      done
+    ) || fail "could not write the receipt to $receipt."
     printf '%s' "$lines" >"$receipt" || fail "could not write the receipt to $receipt."
   fi
   printf '%s' "$lines" >&2

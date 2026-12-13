@@ -1959,9 +1959,11 @@ Each after it is `sha256sum`'s line, `<sha-256 in hex>  <path from <dir>>`, for 
 So a caller that reads only the receipt can compare those parts with another digest of them.
 A `--web-only` request lists only `web/index.html` and the entry chunk, also when `<dir>` holds a full build.
 A `web/index.html` that names no entry chunk, or more than one, fails the run without a receipt.
-`--receipt <file>` writes the receipt, each line with its newline, to exactly `<file>` before printing it.
-The run fails without printing a success receipt if the file cannot be written; it creates no parent directory.
-Without `--receipt` it writes no receipt file, since callers that build in parallel must not share one.
+`--receipt <file>` first retains a byte-exact snapshot of every immediate regular file in `web/assets/` whose name ends in `.js`, including empty files, in a new `<file>.scripts/` directory under the same base names.
+It excludes nested files and non-`.js` assets, and refuses an immediate `.js` symlink or other non-regular member, or an entry outside that immediate population.
+Both fresh and reused builds, including `--web-only`, write the snapshot before writing the unchanged receipt lines, each with its newline, to exactly `<file>` and then printing them.
+An existing `<file>.scripts`, a failed copy, or an unwritable receipt fails the run without printing a success receipt; the script creates no parent directory.
+Without `--receipt` it writes neither a receipt file nor a snapshot, since callers that build in parallel must not share one.
 `--resolve` rejects `--receipt`.
 
 `--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
