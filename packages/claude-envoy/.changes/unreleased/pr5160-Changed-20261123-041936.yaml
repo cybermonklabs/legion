@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `legion` tool's description says that a step of a role of the issue's plan reports a
+  `verdict` of pass or fail on a phase completion, as the tester and a role of the deployment do,
+  and that its fail may name `return_to`.
+time: 2026-11-23T04:19:36Z
+custom:
+    Issue: pr5160
