@@ -121,6 +121,11 @@ scenario's rows from; the rows it writes back; and the tables it keeps, each wit
 beside its name (`kept`). A migration that adds a table puts it in one of them: the row of
 `e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
 empty table included.
+The required root and kept lists also cover older server builds.
+A missing listed table is skipped only when one checked-out migration creates it and `public.schema_migrations` does not record that version.
+A later recorded version does not prove that an earlier one ran, since migrations can merge out of order.
+An existing listed table is always included, even when its creating version is not recorded.
+A missing table whose version is recorded, or whose creator is not unique, still fails with its name.
 
 Search reads `search_items`, which the server's search items worker fills from the live tables on a one-second tick, so a write becomes searchable within about one tick of its commit, not at once.
 A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item for at most 5 s.
