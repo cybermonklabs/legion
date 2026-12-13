@@ -68,11 +68,8 @@ export function visible(element: Element, allowPendingMarkdown = false): boolean
     ? "[hidden], [aria-hidden=true]"
     : "[hidden], [aria-hidden=true], [data-markdown-pending]";
   if (element.closest(hidden) !== null) return false;
-  // `contentVisibilityAuto` answers for content a `content-visibility: auto` box skips without
-  // laying it out, so a long thread's replies off the screen cost no layout here.
   if (
     element.checkVisibility?.({
-      contentVisibilityAuto: true,
       opacityProperty: true,
       visibilityProperty: true,
     }) === false

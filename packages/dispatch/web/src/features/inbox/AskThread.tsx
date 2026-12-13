@@ -194,11 +194,9 @@ function AskReply({
 }): ReactNode {
   const reference = itemRoute("comment", comment, owner);
   return (
-    // A thread can hold hundreds of replies: the browser lays out and paints only those near the
-    // screen, each at the height it last drew (`contain-intrinsic-size: auto`).
     <li
       aria-current={current ? "true" : undefined}
-      className={`rounded-lg p-2 text-sm [contain-intrinsic-size:auto_4rem] [content-visibility:auto] ${surfaceMutedBg}`}
+      className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
       data-inbox-ask-reply={comment.id}
       data-reply=""
       ref={markRef}
