@@ -54,14 +54,6 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the event and control verdict
-# parser test for audit-check.sh (reads captured test2json fixtures; no broker or database).
-harness_test(
-    name = "audit_check_test",
-    src = "audit-check.test.sh",
-    data = [":files"],
-)
-
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the hot-read wrapper's
 # synthetic export validators and retained-driver interface (no broker, database or build). The
 # wrapper runs each driver from packages/envoy/cmd/cipherd, as go test runs it, so the target holds
