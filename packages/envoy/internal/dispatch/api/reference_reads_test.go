@@ -94,6 +94,54 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 		"/api/v1/issues/CORE-999999/summary",
 		"/api/v1/comments/" + comment.ID,
 	}
+	queryReads := []struct {
+		name   string
+		read   string
+		status int
+		code   string
+	}{
+		{
+			name:   "repeated scalar",
+			read:   "/api/v1/references/questions?" + url.Values{"id": {ask}, "kind": {"ask", "ask"}}.Encode(),
+			status: http.StatusBadRequest,
+			code:   "INVALID_QUERY",
+		},
+		{
+			name:   "repeated session",
+			read:   "/api/v1/comments/" + comment.ID + "?" + url.Values{"session": {"", ""}}.Encode(),
+			status: http.StatusBadRequest,
+			code:   "INVALID_QUERY",
+		},
+		{
+			name:   "repeated undeclared key",
+			read:   "/api/v1/comments/" + comment.ID + "?" + url.Values{"undeclared_probe": {"one", "two"}}.Encode(),
+			status: http.StatusBadRequest,
+			code:   "INVALID_QUERY",
+		},
+		{
+			name: "repeated declared list",
+			read: "/api/v1/reference-targets?" + url.Values{
+				"ref": {"dispatch://CORE/artifact/" + document.Slug, "dispatch://" + other.Key + "/comment/" + comment.ID},
+			}.Encode(),
+			status: http.StatusOK,
+		},
+		{
+			name:   "repeated historical as_of",
+			read:   "/api/v1/comments/" + comment.ID + "?" + url.Values{"as_of": {"2020-01-01T00:00:00Z", "2020-01-01T00:00:00Z"}}.Encode(),
+			status: http.StatusBadRequest,
+			code:   "INVALID_AS_OF",
+		},
+		{
+			name:   "no-history as_of",
+			read:   "/api/v1/issues/" + issue.Key + "/summary?" + url.Values{"as_of": {"2020-01-01T00:00:00Z"}}.Encode(),
+			status: http.StatusBadRequest,
+			code:   "AS_OF_NOT_SERVED",
+		},
+	}
+	queryStart := len(reads)
+	for _, row := range queryReads {
+		reads = append(reads, row.read)
+	}
 	for _, version := range []string{"v1", "v2"} {
 		response := listRead(t, handler, referenceReadsOf(version, reads...), listReadOptions{trees: true})
 		if response.Code != http.StatusOK {
@@ -122,6 +170,31 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 			}
 			if got, want := member.RetryAfter, single.Header().Get("Retry-After"); got != want {
 				t.Errorf("%s: %s carried Retry-After %q in the read of several, and %q alone", version, read, got, want)
+			}
+			if index >= queryStart {
+				row := queryReads[index-queryStart]
+				if member.Status != row.status {
+					t.Errorf("%s: %s answered status %d, want %d", version, row.name, member.Status, row.status)
+				}
+				if row.code != "" {
+					var refusal errorBody
+					if err := json.Unmarshal(member.Body, &refusal); err != nil || refusal.Code != row.code {
+						t.Errorf("%s: %s answered %s, want refusal %s", version, row.name, member.Body, row.code)
+					}
+				}
+			}
+		}
+		for _, row := range []struct {
+			query url.Values
+			code  string
+		}{
+			{query: url.Values{"as_of": {"2020-01-01T00:00:00Z"}}, code: "QUERY_KEY_UNKNOWN"},
+			{query: url.Values{"as_of": {"2020-01-01T00:00:00Z", "2020-01-01T00:00:00Z"}}, code: "INVALID_QUERY"},
+		} {
+			outer := listRead(t, handler, referenceReadsOf(version, reads[0])+"&"+row.query.Encode(), listReadOptions{trees: true})
+			if outer.Code != http.StatusBadRequest || decodeBody[errorBody](t, outer).Code != row.code {
+				t.Errorf("%s: outer query %s answered status=%d body=%s, want 400 %s",
+					version, row.query.Encode(), outer.Code, outer.Body.String(), row.code)
 			}
 		}
 	}
