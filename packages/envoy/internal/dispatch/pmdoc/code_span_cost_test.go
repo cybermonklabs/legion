@@ -45,9 +45,9 @@ func codeSpanCostTemplate(place string) string {
 // one ASCII space of indentation, so neither a list item nor a footnote takes an indentation
 // prefix on later lines. The first line's container syntax is charged by codeSpanCostInput.
 //
-// A shape ending in "+html50" is that shape with every fiftieth later line led by an HTML tag,
-// which Go writes behind the containers' prefix. Each such line is counted with 5 bytes more, the
-// most prefix the typed places write before it. many-writings, built from fewer than 50 lines,
+// A shape ending in "+html50" is that shape with every fiftieth later line led by an HTML tag.
+// Each such line is counted with 5 bytes more, the most prefix a typed place can write before a
+// line, so the document stays within its budget. many-writings, built from fewer than 50 lines,
 // has no such line.
 func codeSpanCostValue(shape, ending string, budget int) (string, int) {
 	shape, periodic := strings.CutSuffix(shape, "+html50")
