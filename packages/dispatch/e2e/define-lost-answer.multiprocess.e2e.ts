@@ -5,7 +5,8 @@ import { test } from "./test";
 
 test.describe.configure({ retries: 0 });
 
-// SLOW(>=2s): SIGKILL after commit, the real 60-second key lease, and a 30-second send watch.
+// SLOW(>=2s): SIGKILL after commit and the real 60-second key lease; the send watch after the
+// answer runs on the page's clock.
 test("Define ends (g): another process returns the committed definition after SIGKILL", async ({
   browser,
 }, testInfo) => {

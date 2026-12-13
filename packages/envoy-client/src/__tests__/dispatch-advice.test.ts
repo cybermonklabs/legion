@@ -1318,7 +1318,12 @@ describe("a document write that superseded a person's approval", () => {
   const nextStep =
     "Meant to change the approved design? Request approval with `dispatch request-approval`. Meant a correction beside it? Tell the issue's architect, and keep the next one in a comment or in the plan.";
   const supersededLine = `${stored} ${nextStep}`;
-  const superseded = { approved_version: 14, version: 15, approved_by: "alice" };
+  const superseded = {
+    approved_version: 14,
+    carries_version: null,
+    version: 15,
+    approved_by: "alice",
+  };
   const editArgs = {
     issue: "DSP-42",
     artifact: "spec",
@@ -1424,7 +1429,13 @@ describe("a document write that superseded a person's approval", () => {
         role: "plan",
         primary: false,
       };
-      const superseded = { approved_version: 1, version: 2, approved_by: approvedBy, kind };
+      const superseded = {
+        approved_version: 1,
+        carries_version: null,
+        version: 2,
+        approved_by: approvedBy,
+        kind,
+      };
       const staled = advice({ superseded_approval: superseded });
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
@@ -1541,7 +1552,12 @@ describe("a document write that superseded a person's approval", () => {
   ])(
     "%s on %s a person approved names the command that restores it",
     async (tool, _which, args, document, isPlan) => {
-      const superseded = { approved_version: 1, version: 2, approved_by: "alice" };
+      const superseded = {
+        approved_version: 1,
+        carries_version: null,
+        version: 2,
+        approved_by: "alice",
+      };
       const staled =
         document.issue_key === null
           ? { decision_blocks: 0, decision_blocks_added: 0, superseded_approval: superseded }
@@ -1868,7 +1884,12 @@ describe("a document write that moved an open approval request", () => {
       advice({
         decision_blocks: 1,
         moved_approval_request: request(),
-        superseded_approval: { approved_version: 14, version: 15, approved_by: "alice" },
+        superseded_approval: {
+          approved_version: 14,
+          carries_version: null,
+          version: 15,
+          approved_by: "alice",
+        },
       })
     );
     const lines = adviceLines(result.text);

@@ -9,19 +9,18 @@ Pulumi language needs only the Pulumi CLI:
 | `envoy-infra:host:Listener` | An `envoy-listener` container on a Docker host: see [host:Listener](#hostlistener). |
 | `envoy-infra:aws:NatsService` | A NATS server with JetStream on ECS Fargate, reachable in the VPC through Cloud Map and on a tailnet through a Tailscale sidecar: see [The AWS components](#the-aws-components). |
 | `envoy-infra:aws:WebhookListener` | Envoy's webhook listener on ECS Fargate, behind your load balancer's target group, with an alarm on each log line that says a delivery or a start went wrong. |
-| `envoy-infra:aws:Dispatch` | Dispatch on ECS Fargate with its PostgreSQL database, its buckets, a pre-deploy census, a nightly backup and its alarms, served behind your load balancer's listener or on a tailnet; it makes the network, cluster, Aurora database, roles, secrets and alarm topic you do not name: see [aws:Dispatch](#awsdispatch). |
+| `envoy-infra:aws:Dispatch` | Dispatch on ECS Fargate with its PostgreSQL database, its buckets, a nightly backup and its alarms, served behind your load balancer's listener or on a tailnet; it makes the network, cluster, Aurora database, roles, secrets and alarm topic you do not name: see [aws:Dispatch](#awsdispatch). |
 | `envoy-infra:aws:SecretsBroker` | The secrets broker on ECS Fargate with its own Aurora PostgreSQL store, the key agent secrets are encrypted under, a nightly dump and its alarms, served behind an internal load balancer of its own or on a tailnet; it makes the network, cluster, store and alarm topic you do not name, and always its own keys, roles and dump bucket: see [aws:SecretsBroker](#awssecretsbroker). |
 | `envoy-infra:gcp:NatsHub` | A NATS server with JetStream on one Google Cloud VM that joins a tailnet, where its clients reach it: see [docs/nats-hub.md](docs/nats-hub.md), which says what it deploys, its inputs and how it is updated, with an example. |
 | `envoy-infra:gcp:ClusteredNatsHub` | NATS with JetStream as three servers on a GKE cluster, one per zone, through the `nats` Helm chart, with an optional session listener, which the hub runs as a workload of its own, and an optional tailnet entry whose hosts forward the tailnet's connections to NATS and to that listener; without the tailnet entry the listener is reached inside the cluster alone: see [gcp:ClusteredNatsHub](#gcpclusterednatshub). |
 | `envoy-infra:gcp:Dispatch` | Dispatch on GKE Autopilot, with Cloud SQL, served over a tailnet and, only to the namespaces `allowedNamespaces` names, inside its cluster; at `publicOrigin`, an address an entrance of the deployment's own serves, with Google sign-in, beside the tailnet name or alone, or behind Identity-Aware Proxy with the tailnet inputs unset; at the other addresses `servedOrigins` lists, and no more at the ones `formerOrigins` lists; inside that cluster alone with the tailnet inputs and `publicOrigin` unset, or the cluster alone with `clusterOnly`. It makes its own cluster and its own Cloud SQL instance, or uses a GKE cluster (`existingCluster`), a Cloud SQL instance (`existingDatabaseInstance`), or both, that another program makes: see [gcp:Dispatch](#gcpdispatch). |
 
-The listener creates the `ENVOY_NOTIFICATIONS` stream and its key-value buckets itself when it
-starts, so it needs only a NATS server with JetStream to reach. It creates them at the deployment's
-replica count, `ENVOY_NATS_REPLICAS` (1 to 5, default 1), and raises one it finds with fewer
-copies, at start and every 30 seconds after. The copies stay at that count only when every Envoy
-program of the deployment carries the same value, so a clustered deployment sets it in every
-listener and in the Dispatch server: JetStream's stream update has no compare-and-swap, and a
-start with a lower or unset value can put the old copies back until the next pass raises them.
+The shared listener creates the `ENVOY_NOTIFICATIONS` stream and its key-value buckets when it starts.
+It creates them at the deployment's replica count, `ENVOY_NATS_REPLICAS` (1 to 5, default 1).
+It raises the count when it finds fewer copies, at start and every 30 seconds after.
+Give every shared listener the same count.
+JetStream's stream update has no compare-and-swap, so a concurrent start can write back the count it read before another listener raised it.
+Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
 More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
 `gcp:NatsHub` deploy, refuses it, and the listener's start then stops with an error naming
 `ENVOY_NATS_REPLICAS`.
@@ -879,6 +878,8 @@ With `mergeWindowImage`, a separate Deployment runs the conflict worker.
 `mergeWindowRepos` names the repositories whose merge window Dispatch runs.
 It defaults to an empty list, which leaves the window off even if the worker runs.
 `mergeWindowQueueCaps` gives each of those repositories its merge queue cap, and no repository has one by default.
+`mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
+`mergeBotGroupSizes` gives each print-mode repository its fixed maximum group size N.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -1257,6 +1258,18 @@ An empty map is the default: the component omits the variable and no repository 
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a cap below 1, and the map with `clusterOnly`.
 A change of a cap is a change of the app's environment, so the next update rolls the app, and the window judges by the new cap from its first pass after the restart.
 
+`mergeBotModes` is an optional map of a repository's `owner/name` to its merge bot mode, `off` or `print`: in `print` Dispatch records, at each pass of the merge window that judges the repository, the group of ready pull requests the bot would build, and how each pull-request head that leaves the merge queue ended, and writes nothing to GitHub.
+The component renders the modes in `DISPATCH_MERGE_BOT_MODES` as `owner/name=<mode>` entries, in the order of the names, separated by commas.
+An empty map is the default: the component omits the variable and every repository's bot is off.
+Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a mode other than `off` or `print`, and the map with `clusterOnly`.
+Print mode is for cybermonklabs/legion alone: a deployment names that repository `print` and leaves every other repository off.
+
+`mergeBotGroupSizes` is a map of repository names to their fixed maximum N, rendered in `DISPATCH_MERGE_BOT_GROUP_SIZES` as name-sorted `owner/name=<N>` entries.
+Each name must be in `mergeWindowRepos`, named once without regard to case, and N must be from 1 through 2147483647; the component refuses any other entry and the map with `clusterOnly`.
+Every repository in print mode needs N: cybermonklabs/legion uses 4.
+With no repository in print mode, an empty map is allowed and renders no variable.
+GitHub's queue capacity, concurrent builds and the merge-window queue cap are separate settings; neither GitHub's maximum nor failed groups change N.
+
 `databaseVersion` defaults to `POSTGRES_18`, `databaseTier` to `db-custom-4-15360`, `namespace`
 to `dispatch`, and `deletionProtection` to `true`; it sets both Pulumi's own guard and the Cloud SQL
 instance's `deletionProtectionEnabled`, which refuses a delete from the API or the console too,
@@ -1600,8 +1613,6 @@ and without that flag Dispatch's migrations cannot create `pg_textsearch`
 ([A cluster and a database instance the component does not make](#a-cluster-and-a-database-instance-the-component-does-not-make)).
 The component refuses a `databaseVersion` that is not `POSTGRES_17` or later by name before it
 registers a resource.
-Search index builds also pin `transaction_timeout`, which PostgreSQL 17 added
-(pgmigrate's `indexBuildSettings`).
 A stack that sets `databaseVersion: POSTGRES_16` moves it to `POSTGRES_17`
 or later, a major-version upgrade as above, before it moves the pin.
 
@@ -1737,20 +1748,17 @@ it in `clientNamespaces`): otherwise `envoy-listener` exits on its failed first 
 rollout stalls, while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
 path renders exactly as it always did, for a deployment whose NATS hub is outside this cluster.
 
-`natsReplicas` and `streamMaxBytes` are the two JetStream settings both NATS clients carry:
-`ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` on the app's `envoy-dispatch` and the
-listener's `envoy-listener` alike, since every Envoy program of one deployment reads them alike.
-`natsReplicas` is the number of copies JetStream keeps of every stream and bucket. It is not
-`replicas`, the app Deployment's pod count above: more than one copy needs a clustered NATS hub,
-which no number of app pods gives. `streamMaxBytes` is the stream's byte limit, and a deployed
-limit is never lowered, so programs carrying different limits leave the largest. Each is refused
-by name before the component registers a resource: `natsReplicas` below 1 or above 5, the most
-copies NATS keeps, and `streamMaxBytes` below 1. Set no more copies than the hub has servers
-(`gcp:ClusteredNatsHub` runs three): JetStream refuses a stream with more copies than that, and
-`envoy-listener` then exits at start, naming `ENVOY_NATS_REPLICAS`, rather than keeping fewer.
-Each unset renders nothing, and the binaries then keep one copy and set no byte limit, a deployed
-stream keeping the one it has. Both are independent of `natsInCluster`: a hub outside
-this cluster can be clustered too.
+`natsReplicas` renders `ENVOY_NATS_REPLICAS` on both the app's `envoy-dispatch` and the listener's `envoy-listener`.
+It is the number of copies JetStream keeps of the listener's streams and buckets and of Dispatch's webhook redelivery bucket.
+It is not `replicas`, the app Deployment's pod count: more than one copy needs a clustered NATS hub.
+Set no more copies than the hub has servers (`gcp:ClusteredNatsHub` runs three).
+JetStream refuses a stream with more copies than that, so `envoy-listener` exits at start, naming `ENVOY_NATS_REPLICAS`, rather than keeping fewer.
+
+`streamMaxBytes` renders `ENVOY_STREAM_MAX_BYTES` on the dispatch-listener alone because Dispatch's server no longer owns the notification stream.
+The listener never lowers a deployed limit, so listeners with different limits leave the largest.
+Before registering any resources, the component refuses `natsReplicas` outside 1 to 5 and `streamMaxBytes` below 1.
+An unset input renders no environment variable: the replica count defaults to one copy, and the listener sets no byte limit, leaving a deployed stream's limit unchanged.
+Both inputs are independent of `natsInCluster`.
 
 `senderMessagesPerMinute` and `senderMessageBurst` are the listener's sender limit
 ([The listener's sender limit](#the-listeners-sender-limit)): `ENVOY_SENDER_MESSAGES_PER_MINUTE`
@@ -1898,32 +1906,21 @@ whose `envoy-dispatch` predates the setting ignores it, as it ignores every vari
 settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list. Setting or
 unsetting it replaces the app's pods as any change to its pod template does.
 
-`legionStatusScope`, `false` by default, turns on Dispatch's refusal of three writes of a Legion
-issue: `true` renders `DISPATCH_LEGION_STATUS_SCOPE=on` on the `envoy-dispatch` container alone,
-in every mode that runs Dispatch, right after `DISPATCH_PARENT_STATUS_RULE` (or where that
-variable would be). The three writes are a write of the issue's status, the removal of its
-`legion` label, and a move that leaves it under no labelled issue. With it Dispatch refuses
-them to a credential that holds neither the `person` scope nor `legion-status`, but for the
-status write of the architect of an issue above, of the issue's own project. A Legion issue
-carries the `legion` label, in any letter case, or is under an issue of its own project that
-carries it. The setting's row in
-`packages/envoy/cmd/dispatch/settings_legion.go`, which `envoy-dispatch settings` prints, is the one
-place of the procedure: which releases to deploy first, and the four conditions on each project's
-Legion daemon and controller under which an operator sets the input. The refusal needs no
-one-time step and no crossing: a pod with the setting off beside one with it on takes those writes
-until the roll ends. Unset, nothing is rendered, so a deployment that leaves it unset renders the
-pod it always had. An `envoyImage` whose `envoy-dispatch` predates the setting ignores it, as it
-ignores every variable its settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`)
-does not list. Setting or unsetting it replaces the app's pods as any change to its pod
-template does.
+Dispatch takes a Legion issue's status write, the removal of its `legion` label and its move out
+from under every labelled issue from every credential that may write the project, and the
+component renders no `DISPATCH_LEGION_STATUS_SCOPE`. An `envoy-dispatch` that no longer reads
+that variable refuses to start where it is set, either value included (`removedSettings` in
+`packages/envoy/cmd/dispatch/settings.go`), so a stack whose pod template still renders it moves
+the component and the `envoyImage` together: the component's update drops the variable, and
+replaces the app's pods as any change to its pod template does.
 
 `issueCreateScope`, `false` by default, renders `DISPATCH_ISSUE_CREATE_SCOPE=on` only when true.
-It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch, after `DISPATCH_LEGION_STATUS_SCOPE` when present.
+It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch.
 With it on, both issue-create APIs and external imports require `person` or `issue-create` on the authenticated credential before writing an issue, parent link, graph node or event.
 Holding neither answers `403 ISSUE_CREATE_SCOPE_REQUIRED` naming `issue-create`.
 Every other access, P0 and parent rule still applies.
 False leaves the variable unset and existing pods unchanged; `clusterOnly` refuses it because that mode runs no Dispatch.
-Leave it false until the rollout prerequisites in `packages/envoy/cmd/dispatch/settings_legion.go` hold.
+Leave it false until the rollout prerequisites in `packages/envoy/cmd/dispatch/settings_issue_create.go` hold.
 An image predating the setting ignores it, so deploying the input alone does not establish enforcement.
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
@@ -3729,7 +3726,7 @@ are registered only when the input they stand in for is unset:
 | `<N>-execution-nats-nkey-seed-read` | `aws:iam/rolePolicy:RolePolicy` | The same on `seedSecretArn`, only when it is given. |
 | `<N>-task` | `aws:ecs/taskDefinition:TaskDefinition` | `family`, `cpu` and `memory` on Fargate (`awsvpc`), with the one container below, created after every policy of its roles and after the token's version. |
 | `<N>-service` | `aws:ecs/service:Service` | One task in the subnets with the task's group and no public address, registered in Cloud Map, with ECS Exec controlled by `ecsExec`, created after `natsServiceArn`'s resource when it is given and, on a network the component made, after the NAT gateway and both route tables with their associations. With `targetGroupArn` its port 9020 is in that target group and ECS ignores load-balancer health for 120 s while a task starts; without it the service is in no load balancer. It deploys at 100% minimum and 200% maximum, so a healthy target stays in the target group; the circuit breaker rolls back a replacement that keeps failing to start, the service waits for steady state, and create and update time out after 15 minutes. `platformVersion` is set only when given. |
-| `<N>-<filter>` | `aws:cloudwatch/logMetricFilter:LogMetricFilter` | Nine, on the log group; `envoy-infra render metric-filters` prints them. |
+| `<N>-<filter>` | `aws:cloudwatch/logMetricFilter:LogMetricFilter` | Eight, on the log group; `envoy-infra render metric-filters` prints them. |
 | `<N>-<alarm>` | `aws:cloudwatch/metricAlarm:MetricAlarm` | Six, below. |
 
 The log group, the Cloud Map service, the task definition, the service, the alarms and each piece
@@ -4229,17 +4226,17 @@ and `listenerUrl: "http://example-hooks.example-namespace.internal.example:9020"
 ## aws:Dispatch
 
 `envoy-infra:aws:Dispatch` runs native Dispatch on ECS Fargate: the server, its PostgreSQL
-database, four buckets (uploaded files, retained web assets, restore dumps, nightly backups), a
-pre-deploy census that must pass before the service moves to a new image, the nightly backup with
-its schedule and absence alarm, the operator-run restore and files backfill, and alarms on its log
-lines and targets. It needs an `aws`, a `command` and a `random` provider in its `providers` option.
+database, four buckets (uploaded files, retained web assets, restore dumps, nightly backups), the
+nightly backup with its schedule and absence alarm, the operator-run restore and files backfill,
+and alarms on its log lines and targets. It needs an `aws`, a `command` and a `random` provider in
+its `providers` option.
 
 Unlike the Envoy components, it runs commands on the machine that runs Pulumi: the asset copy, the
-database bootstrap, the census and the first backup each start an ECS task and wait for it, the
-start command sets the service's desired count to 1 when it is 0, at each new task definition, and
+database bootstrap and the first backup each start an ECS task and wait for it, the start command
+sets the service's desired count to 1 when it is 0, at each new task definition, and
 `<N>-roll-on-new-login` starts a new deployment. Each is a `command:local:Command` that runs
 `/bin/bash -c` there with the AWS CLI v2 (`aws ecs run-task`, `ecs wait`, `ecs describe-tasks`,
-`ecs list-tasks`, `ecs describe-services`, `ecs update-service`, `logs get-log-events`).
+`ecs list-tasks`, `ecs describe-services`, `ecs update-service`).
 The CLI takes its credentials from that machine's environment, not from the `aws` provider, and the
 region from the component, so that environment must reach the same account as the provider, with
 those actions and `iam:PassRole` on the tasks' roles. A provider that assumes a role into another
@@ -4265,7 +4262,7 @@ into the task (`sslmode=verify-full`). On an RDS Proxy's endpoint (`<name>.proxy
 certificate comes from AWS Certificate Manager rather than the RDS CA, on an Aurora global
 database's writer endpoint (`<name>.global-<id>.global.…`), which names no region, and on any other
 server, for which the component holds no CA, it requires an encrypted connection (`sslmode=require`).
-The service, census and files backfill read `DATABASE_URL` and use the RDS bundle in the Envoy
+The service and the files backfill read `DATABASE_URL` and use the RDS bundle in the Envoy
 image. The restore and backup dump use PostgreSQL images; their scripts install the endpoint
 region's roots before connecting. `databaseTls: "require"` keeps their connections encrypted
 without certificate verification.
@@ -4320,7 +4317,6 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `backupSchedule` | `cron(0 0 * * ? *)` | the nightly dump's schedule |
 | `backupScheduleBoundaryDescription` | a Legion sentence | the backup schedule boundary policy's description; IAM replaces the policy when it changes |
 | `taskSecurityGroupDescription` | `The Fargate tasks of Dispatch <namePrefix><N>` | the task security group's description; EC2 replaces the group when it changes |
-| `censusReportOnly` | `false` | a census refusal passes while no Dispatch task runs (a planned stop) |
 | `startService` | `true` | `false` holds back what runs or watches Dispatch's own task (below) |
 | `adopt` | `false` | as for the Envoy components |
 
@@ -4329,18 +4325,18 @@ tailnet needs the component's own network, since a mount target goes in each sub
 ECS resolves every secret a task reads when the task starts, so a deployment whose secrets the
 operator has not seeded yet cannot start Dispatch. With `startService: false` the component
 registers everything else, the sign-in client and every secret container included, so the
-operator can seed them; and holds back the task definition and the service, the pre-deploy census,
-the start command, the target group and listener rule, the alarms on Dispatch's logs and targets,
-and the nightly backup with its schedule, first run and alarm. The next apply with `startService:
-true` registers them. While they are held back, `serviceName`, `censusReport` and the backup's
-three outputs are empty strings. It is for a first apply: on a running deployment it deletes the
-service, the backup schedule and the service's, the census's and the backup's log groups with
-their logs, as the preview shows. To stop a running Dispatch, scale its service to zero; the next
-apply that changes its task definition, as a new `image` does, starts it again.
+operator can seed them; and holds back the task definition and the service, the start command, the
+target group and listener rule, the alarms on Dispatch's logs and targets, and the nightly backup
+with its schedule, first run and alarm. The next apply with `startService: true` registers them.
+While they are held back, `serviceName` and the backup's three outputs are empty strings. It is
+for a first apply: on a running deployment it deletes the service, the backup schedule and the
+service's and the backup's log groups with their logs, as the preview shows. To stop a running
+Dispatch, scale its service to zero; the next apply that changes its task definition, as a new
+`image` does, starts it again.
 
 ### Outputs
 
-`url`, `image`, `serviceName`, `censusReport` (the last census's output), `clusterArn`, `vpcId`,
+`url`, `image`, `serviceName`, `clusterArn`, `vpcId`,
 `subnetIds`, `taskSecurityGroupId`, `region`, `executionRoleArn`, `databaseName`,
 `databaseCredentialsSecretArn`, `alarmTopicArn`, `filesBucket`, `backfillTaskDefinitionArn`,
 `backfillLogGroupName`, `backfillContainerName`, `restoreBucket`, `restoreTaskDefinitionArn`,
@@ -4412,6 +4408,42 @@ effect. It also creates `<N>-roll-on-new-login`, which exists only in Pulumi sta
 password. In the fixture the alarms' `TargetGroup` dimension and the start command's service name
 are stand-ins for what AWS computes (an auto-named ECS service gets a generated suffix), so a live
 preview, as below, is the proof for a real stack.
+
+The component runs no pre-deploy census. A stack that holds one, as the deployment in the fixture
+does, loses it in the move: its preview deletes `<N>-census`, `<N>-census-task` and
+`<N>-census-log-group`, the last with its logs, and `TestDispatchReproducesTheOracle` records the
+three deletions as a change made on purpose. To keep those logs, set the `retainOnDelete` resource
+option on that log group in the program that declares it now and apply once before the move: the
+move then removes the log group from the stack's state and leaves it, with its logs, in CloudWatch.
+A program that exported the census report drops that export, and the move removes that stack
+output.
+
+A stack that an earlier release of this component made with `startService` true, whatever its
+program sets or exports, loses the same three children at its first apply of this release, the log
+group with its logs. To keep those logs, change the program before the upgrade, while it still pins
+that earlier release: give the component a resource transform, in its `transforms` option or
+registered with `register_resource_transform`
+([Providers and transformations](#providers-and-transformations)), that matches the child whose name
+is `<N>-census-log-group` and whose type is `aws:cloudwatch/logGroup:LogGroup`, sets
+`retainOnDelete` on that child alone and leaves every other resource as it is, and apply once. Then
+move the program to this release: its apply takes the log group out of the stack's state and leaves
+it, with its logs, in CloudWatch. Do not set `retainOnDelete` on the component itself: a component
+passes it to every child, so the census task, the census Command and each child that this upgrade
+or a later change deletes or replaces would stay in AWS. In Python, for a component named
+`dispatch`:
+
+```python
+def retain_census_logs(args: pulumi.ResourceTransformArgs):
+    if args.type_ == "aws:cloudwatch/logGroup:LogGroup" and args.name == "dispatch-census-log-group":
+        return pulumi.ResourceTransformResult(
+            props=args.props,
+            opts=pulumi.ResourceOptions.merge(args.opts, pulumi.ResourceOptions(retain_on_delete=True)),
+        )
+    return None
+```
+
+and add `transforms=[retain_census_logs]` to the component's `pulumi.ResourceOptions`, beside its
+`providers`.
 
 ## aws:SecretsBroker
 
@@ -4529,11 +4561,12 @@ A preview proves a move onto a component. Apply it only when the preview:
 
 - shows every adopted resource as `same`, and no step for its old root-level name;
 - updates, replaces and deletes nothing, apart from what the component's own section says its move
-  replaces;
+  replaces or deletes;
 - creates only what exists only in Pulumi state: the components themselves, and provider resources
   (`pulumi:providers:*`) such as an explicit provider you pass a component and the plugin's own
   default provider, `pulumi:providers:envoy-infra`;
-- changes no stack output.
+- changes no stack output, apart from an export that the component's own section says its move
+  removes.
 
 This lists every step that is not `same`:
 
@@ -6056,10 +6089,16 @@ starts again at. Only a listener that holds the session consumers' calls writes 
 user that could would write a whole record, a floor and the stream's id, which
 `$JS.API.STREAM.INFO` reads. A session that comes back would then start past the messages stored
 while it was away. The listener sets and `HostPermissions` keep the lane. This set keeps the kept
-lane, `notifications.envoy.kept.>`, and the wake topic, `notifications.legion.wake`, since this
-user publishes both: the outbox keeps a role route's copy on the kept lane, and the listener beside
-`envoy-dispatch` keeps a role message with no holder there, moves the kept lane's drain cursors,
-and reports role and agent wakes and its `listener_ready` on the wake topic.
+lane, `notifications.envoy.kept.>`, and the wake subjects, `notifications.legion.wake` and each
+project's `notifications.legion.<project>.wake`, since this user publishes them.
+The outbox keeps a role route's copy on the kept lane.
+The listener beside `envoy-dispatch` keeps a role message with no holder there and moves the kept
+lane's drain cursors.
+It reports role, agent and followed-topic wakes on the shared wake subject and on the wake subject
+of each wake's known project.
+It uses the base entries' stored-message get to read a shared copy the stream already held before
+storing that envelope as the project's copy.
+It reports `listener_ready` on the shared wake subject alone.
 Whatever holds its seed, `envoy-dispatch` or the listener beside it, can still read every session's
 frames and send control to any session; its filtered create on `delivery-events` lets it create
 that durable on any filter, so it can read any retained notification; and, since NATS checks no
@@ -6667,8 +6706,8 @@ stream an older listener created with the role lanes on it is migrated by the li
 (`packages/envoy/internal/bus/stream.go`, `migrateRoleLanesOffStream`), which lists the stream's
 consumers, reads and updates every one, and purges the role lanes. The set grants none of those
 calls, so on such a stream, as on a hub given a backup of one, the server refuses the migration.
-Dispatch's start-up attempts the same migration (`bus.ConnectOwningStream`, which `envoy-dispatch`
-calls too), and its grant adds none of those calls, so the server refuses it the same way.
+Dispatch's server connects with `bus.Connect` and does not attempt the stream migration.
+It does not set the stream's byte limit; `streamMaxBytes` applies only to the dispatch-listener.
 
 ## Changing the module
 

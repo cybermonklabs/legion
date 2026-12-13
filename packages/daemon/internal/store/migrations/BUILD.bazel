@@ -19,5 +19,6 @@ go_test(
         "way_back_test.go",
     ],
     embed = [":migrations"],
+    tags = ["x86_64"],
     deps = ["//packages/envoy/migrationid"],
 )
