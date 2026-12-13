@@ -114,6 +114,17 @@ func TestRepositoryNamesMustMatch(t *testing.T) {
 	wantError(t, root, "missing repositories [new_repo]", "//:lock.json")
 }
 
+func TestAssignedRepositoryInvocationCannotHideInputs(t *testing.T) {
+	root := fixture(t, `"lock":attr.label()`, "", `[]`)
+	put(t, root, "MODULE.bazel", `r = use_repo_rule("//bazel:rule.bzl", "r")
+r(name = "r")
+x = r(name = "hidden", lock = "//:hidden.lock")
+`)
+	wantError(t, root, "hidden", "//:hidden.lock")
+	put(t, root, "bazel/repository_inputs.bzl", `REPOSITORY_INPUTS={"r":[],"hidden":["//:hidden.lock"]}`)
+	wantCounts(t, root, 2, 1)
+}
+
 func TestRepositoryInputs(t *testing.T) {
 	root := os.Getenv("REPOSITORY_INPUTS_ROOT")
 	if root == "" {

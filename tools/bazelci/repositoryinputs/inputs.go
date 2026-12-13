@@ -573,7 +573,11 @@ func requiredInputs(root string) (map[string]labels, error) {
 	direct, dependencies := map[string]labels{}, map[string]labels{}
 	schemas := map[binding]schema{}
 	for _, stmt := range file.Stmt {
-		call, ok := unparen(stmt).(*build.CallExpr)
+		expr := unparen(stmt)
+		if assignment, ok := expr.(*build.AssignExpr); ok {
+			expr = unparen(assignment.RHS)
+		}
+		call, ok := expr.(*build.CallExpr)
 		if !ok {
 			continue
 		}
