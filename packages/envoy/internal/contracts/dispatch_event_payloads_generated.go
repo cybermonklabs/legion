@@ -4008,6 +4008,18 @@ const DispatchEventPayloadsSchemaJSON = `{
                   "minimum": -9007199254740991,
                   "maximum": 9007199254740991
                 },
+                "carries_version": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "at": {
                   "type": "string"
                 },
@@ -5359,6 +5371,18 @@ const DispatchEventPayloadsSchemaJSON = `{
                   "type": "integer",
                   "minimum": -9007199254740991,
                   "maximum": 9007199254740991
+                },
+                "carries_version": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "at": {
                   "type": "string"
@@ -6790,6 +6814,18 @@ const DispatchEventPayloadsSchemaJSON = `{
                   "type": "integer",
                   "minimum": -9007199254740991,
                   "maximum": 9007199254740991
+                },
+                "carries_version": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "at": {
                   "type": "string"
@@ -8572,6 +8608,18 @@ const DispatchEventPayloadsSchemaJSON = `{
                   "type": "integer",
                   "minimum": -9007199254740991,
                   "maximum": 9007199254740991
+                },
+                "carries_version": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "at": {
                   "type": "string"
@@ -10812,6 +10860,18 @@ const DispatchEventPayloadsSchemaJSON = `{
                   "type": "integer",
                   "minimum": -9007199254740991,
                   "maximum": 9007199254740991
+                },
+                "carries_version": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "approved_by": {
                   "anyOf": [
