@@ -282,6 +282,9 @@ type loadSeed struct {
 	// completions the holders whose planner completes, reviewers the holders in reviewing.
 	line, holders, others, outOfTodo, unlabelled, completions, reviewers []string
 	next                                                                 int
+	// reserved is the issues a mode keeps out of every draw, so its publishers send no event on
+	// them; nil reserves none.
+	reserved map[string]bool
 }
 
 // loadHolderPhases is the phase each non-completion slot holder takes, in turn, and the worker
@@ -528,6 +531,10 @@ type loadRig struct {
 	series map[string]*os.File
 	// reports is each stand-in's report, by its claim token.
 	reports map[string]standinReport
+	// sent is every envelope the run published, with its stream sequence and publish time, kept
+	// only where keepSent is set (c-boot-intake reads its acknowledgements from it).
+	sent     []loadBootSent
+	keepSent bool
 }
 
 // loadLogTail is the daemon's log read up to offset: every whole line before it, read once, and
@@ -1074,6 +1081,16 @@ func (r *loadRig) serveGitHub(w http.ResponseWriter, req *http.Request) bool {
 // boot starts the arm's `legion start` on the held socket, its log appended to the run's
 // daemon.log, and returns once /healthz answers 200.
 func (r *loadRig) boot() {
+	r.t.Helper()
+	before := r.launch()
+	r.awaitHealthz(10 * time.Minute)
+	r.checkBootSteps(before)
+}
+
+// launch starts the arm's `legion start` on the held socket with the run's environment and extra
+// beside it, its log appended to the run's daemon.log, and answers the log as it stood before the
+// start without waiting for the daemon to serve.
+func (r *loadRig) launch(extra ...string) loadLog {
 	t := r.t
 	t.Helper()
 	fd, err := r.ln.File()
@@ -1087,7 +1104,7 @@ func (r *loadRig) boot() {
 	}
 	before := r.readLog()
 	cmd := exec.Command(r.in.legion, "start", "--config", r.config)
-	cmd.Dir, cmd.Env, cmd.ExtraFiles = r.home, r.env, []*os.File{fd}
+	cmd.Dir, cmd.Env, cmd.ExtraFiles = r.home, append(slices.Clone(r.env), extra...), []*os.File{fd}
 	cmd.Stdout, cmd.Stderr = logs, logs
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -1100,8 +1117,18 @@ func (r *loadRig) boot() {
 	r.booted = time.Now()
 	r.mu.Unlock()
 	t.Cleanup(r.stop)
-	started := time.Now()
-	if !testwait.Holds(10*time.Minute, 100*time.Millisecond, func() bool {
+	return before
+}
+
+// awaitHealthz waits up to bound for the last launch's /healthz to answer 200, and fails the run
+// where the daemon exits or does not serve in that time.
+func (r *loadRig) awaitHealthz(bound time.Duration) {
+	t := r.t
+	t.Helper()
+	r.mu.Lock()
+	cmd, exited, started := r.proc, r.exited, r.booted
+	r.mu.Unlock()
+	if !testwait.Holds(bound, 100*time.Millisecond, func() bool {
 		select {
 		case <-exited:
 			t.Fatalf("the daemon exited at its boot: %s", cmd.ProcessState)
@@ -1114,10 +1141,9 @@ func (r *loadRig) boot() {
 		resp.Body.Close()
 		return resp.StatusCode == http.StatusOK
 	}) {
-		t.Fatalf("the daemon did not serve /healthz within 10 minutes; see %s", r.logPath)
+		t.Fatalf("the daemon did not serve /healthz within %s; see %s", bound, r.logPath)
 	}
 	r.note("boot %d: legion start serves %s at %s after %s", r.boots, loadProject, r.base, time.Since(started).Round(time.Millisecond))
-	r.checkBootSteps(before)
 }
 
 // stop ends the daemon with SIGTERM, as a deployment's restart does, and kills it after 25 s.
@@ -1267,9 +1293,15 @@ func (r *loadRig) publish(kind, subject, source, eventID, summary, payload strin
 	}
 	ctx, cancel := context.WithTimeout(r.t.Context(), 30*time.Second)
 	defer cancel()
-	if _, err := r.js.Publish(ctx, subject, envelope); err != nil {
+	ack, err := r.js.Publish(ctx, subject, envelope)
+	if err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}
+	r.mu.Lock()
+	if r.keepSent {
+		r.sent = append(r.sent, loadBootSent{Kind: kind, Stream: loadBootStreamOf(kind), Subject: subject, EventID: eventID, Seq: ack.Sequence, At: now})
+	}
+	r.mu.Unlock()
 	r.count(kind)
 	return eventID
 }
@@ -1377,7 +1409,10 @@ func (r *loadRig) publishWake(n int, holder *loadIssue) string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return r.publish("wake", "notifications.legion.wake", "envoy", fmt.Sprintf("wake-%d-%d", r.boots, n), "listener wake", string(payload))
+	r.mu.Lock()
+	boot := r.boots
+	r.mu.Unlock()
+	return r.publish("wake", "notifications.legion.wake", "envoy", fmt.Sprintf("wake-%d-%d", boot, n), "listener wake", string(payload))
 }
 
 // loadMixOf reads the committed mix of one hour of INFRA's Dispatch events (readLoadMix), from the
@@ -1392,12 +1427,18 @@ func loadMixOf(t *testing.T) loadMix {
 	return mix
 }
 
-// drawIssue is an issue of class, drawn from the seed: a new labelled root is minted. The seed and
-// the draw are shared by the publishers, so each draw holds seedMu.
+// drawIssue is an issue of class, drawn from the seed and never a reserved one: a new labelled
+// root is minted. The seed and the draw are shared by the publishers, so each draw holds seedMu.
 func (r *loadRig) drawIssue(class loadClass) *loadIssue {
 	r.seedMu.Lock()
 	defer r.seedMu.Unlock()
-	pick := func(keys []string) *loadIssue { return r.seed.byKey[keys[r.rng.IntN(len(keys))]] }
+	pick := func(keys []string) *loadIssue {
+		for {
+			if i := r.seed.byKey[keys[r.rng.IntN(len(keys))]]; !r.seed.reserved[i.key] {
+				return i
+			}
+		}
+	}
 	switch class {
 	case classLine:
 		return pick(r.seed.line)
@@ -1414,12 +1455,12 @@ func (r *loadRig) drawIssue(class loadClass) *loadIssue {
 	}
 }
 
-// drawHolder is a slot holder drawn from the seed for which take holds.
+// drawHolder is a slot holder drawn from the seed for which take holds, never a reserved one.
 func (r *loadRig) drawHolder(take func(*loadIssue) bool) *loadIssue {
 	r.seedMu.Lock()
 	defer r.seedMu.Unlock()
 	for {
-		if holder := r.seed.byKey[r.seed.holders[r.rng.IntN(len(r.seed.holders))]]; take(holder) {
+		if holder := r.seed.byKey[r.seed.holders[r.rng.IntN(len(r.seed.holders))]]; take(holder) && !r.seed.reserved[holder.key] {
 			return holder
 		}
 	}

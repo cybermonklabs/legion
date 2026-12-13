@@ -8,13 +8,16 @@
 #   smoke             both arms at a small seed: every part of the rig once
 #   c-coalesce | c-same-decisions | c-keeps-up
 #                     one check, both arms
+#   c-boot-intake     held and loaded restart scenarios, head alone
 #   measure           the three checks, both arms
 #
 # It prints one `RESULT <check> <arm> pass|fail|not-run <reason>` line per check and arm and a
 # closing `VERDICT` line, and exits 0 once it has printed the verdict, whatever the verdict (two
 # arms whose migrations differ print `VERDICT not-run` before any build); it exits 1, with a FAIL
 # line and no verdict, when it could not reach one (a build, a database, a patch or a driver that
-# failed), and 2 for an input it refuses.
+# failed), and 2 for an input it refuses. c-boot-intake prints one RESULT line per scenario it ran,
+# a BOOT line for each acknowledgement or lag it read, and in a smoke a SMOKE-VERDICT line, which
+# no RESULT line records as a check pass.
 #
 # It needs what scripts/e2e/admission-pass-load.yaml's Job gives it, one pod of 8 CPUs and 32 GiB in
 # the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql,
@@ -24,7 +27,7 @@
 #   LOAD_WORK          scratch for everything the run writes (required); out/ holds each run's
 #                      output, reports/<arm>/ the reports the judge reads, and judge.log
 #   LOAD_HEAD          the head commit (required); its driver and stand-in drive both arms
-#   LOAD_BASE          the base commit (required unless LOAD_BASE_REPORTS is set)
+#   LOAD_BASE          the base commit (not read by c-boot-intake; otherwise required unless LOAD_BASE_REPORTS is set)
 #   LOAD_SOURCE        the git repository holding both commits (this checkout when unset)
 #   LOAD_BASE_PATCH    an instrumentation-only patch (`git apply`) applied to the base tree before
 #                      its build; its sha256 is printed on the base's ARM line
@@ -57,19 +60,23 @@
 #   LOAD_SCALE         the seed's share of INFRA's size (1; 0.05 for a smoke)
 #   LOAD_WINDOW        a Go duration replacing each mode's own load window
 #   LOAD_OUT_URL       a gs:// prefix each run's output is copied to as it ends
+#   LOAD_BOOT_SCENARIO  held, loaded or both (both); c-boot-intake only
+#   LOAD_BOOT_HOLD     settle hold from the measured stop (900s full, 60s smoke)
+#   LOAD_BOOT_REPLAY_DELAY  delay per replayed launch transaction (15ms)
+#   LOAD_BOOT_HOLD_PATCH  committed rig-only hold/delay patch, applied after the sleeps
 #   LEGION_E2E_NATS_BIN  a nats-server to run in place of the pinned one
 #   PGBIN              PostgreSQL's server programs (the newest /usr/lib/postgresql/*/bin)
 set -euo pipefail
 
 usage() {
-  sed -n '/^# usage: /,/^#                     one check, both arms/p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '/^# usage: /,/^#   measure /p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
 [ "$#" -eq 1 ] || usage
 mode=$1
 case "$mode" in
-  smoke | c-coalesce | c-same-decisions | c-keeps-up | measure) ;;
+  smoke | c-coalesce | c-same-decisions | c-keeps-up | c-boot-intake | measure) ;;
   *) usage ;;
 esac
 
@@ -80,13 +87,28 @@ source_dir=${LOAD_SOURCE:-$(cd "$here/../.." && pwd)}
 work=$LOAD_WORK
 out=$work/out
 base_reports=${LOAD_BASE_REPORTS:-}
-if [ -z "$base_reports" ]; then
+if [ "$mode" != c-boot-intake ] && [ -z "$base_reports" ]; then
   : "${LOAD_BASE:?LOAD_BASE must name the base commit, or LOAD_BASE_REPORTS a directory of the base reports of an earlier run}"
 fi
 scale=${LOAD_SCALE:-1}
 delay=${LOAD_DELAY_MS:-1}
 live_issues_y=${LOAD_LIVE_ISSUES_SLEEP:-0s}
 pass_read_x=${LOAD_PASS_READ_SLEEP:-0s}
+boot_scenario=both
+boot_hold=900s
+boot_replay_delay=15ms
+boot_patch=$here/admission-pass-load-boot-hold.patch
+if [ "$mode" = c-boot-intake ]; then
+  base_reports=''
+  boot_scenario=${LOAD_BOOT_SCENARIO:-both}
+  boot_hold=${LOAD_BOOT_HOLD:-900s}
+  boot_replay_delay=${LOAD_BOOT_REPLAY_DELAY:-15ms}
+  boot_patch=${LOAD_BOOT_HOLD_PATCH:-$boot_patch}
+  case "$boot_scenario" in
+    held | loaded | both) ;;
+    *) echo "LOAD_BOOT_SCENARIO is '$boot_scenario', want held, loaded or both" >&2; exit 2 ;;
+  esac
+fi
 sleep_patch=${LOAD_SLEEP_PATCH:-$here/admission-pass-load-read-sleeps.patch}
 turn_patch=${LOAD_TURN_PATCH:-$here/admission-pass-load-turn-holder.patch}
 turn_arms=${LOAD_TURN_PATCH_ARMS:-base head}
@@ -104,7 +126,7 @@ if [ "$mode" = smoke ] && [ -z "${LOAD_SCALE:-}" ]; then
   scale=0.05
 fi
 case "$mode" in
-  c-coalesce | c-same-decisions | c-keeps-up | measure)
+  c-coalesce | c-same-decisions | c-keeps-up | c-boot-intake | measure)
     : "${LOAD_LIVE_ISSUES_SLEEP:?a measured check runs at Y: set LOAD_LIVE_ISSUES_SLEEP}"
     : "${LOAD_PASS_READ_SLEEP:?a measured check runs at the X the calibration chose: set LOAD_PASS_READ_SLEEP}"
     ;;
@@ -198,10 +220,17 @@ rank_of() {
 }
 tree_of "$head" "$work/head"
 patch_tree "$sleep_patch" "$work/head" "the read sleeps patch"
+boot_hash=none
+if [ "$mode" = c-boot-intake ]; then
+  [ -f "$boot_patch" ] || fail "patch: LOAD_BOOT_HOLD_PATCH names no file: $boot_patch"
+  boot_patch=$(cd "$(dirname "$boot_patch")" && pwd)/$(basename "$boot_patch")
+  boot_hash=$(sha256sum "$boot_patch" | awk '{print $1}')
+  patch_tree "$boot_patch" "$work/head" "the boot hold patch ($boot_patch)"
+fi
 [ "$(turn_of head)" = none ] || patch_tree "$turn_patch" "$work/head" "the turn patch"
 [ "$(rank_of head)" = none ] || patch_tree "$rank_patch" "$work/head" "the rank patch"
-echo "ARM head commit=$head sleep-patch=$sleep_hash turn-patch=$(turn_of head) rank-patch=$(rank_of head) instrumented=$(instrumented "$work/head")"
-if [ -z "$base_reports" ]; then
+echo "ARM head commit=$head sleep-patch=$sleep_hash turn-patch=$(turn_of head) rank-patch=$(rank_of head) boot-hold-patch=$boot_hash instrumented=$(instrumented "$work/head")"
+if [ "$mode" != c-boot-intake ] && [ -z "$base_reports" ]; then
   base=$(git -C "$source_dir" rev-parse "$LOAD_BASE^{commit}")
   tree_of "$base" "$work/base"
   patch_tree "$sleep_patch" "$work/base" "the read sleeps patch"
@@ -228,7 +257,7 @@ mark "build the driver"
 go -C "$work/head/packages/daemon" test -c -tags e2e -o "$work/bin/driver.test" ./internal/daemon || fail "build: the driver did not build"
 go -C "$work/head/packages/daemon" build -o "$work/bin/omp-standin" ./internal/runtime/tmux/testdata/omp-standin.go || fail "build: the stand-in did not build"
 arms=(head)
-[ -n "$base_reports" ] || arms=(base head)
+if [ "$mode" != c-boot-intake ] && [ -z "$base_reports" ]; then arms=(base head); fi
 if [ "$mode" = smoke ] && [ -n "${LOAD_ARMS:-}" ]; then
   case "$LOAD_ARMS" in
     'base head' | head) ;;
@@ -255,7 +284,7 @@ mark "nats-server $("$nats_bin" --version)"
 # run_arm ARM TEST DIR runs the driver's TEST for ARM into DIR, on a PostgreSQL 18 and a
 # nats-server of the run's own, both started fresh and stopped after it.
 run_arm() {
-  local arm=$1 test_name=$2 dir=$3 port=55433 status=0 nats_port commit=$head
+  local arm=$1 test_name=$2 dir=$3 scenario=${4:-both} port=55433 status=0 nats_port commit=$head
   [ "$arm" = head ] || commit=$base
   rm -rf "$dir" "$work/pg" "$work/nats-store"
   mkdir -p "$dir" "$work/sock" "$work/nats-store"
@@ -301,6 +330,8 @@ run_arm() {
   (cd "$work/head/packages/daemon/internal/daemon" &&
     LEGION_E2E_NATS_URL="nats://127.0.0.1:$nats_port" LEGION_TEST_PG_DSN="$admin" \
       ADMISSION_LOAD_LEGION="$work/bin/legion-$arm" ADMISSION_LOAD_ARM="$arm" ADMISSION_LOAD_STANDIN="$work/bin/omp-standin" \
+      ADMISSION_LOAD_BOOT_SCENARIO="$scenario" ADMISSION_LOAD_BOOT_HOLD="$boot_hold" \
+      ADMISSION_LOAD_BOOT_REPLAY_DELAY="$boot_replay_delay" ADMISSION_LOAD_BOOT_HOLD_PATCH="$boot_hash" \
       ADMISSION_LOAD_CONTRACT="$(cat "$work/bin/contract-$arm")" ADMISSION_LOAD_OUT="$dir" ADMISSION_LOAD_DELAY_MS="$delay" \
       ADMISSION_LOAD_LIVE_ISSUES_SLEEP="$live_issues_y" ADMISSION_LOAD_PASS_READ_SLEEP="$pass_read_x" ADMISSION_LOAD_SLEEP_PATCH="$sleep_hash" \
       ADMISSION_LOAD_TURN_PATCH="$(turn_of "$arm")" ADMISSION_LOAD_TURN_HOLD_LONG="$turn_long" ADMISSION_LOAD_RANK_PATCH="$(rank_of "$arm")" \
@@ -326,8 +357,9 @@ run_arm() {
 # judge runs the driver's judge over the reports under DIR and prints its lines.
 judge() {
   (cd "$work/head/packages/daemon/internal/daemon" &&
-    ADMISSION_LOAD_REPORTS="$1" ADMISSION_LOAD_CHECKS="${checks[*]}" "$work/bin/driver.test" -test.count=1 -test.run '^TestAdmissionPassLoadJudge$') |
-    grep -E '^(RESULT|VERDICT|TURNS|RANKS|FAIL|---)' | tee -a "$out/judge.log" || true
+    ADMISSION_LOAD_REPORTS="$1" ADMISSION_LOAD_CHECKS="${checks[*]}" ADMISSION_LOAD_BOOT_SCENARIO="$boot_scenario" \
+      "$work/bin/driver.test" -test.count=1 -test.run '^TestAdmissionPassLoadJudge$') |
+    grep -E '^(RESULT|VERDICT|BOOT|SMOKE-VERDICT|TURNS|RANKS|FAIL|---)' | tee -a "$out/judge.log" || true
 }
 
 test_of() {
@@ -336,16 +368,30 @@ test_of() {
     c-coalesce) echo TestAdmissionPassLoadCoalesce ;;
     c-same-decisions) echo TestAdmissionPassLoadSameDecisions ;;
     c-keeps-up) echo TestAdmissionPassLoadKeepsUp ;;
+    c-boot-intake) echo TestAdmissionPassLoadBootIntake ;;
   esac
 }
 
 checks=("$mode")
 [ "$mode" != measure ] || checks=(c-coalesce c-same-decisions c-keeps-up)
 # Each check's run keeps its own directory (its daemon's log, its series, its statements); the
-# judge reads every report of an arm from one directory, reports/<arm>/.
+# judge reads every report of an arm from one directory, reports/<arm>/. Each c-boot-intake
+# scenario is a run of its own, on a PostgreSQL and a JetStream of its own, so `both` never boots a
+# third time over the held scenario's marked rows.
 for arm in "${arms[@]}"; do
   mkdir -p "$out/reports/$arm"
   for check in "${checks[@]}"; do
+    if [ "$check" = c-boot-intake ]; then
+      scenarios=("$boot_scenario")
+      [ "$boot_scenario" != both ] || scenarios=(held loaded)
+      for scenario in "${scenarios[@]}"; do
+        run_arm "$arm" "$(test_of "$check")" "$out/$check/$arm-$scenario" "$scenario"
+        if [ -f "$out/$check/$arm-$scenario/$check-$scenario.json" ]; then
+          cp "$out/$check/$arm-$scenario/$check-$scenario.json" "$out/reports/$arm/"
+        fi
+      done
+      continue
+    fi
     run_arm "$arm" "$(test_of "$check")" "$out/$check/$arm"
     if [ -f "$out/$check/$arm/$check.json" ]; then
       cp "$out/$check/$arm/$check.json" "$out/reports/$arm/"
@@ -355,7 +401,7 @@ done
 if [ -n "$base_reports" ]; then
   mkdir -p "$out/reports/base"
   cp -R "$base_reports/." "$out/reports/base/"
-else
+elif [ "$mode" != c-boot-intake ]; then
   # The base's reports alone, each <check>.json at the tar's root, for a later run of the head
   # arm alone (LOAD_BASE_REPORTS, the Job's BASE_REPORTS=<RUN>/base-reports.tgz).
   upload "$out/reports/base" base-reports

@@ -1197,12 +1197,16 @@ func TestAdmissionPassLoadJudge(t *testing.T) {
 	results = append(results, judgeCoalesce(t, dir)...)
 	results = append(results, judgeSameDecisions(t, dir)...)
 	results = append(results, judgeKeepsUp(t, dir)...)
+	results = append(results, judgeBootIntake(t, dir)...)
 	keepsUpBase, haveKeepsUpBase := readReport[loadRun](t, dir, "base", "c-keeps-up")
 	var keepsUpRef *loadRun
 	if haveKeepsUpBase && keepsUpBase.StageFacts > 0 {
 		keepsUpRef = &keepsUpBase
 	}
 	for _, check := range strings.Fields(os.Getenv("ADMISSION_LOAD_CHECKS")) {
+		if check == "c-boot-intake" {
+			continue
+		}
 		base, haveBase := readReport[loadRun](t, dir, "base", check)
 		head, haveHead := readReport[loadRun](t, dir, "head", check)
 		for _, arm := range []string{"base", "head"} {
