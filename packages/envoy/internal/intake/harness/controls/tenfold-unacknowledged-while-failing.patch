@@ -1,22 +1,49 @@
 --- a/packages/envoy/internal/intake/pending/pending.go
 +++ b/packages/envoy/internal/intake/pending/pending.go
-@@ -266,7 +266,8 @@
+@@ -266,6 +266,8 @@
+ 	return listed && hook.Kind == hooks.App
+ }
+ 
++var ErrWithholdAckControl = errors.New("control: withhold delivery acknowledgement while CI lane fails")
++
+ // Handle publishes d's CI-lane publications, d being read whole from stored, its message of the
+ // delivery stream; the processor calls it once per GitHub delivery, after the GitHub lane's
+ // envelopes and the CI record, with d's body and parsed map unchanged. It returns nil once d may be
+@@ -276,7 +278,7 @@
  		return nil
  	}
  	if l.copying() {
 -		return l.copy(ctx, stored, d)
-+		<-ctx.Done()
-+		return ctx.Err()
++		return ErrWithholdAckControl
  	}
  	item, err := cilane.Envelope(d.Event, d.SenderID, d.Body)
  	if err != nil {
-@@ -283,7 +284,8 @@
+@@ -293,7 +295,7 @@
  		return nil
  	default:
  		l.fail(tried, d, err)
 -		return l.copy(ctx, stored, d)
-+		<-ctx.Done()
-+		return ctx.Err()
++		return ErrWithholdAckControl
  	}
  }
  
+--- a/packages/envoy/internal/intake/processor/deliveries.go
++++ b/packages/envoy/internal/intake/processor/deliveries.go
+@@ -17,6 +17,7 @@
+ 	"github.com/sjawhar/envoy/internal/id"
+ 	"github.com/sjawhar/envoy/internal/intake/admission"
+ 	"github.com/sjawhar/envoy/internal/intake/delivery"
++	"github.com/sjawhar/envoy/internal/intake/pending"
+ 	"github.com/sjawhar/envoy/internal/intake/reads"
+ 	"github.com/sjawhar/envoy/internal/intake/selective"
+ 	"github.com/sjawhar/envoy/internal/intake/stores"
+@@ -365,6 +366,9 @@
+ 	}
+ 	if d.Route == delivery.GitHub && !h.ciDone {
+ 		if err := p.lane.Handle(ctx, h.msg, d); err != nil {
++			if errors.Is(err, pending.ErrWithholdAckControl) {
++				return nil
++			}
+ 			return err
+ 		}
+ 		h.ciDone = true
