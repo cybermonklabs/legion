@@ -306,6 +306,20 @@ alter table fence_orphans add foreign key (issue) references issues (key) on del
 create trigger fence_orphans_tree_fence after insert or update or delete on fence_orphans
 	for each row execute function legion_tree_fence('issue', 'issue')`
 
+// cycleTables are two scratch tables of the issue class whose cascading keys name each other, with
+// an orphan row of an issue with no record in each: a cycle the cascade check must not walk round
+// (Thermo9278Deep's plant).
+const cycleTables = `create table fence_cycle_a (issue text not null primary key);
+create table fence_cycle_b (issue text not null primary key);
+insert into fence_cycle_a (issue) values ('Z-7');
+insert into fence_cycle_b (issue) values ('Z-7');
+alter table fence_cycle_a add foreign key (issue) references fence_cycle_b (issue) on delete cascade;
+alter table fence_cycle_b add foreign key (issue) references fence_cycle_a (issue) on delete cascade;
+create trigger fence_cycle_a_tree_fence after insert or update or delete on fence_cycle_a
+	for each row execute function legion_tree_fence('issue', 'issue');
+create trigger fence_cycle_b_tree_fence after insert or update or delete on fence_cycle_b
+	for each row execute function legion_tree_fence('issue', 'issue')`
+
 // cascadeWrite is one delete under one scope, the table whose trigger refuses it where it is
 // refused, and whether the fence passes it.
 type cascadeWrite struct {
@@ -367,6 +381,7 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 		{name: "a plan step of an issue with no record, under A", scope: a, write: `delete from plan_steps where issue = 'Z-9'`, refuser: "plan_steps"},
 		{name: "a plan step of an issue with no record, under None()", scope: none, write: `delete from plan_steps where issue = 'Z-9'`, refuser: "plan_steps"},
 		{name: "an orphan of a key added NOT VALID, under A", scope: a, prepare: orphanTable, write: `delete from fence_orphans`, refuser: "fence_orphans"},
+		{name: "an orphan of a cycle of cascading keys, under A", scope: a, prepare: cycleTables, write: `delete from fence_cycle_a`, refuser: "fence_cycle_a"},
 		{name: "a pull request of A renamed, under A", scope: a, write: `update pull_requests set repo = 'acme/gadgets' where number = 1`, refuser: "pull_request_settled_heads"},
 	}
 	for _, write := range writes {
@@ -375,8 +390,8 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 		}
 	}
 
-	const noCascades = `create or replace function legion_fence_cascades(relid oid, kind text, columns text[]) returns boolean
-		language sql stable as 'select false'`
+	const noCascades = `create or replace function legion_fence_cascades(relid oid, kind text, columns text[], seen oid[] default '{}')
+		returns boolean language sql stable as 'select false'`
 	for _, write := range writes {
 		if !write.cascades {
 			continue

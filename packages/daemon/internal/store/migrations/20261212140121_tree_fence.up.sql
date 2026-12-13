@@ -55,13 +55,13 @@
 --
 -- begin;
 -- drop function if exists legion_tree_fence() cascade;
--- drop function if exists legion_fence_cascades(oid, text, text[]);
+-- drop function if exists legion_fence_cascades(oid, text, text[], oid[]);
 -- delete from schema_version where version = 20261212140121;
 -- commit;
 set local lock_timeout = '500ms';
 
-create function legion_fence_cascades(relid oid, kind text, columns text[]) returns boolean
-language plpgsql stable as $$
+create function legion_fence_cascades(relid oid, kind text, columns text[], seen oid[] default '{}')
+returns boolean language plpgsql stable as $$
 declare
   -- The class's parent and its key. PL/pgSQL reads an IF's condition up to its first THEN, so
   -- these are set here rather than written as CASE expressions in the condition.
@@ -72,6 +72,13 @@ declare
   k record;
   mapped text[];
 begin
+  -- Two tables' cascading keys can name each other, so the walk carries the tables it has read and
+  -- stops at the first repeat. Without this a cycle recurses until the stack ends (SQLSTATE 54001),
+  -- which treelock.Next does not answer by running the fact again exclusive, as it answers LGT01.
+  if relid = any(seen) then
+    return false;
+  end if;
+  seen := seen || relid;
   for k in
     select c.confrelid,
       array(select a.attname::text from unnest(c.conkey) with ordinality u(attnum, n)
@@ -88,11 +95,15 @@ begin
     if k.confrelid = parent and mapped = parent_key then
       return true;
     end if;
-    if k.confrelid <> relid
+    -- The parent table's own fence trigger must hold the same class over the mapped columns.
+    -- A trigger's arguments are its NUL-terminated strings (pg_trigger.tgargs), which
+    -- encode(…, 'escape') renders with each NUL as the four characters \000, so the comparison
+    -- splits them back into the array the trigger was made with.
+    if not k.confrelid = any(seen)
         and exists (select 1 from pg_trigger t join pg_proc p on p.oid = t.tgfoid
           where t.tgrelid = k.confrelid and p.proname = 'legion_tree_fence'
-            and encode(t.tgargs, 'escape') = array_to_string(kind || mapped, '\000') || '\000')
-        and legion_fence_cascades(k.confrelid, kind, mapped) then
+            and string_to_array(rtrim(encode(t.tgargs, 'escape'), '\000'), '\000') = kind || mapped)
+        and legion_fence_cascades(k.confrelid, kind, mapped, seen) then
       return true;
     end if;
   end loop;
@@ -144,79 +155,81 @@ begin
   loop
     begin
       for fenced in select * from (values
-      ('issues',                           array['tree', 'tree']),
-      ('claims',                           array['tree', 'tree']),
-      ('tree_lifecycles',                  array['tree', 'tree']),
-      ('handovers',                        array['tree', 'tree']),
-      ('children_first_notices',           array['tree', 'tree']),
-      ('architect_stalled_notices',        array['tree', 'tree']),
-      ('run_retros',                       array['tree', 'tree']),
-      ('step_starts_rollback',             array['tree', 'tree']),
-      ('production_checks',                array['tree', 'tree']),
-      ('branch_refusals',                  array['issue', 'issue']),
-      ('child_release_retries',            array['issue', 'issue']),
-      ('cleared_pull_requests',            array['issue', 'issue']),
-      ('close_reads',                      array['issue', 'issue']),
-      ('defects',                          array['issue', 'issue']),
-      ('design_gates',                     array['issue', 'issue']),
-      ('design_news_inherited',            array['issue', 'issue']),
-      ('design_news_told',                 array['issue', 'issue']),
-      ('handed_over_roots',                array['issue', 'issue']),
-      ('idle_release_declines',            array['issue', 'issue']),
-      ('issue_holds',                      array['issue', 'issue']),
-      ('issue_plans',                      array['issue', 'issue']),
-      ('issue_pod_disks',                  array['issue', 'issue']),
-      ('issue_releases',                   array['issue', 'issue']),
-      ('outbox',                           array['issue', 'issue']),
-      ('parked_decisions',                 array['issue', 'issue']),
-      ('phases',                           array['issue', 'issue']),
-      ('plan_branches',                    array['issue', 'issue']),
-      ('plan_key_names',                   array['issue', 'issue']),
-      ('plan_steps',                       array['issue', 'issue']),
-      ('plan_tasks',                       array['issue', 'issue']),
-      ('pod_holds',                        array['issue', 'issue']),
-      ('pod_release_give_ups',             array['issue', 'issue']),
-      ('pod_releases',                     array['issue', 'issue']),
-      ('pod_replacements',                 array['issue', 'issue']),
-      ('pod_resumes',                      array['issue', 'issue']),
-      ('pod_volume_notices',               array['issue', 'issue']),
-      ('pod_wake_backstops',               array['issue', 'issue']),
-      ('project_pause_pod_holds',          array['issue', 'issue']),
-      ('project_pause_stops',              array['issue', 'issue']),
-      ('published_controller_notices',     array['issue', 'issue']),
-      ('pull_request_links',               array['issue', 'issue']),
-      ('pull_requests',                    array['issue', 'issue']),
-      ('readmitted_approvals',             array['issue', 'issue']),
-      ('repo_notes',                       array['issue', 'issue']),
-      ('root_asks',                        array['issue', 'issue']),
-      ('slot_waits',                       array['issue', 'issue']),
-      ('status_write_ids',                 array['issue', 'issue']),
-      ('step_starts',                      array['issue', 'issue']),
-      ('workspace_no_reader_observations', array['issue', 'issue']),
-      ('workspace_release_confirmations',  array['issue', 'issue']),
-      ('experiment_assignments',           array['issue', 'issue_key']),
-      ('claim_capabilities',               array['claim', 'claim_token']),
-      ('claim_launches',                   array['claim', 'claim']),
-      ('claim_sessions',                   array['claim', 'claim']),
-      ('pending_task_deliveries',          array['claim', 'claim_token']),
-      ('fleet_alert_lines',                array['claim', 'claim_token']),
-      ('pull_request_settled_heads',       array['pull_request', 'repo', 'number']),
-      ('slots',                            array['exclusive']),
-      ('controllers',                      array['exclusive']),
-      ('daemon_boot',                      array['exclusive']),
-      ('dispatch_issue_refills',           array['exclusive']),
-      ('project_pauses',                   array['exclusive']),
-      ('project_p0_bound_changes',         array['exclusive']),
-      ('state_admission_blocks',           array['exclusive']),
-      ('design_changes',                   array['exclusive']),
-      ('design_history_unread',            array['exclusive']),
-      ('design_gate_verdict_boots',        array['exclusive']),
-      ('listener_reports',                 array['exclusive'])
-        ) v(name, class)
+        -- One row per fenced table: its name, its fence class's kind and that class's columns
+        -- (internal/record's FenceClasses). An exclusive table names no column.
+        ('issues', 'tree', array['tree']),
+        ('claims', 'tree', array['tree']),
+        ('tree_lifecycles', 'tree', array['tree']),
+        ('handovers', 'tree', array['tree']),
+        ('children_first_notices', 'tree', array['tree']),
+        ('architect_stalled_notices', 'tree', array['tree']),
+        ('run_retros', 'tree', array['tree']),
+        ('step_starts_rollback', 'tree', array['tree']),
+        ('production_checks', 'tree', array['tree']),
+        ('branch_refusals', 'issue', array['issue']),
+        ('child_release_retries', 'issue', array['issue']),
+        ('cleared_pull_requests', 'issue', array['issue']),
+        ('close_reads', 'issue', array['issue']),
+        ('defects', 'issue', array['issue']),
+        ('design_gates', 'issue', array['issue']),
+        ('design_news_inherited', 'issue', array['issue']),
+        ('design_news_told', 'issue', array['issue']),
+        ('handed_over_roots', 'issue', array['issue']),
+        ('idle_release_declines', 'issue', array['issue']),
+        ('issue_holds', 'issue', array['issue']),
+        ('issue_plans', 'issue', array['issue']),
+        ('issue_pod_disks', 'issue', array['issue']),
+        ('issue_releases', 'issue', array['issue']),
+        ('outbox', 'issue', array['issue']),
+        ('parked_decisions', 'issue', array['issue']),
+        ('phases', 'issue', array['issue']),
+        ('plan_branches', 'issue', array['issue']),
+        ('plan_key_names', 'issue', array['issue']),
+        ('plan_steps', 'issue', array['issue']),
+        ('plan_tasks', 'issue', array['issue']),
+        ('pod_holds', 'issue', array['issue']),
+        ('pod_release_give_ups', 'issue', array['issue']),
+        ('pod_releases', 'issue', array['issue']),
+        ('pod_replacements', 'issue', array['issue']),
+        ('pod_resumes', 'issue', array['issue']),
+        ('pod_volume_notices', 'issue', array['issue']),
+        ('pod_wake_backstops', 'issue', array['issue']),
+        ('project_pause_pod_holds', 'issue', array['issue']),
+        ('project_pause_stops', 'issue', array['issue']),
+        ('published_controller_notices', 'issue', array['issue']),
+        ('pull_request_links', 'issue', array['issue']),
+        ('pull_requests', 'issue', array['issue']),
+        ('readmitted_approvals', 'issue', array['issue']),
+        ('repo_notes', 'issue', array['issue']),
+        ('root_asks', 'issue', array['issue']),
+        ('slot_waits', 'issue', array['issue']),
+        ('status_write_ids', 'issue', array['issue']),
+        ('step_starts', 'issue', array['issue']),
+        ('workspace_no_reader_observations', 'issue', array['issue']),
+        ('workspace_release_confirmations', 'issue', array['issue']),
+        ('experiment_assignments', 'issue', array['issue_key']),
+        ('claim_capabilities', 'claim', array['claim_token']),
+        ('claim_launches', 'claim', array['claim']),
+        ('claim_sessions', 'claim', array['claim']),
+        ('pending_task_deliveries', 'claim', array['claim_token']),
+        ('fleet_alert_lines', 'claim', array['claim_token']),
+        ('pull_request_settled_heads', 'pull_request', array['repo', 'number']),
+        ('slots', 'exclusive', '{}'),
+        ('controllers', 'exclusive', '{}'),
+        ('daemon_boot', 'exclusive', '{}'),
+        ('dispatch_issue_refills', 'exclusive', '{}'),
+        ('project_pauses', 'exclusive', '{}'),
+        ('project_p0_bound_changes', 'exclusive', '{}'),
+        ('state_admission_blocks', 'exclusive', '{}'),
+        ('design_changes', 'exclusive', '{}'),
+        ('design_history_unread', 'exclusive', '{}'),
+        ('design_gate_verdict_boots', 'exclusive', '{}'),
+        ('listener_reports', 'exclusive', '{}')
+        ) v(name, kind, columns)
       loop
         execute format('create trigger %I after insert or update or delete on %I for each row execute function legion_tree_fence(%s)',
           fenced.name || '_tree_fence', fenced.name, (select string_agg(quote_literal(arg), ', ' order by n)
-            from unnest(fenced.class) with ordinality u(arg, n)));
+            from unnest(fenced.kind || fenced.columns) with ordinality u(arg, n)));
       end loop;
       return;
     exception when lock_not_available then
