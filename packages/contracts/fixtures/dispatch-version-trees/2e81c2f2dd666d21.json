@@ -1,0 +1,55 @@
+{
+  "markdown": "# Verification\n\n:::check{#k1 serves=\"dispatch://FIXTURE-1/spec#b-r1\" surface=\"api\"}\nThe check k1.\n:::\n\n",
+  "markdown_tree": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "heading",
+        "content": [
+          {
+            "type": "text",
+            "text": "Verification"
+          }
+        ]
+      },
+      {
+        "type": "check",
+        "attrs": {
+          "blockId": "k1",
+          "serves": [
+            "dispatch://FIXTURE-1/spec#b-r1"
+          ],
+          "surface": "api",
+          "when": "before_merge"
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "The check k1."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "typed_blocks": [
+    {
+      "id": "k1",
+      "type": "check",
+      "refs": [
+        {
+          "attribute": "serves",
+          "text": "dispatch://FIXTURE-1/spec#b-r1",
+          "issue": "FIXTURE-1",
+          "primary": true,
+          "block": "r1",
+          "pin": 0
+        }
+      ]
+    }
+  ]
+}
