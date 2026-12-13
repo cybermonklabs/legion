@@ -80,7 +80,11 @@ func controlPinned(t *testing.T) controlPrograms {
 	if programs.postgres = inRunfiles("PostgreSQL 16's postgres", controlPostgres16Env); programs.postgres != "" {
 		programs.initdb = executable("PostgreSQL 16's initdb", filepath.Join(filepath.Dir(programs.postgres), "initdb"))
 	}
-	if programs.pgbouncer = inRunfiles("PgBouncer", controlPgBouncerEnv); programs.pgbouncer != "" {
+	pgbouncer, err := exec.LookPath("pgbouncer")
+	if err != nil {
+		errs = append(errs, fmt.Errorf("PgBouncer on PATH: %w", err))
+	}
+	if programs.pgbouncer = pgbouncer; programs.pgbouncer != "" {
 		programs.lib = filepath.Join(filepath.Dir(filepath.Dir(programs.pgbouncer)), "lib")
 		if info, err := os.Stat(programs.lib); err != nil || !info.IsDir() {
 			errs = append(errs, fmt.Errorf("PgBouncer's libraries: %s is no directory (%v)", programs.lib, err))
