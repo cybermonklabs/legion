@@ -166,6 +166,13 @@ func (h *treeHarness) staging(ms []mergebot.Member, tree string, verdict string)
 	h.exec(`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,sha,tree,commits,verdict,ended_at,ended_mode) values($1,$2,$2,'base',$3,'staged',$4,'[]',$5,now(),$6)`, treeRepo, id, body, tree, verdict, h.bot.Modes[treeRepo])
 	return id
 }
+
+func (h *treeHarness) authority(ms []mergebot.Member) uuid.UUID {
+	h.t.Helper()
+	id := h.staging(ms, "tree", "passed")
+	h.exec(`update merge_bot_stagings set tree_heads_recorded_at=now() where repo=$1 and id=$2`, treeRepo, id)
+	return id
+}
 func (h *treeHarness) group(groups []mergebot.QueueGroup) {
 	h.t.Helper()
 	h.exec(`insert into merge_window_merge_groups(repo,head_sha,head_ref,base_sha) values($1,$2,$3,'base')`, treeRepo, groupCommit, groupRef)
@@ -236,6 +243,48 @@ func TestMergeBotGroupCheckPassesTheLastGroupAtTheTestedTree(t *testing.T) {
 		t.Fatalf("state %s", c.State)
 	}
 }
+
+func TestMergeBotGroupCheckUsesAnInFlightPassedStaging(t *testing.T) {
+	h := newTreeHarness(t)
+	id := h.staging(treeMembers(), "tree", "passed")
+	h.exec(`update merge_bot_stagings set tested_at=ended_at, ended_at=null where repo=$1 and id=$2`, treeRepo, id)
+	h.group(treeQueue())
+	h.step()
+	h.assertVerdict("tested_tree", 0)
+	if c := h.row(); c.State != mergebot.TreeDone || c.Conclusion != "success" {
+		t.Fatalf("landing check = %+v, want completed success", c)
+	}
+}
+
+func TestMergeBotGroupCheckDoesNotUseADiscardedStaging(t *testing.T) {
+	h := newTreeHarness(t)
+	h.staging(treeMembers(), "tree", "not_ready")
+	h.group(treeQueue())
+	h.step()
+	h.assertVerdict("runs_ci", 1)
+	for _, post := range h.w.posts {
+		if post.HeadSHA == groupCommit && post.Conclusion == "success" {
+			t.Fatalf("discarded staging authorized a merge group: %+v", post)
+		}
+	}
+}
+func TestDiscardingLandingRevokesItsHeadCheck(t *testing.T) {
+	h := newTreeHarness(t)
+	id := h.staging(treeMembers(), "tree", "passed")
+	h.exec(`update merge_bot_stagings set tested_at=ended_at, ended_at=null where repo=$1 and id=$2`, treeRepo, id)
+	h.step()
+	if len(h.w.posts) != 1 || h.w.posts[0].HeadSHA != memberHead || h.w.posts[0].Conclusion != "success" {
+		t.Fatalf("missing passing head check: %+v", h.w.posts)
+	}
+	h.exec(`update merge_bot_stagings set verdict='not_ready', ended_at=now() where repo=$1 and id=$2`, treeRepo, id)
+	h.step()
+	for _, run := range h.gh.checkRuns {
+		if run.HeadSHA == memberHead && run.Conclusion == "success" {
+			t.Fatalf("discarded staging still has a successful head check: %+v", run)
+		}
+	}
+}
+
 func TestMergeBotGroupCheckRunsCIForALastGroupWhoseTreeDiffersInOneFile(t *testing.T) {
 	h := newTreeHarness(t)
 	h.staging(treeMembers(), "tree-before-one-file-change", "lands")
@@ -624,11 +673,31 @@ func (w *serialCheckWrites) PostCheck(ctx context.Context, repo string, post git
 	return w.LandWrites.PostCheck(ctx, repo, post)
 }
 
+func awaitTreeBarrier(t *testing.T, started <-chan struct{}, release chan struct{}, name string) {
+	t.Helper()
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatalf("%s barrier was not reached", name)
+	}
+}
+
+func awaitTreeDone(t *testing.T, done <-chan struct{}, name string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not finish", name)
+	}
+}
+
 func TestMergeBotGroupCheckConcurrentPodsPostOneCheck(t *testing.T) {
 	h := newTreeHarness(t)
+	staging := h.authority(treeMembers())
 	id := uuid.Must(uuid.NewV7())
 	h.gh.heads[8338] = memberHead
-	if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "head", Number: 8338, HeadSHA: memberHead, State: mergebot.TreePostIntended, Verdict: "head_tested"}); err != nil {
+	if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "head", Number: 8338, HeadSHA: memberHead, Staging: staging, State: mergebot.TreePostIntended, Verdict: "head_tested"}); err != nil {
 		t.Fatal(err)
 	}
 	barrier := &checkLookupBarrier{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
@@ -637,10 +706,10 @@ func TestMergeBotGroupCheckConcurrentPodsPostOneCheck(t *testing.T) {
 	second := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: writes}
 	done := make(chan struct{})
 	go func() { defer close(done); first.TreeStepForTest(t.Context(), treeRepo) }()
-	<-barrier.started
+	awaitTreeBarrier(t, barrier.started, barrier.release, "concurrent check lookup")
 	second.TreeStepForTest(t.Context(), treeRepo)
 	close(barrier.release)
-	<-done
+	awaitTreeDone(t, done, "concurrent check sender")
 	if len(h.w.posts) != 1 {
 		t.Fatalf("concurrent check POSTs=%d, want 1", len(h.w.posts))
 	}

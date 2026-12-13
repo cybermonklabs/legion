@@ -45,9 +45,10 @@ func assertTreeRecordedIDs(t *testing.T, h *treeHarness, ids ...int64) {
 
 func TestMergeBotGroupCheckADeadClaimBeforePostingWaitsForTheGrace(t *testing.T) {
 	h := newTreeHarness(t)
+	staging := h.authority(treeMembers())
 	h.gh.heads[8338] = memberHead
 	id := uuid.Must(uuid.NewV7())
-	if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "head", Number: 8338, HeadSHA: memberHead, State: mergebot.TreePostSending, Claimant: uuid.Must(uuid.NewV7()), Verdict: "head_tested", Conclusion: "success"}); err != nil {
+	if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "head", Number: 8338, HeadSHA: memberHead, Staging: staging, State: mergebot.TreePostSending, Claimant: uuid.Must(uuid.NewV7()), Verdict: "head_tested", Conclusion: "success"}); err != nil {
 		t.Fatal(err)
 	}
 	h.step()
@@ -69,20 +70,20 @@ func TestMergeBotGroupCheckAStalledClaimantConvergesAfterTakeover(t *testing.T) 
 	h.bot.TreeGitHub = barrier
 	done := make(chan struct{})
 	go func() { defer close(done); first.TreeStepForTest(t.Context(), treeRepo) }()
-	<-barrier.started
+	awaitTreeBarrier(t, barrier.started, barrier.release, "stalled check lookup")
 	expireTreePost(h)
 	h.step()
 	if h.row().State != mergebot.TreeDone || len(h.w.posts) != 1 {
 		t.Fatalf("takeover row=%+v posts=%d", h.row(), len(h.w.posts))
 	}
 	close(barrier.release)
-	<-done
+	awaitTreeDone(t, done, "stalled check sender")
 	h.step()
-	if len(h.w.posts) != 2 || len(h.w.dispatches) != 1 {
+	if len(h.w.posts) != 1 || len(h.w.dispatches) != 1 {
 		t.Fatalf("posts=%d dispatches=%d", len(h.w.posts), len(h.w.dispatches))
 	}
-	assertTreeRunsCompleted(t, h, 501, 502)
-	assertTreeRecordedIDs(t, h, 501, 502)
+	assertTreeRunsCompleted(t, h, 501)
+	assertTreeRecordedIDs(t, h, 501)
 }
 
 type delayedCheckAcceptance struct {
@@ -123,14 +124,14 @@ func TestMergeBotGroupCheckAnAcceptedPostHiddenPastTheGraceConverges(t *testing.
 	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: h.gh, Writes: delayed, Log: h.bot.Log}
 	done := make(chan struct{})
 	go func() { defer close(done); first.TreeStepForTest(t.Context(), treeRepo) }()
-	<-delayed.accepted
+	awaitTreeBarrier(t, delayed.accepted, delayed.release, "accepted check post")
 	expireTreePost(h)
 	h.step()
 	if h.row().CheckRun != 502 {
 		t.Fatalf("hidden run was not hidden: %+v", h.row())
 	}
 	close(delayed.release)
-	<-done
+	awaitTreeDone(t, done, "accepted check sender")
 	h.step()
 	assertTreeRunsCompleted(t, h, 501, 502)
 	assertTreeRecordedIDs(t, h, 501, 502)
@@ -372,11 +373,11 @@ func TestMergeBotGroupCheckStalePodCannotCancelStoredCanonicalRun(t *testing.T) 
 		stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w}
 		done := make(chan struct{})
 		go func() { defer close(done); stale.TreeStepForTest(t.Context(), treeRepo) }()
-		<-barrier.started
+		awaitTreeBarrier(t, barrier.started, barrier.release, "stale intent lookup")
 		h.step()
 		before := h.row()
 		close(barrier.release)
-		<-done
+		awaitTreeDone(t, done, "stale intent reader")
 		if before.CIRun != 200 {
 			t.Fatalf("control failed to bind run 200: %+v", before)
 		}
@@ -653,7 +654,7 @@ func TestMergeBotGroupCheckOverlappingPassesResendOnlyOnce(t *testing.T) {
 			stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w}
 			staleDone := make(chan struct{})
 			go func() { defer close(staleDone); stale.TreeStepForTest(t.Context(), treeRepo) }()
-			<-barrier.started
+			awaitTreeBarrier(t, barrier.started, barrier.release, "overlapping intent lookup")
 			var freshDone chan struct{}
 			var claim *pausedCISendClaim
 			if state == mergebot.TreeCISending {
@@ -661,16 +662,16 @@ func TestMergeBotGroupCheckOverlappingPassesResendOnlyOnce(t *testing.T) {
 				h.bot.TreeChecks = claim
 				freshDone = make(chan struct{})
 				go func() { defer close(freshDone); h.step() }()
-				<-claim.claimed
+				awaitTreeBarrier(t, claim.claimed, claim.release, "CI send claim")
 			} else {
 				h.step()
 			}
 			before := h.row()
 			close(barrier.release)
-			<-staleDone
+			awaitTreeDone(t, staleDone, "stale intent sender")
 			if claim != nil {
 				close(claim.release)
-				<-freshDone
+				awaitTreeDone(t, freshDone, "fresh CI sender")
 			}
 			if before.CISends != 2 {
 				t.Fatalf("control did not claim generation 2: %+v", before)
