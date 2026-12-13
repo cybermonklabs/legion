@@ -8,6 +8,7 @@ package nativeclient
 
 import (
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -128,4 +129,71 @@ func replayTrace(t *testing.T, trace modelreplay.Trace) {
 		}
 		return nil
 	})
+}
+
+func TestTheReplayKeepsActivationBeyondTheRestoredBoundary(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		items   []mailboxItem
+		through int64
+		want    int
+	}{
+		{
+			name: "the first new completion wins over a later completion",
+			items: []mailboxItem{
+				{ctx: "N", kind: "register", src: 7},
+				{ctx: "N", kind: "rebuild_complete"},
+				{ctx: "N", kind: "copy"},
+				{ctx: "N", kind: "stream_replaced"},
+				{ctx: "N", kind: "rebuild_complete"},
+				{ctx: "N", kind: "rebuild_complete"},
+			},
+			through: 3,
+			want:    5,
+		},
+		{
+			name: "a registration above the boundary wins over completion",
+			items: []mailboxItem{
+				{ctx: "O", kind: "copy"},
+				{ctx: "N", kind: "stream_replaced"},
+				{ctx: "N", kind: "register", src: 7},
+				{ctx: "N", kind: "rebuild_complete"},
+			},
+			through: 2,
+			want:    3,
+		},
+		{
+			name: "kept markers from an earlier restore activate nothing",
+			items: []mailboxItem{
+				{ctx: "N", kind: "stream_replaced"},
+				{ctx: "N", kind: "rebuild_complete"},
+				{ctx: "N", kind: "register", src: 7},
+				{ctx: "N", kind: "copy"},
+			},
+			through: 4,
+			want:    never,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := modelreplay.Record{
+				"st": "up", "reading": false, "gapFlag": false, "live": modelreplay.List{},
+			}
+			for name, value := range map[string]int64{
+				"sid": 2, "restoredThrough": tc.through, "reg": 7,
+				"mseq": 0, "rseq": 0, "srcSeq": 0, "accAt": 0, "offAt": 0,
+			} {
+				raw[name] = big.NewInt(value)
+			}
+			client, err := decodeClient(raw, "clients.N")
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := modelState{items: tc.items, clients: map[string]clientState{"N": client}}
+			if got := m.actPoint("N"); got != tc.want {
+				t.Fatalf("activation point = %d, want %d for restored_through %d", got, tc.want, tc.through)
+			}
+		})
+	}
 }
