@@ -418,6 +418,9 @@ type overrides struct {
 	// settle, so a whole-daemon test can hold a step and read what the daemon does meanwhile. nil,
 	// in production, runs nothing.
 	beforeSettleStep func(context.Context, settleStep)
+	// beforeRestoreMarks lets a test commit marks between member installation and the standing
+	// marks read. nil, in production, holds nothing.
+	beforeRestoreMarks func(context.Context)
 	// beforeSubscriptionUpdate runs immediately before the workflow's JetStream update of the
 	// repositories GitHub intake hears (workflowRuntime.updateSubscription); its error is that
 	// update's refusal, so a test can refuse or hold one. nil, in production, runs nothing.
@@ -2073,6 +2076,7 @@ type plan struct {
 	// beforeSettleStep and beforeSubscriptionUpdate are the overrides of those names; nil runs
 	// nothing.
 	beforeSettleStep         func(context.Context, settleStep)
+	beforeRestoreMarks       func(context.Context)
 	beforeSubscriptionUpdate func(context.Context, []ghrepo.Repository) error
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
 	streamWaitBegan func(claim.Token)
@@ -2302,6 +2306,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:  o.outboxLaneCount,
 		beforeSettleStep: o.beforeSettleStep, beforeSubscriptionUpdate: o.beforeSubscriptionUpdate,
+		beforeRestoreMarks:      o.beforeRestoreMarks,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
@@ -3301,6 +3306,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
+	sup.beforeRestoreMarks = p.beforeRestoreMarks
 	listener, err := stream.Listen(draining, p.stream,
 		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes})
 	if err != nil {

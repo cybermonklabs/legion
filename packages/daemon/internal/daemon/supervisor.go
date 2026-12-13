@@ -46,7 +46,8 @@ type supervisor struct {
 	durableState func(supervise.Claim, supervise.ClaimState)
 	// beforeDecision is overrides.beforeDecision, run on a claim's feed before its machine decides
 	// each event (add); nil runs nothing. It is set before the first machine is added.
-	beforeDecision func(claim.Token, supervise.Event)
+	beforeDecision     func(claim.Token, supervise.Event)
+	beforeRestoreMarks func(context.Context)
 
 	mu      sync.RWMutex
 	stopped bool
@@ -371,6 +372,9 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		s.mu.Lock()
 		s.add(c.Token, m)
 		s.mu.Unlock()
+	}
+	if s.beforeRestoreMarks != nil {
+		s.beforeRestoreMarks(ctx)
 	}
 	return unfinished, nil
 }
