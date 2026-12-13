@@ -5,6 +5,7 @@
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+import copy
 import json
 import os
 from pathlib import Path
@@ -739,6 +740,8 @@ class BrowserProducerAdmission(unittest.TestCase):
     def setUpClass(cls):
         cls.path = REPO / ".github/workflows/dispatch-browser.yaml"
         cls.document = yaml.safe_load(cls.path.read_text())
+        cls.catalog = {configuration["name"]: configuration for configuration in
+                       json.loads((REPO / ".github/ci/configurations.json").read_text())["configurations"]}
 
     def context(self, lane, unit=None, *, direct=False):
         caller = "dispatch-browser-pr" if lane == "pull-request" else "dispatch-browser"
@@ -755,11 +758,183 @@ class BrowserProducerAdmission(unittest.TestCase):
         return {name for name, job in document["jobs"].items()
                 if runs(job, Evaluator(context), f"browser job {name}")}
 
+    def configured_executor(self, lane, *names, direct=False):
+        configurations = [self.catalog[name] for name in names]
+        executor = configurations[0]["executor"]
+        document = yaml.safe_load((REPO / executor["workflow"]).read_text())
+        units = {}
+        for configuration in configurations:
+            for source in configuration["pattern_sets"]:
+                caller, unit = source["from"].split("/", 1)
+                units.setdefault(caller, {})[unit] = list(range(1, len(configuration["executor"]["matrix"]) + 1))
+        caller = configurations[0]["pattern_sets"][0]["from"].split("/", 1)[0]
+        context = self.context(lane, direct=direct)
+        context["inputs"].update(job=caller, **{"ci-ok-changes": "" if direct else changes_input("success", units)})
+        context["matrix"] = executor["matrix"][0]
+        context["job"] = {"workflow_file_path": executor["workflow"]}
+        needs = document["jobs"][executor["job"]].get("needs") or []
+        context["needs"] = {name: {"result": "success", "outputs": {}}
+                            for name in ([needs] if isinstance(needs, str) else needs)}
+        return document, executor["job"], context
+
+    def test_catalog_static_only_entries_keep_common_setup_without_browser_work(self):
+        for name, lane in (("dispatch-browser-step-files", "full"),
+                           ("dispatch-browser-pr-step-files", "pull-request")):
+            document, job, context = self.configured_executor(lane, name)
+            unit = self.catalog[name]["pattern_sets"][0]["from"].split("/", 1)[1]
+            self.assertFalse(runs(document["jobs"]["dashboard"], Evaluator(context), "dashboard producer"))
+            context["steps"] = {"dashboard": Skipped(), "connections": Unknown("browser setup did not run")}
+            for result in ("success", "skipped"):
+                with self.subTest(configuration=name, dashboard=result):
+                    context["needs"]["dashboard"]["result"] = result
+                    body = document["jobs"][job]
+                    self.assertTrue(runs(body, Evaluator(context), "static executor"))
+                    active = [step for step in body["steps"] if runs(step, Evaluator(context), "static setup step")]
+                    self.assertEqual([str(step.get("uses", "")).split("@")[0] for step in active],
+                                     ["actions/checkout", "./.github/actions/setup-bazel", "./.github/actions/bazel-test"])
+                    self.assertEqual(active[-1]["with"]["unit"], unit)
+                    uploads = [step for step in body["steps"]
+                               if str(step.get("uses", "")).startswith("actions/upload-artifact@")]
+                    self.assertTrue(uploads)
+                    self.assertFalse(any(runs(step, Evaluator(context, failure=True), "static failure upload")
+                                         for step in uploads))
+
+    def test_catalog_static_only_entries_reach_the_real_invocation_projection(self):
+        sys.path.insert(0, str(REPO / "bazel"))
+        from bazel_patterns import InvocationProjection
+
+        for name, lane in (("dispatch-browser-step-files", "full"),
+                           ("dispatch-browser-pr-step-files", "pull-request")):
+            with self.subTest(configuration=name), tempfile.TemporaryDirectory(prefix="browser-static-inputs.") as temporary:
+                root = Path(temporary)
+                empty_path = root / "no-product-tools"
+                empty_path.mkdir()
+                runtime = root / "runtime-inputs"
+                runtime.write_text("""#!/bin/sh
+[ "$#" -eq 1 ] && [ "$1" = runner ] || exit 2
+printf '%s\\n' "$1" >> "$RUNTIME_CALLS"
+printf '%s\\n' LEGION_RUNNER_TOOLS=fixture-runner LEGION_SERVICE_IMAGES=fixture-empty-images LEGION_SERVICE_SETTINGS=fixture-empty-settings
+""")
+                runtime.chmod(0o755)
+                document, job, context = self.configured_executor(lane, name)
+                configuration = self.catalog[name]
+                caller, unit = configuration["pattern_sets"][0]["from"].split("/", 1)
+                entry = {"entry": name + "-1", "caller": caller, "unit": unit, "leg": 1,
+                         "workflow": configuration["executor"]["workflow"], "job": job, "matrix": context["matrix"]}
+                # Project the catalog's static selection through actual CI admission and setup.
+                outputs = json.loads(context["inputs"]["ci-ok-changes"])["outputs"]
+                selected = json.loads(outputs["bazel_units"])
+                outputs.update({owner.replace("-", "_"): "true" if any(units.values()) else "false"
+                                for owner, units in selected.items()})
+                plan = {"head": NEW_SHA, "ci_base_sha": OLD_SHA, "registry_mode": "head",
+                        "outputs": outputs, "entries": [entry]}
+                environment = {"PATH": str(empty_path), "RUNTIME_CALLS": str(root / "runtime.calls")}
+                projection = InvocationProjection(REPO, plan, environment, str(root / "runner-temp"), str(runtime))
+                calls = projection.invocations(entry)
+                self.assertTrue(calls)
+                for call in calls:
+                    self.assertNotIn("error", call, call)
+                    self.assertTrue(call["env"])
+                    self.assertFalse(call["cache_restore_paths"])
+                self.assertEqual(set((root / "runtime.calls").read_text().splitlines()), {"runner"})
+                broken = copy.deepcopy(document)
+                units = "fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]"
+                broken["jobs"][job]["if"] = f"inputs.ci-ok-changes == '' || {units}['embedder'] != null"
+                refused = InvocationProjection(REPO, plan, environment, str(root / "runner-temp"), str(runtime))
+                refused.documents[entry["workflow"]] = broken
+                errors = refused.invocations(entry)
+                self.assertTrue(errors)
+                self.assertTrue(all("error" in call for call in errors), errors)
+
+    def test_catalog_browser_and_direct_calls_keep_product_preparation(self):
+        for caller, lane in (("dispatch-browser", "full"), ("dispatch-browser-pr", "pull-request")):
+            product = caller + "-embedder"
+            static = caller + "-step-files"
+            product_unit = self.catalog[product]["pattern_sets"][0]["from"].split("/", 1)[1]
+            static_unit = self.catalog[static]["pattern_sets"][0]["from"].split("/", 1)[1]
+            for mode in ("product", "both", "direct"):
+                with self.subTest(caller=caller, selection=mode):
+                    names = (product, static) if mode == "both" else (product,)
+                    document, job, context = self.configured_executor(lane, *names, direct=mode == "direct")
+                    body = document["jobs"][job]
+                    self.assertTrue(runs(document["jobs"]["dashboard"], Evaluator(context), "dashboard producer"))
+                    self.assertTrue(runs(body, Evaluator(context), "browser executor"))
+                    context["steps"] = {"dashboard": {"outcome": "success"}}
+                    setup = next(i for i, step in enumerate(body["steps"])
+                                 if step.get("uses") == "./.github/actions/setup-bazel")
+                    for action in ("actions/setup-go", "./.github/actions/setup-bun"):
+                        installed = next(i for i, step in enumerate(body["steps"])
+                                         if str(step.get("uses", "")).split("@")[0] == action)
+                        self.assertLess(installed, setup, "install product tools before recording their runtime identities")
+                    restored = next(i for i, step in enumerate(body["steps"]) if step.get("id") == "go-cache")
+                    self.assertLess(restored, setup, "restore product Go caches before the shared Bazel setup")
+                    retry = next(step for step in body["steps"][:setup] if "GH_TOKEN" in (step.get("env") or {}))
+                    for step in body["steps"][:setup]:
+                        self.assertEqual(runs(step, Evaluator(context), "browser preparation"), step is not retry)
+                    selected = {product_unit, static_unit} if mode == "both" else {product_unit}
+                    for step in body["steps"][setup:]:
+                        action = str(step.get("uses", "")).split("@")[0]
+                        if action == "./.github/actions/bazel-test":
+                            expected = mode != "direct" and step["with"]["unit"] in selected
+                        elif action == "actions/upload-artifact":
+                            expected = False
+                            self.assertTrue(runs(step, Evaluator(context, failure=True), "browser failure upload"))
+                        elif "run" in step and "DISPATCH_E2E_PG_CONNECTIONS" in (step.get("env") or {}):
+                            expected = mode == "direct"
+                        else:
+                            expected = True
+                        self.assertEqual(runs(step, Evaluator(context), "browser execution step"), expected)
+                    context["steps"]["dashboard"]["outcome"] = "failure"
+                    self.assertTrue(runs(retry, Evaluator(context), "dashboard download retry"))
+
+    def test_catalog_executor_dashboard_dependency_and_cancellation(self):
+        for caller, lane in (("dispatch-browser", "full"), ("dispatch-browser-pr", "pull-request")):
+            for mode in ("static", "product", "both", "direct"):
+                names = (caller + "-step-files",) if mode == "static" else (caller + "-embedder",)
+                if mode == "both":
+                    names += (caller + "-step-files",)
+                document, job, context = self.configured_executor(lane, *names, direct=mode == "direct")
+                for result in ("success", "skipped", "failure", "cancelled"):
+                    with self.subTest(caller=caller, selection=mode, dashboard=result):
+                        context["needs"]["dashboard"]["result"] = result
+                        expected = result == "success" or result == "skipped" and mode == "static"
+                        self.assertEqual(runs(document["jobs"][job], Evaluator(context), "dashboard dependency"), expected)
+                        self.assertFalse(runs(document["jobs"][job], Evaluator(context, cancelled=True),
+                                              "cancelled browser executor"))
+
+    def test_static_executor_rejects_broken_admission_dependency_and_setup_controls(self):
+        units = "fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]"
+        for name, lane in (("dispatch-browser-step-files", "full"),
+                           ("dispatch-browser-pr-step-files", "pull-request")):
+            with self.subTest(configuration=name):
+                document, job, context = self.configured_executor(lane, name)
+                context["needs"]["dashboard"]["result"] = "skipped"
+                context["steps"] = {"dashboard": Skipped(), "connections": Unknown("browser setup did not run")}
+                admission = copy.deepcopy(document)
+                admission["jobs"][job]["if"] = f"inputs.ci-ok-changes == '' || {units}['embedder'] != null"
+                self.assertFalse(runs(admission["jobs"][job], Evaluator(context), "missing static admission"))
+                dependency = copy.deepcopy(document)
+                dependency["jobs"][job]["if"] = (
+                    f"!cancelled() && needs.dashboard.result == 'success' && {units}['step-files'] != null")
+                self.assertFalse(runs(dependency["jobs"][job], Evaluator(context), "unneeded dashboard dependency"))
+                preparation = copy.deepcopy(document)
+                setup_go = next(step for step in preparation["jobs"][job]["steps"]
+                                if str(step.get("uses", "")).startswith("actions/setup-go@"))
+                del setup_go["if"]
+                self.assertTrue(runs(preparation["jobs"][job], Evaluator(context), "static executor"))
+                active = [step for step in preparation["jobs"][job]["steps"]
+                          if runs(step, Evaluator(context), "broken static setup")]
+                self.assertIn(setup_go, active)
+                self.assertFalse(runs(next(step for step in document["jobs"][job]["steps"]
+                                          if str(step.get("uses", "")).startswith("actions/setup-go@")),
+                                      Evaluator(context), "unneeded Go setup"))
+
     def test_each_consumer_keeps_only_its_producers_and_merge(self):
         for lane, unit, expected in (
             ("pull-request", None, set()),
             ("pull-request", "ask-card", {"dashboard", "ask-card"}),
             ("pull-request", "embedder", {"dashboard", "embedder"}),
+            ("pull-request", "step-files", {"embedder"}),
             ("pull-request", "shard", {"binaries", "dashboard", "shard", "merge"}),
             ("pull-request", "references", {"binaries", "dashboard", "shard", "merge-references"}),
             ("full", "visual", {"dashboard", "visual"}),
@@ -767,6 +942,7 @@ class BrowserProducerAdmission(unittest.TestCase):
             ("full", "alone", {"binaries", "dashboard", "alone", "merge"}),
             ("full", "shard", {"binaries", "dashboard", "shard", "merge"}),
             ("full", "embedder", {"dashboard", "embedder"}),
+            ("full", "step-files", {"embedder"}),
             ("full", "references", set()),
             ("full", "ask-card", set()),
             ("pull-request", "alone", set()),

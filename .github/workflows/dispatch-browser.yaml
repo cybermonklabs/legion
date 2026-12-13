@@ -630,7 +630,14 @@ jobs:
   # why: .github/ci-notes/dispatch-browser.md#embedder
   embedder:
     needs: dashboard
-    if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null
+    if: >-
+      !cancelled() &&
+      (needs.dashboard.result == 'success' ||
+       needs.dashboard.result == 'skipped' && inputs.ci-ok-changes != '' &&
+       fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] == null) &&
+      (inputs.ci-ok-changes == '' ||
+       fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null ||
+       fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['step-files'] != null)
     runs-on: ubuntu-24.04
     timeout-minutes: 19 # 4 + 3 + 2 + 2 + 2 min plus 136 + 120 + 3 + 47 s = 18 min 6 s.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
@@ -644,6 +651,9 @@ jobs:
         with:
           persist-credentials: false
       - id: setup-go
+        if: &embedder_product >-
+          inputs.ci-ok-changes == '' ||
+          fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
@@ -652,6 +662,7 @@ jobs:
           cache: false
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
+        if: *embedder_product
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -660,13 +671,17 @@ jobs:
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
+        if: *embedder_product
       - run: bun install --frozen-lockfile --ignore-scripts
+        if: *embedder_product
       - name: Build contracts for dispatch e2e
+        if: *embedder_product
         # why: .github/ci-notes/dispatch-browser.md#embedder-contracts
         run: bun run build:dispatch
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
       - id: dashboard
+        if: *embedder_product
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         timeout-minutes: 2
         continue-on-error: true
@@ -674,12 +689,13 @@ jobs:
           name: ${{ inputs.job }}-dashboard
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
       - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
+        if: (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null) && steps.dashboard.outcome != 'success'
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
+        if: *embedder_product
         run: |
           from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
           if [ -e packages/dispatch/web/dist ]; then
@@ -688,20 +704,24 @@ jobs:
           fi
           mv "$from" packages/dispatch/web/dist
       - name: Build the Dispatch server for the embedder lane
+        if: *embedder_product
         # why: .github/ci-notes/dispatch-browser.md#embedder-server
         run: go build -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
       - name: Install Playwright Chromium
+        if: *embedder_product
         # why: .github/ci-notes/dispatch-browser.md#chromium-install
         timeout-minutes: 4
         run: bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Pull the embedder stack's Postgres image
+        if: *embedder_product
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
       - name: Read the connections the embedder stack's Postgres must allow
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
+        if: *embedder_product
         timeout-minutes: 2
         run: |
           connections=$(go run ./internal/dispatch/store/cmd/connections)
@@ -721,10 +741,11 @@ jobs:
           unit: step-files
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
+        if: *embedder_product
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test the bar's two tiers against a counting embedder
-        if: inputs.ci-ok-changes != ''
+        if: inputs.ci-ok-changes != '' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null
         timeout-minutes: 3
         uses: ./.github/actions/bazel-test
         env:
@@ -747,7 +768,7 @@ jobs:
           --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_embedder
       # why: .github/ci-notes/dispatch-browser.md#embedder
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: failure()
+        if: failure() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null)
         with:
           name: ${{ inputs.job }}-embedder-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results

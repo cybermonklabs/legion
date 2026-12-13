@@ -132,7 +132,9 @@ Leg `<n>` runs `//packages/dispatch:e2e_<lane>_shard_<n>`, whose `--shard=<n>/6`
 
 The embedder population contains its browser target for each caller, `dispatch-browser/embedder` and `dispatch-browser-pr/embedder`.
 The job's static step checks have separate configured populations, `dispatch-browser/step-files` and `dispatch-browser-pr/step-files`.
-Their action uses no connection-count output or browser environment.
+Static-only selection runs checkout, shared Bazel setup and the static check when the dashboard succeeds or is skipped.
+Browser selection still requires a successful dashboard and is the only selection that runs product preparation.
+The static action uses no connection-count output or browser environment.
 The direct nightly browser command remains unchanged.
 These syntax checks do not execute the browser's product assertions.
 
@@ -1708,7 +1710,7 @@ shard and alone legs, and this job's own conclusion is what the calling job (ci.
 dispatch-browser or dispatch-browser-pr) reads. It is in the merge job's `needs` and in that job's name filter, where it gets a
 null leg and is passed over by reading one, exactly as multiprocess is.
 
-The embedder upload uses `if: failure()`.
+The embedder upload runs on failure only when the browser target is selected or the call runs the lane directly.
 Chromium retries a failed row, but a row that still fails after its retries fails the job and triggers that upload.
 
 

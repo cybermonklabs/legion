@@ -1099,6 +1099,9 @@ harness_test(
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "workflow_expressions.py",
+        "//:.github/ci-images.yaml",
+        "//:.github/ci-tools.yaml",
+        "//:.github/ci/configurations.json",
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/ci-job-daemon-go.yaml",
         "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
@@ -1106,6 +1109,7 @@ harness_test(
         "//:.github/workflows/ci-job-text-checks.yaml",
         "//:.github/workflows/dispatch-browser.yaml",
         "//.github/actions/bazel-test:all_files",
+        "//.github/actions/setup-bazel:all_files",
     ],
 )
 
