@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"flag"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 )
-
-var updateRoleDeadLetterFixture = flag.Bool("update", false, "rewrite packages/contracts/fixtures/role-notices/session.json from the dead letters TestWriteTheRoleDeadLetterFixture builds")
 
 // TestTheListenerReadsLostAndUnknownDeadLetterReasons holds how a walk reads a dead letter's claim
 // whose reason the listener itself never writes (keptCopyClaimOf), and what it ends the copy with
@@ -432,7 +429,7 @@ func TestWriteTheRoleDeadLetterFixture(t *testing.T) {
 	}{cases}); err != nil {
 		t.Fatalf("encode the fixture: %v", err)
 	}
-	if *updateRoleDeadLetterFixture {
+	if *update {
 		if err := os.MkdirAll(filepath.Dir(roleDeadLetterFixture), 0o755); err != nil {
 			t.Fatalf("create %s: %v", filepath.Dir(roleDeadLetterFixture), err)
 		}

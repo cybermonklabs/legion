@@ -3,6 +3,8 @@
 package main
 
 import (
+	"go/ast"
+	"go/parser"
 	"go/scanner"
 	"go/token"
 	"maps"
@@ -39,7 +41,7 @@ func (ref fixtureRef) covers(fixture string) bool {
 }
 
 // fileRefs is what one file says of the fixtures: its references, and whether it is a producer
-// test, a _test.go file that declares the -update flag.
+// test, a _test.go file that declares -update or guards writes with the shared flag's if *update.
 type fileRefs struct {
 	refs   []fixtureRef
 	writer bool
@@ -270,7 +272,7 @@ func fixtureRefsOf(file string, src []byte) fileRefs {
 		}
 	}
 	if path.Ext(file) == ".go" {
-		found.writer = strings.HasSuffix(file, "_test.go") && updateFlag.Match(src)
+		found.writer = strings.HasSuffix(file, "_test.go") && (updateFlag.Match(src) || sharedUpdateGuard(file, src))
 		fset := token.NewFileSet()
 		handle := fset.AddFile(file, -1, len(src))
 		var s scanner.Scanner
@@ -310,6 +312,37 @@ func fixtureRefsOf(file string, src []byte) fileRefs {
 		}
 	}
 	return found
+}
+
+// sharedUpdateGuard reports whether a file has an if *update guard whose identifier is declared
+// in another file of its package. Parsing excludes comments, strings and locally shadowed names.
+// Merely sharing a package with the flag's declaration makes no fixture reader a writer.
+func sharedUpdateGuard(file string, src []byte) bool {
+	if !strings.Contains(string(src), "update") {
+		return false
+	}
+	parsed, err := parser.ParseFile(token.NewFileSet(), file, src, 0)
+	if err != nil {
+		return false
+	}
+	var guarded bool
+	ast.Inspect(parsed, func(node ast.Node) bool {
+		if guarded {
+			return false
+		}
+		branch, ok := node.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		deref, ok := branch.Cond.(*ast.StarExpr)
+		if !ok {
+			return true
+		}
+		name, ok := deref.X.(*ast.Ident)
+		guarded = ok && name.Name == "update" && name.Obj == nil
+		return !guarded
+	})
+	return guarded
 }
 
 // fixturePath reads a literal as a path under packages/contracts/fixtures: written from the

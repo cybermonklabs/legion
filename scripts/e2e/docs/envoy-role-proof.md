@@ -60,7 +60,9 @@ The inventory lists every edge of each changed file, and each end resolves to a 
 - A TypeScript edge of a changed `.ts`, `.tsx`, `.mts` or `.cts` file: a relative specifier names the file it resolves to, a `.js` specifier its `.ts` source among them, and a workspace package (`@legion/...`, `@sjawhar/...`) the directory of the one `package.json` that carries its name, or the file its `exports` name for a subpath.
   A `?query` and a `#fragment` come off a specifier before it resolves, as Bun's cache-busting imports (`./envoy.ts?case`) carry one; a specifier that starts with `#` keeps it.
 
-- A wire edge of a fixture under `packages/contracts/fixtures/`: its producer test is a `_test.go` file that declares the `-update` flag (`flag.Bool("update", ...)`) and names the fixture, or the directory that holds it, by a path literal, repository-relative or relative to the test's directory.
+- A wire edge of a fixture under `packages/contracts/fixtures/`: its producer test is a `_test.go` file that declares the `-update` flag (`flag.Bool("update", ...)`) or contains an `if *update` guard using the package's shared `update` flag.
+  The guard is read as Go syntax, excluding comments, strings and locally shadowed names; sharing a package with the flag's declaration alone makes no reader a producer.
+  The producer test must also name the fixture, or the directory that holds it, by a path literal, repository-relative or relative to the test's directory.
   Its readers are the other files that read it: by their `//ci:reads` lines where they have any, and otherwise by a TypeScript import of the fixture or a string literal of a test file (`_test.go`, `*.test.ts`) that names the fixture or its directory.
   A non-test source that names a fixture or its directory in a string reads nothing, so the runner's own constant for the fixtures' directory makes it no reader.
   Each reader has an edge to the producer test that names the fixture most closely, or to the fixture itself where no producer test writes it.
