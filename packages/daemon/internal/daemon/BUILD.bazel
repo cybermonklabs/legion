@@ -650,6 +650,7 @@ go_test(
         "outbox_worker_claim_test.go",
         "outbox_workflow_agent_test.go",
         "outbox_writes_test.go",
+        "outdated_triage_view_test.go",
         "outofmemory_test.go",
         "outside_wake_test.go",
         "owed_pass_test.go",
