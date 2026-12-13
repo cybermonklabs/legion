@@ -11,9 +11,10 @@ import (
 )
 
 // The pauses after failed attempts of the build of the indexes of claims (claimIndexPause): a
-// minute after the first, doubled after each next one, up to an hour. One daemon builds a project's
-// indexes, so no other caller tries again at the same moment, and each attempt on production's
-// table can read the whole heap before it fails.
+// minute after the first, doubled after each next one, up to an hour. Each attempt on
+// production's table can read the whole heap before it fails, and an attempt that finds another
+// daemon of the same database holding the build's key (store.ErrClaimIndexBuildHeld) builds
+// nothing until that build ends.
 const (
 	claimIndexRetryFirst = time.Minute
 	claimIndexRetryMax   = time.Hour

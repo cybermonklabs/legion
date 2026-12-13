@@ -538,13 +538,18 @@ func TestTheClaimIndexBuildLetsClaimWritesCommitWhileItWaits(t *testing.T) {
 }
 
 // A build that stops before it ends leaves claims_architect INVALID, and the next call drops that
-// leftover and builds the index again, valid. An open snapshot of the test's own keeps the build
-// waiting for old snapshots, the wait that lasts longest in production, and the build is then
-// stopped in each of three ways: pg_cancel_backend, pg_terminate_backend, which a lost connection
-// is to the server, and the end of the call's context, which the daemon's stop gives, where pgx
-// cancels the statement. Before the next call the stopped build's backend has left
-// pg_stat_activity: pgconn sends the cancel of an ended context from a goroutine of its own, so
-// the old backend can still hold the build's key when the call returns.
+// leftover and builds the index again, valid, without stopping claim writes. An open snapshot of
+// the test's own keeps the build waiting for old snapshots, the wait that lasts longest in
+// production, and the build is then stopped in each of three ways: pg_cancel_backend,
+// pg_terminate_backend, which a lost connection is to the server, and the end of the call's
+// context, which the daemon's stop gives, where pgx cancels the statement. Before the next call
+// the stopped build's backend has left pg_stat_activity: pgconn sends the cancel of an ended
+// context from a goroutine of its own, so the old backend can still hold the build's key when the
+// call returns. The next call starts while an open write of a claim stands, so its drop of the
+// leftover waits behind that write; while it waits, the store's insert of a claim and its move of
+// another claim from ready to working commit on a connection of the store's own, whose backend
+// never queues behind the rebuild's (pg_blocking_pids). A drop that is not concurrent takes a lock
+// those writes queue behind, so the test can fail.
 func TestBuildClaimIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -601,7 +606,91 @@ func TestBuildClaimIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) {
 			if err := snapshot.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.BuildClaimIndexes(ctx); err != nil {
+
+			claimOf := func(issue int, role claim.Role, state supervise.ClaimState) supervise.Claim {
+				c := tmuxClaim(claim.Token(fmt.Sprintf("legion-legion-legion-%d-%s", issue, role)))
+				c.Issue, c.Role, c.State = fmt.Sprintf("LEGION-%d", issue), role, state
+				return c
+			}
+			held, ready := claimOf(700, claim.RoleImplementer, supervise.StateIdle), claimOf(701, claim.RoleImplementer, supervise.StateReady)
+			inserted := claimOf(702, claim.RoleTester, supervise.StateIdle)
+			for _, c := range []supervise.Claim{held, ready} {
+				if err := st.PutClaim(ctx, c); err != nil {
+					t.Fatalf("put %s: %v", c.Token, err)
+				}
+			}
+			holding, err := holdingSession(t, dsn, "legion test: holds a claim write open").BeginTx(ctx, pgx.TxOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = holding.Rollback(context.Background()) })
+			if _, err := holding.Exec(ctx, "update claims set generation = generation + 1 where token = $1", string(held.Token)); err != nil {
+				t.Fatalf("hold a claim write open: %v", err)
+			}
+			holder := backendOf(t, ctx, holding)
+			writer := meteredStore(t, dsn, nil)
+			writerBackend := backendOf(t, ctx, writer.pool)
+			watch, err := pgxpool.New(ctx, dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(watch.Close)
+
+			rebuilding := make(chan error, 1)
+			go func() { rebuilding <- st.BuildClaimIndexes(ctx) }()
+			rebuilder := testwait.Until(t, "the rebuild's drop of the leftover to wait behind the open claim write", func() (int32, bool) {
+				if len(rebuilding) > 0 {
+					return 0, true
+				}
+				var pid int32
+				var query string
+				err := watch.QueryRow(ctx, `select pid, query from pg_stat_activity
+					where $1::int = any(pg_blocking_pids(pid)) and pid <> $2 order by pid limit 1`, holder, writerBackend).Scan(&pid, &query)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return 0, false
+				}
+				if err != nil {
+					t.Fatalf("read what waits behind the open claim write: %v", err)
+				}
+				if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "drop index") {
+					t.Fatalf("the rebuild waits behind the open claim write in %q, want its drop of the leftover", query)
+				}
+				return pid, true
+			})
+			if rebuilder == 0 {
+				t.Fatalf("BuildClaimIndexes answered %v before its drop of the leftover waited behind the open claim write", <-rebuilding)
+			}
+			moved := ready
+			moved.State = supervise.StateWorking
+			for _, write := range []struct {
+				what  string
+				claim supervise.Claim
+			}{
+				{"the insert of a claim while the rebuild drops the leftover", inserted},
+				{"the move of a claim from ready to working while the rebuild drops the leftover", moved},
+			} {
+				queued, done := queuedBehind(t, ctx, watch, rebuilder, writerBackend, write.what, func() error { return writer.PutClaim(ctx, write.claim) })
+				if queued {
+					_ = holding.Rollback(ctx)
+					testwait.Receive(t, write.what, done)
+					t.Fatalf("%s queued behind the rebuild, want it to commit while the open claim write stands", write.what)
+				}
+				if err := testwait.Receive(t, write.what, done); err != nil {
+					t.Fatalf("%s: %v", write.what, err)
+				}
+			}
+			var insertedState, movedState string
+			if err := st.pool.QueryRow(ctx, `select (select state from claims where token = $1), (select state from claims where token = $2)`,
+				string(inserted.Token), string(ready.Token)).Scan(&insertedState, &movedState); err != nil {
+				t.Fatalf("read the claims written beside the rebuild: %v", err)
+			}
+			if insertedState != string(supervise.StateIdle) || movedState != string(supervise.StateWorking) {
+				t.Errorf("the claims written beside the rebuild read %q and %q, want %q and %q", insertedState, movedState, supervise.StateIdle, supervise.StateWorking)
+			}
+			if err := holding.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the rebuild once the open claim write ended", rebuilding); err != nil {
 				t.Fatalf("BuildClaimIndexes over the leftover: %v", err)
 			}
 			if rebuilt := requireClaimsArchitectBuilt(t, ctx, st); rebuilt.oid == leftover.oid {

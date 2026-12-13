@@ -1,8 +1,8 @@
 // Package claimseed holds the claims of a table of production's shape that the tests of
-// internal/store and internal/daemon seed, as SQL: the visible claims INFRA's legion_infra.claims
-// held on 2026-12-12 (Visible), the rounds of dead rows its claim writes left (Round), and a bulk
-// of retired claims of another project (Retired), whose count makes the heap as large as a test
-// needs. It imports no package of the module: internal/store's own tests import it, and
+// internal/store and internal/daemon seed, as SQL: visible claims of the shape of INFRA's
+// legion_infra.claims (Visible), the rounds of dead rows its claim writes leave (Round), and a
+// bulk of retired claims of another project (Retired), whose count makes the heap as large as a
+// test needs. It imports no package of the module: internal/store's own tests import it, and
 // internal/store cannot be its import.
 package claimseed
 
@@ -29,17 +29,16 @@ begin
 	end loop;
 end $$`
 
-// Visible writes the claims INFRA's legion_infra.claims held on 2026-12-12: 18,642 claims of
-// project infra on 3,729 issues of five roles each (INFRA-1 to INFRA-3729), those of each issue
-// whose number ends in 00 to 17 live (3,415 claims; production counted 18,642 rows and a live
-// share of about 18% on 2026-12-04), half of those suspended and the rest idle, working or
-// launching (IdlePods' 342 candidates; production's read answered 336). The trees: INFRA-1 holds
-// INFRA-1 to INFRA-800 (4,000 claims), then four trees of 300 issues, fifteen of 80 and the rest of
-// 13. Each root and each issue whose number ends in 7 has an architect, so a tree holds the root's
-// architect and its children's. Each failure is padded to 896 characters, so a page holds about
-// six claims, as production's pg_class said, 18,099 rows in 2,624 pages, after the claims_reads
-// migration rewrote the table. Then claims is analyzed, as that migration's last statement did.
-// It first takes every table out of autovacuum's reach (WithoutAutovacuum).
+// Visible writes 18,642 claims of project infra: five roles on each of INFRA-1 to INFRA-3728 and
+// two on INFRA-3729. The claims of each issue whose number ends in 00 to 17 are live, 3,415
+// claims, about the live share of INFRA's table; half of those are suspended and the rest idle,
+// working or launching, so IdlePods answers 342 issues. The trees: INFRA-1 holds INFRA-1 to
+// INFRA-800 (4,000 claims), then four trees of 300 issues, fifteen of 80 and the rest of 13. Each
+// root and each issue whose number ends in 7 has an architect, so a tree holds the root's architect
+// and its children's. Each failure is padded to 896 characters, so a page holds about six claims,
+// as on INFRA's table after the claims_reads migration rewrote it. Then claims is analyzed, as
+// that migration's last statement did. It first takes every table out of autovacuum's reach
+// (WithoutAutovacuum).
 const Visible = WithoutAutovacuum + ";\n" + `insert into claims (` + ClaimColumns + `)
 select format('legion-infra-infra-%s-%s', i, role), 'infra', 'INFRA-' || root, 'INFRA-' || i, role, 1, 'ses-' || n, '',
 	case when not live then 'retired' when i % 2 = 0 then 'suspended'
@@ -63,12 +62,11 @@ const (
 	// Rounds is the rounds the dead rows are written in (Round).
 	Rounds = 20
 	// Copies is the dead copies each live claim gets, each off its page: with the old version
-	// each claim's own write leaves, claims_live holds fifteen entries for each live claim, as
-	// production's held about fourteen (44,767 read a scan for 3,148 fetched, pg_stat_user_indexes
-	// from 11:11:23Z to 11:16:23Z on 2026-12-12).
+	// each claim's own write leaves, claims_live holds fifteen entries for each live claim, about
+	// as many as INFRA's held.
 	Copies = 13
 	// DeadBulk is the dead rows of the key INFRA-0, which no read names, that make the heap 34
-	// times the pages pg_class counts: production's was 159 times, 417,000 pages to 2,624.
+	// times the pages pg_class counts, as a heap that grew past its last analyze is.
 	DeadBulk = 1630000
 )
 
@@ -76,9 +74,8 @@ const (
 // Copies, and every Rounds-th of bulk dead rows from r+1, in one insert whose rows are ordered by a
 // digest of their tokens, so the copies stand apart among the bulk; then a write of each claim
 // whose token falls in round r's bucket, which moves its live version off its page. So the live
-// versions spread over the heap, which the vacuum then cannot truncate, as production's heap kept
-// its 425,589 pages through the vacuum of 11:24Z to 11:31Z. DeleteDead then deletes the copies and
-// the bulk.
+// versions spread over the heap, which a vacuum then cannot truncate. DeleteDead then deletes the
+// copies and the bulk.
 func Round(r, bulk int) string {
 	var parts []string
 	if r < Copies {
