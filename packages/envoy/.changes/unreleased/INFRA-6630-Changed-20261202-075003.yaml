@@ -28,8 +28,9 @@ body: |-
     migration `20261202061008_kept_delivery_forwards`). A confirmed forward takes precedence over
     an expiry of the same copy, including when the expiry settled the attempt in an earlier batch.
     Internal expiry-copy markers on comment and message attempts preserve that correlation
-    without removing Retry from an expired attempt (store migration
-    `20261213033931_kept_expiry_envelope`); another failure, another copy and an answered attempt
+    without removing Retry from an expired attempt (store migrations
+    `20261213033931_kept_expiry_envelope_comments` and
+    `20261213145446_kept_expiry_envelope_messages`); another failure, another copy and an answered attempt
     stay unchanged. The listener's expiry notice of a kept copy names its cause in the optional
     `cause` field, `expired`, `delivery_mode` (with the mode in
     `mode`) or `key_conflict`, and Dispatch keeps it on its record of the copy's end (store

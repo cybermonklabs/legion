@@ -315,6 +315,13 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	}, message.CreatedAt.Add(time.Second))
 }
 
+// A kept delivery's attempt read at a cut, as a comment's and as a message's: one a confirmed
+// forward recovered after its copy's expiry reads at the expiry cut as it stood then - failed,
+// naming no session, with no envelope, so the page offers Retry - and sent to the holder under
+// its envelope after the forward, and so does one its holder answered with an error after that
+// recovery, which reads failed under its envelope later. A pinned failure, and an unpinned failure
+// no correction touched, keep the row's envelope at every cut. No cut reads
+// kept_expiry_envelope_id, not even for an expiry failure not recovered yet, whose row holds it.
 func TestARecoveredKeptAttemptAtItsExpiryCutStillOffersRetry(t *testing.T) {
 	w := newWorld(t)
 	made := when(t, "2026-11-10T00:00:00Z")
@@ -334,69 +341,104 @@ func TestARecoveredKeptAttemptAtItsExpiryCutStillOffersRetry(t *testing.T) {
 		values ($1, 'ASOF-1', $2, 'For the role.', $3)`, commentID, w.encode(alice), made)
 	w.exec(`insert into messages (id, issue_key, author, body, target, created_at)
 		values ($1, 'ASOF-1', $2, 'For the role.', $3, $4)`, messageID, w.encode(alice), target, made)
+	type reading struct {
+		state, session, envelope, failure string
+	}
 	for _, kind := range []string{"comment", "message"} {
-		for _, pinned := range []bool{false, true} {
-			attempt, state, session, recordedError := 1, "sent", holder, ""
-			if pinned {
-				attempt, state, recordedError = 2, "failed", failure
-			}
+		for _, tc := range []struct {
+			name           string
+			attempt        int
+			present        reading
+			expiryEnvelope string
+			confirmed      bool
+			atExpiry       reading
+			later          reading
+		}{
+			{name: "recovered after expiry", attempt: 1, confirmed: true,
+				present:  reading{"sent", holder, envelope, ""},
+				atExpiry: reading{"failed", "", "", failure},
+				later:    reading{"sent", holder, envelope, ""}},
+			{name: "pinned failure", attempt: 2,
+				present:  reading{"failed", holder, envelope, failure},
+				atExpiry: reading{"failed", holder, envelope, failure},
+				later:    reading{"failed", holder, envelope, failure}},
+			{name: "unpinned failure no correction touched", attempt: 3,
+				present:  reading{"failed", "", envelope, failure},
+				atExpiry: reading{"failed", "", envelope, failure},
+				later:    reading{"failed", "", envelope, failure}},
+			{name: "expiry not yet recovered", attempt: 4, expiryEnvelope: envelope,
+				present:  reading{"failed", "", "", failure},
+				atExpiry: reading{"failed", "", "", failure},
+				later:    reading{"failed", "", "", failure}},
+			{name: "recovered then answered with an error", attempt: 5, confirmed: true,
+				present:  reading{"failed", holder, envelope, failure},
+				atExpiry: reading{"failed", "", "", failure},
+				later:    reading{"failed", holder, envelope, failure}},
+		} {
 			if kind == "comment" {
-				w.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, created_at)
-					values ($1, $2, $3, 'steer', $4, $5, $6, nullif($7, ''), $8)`,
-					commentID, target, attempt, session, envelope, state, recordedError, made)
+				w.exec(`insert into comment_deliveries
+					(comment_id, target, attempt, delivery, session_id, envelope_id, state, error, kept_expiry_envelope_id, created_at)
+					values ($1, $2, $3, 'steer', nullif($4, ''), nullif($5, ''), $6, nullif($7, ''), nullif($8, ''), $9)`,
+					commentID, target, tc.attempt, tc.present.session, tc.present.envelope, tc.present.state,
+					tc.present.failure, tc.expiryEnvelope, made)
 				payload := model.CommentDeliveryEventPayload{
-					CommentID: commentID, Target: target, Attempt: attempt, Delivery: "steer", State: "failed", Error: failure,
+					CommentID: commentID, Target: target, Attempt: tc.attempt, Delivery: "steer",
+					State: tc.atExpiry.state, Error: tc.atExpiry.failure,
 				}
-				if pinned {
-					payload.SessionID = new(holder)
+				if tc.atExpiry.session != "" {
+					payload.SessionID = new(tc.atExpiry.session)
 				}
 				w.event(issueOwned(issue.Key), "comment.delivery", alice, payload, made.Add(time.Hour))
-				if !pinned {
+				if tc.confirmed {
 					payload.State, payload.Error, payload.SessionID = "sent", "", new(holder)
 					w.event(issueOwned(issue.Key), "comment.delivery", alice, payload, made.Add(2*time.Hour))
+					if tc.later.state == "failed" {
+						payload.State, payload.Error = "failed", failure
+						w.event(issueOwned(issue.Key), "comment.delivery", alice, payload, made.Add(2*time.Hour+time.Minute))
+					}
 				}
 			} else {
-				w.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, error, created_at)
-					values ($1, $2, 'steer', $3, $4, $5, nullif($6, ''), $7)`,
-					messageID, attempt, session, envelope, state, recordedError, made)
+				w.exec(`insert into message_deliveries
+					(message_id, attempt, delivery, session_id, envelope_id, state, error, kept_expiry_envelope_id, created_at)
+					values ($1, $2, 'steer', $3, nullif($4, ''), $5, nullif($6, ''), nullif($7, ''), $8)`,
+					messageID, tc.attempt, tc.present.session, tc.present.envelope, tc.present.state,
+					tc.present.failure, tc.expiryEnvelope, made)
 				payload := model.MessageDeliveryEventPayload{
-					MessageID: messageID, Target: target, Attempt: attempt, Delivery: "steer", State: "failed", Error: failure,
-				}
-				if pinned {
-					payload.SessionID = holder
+					MessageID: messageID, Target: target, Attempt: tc.attempt, Delivery: "steer",
+					State: tc.atExpiry.state, Error: tc.atExpiry.failure, SessionID: tc.atExpiry.session,
 				}
 				w.event(issueOwned(issue.Key), "message.delivery", alice, payload, made.Add(time.Hour))
-				if !pinned {
+				if tc.confirmed {
 					payload.State, payload.Error, payload.SessionID = "sent", "", holder
 					w.event(issueOwned(issue.Key), "message.delivery", alice, payload, made.Add(2*time.Hour))
+					if tc.later.state == "failed" {
+						payload.State, payload.Error = "failed", failure
+						w.event(issueOwned(issue.Key), "message.delivery", alice, payload, made.Add(2*time.Hour+time.Minute))
+					}
 				}
 			}
-			for _, cut := range []string{"2026-11-10T01:30:00Z", "2026-11-10T02:30:00Z"} {
-				query, id := `select state, error, envelope_id, coalesce(session_id, ''), kept_expiry_envelope_id
+			for _, cut := range []struct {
+				at   string
+				want reading
+			}{
+				{"2026-11-10T01:30:00Z", tc.atExpiry},
+				{"2026-11-10T02:30:00Z", tc.later},
+			} {
+				query, id := `select state, coalesce(session_id, ''), coalesce(envelope_id, ''), coalesce(error, ''), kept_expiry_envelope_id
 					from comment_deliveries where comment_id = $1 and attempt = $2`, commentID
 				if kind == "message" {
-					query, id = `select state, error, envelope_id, session_id, kept_expiry_envelope_id
+					query, id = `select state, session_id, coalesce(envelope_id, ''), coalesce(error, ''), kept_expiry_envelope_id
 						from message_deliveries where message_id = $1 and attempt = $2`, messageID
 				}
-				var gotState, gotSession string
-				var gotError, gotEnvelope, privateCopy *string
-				if err := w.database.Pool.QueryRow(atCut(t, cut), query, id, attempt).
-					Scan(&gotState, &gotError, &gotEnvelope, &gotSession, &privateCopy); err != nil {
-					t.Fatalf("read %s attempt %d at %s: %v", kind, attempt, cut, err)
+				var got reading
+				var privateCopy *string
+				if err := w.database.Pool.QueryRow(atCut(t, cut.at), query, id, tc.attempt).
+					Scan(&got.state, &got.session, &got.envelope, &got.failure, &privateCopy); err != nil {
+					t.Fatalf("read %s %s at %s: %v", kind, tc.name, cut.at, err)
 				}
-				expired := !pinned && cut == "2026-11-10T01:30:00Z"
-				wantState, wantSession := "failed", holder
-				if !pinned && !expired {
-					wantState = "sent"
-				}
-				if expired {
-					wantSession = ""
-				}
-				if gotState != wantState || gotSession != wantSession || privateCopy != nil ||
-					(gotEnvelope == nil) != expired || (gotEnvelope != nil && *gotEnvelope != envelope) ||
-					(gotError == nil) != (wantState == "sent") || (gotError != nil && *gotError != failure) {
-					t.Errorf("%s attempt %d at %s: state %q, session %q, error %v, envelope %v, private copy %v; want state %q, session %q, Retry %t",
-						kind, attempt, cut, gotState, gotSession, gotError, gotEnvelope, privateCopy, wantState, wantSession, expired)
+				if got != cut.want || privateCopy != nil {
+					t.Errorf("%s %s at %s: %+v, private copy %v; want %+v and no private copy",
+						kind, tc.name, cut.at, got, privateCopy, cut.want)
 				}
 			}
 		}

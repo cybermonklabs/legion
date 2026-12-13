@@ -1430,7 +1430,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		// check below as its own. A later live holder of the role passes it too, by the
 		// role-holder rule every attempt sent for a role takes (roleHolderReply).
 		pinned, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
-			update message_deliveries set session_id = $3, kept_expiry_envelope_id = null
+			update message_deliveries set session_id = $3
 			where message_id = $1 and attempt = $2 and coalesce(session_id, '') = '' and state = 'queued'
 			returning `+messageDeliveryColumns,
 			message.ID, input.Attempt, actor.ID,
@@ -1505,7 +1505,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		response = attempt
 	case input.Error != nil:
 		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
-			update message_deliveries set state = 'failed', error = $3, kept_expiry_envelope_id = null where message_id = $1 and attempt = $2
+			update message_deliveries set state = 'failed', error = $3 where message_id = $1 and attempt = $2
 			returning `+messageDeliveryColumns,
 			message.ID, input.Attempt, *input.Error,
 		))
@@ -1541,7 +1541,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		// session's node alone and no delivered_to (queueAnsweredDelivery).
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
-				update message_deliveries set reply_id = $3, state = 'sent', error = null, kept_expiry_envelope_id = null
+				update message_deliveries set reply_id = $3, state = 'sent', error = null
 				where message_id = $1 and attempt = $2
 			`, message.ID, input.Attempt, reply.ID)
 			return queueAnsweredDelivery(b, answeredDelivery{

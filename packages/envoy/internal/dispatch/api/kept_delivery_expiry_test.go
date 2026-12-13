@@ -129,24 +129,36 @@ func keptReceipts(kind, state, failure string) string {
 	return state + "/" + failure
 }
 
-// The outbox settles the attempts of a kept delivery's copy that are queued when the listener's
-// notice that the copy ended is read, and the notice can be read before the API records the
-// attempt queued: the send's report waits on a transaction of its own, so the attempt is still
-// pending and the notice settles nothing. The outbox records the end of the copy under the post's
+// TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed covers a notice of a
+// kept copy's end read before the API records the attempt queued: the send's report waits on a
+// transaction of its own, so the attempt is still pending and the notice settles nothing.
+// The outbox records the end of the copy under the post's
 // owner lock, and the API's settle, which takes the same lock, reads it before it writes queued
 // (settleDeliveryAttempt, keptDeliveryEnded) and settles the attempt failed instead, with the
 // error that says why the copy ended - its forward may have reached the role's holder, or the
 // cause the outbox recorded from the listener's notice, the end of the hour for a record with no
 // cause - its envelope cleared and its receipt saying the same, so the attempt ends settled in
 // either order, for a comment and for a message alike. A delivery mode drop that recorded no mode
-// names the attempt's own (steer here). A notice that names another role's copy, or another copy,
-// is no record of this attempt's, and the attempt is queued as ever. With the check taken away,
-// every row ends queued, and every row that expects the attempt failed fails.
+// names the attempt's own (steer here). Each attempt failed so, whatever the cause - the end of
+// the hour, an earlier listener's notice with no cause, a delivery mode drop with or without a
+// mode, a key conflict, or a forward that may have reached the holder - keeps the copy's envelope
+// in kept_expiry_envelope_id. A confirmed forward of that copy, stored later on the stream and
+// read by the outbox, then settles it sent to the confirming session under the copy's envelope,
+// with no error, no kept_expiry_envelope_id and a second receipt that says so. A notice that names
+// another role's copy, or another copy, is no record of this attempt's, and the attempt is queued
+// as ever, with no kept_expiry_envelope_id. With the check taken away, every row ends queued, and
+// every row that expects the attempt failed fails.
 func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "A delivery kept for a role", "before")
 	s := directServer(deps)
+	_, url := testnats.Start(t)
+	copies, err := bus.ConnectOwningStream([]string{url})
+	if err != nil {
+		t.Fatalf("connect the copies' stream: %v", err)
+	}
+	testcleanup.Add(t, copies.Close)
 	const (
 		role     = "legion-kept-planner"
 		another  = "legion-kept-other"
@@ -222,10 +234,7 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 						t.Fatalf("the attempt settled %q, is %q with error %v and envelope %v, receipts %q; want it failed with %q, no envelope and a receipt that says so",
 							settledAs, state, failure, kept, receipts, want)
 					}
-					if tc.end.Cause != "expired" || tc.end.ForwardUnconfirmed {
-						return
-					}
-					forwardExpiredKeptAttempt(t, deps, attempt, role, envelope)
+					forwardExpiredKeptAttempt(t, deps, copies, attempt, role, envelope)
 					state, failure, kept, receipts = attempt.read()
 					wantReceipts := keptReceipts(kind, model.DeliveryStateFailed, want) + " | " + keptReceipts(kind, model.DeliveryStateSent, "")
 					if kind == listenerwire.DispatchPostComment {
@@ -265,6 +274,7 @@ func keptAttemptSession(t *testing.T, database *store.Store, post listenerwire.D
 	return session
 }
 
+// keptAttemptExpiryEnvelope is the kept_expiry_envelope_id attempt 1 of post holds, nil for none.
 func keptAttemptExpiryEnvelope(t *testing.T, database *store.Store, post listenerwire.DispatchPost) *string {
 	t.Helper()
 	query := `select kept_expiry_envelope_id from comment_deliveries where comment_id = $1 and attempt = 1`
@@ -278,14 +288,13 @@ func keptAttemptExpiryEnvelope(t *testing.T, database *store.Store, post listene
 	return envelope
 }
 
-func forwardExpiredKeptAttempt(t *testing.T, deps Deps, attempt keptAttempt, role, envelope string) {
+// forwardExpiredKeptAttempt stores on client's stream the copy of attempt's post that the
+// listener kept for role under envelope, and the notice that a listener's walk forwarded it to
+// ses_later_confirmed_holder, then runs Dispatch's outbox over deps' store until the attempt reads
+// sent. client is one stream for the whole test: the outbox's cursors, in deps' store, move past
+// each row's notice, so the next row's outbox reads only its own.
+func forwardExpiredKeptAttempt(t *testing.T, deps Deps, client *bus.Client, attempt keptAttempt, role, envelope string) {
 	t.Helper()
-	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
-	if err != nil {
-		t.Fatalf("connect the copy's stream: %v", err)
-	}
-	testcleanup.Add(t, client.Close)
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the role."},
 		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+attempt.post.ID)
 	item.EventID, item.SourceEventID = envelope, bus.DispatchPostEventID(attempt.post)

@@ -52,15 +52,17 @@ func columnText(value *string) string {
 }
 
 // roleAttempt is one delivery attempt of a post to role:<role>, as a test seeds it and reads it
-// back: its number, its mode, the session it names, the envelope it records, its state and its
-// error, each nullable column sqlNull where it holds SQL null.
+// back: its number, its mode, the session it names, the envelope it records, its state, its error
+// and the envelope its copy's expiry kept in place of its own (kept_expiry_envelope_id), each
+// nullable column sqlNull where it holds SQL null.
 type roleAttempt struct {
-	attempt  int
-	delivery string
-	session  string
-	envelope string
-	state    string
-	failure  string
+	attempt        int
+	delivery       string
+	session        string
+	envelope       string
+	state          string
+	failure        string
+	expiryEnvelope string
 }
 
 // hourEndedFailure is the error settleKeptDelivery settles an attempt to role with for a notice
@@ -71,16 +73,17 @@ func hourEndedFailure(role string) string {
 }
 
 // expiredAttempt is attempt to role as settleKeptDelivery leaves it for a notice of the end of the
-// copy's hour whose forward may not have reached a holder: failed with hourEndedFailure and its
-// envelope cleared, the rest as it stood.
+// copy's hour whose forward may not have reached a holder: failed with hourEndedFailure, its
+// envelope moved to its expiry envelope, the rest as it stood.
 func expiredAttempt(attempt roleAttempt, role string) roleAttempt {
 	return expiredAttemptWith(attempt, hourEndedFailure(role))
 }
 
-// expiredAttemptWith is attempt as settleKeptDelivery leaves it: failed with failure and its
-// envelope cleared, the rest as it stood.
+// expiredAttemptWith is attempt as settleKeptDelivery leaves it: failed with failure, its envelope
+// moved to its expiry envelope, the rest as it stood.
 func expiredAttemptWith(attempt roleAttempt, failure string) roleAttempt {
-	attempt.state, attempt.failure, attempt.envelope = model.DeliveryStateFailed, failure, sqlNull
+	attempt.state, attempt.failure = model.DeliveryStateFailed, failure
+	attempt.expiryEnvelope, attempt.envelope = attempt.envelope, sqlNull
 	return attempt
 }
 
@@ -134,16 +137,16 @@ func seedRoleAttempts(t *testing.T, database *store.Store, post listenerwire.Dis
 				t.Fatalf("seed comment %s's mention of %s: %v", post.ID, target, mentionErr)
 			}
 			_, err = database.Pool.Exec(ctx, `
-				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error)
-				values ($1, $2, $3, $4, $5, $6, $7, $8)
+				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, kept_expiry_envelope_id)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 			`, post.ID, target, attempt.attempt, attempt.delivery, columnValue(attempt.session), columnValue(attempt.envelope),
-				attempt.state, columnValue(attempt.failure))
+				attempt.state, columnValue(attempt.failure), columnValue(attempt.expiryEnvelope))
 		} else {
 			_, err = database.Pool.Exec(ctx, `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, error, requested_by)
-				values ($1, $2, $3, $4, $5, $6, $7, '{"kind":"user","id":"alice"}')
+				insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, error, kept_expiry_envelope_id, requested_by)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, '{"kind":"user","id":"alice"}')
 			`, post.ID, attempt.attempt, attempt.delivery, columnValue(attempt.session), columnValue(attempt.envelope),
-				attempt.state, columnValue(attempt.failure))
+				attempt.state, columnValue(attempt.failure), columnValue(attempt.expiryEnvelope))
 		}
 		if err != nil {
 			t.Fatalf("seed %s %s's attempt %+v: %v", post.Kind, post.ID, attempt, err)
@@ -156,7 +159,8 @@ func roleAttempts(t *testing.T, database *store.Store, post listenerwire.Dispatc
 	t.Helper()
 	table, column := deliveryTable(post)
 	rows, err := database.Pool.Query(context.Background(), `
-		select attempt, delivery, session_id, envelope_id, state, error from `+table+` where `+column+` = $1 order by attempt
+		select attempt, delivery, session_id, envelope_id, state, error, kept_expiry_envelope_id
+		from `+table+` where `+column+` = $1 order by attempt
 	`, post.ID)
 	if err != nil {
 		t.Fatalf("read %s %s's attempts: %v", post.Kind, post.ID, err)
@@ -165,11 +169,12 @@ func roleAttempts(t *testing.T, database *store.Store, post listenerwire.Dispatc
 	var found []roleAttempt
 	for rows.Next() {
 		var attempt roleAttempt
-		var session, envelope, failure *string
-		if err := rows.Scan(&attempt.attempt, &attempt.delivery, &session, &envelope, &attempt.state, &failure); err != nil {
+		var session, envelope, failure, expiryEnvelope *string
+		if err := rows.Scan(&attempt.attempt, &attempt.delivery, &session, &envelope, &attempt.state, &failure, &expiryEnvelope); err != nil {
 			t.Fatalf("scan an attempt of %s %s: %v", post.Kind, post.ID, err)
 		}
 		attempt.session, attempt.envelope, attempt.failure = columnText(session), columnText(envelope), columnText(failure)
+		attempt.expiryEnvelope = columnText(expiryEnvelope)
 		found = append(found, attempt)
 	}
 	if err := rows.Err(); err != nil {
@@ -423,7 +428,7 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 				for attempt := 1; attempt <= tc.attempts; attempt++ {
 					queued := roleAttempt{
 						attempt: attempt, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
-						state: model.DeliveryStateQueued, failure: sqlNull,
+						state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
 					}
 					carried, settled = append(carried, queued), append(settled, expiredAttempt(queued, role))
 				}
@@ -469,17 +474,17 @@ func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testin
 			envelope := envelopeOf(t, kept).EventID
 			carried := roleAttempt{
 				attempt: 1, delivery: "steer", session: kind.unpinned, envelope: envelope,
-				state: model.DeliveryStateQueued, failure: sqlNull,
+				state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
 			}
 			untouched := []roleAttempt{
 				// Sent: the copy reached a holder.
-				{attempt: 2, delivery: "steer", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateSent, failure: sqlNull},
+				{attempt: 2, delivery: "steer", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateSent, failure: sqlNull, expiryEnvelope: sqlNull},
 				// Queued with a session pinned: a holder answered it or took it.
-				{attempt: 3, delivery: "steer", session: "ses_kept_holder", envelope: envelope, state: model.DeliveryStateQueued, failure: sqlNull},
+				{attempt: 3, delivery: "steer", session: "ses_kept_holder", envelope: envelope, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull},
 				// Queued under the envelope of another copy, which this notice does not name.
-				{attempt: 4, delivery: "steer", session: kind.unpinned, envelope: "another-copy", state: model.DeliveryStateQueued, failure: sqlNull},
+				{attempt: 4, delivery: "steer", session: kind.unpinned, envelope: "another-copy", state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull},
 				// Failed already.
-				{attempt: 5, delivery: "steer", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateFailed, failure: contracts.NoLiveSession},
+				{attempt: 5, delivery: "steer", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateFailed, failure: contracts.NoLiveSession, expiryEnvelope: sqlNull},
 			}
 			seedRoleAttempts(t, rig.database, post, role, append([]roleAttempt{carried}, untouched...)...)
 			outbox := holding(t, rig.deps())
@@ -519,7 +524,7 @@ func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
 			kept := keepDelivery(t, rig, role, post)
 			carried := roleAttempt{
 				attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
-				state: model.DeliveryStateQueued, failure: sqlNull,
+				state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
 			}
 			seedRoleAttempts(t, rig.database, post, role, carried)
 			outbox := holding(t, rig.deps())
@@ -589,7 +594,7 @@ func TestAKeptDeliverysExpiryOfAPostTheStoreDoesNotHoldIsPassedOver(t *testing.T
 			kept := keepDelivery(t, rig, role, missing)
 			other := roleAttempt{
 				attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
-				state: model.DeliveryStateQueued, failure: sqlNull,
+				state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
 			}
 			seedRoleAttempts(t, rig.database, held, role, other)
 			outbox := holding(t, rig.deps())
@@ -672,7 +677,7 @@ func TestAKeptDeliverysNoticeThatNamesNoCopyOfItIsPassedOver(t *testing.T) {
 			kept := keepDelivery(t, rig, tc.role, post)
 			carried := roleAttempt{
 				attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID,
-				state: model.DeliveryStateQueued, failure: sqlNull,
+				state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
 			}
 			seedRoleAttempts(t, rig.database, post, tc.role, carried)
 			outbox := holding(t, rig.deps())
@@ -772,7 +777,7 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 				kept := keepDelivery(t, rig, role, post)
 				carried := roleAttempt{
 					attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
-					state: model.DeliveryStateQueued, failure: sqlNull,
+					state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
 				}
 				seedRoleAttempts(t, rig.database, post, role, carried)
 				outbox := holding(t, rig.deps())
@@ -816,14 +821,14 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 			earlyCopy := keepDelivery(t, rig, role, early)
 			pending := roleAttempt{
 				attempt: 1, delivery: "aside", session: kind.unpinned, envelope: sqlNull,
-				state: model.DeliveryStatePending, failure: sqlNull,
+				state: model.DeliveryStatePending, failure: sqlNull, expiryEnvelope: sqlNull,
 			}
 			seedRoleAttempts(t, rig.database, early, role, pending)
 			later := seedRolePost(t, rig.database, kind.post, role)
 			laterCopy := keepDelivery(t, rig, role, later)
 			queued := roleAttempt{
 				attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, laterCopy).EventID,
-				state: model.DeliveryStateQueued, failure: sqlNull,
+				state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
 			}
 			seedRoleAttempts(t, rig.database, later, role, queued)
 			outbox := holding(t, rig.deps())
@@ -914,7 +919,7 @@ func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *test
 				homeCopy := keepDelivery(t, rig, home, post)
 				carried := roleAttempt{
 					attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, homeCopy).EventID,
-					state: model.DeliveryStateQueued, failure: sqlNull,
+					state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
 				}
 				seedRoleAttempts(t, rig.database, post, home, carried)
 				// The forging role's own copy of the post's delivery, under an envelope of its own.
@@ -923,7 +928,7 @@ func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *test
 				if kind.post == listenerwire.DispatchPostComment {
 					mentioned := roleAttempt{
 						attempt: 2, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, forgerCopy).EventID,
-						state: model.DeliveryStateQueued, failure: sqlNull,
+						state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
 					}
 					seedRoleAttempts(t, rig.database, post, forger, mentioned)
 					standing = append(standing, mentioned)

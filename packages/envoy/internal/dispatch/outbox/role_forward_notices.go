@@ -128,7 +128,8 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 // the copy privately. So this settles every unanswered, unpinned attempt of that copy that is
 // queued, or failed only by that copy's expiry: sent, naming the session, with its envelope.
 // Other failures and attempts under another envelope remain unchanged, even with identical
-// error text. Successful recovery clears the marker, so a repeated notice settles nothing twice.
+// error text. A recovered attempt is sent and names a session, so neither branch of deliver
+// matches it again and a repeated notice settles nothing twice.
 // Each settled attempt gets the comment.delivery or message.delivery receipt the API writes for a
 // sent attempt, appended in tx and published by the caller once it has committed, by the outbox's
 // own system actor (graphWriter), as settleKeptDelivery's receipts are, and the node of the session

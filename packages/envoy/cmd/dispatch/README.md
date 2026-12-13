@@ -4477,13 +4477,14 @@ A row stored before the migration, or from a notice of an earlier listener, hold
 The statement writes the catalog alone and takes `kept_delivery_expiries` `ACCESS EXCLUSIVE` for that write, which holds the outbox's record and the API's settle of a kept delivery for that moment; it refuses and rewrites no row.
 The release before it names neither column, so it runs over the new schema unchanged, and nothing needs draining before a rollback past `20261202123931`.
 
-Migration `20261213033931_kept_expiry_envelope` adds nullable `kept_expiry_envelope_id text` to `comment_deliveries` and `message_deliveries`, with no default, index or backfill.
+Migrations `20261213033931_kept_expiry_envelope_comments` and `20261213145446_kept_expiry_envelope_messages` add nullable `kept_expiry_envelope_id text` to `comment_deliveries` and `message_deliveries`, respectively, with no default, index or backfill.
 The API's completion writers and the outbox's expiry settlement write the copy's envelope there atomically with the expiry failure, while keeping the public `envelope_id` null so the page still offers Retry.
 A confirmed forward corrects an unanswered expiry failure only when this internal marker names that same copy, and clears the marker when it records the attempt `sent`.
 It cannot reopen another failure, another role's attempt, a reply or another copy.
 The marker stays on the attempt independently of the notice records' 73-hour retention.
-The migration takes `ACCESS EXCLUSIVE` on both attempt tables before adding either column.
-The additions change only the catalog and rewrite no existing row.
+Each migration takes `ACCESS EXCLUSIVE` on its one table for the catalog change and rewrites no row.
+They run in separate transactions: no migration holds one attempt table while it waits for the other.
+`GET /api/v1/agents/known` reads `message_deliveries` and then `comment_deliveries` in one statement, so holding the two locks across a wait would let that read and the migration deadlock.
 The previous release names its columns and ignores the new marker, so it can serve the migrated schema during a roll.
 An expiry settled by that earlier release has no marker and cannot be safely matched to a later forward after its public envelope was cleared.
 Rollback is an image rollback alone: leave both columns and the migration version in place, with no drain or data removal.

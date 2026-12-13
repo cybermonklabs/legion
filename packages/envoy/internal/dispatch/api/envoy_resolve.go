@@ -882,7 +882,12 @@ func settleDeliveryAttempt[T any](
 	return attempt, nil
 }
 
-// A private expiry envelope lets a later confirmation recover the same copy without hiding Retry.
+// keptDeliveryEnd is what an attempt of a post records once keptDeliveryEnded has read whether the
+// copy the listener kept for its role ended or reached the role's session: its state, its error
+// and its envelope; expiryEnvelopeID, the envelope of the copy whose expiry failed it, which
+// kept_expiry_envelope_id holds in place of its envelope (model.KeptExpiryMoveSQL), nil for any
+// other end; and session, the session the copy reached, empty where the attempt names the one its
+// send reported.
 type keptDeliveryEnd struct {
 	state            string
 	failure          *string

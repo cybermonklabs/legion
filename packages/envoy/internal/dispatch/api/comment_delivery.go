@@ -2053,7 +2053,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		// check below as its own. A later live holder of the role passes it too, by the
 		// role-holder rule every attempt sent for a role takes (roleHolderReply).
 		pinned, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
-			update comment_deliveries set session_id = $4, kept_expiry_envelope_id = null
+			update comment_deliveries set session_id = $4
 			where comment_id = $1 and target = $2 and attempt = $3 and session_id is null and state = 'queued'
 			returning `+commentDeliveryColumns,
 			comment.ID, attempt.Target, input.Attempt, actor.ID,
@@ -2105,7 +2105,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	if input.Error != nil {
 		updated, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries
-			set state = 'failed', error = $4, kept_expiry_envelope_id = null
+			set state = 'failed', error = $4
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+commentDeliveryColumns,
 			comment.ID, attempt.Target, input.Attempt, *input.Error,
@@ -2208,7 +2208,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if _, err := tx.Exec(r.Context(), `
-		update comment_deliveries set reply_id = $4, state = 'sent', error = null, kept_expiry_envelope_id = null
+		update comment_deliveries set reply_id = $4, state = 'sent', error = null
 		where comment_id = $1 and target = $2 and attempt = $3
 	`, comment.ID, attempt.Target, input.Attempt, reply.ID); err != nil {
 		s.writeHandlerError(w, r, err)
