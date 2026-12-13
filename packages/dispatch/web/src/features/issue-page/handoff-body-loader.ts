@@ -1,5 +1,11 @@
 import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts/dispatch-api-limits";
-import { type QueryClient, queryOptions, skipToken } from "@tanstack/react-query";
+import {
+  notifyManager,
+  type QueryClient,
+  QueryObserver,
+  queryOptions,
+  skipToken,
+} from "@tanstack/react-query";
 
 import { api } from "../../api/client";
 import type { HandoffBodies, HandoffBody } from "../../api/types";
@@ -292,5 +298,49 @@ export class HandoffBodyLoader {
       else this.#states.set(id, { failures, reading });
     }
     for (const listener of [...this.#listeners]) listener();
+  }
+}
+
+/** Keeps a drawn body's cache lease and notifications shared by every field that draws it.
+ *  The entries need only a stable body snapshot, not a query hook and its options on each render.
+ *  Releasing the last field starts the query cache's normal five-minute lifetime. */
+export class HandoffBodyReader {
+  readonly #client: QueryClient;
+  readonly #reads = new Map<
+    string,
+    { readonly listeners: Set<() => void>; readonly stop: () => void }
+  >();
+
+  constructor(client: QueryClient) {
+    this.#client = client;
+  }
+
+  body(id: string): HeldHandoffBody | undefined {
+    return this.#client.getQueryData(handoffBodyKey(id));
+  }
+
+  subscribe(id: string, listener: () => void): () => void {
+    let read = this.#reads.get(id);
+    if (read === undefined) {
+      const listeners = new Set<() => void>();
+      const observer = new QueryObserver(this.#client, {
+        ...handoffBodyQuery(id),
+        staleTime: Number.POSITIVE_INFINITY,
+      });
+      const stop = observer.subscribe(
+        notifyManager.batchCalls(() => {
+          for (const tell of listeners) tell();
+        })
+      );
+      read = { listeners, stop };
+      this.#reads.set(id, read);
+    }
+    read.listeners.add(listener);
+    return () => {
+      read.listeners.delete(listener);
+      if (read.listeners.size !== 0) return;
+      read.stop();
+      this.#reads.delete(id);
+    };
   }
 }
