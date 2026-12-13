@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -49,7 +50,8 @@ func TestTheVersionTreeFixturesAreThisBuildsAnswers(t *testing.T) {
 			}
 			answer := versionTreeFixture{Markdown: held.Markdown,
 				MarkdownTree: displaymodel.DisplayTree(pmdoc.DisplayJSON(held.Markdown, pmdoc.DisplayVersion))}
-			answer.TypedBlocks = versionTreeBlocks(context.Background(), held.Markdown, answer.MarkdownTree)
+			answer.TypedBlocks = versionTreeBlocks(context.Background(), held.Markdown, answer.MarkdownTree,
+				pmdoc.DisplayExact(pmdoc.TextSum(held.Markdown), held.Markdown))
 			want, err := json.MarshalIndent(answer, "", "  ")
 			if err != nil {
 				t.Fatal(err)
@@ -92,7 +94,8 @@ const aVersionText = "# The design\n\n" +
 
 // typedBlocksOf is what a version answer carries beside the tree it serves of markdown.
 func typedBlocksOf(markdown string) *[]model.VersionTypedBlock {
-	return versionTreeBlocks(context.Background(), markdown, displaymodel.DisplayTree(pmdoc.DisplayJSON(markdown, pmdoc.DisplayVersion)))
+	return versionTreeBlocks(context.Background(), markdown, displaymodel.DisplayTree(pmdoc.DisplayJSON(markdown, pmdoc.DisplayVersion)),
+		pmdoc.DisplayExact(pmdoc.TextSum(markdown), markdown))
 }
 
 // A version's typed blocks are read from the tree its answer serves, in document order, each with
@@ -123,6 +126,10 @@ func TestAVersionAnswersTheTypedBlocksOfTheTreeItServes(t *testing.T) {
 			}},
 			{ID: "k4", Type: "check"},
 		}},
+		{"two typed blocks that name no id", ":::requirement{}\nNo id here.\n:::\n\n:::requirement{}\nNor here.\n:::\n",
+			[]model.VersionTypedBlock{{ID: "", Type: "requirement"}, {ID: "", Type: "requirement"}}},
+		{"a requirement repeating an earlier one's id", ":::requirement{#r1}\nNamed once.\n:::\n\n:::requirement{#r1}\nNamed again.\n:::\n\n" +
+			":::requirement{#r9}\nAnother.\n:::\n", []model.VersionTypedBlock{{ID: "r1", Type: "requirement"}, {ID: "r9", Type: "requirement"}}},
 		{"a plan task", `:::plan_task{#t2 serves="dispatch://LEGION-1/spec#b-r1 dispatch://LEGION-1/spec#b-r2" needs="dispatch://LEGION-1/artifact/plan-md#b-t1"}` + "\n" +
 			"Build the second part.\n:::\n", []model.VersionTypedBlock{{ID: "t2", Type: "plan_task", Refs: []model.VersionBlockRef{
 			{Attribute: "needs", Text: "dispatch://LEGION-1/artifact/plan-md#b-t1", Issue: "LEGION-1", Slug: "plan-md", Block: "t1"},
@@ -145,10 +152,81 @@ func TestAVersionAnswersTheTypedBlocksOfTheTreeItServes(t *testing.T) {
 // rather than answering an empty list a client would read as a version with no typed block.
 func TestAVersionWhoseTreeIsMissingAnswersNoTypedBlocks(t *testing.T) {
 	t.Parallel()
-	if got := versionTreeBlocks(context.Background(), "Some text.\n", nil); got != nil {
+	if got := versionTreeBlocks(context.Background(), "Some text.\n", nil, true); got != nil {
 		t.Fatalf("typed blocks of a text with no tree = %#v, want none", *got)
 	}
-	if got := versionTreeBlocks(context.Background(), "Some text.\n", displaymodel.DisplayTree(`{"type":"no_such_node"}`)); got != nil {
+	if got := versionTreeBlocks(context.Background(), "Some text.\n", displaymodel.DisplayTree(`{"type":"no_such_node"}`), true); got != nil {
 		t.Fatalf("typed blocks of a tree that does not decode = %#v, want none", *got)
 	}
+}
+
+// A version part of which the strict read refuses is drawn with that part as its literal
+// characters, so its tree lists fewer typed blocks than its text writes. A version read with
+// Dispatch-Trees: 1 carries that tree and leaves typed_blocks out, so the daemon reads the version
+// as one with no block facts (dispatchblocks.ErrNoBlockFacts) rather than as one holding only the
+// blocks the tree still draws. Each refused text holds a block the strict read takes beside the
+// one it refuses. A version the strict read takes whole lists its blocks, a read with no
+// Dispatch-Trees carries neither member, and the empty version lists none.
+func TestAVersionReadLeavesTypedBlocksOutWhereTheStrictReadRefusesPartOfIt(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createArtifactIssue(t, handler)
+	document := createIssueDocument(t, handler, issue.Key, "checks.md", "First version.\n")
+	versions := []struct {
+		name, markdown string
+		want           *[]model.VersionTypedBlock
+	}{
+		{"an ask with attributes its type does not declare", ":::requirement{#r1}\nKept.\n:::\n\n" +
+			":::ask{#a1 to=\"sami@theorem.dev\" status=\"open\"}\nA question.\n:::\n", nil},
+		{"a plan task no fence closes", ":::plan_task{#u1 steps=\"implementer\"}\nFirst task.\n:::\n\n" +
+			":::plan_task{#u2 steps=\"implementer\"}\nNo fence closes this task.\n", nil},
+		{"a directive of no type the schema holds", ":::nosuchblock\nDrawn as its characters.\n:::\n\n" +
+			":::requirement{#r2}\nKept.\n:::\n", nil},
+		{"a requirement repeating an earlier one's id", ":::requirement{#r1}\nNamed once.\n:::\n\n" +
+			":::requirement{#r1}\nNamed again.\n:::\n\n:::requirement{#r9}\nAnother.\n:::\n",
+			&[]model.VersionTypedBlock{{ID: "r1", Type: "requirement"}, {ID: "r9", Type: "requirement"}}},
+		{"the empty text", "", &[]model.VersionTypedBlock{}},
+	}
+	for index, version := range versions {
+		if _, err := database.Pool.Exec(context.Background(), `
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			values ($1, $2, $3, '[{"kind":"user","id":"alice"}]')
+		`, document.ID, index+2, version.markdown); err != nil {
+			t.Fatalf("store %s: %v", version.name, err)
+		}
+	}
+	for index, version := range versions {
+		t.Run(version.name, func(t *testing.T) {
+			target := fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", document.ID, index+2)
+			var read artifactVersionText
+			if err := json.Unmarshal(treesRequest(t, handler, target, true).Body.Bytes(), &read); err != nil {
+				t.Fatalf("decode GET %s: %v", target, err)
+			}
+			if !reflect.DeepEqual(read.TypedBlocks, version.want) {
+				t.Errorf("typed_blocks = %s, want %s", describeTypedBlocks(read.TypedBlocks), describeTypedBlocks(version.want))
+			}
+			if version.markdown != "" && len(read.MarkdownTree) == 0 {
+				t.Errorf("a read with trees carries no markdown_tree")
+			}
+			var plain map[string]json.RawMessage
+			if err := json.Unmarshal(treesRequest(t, handler, target, false).Body.Bytes(), &plain); err != nil {
+				t.Fatalf("decode GET %s: %v", target, err)
+			}
+			if _, listed := plain["typed_blocks"]; listed {
+				t.Errorf("a read with no Dispatch-Trees carries typed_blocks %s", plain["typed_blocks"])
+			}
+		})
+	}
+}
+
+// describeTypedBlocks is blocks as a failure message names them: absent, or their JSON.
+func describeTypedBlocks(blocks *[]model.VersionTypedBlock) string {
+	if blocks == nil {
+		return "absent"
+	}
+	data, err := json.Marshal(*blocks)
+	if err != nil {
+		return err.Error()
+	}
+	return string(data)
 }

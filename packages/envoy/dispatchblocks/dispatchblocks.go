@@ -35,9 +35,10 @@ func Decode(data json.RawMessage) (Node, error) {
 }
 
 // ErrNoBlockFacts is a version answer that carries no typed_blocks: a Dispatch of a build before
-// them, or one that could not read the version's tree. It is no reading of the version, never an
-// empty one, so a caller retries the read.
-var ErrNoBlockFacts = errors.New("Dispatch answered no typed_blocks for the version: retry once the server answers them")
+// them, one that could not read the version's tree, or a version part of which the server's strict
+// read refuses, whose tree draws that part as literal text. It is no reading of the version, never
+// an empty one: a caller reads no block of such a version.
+var ErrNoBlockFacts = errors.New("Dispatch answered no typed_blocks for the version: its server predates them, could not read its tree, or its strict read refuses part of it")
 
 // Read takes the typed-block facts of a version answer beside the tree they were read from. An
 // empty text has no tree and answers an empty list; a tree that is present must decode as a

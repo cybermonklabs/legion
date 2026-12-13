@@ -12,19 +12,25 @@ import (
 // versionTreeBlocks is the typed blocks of tree, the display tree a version answer serves for
 // markdown, in document order: the installed schema, not the client, decides which nodes are
 // typed blocks and which attributes hold block references. An empty text has no tree and holds
-// no typed block, so it answers an empty list. A tree this process could not build or decode
-// answers nil, which leaves typed_blocks out: a client then never reads such a version as one
-// that holds no typed block, and a reader of the tree alone is answered as before.
+// no typed block, so it answers an empty list. exact is whether the strict read takes markdown
+// whole (pmdoc.DisplayExact). A text it refuses part of is drawn with that part as its literal
+// characters, and a tree this process could not build or decode is no reading of the text, so
+// both answer nil, which leaves typed_blocks out: a client then never reads such a version as
+// holding fewer typed blocks than its text writes, and a reader of the tree alone is answered as
+// before.
 //
 // A typed block repeating the id of a typed block before it is not listed, since the block index
 // takes the first holder of an id for its node and lists no pointer of the repeat
 // (pmdoc.BlockPointers). A block whose markdown names no id repeats nothing and is always listed.
-func versionTreeBlocks(ctx context.Context, markdown string, tree displaymodel.DisplayTree) *[]model.VersionTypedBlock {
+func versionTreeBlocks(ctx context.Context, markdown string, tree displaymodel.DisplayTree, exact bool) *[]model.VersionTypedBlock {
 	blocks := make([]model.VersionTypedBlock, 0)
+	if markdown == "" {
+		return &blocks
+	}
+	if !exact {
+		return nil
+	}
 	if len(tree) == 0 {
-		if markdown == "" {
-			return &blocks
-		}
 		slog.WarnContext(ctx, "dispatch: a version's typed blocks were left out: its display tree was not built")
 		return nil
 	}
