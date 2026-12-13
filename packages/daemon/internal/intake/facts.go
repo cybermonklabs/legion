@@ -1527,6 +1527,12 @@ type CheckRun = record.AttemptRun
 // the merge keeps a context a settlement leaves out (classify.ApplySettlement). The flag's one
 // reader is the task of a role the settlement wakes, which names the failed ones of those kept
 // statuses (workflow's wakeOnSettlement).
+//
+// Concluded is the settlement's concluded_runs: for a check whose latest run GitHub concluded
+// skipped, the newest run of that name the listener's record holds that concluded otherwise, each
+// with its id, GitHub's word and the conclusion of the group the listener put it in
+// (classify.SettlementCandidate.Concluded says what it decides and what it does not). A settlement
+// that names none, a listener's of an earlier release among them, carries none.
 type PullRequestChecks struct {
 	Repo           string
 	Number         int
@@ -1536,6 +1542,7 @@ type PullRequestChecks struct {
 	Snapshot       string
 	Failing        []string
 	Cancelled      []string
+	Concluded      []record.AttemptRun
 	Statuses       []record.CommitStatus
 	StatusesUnread bool
 }

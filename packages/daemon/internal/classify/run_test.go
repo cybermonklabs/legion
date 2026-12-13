@@ -152,10 +152,32 @@ func ran(name string, id int64) record.AttemptRun { return record.AttemptRun{Nam
 // bucket's TTL removed and the reconcile wrote again starts afresh, lower - with runs, each check's
 // run as GitHub numbered it, and failing the names it reports failing. Its snapshot is what it
 // says, so the same report at the same generation has the same snapshot, as a listener record's
-// does.
+// does: the runs as a report gives them (reportedRuns).
 func reports(head string, generation int64, runs []record.AttemptRun, failing ...string) runFact {
 	return runFact{settlement: &SettlementCandidate{Head: head, CheckRuns: clone(runs), Generation: generation,
-		Snapshot: fmt.Sprintf("%s-%d-%v-%v", head, generation, runs, failing), Failing: append([]string{}, failing...)}}
+		Snapshot: fmt.Sprintf("%s-%d-%v-%v", head, generation, reportedRuns(runs), failing), Failing: append([]string{}, failing...)}}
+}
+
+// reportedRun is the part of a check run a listener's report carries: its name, its id, its head,
+// its conclusion and GitHub's word for it.
+type reportedRun struct {
+	Name             string
+	ID               int64
+	Head             string
+	Conclusion       record.RunConclusion
+	GitHubConclusion string
+}
+
+// reportedRuns is runs as a report gives them, for a snapshot's text. It prints as a run printed
+// before the fence kept a verdict beside a skipped run (record.AttemptRun.Verdict), which no report
+// carries, so a field the fence adds to its runs moves no snapshot: the recorded digests
+// (deploy_order_test.go) hash this text, and they pin the judgement, not the fence's own fields.
+func reportedRuns(runs []record.AttemptRun) []reportedRun {
+	reported := make([]reportedRun, len(runs))
+	for i, run := range runs {
+		reported[i] = reportedRun{Name: run.Name, ID: run.ID, Head: run.Head, Conclusion: run.Conclusion, GitHubConclusion: run.GitHubConclusion}
+	}
+	return reported
 }
 
 func arrives(head string) runFact { return runFact{head: head} }
