@@ -280,8 +280,8 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		registry := metrics.New()
 		database := storetest.Open(t)
 		sessions := store.NewPgSessionStore(database.Pool)
-		// The cookie identity, counting its lookups, so the issue create's row can show it
-		// resolved its caller more than once.
+		// The cookie identity, counting its lookups, so the events read's row can show it resolved
+		// its caller more than once.
 		logins := &countedLogins{Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}}
 		handler, _, _ := newTestServer(t, testServerOptions{store: database, metrics: registry, identity: logins})
 		const person = "alice@d.example"
@@ -309,12 +309,18 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		if created := signedIn(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); created.Code != http.StatusCreated {
 			t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 		}
-		looked := logins.looked.Load()
 		authRow{"an issue create", authCookie, http.StatusCreated, func() *httptest.ResponseRecorder {
 			return signedIn(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Timed once"})
 		}}.requireTimedOnce(t, registry)
+		// A write resolves its caller once, before its attempts (resolveCallerBeforeWriteAttempts),
+		// so the row of several resolutions is a read's: the events read resolves its caller to
+		// require one (requireAuthenticated) and again to read as it (requestReader).
+		looked := logins.looked.Load()
+		authRow{"an events read", authCookie, http.StatusOK, func() *httptest.ResponseRecorder {
+			return signedIn(http.MethodGet, "/api/v2/events", nil)
+		}}.requireTimedOnce(t, registry)
 		if resolved := logins.looked.Load() - looked; resolved < 2 {
-			t.Errorf("the issue create resolved its caller %d times, want at least 2: the row shows one observation of several resolutions", resolved)
+			t.Errorf("the events read resolved its caller %d times, want at least 2: the row shows one observation of several resolutions", resolved)
 		}
 	})
 	t.Run("on a server whose agents present the broker's tokens", func(t *testing.T) {
@@ -553,6 +559,29 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 		t.Fatalf("unlabelled handler: status %d, want 204", unlabelled.Code)
 	}
 	requireAuthMoved(t, "a TimeAuth handler that resolves no credential", before, authCounts(t, registry), map[authCredential]int64{})
+
+	// Several resolutions in one request are one observation: a handler that resolves its caller
+	// twice under one TimeAuth moves the cookie's count by one. The control gives each resolution
+	// a record of its own, as a request whose record were not once a request would observe each
+	// of them, and finds two.
+	resolve := func(w http.ResponseWriter, req *http.Request) {
+		if _, err := TimeSignIn(cookieIdentity, req); err != nil {
+			t.Errorf("TimeSignIn of the cookie: %v", err)
+		}
+	}
+	twice := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
+	twice.AddCookie(cookie)
+	before = authCounts(t, registry)
+	background.TimeAuth(func(w http.ResponseWriter, req *http.Request) {
+		resolve(w, req)
+		resolve(w, req)
+	})(httptest.NewRecorder(), twice)
+	requireAuthMoved(t, "a TimeAuth handler that resolves its caller twice", before, authCounts(t, registry), map[authCredential]int64{authCookie: 1})
+	before = authCounts(t, registry)
+	background.TimeAuth(resolve)(httptest.NewRecorder(), twice)
+	background.TimeAuth(resolve)(httptest.NewRecorder(), twice)
+	requireAuthMoved(t, "the control: the same two resolutions, each under a record of its own", before, authCounts(t, registry), map[authCredential]int64{authCookie: 2})
+	before = authCounts(t, registry)
 
 	unwrapped := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 	unwrapped.AddCookie(cookie)

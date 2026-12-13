@@ -93,12 +93,26 @@ func (c *Client) buildREST() error {
 	}
 	c.apiOrigin = origin
 
-	// Observe and count actual attempts, before REST response handling reads a body or
-	// replaces a response with an error. GraphQL and artifact storage share this boundary.
-	counted := base
-	counted = requestObserverTransport{client: c, base: counted, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
+	// From the network out: the request observer and the native receipts, so each records an
+	// answer when its headers arrive, before any body read; the limit classifier and the body
+	// bound (readRESTAnswer); the rate counter, which reads the bounded answer they leave
+	// (restAnswer.Bytes); then, in shared, the attempt record, the shared hold and the App's mark
+	// (githubrate.WithApp); and outermost, the credential check of each hop and the answer's
+	// replacement with an error. Requests without a REST call (GraphQL and artifact storage) share
+	// the observer, the receipts and the counter, and read their own answers.
+	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
 	if c.rate != nil {
-		counted = c.rate.Transport(counted)
+		network = c.rate.ReceiptTransport(network)
+	}
+	var counted http.RoundTripper = restTransport(func(req *http.Request) (*http.Response, error) {
+		response, err := network.RoundTrip(req)
+		if call, _ := req.Context().Value(restCallKey{}).(*restCall); call != nil && err == nil {
+			c.readRESTAnswer(req, response, call)
+		}
+		return response, err
+	})
+	if c.rate != nil {
+		counted = c.rate.CountingTransport(counted)
 	}
 	shared := restTransport(func(req *http.Request) (*http.Response, error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
@@ -124,11 +138,7 @@ func (c *Client) buildREST() error {
 			// API origin must not inherit App attribution after its credential is removed.
 			bounded = githubrate.WithApp(bounded, c.rateApp)
 		}
-		request := req.WithContext(bounded)
-		response, err := counted.RoundTrip(request)
-		if err == nil {
-			c.readRESTAnswer(request, response, call)
-		}
+		response, err := counted.RoundTrip(req.WithContext(bounded))
 		if call.answer != nil && call.answer.limited != nil {
 			// Note the answer before the ledger write, which can outlive the caller.
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))

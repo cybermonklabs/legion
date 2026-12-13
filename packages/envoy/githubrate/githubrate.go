@@ -30,6 +30,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -246,12 +247,35 @@ func (c *Counter) SetRecorder(record func(Call)) {
 // limit GitHub answers a registered installation token with (SecondaryUntil). An App JWT
 // registered with RegisterApp is no installation token: its calls are counted under the App only
 // where WithApp marks them, and under None otherwise. When a receipt stream is installed, every
-// attempt is also recorded on it, apart from these counts (SetReceiptStream).
+// attempt is also recorded on it, apart from these counts (SetReceiptStream): Transport is
+// CountingTransport over ReceiptTransport.
 func (c *Counter) Transport(base http.RoundTripper) http.RoundTripper {
+	return c.CountingTransport(c.ReceiptTransport(base))
+}
+
+// CountingTransport is Transport without the receipt stream: it counts each call and notes each
+// secondary limit as Transport does, and records no attempt. A client that reads or replaces an
+// answer's body under the counter puts ReceiptTransport under that reading and CountingTransport
+// outside it, so each answer receipt keeps the time its headers arrived. The duration it counts
+// runs to the answer's headers where a ReceiptTransport under it marks them (callSpan), and else
+// to the answer of the transport it wraps.
+func (c *Counter) CountingTransport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
 	return countingTransport{counter: c, base: base}
+}
+
+// ReceiptTransport is base, or http.DefaultTransport when base is nil, recording each attempt and
+// its answer on the receipt stream (SetReceiptStream) and counting nothing. It sends nothing once
+// the stream is closed. Under a CountingTransport it also marks when it sent each call and when
+// the answer's headers arrived, and that counter counts the time between as the call's duration,
+// so where it sits decides what the duration covers.
+func (c *Counter) ReceiptTransport(base http.RoundTripper) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return receiptTransport{counter: c, base: base}
 }
 
 type countingTransport struct {
@@ -260,17 +284,18 @@ type countingTransport struct {
 }
 
 func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	attempt, startErr := t.counter.beginNative(request)
-	if startErr != nil {
-		return nil, startErr
-	}
+	span := &callSpan{}
+	request = request.WithContext(context.WithValue(request.Context(), callSpanKey{}, span))
 	sent := time.Now()
 	response, err := t.base.RoundTrip(request)
 	took := time.Since(sent)
-	attempt.answered(request, response, err)
+	if !span.answered.IsZero() {
+		took = span.answered.Sub(span.sent)
+	}
 	free := rateLimitPaths[request.URL.Path]
 	if err != nil {
-		if !free {
+		// A closed receipt stream sent nothing, so there is no call to count.
+		if !free && !errors.Is(err, errReceiptStreamClosed) {
 			t.counter.count(request, 0, nil, took)
 		}
 		return response, err
@@ -282,6 +307,35 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 		t.counter.count(request, response.StatusCode, response.Header, took)
 	}
 	return response, nil
+}
+
+// callSpan is where a ReceiptTransport marks, for the CountingTransport outside it, when it sent a
+// call and when the call's answer headers arrived, so neither a body that a layer between the two
+// reads nor the receipts' own writes count toward the call's duration.
+type callSpan struct{ sent, answered time.Time }
+
+type callSpanKey struct{}
+
+type receiptTransport struct {
+	counter *Counter
+	base    http.RoundTripper
+}
+
+func (t receiptTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	attempt, err := t.counter.beginNative(request)
+	if err != nil {
+		return nil, err
+	}
+	span, _ := request.Context().Value(callSpanKey{}).(*callSpan)
+	if span != nil {
+		span.sent = time.Now()
+	}
+	response, err := t.base.RoundTrip(request)
+	if span != nil {
+		span.answered = time.Now()
+	}
+	attempt.answered(request, response, err)
+	return response, err
 }
 
 // limitPeek is how much of a refusal's body is read for GitHub's wording of a rate limit: its

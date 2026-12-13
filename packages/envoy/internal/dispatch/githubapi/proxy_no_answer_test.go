@@ -63,10 +63,16 @@ func TestAReadThatFailsWithNoAnswerIsServedFromTheKeptAnswer(t *testing.T) {
 			read := func(path string) *httptest.ResponseRecorder { return cacheRequest(client, cache, path) }
 
 			failing.Store(true)
+			failed := captureProxyLog(t)
 			got := read("repos/acme/web/pulls/8")
 			wantProxyError(t, got, http.StatusBadGateway, "GITHUB_UPSTREAM")
 			if _, message := errorBody(t, got); !strings.Contains(message, "failed") {
 				t.Errorf("error %q with no kept answer, want words that say the read failed", message)
+			}
+			if warnings := failed.Lines("level=WARN"); strings.Count(warnings, "\n") != 1 ||
+				!strings.Contains(warnings, `msg="dispatch: GitHub proxy read failed"`) ||
+				!strings.Contains(warnings, "path=/repos/acme/web/pulls/8") || !strings.Contains(warnings, "error=") {
+				t.Errorf("WARN lines %q with no kept answer, want one read-failed line with the path and the read's error", warnings)
 			}
 
 			failing.Store(false)

@@ -396,10 +396,11 @@ func WithLimits(limits Limits) Option {
 }
 
 // WithRateCounter makes the client count its calls to GitHub on counter, for the rate reading
-// (githubrate): every request it sends goes through counter's Transport, which New wraps around
-// the transport of a copy of the client's HTTP client, so the counter counts whichever HTTP client
-// the client sends through (WithHTTPClient), given in either order, and never writes one a caller
-// passed. Every installation token the client mints is registered with its installation, so each
+// (githubrate): every request it sends goes through counter's CountingTransport and, under the
+// REST answer's classifier, its ReceiptTransport (buildREST), which New wraps around the transport
+// of a copy of the client's HTTP client, so the counter counts whichever HTTP client the client
+// sends through (WithHTTPClient), given in either order, and never writes one a caller passed.
+// Every installation token the client mints is registered with its installation, so each
 // call made with that token is counted under that installation and the caller kind its context
 // carries (githubrate.WithCaller). A transport alone could not do the second half, since only the
 // mint knows whose token it is. Every call the client's App JWT signs is marked as that App's
