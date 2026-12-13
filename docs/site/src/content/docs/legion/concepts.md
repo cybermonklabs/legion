@@ -150,8 +150,9 @@ A child may wait on a sibling's merge in the same repository: release it with `-
 starts an architect on that child; no agent starts one. That architect owns the child to its close
 as the root's architect owns the root: it files the child's own children under the child, releases
 them, decides when a phase of the child gets stuck, and accepts the child. It registers no design
-gate and asks you nothing. The architect above it reviews each version of the child's spec, and a
-question only you can answer goes up to the root's architect, which asks it on the root. Until the
+gate and asks you nothing. The architect above it reviews the child's spec and Verification document only when a requirement, a check or the scope changes.
+A version that changes none of these needs no submission or approval from above.
+A question only you can answer goes up to the root's architect, which asks it on the root. Until the
 child's first phase starts, the architect above it keeps the child.
 
 **The children do the work first.** An issue starts no phase of its own while Dispatch shows an

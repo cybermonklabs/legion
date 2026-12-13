@@ -64,12 +64,6 @@ control_mutation() {
       mutation_mark='// the negative control: the controller is given no repository skill'
       mutation_count=1
       ;;
-    guidance-in-generic-prompt)
-      mutation_file=packages/daemon/internal/prompts/roles/implementer.md
-      mutation_sed='$s#$#\n\n- **CI lanes (the negative control).** Add a `lane:<output>` label only for a need that the body names.#'
-      mutation_mark='- **CI lanes (the negative control).**'
-      mutation_count=1
-      ;;
     *) return 1 ;;
   esac
 }

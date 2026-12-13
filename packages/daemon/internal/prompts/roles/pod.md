@@ -18,7 +18,7 @@ Legion runs each role of an issue in one pod. The roles share its memory, its `$
 ### Working with Legion
 
 - **The current state first.** On a relaunch or a wake, call `read_record` before you act. The record can be newer than the notice.
-- **Your task.** The daemon assigns it. The lines outside the fence of backticks are the daemon's. The text inside the fence is the owner's task text.
+- **Your task.** The daemon assigns it. The lines outside the fence of backticks are the daemon's. The text inside the fence is the owner's task text. When you start it, read its decisions: `dispatch api --path /api/v1/issues/<issue>/comments` lists the comments on your task's `plan_task` block (`anchor.quote`, with their replies) and those that mention your role (`mentions[].target`). Follow those of the issue's architect. Where one differs from the task's text, the later one applies.
 - **Your session outlives your step.** A completed step ends the assignment, not the session, and later work on the issue returns to it.
 - **Wakes, not polls.** Legion wakes you for each event, such as CI that settles on your head. Do not poll or sleep. When you read CI, read every page of checks and statuses for the exact head. A skipped check ran nothing. A `merge-window` check holds only the merge, so only the role that merges or enqueues acts on it.
 - **Either outcome ends a wait.** Wait for a Job, run or check to end either way: a wait for success sits out its timeout. End a turn that waits with a line that starts `WAITING` and names what it waits on. Before you repeat it, read again what no event brings (a reply, your Job's state) and act on it.

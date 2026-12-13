@@ -43,7 +43,6 @@
   Add a `lane:<output>` label only for a need that the body names: a `ci_check` that names the job, a test that only that suite runs, or that suite's failure that took the pull request out of the queue.
 
 - **No test of a prompt's words.**
-  The size test of `packages/daemon/internal/prompts` reads sizes only: a change that grows a composed role text raises its ceiling there, in the same change.
 
 - **The architecture records.**
   When a component's responsibilities or dependencies change, update its package's `ARCHITECTURE.md` in the same pull request.

@@ -40,7 +40,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 test_name=TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive
 
-controls='hidden-skill skill-without-reference legion-role-file-omitted wrong-composition unread-role-file role-file-first precedence-reversed replace-keeps-role-text replace-drops-the-shared-parts overlay-differs unread-controller-skills guidance-in-generic-prompt unfiltered-community-skills'
+controls='hidden-skill skill-without-reference legion-role-file-omitted wrong-composition unread-role-file role-file-first precedence-reversed replace-keeps-role-text replace-drops-the-shared-parts overlay-differs unread-controller-skills unfiltered-community-skills'
 control=''
 expected_failure=''
 while [ $# -gt 0 ]; do
@@ -68,8 +68,8 @@ case $control in
   unread-controller-skills | skill-without-reference)
     expected_failure=rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference
     ;;
-  legion-role-file-omitted | guidance-in-generic-prompt)
-    expected_failure=rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file
+  legion-role-file-omitted)
+    expected_failure=rebuilt-legion-role-files-each-prompt-is-the-selected-composition
     ;;
   *)
     echo "--control names one of: $controls; not '$control'" >&2

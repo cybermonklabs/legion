@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The plan-reviewer agent reads only the change since a reader last passed the plan. After a
+  pass, the legion-plan-review skill repeats review only when a task's steps or scope change.
+  Reviews keep unresolved blockers.
+time: 2026-12-13T01:53:47Z
+custom:
+  Issue: INFRA-6331

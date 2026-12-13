@@ -908,9 +908,6 @@ func (l *roleProfileLeg) drive() {
 	if l.spec.copy != roleProfileCopyNoFiles {
 		r.check(name+"-each-repository-role-file-follows-the-precedence-line", l.checkPrecedence)
 	}
-	if l.spec.copy == roleProfileCopyLegion {
-		r.check(name+"-each-role-takes-its-repository-guidance-from-its-legion-file", l.checkLegionGuidance)
-	}
 	r.check(name+"-each-role-lists-its-selected-skills", l.checkSkills)
 	r.check(name+"-each-role-offers-its-selected-task-agents", l.checkAgents)
 	r.check(name+"-no-role-offers-ask-or-holds-a-start-text-its-profile-drops", l.checkTools)

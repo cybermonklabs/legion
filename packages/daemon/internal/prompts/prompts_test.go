@@ -18,8 +18,6 @@ type composition struct {
 	compose func(*Composer) ([]string, error)
 }
 
-// everyComposition covers both architects, each phase worker, each sub-owner, and both
-// controller launches so their byte ceilings measure the actual assembled text.
 func everyComposition() []composition {
 	compose := func(role claim.Role, isRoot bool) func(*Composer) ([]string, error) {
 		return func(c *Composer) ([]string, error) {

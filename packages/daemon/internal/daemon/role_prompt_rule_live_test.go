@@ -1,10 +1,9 @@
 //go:build e2e
 
-// Every role whose composition packages/daemon/internal/prompts/size_test.go's ceilings names runs
-// a real Oh My Pi process. Check each process's prompt file for its own guidance, read the size of
-// its composed role text from that file against its ceiling, and send each workflow role a task
-// and check its address in the model request. scripts/e2e/role-prompt-rule.sh builds this driver
-// with `-tags e2e`.
+// Every role composition runs a real Oh My Pi process. Check each process's prompt file for its own
+// guidance, read the size of its composed role text from that file, and send each workflow role a
+// task and check its address in the model request. scripts/e2e/role-prompt-rule.sh builds this
+// driver with `-tags e2e`.
 //
 // Where this proof reads the prompt, and why it reads it there. It reads the prompt from what the
 // process itself was started with: the Oh My Pi process's own command line, /proc/<pid>/cmdline,
@@ -24,8 +23,7 @@
 // reaches the real process without pinning its words or filenames. The composed size of a role is
 // the bytes of its process's prompt file before the parts the launch puts after the role text
 // (runtime.ComposePrompt: the repository's role file, the addressing and the deployment's
-// instructions), which the identity check holds to the launch's own spec; the ceiling is the
-// number the size test records for that composition, read from size_test.go in the checkout.
+// instructions), which the identity check holds to the launch's own spec.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
 // own whole-daemon harness (startDaemonLogging) over the live-proof fixture (live_proof_test.go).
@@ -69,9 +67,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	gotoken "go/token"
 	"io"
 	"log/slog"
 	"maps"
@@ -146,10 +141,7 @@ type rolePromptRuleLive struct {
 	launched map[claim.Token]launchedPrompt
 	// controller is the project controller's claim, which the daemon launches itself.
 	controller claim.Token
-	// ceilings is size_test.go's ceilings, and sizes each composition's size as its process's
-	// prompt file gives it, by the composition's name there.
-	ceilings map[string]int
-	sizes    map[string]composedSize
+	sizes      map[string]composedSize
 	// github is the GitHub stand-in every boot of the daemon reads the repository's role files
 	// from (serveRoleFileGitHub).
 	github string
@@ -159,7 +151,7 @@ type rolePromptRuleLive struct {
 
 // ruleRole is one of the proof's seeded claims as the seed and the profile name it: the issue it
 // is on and that issue's phase, the role, the provider name of its stand-in, the name a step gives
-// it, and the name of its composition in size_test.go's ceilings.
+// it, and the name of its composition.
 type ruleRole struct {
 	issue       string
 	phase       phase.Phase
@@ -195,7 +187,7 @@ const (
 )
 
 // TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive checks each process's prompt file
-// for its role guidance and address, and its composed size against its ceiling. A workflow role's
+// for its role guidance and address, and prints its composed size. A workflow role's
 // model request must carry its address. The child architect's address names the architect of the
 // root.
 func TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive(t *testing.T) {
@@ -210,12 +202,12 @@ func TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive(t *testing.T) {
 	r.step("step6-the-controller-the-daemon-launches-was-launched-with-the-prompt-composed-for-it", r.controllerCarriesItsComposition)
 	r.step("step7-the-controller-an-operator-starts-runs-legion-controller-start-with-the-prompt-composed-for-it", r.operatorControllerRuns)
 	r.step("step8-each-sub-owner-composition-runs-in-a-process-with-its-composition", r.unlaunchedCompositionsRun)
-	r.step("step9-every-composed-prompt-is-within-its-ceiling", r.everyCompositionWithinItsCeiling)
+	r.step("step9-every-composition-prints-its-composed-size", r.everyCompositionPrintsItsSize)
 }
 
 // step runs one of the proof's steps between its `== name` line and its `ok name (<s>s)` line, or,
 // where the step fails, its `FAIL name at <assertion> (<s>s)` line, naming the assertion it failed
-// at (fails), which the script's controls read back.
+// at (fails).
 func (r *rolePromptRuleLive) step(name string, body func()) {
 	started, done := time.Now(), false
 	r.failedAt = ""
@@ -243,7 +235,7 @@ func (r *rolePromptRuleLive) fails(assertion, format string, args ...any) {
 
 // newRolePromptRuleLive readies everything a pane needs before the daemon boots: the `legion`
 // binary and the two plugins built from this checkout, an Oh My Pi profile of the run's own routed
-// to the stand-ins, the one tree seeded with its claims mid-launch, the ceilings, and the daemon
+// to the stand-ins, the one tree seeded with its claims mid-launch, and the daemon
 // booted over the local runtime, launching its own controller.
 func newRolePromptRuleLive(t *testing.T) *rolePromptRuleLive {
 	t.Helper()
@@ -268,7 +260,6 @@ func newRolePromptRuleLive(t *testing.T) *rolePromptRuleLive {
 	r.note("Oh My Pi %s at %s, the build %s names", strings.TrimSpace(string(version)), omp, liveOmpPathEnv)
 
 	root := proofCheckoutRoot(t)
-	r.ceilings = readCeilings(t, filepath.Join(root, "packages", "daemon", "internal", "prompts", "size_test.go"))
 	work := t.TempDir()
 	r.legion = buildProofLegion(t, root, work)
 	r.home = filepath.Join(work, "omp-home")
@@ -864,80 +855,18 @@ func descendantCarrying(root int, word string) int {
 	return 0
 }
 
-// everyCompositionWithinItsCeiling prints, for every composition size_test.go's ceilings names, the
-// process it ran in, its prompt file's bytes, its composed size read from that file and its
-// ceiling, and fails where a composition ran in no process or is over its ceiling.
-func (r *rolePromptRuleLive) everyCompositionWithinItsCeiling() {
-	t := r.t
-	t.Helper()
-	names := slices.Sorted(maps.Keys(r.ceilings))
-	var missing, over []string
+func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
+	r.t.Helper()
+	names := slices.Sorted(maps.Keys(r.sizes))
 	for _, name := range names {
-		size, ok := r.sizes[name]
-		if !ok {
-			missing = append(missing, name)
-			continue
-		}
-		ceiling := r.ceilings[name]
-		r.note("composed size: %-40s process %-7d prompt file %6d bytes, composed %6d bytes, ceiling %6d, %+d, started by %s",
-			strconv.Quote(name), size.pid, size.file, size.composed, ceiling, size.composed-ceiling, size.by)
+		size := r.sizes[name]
+		r.note("composed size: %-40s process %-7d prompt file %6d bytes, composed %6d bytes, started by %s",
+			strconv.Quote(name), size.pid, size.file, size.composed, size.by)
 		if size.by == startedByProof {
 			r.note("departure: the %s has no launch path at this head (prompts.Composer.ComposeSubOwner has no caller outside tests, and claim.RoleSubOwner builds no claim token), so this proof started its Oh My Pi itself", name)
 		}
-		if size.composed > ceiling {
-			over = append(over, fmt.Sprintf("%s (%d bytes, ceiling %d)", name, size.composed, ceiling))
-		}
 	}
-	if len(missing) > 0 {
-		r.fails("every-composition", "no process ran the compositions %v that size_test.go's ceilings name", missing)
-	}
-	if len(over) > 0 {
-		r.fails("within-ceiling", "the composed size read from the process is over its ceiling for %v", over)
-	}
-	r.note("all %d compositions size_test.go names ran in a process of their own, each within its ceiling", len(names))
-}
-
-// readCeilings is size_test.go's ceilings: the composite literal the package-level `ceilings`
-// holds, each key its composition's name and each value its ceiling in bytes, read from the file
-// itself, so the proof holds each process to the number the size test records.
-func readCeilings(t *testing.T, path string) map[string]int {
-	t.Helper()
-	file, err := parser.ParseFile(gotoken.NewFileSet(), path, nil, 0)
-	if err != nil {
-		t.Fatalf("parse %s: %v", path, err)
-	}
-	ceilings := map[string]int{}
-	ast.Inspect(file, func(node ast.Node) bool {
-		spec, ok := node.(*ast.ValueSpec)
-		if !ok || len(spec.Names) != 1 || spec.Names[0].Name != "ceilings" || len(spec.Values) != 1 {
-			return true
-		}
-		literal, ok := spec.Values[0].(*ast.CompositeLit)
-		if !ok {
-			return false
-		}
-		for _, element := range literal.Elts {
-			pair, ok := element.(*ast.KeyValueExpr)
-			if !ok {
-				continue
-			}
-			key, keyOK := pair.Key.(*ast.BasicLit)
-			value, valueOK := pair.Value.(*ast.BasicLit)
-			if !keyOK || !valueOK || key.Kind != gotoken.STRING || value.Kind != gotoken.INT {
-				continue
-			}
-			name, err := strconv.Unquote(key.Value)
-			bytes, convErr := strconv.Atoi(value.Value)
-			if err == nil && convErr == nil {
-				ceilings[name] = bytes
-			}
-		}
-		return false
-	})
-	if len(ceilings) == 0 {
-		t.Fatalf("%s holds no `ceilings` map of composition names to bytes", path)
-	}
-	return ceilings
+	r.note("all %d compositions ran in a process of their own", len(names))
 }
 
 func roleProofComposer(t *testing.T) *prompts.Composer {

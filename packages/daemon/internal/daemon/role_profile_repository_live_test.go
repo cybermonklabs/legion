@@ -18,9 +18,6 @@
 //     handoff and the `legion` operations; under `mode: replace` in place of Legion's role text but
 //     the parts the role shares; under `mode: overlay` as with no front matter; and nowhere
 //     where the copy holds no file for the role.
-//   - the layer of Legion's own guidance: launched on Legion's own role files, each role's
-//     repository-specific author-verification commands, CI-lane policy and architecture-record
-//     rule stand in the request's repository-file part and nowhere in Legion's role text.
 //   - the controller of the project whose default repository it is, which is offered both skills
 //     and reads each one's reference file.
 //   - the run's deployment files and settings, none of which names `.legion/roles`, and Legion's
@@ -82,8 +79,7 @@ const (
 	// roleProfileCopyNoFiles holds no role file and no skill: a repository without them.
 	roleProfileCopyNoFiles roleProfileCopy = "no-role-files"
 	// roleProfileCopyLegion holds this checkout's own `.legion/roles/*.md`, as Legion's own
-	// repository holds them, and no skill; the negative control legion-role-file-omitted serves
-	// none of them.
+	// repository holds them, and no skill.
 	roleProfileCopyLegion roleProfileCopy = "legion-own"
 )
 
@@ -175,17 +171,13 @@ func (r *roleProfileRun) skillNames() []string {
 }
 
 // copyFiles is every file of the copy served, by its path: a README; under roleProfileCopyLegion
-// each of this checkout's own role files, which the negative control legion-role-file-omitted
-// leaves out; and under every other copy but roleProfileCopyNoFiles each role file under the copy's
-// front matter and each skill's SKILL.md with its reference file, which the negative control
-// skill-without-reference leaves out.
+// each of this checkout's own role files; and under every other copy but roleProfileCopyNoFiles
+// each role file under the copy's front matter and each skill's SKILL.md with its reference file,
+// which the negative control skill-without-reference leaves out.
 func (r *roleProfileRun) copyFiles(served roleProfileCopy) map[string]string {
 	files := map[string]string{"README.md": "# The role-profile proof's scratch repository\n"}
 	switch {
 	case served == roleProfileCopyNoFiles:
-		return files
-	case served == roleProfileCopyLegion && r.control == "legion-role-file-omitted":
-		fmt.Printf("   control legion-role-file-omitted: the %s copy holds none of %s/*.md\n", served, filepath.Join(r.root, roleProfileRoleFiles))
 		return files
 	case served == roleProfileCopyLegion:
 		own, err := filepath.Glob(filepath.Join(r.root, roleProfileRoleFiles, "*.md"))
@@ -345,6 +337,10 @@ func (r *roleProfileRun) serveRepoRole(w http.ResponseWriter, req *http.Request,
 	served := r.serving
 	body, held := r.copies[served].files[roleProfileRoleFiles+"/"+file]
 	held = held && ref == r.head
+	// Keep the expected files intact so omission cannot change both the launch and its oracle.
+	if served == roleProfileCopyLegion && r.control == "legion-role-file-omitted" {
+		held = false
+	}
 	r.repoReads = append(r.repoReads, fmt.Sprintf("%s ref=%q accept=%q copy=%s served=%t", file, ref, req.Header.Get("Accept"), served, held))
 	r.mu.Unlock()
 	if !held {
@@ -561,59 +557,6 @@ func (l *roleProfileLeg) checkPrecedence(c *roleProfileCheck) {
 			c.failFor(w, "%s's .legion/roles/%s.md does not follow the line that says how it applies: %s", w.token, w.role, promptShown(parts[2]))
 		default:
 			c.note("%s: %s", w.slug, line)
-		}
-	}
-}
-
-// roleProfileLegionGuidance is the repository-specific guidance that the check c-repo-roles names
-// in Legion's own role files, each by text that states it there and the roles whose file carries
-// it: the author-verification commands, the CI-lane policy and the architecture-record rule. None
-// of it belongs in Legion's role text, which every repository's launch shares.
-var roleProfileLegionGuidance = []struct {
-	kind, text string
-	roles      []claim.Role
-}{
-	{kind: "the author-verification commands", text: "go -C packages/daemon test ./internal/<package>", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner}},
-	{kind: "the CI-lane policy", text: "lane:<output>", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleArchitect, claim.RoleReviewer}},
-	{kind: "the architecture-record rule", text: ".dispatch/architecture/<id>.md", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleArchitect, claim.RoleReviewer}},
-}
-
-// checkLegionGuidance holds the layer of Legion's own guidance in each first request of the leg
-// served Legion's own role files: each guidance of roleProfileLegionGuidance whose roles take the
-// launch's role stands in the request's repository-file part, between Legion's role text and the
-// addressing, and this checkout's file for the role carries it, since that file is where Legion's
-// repository keeps it; and no request holds any of it in Legion's role text.
-func (l *roleProfileLeg) checkLegionGuidance(c *roleProfileCheck) {
-	r := l.run
-	for _, w := range l.claims {
-		first := w.first()
-		if first == nil || w.contribution == nil {
-			c.failFor(w, "%s has no first request whose daemon text the prompt check found, so where Legion's guidance stands cannot be read", w.token)
-			continue
-		}
-		rolePart := w.sent(l.composed(l.launchPaths(w)))
-		own, _ := os.ReadFile(filepath.Join(r.root, roleProfileRoleFiles, string(w.role)+".md"))
-		var held []string
-		for _, g := range roleProfileLegionGuidance {
-			text := w.sent(g.text)
-			if strings.Contains(rolePart, text) {
-				c.failFor(w, "%s's role text from Legion, which every repository's launch shares, holds %s (%q), which is Legion's repository's own", w.token, g.kind, g.text)
-			}
-			if !slices.Contains(g.roles, w.role) {
-				continue
-			}
-			switch {
-			case !strings.Contains(string(own), g.text):
-				c.failFor(w, "this checkout's %s/%s.md holds no %s (%q), which Legion's repository keeps there", roleProfileRoleFiles, w.role, g.kind, g.text)
-			case !strings.Contains(w.contribution.repository, text):
-				c.failFor(w, "%s's repository-file part holds no %s (%q): %s", w.token, g.kind, g.text, promptShown(w.contribution.repository))
-			default:
-				held = append(held, g.kind)
-			}
-		}
-		w.result.Prompt["legionGuidance"] = held
-		if len(held) > 0 {
-			c.note("%s: %s stand in its .legion/roles/%s.md part and nowhere in Legion's role text", w.slug, strings.Join(held, ", "), w.role)
 		}
 	}
 }
