@@ -961,7 +961,7 @@ func (r *docsWriterRig) requireNothingBetweenTheStepsAndTheFence(t *testing.T, c
 // --- the rig ------------------------------------------------------------------------------
 
 // docsWriterRig is the document service the paths run in, whose settle delay is an hour so no
-// timer settles a document under a hold (blockIndexService), with three documents of issue CORE-1
+// timer settles a document under a hold (blockIndexServiceOn), with three documents of issue CORE-1
 // written through the request path: versioned, whose settlements write versions; asked, whose
 // settlements open asks; and askedLive, whose settlements open asks and write versions, with the
 // ref_key every one of its blocks' node addresses starts with.
@@ -978,7 +978,11 @@ type docsWriterRig struct {
 
 func newDocsWriterRig(t *testing.T) *docsWriterRig {
 	t.Helper()
-	database, service := blockIndexService(t)
+	database := storetest.Open(t)
+	// Table holds must stop execution, not pgx's prepare round trip. One connection keeps the
+	// statements prepared by the owner-lock run on the connection each later held step uses,
+	// even while version-tree workers use the service's pool.
+	service := blockIndexServiceOn(t, storetest.SingleConnection(t, database))
 	rig := &docsWriterRig{database: database, service: service}
 	rig.versioned = writeDocumentThroughTheRequestPath(t, service, database, "lock-steps-versioned", "# Versioned\n\nThe first paragraph.\n")
 	rig.asked = writeDocumentThroughTheRequestPath(t, service, database, "lock-steps-asked", "# Asked\n\nThe first paragraph.\n")
