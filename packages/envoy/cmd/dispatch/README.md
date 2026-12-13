@@ -2610,6 +2610,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A carriage return decoded from a reference stays in the text.
   An exchange's code and front matter bodies keep their bytes, carriage returns included.
 
+  A block keeps its changed version across a respelling: the block index compares a moved block's reading in place, not its bytes (`refs.PlanBlocks`).
+  A write that leaves its version owed records the version's block listing in `document_version_listings`, and the block-index reconciliation indexes owed versions in order, one per transaction.
+  A build that predates that table records no listing, so for its owed versions the reconciliation carries forward only the rows whose blocks read the same in their places (`refs.CarryRows`), and gives every other block a new version.
+
 - **Stored documents: the document socket, and ygo's encoding.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):
   each process registers V, the schema version it reads, and R, the highest `since` among the elements it may create, in `server_processes` (migration `20261101030537_server_processes_schema`).
@@ -6061,6 +6065,7 @@ A full page moves the cursor to the last event it read and brings the next tick 
 The mark is the backfill's own, set in one statement that takes the documents' `document_block_versions` rows in ascending `artifact_id` order and no owner row.
 The tick's transaction takes its cursor row first, then those rows, and only then the comments' nodes, tuples and rows, since every writer under the revision fence takes a document's `document_block_versions` row before any node it writes; the marks, the comments and the cursor's move commit together.
 The tick's `dispatch: block index` line carries `events=`, the events it read, `marked=`, the documents it marked, `comments=`, the comments it gave their nodes, and `another_build=`, whether a live process of the registry (`server_processes`) registered a commit other than this process's own (`main.buildCommit`, which `docs.Deps.BuildCommit` carries), which decides nothing of what the tick marks (`TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore`) and decides whether it owes the object pass (below).
+The same line carries `same=`, `different=`, `unknown=` and `ambiguous=`: how every block indexing of the process, in a request or in a tick, answered the blocks it compared in place since the line before, so a rollout shows how often the comparison could not read a block.
 The migration's two tables are new and hold no row at deploy.
 
 That release also writes an issue, a document, an ask and a message with no node, a file it uploads to an agent's conversation appends no event at all, and its removal of a document states nothing, so the node this build wrote for it stands behind no row.
@@ -7464,7 +7469,7 @@ The reasons, which `asof.AbsentFields` gives for each member:
   An event log's ask events keep their wording, which is each event's own record.
   `GET /api/v1/asks/open` leaves out no wording: the restore writes only an ask decided before the edit that it undoes, so the record gives the wording of each ask open at the cut.
 
-- A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved: a write leaves it to the block-index reconciliation for a version of more than 2,000 blocks or whose tree does not render as its markdown, and the reconciliation re-indexes a version in place.
+- A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved: a write leaves it to the block-index reconciliation for a version of more than 2,000 blocks, whose tree does not render as its markdown, or whose block index does not hold the version before it, and the reconciliation re-indexes a version in place.
   No record gives the time of that write, so an answer at any cut leaves out each check's `version` and `sha256` and each result's `check_words_moved`, whatever the block index holds.
 
 - An ask's part ids and revision: no writer stores them in an ask's events, so no record gives them at a cut.
