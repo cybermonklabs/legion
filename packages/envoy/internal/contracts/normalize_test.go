@@ -4184,3 +4184,25 @@ func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
 		t.Fatalf("a merge group with no action published %+v, want nothing", envelopes)
 	}
 }
+
+func TestSlackWalkPiecesHandlesDeepNestingAndNestedFallbacks(t *testing.T) {
+	t.Parallel()
+	const depth = 4500
+	var root any = map[string]any{"text": "deep-leaf", "fallback": "deep-leaf"}
+	for range depth {
+		root = map[string]any{"a": []any{root}}
+	}
+	root = map[string]any{
+		"fallback": "outer-fallback",
+		"a":        []any{root, map[string]any{"fallback": "inner-only-fallback"}},
+	}
+	var pieces []string
+	slackWalkPieces(root, "", func(piece string) bool {
+		pieces = append(pieces, piece)
+		return true
+	})
+	want := []string{"deep-leaf", "inner-only-fallback", "outer-fallback"}
+	if len(pieces) != len(want) || pieces[0] != want[0] || pieces[1] != want[1] || pieces[2] != want[2] {
+		t.Fatalf("pieces = %v, want %v", pieces, want)
+	}
+}

@@ -1711,60 +1711,95 @@ func (w *slackTextWalk) walk(value any) {
 // object that is read is read with measure cleared, so every rich_text nested inside it is read as
 // part of it, and a chain of them costs one pass and not one per level.
 func slackWalkPieces(value any, measure string, visit func(string) bool) bool {
-	switch node := value.(type) {
-	case map[string]any:
-		if measure != "" && stringValue(node["type"]) == "rich_text" {
-			if slackOwnWordsOnly(node, measure) {
-				return true
-			}
-			measure = ""
-		}
-		if fallback, isString := node[slackFallbackField].(string); isString && strings.TrimSpace(fallback) != "" {
-			return slackWalkFallback(node, fallback, measure, visit)
-		}
-		return slackWalkObject(node, measure, visit)
-	case []any:
-		for _, item := range node {
-			if !slackWalkPieces(item, measure, visit) {
-				return false
-			}
-		}
+	type walkFrame struct {
+		isObj        bool
+		node         map[string]any
+		keys         []string
+		arr          []any
+		index        int
+		measure      string
+		yielded      []string
+		fallback     string
+		fallbackSaid bool
 	}
-	return true
-}
-
-// slackWalkFallback reads an object that carries fallback, a string holding a word: every other key
-// of it first, through slackWalkObject, with visit wrapped to note whether the subtree yields
-// fallback, then fallback itself unless it did. Only such an object pays for the wrapper, so every
-// other object's pieces reach visit with no call in between.
-func slackWalkFallback(node map[string]any, fallback, measure string, visit func(string) bool) bool {
-	said := false
-	if !slackWalkObject(node, measure, func(piece string) bool {
-		said = said || piece == fallback
+	var stack []walkFrame
+	var activeFallbacks []int
+	emit := func(piece string) bool {
+		for _, idx := range activeFallbacks {
+			if stack[idx].fallback == piece {
+				stack[idx].fallbackSaid = true
+			}
+		}
 		return visit(piece)
-	}) {
-		return false
 	}
-	return said || visit(fallback)
-}
+	push := func(v any, m string) {
+		switch node := v.(type) {
+		case map[string]any:
+			if m != "" && stringValue(node["type"]) == "rich_text" {
+				// slackOwnWordsOnly passes measure == "", so it cannot recurse back here.
+				if slackOwnWordsOnly(node, m) {
+					return
+				}
+				m = ""
+			}
+			var fb string
+			if s, isString := node[slackFallbackField].(string); isString && strings.TrimSpace(s) != "" {
+				fb = s
+			}
+			stack = append(stack, walkFrame{
+				isObj:    true,
+				node:     node,
+				keys:     slackWalkKeys(node),
+				measure:  m,
+				fallback: fb,
+			})
+			if fb != "" {
+				activeFallbacks = append(activeFallbacks, len(stack)-1)
+			}
+		case []any:
+			if len(node) > 0 {
+				stack = append(stack, walkFrame{arr: node, measure: m})
+			}
+		}
+	}
 
-// slackWalkObject reads an object's keys in the order slackWalkKeys gives them, as slackWalkPieces
-// describes: a string under a display name is a piece unless the object has already yielded it
-// under another, and every other value is descended into.
-func slackWalkObject(node map[string]any, measure string, visit func(string) bool) bool {
-	var yielded []string
-	for _, key := range slackWalkKeys(node) {
-		text, isString := node[key].(string)
+	push(value, measure)
+	for len(stack) > 0 {
+		top := &stack[len(stack)-1]
+		if !top.isObj {
+			if top.index >= len(top.arr) {
+				stack = stack[:len(stack)-1]
+				continue
+			}
+			item := top.arr[top.index]
+			m := top.measure
+			top.index++
+			push(item, m)
+			continue
+		}
+		if top.index >= len(top.keys) {
+			fb, said := top.fallback, top.fallbackSaid
+			stack = stack[:len(stack)-1]
+			if fb != "" {
+				activeFallbacks = activeFallbacks[:len(activeFallbacks)-1]
+				if !said && !emit(fb) {
+					return false
+				}
+			}
+			continue
+		}
+		key := top.keys[top.index]
+		top.index++
+		child := top.node[key]
+		text, isString := child.(string)
 		switch {
 		case !isString:
-			if !slackWalkPieces(node[key], measure, visit) {
-				return false
-			}
-		case strings.TrimSpace(text) == "" || slices.Contains(yielded, text):
+			push(child, top.measure)
+		case strings.TrimSpace(text) == "" || slices.Contains(top.yielded, text):
 			// No word to read, or this object's own word under a second of its names.
 		default:
-			yielded = append(yielded, text)
-			if !visit(text) {
+			top.yielded = append(top.yielded, text)
+			if !emit(text) {
 				return false
 			}
 		}
