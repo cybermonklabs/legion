@@ -668,42 +668,26 @@ test("agent live composer: a typed run while the agent's turn starts, streams an
   });
 });
 
-for (const box of ["comment", "agent live composer"] as const) {
-  // A page update that lands between two keys of a typed run, held back until `abc` is typed and
-  // let through then: in the live composer the session's turn starts, which takes the note that
-  // it reports no turns off the page and draws Stop; in the comment box a cited issue's status
-  // moves into another group, which swaps its mark's nodes. Native textarea editing and undo.
-  // SLOW(>=2s): opens the box's page, then up to five times holds an update, types across it and
-  // undoes once.
-  test(`${box}: a typed run across a page update that lands between two keys is one undo step @webkit @firefox`, async ({
-    page,
-  }) => {
-    if (box === "agent live composer") {
-      const { field, hold, stop, turn } = await liveTurns(page, [
-        { at: 1_000, id: "earlier", role: "assistant", text: "Starting them now." },
-      ]);
-      await typeAcrossUpdate(field, hold, {
-        landed: () => shows(stop),
-        reset: async () => {
-          await turn(false);
-          await expect(stop).toBeHidden();
-        },
-        write: () => turn(true),
-      });
-      return;
-    }
-    const hold = await holdReads(page);
-    const { cited, field, target } = await citingConversation(page);
-    const move = (attempt: number) =>
-      attempt % 2 === 0
-        ? ({ shown: "Todo", status: "todo" } as const)
-        : ({ shown: "In progress", status: "in_progress" } as const);
-    await typeAcrossUpdate(field, hold, {
-      landed: (attempt) => shows(cited(move(attempt).shown)),
-      write: (attempt) => patchIssue(target, { status: move(attempt).status }),
-    });
+// A page update that lands between two keys of a typed run, held back until `abc` is typed and let
+// through then: a cited issue's status moves into another group, which swaps its mark's nodes. The
+// live composer's such update, its session's turn start, is the first step of the turn row above.
+// Native textarea editing and undo.
+// SLOW(>=2s): opens the issue's Conversation, then up to five times holds an update, types across
+// it and undoes once.
+test("comment: a typed run across a page update that lands between two keys is one undo step @webkit @firefox", async ({
+  page,
+}) => {
+  const hold = await holdReads(page);
+  const { cited, field, target } = await citingConversation(page);
+  const move = (attempt: number) =>
+    attempt % 2 === 0
+      ? ({ shown: "Todo", status: "todo" } as const)
+      : ({ shown: "In progress", status: "in_progress" } as const);
+  await typeAcrossUpdate(field, hold, {
+    landed: (attempt) => shows(cited(move(attempt).shown)),
+    write: (attempt) => patchIssue(target, { status: move(attempt).status }),
   });
-}
+});
 
 // Removing the last written mention takes its target list off the page. A deletion of the
 // selection is a step of its own, so the key after it is a run of its own whose undo leaves the
