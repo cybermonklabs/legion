@@ -105,11 +105,12 @@ type PullBound func() time.Duration
 
 // ErrSessionPullBound ends a pull's Next once the pull's bound (PullBound) has run out: Next hands
 // out no message and sends no pull request past it, and what the pull holds stays in it for
-// Release. It promises nothing of a later Next on the same pull, the bound above zero again
-// included: a message that arrived past the bound was left unanswered (receive) without counting
-// against the request in flight, so such a Next can wait for that request to expire, or for the
-// pull to stall, before it pulls again. A caller that pulls again starts a new pull
-// (SessionConsumers.Pull).
+// Release. SessionConsumers.Publish returns it too, and sends nothing, for a frame whose bound has
+// run out by the time the frame could be sent. It promises nothing of a later Next on the same
+// pull, the bound above zero again included: a message that arrived past the bound was left
+// unanswered (receive) without counting against the request in flight, so such a Next can wait for
+// that request to expire, or for the pull to stall, before it pulls again. A caller that pulls
+// again starts a new pull (SessionConsumers.Pull).
 var ErrSessionPullBound = errors.New("bus: the session consumer's pull is past its bound")
 
 // SessionPull is a pull of one session consumer's messages, which arrive in stream order, except

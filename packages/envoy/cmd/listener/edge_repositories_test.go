@@ -826,7 +826,7 @@ func watchEdgeNaks(t *testing.T, rig *edgeRig, sessionID string) (requireNakChai
 	acked := make(map[uint64]uint64)
 	readThroughMarker := func() {
 		t.Helper()
-		if err := rig.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: marker}); err != nil {
+		if err := rig.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: marker}, nil); err != nil {
 			t.Fatalf("send the marker after %s's acknowledgments: %v", sessionID, err)
 		}
 		if _, err := markers.NextMsgWithContext(ctx); err != nil {

@@ -304,10 +304,10 @@ type sessionRelays struct {
 	// sets it to hold the write, so it can show onReply does not wait on it.
 	reMark func(sessionID string)
 	// publish, when a test sets it before the first relay starts, sends each relay frame in place
-	// of delivery.consumers.Publish (publishFrame), so a row can fail a frame's publish on a
-	// connection error without racing the pull's own connection watch. Nil sends on
-	// delivery.consumers, the session-consumer connection.
-	publish func(ctx context.Context, msg *nats.Msg) error
+	// of delivery.consumers.Publish (publishFrame), with the frame's bound, so a row can fail a
+	// frame's publish on a connection error without racing the pull's own connection watch, or hold
+	// it before the real publish. Nil sends on delivery.consumers, the session-consumer connection.
+	publish func(ctx context.Context, msg *nats.Msg, bound bus.PullBound) error
 	// reMarkMu guards reMarking and reMarkAgain, which hold one re-mark in flight per session:
 	// onReply runs each nak'd gap-marked frame's re-mark off its callback (scheduleReMark), and a
 	// re-mark asked while one runs for the session is folded into a single further run after it, so
@@ -1611,19 +1611,20 @@ func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err
 // sooner, since a message that awaits an ack makes that restart a delete and a create
 // (bus.SessionConsumers.KeepListed keeps no consumer whose NumAckPending is not zero).
 //
-// When the pull got a message is what tells the two apart. The pull reads its bound as each
-// message arrives, and again as Next hands the message out, and this run publishes a message as
-// a frame as soon as Next hands it out. So a frame is a message that arrived, and was handed out,
-// while the term was current. A role message among them is judged within the term as well
-// (takeOverFrame): one the term ended before, or under the read of its role's claim or its copy,
-// is left at the consumer, neither sent nor answered. A message that arrives after the term is
-// over is dropped where it arrives, and one that arrived before and is not handed out stays in the
-// pull. The frames keep the settle a stopped relay gives them (endFrames, settleStoppedFrames): a
-// run whose pull is past its bound does not return, but waits for the term's end to cancel it,
-// reading the bound again every relayTermPoll. Its cancellation then settles its frames, as
-// before, and returns to the server what the pull got during the term and did not hand out
-// (bus.SessionPull.Release). A run whose term is current again, as after a renewal that landed
-// late, starts again at the ack floor at once with a new pull (relayReconnected).
+// The pull reads its bound as each message arrives and again as Next hands it out. A frame is a
+// message handed out during the term; its publish reads the bound again once the session-consumer
+// connection is usable (bus.SessionConsumers.Publish). A frame whose publish waited past the
+// term's end or its loss deadline is not sent, and stays one of the run's unanswered frames for
+// settlement and hand-over. A role message is judged within the term as well (takeOverFrame): one
+// the term ended before, or under the read of its role's claim or its copy, is left at the
+// consumer, neither sent nor answered. A message that arrives after the term is over is dropped
+// where it arrives, and one that arrived before and is not handed out stays in the pull.
+// The frames keep the settle a stopped relay gives them (endFrames, settleStoppedFrames): a run
+// whose pull or frame publish is past its bound waits for the term's end to cancel it, reading
+// the bound again every relayTermPoll. Its cancellation settles its frames and returns what the
+// pull got during the term and did not hand out (bus.SessionPull.Release). A run whose term is
+// current again, as after a renewal that landed late, starts again at the ack floor with a new
+// pull (relayReconnected).
 func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutcome {
 	sessionID := run.sessionID
 	// An edge listener relays a session only on the projects of the token it admitted the
@@ -1730,13 +1731,34 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// The start read the consumer's ack floor, so the passed messages the consumer cannot hand
 	// back any more leave the set here (relayPassedSet.prune).
 	m.passed.prune(sessionID, start)
-	// The pull's waits end with the term's context as well as the run's, so a term that ends wakes
-	// the run at once; the pull itself wakes at the loss deadline (bus.PullBound).
+	// The pull's waits, and a frame's wait for its connection, end with the term's context as well
+	// as the run's, so a term that ends wakes the run at once; the pull itself wakes at the loss
+	// deadline (bus.PullBound), and a frame's publish reads that bound once its connection is usable.
 	pullCtx, cancelPull := context.WithCancel(ctx)
 	defer cancelPull()
 	if term, _ := m.currentTerm(); term != nil {
 		unwatch := context.AfterFunc(term.ctx, cancelPull)
 		defer unwatch()
+	}
+	// pastTerm is the run once its term is over, or another pod may hold the lease, as its pull or a
+	// frame's publish found: nothing more is forwarded, and while the pull's connection is connected
+	// its inbox is unsubscribed at once, so the server hands the pull nothing more. While that
+	// connection is not connected it stays subscribed for the restart's or the hand-over's detach, as
+	// the deferred function above leaves a kept pull. The run waits for the term's end to cancel it,
+	// so its frames settle, the one whose publish the bound refused among them.
+	pastTerm := func() relayOutcome {
+		if pull.Connected() {
+			_ = pull.Detach()
+		}
+		for m.pullBound() <= 0 {
+			if waitUnlessDone(ctx, relayTermPoll) != nil {
+				return relayEnded
+			}
+		}
+		m.logger.Info("session relay starts again at the ack floor with a new pull: the term its pull was held to ended, and this task serves a term again",
+			slog.String("session_id", sessionID))
+		endedByPull = true
+		return relayReconnected
 	}
 	for {
 		next := pullCtx
@@ -1756,24 +1778,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				return relayEnded
 			}
 			if errors.Is(err, bus.ErrSessionPullBound) || pullCtx.Err() != nil {
-				// The term is over, or another pod may hold the lease: nothing more is forwarded,
-				// and while its connection is connected the inbox is unsubscribed at once, so the
-				// server hands the pull nothing more. While that connection is not connected it
-				// stays subscribed for the restart's or the hand-over's detach, as the deferred
-				// function above leaves a kept pull. The run waits for the term's end to cancel
-				// it, so its frames settle.
-				if pull.Connected() {
-					_ = pull.Detach()
-				}
-				for m.pullBound() <= 0 {
-					if waitUnlessDone(ctx, relayTermPoll) != nil {
-						return relayEnded
-					}
-				}
-				m.logger.Info("session relay starts again at the ack floor with a new pull: the term its pull was held to ended, and this task serves a term again",
-					slog.String("session_id", sessionID))
-				endedByPull = true
-				return relayReconnected
+				return pastTerm()
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
 				continue
@@ -1830,7 +1835,10 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 		}
 		m.endGiveBacks(sessionID, verdict)
-		if err := m.publishFrame(ctx, run, msg, streamID, gap, gapReason, owed); err != nil {
+		// The publish waits for its connection within pullCtx, and reads the pull's bound once that
+		// connection is usable, so a frame whose term ended, or whose loss deadline passed, while it
+		// waited is not sent from this pod: it stays one of the run's unanswered frames.
+		if err := m.publishFrame(pullCtx, run, msg, streamID, gap, gapReason, owed); err != nil {
 			// A frame too large to relay is passed even when the run is ending, so its message is
 			// acknowledged and not left unsettled.
 			if errors.Is(err, bus.ErrTooLarge) {
@@ -1843,6 +1851,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			if ctx.Err() != nil {
 				return relayEnded
+			}
+			if errors.Is(err, bus.ErrSessionPullBound) || pullCtx.Err() != nil {
+				return pastTerm()
 			}
 			if errors.Is(err, bus.ErrReconnecting) || errors.Is(err, nats.ErrConnectionClosed) {
 				endedByPull = true
@@ -2128,7 +2139,9 @@ func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 // as the first after a gap, and gapReason names that gap when it is not the stream's retention
 // gap. owed is the repository gap mark the frame carries (relayFrame.gapMark), "" for none. The
 // frame takes its mark (relayFrame.sentMark) before it is published, so a registration heard after
-// the publish always holds a higher one.
+// the publish always holds a higher one. The run awaits the frame from before its publish, and the
+// publish sends it only while the pull's bound holds (pullBound, bus.SessionConsumers.Publish): a
+// frame the bound refuses stays awaited, unsent, for the run's end to settle and hand back.
 //
 // A frame NATS refuses as past the server's max payload (bus.ErrTooLarge) never went out, so no
 // reply can name it: it is dropped from the frames the relay awaits and marked answered, so the
@@ -2169,7 +2182,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 		Reply:   reply,
 		Header:  header,
 		Data:    msg.Data,
-	})
+	}, m.pullBound)
 	if errors.Is(err, bus.ErrTooLarge) {
 		m.framesMu.Lock()
 		frame.answered = true
@@ -2229,7 +2242,7 @@ func (m *sessionRelays) publishTaskFrame(ctx context.Context, sessionID string, 
 		Subject: bus.DeliverSubject(sessionID),
 		Header:  header,
 		Data:    data,
-	})
+	}, nil)
 }
 
 // receiptDeadline is when the oldest frame of run the session has not answered reaches the

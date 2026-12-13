@@ -211,7 +211,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 		}
 	}
 	// The reads go out on the delivery's own connection, so the mark does too.
-	reads := wire.countAfter(func() error { return listener.consumers.Publish(ctx, &natsgo.Msg{Subject: wire.mark}) })
+	reads := wire.countAfter(func() error { return listener.consumers.Publish(ctx, &natsgo.Msg{Subject: wire.mark}, nil) })
 	if reads.consumerLists != 1 || reads.consumers != 0 {
 		t.Fatalf("three asks of the listener user's delivery sent %d consumer lists and %d consumer info reads, want one list and no info: the first answer counts as a call that succeeded", reads.consumerLists, reads.consumers)
 	}

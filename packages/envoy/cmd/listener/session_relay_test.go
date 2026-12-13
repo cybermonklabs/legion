@@ -1960,7 +1960,7 @@ func TestARelayWhoseFramePublishFailedOnItsConnectionBeforeItLostTheSessionStill
 	t.Cleanup(letGo)
 	realPublish := rig.relays.delivery.consumers.Publish
 	var published atomic.Int32
-	rig.relays.publish = func(ctx context.Context, msg *natsgo.Msg) error {
+	rig.relays.publish = func(ctx context.Context, msg *natsgo.Msg, bound bus.PullBound) error {
 		if msg.Subject == bus.DeliverSubject(sessionID) && published.Add(1) == 2 {
 			select {
 			case reached <- struct{}{}:
@@ -1969,7 +1969,7 @@ func TestARelayWhoseFramePublishFailedOnItsConnectionBeforeItLostTheSessionStill
 			<-release
 			return fmt.Errorf("bus: %w", bus.ErrReconnecting)
 		}
-		return realPublish(ctx, msg)
+		return realPublish(ctx, msg, bound)
 	}
 
 	rig.relays.setOwned(endlessTerm())
@@ -2748,7 +2748,7 @@ func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 		// NATS processes publishes on a connection in order. When the server logs this
 		// marker's denial it has logged every earlier consumer call on that connection.
 		marker := "relay-test-denied." + id.New()
-		if err := delivery.consumers.Publish(testwait.Context(t), &natsgo.Msg{Subject: marker}); err != nil {
+		if err := delivery.consumers.Publish(testwait.Context(t), &natsgo.Msg{Subject: marker}, nil); err != nil {
 			t.Fatalf("publish the denied marker: %v", err)
 		}
 		logs := testwait.Until(t, "the server to deny the marker on "+marker, func() (string, bool) {

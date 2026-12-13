@@ -359,13 +359,21 @@ func (s *SessionConsumers) Drain(timeout time.Duration) error { return s.client.
 // replacing until ctx ends: a relay frame on a session's DeliverSubject, which the stream does not
 // store, so it travels on the connection the frame's message was pulled and is answered on.
 //
+// bound, nil for none, is the bound of the pull that handed out the frame's message (PullBound).
+// It is read once the connection is usable, and a frame past it is not sent: Publish returns
+// ErrSessionPullBound. So a frame whose wait for the connection outlasts the bound sends nothing
+// once the connection is back, as a message that arrives past the bound is not handed out.
+//
 // A frame whose headers and data together are past the server's max payload is refused before it
 // is sent, as ErrTooLarge naming both sizes: a stored message that fits the limit alone can still
 // make such a frame once the relay adds its headers, and every send of it is refused again. A
 // frame the connection dropped under after the wait is refused as ErrReconnecting (Reconnecting).
-func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
+func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg, bound PullBound) error {
 	if err := s.client.ensureConnWithContext(ctx); err != nil {
 		return err
+	}
+	if bound != nil && bound() <= 0 {
+		return ErrSessionPullBound
 	}
 	conn := s.client.Connection()
 	err := conn.PublishMsg(msg)
