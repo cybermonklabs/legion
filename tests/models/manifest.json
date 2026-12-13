@@ -352,6 +352,11 @@
           "name": "restart-keeps-pre-restart-position",
           "patch": "tests/models/delivery-promise/faults/restart-keeps-pre-restart-position.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "forced-restart-keeps-pre-stop-position",
+          "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
+          "violates": "deliveredOrGap"
         }
       ],
       "depths": {
