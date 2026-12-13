@@ -44,6 +44,7 @@ export const selection: Selection = {
       until: undefined,
       recordedAt: undefined,
       proof: "https://release.example.test/proof",
+      rumEvidence: "https://release.example.test/rum-settings",
     },
   ],
   podBuilds: new Map(),
@@ -398,6 +399,7 @@ function deployment(span: Span, server: string, browser: string): Deployment {
     browser,
     recordedAt: undefined,
     proof: "https://release.example.test/proof",
+    rumEvidence: "https://release.example.test/rum-settings",
   };
 }
 

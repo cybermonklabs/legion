@@ -316,7 +316,7 @@ test("two back-to-back builds give one day with each build's rows beside the day
   expect(share(rows, "inbox-first", "all", unattributed)).toEqual({ count: 0, ...noFigures });
   // Every event of the configured login came before the switch.
   expect(share(rows, "inbox-first", "configured", secondBuild)).toEqual({ count: 0, ...noFigures });
-  // The event log names no pod, so its part of a delivery counts for no build.
+  // The event log names no pod, so its part of a delivery counts as unattributed.
   const database = "Database creation to attempt 1 accept";
   expect(share(rows, "delivery", "all", unattributed, database).count).toBe(40);
   expect(share(rows, "delivery", "all", firstBuild, database).count).toBe(0);
@@ -326,9 +326,9 @@ test("two back-to-back builds give one day with each build's rows beside the day
 
 test("two overlapping builds count each event by its asset and each line by its pod, not by time", () => {
   const input = twoBuilds(overlapping, (n) => n % 2 === 0);
-  // The line of the first build's press 39 comes from a pod that no metadata names.
+  // The line of the first build's press 39 names no pod.
   const requests = input.requests.map((row) =>
-    row.insertId === "press-inbox-open-39" ? { ...row, pod: "dispatch-7f6e5d4c3-other" } : row
+    row.insertId === "press-inbox-open-39" ? { ...row, pod: undefined } : row
   );
   const { rows } = makeReport({ ...input, requests });
   // The Inbox first screen of event n takes 10 + n ms, and the first build's asset drew the odd n.
@@ -380,7 +380,7 @@ test("the record check holds each build's rows to the row they split", () => {
   expect(() => checkRecord(markdown.replace(row, narrower))).toThrow("Inbox first screen");
 });
 
-test("a line from a build not given, or from outside its build's span, refuses the record", () => {
+test("a request line counts for its pod's build at any time, and an unnamed pod or a build not given refuses the record", () => {
   const spans = [
     { since: window.from - DAY / 2, until: window.to },
     { since: window.from + 50_000, until: undefined },
@@ -388,13 +388,14 @@ test("a line from a build not given, or from outside its build's span, refuses t
   const input = twoBuilds(spans, (n) => n > 10 && n % 2 === 0);
   const foreign = "c".repeat(40);
   const third = "dispatch-8a7b6c5d4-third";
+  const unnamed = "dispatch-9b8c7d6e5-unnamed";
   const selection = {
     ...input.selection,
     podBuilds: new Map<string, string>([...input.selection.podBuilds, [third, foreign]]),
   };
   const line = required(input.requests.find((row) => row.insertId === "press-inbox-open-3"));
   const read =
-    (pod: string, at = line.at) =>
+    (pod: string | undefined, at = line.at) =>
     () =>
       makeReport({
         ...input,
@@ -403,14 +404,57 @@ test("a line from a build not given, or from outside its build's span, refuses t
           row === line ? { ...row, pod, at, handlerTime: stamp(at) } : row
         ),
       });
-  expect(read(pods[0])).not.toThrow();
-  // Event 3 came before the second build served, so none of its pods wrote that line.
-  expect(read(pods[1])).toThrow(servers[1]);
-  expect(read(pods[1])).toThrow(stamp(line.at));
-  expect(read(third)).toThrow(foreign);
-  expect(read(third)).toThrow(stamp(line.at));
-  // Outside the selected window the line counts for no build and refuses nothing.
-  expect(read(third, window.from - 10_000)).not.toThrow();
+  const asks = `Server GET ${ROUTES.ask}`;
+  // Event 3 came before the second build's span began, but its pod names the build that served it.
+  expect(share(read(pods[1])().rows, "inbox-open", "all", secondBuild, asks).count).toBe(16);
+  expect(share(read(undefined)().rows, "inbox-open", "all", unattributed, asks).count).toBe(1);
+  for (const [pod, named] of [
+    [third, foreign],
+    [unnamed, unnamed],
+  ] as const) {
+    expect(read(pod)).toThrow(named);
+    expect(read(pod)).toThrow(stamp(line.at));
+    // Outside the selected window the line is left out and refuses nothing.
+    expect(read(pod, window.from - 10_000)).not.toThrow();
+  }
+  // A listener line gives a time alone, so a pod the deployment file does not name refuses nothing.
+  const listener = {
+    completedAt: stamp(window.from + 1000),
+    loggedAt: undefined,
+    insertId: undefined,
+    envelope: "0".repeat(32),
+    session: "session-1",
+    pod: "dispatch-listener-5d4dfc9cd9-m27kw",
+  };
+  expect(() => makeReport({ ...input, listeners: [listener] })).not.toThrow();
+});
+
+test("a step's cause is named on its row, also where only one build's share is over target", () => {
+  const input = twoBuilds(overlapping, (n) => n % 2 === 0);
+  // Three of the first build's opens drew in 201 ms: its share's p90, but not the row's.
+  const marks = input.marks.map((mark) =>
+    ["inbox-open-35", "inbox-open-37", "inbox-open-39"].includes(mark.id)
+      ? { ...mark, elapsed: 201, pressToMark: 201 }
+      : mark
+  );
+  expect(() => makeReport({ ...input, marks })).toThrow(firstBuild);
+  const reviewed = [
+    {
+      row: `inbox-open / Whole step / all / ${build}, ${otherBuild}`,
+      sample: "rum:inbox-open-38,request:press-inbox-open-38",
+      cause: "The first build's trace shows a long task before three opens drew.",
+      evidence: "https://rum.example.test/trace/37",
+    },
+  ];
+  const summary = makeReport({ ...input, marks, reviewed });
+  expect(figures(summary.rows, "inbox-open", "all").p90).toBe(58);
+  expect(share(summary.rows, "inbox-open", "all", firstBuild).p90).toBe(201);
+  const markdown = renderReport(summary, [], []);
+  checkRecord(markdown);
+  const row = timingRow(markdown, "Inbox open row", "Whole step", "All people");
+  const withoutCause = row.replace(/\| [^|]+ \[Reviewed evidence\]\([^)]*\) \|$/, "| — |");
+  expect(withoutCause).not.toBe(row);
+  expect(() => checkRecord(markdown.replace(row, withoutCause))).toThrow("Inbox open row");
 });
 
 const firstRecordSteps = [

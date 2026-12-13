@@ -813,6 +813,7 @@ const twoDeployments = {
       until: stamp(switchAt),
       recordedAt: stamp(window.from - DAY / 2),
       proof: "https://release.example.test/first",
+      rumEvidence: "https://release.example.test/rum-settings",
     },
     {
       server: servers[1],
@@ -820,10 +821,17 @@ const twoDeployments = {
       since: stamp(switchAt),
       until: stamp(window.to),
       proof: "https://release.example.test/second",
+      rumEvidence: "https://release.example.test/rum-settings",
     },
   ],
   podBuilds: { [pods[0]]: servers[0], [pods[1]]: servers[1] },
-  rumEvidence: "https://release.example.test/rum-settings",
+  listenerImages: [
+    {
+      image: `ghcr.io/example/envoy@sha256:${"d".repeat(64)}`,
+      commit: "e".repeat(40),
+      proof: "https://release.example.test/listener",
+    },
+  ],
 };
 
 // Presses 1 to 20 ran the first build's asset and its pod answered them; 21 to 40, the second's.
@@ -898,6 +906,10 @@ function count(markdown: string, title: string, part: string, label: string): st
   return row.split("|")[6]?.trim();
 }
 
+function table(markdown: string): string[] {
+  return markdown.split("\n").filter((line) => line.startsWith("| "));
+}
+
 test("a deployment file of two builds reads both assets and counts each press by its asset and pod", async () => {
   const directory = dirs();
   const { flags, env, preload } = await postRollFixture(directory, servers);
@@ -922,6 +934,20 @@ test("a deployment file of two builds reads both assets and counts each press by
   expect(run.stdout).toContain("https://release.example.test/rum-settings");
   expect(run.stdout).toContain(`Deploy recorded at ${stamp(window.from - DAY / 2)}.`);
   expect(run.stdout).toContain("Deploy record time unknown.");
+  expect(run.stdout).toContain(`ghcr.io/example/envoy@sha256:${"d".repeat(64)}`);
+  expect(run.stdout).toContain("e".repeat(40));
+  // The deployment list in the record's prelude binds its per-build rows.
+  const shareLabels = [firstBuild, secondBuild, "Unattributed server build"];
+  const unsplit = run.stdout
+    .split("\n")
+    .filter((line) => !shareLabels.some((label) => line.includes(` | ${label} | `)))
+    .join("\n");
+  expect(() => checkRecord(unsplit)).toThrow();
+  const relabelled = run.stdout.replaceAll(
+    ` | ${secondBuild} | `,
+    ` | Server ${servers[1]}, asset /assets/index-Other.js | `
+  );
+  expect(() => checkRecord(relabelled)).toThrow();
 });
 
 test("one deployment in a deployment file reads as the single-build flags do", async () => {
@@ -932,7 +958,18 @@ test("one deployment in a deployment file reads as the single-build flags do", a
   await Bun.write(
     deployments,
     JSON.stringify({
-      deployments: [{ server: servers[0], browser: build, since: stamp(window.from), proof }],
+      deployments: [
+        {
+          server: servers[0],
+          browser: build,
+          since: stamp(window.from),
+          proof,
+          rumEvidence: "https://release.example.test/rum-settings",
+        },
+      ],
+      // The fixture's second pod answers presses of another asset, which a one-deployment read
+      // leaves out; every serving pod is still named.
+      podBuilds: { [pods[0]]: servers[0], [pods[1]]: servers[0] },
     })
   );
   const [fromFile, fromFlags] = await Promise.all([
@@ -955,38 +992,62 @@ test("one deployment in a deployment file reads as the single-build flags do", a
   ]);
   expect(fromFile.stderr).toBe("");
   expect(fromFile.status).toBe(0);
-  expect(fromFile.stdout).toBe(fromFlags.stdout);
+  expect(table(fromFile.stdout)).toEqual(table(fromFlags.stdout));
+  expect(fromFile.stdout).toContain("https://release.example.test/rum-settings");
+  expect(fromFlags.stdout).not.toContain("https://release.example.test/rum-settings");
   expect(count(fromFile.stdout, "Inbox open row", "Whole step", build)).toBe("20");
   expect(fromFile.stdout).not.toContain("Unattributed server build");
   checkRecord(fromFile.stdout);
 });
 
-test("a gap between deployments, or a server build without the merge, refuses the read and names it", async () => {
+test("a gap, an early deployment with no end, missing evidence or a server build without the merge refuses the read", async () => {
   const directory = dirs();
   const { flags, env } = await postRollFixture(directory, [servers[0]]);
   const noFetch = join(directory, "no-fetch.js");
-  const gap = join(directory, "gap.json");
   const deployments = join(directory, "deployments.json");
   const [first, second] = twoDeployments.deployments;
+  const variants = {
+    gap: [
+      { ...first, until: stamp(window.from + 100_000) },
+      { ...second, since: stamp(window.from + 200_000) },
+    ],
+    open: [{ ...first, until: undefined }, second],
+    unproved: [{ ...first, rumEvidence: undefined }, second],
+  };
   await Promise.all([
     Bun.write(noFetch, 'globalThis.fetch = () => { throw new Error("Unexpected fetch"); };\n'),
     Bun.write(deployments, JSON.stringify(twoDeployments)),
+    ...Object.entries(variants).map(([name, list]) =>
+      Bun.write(
+        join(directory, `${name}.json`),
+        JSON.stringify({ ...twoDeployments, deployments: list })
+      )
+    ),
     Bun.write(
-      gap,
+      join(directory, "image.json"),
       JSON.stringify({
         ...twoDeployments,
-        deployments: [
-          { ...first, until: stamp(window.from + 100_000) },
-          { ...second, since: stamp(window.from + 200_000) },
-        ],
+        listenerImages: [{ image: "secret-example not an image", commit: "e".repeat(40) }],
       })
     ),
   ]);
-  const gapRun = await cli([...flags, "--deployments", gap], env, noFetch);
+  const read = (name: string) =>
+    cli([...flags, "--deployments", join(directory, `${name}.json`)], env, noFetch);
+  const gapRun = await read("gap");
   expect(gapRun.status).toBe(2);
   expect(gapRun.stdout).toBe("");
   expect(gapRun.stderr).toContain(stamp(window.from + 100_000));
   expect(gapRun.stderr).toContain(stamp(window.from + 200_000));
+  const openRun = await read("open");
+  expect(openRun.status).toBe(2);
+  expect(openRun.stderr).toContain(servers[0]);
+  const unprovedRun = await read("unproved");
+  expect(unprovedRun.status).toBe(2);
+  expect(unprovedRun.stderr).toContain("rumEvidence");
+  const imageRun = await read("image");
+  expect(imageRun.status).toBe(2);
+  expect(imageRun.stdout).toBe("");
+  expect(imageRun.stderr).not.toContain("secret-example");
   // The runner's git finds the merge in the first build alone.
   const unmerged = await cli([...flags, "--deployments", deployments], env, noFetch);
   expect(unmerged.status).toBe(2);

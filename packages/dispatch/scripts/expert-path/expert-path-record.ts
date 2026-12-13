@@ -307,6 +307,17 @@ function isBuildShare(build: string): boolean {
   return build === UNATTRIBUTED_BUILD || PER_BUILD_LABEL.test(build);
 }
 
+// Dispatch's Markdown can escape characters of an asset name; compare the text it stands for.
+function unescaped(text: string): string {
+  return text.replaceAll(/\\(.)/g, "$1");
+}
+
+function namesReviewedCause(cell: string | undefined): boolean {
+  const cause = /^(\S.*?) \[Reviewed evidence\]\((?:<([^<>\s]+)>|([^<>\s]+))\)$/.exec(cell ?? "");
+  const url = cause?.[2] ?? cause?.[3];
+  return cause?.[1] !== undefined && url !== undefined && validCause(cause[1], url);
+}
+
 function requiredBuildRows(
   keys: ReadonlySet<string>,
   [step, { title }]: readonly [string, StepRule],
@@ -325,20 +336,27 @@ function requiredBuildRows(
 // The per-build rows of a record of several deployments split the row before them: one row for
 // each server build the record names and one for lines and events whose build cannot be read,
 // each in that row's window, with counts and runs over the bound that add up to that row's.
-function validateBuildShares(rows: readonly CheckedRow[], format: RecordFormat): void {
+// `listed` holds the builds the record's deployment list names; a record without one names
+// its builds only in the per-build rows.
+function validateBuildShares(
+  rows: readonly CheckedRow[],
+  format: RecordFormat,
+  listed: readonly string[]
+): void {
   const shares = rows.filter((row) => isBuildShare(row.build));
-  if (shares.length === 0) return;
-  const labels = [
-    ...new Set(shares.flatMap(({ build }) => (build === UNATTRIBUTED_BUILD ? [] : [build]))),
-    UNATTRIBUTED_BUILD,
-  ];
+  if (shares.length === 0 && listed.length < 2) return;
+  const named =
+    listed.length > 0
+      ? listed
+      : new Set(shares.flatMap(({ build }) => (build === UNATTRIBUTED_BUILD ? [] : [build])));
+  const labels = [...named, UNATTRIBUTED_BUILD].map(unescaped);
   if (labels.length < 3) {
     throw new TimingError("Timing table: per-build rows need at least two server builds.");
   }
   const wholes = rows.filter((row) => !isBuildShare(row.build));
   const seen = new Set<string>();
   for (const whole of wholes) {
-    const title = format.steps[whole.step]?.title ?? "Timing table";
+    const { title, target } = format.steps[whole.step] ?? { title: "Timing table", target: 0 };
     const key = rowKey({ ...whole, build: "" });
     if (seen.has(key)) {
       throw new TimingError(`${title}: two ${whole.part} rows split by build.`);
@@ -350,7 +368,7 @@ function validateBuildShares(rows: readonly CheckedRow[], format: RecordFormat):
     );
     if (
       own.length !== labels.length ||
-      labels.some((label) => !own.some((row) => row.build === label))
+      labels.some((label) => !own.some((row) => unescaped(row.build) === label))
     ) {
       throw new TimingError(
         `${title}: the ${whole.part} row for ${cohort} needs one per-build row for each server build and one unattributed row.`
@@ -370,13 +388,23 @@ function validateBuildShares(rows: readonly CheckedRow[], format: RecordFormat):
         `${title}: the per-build ${whole.part} rows for ${cohort} do not add up to their row.`
       );
     }
+    const slow = own.filter(({ p90 }) => p90 !== undefined && figureRank(p90) > target);
+    if (slow.length > 0 && !namesReviewedCause(whole.cause)) {
+      throw new TimingError(
+        `${title}: the p90 of ${slow.map(({ build }) => build).join("; ")} exceeds ${target} ms, and its ${whole.part} row for ${cohort} names no reviewed cause and evidence link.`
+      );
+    }
   }
   if (shares.length !== wholes.length * labels.length) {
     throw new TimingError("Timing table: a per-build row splits no row.");
   }
 }
 
-export function validateRows(rows: readonly CheckedRow[], format = CURRENT): void {
+export function validateRows(
+  rows: readonly CheckedRow[],
+  format = CURRENT,
+  listed: readonly string[] = []
+): void {
   const keys = new Set<string>();
   const splitBuilds = new Set<string>();
   const steps = Object.entries(format.steps);
@@ -454,16 +482,16 @@ export function validateRows(rows: readonly CheckedRow[], format = CURRENT): voi
           );
       }
     }
-    if (p90 !== undefined && figureRank(p90) > target) {
-      const cause = /^(\S.*?) \[Reviewed evidence\]\((?:<([^<>\s]+)>|([^<>\s]+))\)$/.exec(
-        row.cause ?? ""
+    // A per-build row splits a row that names the step's cause, so it names none of its own.
+    if (
+      p90 !== undefined &&
+      figureRank(p90) > target &&
+      !isBuildShare(row.build) &&
+      !namesReviewedCause(row.cause)
+    ) {
+      throw new TimingError(
+        `${name}: p90 exceeds ${target} ms without a reviewed cause and evidence link.`
       );
-      const url = cause?.[2] ?? cause?.[3];
-      if (!cause?.[1] || !url || !validCause(cause[1], url)) {
-        throw new TimingError(
-          `${name}: p90 exceeds ${target} ms without a reviewed cause and evidence link.`
-        );
-      }
     }
   }
   for (const [step, { title }] of steps) {
@@ -515,7 +543,7 @@ export function validateRows(rows: readonly CheckedRow[], format = CURRENT): voi
       );
     }
   }
-  validateBuildShares(rows, format);
+  validateBuildShares(rows, format, listed);
 }
 
 const FORMAT_PREFIX = "Timing report format:";
@@ -523,6 +551,8 @@ const FORMAT = `${FORMAT_PREFIX} 5.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";
+// The deployment list that a post-roll record's prelude gives, one line for each server build.
+const DEPLOYMENT_LINE = /^- Server build ([0-9a-f]{40}), browser asset ([^\s:]+): /;
 
 export function renderReport(
   summary: Summary,
@@ -594,6 +624,10 @@ export function checkRecord(markdown: string): void {
   if (markers.length > 1 || (markers.length === 1 && version === undefined) || !format) {
     throw new TimingError("Unsupported timing report format.");
   }
+  const listed = prelude.flatMap((line) => {
+    const deployment = DEPLOYMENT_LINE.exec(line.trim());
+    return deployment === null ? [] : [`Server ${deployment[1]}, asset ${deployment[2]}`];
+  });
   const rows: CheckedRow[] = [];
   for (let i = header + 2; lines[i]?.trimStart().startsWith("|"); ++i) {
     const cells =
@@ -653,5 +687,5 @@ export function checkRecord(markdown: string): void {
       cause: cause === DASH ? undefined : cause,
     });
   }
-  validateRows(rows, format);
+  validateRows(rows, format, listed);
 }

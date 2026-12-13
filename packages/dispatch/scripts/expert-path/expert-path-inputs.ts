@@ -640,7 +640,6 @@ export function projectLoad(raw: unknown): { host: string; at: number } {
 export interface RumScope {
   application: string;
   environment: string;
-  // The exact browser assets of the selected deployments.
   builds: readonly string[];
   site: string;
 }

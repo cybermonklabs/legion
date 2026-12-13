@@ -6,7 +6,7 @@ import {
   collectSend,
   matchDeliveryRequests,
 } from "./expert-path-delivery";
-import { DAY, fail, inWindow, stamp, TimingError, timestamp } from "./expert-path-inputs";
+import { DAY, fail, inWindow, type RequestRow, stamp, TimingError } from "./expert-path-inputs";
 import {
   collectNamedPresses,
   collectRequestParts,
@@ -18,7 +18,6 @@ import {
   COHORTS,
   type Cohort,
   type Collect,
-  deploymentSpan,
   figureRank,
   type HasPart,
   holdsBoundRuns,
@@ -31,7 +30,6 @@ import {
   type ReportRow,
   type RequestDelivery,
   rowKey,
-  rowServer,
   type Sample,
   type Selection,
   STEP_IDS,
@@ -76,35 +74,27 @@ function missingStep(step: Step, withRum: boolean): string {
     : "No historical browser clock for the press, request or visible result. Named RUM actions add these measurements";
 }
 
-// A line from a pod whose build the deployment file does not give, or from outside its build's
-// serving span, counts for no build. Inside the selected window it refuses the record, since
-// the deployments given do not describe what served then.
-function admitted<T extends { pod: string | undefined }>(
-  rows: Iterable<T>,
-  at: (row: T) => number,
-  line: string,
-  input: Inputs,
-  selection: Selection
-): T[] {
-  const kept: T[] = [];
-  for (const row of rows) {
-    const server = rowServer(selection, row);
-    const deployment = selection.deployments.find((given) => given.server === server);
-    const time = at(row);
+// The serving spans prove coverage, not a line's build: requests draining at the boundary can
+// finish outside them. A request from a pod whose build is missing refuses the record inside
+// the selected window and is left out outside it. Single-deployment flags give no pod map.
+function admittedRequests(input: Inputs, { deployments, podBuilds }: Selection): RequestRow[] {
+  const kept: RequestRow[] = [];
+  for (const row of input.requests) {
+    const { pod, at } = row;
+    const server = pod === undefined ? undefined : podBuilds?.get(pod);
     if (
-      server === undefined ||
-      (deployment !== undefined &&
-        time >= deployment.since &&
-        (deployment.until === undefined || time < deployment.until))
+      pod === undefined ||
+      podBuilds === undefined ||
+      deployments.some((given) => given.server === server)
     ) {
       kept.push(row);
       continue;
     }
-    if (!inWindow(time, input.window)) continue;
+    if (!inWindow(at, input.window)) continue;
     fail(
-      deployment === undefined
-        ? `${line} at ${stamp(time)} came from pod ${row.pod}, which ran server build ${server}. The deployment file gives no deployment of that build.`
-        : `${line} at ${stamp(time)} came from pod ${row.pod} of server build ${server}, outside that build's serving span, ${deploymentSpan(deployment)}.`
+      server === undefined
+        ? `A request at ${stamp(at)} came from pod ${pod}, which the deployment file's podBuilds does not name. Add that pod's server build from production's metadata.`
+        : `A request at ${stamp(at)} came from pod ${pod}, which ran server build ${server}. The deployment file gives no deployment of that build.`
     );
   }
   return kept;
@@ -195,7 +185,8 @@ function rankedRow(
 }
 
 // With several deployments, each row is followed by its share of each build, and by the share
-// whose build cannot be read: those rows split the row's samples, in its window.
+// whose build cannot be read: those rows split the row's samples, in its window. A step's cause
+// is named once, on the row they split, also where only one build's share is over its target.
 function buildShares(selection: Selection | undefined): BuildShare[] {
   if (selection === undefined || selection.deployments.length < 2) return [];
   return [
@@ -212,35 +203,29 @@ function buildShares(selection: Selection | undefined): BuildShare[] {
   ];
 }
 
+function ranked({ row, p90Sample }: { row: ReportRow; p90Sample?: Sample }): ReportRow {
+  if (p90Sample !== undefined) {
+    const { evidence } = p90Sample;
+    row.rankedSample = (Array.isArray(evidence) ? evidence : [evidence]).map(({ id, url }) => ({
+      id,
+      url: url?.(),
+    }));
+  }
+  return row;
+}
+
+function slow(row: ReportRow): boolean {
+  return row.p90 !== undefined && figureRank(row.p90) > STEPS[row.step].target;
+}
+
 function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRow[] {
   const reviewed = new Map(input.reviewed?.map((cause) => [cause.row, cause]));
   const withRum = input.selection !== undefined;
   const shares = buildShares(input.selection);
   const missingCauses: string[] = [];
   const rows: ReportRow[] = [];
-  const add = ({ row, p90Sample }: { row: ReportRow; p90Sample?: Sample }) => {
-    rows.push(row);
-    if (p90Sample === undefined) return;
-    const { evidence } = p90Sample;
-    const ranked = (Array.isArray(evidence) ? evidence : [evidence]).map(({ id, url }) => ({
-      id,
-      url: url?.(),
-    }));
-    row.rankedSample = ranked;
-    const { title, target } = STEPS[row.step];
-    if (row.p90 === undefined || figureRank(row.p90) <= target) return;
-    const cause = reviewed.get(rowKey(row));
-    const sample = ranked.map((ref) => ref.id).join(",");
-    const linkedCause = cause?.sample === sample ? formatReviewedCause(cause) : undefined;
-    if (linkedCause !== undefined) {
-      row.cause = linkedCause;
-    } else {
-      missingCauses.push(
-        `${title}: p90 exceeds ${target} ms without a reviewed cause for ${rowKey(row)}. Ranked sample: ${sample}. ${ranked.flatMap((ref) => ref.url ?? []).join(" ")}`.trim()
-      );
-    }
-  };
   for (const step of STEP_IDS) {
+    const { title, target } = STEPS[step];
     const series = [...groups.values()].filter((group) => group.step === step);
     const end = stepWindowEnd(
       series.find((group) => group.part === PRIMARY),
@@ -250,11 +235,37 @@ function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRo
       for (const cohort of COHORTS) {
         const { sorted, window } = windowSamples(group, cohort, input, end);
         const base = { step, part: group.part, cohort, window };
-        add(rankedRow({ ...base, build: group.build, source: group.source }, sorted, withRum));
-        for (const { label, server, source } of shares) {
-          const own = sorted.filter((sample) => sample.server === server);
-          add(rankedRow({ ...base, build: label, source }, own, withRum));
+        const row = ranked(
+          rankedRow({ ...base, build: group.build, source: group.source }, sorted, withRum)
+        );
+        const split = shares.map(({ label, server, source }) =>
+          ranked(
+            rankedRow(
+              { ...base, build: label, source },
+              sorted.filter((sample) => sample.server === server),
+              withRum
+            )
+          )
+        );
+        rows.push(row, ...split);
+        const slowShares = split.filter(slow);
+        if (row.rankedSample === undefined || (!slow(row) && slowShares.length === 0)) continue;
+        const cause = reviewed.get(rowKey(row));
+        const sample = row.rankedSample.map((ref) => ref.id).join(",");
+        const linkedCause = cause?.sample === sample ? formatReviewedCause(cause) : undefined;
+        if (linkedCause !== undefined) {
+          row.cause = linkedCause;
+          continue;
         }
+        const over = slow(row)
+          ? `p90 exceeds ${target} ms`
+          : `the p90 of ${slowShares.map(({ build }) => build).join("; ")} exceeds ${target} ms`;
+        const links = [row, ...slowShares].flatMap(({ rankedSample = [] }) =>
+          rankedSample.flatMap((ref) => ref.url ?? [])
+        );
+        missingCauses.push(
+          `${title}: ${over} without a reviewed cause for ${rowKey(row)}. Ranked sample: ${sample}. ${links.join(" ")}`.trim()
+        );
       }
     }
   }
@@ -269,19 +280,7 @@ function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRo
 export function makeReport(input: Inputs, requestDeliveries?: readonly RequestDelivery[]): Summary {
   const { selection } = input;
   const scoped: Inputs =
-    selection === undefined
-      ? input
-      : {
-          ...input,
-          requests: admitted(input.requests, (row) => row.at, "A request", input, selection),
-          listeners: admitted(
-            input.listeners,
-            (row) => timestamp(row.completedAt) ?? Number.NaN,
-            "A listener Send",
-            input,
-            selection
-          ),
-        };
+    selection === undefined ? input : { ...input, requests: admittedRequests(input, selection) };
   const assets =
     selection === undefined
       ? undefined

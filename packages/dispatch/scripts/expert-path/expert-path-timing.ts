@@ -23,6 +23,7 @@ import {
   type Deployment,
   deploymentSpan,
   HISTORICAL_MODE,
+  type ListenerImage,
   MINIMUM,
   type Selection,
   UNATTRIBUTED_BUILD,
@@ -93,8 +94,18 @@ const singleDeploymentFlags = [
   "fleet-until",
   "release-proof",
 ] as const;
-const manifestFields = ["deployments", "podBuilds", "rumEvidence"];
-const deploymentFields = ["server", "browser", "since", "until", "recordedAt", "proof"];
+const manifestFields = ["deployments", "podBuilds", "listenerImages"];
+const deploymentFields = [
+  "server",
+  "browser",
+  "since",
+  "until",
+  "recordedAt",
+  "proof",
+  "rumEvidence",
+];
+const listenerImagePattern =
+  /^[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?\/[A-Za-z0-9._/-]+@sha256:[0-9a-f]{64}$/;
 const inputEnv: Partial<Record<Flag, string>> = {
   "logging-project": "LOGGING_PROJECT",
   "logging-location": "LOGGING_LOCATION",
@@ -110,7 +121,6 @@ function readDeployments(source: string): Selection {
   const manifest = record(parseJSON(source, "The deployment file"));
   const listed = manifest?.deployments;
   const pods = record(manifest?.podBuilds ?? {});
-  let rumEvidence: string | undefined;
   if (
     manifest === undefined ||
     Object.keys(manifest).some((key) => !manifestFields.includes(key)) ||
@@ -119,13 +129,8 @@ function readDeployments(source: string): Selection {
     pods === undefined
   ) {
     fail(
-      'The deployment file needs a "deployments" list, and may give a "podBuilds" object and a "rumEvidence" link.'
+      'The deployment file needs a "deployments" list, and may give a "podBuilds" object and a "listenerImages" list.'
     );
-  }
-  if (manifest.rumEvidence !== undefined) {
-    if (typeof manifest.rumEvidence !== "string" || !validEvidence(manifest.rumEvidence))
-      fail("Set rumEvidence in the deployment file to an HTTPS link.");
-    rumEvidence = manifest.rumEvidence;
   }
   const deployments = listed.map((item, i): Deployment => {
     const entry = record(item);
@@ -142,6 +147,9 @@ function readDeployments(source: string): Selection {
     if (until !== undefined && until <= since) fail(`${name} ends before it starts.`);
     if (typeof proof !== "string" || !validEvidence(proof))
       fail(`${name} needs proof as an HTTPS link to its release and serving evidence.`);
+    const rumEvidence = entry.rumEvidence;
+    if (typeof rumEvidence !== "string" || !validEvidence(rumEvidence))
+      fail(`${name} needs rumEvidence as an HTTPS link to its RUM-settings presence evidence.`);
     return {
       server:
         text(entry.server, commitPattern) ?? fail(`${name} needs server as a 40-digit commit.`),
@@ -152,11 +160,18 @@ function readDeployments(source: string): Selection {
       until,
       recordedAt: time("recordedAt"),
       proof,
+      rumEvidence,
     };
   });
+  const latest = Math.max(...deployments.map(({ since }) => since));
   const servers = new Set<string>();
-  for (const { server } of deployments) {
+  for (const { server, since, until } of deployments) {
     if (servers.has(server)) fail(`Give server build ${server} as one deployment, not two.`);
+    if (until === undefined && since < latest) {
+      fail(
+        `Server build ${server} started at ${stamp(since)} before another deployment. Give its until time; only the latest-starting deployment may omit until.`
+      );
+    }
     servers.add(server);
   }
   const podBuilds = new Map<string, string>();
@@ -166,10 +181,33 @@ function readDeployments(source: string): Selection {
       fail("Each podBuilds entry maps a Kubernetes pod name to a 40-digit server commit.");
     podBuilds.set(pod, build);
   }
-  return { deployments, podBuilds, rumEvidence };
+  const rawImages = manifest.listenerImages ?? [];
+  if (!Array.isArray(rawImages)) fail("Set listenerImages in the deployment file to a list.");
+  const listenerImages = rawImages.map((item, i): ListenerImage => {
+    const entry = record(item);
+    const name = `Listener image ${i + 1} of the deployment file`;
+    if (
+      entry === undefined ||
+      Object.keys(entry).some((key) => !["image", "commit", "proof"].includes(key))
+    )
+      fail(`${name} needs only image, commit and proof.`);
+    const image = text(entry.image, listenerImagePattern);
+    const commit = text(entry.commit, commitPattern);
+    const proof = entry.proof;
+    if (
+      image === undefined ||
+      commit === undefined ||
+      typeof proof !== "string" ||
+      !validEvidence(proof)
+    )
+      fail(
+        `${name} needs a sha256-pinned registry image, a 40-digit commit and an HTTPS proof link.`
+      );
+    return { image, commit, proof };
+  });
+  return { deployments, podBuilds, listenerImages };
 }
 
-// Every moment of the window falls inside a deployment, and every deployment serves in it.
 function checkCoverage({ deployments }: Selection, { from, to }: Window, now: number): void {
   let covered = from;
   for (const deployment of [...deployments].sort((a, b) => a.since - b.since)) {
@@ -189,29 +227,40 @@ function checkCoverage({ deployments }: Selection, { from, to }: Window, now: nu
 }
 
 function deploymentLines(
-  { deployments, rumEvidence }: Selection,
+  { deployments, listenerImages = [] }: Selection,
   merge: string,
   window: Window
 ): string[] {
   const now = Date.now();
   return [
-    `Each server build below contains merge ${merge}, as \`git merge-base --is-ancestor\` showed on the runner. Each deployment runs from its first serving process to its last one's shutdown, as production's metadata gives them.`,
-    rumEvidence === undefined
-      ? "The deployment file gives no evidence of which serving intervals had RUM's settings."
-      : `[Evidence of which serving intervals had RUM's settings](<${rumEvidence}>), which names each setting's presence and no value.`,
+    `Each server build below contains merge ${merge}, as \`git merge-base --is-ancestor\` showed on the runner. Each deployment runs from its first serving process to its last one's deregistration, as production's metadata gives them.`,
     "",
     ...deployments.map((deployment) => {
-      const { server, browser, since, until, recordedAt, proof } = deployment;
+      const { server, browser, since, until, recordedAt, proof, rumEvidence } = deployment;
       const recorded =
         recordedAt === undefined
           ? "Deploy record time unknown."
           : `Deploy recorded at ${stamp(recordedAt)}.`;
-      return `- Server build ${server}, browser asset ${md(browser)}: served from ${deploymentSpan(deployment)}; in the selected window from ${stamp(Math.max(since, window.from))} to ${stamp(Math.min(until ?? now, window.to))}. ${recorded} [Release and serving proof](<${proof}>).`;
+      const rum =
+        rumEvidence === undefined
+          ? "No evidence is given of whether its serving intervals had RUM's settings; this record cannot answer the production-day check."
+          : `[Evidence of whether its serving intervals had RUM's settings](<${rumEvidence}>), which names each setting's presence and no value.`;
+      return `- Server build ${server}, browser asset ${md(browser)}: served from ${deploymentSpan(deployment)}; in the selected window from ${stamp(Math.max(since, window.from))} to ${stamp(Math.min(until ?? now, window.to))}. ${recorded} [Release and serving proof](<${proof}>). ${rum}`;
     }),
+    ...(listenerImages.length === 0
+      ? []
+      : [
+          "",
+          `Listener image metadata is provenance only. Listener lines contribute times, never a listener build's attribution. Merge ${merge} changes no listener code.`,
+          ...listenerImages.map(
+            ({ image, commit, proof }) =>
+              `- Listener image ${md(image)}, commit ${commit}. [Listener provenance](<${proof}>).`
+          ),
+        ]),
     "",
     ...(deployments.length > 1
       ? [
-          `Each row is followed by its share for each server build, and by the share of events and lines whose build cannot be read (${UNATTRIBUTED_BUILD}). A RUM event counts for the deployment of its browser asset. A server or listener line counts for the build of the pod that wrote it, as the deployment file's pod map gives it. No row counts by its time alone.`,
+          `Each row is followed by its share for each server build, and by the share of events and lines whose build cannot be read (${UNATTRIBUTED_BUILD}). A RUM event counts for the deployment of its browser asset. A server line counts for the Dispatch build of the pod that wrote it, as the deployment file's pod map gives it. Delivery parts count for the Dispatch pod that served the Send; listener lines contribute times alone. No row counts by its time alone.`,
         ]
       : []),
   ];
@@ -326,9 +375,10 @@ async function args(
             until,
             recordedAt: undefined,
             proof,
+            rumEvidence: undefined,
           },
         ],
-        podBuilds: new Map(),
+        podBuilds: undefined,
       };
     }
     rum = {
@@ -400,7 +450,7 @@ async function run(argv: string[]): Promise<string> {
     `Request-log reading window: ${stamp(requestReadWindow.from)} to ${stamp(requestReadWindow.to)} (end exclusive).`,
     `Configured login: ${md(opts.login)}. The all-people cohort includes this login.`,
     `Issue A: ${opts.issues[0]}. Issue B: ${opts.issues[1]}.`,
-    "Real use only: a RUM event counts only from the selected RUM application, environment and assets, and names its signed-in login. A request line counts only with caller_kind user, or session for an accept. A delivery counts only from a Send a person made as themself (actor kind user, acting for no one) to one session directly, and from that session's first-attempt accept as its user turn. No field marks a probe account or a synthetic session, so these figures depend on there being none, as a person decided.",
+    `Real use only: ${opts.rum === undefined ? "" : "a RUM event counts only from the selected RUM application, environment and assets, and names its signed-in login; "}a request line counts only with caller_kind user, or session for an accept. A delivery counts only from a Send a person made as themself (actor kind user, acting for no one) to one session directly, and from that session's first-attempt accept as its user turn. No field marks a probe account or a synthetic session, so these figures depend on there being none, as a person decided.`,
     opts.rum === undefined
       ? HISTORICAL_MODE
       : `Post-roll mode. Exact browser assets: ${opts.rum.builds.map(md).join(", ")}. Each step's window starts at the first completed UTC day the deployments cover and grows by completed UTC day until the step's whole step holds ${MINIMUM} events of each cohort or the selected window ends. Every row of the step reads that window.`,

@@ -143,8 +143,9 @@ export interface Transcript {
 }
 
 /** One deployment of production's Dispatch: from its first serving process to its last one's
- *  shutdown, read from production's metadata, with the time `dispatch deploys` recorded when
- *  that is known. */
+ *  deregistration, read from production's metadata, with the time `dispatch deploys` recorded
+ *  when that is known, and the evidence of whether its serving intervals had RUM's settings.
+ *  The single-deployment flags give no such evidence. */
 export interface Deployment {
   server: string;
   browser: string;
@@ -152,14 +153,23 @@ export interface Deployment {
   until: number | undefined;
   recordedAt: number | undefined;
   proof: string;
+  rumEvidence: string | undefined;
+}
+
+/** An Envoy listener image that served the window. A record names it as provenance only: a
+ *  listener line gives times, and no row counts for a listener build. */
+export interface ListenerImage {
+  image: string;
+  commit: string;
+  proof: string;
 }
 
 /** The post-roll read's deployments, the server build of each pod that production's metadata
- *  names, and the link to the evidence of which serving intervals had RUM's settings. */
+ *  names, and the listener images that served. The single-deployment flags give no pod map. */
 export interface Selection {
   deployments: readonly Deployment[];
-  podBuilds: ReadonlyMap<string, string>;
-  rumEvidence?: string | undefined;
+  podBuilds: ReadonlyMap<string, string> | undefined;
+  listenerImages?: readonly ListenerImage[] | undefined;
 }
 
 export const UNATTRIBUTED_BUILD = "Unattributed server build";
@@ -186,19 +196,11 @@ export function markServer(selection: Selection | undefined, mark: Mark): string
   return named.length === 1 ? named[0]?.server : undefined;
 }
 
-/** A server or listener line counts for the server build of the pod that wrote it. */
 export function rowServer(
   selection: Selection | undefined,
   { pod }: Pick<RequestRow, "pod">
 ): string | undefined {
-  return pod === undefined ? undefined : selection?.podBuilds.get(pod);
-}
-
-/** A sample read from several lines and events counts for a build only when each of them
- *  names that build. */
-export function agreeingServer(...servers: (string | undefined)[]): string | undefined {
-  const [first] = servers;
-  return first !== undefined && servers.every((server) => server === first) ? first : undefined;
+  return pod === undefined ? undefined : selection?.podBuilds?.get(pod);
 }
 
 export interface Inputs {
@@ -206,7 +208,6 @@ export interface Inputs {
   requestWindow?: Window;
   login: string;
   issues: readonly [string, string];
-  // A post-roll read's deployments; a historical read has none.
   selection?: Selection | undefined;
   // Collectors may scan requests more than once.
   requests: Iterable<RequestRow>;

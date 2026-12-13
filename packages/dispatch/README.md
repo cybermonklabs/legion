@@ -572,7 +572,8 @@ If the page has no RUM configuration, correct the settings and restart the Dispa
 
 A post-roll read covers one or more deployments of production's Dispatch, which a deployment file gives.
 Each deployment names its server build, its exact browser asset and when it served.
-`since` is the start of its first serving process and `until` the shutdown of its last one, both read from production's metadata.
+`since` is the start of its first serving process and `until` the last process's deregistration (`dispatch: deregistered this server process`), both read from production's metadata.
+The process drains requests before deregistering, so its `dispatch: shutting down` time is not the end of its span.
 The time `dispatch deploys` recorded is not that span; give it as `recordedAt` where it is known, and the record prints it beside the span, or says it is unknown.
 Deployments may overlap during a rollout, but every moment of the selected window must fall inside one of them.
 The reader refuses a gap, naming the time it leaves uncovered, and refuses a deployment that serves no moment of the window.
@@ -580,8 +581,8 @@ It checks with `git merge-base --is-ancestor` that each server build contains `-
 Set `DISPATCH_RUM_SITE`, `DISPATCH_RUM_APPLICATION_ID` and `DISPATCH_RUM_ENV` to the deployment settings.
 
 This deployment file reads UTC day 2026-12-12, during which a rollout replaced one build with another.
-Production recorded the deploy of `6cece6d2` at 01:58:02Z, but the processes of both builds served from 02:00:59Z until the last `abc7d87c` process shut down at 02:06:35Z.
-Replace each placeholder with the pod names, proof links and evidence link of the deployment you read:
+Production recorded the deploy of `6cece6d2` at 01:58:02Z, but the processes of both builds served from 02:00:59Z until the last `abc7d87c` process deregistered at 02:06:36.092Z.
+Replace each placeholder with the pod names, proof links and evidence links of the deployment you read:
 
 ```json
 {
@@ -590,29 +591,33 @@ Replace each placeholder with the pod names, proof links and evidence link of th
       "server": "abc7d87cc9895afeb52951022a883f3075caaa26",
       "browser": "/assets/index-Z-Xiwe_1.js",
       "since": "2026-12-11T11:32:40.565Z",
-      "until": "2026-12-12T02:06:35.222Z",
+      "until": "2026-12-12T02:06:36.092Z",
       "recordedAt": "2026-12-11T11:31:30Z",
-      "proof": "https://dispatch.internal.example/<release and serving proof of abc7d87c>"
+      "proof": "https://dispatch.internal.example/<release and serving proof of abc7d87c>",
+      "rumEvidence": "https://dispatch.internal.example/<RUM settings evidence for abc7d87c>"
     },
     {
       "server": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
       "browser": "/assets/index-DokxzH2V.js",
       "since": "2026-12-12T02:00:59.058Z",
       "recordedAt": "2026-12-12T01:58:02Z",
-      "proof": "https://dispatch.internal.example/<release and serving proof of 6cece6d2>"
+      "proof": "https://dispatch.internal.example/<release and serving proof of 6cece6d2>",
+      "rumEvidence": "https://dispatch.internal.example/<RUM settings evidence for 6cece6d2>"
     }
   ],
   "podBuilds": {
     "dispatch-<replicaset>-<pod>": "abc7d87cc9895afeb52951022a883f3075caaa26",
     "dispatch-<other replicaset>-<pod>": "6cece6d2631cdcae657df24b08c873a9acc6e08d"
-  },
-  "rumEvidence": "https://dispatch.internal.example/<RUM settings evidence>"
+  }
 }
 ```
 
-A deployment that still serves gives no `until`.
-`podBuilds` maps each serving pod's name, `resource.labels.pod_name` in Cloud Logging, to the commit its NATS identity line names (`msg="envoy nats connected"` with `name="dispatch legion@<commit>"`).
-`rumEvidence`, which the file may leave out, links the evidence of which serving intervals had RUM's settings, from the merge's first serving process through the first day read; it names each setting's presence and never its value.
+A deployment that still serves gives no `until`, and only the latest-starting deployment may omit it.
+`podBuilds` maps each serving Dispatch pod's name, `resource.labels.pod_name` in Cloud Logging, to the commit its NATS identity line names (`msg="envoy nats connected"` with `name="dispatch legion@<commit>"`).
+Each deployment must give `rumEvidence`, an HTTPS link to the evidence of whether its serving intervals had RUM's settings, from the merge's first serving process through the first day read; it names each setting's presence and never its value.
+The file may also give `listenerImages`, a list of objects with `image`, `commit` and `proof`.
+Each `image` is a registry reference pinned by `@sha256:<64 hex digits>`, such as `ghcr.io/example/envoy@sha256:<digest>`, `commit` is its 40-digit commit, and `proof` an HTTPS link.
+The record names these listener images as provenance only: listener lines contribute times, never a listener build's attribution, and the telemetry merge changes no listener code.
 Run after the last day of the window ends:
 
 ```bash
@@ -623,7 +628,8 @@ agent-secrets --ttl 900s --reason "Read Dispatch RUM timings for $TRACKING_ISSUE
   --dispatch-url "$DISPATCH_HTTPS_ORIGIN" --tq >"$RECORD"
 ```
 
-One deployment can still be given with `--browser-build`, `--server-build`, `--fleet-since`, `--release-proof` and, when another build replaced it, `--fleet-until`; it reads as a deployment file of that one deployment does.
+One deployment can still be given with `--browser-build`, `--server-build`, `--fleet-since`, `--release-proof` and, when another build replaced it, `--fleet-until`.
+These flags give no pod map and no RUM-settings evidence, so the record counts server lines as unattributed and says it cannot answer the production-day check.
 
 The window starts at the first completed UTC day the deployments cover.
 Each step's window grows one completed UTC day at a time, up to seven, until the step's whole step holds 20 events of each cohort.
@@ -632,19 +638,26 @@ A row with fewer than 20 events gives its count only.
 
 Each row counts for the build that wrote it, never by time alone.
 A RUM event counts for the deployment of its browser asset.
-A request or listener line counts for the build of the pod that wrote it, as `podBuilds` gives it.
-A line with no pod, such as a plain slog line, a line from a pod that `podBuilds` does not name, and a RUM event whose asset two deployments name count in the whole row and as unattributed.
-The listener's pods log no commit, so their lines count as unattributed unless metadata names their build.
-A line from a pod of a build the file does not give, or from outside its build's span, refuses the record when it falls in the window, naming the pod, the build and the time.
-Outside the window, in the extra seconds the reader reads to join a press or an accept, such a line counts for no build.
+A request line counts for the Dispatch build of the pod that wrote it, as `podBuilds` gives it.
+A line from a given build's pod counts for it even outside its serving span: spans prove coverage only, and pod identity proves attribution.
+A request line naming no pod, such as a plain slog line, and a RUM event whose asset two deployments name count in the whole row and as unattributed.
+A request inside the window from a pod that `podBuilds` does not name refuses the record, naming the pod and the time and asking for its build from production's metadata.
+A request from a pod mapped to a build the file does not give also refuses the record inside the window, naming the pod, the build and the time.
+Outside the window, in the extra seconds the reader reads to join a press or an accept, such a request is left out.
+All five delivery-log parts and the Send estimate's whole and server parts count for the Dispatch pod that served the Send, even when the accept runs on another given build or an old browser asset sent it.
+The accept's build is still checked independently.
+The browser-only press-to-request part counts for its browser asset.
+Listener lines contribute times alone: they are never refused or attributed by their listener build.
 
 With two or more deployments, each row is followed by one row for each server build (`Server <commit>, asset <asset>`) and one `Unattributed server build` row.
 They split that row's events in its window, so their counts add up to its count.
 A build's row gives figures only from 20 events of its cohort in that build.
-A per-build row whose p90 exceeds its target needs a reviewed cause of its own, as any row does.
+Per-build rows need no reviewed cause of their own; the row they split carries the step's cause.
+If one build alone is over target, that row's cause says which build and why, even when the row's own p90 is under target.
+Its ranked sample remains its own p90, not the slow build's sample.
 
 Every count is of real use.
-A RUM event counts only from the selected RUM application, environment and assets, and names the login it signed in with.
+In a post-roll record, a RUM event counts only from the selected RUM application, environment and assets, and names the login it signed in with; a historical record reads no RUM and states the request and delivery rules alone.
 A request line counts only with `caller_kind=user`, or `session` for an accept.
 A delivery counts only from a Send that a person made as themself (actor kind `user`, acting for no one) to one session directly, and from that session's first-attempt accept as its user turn.
 No field marks a probe account or a synthetic session, so the figures depend on there being none, as a person decided.
@@ -914,11 +927,12 @@ dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
 ```
 
 `--check-record` validates timing report format 5 for both historical and post-roll reports, and each format a published record holds.
-Format 4 has no per-build rows.
+Format 4 records hold no per-build rows.
 Format 3 has one answer row and one comment row for both issues, `Issue answer ask` and `Issue post comment`.
 A record with no format line is the first record: it has no press server parts and no delivery split, and times `Inbox Filter`, `Issue A Details`, `Issue B Details` and `Agent live Help`.
 Each record must hold every row its own format requires.
-In format 5, the per-build rows of each row must name every server build the record names and the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's.
+In format 5, when the prelude lists two or more `- Server build <commit>, browser asset <asset>` deployments, every row must be followed by per-build rows labelled exactly by those builds and assets plus the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's; a record with its per-build rows removed fails.
+A row whose per-build row has a p90 over target must name a reviewed cause, even when its own p90 is under target; the per-build rows name none.
 It reads an `over 15 s` figure, an `at least <n> ms` median and the count of runs over the bound,
 and a row without that count counts none, so a record written before the bound marks still validates.
 It refuses a figure whose kind disagrees with that count, with the runs over the bound ranked on top:

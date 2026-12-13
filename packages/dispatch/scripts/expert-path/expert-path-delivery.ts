@@ -12,7 +12,6 @@ import {
   type Window,
 } from "./expert-path-inputs";
 import {
-  agreeingServer,
   BUILD_UNKNOWN,
   type ByCohort,
   byCohort,
@@ -260,8 +259,9 @@ export function collectDeliveryLogs(
   }
   for (const { send, accept, at } of pairs) {
     const build = whole ?? send.build ?? BUILD_UNKNOWN;
-    // The Send and accept lines count for one build only when the pods of both ran it.
-    const server = agreeingServer(rowServer(selection, send), rowServer(selection, accept));
+    // The pair's window and cohort start at the Send, so the Dispatch pod that served it names
+    // the build; the accept's and the listener's lines give times.
+    const server = rowServer(selection, send);
     const counts =
       send.caller === input.login ? [coverage.all, coverage.configured] : [coverage.all];
     const { acceptTiming } = accept;
@@ -304,7 +304,7 @@ export function collectDeliveryLogs(
           {
             ...sample,
             ms,
-            server: ref === undefined ? server : agreeingServer(server, rowServer(selection, ref)),
+            server,
             evidence: ref === undefined ? evidence : [...evidence, input.sources.listener(ref)],
           },
           requestWindow
@@ -475,10 +475,11 @@ function collectSendEstimate(
     input.sources.transcript(turn),
   ];
   const build = selectionLabel(selection);
-  const browser = markServer(selection, mark);
+  // An old browser asset can reach a new server, so the parts the Send request served count
+  // for that request's Dispatch build, and only the browser's own part for its asset.
   const handler = rowServer(selection, request);
   const sample = { at: start, login: mark.login, evidence };
-  const joined = { ...sample, server: agreeingServer(browser, handler) };
+  const joined = { ...sample, server: handler };
   collect(
     "delivery",
     PRIMARY,
@@ -488,7 +489,7 @@ function collectSendEstimate(
   );
   collect("delivery", SEND_PARTS.pressToRequest, build, `RUM ${TIMING_MARK.send}`, {
     ...sample,
-    server: browser,
+    server: markServer(selection, mark),
     ms: mark.elapsed,
   });
   collect("delivery", SEND_PARTS.handler, build, "Request log: handler elapsed milliseconds", {
