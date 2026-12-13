@@ -25,11 +25,13 @@ type page[T any] struct {
 	Offset int `json:"offset"`
 }
 
-// logPage is one page of a list whose total is null (R5 of dispatch://INFRA-4071/spec):
+// logPage is one page of a list whose total can be null (R5 of dispatch://INFRA-4071/spec):
 // the global event log, GET /api/v2/events, which a log read forward by id would count whole on
-// every page, about ten times the page for a reader near the oldest event, and the caller's
+// every page, about ten times the page for a reader near the oldest event; the caller's
 // dismissed threads, GET /api/v2/me/threads?state=dismissed, every thread they have ever
-// dismissed (listMyThreadsV2), whose other states answer their exact total in it.
+// dismissed (listMyThreadsV2), whose other states answer their exact total in it; and an issue's
+// or a document's event log, whose total is exact for a reader who sees every project and null
+// for any other, whose page leaves out events a count of the rows would count (readOwnerEventsV2).
 type logPage[T any] struct {
 	Items  []T  `json:"items"`
 	Total  *int `json:"total"`

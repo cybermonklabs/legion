@@ -39,13 +39,9 @@ export async function uploadKindOf(
   return sniffPictureType(await head(path)) === undefined ? "file" : "image";
 }
 
-/** The slugs of the documents an issue holds beside its spec: its plan, its Verification document
- *  and its decisions document (`model.RoleDocumentSlugs`, packages/envoy/internal/dispatch/model). */
-const ISSUE_ROLE_DOCUMENT_SLUGS: ReadonlySet<string> = new Set([
-  "plan-md",
-  "verification-md",
-  "decisions-md",
-]);
+/** The slugs of the documents an issue holds beside its spec: its plan and its Verification
+ *  document (`model.RoleDocumentSlugs`, packages/envoy/internal/dispatch/model). */
+const ISSUE_ROLE_DOCUMENT_SLUGS: ReadonlySet<string> = new Set(["plan-md", "verification-md"]);
 
 /** Whether Dispatch takes an upload of kind `upload` under `held`'s name as `held`'s next version
  *  although the two kinds differ: a Markdown upload over an issue's artifact at a role document's
@@ -70,7 +66,7 @@ function convertsRoleArtifactToDocument(held: Artifact, upload: Artifact["kind"]
  *  dispatch doc-edit changes no file, so the rule does not name it. */
 function roleDocumentConversionRule(held: Artifact): string {
   const what = held.kind === "image" ? "picture" : "file";
-  return `An upload under the name of a ${what} the owner already holds is refused. This one is Markdown, and the ${what}'s slug, ${held.slug}, is that of one of the documents an issue holds beside its spec (its plan, Verification document or decisions document), so Dispatch takes the upload as the ${what}'s next version and makes the ${what} that document, over the bytes it holds. To write that version, send the upload again with force (--force) alone: no document stands under the name yet, so Dispatch refuses a token on this upload 409 PRECONDITION_FAILED.`;
+  return `An upload under the name of a ${what} the owner already holds is refused. This one is Markdown, and the ${what}'s slug, ${held.slug}, is that of one of the documents an issue holds beside its spec (its plan or Verification document), so Dispatch takes the upload as the ${what}'s next version and makes the ${what} that document, over the bytes it holds. To write that version, send the upload again with force (--force) alone: no document stands under the name yet, so Dispatch refuses a token on this upload 409 PRECONDITION_FAILED.`;
 }
 
 /** The refusal of an upload under a name its owner already holds: the artifact found, its kind,

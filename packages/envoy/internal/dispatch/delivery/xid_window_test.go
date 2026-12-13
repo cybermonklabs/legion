@@ -27,6 +27,8 @@ import (
 // (listUnrecordedShipped), and the issue's owner lock, which the append would otherwise be the
 // first to take and which is advisory (store.LockOwner).
 func TestXidWindowDeployedEventRecorded(t *testing.T) {
+	// Not parallel: the xid rig measures only in a test that runs alone in the process
+	// (XidTracer.Measure fails in a parallel test).
 	pool, ctx := deliveryTestPool(t)
 	tracer := storetest.NewXidTracer()
 	traced := storetest.Traced(t, pool, tracer, nil)
@@ -35,6 +37,7 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	seedMergedPullRequest(t, ctx, traced, "acme/widgets", 601, merged, deployedIssue)
 	seedDeployRun(t, ctx, traced, 910, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
+	attributeLinearHistory(t, ctx, traced, "acme/widgets", settings.Production())
 	broker := events.NewBroker()
 
 	var written int
@@ -60,6 +63,8 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 // issue.pull_request_attribution_changed to both issues and unparks the pull request's
 // owed link read (unparkLinkedRead). The COMMIT ends the window.
 func TestXidWindowAttributionMoveRecorded(t *testing.T) {
+	// Not parallel: the xid rig measures only in a test that runs alone in the process
+	// (XidTracer.Measure fails in a parallel test).
 	pool, ctx := deliveryTestPool(t)
 	tracer := storetest.NewXidTracer()
 	traced := storetest.Traced(t, pool, tracer, nil)

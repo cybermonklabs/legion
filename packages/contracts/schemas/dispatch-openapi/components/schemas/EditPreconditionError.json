@@ -1,0 +1,35 @@
+{
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "current": {
+      "$ref": "#/components/schemas/EditPreconditionCurrent"
+    },
+    "error": {
+      "type": "string"
+    },
+    "mismatches": {
+      "items": {
+        "$ref": "#/components/schemas/EditPreconditionMismatch"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "unguarded_blocks": {
+      "items": {
+        "$ref": "#/components/schemas/EditBlockPrecondition"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "code",
+    "current",
+    "error",
+    "mismatches"
+  ],
+  "type": "object"
+}

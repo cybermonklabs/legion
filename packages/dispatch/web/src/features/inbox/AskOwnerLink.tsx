@@ -69,21 +69,31 @@ function StripTitle({
 export function AskOwnerLink({
   askId,
   className = "",
+  elementTiming,
   fitStrip = false,
   inboxOwner = false,
   owner,
+  sizedByKey = false,
 }: {
   askId?: string;
   /** Flex sizing from the host's line, e.g. `grow`. */
   className?: string;
+  /** The Element Timing name of the owner's text. Chromium names the box that holds a text in
+   *  its paint entry. An issue's key is a flex item at every width, of the link or of the strip's
+   *  line inside it. A document's name is held by the link where the link is a block, and by its
+   *  `TruncatedText` where `styles.css` makes the link `inline-flex`, so both carry the name. */
+  elementTiming?: string | undefined;
   /** The phone strip's form: the key may end in an ellipsis, and the link carries a title. */
   fitStrip?: boolean;
   /** Marks the link an Inbox row's `o` binding follows; a group header's link is never one. */
   inboxOwner?: boolean;
   owner: OpenAskOwner;
+  /** In a wrapping line, only the issue key counts toward the link's preferred width. */
+  sizedByKey?: boolean;
 }): ReactNode {
   const marker = inboxOwner ? "" : undefined;
   const minWidth = fitStrip ? stripTitleWidth : "min-w-0";
+  const timing = { elementtiming: elementTiming };
   const issue = owner.issue;
   if (issue !== undefined) {
     const { key, title } = issue;
@@ -99,13 +109,17 @@ export function AskOwnerLink({
       >
         {fitStrip ? (
           <span className={`${stripTextLine} min-w-0 grow gap-x-2`}>
-            <span className="max-w-full shrink-0 truncate font-semibold">{key}</span>
+            <span className="max-w-full shrink-0 truncate font-semibold" {...timing}>
+              {key}
+            </span>
             {title === "" ? null : <StripText>{title}</StripText>}
           </span>
         ) : (
           <>
-            <span className="shrink-0 font-semibold">{key}</span>
-            <TruncatedText>{title}</TruncatedText>
+            <span className="shrink-0 font-semibold" {...timing}>
+              {key}
+            </span>
+            <TruncatedText className={sizedByKey ? "w-0 grow" : ""}>{title}</TruncatedText>
           </>
         )}
       </Link>
@@ -122,7 +136,7 @@ export function AskOwnerLink({
   const label = `${project} · ${name}`;
   const link = (
     <Link
-      className={`${minWidth} truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className}`}
+      className={`${minWidth}${!fitStrip && sizedByKey ? " w-0" : ""} truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className}`}
       data-inbox-owner={marker}
       title={fitStrip ? label : undefined}
       to={buildProjectPath({
@@ -132,8 +146,9 @@ export function AskOwnerLink({
         slug,
       })}
       {...referenceTriggerProps({ kind: "document", project, slug })}
+      {...timing}
     >
-      <TruncatedText>{label}</TruncatedText>
+      <TruncatedText elementTiming={elementTiming}>{label}</TruncatedText>
     </Link>
   );
   return fitStrip ? <StripTitle floor={stripPrefix(label)}>{link}</StripTitle> : link;
@@ -144,12 +159,17 @@ export function AskOwnerLink({
  *  Only the phone strip sets `fitStrip` so the owner fits beside the mark. */
 export function InboxOwnerLink({
   ask,
+  elementTiming,
   fitStrip,
   rowOwner,
+  sizedByKey = false,
 }: {
   ask: InboxRow;
+  /** The Element Timing name of the owner's text (`AskOwnerLink`). */
+  elementTiming?: string | undefined;
   fitStrip?: boolean;
   rowOwner: boolean;
+  sizedByKey?: boolean;
 }): ReactNode {
   const key = askIssueKey(ask);
   const owner: OpenAskOwner | null =
@@ -162,21 +182,29 @@ export function InboxOwnerLink({
     const label = "Document ask";
     return fitStrip ? (
       <StripTitle floor={stripPrefix(label)} weight="font-normal">
-        <TruncatedText className={`${stripTitleWidth} text-sm ${textMutedOnCanvas}`} title={label}>
+        <TruncatedText
+          className={`${stripTitleWidth} text-sm ${textMutedOnCanvas}`}
+          elementTiming={elementTiming}
+          title={label}
+        >
           {label}
         </TruncatedText>
       </StripTitle>
     ) : (
-      <p className={`truncate text-sm ${textMutedOnCanvas}`}>{label}</p>
+      <p className={`truncate text-sm ${textMutedOnCanvas}`} {...{ elementtiming: elementTiming }}>
+        {label}
+      </p>
     );
   }
   return (
     <AskOwnerLink
       askId={ask.id}
       className={fitStrip ? undefined : "grow"}
+      elementTiming={elementTiming}
       fitStrip={fitStrip}
       inboxOwner={rowOwner}
       owner={owner}
+      sizedByKey={sizedByKey}
     />
   );
 }
@@ -189,21 +217,34 @@ export function InboxOwnerLink({
  *  way. */
 export function ThreadOwnerLine({
   className,
+  elementTiming,
+  sizedByKey = false,
   thread,
 }: {
   /** The classes the host's line gives the session's name. */
   className: string;
+  /** The Element Timing name of the owner's text (`AskOwnerLink`), or of the session's name,
+   *  which the host's line lays out as a flex item. */
+  elementTiming?: string | undefined;
+  sizedByKey?: boolean;
   thread: MyReplyRow;
 }): ReactNode {
   const row = inboxThreadRow(thread);
   if (row.kind === "agent") {
     // The host's classes may cut the name short, so its whole text rides in the title.
     return (
-      <span className={className} title={row.session.name}>
+      <span className={className} title={row.session.name} {...{ elementtiming: elementTiming }}>
         {row.session.name}
       </span>
     );
   }
   const owner = threadOwner(thread);
-  return owner === null ? null : <AskOwnerLink className="grow" owner={owner} />;
+  return owner === null ? null : (
+    <AskOwnerLink
+      className="grow"
+      elementTiming={elementTiming}
+      owner={owner}
+      sizedByKey={sizedByKey}
+    />
+  );
 }

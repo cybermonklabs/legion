@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -153,7 +154,7 @@ func seedAnsweredQuestion(
 
 // crossProjectInput is the input of one check whose write is a question, as an ask create runs it.
 func crossProjectInput(project string) relatedInput {
-	return relatedInput{project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true}
+	return relatedInput{project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true, viewer: fixedRelatedViewer(everyProjectViewer)}
 }
 
 // crossProjectCheckOnTheSide runs one check whose write is a question (crossProjectInput) on ctx,
@@ -435,7 +436,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	// 0.92 of the question through the answer's own words; its state is what leaves it out. No
 	// route writes this state, so it is written here as the decisions step's catch-up states a
 	// retraction a release before wrote (asks.Recorded): on the ask's node, which the statement
-	// reads the state off (askNodeStateOf), and on its row.
+	// reads the state off (asks.NodeStateOf), and on its row.
 	retraction := model.AskResolution{
 		Kind: "resolved", Reason: "the document moved on", Actor: model.Actor{Kind: "user", ID: "alice"}, At: time.Now().UTC(),
 	}
@@ -716,11 +717,13 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	var reads atomic.Int64
 	silent := directServer(deps)
 	silent.deps.Clock = clocktest.WithNow(clock, func() time.Time {
+		// Capture the time before the counter lets the test advance the clock.
+		at := clock.Now()
 		reads.Add(1)
-		return clock.Now()
+		return at
 	})
 	called, release := embedder.hold()
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	type checked struct {
 		suggestions *model.Suggestions
 		record      relatedRecord
@@ -915,7 +918,7 @@ type heldCrossProjectRead struct {
 // before it releases the leg leaves no goroutine held.
 func newHeldCrossProjectRead(t *testing.T) *heldCrossProjectRead {
 	held := &heldCrossProjectRead{reads: make(chan heldRead, 1), released: make(chan struct{})}
-	t.Cleanup(held.release)
+	testcleanup.Add(t, held.release)
 	return held
 }
 
@@ -971,7 +974,7 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	processAllPending(t, database, embedder)
 
 	called, release := embedder.hold()
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	// The check a create of alice's runs, under the viewer she resolves to.
 	marked := context.WithValue(asPerson(t, srv, "alice"), heldReadKey{}, true)
 	answered := crossProjectCheckOnTheSide(marked, srv, "XEDGE")

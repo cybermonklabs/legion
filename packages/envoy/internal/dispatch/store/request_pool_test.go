@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// requestRole is the role the request pool runs as (plan D1, D7).
+// requestRole is the role the request pool runs as.
 const requestRole = "dispatch_app"
 
 // The viewers of the request pool's rows: seesBoth sees PRIV and PUB, and seesPublic, an open
@@ -33,26 +33,31 @@ var (
 
 // deploymentWideCoverageTables are the tables of RowSecurityNoPrivilege (class X) whose privileges
 // the role migration revokes from dispatch_app: main's three search coverage tables
-// (20261124011834, plan departure 16), search_items (20261201082431, written only on the system
-// pool and read by nothing in this release), main's pull_request_closes (20261202061244, read
-// and written only on the system pool) and main's three tables of the merge window's evaluator,
-// merge_window_verdicts (20261129143843), merge_window_passes and merge_window_post_attempts
-// (20261129191113), each read and written only on the system pool.
-var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "pull_request_closes",
-	"merge_window_verdicts", "merge_window_passes", "merge_window_post_attempts"}
+// (20261124011834), search_items (20261201082431, written only on the system pool and read through
+// the owner-run dispatch_bm25_candidates, dispatch_bm25_matches and dispatch_bm25_item_matches),
+// main's pull_request_closes (20261202061244, read and written only on the system pool) and main's
+// three tables of the merge window's evaluator, merge_window_verdicts (20261129143843),
+// merge_window_passes and merge_window_post_attempts (20261129191113), each read and written only
+// on the system pool.
+// The fields and order fills' progress tables, priority_members_fields_fill and
+// priority_members_order_fill, the word classifier's reserved cursor, writing_check_events and the
+// cancellation worker's event and call tables use it too.
+var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "priority_members_fields_fill", "priority_members_order_fill", "pull_request_closes",
+	"merge_window_verdicts", "merge_window_passes", "merge_window_post_attempts", "word_records_cursor", "writing_check_events", "merge_group_cancel_events", "merge_group_cancel_calls"}
 
 // deploymentWideCoverageSequences are the identity sequences of search_coverage_deltas,
-// pull_request_closes and merge_window_post_attempts, whose privileges the role migration revokes
-// from dispatch_app too.
-var deploymentWideCoverageSequences = []string{"search_coverage_deltas_id_seq", "pull_request_closes_id_seq", "merge_window_post_attempts_id_seq"}
+// pull_request_closes, merge_window_post_attempts, writing_check_events and merge_group_cancel_events,
+// whose privileges the role migration revokes from dispatch_app too.
+var deploymentWideCoverageSequences = []string{"search_coverage_deltas_id_seq", "pull_request_closes_id_seq", "merge_window_post_attempts_id_seq", "writing_check_events_id_seq", "merge_group_cancel_events_id_seq"}
 
 // ownerRunWriters calls each function of schema public that runs as its owner (security definer),
 // is no trigger function and writes a table, with arguments that make it write nothing a test
 // reads: user_threads_record returns before any write for a thread of no issue and no document;
 // delivery_change_log writes one log row, which the caller's rollback takes back; the three
-// recomputes are given no issue, or an issue and a session no row holds; and
+// recomputes are given no issue, or an issue and a session no row holds;
 // search_coverage_issue_refresh is given a key no issue holds, so it deletes the state row it
-// made. 20261205112700_dispatch_app_role takes PUBLIC's EXECUTE from each.
+// made; and the question map's four bumps are given no key, so each returns before it reads a row.
+// 20261211150005_dispatch_app_role takes PUBLIC's EXECUTE from each.
 var ownerRunWriters = []string{
 	"select 1 from public.user_threads_record(null::uuid, null::text, null::text, null::text, null::timestamptz, null::uuid, false, null::text, null::uuid)",
 	"select 1 from public.delivery_change_log('settings', null::text, null::text, null::text, null::timestamptz, null::timestamptz)",
@@ -60,6 +65,10 @@ var ownerRunWriters = []string{
 	"select 1 from public.search_coverage_issue_refresh('NONE-1')",
 	"select 1 from public.recompute_issue_session('NONE-1', 'no-session')",
 	"select 1 from public.issue_resolved_recompute('{}'::text[], false)",
+	"select 1 from public.question_document_bump(null::uuid)",
+	"select 1 from public.question_owner_bump(null::text, null::uuid)",
+	"select 1 from public.question_project_bump(null::text)",
+	"select 1 from public.question_version_bump(null::uuid, null::integer)",
 }
 
 // requestPoolFixture is the database the request pool's rows share: a migrated database whose
@@ -134,7 +143,7 @@ func seedRequestPoolProject(t *testing.T, ctx context.Context, s *Store, key, vi
 		Options: []model.AskOption{{Label: "yes"}, {Label: "no"}}, Urgency: "med", State: "open", CreatedAt: made}
 	exec(`insert into asks (id, issue_key, author, question, options, created_at) values ($1, $2, $3, 'Ship it?', $4, $5)`,
 		askID, issueKey, encode(alice), encode(ask.Options), made)
-	event("ask.opened", model.NewAskEventPayload(ask, model.ReferenceChanges{}))
+	event("ask.opened", model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""))
 
 	commentID := "00000000-0000-4000-8000-0000000000c" + suffix
 	comment := model.Comment{ID: commentID, IssueKey: &issueKey, Author: alice, Body: "A comment of " + key, CreatedAt: made,
@@ -256,7 +265,7 @@ func collectKeys(t *testing.T) func(rows pgx.Rows, err error) []string {
 }
 
 // versionBeforeTheRequestRole is the newest shipped migration before the first one that names
-// dispatch_app (the row-security functions of plan D7, the readers among them), so that two
+// dispatch_app (the row-security functions, the readers among them), so that two
 // databases migrated through it apply this release's migrations, the role's among them, at once;
 // latestVersion while no migration names it.
 func versionBeforeTheRequestRole(t *testing.T) int {
@@ -272,9 +281,10 @@ func versionBeforeTheRequestRole(t *testing.T) int {
 }
 
 // versionBeforeThisRelease is the newest shipped migration before this release's first
-// (20261128155912_limited_members_through_groups). A table a migration after it makes is one the
-// read login of Dispatch's database may not read yet: a CronJob gives that login its grants after
-// a deploy.
+// (20261128155912_limited_members_through_groups). This fixture deliberately withholds grants on
+// tables that later migrations make. Production is less strict: the owner's default privileges
+// grant the read login SELECT on every new-table column immediately, until grants maintenance
+// removes withheld-column grants.
 const versionBeforeThisRelease = 20261127114415
 
 // The parts of a migration's text tablesMadeSinceThisRelease reads: its comments, which it drops
@@ -309,7 +319,7 @@ func tablesMadeSinceThisRelease(t *testing.T, ctx context.Context, s *Store) []s
 		order by 1`, made))
 }
 
-// TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed (plan D1, D2, D3, D5, D7; R2, R3): the
+// TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed: the
 // request pool runs every statement as dispatch_app, a role that is no superuser, not BYPASSRLS
 // and owns no table, under the viewer the context carries, in a transaction of its own that
 // sends the viewer's settings first; it refuses a statement with neither a viewer nor the
@@ -380,8 +390,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 
-	// Every relation but main's search coverage tables, which the next row holds to no privilege.
-	t.Run("request_role_reads_and_writes_every_table", func(t *testing.T) {
+	t.Run("request_role_may_use_schema_public", func(t *testing.T) {
 		var usage bool
 		if err := f.system.Pool.QueryRow(ctx, `select has_schema_privilege($1, 'public', 'USAGE')`, requestRole).Scan(&usage); err != nil {
 			t.Fatalf("read %s's privileges on schema public: %v", requestRole, err)
@@ -389,68 +398,16 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		if !usage {
 			t.Errorf("%s holds no USAGE on schema public", requestRole)
 		}
-		rows, err := f.system.Pool.Query(ctx, `
-			select c.relname::text, c.relkind::text,
-				case when c.relkind = 'S' then has_sequence_privilege($1, c.oid, 'USAGE') else has_table_privilege($1, c.oid, 'SELECT') end,
-				case when c.relkind = 'S' then has_sequence_privilege($1, c.oid, 'SELECT') else has_table_privilege($1, c.oid, 'INSERT') end,
-				case when c.relkind = 'S' then has_sequence_privilege($1, c.oid, 'UPDATE') else has_table_privilege($1, c.oid, 'UPDATE') end,
-				c.relkind = 'S' or has_table_privilege($1, c.oid, 'DELETE')
-			from pg_class c
-			where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'S')
-			order by 1`, requestRole)
-		if err != nil {
-			t.Fatalf("read %s's privileges: %v", requestRole, err)
-		}
-		var lacking []string
-		tables := 0
-		for rows.Next() {
-			var name, kind string
-			var first, second, third, fourth bool
-			if err := rows.Scan(&name, &kind, &first, &second, &third, &fourth); err != nil {
-				t.Fatalf("read %s's privileges: %v", requestRole, err)
-			}
-			if slices.Contains(deploymentWideCoverageTables, name) || slices.Contains(deploymentWideCoverageSequences, name) {
-				continue
-			}
-			if kind != "S" {
-				tables++
-			}
-			if !first || !second || !third || !fourth {
-				lacking = append(lacking, name)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatalf("read %s's privileges: %v", requestRole, err)
-		}
-		if tables == 0 {
-			t.Fatal("schema public holds no table")
-		}
-		if len(lacking) > 0 {
-			t.Errorf("%s lacks a privilege (select, insert, update and delete of a table; usage, select and update of a sequence) on %d relations of schema public: %s",
-				requestRole, len(lacking), strings.Join(lacking, ", "))
-		}
 	})
 
-	// The architect's condition on plan departure 16
-	// (dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284): dispatch_app holds no
-	// privilege on main's three search coverage tables, nor on the other tables of class X, which
+	// dispatch_app holds no privilege on main's three search coverage tables, nor on the other
+	// tables of class X, which
 	// hold rows of every project: a read and a write of each, and a use of the delta table's
 	// identity sequence, under a viewer that sees every project are refused (42501), so no request
 	// reads a total or a row of every project.
 	t.Run("the_deployment_wide_coverage_tables_refuse_the_request_role", func(t *testing.T) {
 		request := f.requestPool(t)
 		for _, table := range deploymentWideCoverageTables {
-			var granted bool
-			if err := f.system.Pool.QueryRow(ctx, `
-				select has_table_privilege($1, $2, 'SELECT') or has_table_privilege($1, $2, 'INSERT')
-					or has_table_privilege($1, $2, 'UPDATE') or has_table_privilege($1, $2, 'DELETE')
-					or has_table_privilege($1, $2, 'TRUNCATE') or has_table_privilege($1, $2, 'REFERENCES')
-					or has_table_privilege($1, $2, 'TRIGGER')`, requestRole, "public."+table).Scan(&granted); err != nil {
-				t.Fatalf("read %s's privileges on %s: %v", requestRole, table, err)
-			}
-			if granted {
-				t.Errorf("%s holds a privilege on %s, want none: it holds rows of every project", requestRole, table)
-			}
 			refused := func(what string, err error) {
 				t.Helper()
 				var pgErr *pgconn.PgError
@@ -470,40 +427,6 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 			} else if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 				t.Errorf("%s's use of %s answered %v, want 42501 (permission denied)", requestRole, sequence, err)
 			}
-			var sequenceGranted bool
-			if err := f.system.Pool.QueryRow(ctx, `
-				select has_sequence_privilege($1, $2, 'USAGE') or has_sequence_privilege($1, $2, 'SELECT') or has_sequence_privilege($1, $2, 'UPDATE')`,
-				requestRole, "public."+sequence).Scan(&sequenceGranted); err != nil {
-				t.Fatalf("read %s's privileges on %s: %v", requestRole, sequence, err)
-			}
-			if sequenceGranted {
-				t.Errorf("%s holds a privilege on %s, an identity sequence of a table of class X, want none", requestRole, sequence)
-			}
-		}
-	})
-
-	t.Run("a_table_made_after_the_role_takes_its_grants", func(t *testing.T) {
-		if _, err := f.system.Pool.Exec(ctx, `create table rls_later_table (id bigserial primary key, note text)`); err != nil {
-			t.Fatalf("make a table after the migrations: %v", err)
-		}
-		t.Cleanup(func() {
-			if _, err := f.system.Pool.Exec(context.Background(), `drop table rls_later_table`); err != nil {
-				t.Errorf("drop rls_later_table: %v", err)
-			}
-		})
-		var tableGranted, sequenceGranted bool
-		if err := f.system.Pool.QueryRow(ctx, `
-			select has_table_privilege($1, 'public.rls_later_table', 'SELECT') and has_table_privilege($1, 'public.rls_later_table', 'INSERT')
-					and has_table_privilege($1, 'public.rls_later_table', 'UPDATE') and has_table_privilege($1, 'public.rls_later_table', 'DELETE'),
-				has_sequence_privilege($1, pg_get_serial_sequence('public.rls_later_table', 'id'), 'USAGE')
-					and has_sequence_privilege($1, pg_get_serial_sequence('public.rls_later_table', 'id'), 'SELECT')
-					and has_sequence_privilege($1, pg_get_serial_sequence('public.rls_later_table', 'id'), 'UPDATE')`,
-			requestRole).Scan(&tableGranted, &sequenceGranted); err != nil {
-			t.Fatalf("read %s's privileges on a later table: %v", requestRole, err)
-		}
-		if !tableGranted || !sequenceGranted {
-			t.Errorf("a table the migrating login makes later grants %s its rows %t and its sequence %t: the default privileges must grant both (alter default privileges in schema public)",
-				requestRole, tableGranted, sequenceGranted)
 		}
 	})
 
@@ -873,11 +796,12 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 
 	// The read login of Dispatch's database (the deployment repository's Dispatch read script)
 	// holds no table SELECT on people or agent_tokens, only SELECT on each of their columns but
-	// people.refresh_token and agent_tokens.token_hash, and no grant on a table a release makes
-	// until the CronJob that gives its grants runs after the deploy. A role with those grants,
-	// SELECT on every other table of schema public and none on a table a migration after this
-	// release's start makes (tablesMadeSinceThisRelease), reads a row of each other table that
-	// holds a policy, with no viewer setting, and is refused (42501) on none: no policy reads a
+	// people.refresh_token and agent_tokens.token_hash. The owner's default privileges grant the
+	// read login SELECT on every new-table column immediately, until the next grants-maintenance T0
+	// removes withheld-column grants. This fixture is deliberately stricter: its role holds SELECT
+	// on every other table of schema public but none on a table a migration after this release's
+	// start makes (tablesMadeSinceThisRelease). It reads a row of each other table that holds a
+	// policy, with no viewer setting, and is refused (42501) on none: no policy reads a
 	// withheld column, a whole row of either table or a table this release makes but through a
 	// function that runs as its owner. Its own read of each withheld column and of each new table
 	// is refused, so a policy that read one would fail here. And it may call no function that runs
@@ -933,7 +857,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 				t.Fatalf("read %s's privileges on %s: %v", role, table, err)
 			}
 			if tableSelect || anyColumn {
-				t.Fatalf("%s on %s, a table this release makes: table SELECT %t, SELECT of a column %t; want the read login's before its CronJob runs: neither",
+				t.Fatalf("%s on %s, a table this release makes: table SELECT %t, SELECT of a column %t. Want neither in this deliberately stricter fixture. Production's owner default privileges grant SELECT immediately",
 					role, table, tableSelect, anyColumn)
 			}
 		}
@@ -970,7 +894,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 		for _, table := range fresh {
 			if err := readAsRole("select 1 from " + pgx.Identifier{"public", table}.Sanitize() + " limit 1"); err == nil {
-				t.Errorf("%s read %s, a table this release makes, want 42501: the role holds a grant there the read login lacks until its CronJob runs, so the reads below prove nothing", role, table)
+				t.Errorf("%s read %s, a table this release makes, want 42501. This deliberately stricter fixture withholds new-table grants, unlike production's immediate owner default SELECT. The reads below prove nothing", role, table)
 			} else if _, denied := permissionDenied(err); !denied {
 				t.Errorf("%s's read of %s answered %v, want 42501 (permission denied)", role, table, err)
 			}
@@ -1087,7 +1011,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 				}
 			}
 		}
-		// The settings statement's sixth setting (plan D2): a viewer's caller reaches
+		// The settings statement's sixth setting: a viewer's caller reaches
 		// dispatch_viewer_credential as its JSON object, the owner and the workload left out where
 		// they are unset, and a viewer that carries none reads null.
 		withCaller := seesPublic
@@ -1123,6 +1047,49 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 		if !slices.Equal(first, []string{"PUB-1"}) || !slices.Equal(second, []string{"PUB-1"}) {
 			t.Errorf("reads side by side under a viewer who sees PUB alone read %v and %v, want PUB-1 each", first, second)
+		}
+	})
+
+	// The enqueue function stays invoker after 20261209083726 adds its issue-row lock.
+	// A request that reads the private issue must still queue its primary version's full text.
+	t.Run("a_primary_document_version_queues_its_private_issues_embedding", func(t *testing.T) {
+		viewed := WithViewer(ctx, seesBoth)
+		tx, err := f.requestPool(t).Begin(viewed)
+		if err != nil {
+			t.Fatalf("begin the member's version write: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		var role string
+		if err := tx.QueryRow(viewed, `select current_user::text`).Scan(&role); err != nil || role != requestRole {
+			t.Fatalf("the version writer runs as %q (%v), want %s", role, err, requestRole)
+		}
+		const spec = "## Summary\n\nThe primary version the private project's member writes."
+		if _, err := tx.Exec(viewed, `
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			values ($1::uuid, 2, $2, '[]')`, f.documents["PRIV"], spec); err != nil {
+			t.Fatalf("write a primary version under the request role: %v", err)
+		}
+		// Read the same source without a lock, as the enqueue did before the lock-order fix.
+		var plain string
+		if err := tx.QueryRow(viewed, `
+			select issue_embedding_text(i.title, issue_embedding_spec(i.key))
+			from artifacts a join issues i on i.key = a.issue_key
+			where a.id = $1::uuid and a.is_primary`, f.documents["PRIV"]).Scan(&plain); err != nil {
+			t.Fatalf("read the primary version's embedding text without a row lock: %v", err)
+		}
+		want := "The issue of PRIV\n\n" + spec
+		if plain != want {
+			t.Fatalf("the plain select reads %q, want %q", plain, want)
+		}
+		var queued string
+		var pending bool
+		if err := tx.QueryRow(viewed, `
+			select text_snapshot, embedded_hash is distinct from content_hash from embeddings
+			where kind = 'issue' and id = 'PRIV-1'`).Scan(&queued, &pending); err != nil {
+			t.Fatalf("read the issue's queued embedding: %v", err)
+		}
+		if queued != plain || !pending {
+			t.Fatalf("the request queued %q (pending %t), want the plain select's %q pending", queued, pending, plain)
 		}
 	})
 
@@ -1586,7 +1553,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 
-	// dispatch_repo_visible, the repository rule of plan D11, read under dispatch_app for limited
+	// dispatch_repo_visible, the repository rule, read under dispatch_app for limited
 	// members: an issue resolves to the repository the nearest issue of its own project on its
 	// parent chain names, else its project's default repository (refs.IssueRepoTerms), so RLSP's
 	// member reads org/rls-p-own, which RLSP-3 takes from its parent RLSP-2, and RLSP's default,

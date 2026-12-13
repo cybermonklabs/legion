@@ -9,8 +9,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -31,27 +34,22 @@ import (
 //     github.com/<owner>/<repo>/issues/<n> URL or a bare #N in the pull request's own repository,
 //     the first such citation in body order whose issue resolves to the pull request's repository;
 //  3. a key in its head branch name, whatever its case;
-//  4. a key in its title or body, title first;
-//  5. a key in its commit messages, in commit order.
+//  4. keys on the body's `Dispatch:` trailer lines, then on the commits' trailer lines;
+//  5. keys mentioned in the title or body, title first, then in commit messages in commit order.
 //
-// Sources 4 and 5 each read their `Dispatch:` trailer lines first (dispatchTrailer): a key on such
-// a line ranks above every key the same text only mentions, as a source of its own. In the body
-// any line can be a trailer; in a commit message only a line below its subject line can
-// (commitTrailerKeys), since a subject is the commit's title, so a commit titled
-// "dispatch: keep the rows" declares nothing and its subject's keys are mentions. A trailer is the
-// pull request's own statement of its issue, so where a trailer names an issue the walk stops
-// there, and a key the body or the commits only mention is never reached: a body whose trailer
-// names an issue of another repository is credited to nobody, not to an issue of this repository
-// its prose mentions, and a merge commit's prose does not outrank the last commit's trailer
-// (dispatch://INFRA-3992/ask/27e8000f-5a0b-417b-a855-f824dc7054c5). Trailer keys keep the order
-// they were read in, the commits' in commit order.
+// Each part of sources 4 and 5 is a rank of its own. A commit trailer is the pull request's own
+// statement of its issue; a mention in prose is not. In particular, quoted evidence in a body
+// must not outrank the commits' trailer. The body trailers still rank above the commit trailers.
+// In a body any line can be a trailer (dispatchTrailer); in a commit message only a line below
+// its subject can (commitTrailerKeys), since a subject is the commit's title. A commit titled
+// "dispatch: keep the rows" declares nothing and its subject's keys are mentions. Trailer keys
+// keep the order they were read in, the commits' in commit order. Where a trailer names an issue
+// the walk stops there, even when that issue resolves to another repository.
 //
-// The prototype's collector/attribution.py tried the title and the body first, and ranks 1 to 3
-// below them. R8 of INFRA-1522 moved them above: a branch name and a link are acts that name the
-// issue — someone branched for it, someone linked it — while a key in a title or a body is a
-// mention, which a pull request that reverts, follows or merely cites another issue's work
-// carries as readily as one that does that work. The commit messages stay last: they are the
-// weakest mention of all, and the only source that costs a GitHub call to read (attributeHead).
+// Links and a branch name are acts that name the issue: someone linked it or branched for it.
+// Mentions can as readily name work the pull request reverts, follows or quotes. Commit mentions
+// stay last, but commit trailers precede title and body mentions, so attributeHead reads commits
+// whenever only a mention or no source yet names an issue.
 //
 // The walk stops at the first source that names an issue because a later source is weaker
 // evidence about the same pull request, never evidence that the pull request belongs to another
@@ -101,6 +99,8 @@ import (
 // repository, or to none, no candidate, so the walk goes on to the branch and the trailers: under
 // 10 an edit that added a bare #N such an issue links moved a pull request to nobody. It is 12,
 // not 11, because cybermonklabs/legion#4230 numbers its own rule 11.
+// 14 is the rule of 12 with commit trailers above title and body mentions: quoted evidence in a
+// body must not outrank a commit's own statement of its issue.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
 // the rows already stored. Nothing else revisits one — the reconcile reads an open or merged row
@@ -108,7 +108,7 @@ import (
 // merged row is written once more at most — so a change made without raising it leaves every
 // pull request judged before it by the rule of its day until its next event, and a merged one for
 // good.
-const AttributionRuleVersion = 12
+const AttributionRuleVersion = 14
 
 // attributionSource names the source a pull request's issue came from.
 type attributionSource string
@@ -120,6 +120,20 @@ const (
 	sourceBranch          attributionSource = "branch"
 	sourceCommitMessage   attributionSource = "commit_message"
 	sourceNone            attributionSource = "none"
+)
+
+// These ranks order the attribution's sources, best first, and distinguish trailers from mentions
+// even where they share an attributionSource. They are the one statement of that order:
+// attributionCandidates' union arms take their ranks from these constants, and attributeHead's
+// stop test (commitMessagesCanDecide) and reason read them.
+const (
+	rankExternalLink = iota
+	rankCitedIssue
+	rankBranch
+	rankBodyTrailer
+	rankCommitTrailer
+	rankTitleBodyMention
+	rankCommitMention
 )
 
 // AttributionInputs is what the attribution reads from GitHub, as stored on the pull request's
@@ -145,23 +159,28 @@ var dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
 
 // trailerKeys is every key text's `Dispatch:` trailer lines name, deduplicated in first-seen order.
 func trailerKeys(text string) []string {
-	keys := []string{}
+	keys := distinct.New()
+	addTrailerKeys(keys, text)
+	return keys.List()
+}
+
+// addTrailerKeys lets all commit messages share the caller's set.
+func addTrailerKeys(keys *distinct.Strings, text string) {
 	for _, line := range dispatchTrailer.FindAllStringSubmatch(text, -1) {
-		keys = appendUnique(keys, issueKeyCandidate.FindAllString(line[1], -1)...)
+		keys.Add(issueKeyCandidate.FindAllString(line[1], -1)...)
 	}
-	return keys
 }
 
 // commitTrailerKeys is trailerKeys over each commit message below its subject line, in commit
 // order: a subject is no trailer, whatever word it begins with, so a commit titled "dispatch: …"
 // does not declare the issue its subject mentions.
 func commitTrailerKeys(messages []string) []string {
-	keys := []string{}
+	keys := distinct.New()
 	for _, message := range messages {
 		_, below, _ := strings.Cut(message, "\n")
-		keys = appendUnique(keys, trailerKeys(below)...)
+		addTrailerKeys(keys, below)
 	}
-	return keys
+	return keys.List()
 }
 
 // attributionFacts is what GitHub says about one pull request that the attribution reads.
@@ -266,40 +285,32 @@ func isHostByte(b byte) bool {
 }
 
 func (a *Attributor) attributionInputsFrom(facts attributionFacts) AttributionInputs {
-	commits := strings.Join(facts.CommitMessages, "\n")
 	return AttributionInputs{
-		TitleKeys:         uniqueKeys(facts.Title + "\n" + facts.Body),
-		CitedIssues:       citedIssues(a.renames, facts.Repo, citebody.New(facts.Body, nil)),
+		TitleKeys:         uniqueKeys(facts.Title, facts.Body),
+		CitedIssues:       citedIssues(facts.Repo, citebody.New(facts.Body, nil)),
 		BranchKeys:        uniqueKeys(strings.ToUpper(facts.HeadRef)),
-		CommitKeys:        uniqueKeys(commits),
+		CommitKeys:        uniqueKeys(facts.CommitMessages...),
 		BodyTrailerKeys:   trailerKeys(facts.Body),
 		CommitTrailerKeys: commitTrailerKeys(facts.CommitMessages),
 	}
 }
 
-func uniqueKeys(text string) []string {
-	return appendUnique([]string{}, issueKeyCandidate.FindAllString(text, -1)...)
-}
-
-func appendUnique(list []string, values ...string) []string {
-	for _, value := range values {
-		if !slices.Contains(list, value) {
-			list = append(list, value)
-		}
+func uniqueKeys(texts ...string) []string {
+	keys := distinct.New()
+	for _, text := range texts {
+		keys.Add(issueKeyCandidate.FindAllString(text, -1)...)
 	}
-	return list
+	return keys.List()
 }
 
 // citedIssues is every GitHub issue body cites, as https://github.com/<owner>/<repo>/issues/<n>,
-// in the order the citations appear; a bare #N names an issue of repo. Each URL is under its
-// repository's new name where a rename pair renames it away (refs.Renames.CanonicalURL), as every
-// stored URL is, so a citation of an old name and one of the new name are one URL here, kept once.
-// It reaches the body only through citebody's counted reads, so the cost tests can count every
-// byte it reads (citebody.Reads); its production caller wraps the body with no counter, which
-// counts nothing. Each path's decision gets the body from citationReach bytes before the path to
-// the path's end, the most it reads, so its cost is bounded per path whatever the body holds
-// before it.
-func citedIssues(renames refs.Renames, repo string, body citebody.Body) []string {
+// in the order the citations appear; a bare #N names an issue of repo. A URL cited twice is kept
+// once. It reaches the body only through citebody's counted reads, so the cost tests can count
+// every byte it reads (citebody.Reads); its production caller wraps the body with no counter,
+// which counts nothing. Each path's decision gets the body from citationReach bytes before the
+// path to the path's end, the most it reads, so its cost is bounded per path whatever the body
+// holds before it.
+func citedIssues(repo string, body citebody.Body) []string {
 	type citation struct {
 		at  int
 		url string
@@ -316,11 +327,11 @@ func citedIssues(renames refs.Renames, repo string, body citebody.Body) []string
 		citations = append(citations, citation{match[2], "https://github.com/" + repo + "/issues/" + body.Span(match[2], match[3])})
 	}
 	slices.SortStableFunc(citations, func(a, b citation) int { return cmp.Compare(a.at, b.at) })
-	urls := []string{}
+	urls := distinct.New()
 	for _, c := range citations {
-		urls = appendUnique(urls, renames.CanonicalURL(c.url))
+		urls.Add(c.url)
 	}
-	return urls
+	return urls.List()
 }
 
 // attributionColumns are the SQL expressions attributionCandidates reads a pull request's URL
@@ -353,8 +364,8 @@ const attributionCandidateBound = 25
 // issue names, best first. The union below ranks every candidate of a source before any of the
 // next, in the file's order, and the statement answers the candidates of the best rank alone: that
 // rank is read with a window over the whole union (`min(u.rank) over ()`) before the bound, so
-// the bound keeps the first source's own candidates, and the rank stays inside the statement, since
-// every candidate it answers has the same one. The source is chosen here, once, so no reader of the
+// the bound keeps the first source's own candidates. Its rank and place are returned too, so a
+// head write can explain the deciding input. The source is chosen here, once, so no reader of the
 // answer can pick from a later source. Within the source the candidates keep the order the keys
 // were read in (n), and the issues one place names together — the issues whose link is the pull
 // request's URL, or those whose link is the GitHub issue one citation names — rank by key in byte
@@ -368,43 +379,38 @@ const attributionCandidateBound = 25
 // stores an issue's GitHub link lowercased (refs.ExternalRepo) or as a person typed it
 // (issue_external_links_url_lower serves the comparison).
 //
-// The link source compares a link with every spelling of the URL it looks for: the URL itself,
-// and the URL under the other name of each rename pair that names it (refs.URLSpellingsSQL). So
-// a link stored under a repository's old name still credits a pull request on the new name, and
-// a link stored under the new name credits one Dispatch stored under the old name. The
-// comparison is `lower(l.url) = any(…)`, which issue_external_links_url_lower serves; under row
-// security no index serves lower(l.url), so dispatch_issue_links_at_url makes it, as the owner,
-// through that index, and applies issue_external_links' policy, and each source reads the links it
-// answers by their URL, through issue_external_links_url, under row security (plan D6, group G).
-// The citations' term compares the same spellings the same way (attributionCitedHeld).
+// The link source compares the URL in lower case. Under row security no index serves lower(l.url),
+// so dispatch_issue_links_at_url reads issue_external_links_url_lower as the owner and applies the
+// table's policy; the source then reads those URLs through issue_external_links_url under row
+// security. The citations' term makes the same lookup (attributionCitedHeld).
 //
 // The citations' arm reads only the issues the term cited_held holds to the pull request's
 // repository (attributionCitedHeld, which the enclosing statement defines before this), as the
 // pull request's two arrays CitedKeys and CitedNs, so a citation of any other issue names nothing
 // and the walk goes on to the next source.
-func attributionCandidates(renames refs.Renames, c attributionColumns) string {
-	return `select s.key, s.source, s.n from (
-	select u.key, u.source, u.n, u.rank = min(u.rank) over () as first_source from (
-		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, 0 as rank, 0 as n
+func attributionCandidates(c attributionColumns) string {
+	return `select s.key, s.source, s.rank, s.n from (
+	select u.key, u.source, u.rank, u.n, u.rank = min(u.rank) over () as first_source from (
+		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, ` + strconv.Itoa(rankExternalLink) + ` as rank, 0 as n
 			from issue_external_links l
-			where l.url in (select found.url from public.dispatch_issue_links_at_url(` + refs.URLSpellingsSQL(renames, c.URL) + `) found)
+			where l.url in (select found.url from public.dispatch_issue_links_at_url(array[lower(` + c.URL + `)]) found)
 		union all
-		select k.key, '` + string(sourceGitHubIssueLink) + `', 1, k.n
+		select k.key, '` + string(sourceGitHubIssueLink) + `', ` + strconv.Itoa(rankCitedIssue) + `, k.n
 			from unnest(` + c.CitedKeys + `, ` + c.CitedNs + `) k(key, n)
 		union all
-		select b.key, '` + string(sourceBranch) + `', 2, b.n
+		select b.key, '` + string(sourceBranch) + `', ` + strconv.Itoa(rankBranch) + `, b.n
 			from unnest(` + c.BranchKeys + `) with ordinality b(key, n) join issues i on i.key = b.key
 		union all
-		select t.key, '` + string(sourceTitleBody) + `', 3, t.n
+		select t.key, '` + string(sourceTitleBody) + `', ` + strconv.Itoa(rankBodyTrailer) + `, t.n
 			from unnest(` + c.BodyTrailerKeys + `) with ordinality t(key, n) join issues i on i.key = t.key
 		union all
-		select t.key, '` + string(sourceTitleBody) + `', 4, t.n
-			from unnest(` + c.TitleKeys + `) with ordinality t(key, n) join issues i on i.key = t.key
-		union all
-		select m.key, '` + string(sourceCommitMessage) + `', 5, m.n
+		select m.key, '` + string(sourceCommitMessage) + `', ` + strconv.Itoa(rankCommitTrailer) + `, m.n
 			from unnest(` + c.CommitTrailerKeys + `) with ordinality m(key, n) join issues i on i.key = m.key
 		union all
-		select m.key, '` + string(sourceCommitMessage) + `', 6, m.n
+		select t.key, '` + string(sourceTitleBody) + `', ` + strconv.Itoa(rankTitleBodyMention) + `, t.n
+			from unnest(` + c.TitleKeys + `) with ordinality t(key, n) join issues i on i.key = t.key
+		union all
+		select m.key, '` + string(sourceCommitMessage) + `', ` + strconv.Itoa(rankCommitMention) + `, m.n
 			from unnest(` + c.CommitKeys + `) with ordinality m(key, n) join issues i on i.key = m.key
 	) u
 	) s where s.first_source order by s.n, s.key collate "C" limit ` + strconv.Itoa(attributionCandidateBound)
@@ -427,15 +433,14 @@ func attributionCandidates(renames refs.Renames, c attributionColumns) string {
 // term's one row. An arm that joined the term itself read every row of it for each pull request,
 // a cost that grew with the batch times the issues the term held. The links of each citation are
 // looked up by dispatch_issue_links_at_url, as the owner, through issue_external_links_url_lower,
-// over every spelling of its URL, and read by their URL under row security
-// (issue_external_links_url), as the link source's are: under row security no index serves
-// lower(l.url) in the statement itself.
-func attributionCitedHeld(renames refs.Renames, c attributionColumns) string {
+// and read by their URL under row security (issue_external_links_url), as the link source's are:
+// under row security no index serves lower(l.url) in the statement itself.
+func attributionCitedHeld(c attributionColumns) string {
 	return `cited_held as materialized (
 		with recursive cited as (
 			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, u.n, l.issue_key as key
 			from ` + c.From + ` unnest(` + c.CitedIssues + `) with ordinality u(url, n)
-				cross join lateral public.dispatch_issue_links_at_url(` + refs.URLSpellingsSQL(renames, "u.url") + `) found
+				cross join lateral public.dispatch_issue_links_at_url(array[lower(u.url)]) found
 				join issue_external_links l on l.url = found.url
 		), subjects as (select distinct key from cited), ` + refs.IssueRepoTerms + `
 		select c.pr_repo, c.pr_number,
@@ -444,7 +449,7 @@ func attributionCitedHeld(renames refs.Renames, c attributionColumns) string {
 		from cited c
 			left join issues i on i.key = c.key
 			` + refs.IssueRepoJoin + `
-		where ` + attributionHeld(renames, "c.pr_repo") + `
+		where ` + attributionHeld("c.pr_repo") + `
 		group by c.pr_repo, c.pr_number
 	)`
 }
@@ -457,16 +462,9 @@ func attributionCitedHeld(renames refs.Renames, c attributionColumns) string {
 // it as a plain boolean and a `where` over it drops exactly the candidates that are not held. The
 // comparison is lowercased on both sides because GitHub spells an owner and a repository as their
 // owners do (`Acme/Widgets`), and a stored repository may be spelled either way.
-//
-// Both sides go through the server's one repository-renaming rule first
-// (refs.CanonicalRepoSQL over renames), so one repository under two names is one repository
-// here: an issue recorded under a name that was renamed away is held to a pull request on the
-// new name, and an issue recorded under the new name to a pull request Dispatch stored under the
-// old one. A repository with no rename pair is its own canonical name, so it is compared by that
-// name alone.
-func attributionHeld(renames refs.Renames, repo string) string {
+func attributionHeld(repo string) string {
 	return `coalesce(not ` + refs.IssueRepoTooDeep +
-		` and lower(` + refs.CanonicalRepoSQL(renames, refs.IssueRepoResolved) + `) = lower(` + refs.CanonicalRepoSQL(renames, repo) + `), false)`
+		` and lower(` + refs.IssueRepoResolved + `) = lower(` + repo + `), false)`
 }
 
 // attributionOneColumns are the bound parameters one pull request's candidates are read from:
@@ -503,11 +501,11 @@ const attributionSubjects = `subjects as (
 // NewAttributor builds the text once, rather than each read: the concatenation is work a read
 // would repeat for a statement that never differs within a process, and pgx caches a prepared
 // plan per statement text.
-func attributionCandidatesQuery(renames refs.Renames) string {
-	return `with recursive ` + attributionCitedHeld(renames, attributionOneColumns) + `, candidates as (
-	` + attributionCandidates(renames, attributionOneColumns) + `
+func attributionCandidatesQuery() string {
+	return `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, candidates as (
+	` + attributionCandidates(attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
-select c.key, c.source, ` + attributionHeld(renames, attributionOneRepo) + ` as held
+select c.key, c.source, c.rank, c.n, ` + attributionHeld(attributionOneRepo) + ` as held
 from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
@@ -531,12 +529,12 @@ var attributionRowColumns = attributionColumns{
 // (pr_repo, pr_number); then attributionSubjects and the repository walk over their keys
 // (refs.IssueRepoTerms). One text, for attributionSubjects' reason: the two statements must
 // resolve the same candidates alike.
-func attributionRowTerms(renames refs.Renames) string {
-	return attributionCitedHeld(renames, attributionRowColumns) + `, candidates as (
+func attributionRowTerms() string {
+	return attributionCitedHeld(attributionRowColumns) + `, candidates as (
 			select src.repo as pr_repo, src.number as pr_number, f.key, f.n
 			from batch src
 			left join cited_held h on h.pr_repo = src.repo and h.pr_number = src.number
-			left join lateral (` + attributionCandidates(renames, attributionRowColumns) + `) f on true
+			left join lateral (` + attributionCandidates(attributionRowColumns) + `) f on true
 		), ` + attributionSubjects + `, ` + refs.IssueRepoTerms
 }
 
@@ -546,7 +544,7 @@ func attributionRowTerms(renames refs.Renames) string {
 // parameters, with the batch's size the one parameter. NewAttributor builds it once, for that
 // statement's reason: the concatenation never differs between passes, and pgx caches a prepared
 // plan per statement text.
-func attributionBatchQuery(renames refs.Renames) string {
+func attributionBatchQuery() string {
 	return `
 		with recursive batch as (
 			select repo, number, url, issue_key, attribution_title_keys, attribution_cited_issues,
@@ -556,12 +554,12 @@ func attributionBatchQuery(renames refs.Renames) string {
 			where attribution_title_keys is not null
 			order by attribution_checked_at nulls first, repo, number
 			limit $1
-		), ` + attributionRowTerms(renames) + `, held as (
+		), ` + attributionRowTerms() + `, held as (
 			select c.pr_repo, c.pr_number, c.key, c.n
 			from candidates c
 				left join issues i on i.key = c.key
 				` + refs.IssueRepoJoin + `
-			where ` + attributionHeld(renames, "c.pr_repo") + `
+			where ` + attributionHeld("c.pr_repo") + `
 		), picked as (
 			select distinct on (pr_repo, pr_number) pr_repo, pr_number, key
 			from held order by pr_repo, pr_number, n, key collate "C"
@@ -589,13 +587,12 @@ func attributionBatchQuery(renames refs.Renames) string {
 // candidate to the live default of its issue's project, this answers what that holding is made
 // of, so a reader can hold the candidates to the defaults it reads by: for each candidate, best
 // first, its issue's project, the repository its own chain names (repo.owned of
-// refs.IssueRepoTerms) under its canonical name, whether that repository is the pull request's,
-// compared as attributionHeld compares them (both canonical, without case), and whether the walk
-// ran out of depth. A row whose five sources name nothing answers one row of no key, the
-// lateral's null row, so a reader can tell a row whose inputs name no issue from one whose inputs
-// are not stored, which answers no row. NewAttributor builds it once, for the batch's reason.
-func resolvedCandidatesQuery(renames refs.Renames) string {
-	owned := refs.CanonicalRepoSQL(renames, "repo.owned")
+// refs.IssueRepoTerms), whether that repository is the pull request's, compared as
+// attributionHeld compares them (without case), and whether the walk ran out of depth. A row
+// whose five sources name nothing answers one row of no key, the lateral's null row, so a reader
+// can tell a row whose inputs name no issue from one whose inputs are not stored, which answers
+// no row. NewAttributor builds it once, for the batch's reason.
+func resolvedCandidatesQuery() string {
 	return `
 		with recursive batch as (
 			select pr.repo, pr.number, pr.url, pr.attribution_title_keys, pr.attribution_cited_issues,
@@ -604,9 +601,9 @@ func resolvedCandidatesQuery(renames refs.Renames) string {
 			from unnest($1::text[], $2::int[]) as given(repo, number)
 			join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
 			where pr.attribution_title_keys is not null
-		), ` + attributionRowTerms(renames) + `
-		select c.pr_repo, c.pr_number, c.key, i.project_key, coalesce(` + owned + `, ''),
-			coalesce(lower(` + owned + `) = lower(` + refs.CanonicalRepoSQL(renames, "c.pr_repo") + `), false),
+		), ` + attributionRowTerms() + `
+		select c.pr_repo, c.pr_number, c.key, i.project_key, coalesce(repo.owned, ''),
+			coalesce(lower(repo.owned) = lower(c.pr_repo), false),
 			` + refs.IssueRepoTooDeep + `
 		from candidates c
 			left join issues i on i.key = c.key
@@ -614,38 +611,40 @@ func resolvedCandidatesQuery(renames refs.Renames) string {
 		order by c.pr_repo, c.pr_number, c.n, c.key collate "C"`
 }
 
-// Attributor attributes pull requests to issues by the rename pairs this process read at boot
-// (refs.Renames), keys every pull_request_heads row it writes by the canonical name of the row's
-// repository (canonical), and reads the heads an issue's results are compared with, its linked
-// pull requests' included (linked_pull_requests.go), by the same pairs. NewAttributor builds its
-// statements once from those pairs. cmd/dispatch's main builds one Attributor and gives it to
-// the delivery reconcile (NewReconcile) and the intakes (StartIntakes). The API builds its own
-// from the same pairs (api.NewDeps). No package variable holds the pairs, so a test builds an
-// Attributor from pairs of its own. mergeWindow is the repositories the merge window runs for
-// (WithMergeWindow), none by default.
+// Attributor attributes pull requests to issues, writes the pull_request_heads rows, reads the
+// heads an issue's results are compared with, its linked pull requests' included
+// (linked_pull_requests.go), and loads the merge window's snapshot (LoadWindowSnapshot).
+// NewAttributor builds its statements once. cmd/dispatch's main builds one Attributor and gives
+// it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and the merge window
+// (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
+// (api.NewDeps). mergeWindow is the repositories the merge window runs for (WithMergeWindow),
+// none by default, and approvalCheck the window's approval check (WithApprovalCheck), none by
+// default.
 type Attributor struct {
-	renames         refs.Renames
-	mergeWindow     []string
-	candidatesQuery string
-	batchQuery      string
-	resolvedQuery   string
-	linkedQuery     string
-	headQuery       string
-	headsRead       headsStatement
-	mergeInRead     headsStatement
+	mergeWindow        []string
+	approvalCheck      mergewindow.ApprovalCheck
+	mergeableReadSince time.Time
+	candidatesQuery    string
+	batchQuery         string
+	resolvedQuery      string
+	linkedQuery        string
+	headQuery          string
+	windowQuery        string
+	headsRead          headsStatement
+	mergeInRead        headsStatement
 }
 
-// NewAttributor is the Attributor of renames.
-func NewAttributor(renames refs.Renames) *Attributor {
+// NewAttributor is an Attributor with its statements built.
+func NewAttributor() *Attributor {
 	return &Attributor{
-		renames:         renames,
-		candidatesQuery: attributionCandidatesQuery(renames),
-		batchQuery:      attributionBatchQuery(renames),
-		resolvedQuery:   resolvedCandidatesQuery(renames),
-		linkedQuery:     linkedPullRequestsQuery(renames),
-		headQuery:       headAttributedQuery(renames),
-		headsRead:       headsAttributedRead(renames),
-		mergeInRead:     mergeInRead(renames),
+		candidatesQuery: attributionCandidatesQuery(),
+		batchQuery:      attributionBatchQuery(),
+		resolvedQuery:   resolvedCandidatesQuery(),
+		linkedQuery:     linkedPullRequestsQuery(),
+		headQuery:       headAttributedQuery(),
+		windowQuery:     windowPullRequestsQuery(windowLinkedFrom()),
+		headsRead:       headsAttributedRead(),
+		mergeInRead:     mergeInRead(),
 	}
 }
 
@@ -659,9 +658,22 @@ func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 	return a
 }
 
-// canonical is repo under the name it is called today (refs.Renames.Canonical).
-func (a *Attributor) canonical(repo string) string {
-	return a.renames.Canonical(repo)
+// WithApprovalCheck gives a the merge window's approval check: the boot's
+// DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID where the window
+// runs, and none where it does not. The window's snapshot reads each pull request's approval by it
+// in a repository whose rules require it (LoadWindowSnapshot), and the intake asks the window's
+// reconcile for a read of it where a settlement names a run of it (Intake.route,
+// recordWindowChecks). It answers a.
+func (a *Attributor) WithApprovalCheck(check mergewindow.ApprovalCheck) *Attributor {
+	a.approvalCheck = check
+	return a
+}
+
+// WithMergeableReadSince makes evaluator snapshots require an affirmative mergeability read
+// begun at or after this process's database-clock start. Zero leaves ordinary readers unchanged.
+func (a *Attributor) WithMergeableReadSince(since time.Time) *Attributor {
+	a.mergeableReadSince = since
+	return a
 }
 
 // attributionCandidate is one issue the first source that names an issue names: the key, the
@@ -671,6 +683,8 @@ func (a *Attributor) canonical(repo string) string {
 type attributionCandidate struct {
 	key    string
 	source attributionSource
+	rank   int
+	n      int
 	held   bool
 }
 
@@ -678,7 +692,7 @@ type attributionCandidate struct {
 // stored inputs of the pull request at url, in repo, best first, each marked held or not: the
 // whole ranked list of that source, so a caller that must skip a candidate can take the next
 // rather than make a second read.
-func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db Querier, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
+func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
 	rows, err := db.Query(ctx, a.candidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
 		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys)
@@ -689,7 +703,7 @@ func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db Querie
 	var candidates []attributionCandidate
 	for rows.Next() {
 		var candidate attributionCandidate
-		if err := rows.Scan(&candidate.key, &candidate.source, &candidate.held); err != nil {
+		if err := rows.Scan(&candidate.key, &candidate.source, &candidate.rank, &candidate.n, &candidate.held); err != nil {
 			return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
 		}
 		candidates = append(candidates, candidate)
@@ -771,7 +785,7 @@ type PullRequestKey struct {
 // ResolvedCandidate is one issue a stored pull request's sources name, as ResolvedCandidates
 // answers it: the issue's key and its project ("" where no issue row holds the key); the
 // repository the issue's own chain names (repo.owned of refs.IssueRepoTerms: itself or the
-// nearest ancestor of its project that names one), under its canonical name, "" where none does,
+// nearest ancestor of its project that names one), as it is stored, "" where none does,
 // so the issue resolves to its project's default repository; whether that repository is the pull
 // request's, as attributionHeld compares them; and whether the chain's walk ran out of depth,
 // which every reader of a resolved repository refuses.
@@ -792,7 +806,7 @@ type ResolvedCandidate struct {
 // caller's for the candidates of every other source. One statement, whatever the
 // number of pull requests: one walk resolves every candidate's issue together, as the batch's
 // does.
-func (a *Attributor) ResolvedCandidates(ctx context.Context, q Querier, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
+func (a *Attributor) ResolvedCandidates(ctx context.Context, q store.Queryer, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
 	resolved := map[PullRequestKey][]ResolvedCandidate{}
 	if len(pulls) == 0 {
 		return resolved, nil

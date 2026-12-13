@@ -32,9 +32,10 @@ export const versionFields = {
 export const VersionSchema = z.strictObject(versionFields).readonly();
 
 /** The part an issue's document plays beside its spec: `verification` for the document created
- *  as `verification.md`, `plan` for the one created as `plan.md`, `decisions` for the one
- *  created as `decisions.md`. `decisions` is absent from a Dispatch older than the design
- *  gate's steps. */
+ *  as `verification.md`, `plan` for the one created as `plan.md`. `decisions` is the role of an
+ *  issue's decisions document an earlier release stored, which a server answers until the
+ *  decisions step retires that document; this build gives it to no document. */
+// kept for one release: contract-read-side
 export const DocumentRoleSchema = z.enum(["verification", "plan", "decisions"]);
 
 export type DocumentRole = z.output<typeof DocumentRoleSchema>;
@@ -65,8 +66,9 @@ export type AskApprovalDocument = z.output<typeof AskApprovalDocumentSchema>;
 /** The document's approval as of its latest version: `draft` has never been reviewed or
  *  requested; `awaiting` has an open approval ask; `approved` is approved at the latest version;
  *  `stale` is approved at an older version: a later version leaves the approval there unless
- *  Dispatch carries it to that version (`ArtifactReview`); `changes_requested` carries the
- *  reviewer's reason. */
+ *  Dispatch carries it to that version (`ArtifactReview`); a retired document's approval reads
+ *  `stale` too, since its retirement supersedes it; `changes_requested` carries the reviewer's
+ *  reason. */
 export const ArtifactApprovalSchema = z
   .strictObject({
     state: z.enum(["draft", "awaiting", "approved", "stale", "changes_requested"]),
@@ -94,6 +96,13 @@ export const ArtifactApprovalSchema = z
     /** The latest review's kind, so a reader can say an approval is a plan review's rather than a
      *  person's; absent while no review stands, and from a Dispatch older than review kinds. */
     kind: ArtifactReviewKindSchema.optional(),
+    /** The latest review's `carries_version`: the version of the person's approval that
+     *  Dispatch carried to it (`ArtifactReview`), the version the person approved however many
+     *  carries stand between, null where that review is no carry or no review stands.
+     *  Dispatch sets it on its own carries alone, never from a reason's words. Absent from a
+     *  Dispatch older than the field, which tells such a Dispatch from one that records the
+     *  carry. */
+    carries_version: z.number().int().nullable().optional(),
     /** Every document the open request covers, each at the version the request names, this one
      *  included; absent when it covers this document alone. It is the request's own list
      *  (`AskApprovalDocument`), so each entry carries the `requested_version` the request records
@@ -120,16 +129,22 @@ export const artifactFields = {
   kind: z.enum(["doc", "image", "file"]),
   primary: z.boolean(),
   /** The part an issue's document plays beside its spec: `verification` for the document created
-   *  as `verification.md`, `plan` for the one created as `plan.md`, `decisions` for the one
-   *  created as `decisions.md`. It is set when the document is created and never changes; absent
-   *  for every other document and from a Dispatch older than document roles. A `decisions.md`
-   *  stored before Dispatch knew that role carries no role, and is found by its slug instead. */
+   *  as `verification.md`, `plan` for the one created as `plan.md`. It is set when the document is
+   *  created; absent for every other document and from a Dispatch older than document roles. An
+   *  issue's decisions document an earlier release stored answers `decisions` until the decisions
+   *  step retires it, which clears the role (DocumentRoleSchema). */
   role: DocumentRoleSchema.optional(),
   created_by: ActorSchema,
   created_at: z.string(),
   versions: z.array(VersionSchema),
   /** Document approval, derived from version-pinned reviews; absent for non-document artifacts. */
   approval: ArtifactApprovalSchema.optional(),
+  /** When the document was deleted, and who deleted it: the mark a delete writes and a restore
+   *  clears. Only a list read with `include_deleted=true` carries a deleted document, so both are
+   *  absent on every other read and on a live document. A read of a deleted document by its id,
+   *  slug or filename is refused `410 ARTIFACT_DELETED`, whose body carries the same two members. */
+  deleted_at: z.string().optional(),
+  deleted_by: ActorSchema.optional(),
 };
 
 export const ArtifactSchema = z.strictObject(artifactFields).readonly();
@@ -143,6 +158,7 @@ export type ArtifactCreatedEventPayload = z.output<typeof WrittenArtifactCreated
 /** What a reader of the bus makes of an `artifact.created` payload: the three fields of the
  *  document a renderer names it by, each optional, and everything else dropped. */
 export const ArtifactCreatedEventPayloadSchema = z.object({
+  withheld: referenceChangesFields.withheld,
   artifact: z
     .object({
       id: artifactFields.id.optional(),
@@ -157,18 +173,45 @@ export const ArtifactCreatedEventPayloadSchema = z.object({
  *  writes the name alone, so the slug and the reference key the document is cited by do not
  *  move. */
 export const ArtifactRenamedEventPayloadSchema = z
-  .strictObject({ artifact: ArtifactSchema, previous_name: z.string() })
+  .strictObject({
+    artifact: ArtifactSchema,
+    previous_name: z.string(),
+    withheld: referenceChangesFields.withheld,
+  })
   .readonly();
 
 export type ArtifactRenamedEventPayload = z.output<typeof ArtifactRenamedEventPayloadSchema>;
 
-/** `artifact.removed`: a document of an issue that was still untouched is gone. `artifact` is the
- *  document as it stood when it was removed; nothing of it is left to read. */
+/** `artifact.removed`: a document of an issue or a project was deleted. `artifact` is the
+ *  document as it stood before the delete, and the event's actor and time say who deleted it and
+ *  when. Dispatch keeps its rows: `artifact.restored` brings it back. */
 export const ArtifactRemovedEventPayloadSchema = z
-  .strictObject({ artifact: ArtifactSchema })
+  .strictObject({ artifact: ArtifactSchema, withheld: referenceChangesFields.withheld })
   .readonly();
 
 export type ArtifactRemovedEventPayload = z.output<typeof ArtifactRemovedEventPayloadSchema>;
+
+/** `artifact.restored`: a deleted document came back with every version, comment, ask, review
+ *  and link it had. `artifact` is the document as the restore left it, live; the event's actor
+ *  and time say who restored it and when. */
+export const ArtifactRestoredEventPayloadSchema = z
+  .strictObject({ artifact: ArtifactSchema, withheld: referenceChangesFields.withheld })
+  .readonly();
+
+export type ArtifactRestoredEventPayload = z.output<typeof ArtifactRestoredEventPayloadSchema>;
+
+/** A late block index publishes previously unlisted mentions at its own ownerless event. */
+export const ReferencesPublishedEventPayloadSchema = z
+  .strictObject({
+    artifact_id: z.string(),
+    version: z.number().int(),
+    version_event_id: z.number().int().nullable(),
+  })
+  .readonly();
+
+export type ReferencesPublishedEventPayload = z.output<
+  typeof ReferencesPublishedEventPayloadSchema
+>;
 
 export const artifactVersionEventPayloadFields = {
   artifact_id: z.string(),
@@ -187,6 +230,7 @@ export type ArtifactVersionEventPayload = z.output<typeof WrittenArtifactVersion
  *  each optional, and of the version only its number and summary. The version number is read as
  *  the stored field, so a fractional one is refused; no writer emits one. */
 export const ArtifactVersionEventPayloadSchema = z.object({
+  withheld: referenceChangesFields.withheld,
   artifact_id: artifactVersionEventPayloadFields.artifact_id.optional(),
   name: artifactVersionEventPayloadFields.name.optional(),
   version: z
@@ -236,11 +280,18 @@ export const ArtifactHumanEditedEventPayloadSchema = z.object({
  *  pinned to `version`; `reason` is required for changes requested; `ask_id` names the
  *  approval ask the review answered, null when given from the document header with no
  *  approval ask open at that version. A third provenance is the carry: Dispatch records an
- *  `artifact.approved` in a human's name at the version his answer to a decision block writes,
- *  when that answer is the whole change since the version he approved, and at a version whose
- *  text is byte for byte the approved version's with no decision block in it decided since; its
- *  `reason` names the carry and the version it follows, and its `ask_id` is null unless a request
- *  was open at the carry, which it answers (see `ArtifactReview`). */
+ *  `artifact.approved` in the name and kind of the approval it carries, at a later version whose
+ *  change since the version the person approved is one the carry takes - a version whose text is
+ *  byte for byte the approved version's with no ask block in it decided since, among others. A
+ *  person's answer, resolve or decline of an ask writes one version. When the answer, resolve or
+ *  decline is that version's whole change, the version changes only the server-owned attributes
+ *  of the ask's block, and the carry takes it. The version carries an approval only when the
+ *  person's answer, resolve or decline is its whole change. If text that a person was editing in
+ *  the browser is settled into the same version, the approval does not carry, and the request
+ *  goes back to its agent. A closed issue's settlement carries nothing, so the version an issue's
+ *  close writes carries no approval. Its `carries_version` is the version the person approved,
+ *  however many carries stand between, which its `reason` names too, and its `ask_id` is null
+ *  unless a request was open at the carry, which it answers (see `ArtifactReview`). */
 export const artifactReviewEventPayloadFields = {
   artifact_id: z.string(),
   name: z.string(),
@@ -250,6 +301,12 @@ export const artifactReviewEventPayloadFields = {
   ask_id: z.string().nullable(),
   /** Who gave the review; absent from a Dispatch older than review kinds. */
   kind: ArtifactReviewKindSchema.optional(),
+  /** The version of the person's approval that Dispatch carried to this one, the version the
+   *  carry's reason names however many carries stand between: set on a carry alone, null on
+   *  every other review, whatever its `reason` says. Absent from a Dispatch older than the
+   *  field, whose payload holds no such key, which is how a reader tells that Dispatch from one
+   *  that records the carry. */
+  carries_version: z.number().int().nullable().optional(),
   content_sha256: z.string().optional(),
   content_sha256_source: z.enum(["insert", "backfill"]).optional(),
 };
@@ -261,9 +318,13 @@ export const WrittenArtifactReviewEventPayloadSchema = z
 export type ArtifactReviewEventPayload = z.output<typeof WrittenArtifactReviewEventPayloadSchema>;
 
 /** What a reader of the bus makes of an `artifact.approved` or `artifact.changes_requested`
- *  payload: every field optional, and the reviewer's `kind` an open string, since a frame
- *  retained from an earlier release may name a kind this one does not. */
+ *  payload: every field optional, because a frame is untrusted and a missing one must not
+ *  discard the event, and the actor an inbound writer, whose extra fields ride along.
+ *  `withheld` belongs to the bus copy alone: Dispatch adds it, naming `actor`, to a shared copy
+ *  whose actor it reduced. The stored payload, which `WrittenArtifactReviewEventPayloadSchema`
+ *  describes member for member, never holds it. */
 export const ArtifactReviewEventPayloadSchema = z.object({
+  withheld: referenceChangesFields.withheld,
   artifact_id: artifactReviewEventPayloadFields.artifact_id.optional(),
   name: artifactReviewEventPayloadFields.name.optional(),
   version: artifactReviewEventPayloadFields.version.optional(),
@@ -272,11 +333,19 @@ export const ArtifactReviewEventPayloadSchema = z.object({
   ask_id: artifactReviewEventPayloadFields.ask_id.optional(),
   content_sha256: artifactReviewEventPayloadFields.content_sha256,
   content_sha256_source: artifactReviewEventPayloadFields.content_sha256_source,
+  /** Absent from the payload of a Dispatch older than the field (see
+   *  `artifactReviewEventPayloadFields`). */
+  carries_version: artifactReviewEventPayloadFields.carries_version,
 });
 
 /** A server-owned typed-block attribute was restored from its indexed row. */
 export const BlockRepairedEventPayloadSchema = z
-  .strictObject({ block_id: z.string(), version: z.number().int(), disturbed_by: ActorSchema })
+  .strictObject({
+    withheld: referenceChangesFields.withheld,
+    block_id: z.string(),
+    version: z.number().int(),
+    disturbed_by: ActorSchema,
+  })
   .readonly();
 
 export type BlockRepairedEventPayload = z.output<typeof BlockRepairedEventPayloadSchema>;
@@ -287,6 +356,7 @@ export type BlockRepairedEventPayload = z.output<typeof BlockRepairedEventPayloa
  *  or the check's rule. An ask's event carries no `block_type`. */
 export const BlockInvalidEventPayloadSchema = z
   .strictObject({
+    withheld: referenceChangesFields.withheld,
     block_id: z.string(),
     version: z.number().int(),
     reason: z.string(),
@@ -298,8 +368,9 @@ export const BlockInvalidEventPayloadSchema = z
 export type BlockInvalidEventPayload = z.output<typeof BlockInvalidEventPayloadSchema>;
 
 /** `decision.kept`, which a person's Keep appends on the decision's issue: the document, the
- *  decision's heading block and the version its text stood at. It wakes nobody - a Keep records
- *  that a person agreed, which asks its agent for nothing. */
+ *  decision's block (a `decision` block, or a section heading of a decisions document an earlier
+ *  release stored, until that document is retired) and the version its text stood at. It wakes
+ *  nobody - a Keep records that a person agreed, which asks its agent for nothing. */
 export const DecisionKeptEventPayloadSchema = z
   .strictObject({
     artifact_id: z.string(),
@@ -309,3 +380,31 @@ export const DecisionKeptEventPayloadSchema = z
   .readonly();
 
 export type DecisionKeptEventPayload = z.output<typeof DecisionKeptEventPayloadSchema>;
+
+/** `document.retired`: one event on the document's owner per retirement by `docs.RetireDocument`: the
+ *  document, the role it played until its retirement cleared it (absent where it had none), why
+ *  it was retired, the standing approval the retirement superseded (null where none stood), and
+ *  `versions_through`, the document's newest version number when it was retired. */
+export const DocumentRetiredEventPayloadSchema = z
+  .strictObject({
+    withheld: referenceChangesFields.withheld,
+    artifact_id: z.string(),
+    ref_key: z.string(),
+    name: z.string(),
+    role: z.string().optional(),
+    reason: z.string(),
+    superseded_approval: z
+      .strictObject({
+        review_id: z.string(),
+        approved_version: z.number().int(),
+        carries_version: artifactReviewEventPayloadFields.carries_version,
+        approved_by: ActorSchema,
+        kind: ArtifactReviewKindSchema,
+      })
+      .readonly()
+      .nullable(),
+    versions_through: z.number().int(),
+  })
+  .readonly();
+
+export type DocumentRetiredEventPayload = z.output<typeof DocumentRetiredEventPayloadSchema>;

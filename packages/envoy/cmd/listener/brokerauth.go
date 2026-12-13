@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -148,6 +149,36 @@ func newBrokerTokens(config listenerBrokerConfig) *brokerTokens {
 	return &brokerTokens{config: config}
 }
 
+// spentProofRequestWait is the JetStream MaxWait of the spent-proof bucket's handle unless a test
+// sets another (withSpentProofRequestWait), which no deployment does: the bucket's open
+// (ensureSpentProofBucket) and every proof's record and give-back through that handle, which their
+// callers' own contexts bound besides (bus.BoundedOn).
+const spentProofRequestWait = 10 * time.Second
+
+// spentProofOption configures the spent-proof bucket's open (brokerTokens.open).
+type spentProofOption func(*spentProofOpts)
+
+type spentProofOpts struct {
+	// requestWait is the JetStream MaxWait open gives the bucket's handle, spentProofRequestWait
+	// unless a test sets it (withSpentProofRequestWait).
+	requestWait time.Duration
+}
+
+// withSpentProofRequestWait sets the JetStream MaxWait open gives the spent-proof bucket's handle,
+// which bounds the bucket's open and every proof's record and give-back made on it,
+// spentProofRequestWait (10 s) unless a test sets it: a test whose rows need each call answered
+// sets the time left to its shared give-up where it opens the bucket in its own process, and
+// main.go passes storeRequestWait, the wait a test build sets for the listener processes its rigs
+// start, so a call the server answers late is not ended at 10 s. A d of zero or less keeps
+// spentProofRequestWait; storeRequestWait is 0 in every deployed build, so no deployment sets it.
+func withSpentProofRequestWait(d time.Duration) spentProofOption {
+	return func(o *spentProofOpts) {
+		if d > 0 {
+			o.requestWait = d
+		}
+	}
+}
+
 // open opens the spent-proof bucket on conn's JetStream (ensureSpentProofBucket) and, on a listener
 // that takes broker tokens, builds the verifier over it. Every listener opens the bucket at its
 // start, whether or not it takes broker tokens: an edge listener's grant creates no bucket
@@ -155,9 +186,15 @@ func newBrokerTokens(config listenerBrokerConfig) *brokerTokens {
 // none and cannot open it refuses to start as every listener refuses a bucket of its own; one
 // that takes broker tokens on a bus with no JetStream fails here, naming EnvBrokerURL, rather than
 // falling back to a store in its own memory, which would let one replica accept a proof another
-// replica had already spent. ctx is the start's (bus.EnsureKeyValue).
-func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int) error {
-	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+// replica had already spent. ctx is the start's (bus.EnsureKeyValue), and options are a test's
+// own or main.go's withSpentProofRequestWait(storeRequestWait()), which carries 0 and changes
+// nothing in a deployed build.
+func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, options ...spentProofOption) error {
+	opts := spentProofOpts{requestWait: spentProofRequestWait}
+	for _, o := range options {
+		o(&opts)
+	}
+	js, err := conn.JetStream(nats.MaxWait(opts.requestWait))
 	if err != nil {
 		if b == nil {
 			return fmt.Errorf("JetStream for the spent-proof bucket %s: %w", bus.DPoPProofBucket, err)
@@ -318,10 +355,14 @@ func (s spentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _,
 	key := hex.EncodeToString(sum[:])
 	// BoundedOn ends the wait with the request, or with the connection the create went out on, as
 	// the session, interest and role-claim bucket calls a request makes do, and waits within it for
-	// a connection nats.go is reconnecting; the abandoned create may still land once sent, which is
-	// the right way round for a record whose whole purpose is to be there.
+	// a connection nats.go is reconnecting. The create is sent under the request's context
+	// (bus.KeyValue.CreateWithin), so none of it is sent once the request has ended, while the lag
+	// of a deadline's timer stays under 100 ms: a create that landed after the request answered
+	// would read the proof as spent when its client presents it again after a 503. A create
+	// already on the wire may still land, which is the right way round for a record whose whole
+	// purpose is to be there.
 	revision, _, err := bus.BoundedOn(ctx, s.kv, func() (uint64, error) {
-		return s.kv.Create(key, nil)
+		return s.kv.CreateWithin(ctx, key, nil)
 	})
 	if bus.IsCASConflict(err) {
 		return true, nil
@@ -365,7 +406,9 @@ func withProofSpend(ctx context.Context, spend *proofSpend) context.Context {
 // since the delete is made against that create's revision. The proof can then be presented once
 // more inside its window, as the first presentation could. It runs on a context the request's own
 // end does not cancel, bounded by proofReleaseBudget and by the connection the delete went out on
-// (bus.BoundedOn), and a spend with no record is no call.
+// (bus.BoundedOn), and a spend with no record is no call. The delete is sent under that context
+// (bus.KeyValue.DeleteWithin), so none of it is sent once the budget has run out, while the lag of
+// a deadline's timer stays under 100 ms.
 func (s *proofSpend) release(ctx context.Context) error {
 	if s.key == "" {
 		return nil
@@ -373,7 +416,7 @@ func (s *proofSpend) release(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), proofReleaseBudget)
 	defer cancel()
 	_, _, err := bus.BoundedOn(ctx, s.kv, func() (struct{}, error) {
-		return struct{}{}, s.kv.Delete(s.key, nats.LastRevision(s.revision))
+		return struct{}{}, s.kv.DeleteWithin(ctx, s.key, jetstream.LastRevision(s.revision))
 	})
 	s.key = ""
 	return err
@@ -565,6 +608,41 @@ func (d legionDaemonPrincipals) stops(r *http.Request) []string {
 	return d[verifiedPrincipal(r)]
 }
 
+// daemonCaller reports whether r presented a Legion daemon's own broker token: a token whose
+// session is legion-daemon:<P> (ciphertoken.LegionDaemonSessionPrefix), whose scope is the named
+// project scope, whose one project is P, and which carries the broker's Legion status
+// (ciphertoken.Caller.LegionStatus, the scope word legion-status), the mark Dispatch reads a
+// daemon's token by (internal/dispatch/api's brokerTokenActor).
+//
+// No token but the daemon's own meets all four conditions, for three reasons:
+//   - The broker grants the Legion status to a daemon's own account entry alone: an entry that
+//     names a project P and fixes the session legion-daemon:P (the kubernetes identity
+//     provider's isLegionDaemon). Another entry that fixes such a session, a Google machine's or
+//     a workflow's, mints a token of that session in the named scope with its one project and no
+//     status, and so does an older broker for a session that named itself legion-daemon:<P>.
+//   - The broker refuses a request that names a legion-daemon: session for itself, at a trade
+//     and at a pod-session registration (exchange.DaemonNamed). So a person's token, and a
+//     restricted member's machine login, whose token is in the named scope with one project
+//     too, carry a session of their own, never a daemon's.
+//   - This listener's verifier serves no read-only token (brokerTokens.open sets no
+//     ciphertoken.Options.ServesReadOnly), so a token narrowed to reading, which keeps the
+//     projects of the same trade, reaches no route.
+//
+// It lets a daemon make the clean stop of another session's registration only when
+// the view answers every project of that session public or the token's own project
+// (sessionDeleteRefusal), as its own principal does for its configured projects.
+// Its notices have no sender and do not count against the sender limit (senderLimit.take).
+// A daemon's publish also gets no recipient count and costs none (publishHandler),
+// since the daemon reads only the holder of its answer.
+func daemonCaller(r *http.Request) bool {
+	caller, proved := brokerCaller(r)
+	if !proved || !caller.LegionStatus || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {
+		return false
+	}
+	project := caller.Projects[0]
+	return project != "" && caller.Session == ciphertoken.LegionDaemonSessionPrefix+project
+}
+
 // sessionNotBound is the refusal a write that acts as session gets from the credential the
 // request presented, and nil where it acts as that session. A broker token acts only as the
 // session it names (brokerSessionNotBound). A request with no broker token - the shared token, a
@@ -574,20 +652,9 @@ func (d legionDaemonPrincipals) stops(r *http.Request) []string {
 // broker token is otherwise the one credential that acts as it, so a session listing a closing or
 // private project is refused 403 session_token_required with an error naming the session and no
 // project, and one listing no closing or private project and at least one unknown project is
-// answered 503 private_projects_unconfirmed so the caller retries once the view can tell. Each
-// refusal is logged where it is decided, one line naming the session and the path and never the
-// token, as apiAuth's own refusals are.
-//
-// view is asked first. While it answers every project public (privateProjects.answers), no
-// registration lists a project it refuses, so no registration is read and the request is answered
-// as on an all-public listener. Otherwise the registration is the record the listener's copy of
-// the session bucket holds (sessions). A session the copy holds no record of may be one registered
-// a moment ago on another listener, which the copy has not read yet, so a miss is read through to
-// the bucket (session.SessionRegistry.Refresh): only the bucket's own word that it holds none
-// makes a session with no registration, which lists no project, so any request acts as it, and a
-// read that does not answer within sendSessionReadTimeout is the bus-unavailable 503, so a session
-// whose record cannot be read is not acted as. A registration made with no broker token lists no
-// project, so its session is acted as by any request.
+// answered 503 private_projects_unconfirmed so the caller retries once the view can tell
+// (closedProjectRefusal). Each refusal is logged where it is decided, one line naming the session
+// and the path and never the token, as apiAuth's own refusals are.
 //
 // It is called by each of the seven routes that act as a session, after that route has read the
 // session it names, rather than being a wrapper around them: the routes name the session in five
@@ -605,7 +672,10 @@ func (d legionDaemonPrincipals) stops(r *http.Request) []string {
 // (packages/envoy-client/src/broker-credential.ts). So the handoff's DELETE names the session its
 // own token names, and no rule beyond this one is needed to keep it working. The
 // client_instance_id that DELETE carries decides something else and keeps deciding it: which
-// client instance's registration under that one session id may be removed.
+// client instance's registration under that one session id may be removed. The one broker token
+// the delete route lets act as another session without asking here is a Legion daemon's own, for
+// its clean stop (daemonCaller, sessionDeleteRefusal), which closedProjectRefusal holds to the
+// private-project rule with the token's one project as the project the daemon serves.
 //
 // daemonProjects are the projects a request with no broker token acts as a session of whatever
 // view answers them: on DELETE /v1/sessions/<session>, the projects of the Legion daemon's own
@@ -631,6 +701,28 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.
 	if principalActsAsAnySession(r, dispatchPrincipal) {
 		return nil
 	}
+	return closedProjectRefusal(r, logger, sessions, view, daemonProjects, sessionID)
+}
+
+// closedProjectRefusal is the refusal a request that acts as sessionID without that session's own
+// broker token gets from the projects the session's registration lists, and nil where view answers
+// each of them public or it is one of served, the projects the request's Legion daemon serves:
+// its own principal's (sessionNotBound's daemonProjects), or its own broker token's one project at
+// its clean stop (sessionDeleteRefusal). A registration listing another project view answers
+// closing or private is refused 403 session_token_required, and one listing no such project and at
+// least one unknown project 503 private_projects_unconfirmed (sessionNotBound says why).
+//
+// view is asked first. While it answers every project public (privateProjects.answers), no
+// registration lists a project it refuses, so no registration is read and the request is answered
+// as on an all-public listener. Otherwise the registration is the record the listener's copy of
+// the session bucket holds (sessions). A session the copy holds no record of may be one registered
+// a moment ago on another listener, which the copy has not read yet, so a miss is read through to
+// the bucket (session.SessionRegistry.Refresh): only the bucket's own word that it holds none
+// makes a session with no registration, which lists no project, so any request acts as it, and a
+// read that does not answer within sendSessionReadTimeout is the bus-unavailable 503, so a session
+// whose record cannot be read is not acted as. A registration made with no broker token lists no
+// project, so its session is acted as by any request.
+func closedProjectRefusal(r *http.Request, logger *logging.Logger, sessions *session.SessionRegistry, view func() *privateProjects, served []string, sessionID string) *sessionRefusal {
 	// While the view answers every project public, no registration lists a project this refuses,
 	// so the registration is not read at all.
 	answers := view()
@@ -647,7 +739,7 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return nil
 	case err != nil:
-		logger.Warn("listener: a request with no broker token acts as a session whose registration could not be read",
+		logger.Warn("listener: a request without the session's own broker token acts as a session whose registration could not be read",
 			slog.String("request_session", sessionID),
 			slog.String("path", r.URL.Path),
 			slog.String("error", err.Error()))
@@ -655,7 +747,7 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.
 	}
 	unknownProject := ""
 	for _, project := range entry.Projects {
-		if slices.Contains(daemonProjects, project) {
+		if slices.Contains(served, project) {
 			continue
 		}
 		switch answers.project(project).state {
@@ -666,7 +758,7 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.
 				unknownProject = project
 			}
 		case projectPrivate:
-			logger.Warn("listener: a request with no broker token acts as a session of a closing or private project",
+			logger.Warn("listener: a request without the session's own broker token acts as a session of a closing or private project",
 				slog.String("request_session", sessionID),
 				slog.String("project", project),
 				slog.String("path", r.URL.Path))
@@ -675,7 +767,7 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.
 		}
 	}
 	if unknownProject != "" {
-		logger.Warn("listener: a request with no broker token acts as a session whose project the view cannot yet confirm",
+		logger.Warn("listener: a request without the session's own broker token acts as a session whose project the view cannot yet confirm",
 			slog.String("request_session", sessionID),
 			slog.String("project", unknownProject),
 			slog.String("path", r.URL.Path))

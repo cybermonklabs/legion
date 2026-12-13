@@ -11,8 +11,7 @@ import (
 )
 
 // TestNoRestrictedDevboxTokenListsAPrivateProject: a restricted member's machine login is a
-// developer box's machine login too (dispatch://INFRA-6182/spec#b-r1, "a machine login's trade
-// naming it" in check c-t5-devbox-refusal), and its token is of the project scope person, with
+// developer box's machine login too, and its token is of the project scope person, with
 // exchange.RestrictedLifetime (exchange.Set.Machine). While PRIV is public, its trade naming PRIV
 // is answered and the broker's count of PRIV's live outside tokens counts that token, so a switch
 // to private waits for it. A restricted member's Dispatch sign-in is an outside identity too:
@@ -20,6 +19,7 @@ import (
 // While Dispatch answers PRIV closed, in its closing state and while private, each of the two
 // trades is refused invalid_target naming PRIV and stores nothing.
 func TestNoRestrictedDevboxTokenListsAPrivateProject(t *testing.T) {
+	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
 	f := newExchangeFixture(t, func(c *oauth.Config) {

@@ -159,7 +159,7 @@ func nearCopyDocumentMatchBuffers(t *testing.T, database *store.Store, viewer mo
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	arguments := []any{nearCopyRLSSpecs, []string{nearCopyRLSWord}, []float64{2.5}, []string{}, 0.5,
-		duplicateHeadlineOptions, "The " + nearCopyRLSWord + " survey"}
+		"The " + nearCopyRLSWord + " survey"}
 	var raw []byte
 	for range 2 {
 		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+duplicateScoreQuery, arguments...).Scan(&raw); err != nil {

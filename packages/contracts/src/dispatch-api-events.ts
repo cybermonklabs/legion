@@ -5,6 +5,7 @@ import type {
   AskEditEventPayload,
   AskEventPayload,
   AskFollowerEventPayload,
+  AskRewriteEventPayload,
 } from "./dispatch-api-asks";
 import type {
   CommentDeliveryEventPayload,
@@ -27,11 +28,14 @@ import type {
   ArtifactHumanEditedEventPayload,
   ArtifactRemovedEventPayload,
   ArtifactRenamedEventPayload,
+  ArtifactRestoredEventPayload,
   ArtifactReviewEventPayload,
   ArtifactVersionEventPayload,
   BlockInvalidEventPayload,
   BlockRepairedEventPayload,
   DecisionKeptEventPayload,
+  DocumentRetiredEventPayload,
+  ReferencesPublishedEventPayload,
 } from "./dispatch-api-documents";
 import type {
   CheckResultEventPayload,
@@ -170,6 +174,10 @@ export type DispatchEvent =
       readonly type: "decision.kept";
       readonly payload: DecisionKeptEventPayload;
     })
+  | (DispatchEventBase & {
+      readonly type: "document.retired";
+      readonly payload: DocumentRetiredEventPayload;
+    })
   /** A priority's write: it names no owner, so `issue_key` is null and `project` empty, and it
    *  never notifies. */
   | (DispatchEventBase & {
@@ -232,8 +240,16 @@ export type DispatchEvent =
       readonly payload: ArtifactRemovedEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "artifact.restored";
+      readonly payload: ArtifactRestoredEventPayload;
+    })
+  | (DispatchEventBase & {
       readonly type: "artifact.version";
       readonly payload: ArtifactVersionEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "references.published";
+      readonly payload: ReferencesPublishedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "artifact.human_edited";
@@ -272,6 +288,19 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "ask.asked_of";
       readonly payload: AskEventPayload;
+    })
+  /** A person's Rewrite of an ask started: the ask's `rewrite` reads
+   *  `rewriting`. Quiet: no session gets it as a card, and an open page follows the rewrite on it.
+   *  The rewrite ends with the ask's quiet `ask.edited`, or with `ask.rewrite_failed`. */
+  | (DispatchEventBase & {
+      readonly type: "ask.rewriting";
+      readonly payload: AskRewriteEventPayload;
+    })
+  /** A person's Rewrite failed or was not applied: the ask stays as it was, and its `rewrite`
+   *  reads `failed` with the reason. Quiet, as `ask.rewriting` is. */
+  | (DispatchEventBase & {
+      readonly type: "ask.rewrite_failed";
+      readonly payload: AskRewriteEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "ask.answered";
@@ -433,19 +462,28 @@ export type DispatchEvent =
 export type EventType = DispatchEvent["type"];
 
 /**
- * One event as Dispatch's outbox publishes it to NATS: the event this API serves, plus `quiet`.
+ * One event as Dispatch's outbox publishes it to NATS: the event this API serves, plus `quiet`
+ * and, on a shared copy, `withheld`.
  *
  * `quiet` is whether the event carries nothing for a reader following its owner topic
  * (`events.Quiet` in envoy): a delivery receipt, an anchor refresh, settings or per-viewer
  * bookkeeping, a targeted message its session already had, an ask edit that only moved a version,
- * or a version nobody named. That is what such a reader skips on, where `notify` answers only
+ * a rewrite of an already closed ask's resolution, or a version nobody named. That is what such a reader skips on, where `notify` answers only
  * whether the event wakes the issue's route, claimant and authors - false for every event an agent
  * wrote, so a reader skipping on it drops the activity a session subscribed to the issue asked
  * for. It is optional because a frame published before Dispatch stated it carries none, and such a
  * frame is judged by `notify` instead. The API's own event shape carries no `quiet`: the outbox
  * adds it to the copy it publishes.
+ *
+ * `withheld` names the top-level event fields a shared bus copy reduced, today only `actor`;
+ * reduced payload fields are named in `payload.withheld` instead.
+ * Actor reductions on new known-session copies and API answers add neither list.
+ * A kept copy retains its lists at handover because no field is restored.
  */
-export type PublishedDispatchEvent = DispatchEvent & { readonly quiet?: boolean };
+export type PublishedDispatchEvent = DispatchEvent & {
+  readonly quiet?: boolean;
+  readonly withheld?: readonly string[];
+};
 
 /**
  * Tolerantly validates the Dispatch event framing delivered by Envoy. Payload

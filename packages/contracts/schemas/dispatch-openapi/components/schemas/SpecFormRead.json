@@ -1,0 +1,96 @@
+{
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "finding_lines": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/components/schemas/SpecFormFinding"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "findings_total": {
+      "type": "integer"
+    },
+    "in_scope": {
+      "type": "boolean"
+    },
+    "name": {
+      "type": "string"
+    },
+    "plays": {
+      "type": "string"
+    },
+    "refuses_approval": {
+      "type": "boolean"
+    },
+    "root": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "scope": {
+      "type": "string"
+    },
+    "terms": {
+      "items": {
+        "$ref": "#/components/schemas/SpecFormTerm"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "texts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "unread": {
+      "items": {
+        "$ref": "#/components/schemas/SpecFormUnread"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "name",
+    "version",
+    "in_scope",
+    "scope",
+    "plays",
+    "root",
+    "texts",
+    "findings",
+    "findings_total",
+    "finding_lines",
+    "terms",
+    "unread",
+    "refuses_approval"
+  ],
+  "type": "object"
+}

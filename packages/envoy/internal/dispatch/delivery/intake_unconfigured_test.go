@@ -62,15 +62,15 @@ func TestAnIntakeWithNoDeliverySettingsRecordsAPullRequestsHead(t *testing.T) {
 	}
 	fake := newFakeGitHub(t)
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), settings, unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), settings, NewAttributor())
 	startIntake(t, intake)
 	awaitPushBound(t, natsClient, "", "the intake of a deployment with no delivery settings did not bind its durable")
 
 	const number = 5801
 	sha := "5801580158015801580158015801580158015801"
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", number, openedForKey(number, key, sha))
-	waitFor(t, 20*time.Second, func() bool { return headRows(t, ctx, pool, number) == 1 }, func() string {
-		return fmt.Sprintf("%s#%d has %d head rows 20s after its opened envelope, want 1\n%s",
+	waitFor(t, func() bool { return headRows(t, ctx, pool, number) == 1 }, func() string {
+		return fmt.Sprintf("%s#%d has %d head rows after its opened envelope, want 1\n%s",
 			deliveryRepo, number, headRows(t, ctx, pool, number), intakeStateReport(t, natsClient))
 	})
 	head := readHead(t, ctx, pool, deliveryRepo, number)
@@ -124,7 +124,7 @@ func TestAFirstBindStartsAtTheStreamsNextMessageAndATakeOverKeepsThatStart(t *te
 	stored := publishPullRequestEnvelope(t, publisher, "acme", "widgets", before, openedForKey(before, key, "5901590159015901590159015901590159015901"))
 
 	firstClient := intakeTestClient(t)
-	first := newIntake(tuningFor(t), firstClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	first := newIntake(tuningFor(t), firstClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	firstCtx, stopFirst := context.WithCancel(t.Context())
 	firstDone := make(chan struct{})
 	go func() {
@@ -143,7 +143,7 @@ func TestAFirstBindStartsAtTheStreamsNextMessageAndATakeOverKeepsThatStart(t *te
 	stopFirst()
 	<-firstDone
 
-	second := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	second := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	startIntake(t, second)
 	awaitPushBound(t, publisher, bound.Config.DeliverSubject, "the take-over did not bind the durable afresh")
 	publishPullRequestEnvelope(t, publisher, "acme", "widgets", after, openedForKey(after, key, "5902590259025902590259025902590259025902"))

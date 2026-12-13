@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestALimitedMemberIsAdmittedThroughAGroup (plan D8, R1): bob, a limited member PRIV names
+// TestALimitedMemberIsAdmittedThroughAGroup: bob, a limited member PRIV names
 // directly, is a member of the group crew, which OTHER's access list names; a group admits a
 // limited member as a direct listing does, so bob sees OTHER and PRIV, by Resolve and by
 // store.PersonSeesProjectSQL alike, and stays a limited member (no open viewer). His token that
@@ -53,7 +53,7 @@ func TestALimitedMemberIsAdmittedThroughAGroup(t *testing.T) {
 	}
 }
 
-// TestAGroupWriteTakesALimitedMember (plan D8, R1): a group's write keeps a limited member among
+// TestAGroupWriteTakesALimitedMember: a group's write keeps a limited member among
 // its members: crew written again with bob, the limited member it holds, and dave, and a new group
 // mixed made with them, each answer no error and hold both. Listing mixed on PUB, a public project
 // no list names bob on, admits bob to PUB, which a limited member sees only where a list names him.
@@ -95,7 +95,7 @@ func TestAGroupWriteTakesALimitedMember(t *testing.T) {
 	}
 }
 
-// TestALimitedMemberRemovedThroughAGroupHasItsReachedProjectsRecorded (plan D8, R1): bob, a
+// TestALimitedMemberRemovedThroughAGroupHasItsReachedProjectsRecorded: bob, a
 // limited member, sees OTHER through the group crew, and his session ses_bob is tied to him. Each
 // change that takes OTHER from him through the group - taking him out of crew, taking crew off
 // OTHER's list, deleting crew - counts him among the members it admitted, so OTHER is recorded as

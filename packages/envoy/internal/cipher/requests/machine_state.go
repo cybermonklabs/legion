@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -181,6 +182,8 @@ const jtiRetentionMargin = time.Minute
 // left as it is because this bounds load rather than authority - a reread only moves a pod
 // toward the secret store's own truth, and grants nothing - so the cost of sharing it across
 // pods, a store read's worth of state in Postgres on every miss, buys nothing an operator needs.
+// A store whose every call spends from a budget the whole deployment shares answers these rereads
+// from its last List, whatever its age, and spends nothing on them (rereadMissing).
 var DefaultMissRereads = ratelimit.Limit{Every: 10 * time.Second, Burst: 10}
 
 // SecretDecision is how the policy decided one name of a request.
@@ -371,6 +374,13 @@ type Machine struct {
 	// of that account acts as its account's own at its next call. From then on, its requests are
 	// its own enrollment's alone.
 	PodOperators map[string]string
+	// AzureLoginSecret is BROKER_AZURE_LOGIN_SECRET: the stored azure-login secret whose release,
+	// and each profile's, needs a person's approval (release), since its minter releases the
+	// broker's own projected token (secrets.AzureLogin.SecretName, the same setting), which any
+	// identity that trusts the broker's subject takes. Every other azure-login secret mints a
+	// token of its own ServiceAccount and follows its tier, as a secret of any other type does.
+	// Empty holds no secret to it.
+	AzureLoginSecret string
 	// Subjects reads a launcher credential's subject and spells a pod's principal, each as its
 	// identity provider writes it (the identity registry): a machine's own session proves the
 	// service Exchange lists its account for (serviceOf), names the projects and the person its
@@ -429,9 +439,16 @@ type Machine struct {
 	// no tagged secret (policy.Loader.ProjectChecks).
 	Projects projectaccess.Access
 	// Exchange is the broker's token exchange configuration, read for the project an operator's
-	// entry maps a pod's or a machine's account to (exchange.Set.MappedProjects), which is the
-	// project such a credential names. nil names none.
+	// entry maps a pod's account to (exchange.Set.Listed, oidc.NamesIssuer and MappedProjects, for
+	// the issuer the pod's enrollment recorded) or a machine's account to
+	// (exchange.Set.MappedProjects), which is the project such a credential names. nil names none.
 	Exchange *exchange.Set
+	// Issuers is BROKER_K8S_OIDC_ISSUER, the issuers whose tokens a pod enrolls with, in the
+	// setting's order: the value enroll.Service.Issuers takes. A pod's enrollment records the URL
+	// of the issuer whose token enrolled it, and credentialProjects reads that URL as its name
+	// here (oidc.IssuerName): a service's pod names the project its account's Exchange entry maps
+	// only while that entry names the issuer.
+	Issuers []oidc.NamedIssuer
 	// SignInOff is BROKER_SIGNIN=off: the broker signs nobody in and serves no approval page, so
 	// no person can ever decide a request. Create then denies at once every name whose answer
 	// would be an approval, policy.ReasonSignInOff, and writes no pending request, no record and
@@ -591,10 +608,13 @@ type enrollmentRow struct {
 	// no person. A pod acts for this person only while BROKER_POD_OPERATORS still maps its
 	// account to that person (requester). Service is the service of the launcher credential that
 	// enrolled it, nil for a person's machine. Subject is a pod's verified service account or the
-	// credential subject a machine's session recorded, nil for every other session. Host is that
-	// credential's host.
-	Operator, Service, Subject, Host *string
-	RuntimeID, Slot                  string
+	// credential subject a machine's session recorded, nil for every other session. Issuer is the
+	// URL of the issuer whose token proved a pod's Subject (enrollments.issuer), nil for a pod
+	// enrolled before enrollments recorded one, which was the first issuer's, and for every other
+	// kind: a service's pod names its exchange entry's project only while that entry names this
+	// issuer (credentialProjects). Host is that credential's host.
+	Operator, Service, Subject, Issuer, Host *string
+	RuntimeID, Slot                          string
 	// SessionID is the Envoy session this enrollment recorded, empty for one that names none.
 	// It is read with the rest of the row, rather than looked up when a decision is logged, so
 	// the grant-log line a committed transaction writes names the session it decided for
@@ -622,9 +642,8 @@ type enrollmentRow struct {
 // Otherwise the pod acts for no person: it is its account's own, and its service is read as
 // serviceOf reads it. A pod whose login carried no person acts for no person.
 // Every other session acts for its enrollment's operator. The enrollment row keeps the person it
-// was made for, which the approval record, the grant log and the grant list's selection read;
-// mayRevoke, the person rule's exemption and the grant list's operator read whom the enrollment
-// acts for now (operatorOf), as this does.
+// was made for, which the approval record and the grant log read; mayRevoke, the person rule's
+// exemption and the grant list read whom the enrollment acts for now (operatorOf), as this does.
 // It is read on every request, decision and release, so a change to one of these settings
 // changes what an enrolled pod or machine gets at its next call, not at its lease's end. A
 // caller that decides
@@ -1291,13 +1310,17 @@ func decidedNames(decisions []SecretDecision) []string {
 
 // rereadMissing rereads each requested name the live set does not serve (a secret created
 // seconds ago is not in the listing yet), bounded per enrollment by MissRereads, and answers
-// the set to evaluate against. A name no secret can carry (policy.Current.CheckName:
-// a free-text identifier, or one past Secrets Manager's name limit) stays unknown before it costs
-// a token or a line. A failed reread logs LoadFailedMessage and the name stays unknown — the
-// caller sees UNKNOWN_SECRET. A reread that fails once ctx has ended (the caller went away, or its
-// deadline passed) is the request's failure, not Secrets Manager's: it logs nothing and answers
-// ctx's error, so a LoadFailedMessage line always reports the store's failure and never a client
-// that left. It runs before Create's transaction, so no Secrets Manager call holds a row lock.
+// the set to evaluate against. Each reread is policy.Current.RefreshUnserved, which lets the store
+// answer its last List, whatever its age: a store that asks its service each time reads
+// the name now, and one with a request budget (1Password's) uses its last good List.
+// A secret created since is served from that store's next successful reload. A name no secret can carry
+// (policy.Current.CheckName: a free-text identifier, or one past Secrets Manager's name limit)
+// stays unknown before it costs a token or a line. A failed reread logs LoadFailedMessage and the
+// name stays unknown — the caller sees UNKNOWN_SECRET. A reread that fails once ctx has ended (the
+// caller went away, or its deadline passed) is the request's failure, not Secrets Manager's: it
+// logs nothing and answers ctx's error, so a LoadFailedMessage line always reports the store's
+// failure and never a client that left. It runs before Create's transaction, so no Secrets
+// Manager call holds a row lock.
 func (m *Machine) rereadMissing(ctx context.Context, enrollmentID string, names []string, set *policy.Set) (*policy.Set, error) {
 	for _, name := range names {
 		if _, ok := set.Secrets[name]; ok {
@@ -1309,7 +1332,7 @@ func (m *Machine) rereadMissing(ctx context.Context, enrollmentID string, names 
 		if !m.missRereadLimiter().Allow(enrollmentID) {
 			return set, nil
 		}
-		if _, err := m.Policy.RefreshOne(ctx, name); err != nil {
+		if _, err := m.Policy.RefreshUnserved(ctx, name); err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
 			}
@@ -2493,10 +2516,15 @@ func (d decider) eventLogin() *string {
 // grantApprover is the approver the grant this decision mints records: the deciding person, and
 // for the judge the record's own approver — the owner's login, or record.AnyoneApprover for a
 // shared secret — since the judge approves in that approver's stead and holds none of their
-// rights over the grant afterwards (D1: the grant's approver is what GrantsForApprover lists and
-// what mayRevoke reads). A grant a member of a group approver decided records the group, as
-// written, and not the member: the grant is the group's to list and revoke, every member's as it
-// was the one owner's, while requests.decided_by and the record's decision name the member.
+// rights over the grant afterwards (D1). Two rules read this stored approver, and they differ.
+// GrantsForApprover lists the grant to the person it names, or to each member of the group it
+// names, and never lists a grant through record.AnyoneApprover. mayRevoke lets that person, or a
+// member of that group, end the grant by its id, and lets anyone who may see a
+// record.AnyoneApprover grant, and whom Dispatch calls no restricted member, end it by its id
+// whether or not their list shows it. A grant a member of a group approver decided records the
+// group, as written, and not the member: the grant is the group's to list and revoke, every
+// member's as it was the one owner's, while requests.decided_by and the record's decision name
+// the member.
 func (d decider) grantApprover(recordApprover string) string {
 	if _, group := record.GroupOf(record.CanonicalLogin(recordApprover)); d.isJudge() || group {
 		return recordApprover
@@ -2687,10 +2715,10 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if err := tx.QueryRow(ctx, `select e.id,
 			e.dormant_since is not null or (e.revoked_at is null
 				and (enrollment_lease_live(e.lease_expires_at) or (`+enrollmentWouldGoDormant+`))),
-			e.kind, e.operator, e.subject, c.service, c.host, e.runtime_id, coalesce(e.session_id,'')
+			e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.runtime_id, coalesce(e.session_id,'')
 		from requests req join enrollments e on e.id = req.enrollment_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where req.record_id=$1 for share of e`, recordID).
-		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID); err != nil {
+		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID); err != nil {
 		return Decision{}, false, err
 	}
 	if m.testAdoptionHook != nil {
@@ -3219,10 +3247,10 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string)
 // enrollment reads a live enrollment (not revoked, lease not lapsed); pgx.ErrNoRows otherwise.
 func (m *Machine) enrollment(ctx context.Context, id string) (enrollmentRow, error) {
 	var e enrollmentRow
-	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,'') from enrollments e
+	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.issuer, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,'') from enrollments e
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)`, id).
-		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim)
+		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Issuer, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim)
 	return e, err
 }
 

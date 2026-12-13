@@ -1330,3 +1330,69 @@ test("released and current bus readers take a message whose delivery carries wit
     expect(NEW[name].parse(frame)).toEqual(OLD[name].parse(frame));
   }
 });
+
+test("released and current readers accept masked holder and comment copies with event framing", () => {
+  const actor = { kind: "session", id: "session-hidden" };
+  const comment = {
+    id: "11111111-1111-4111-8111-111111111111",
+    author: actor,
+    body: "A reply",
+    withheld: ["author", "references_changed"],
+  };
+  const holders = {
+    key: "PUBA-1",
+    holders: [
+      { role: "implementer", session: "session-visible", recorded_at: "2026-12-01T00:00:00Z" },
+    ],
+    previous_holders: [],
+    withheld: ["holders", "previous_holders"],
+  };
+  expect(CommentEventPayloadSchema.parse(comment)).toEqual(
+    OldCommentEventPayloadSchema.parse(comment)
+  );
+  for (const [type, payload] of [
+    ["comment.created", comment],
+    ["issue.role_holders_changed", holders],
+  ] as const) {
+    const frame = {
+      issue_key: "PUBA-1",
+      type,
+      actor,
+      payload,
+      withheld: ["actor"],
+      quiet: false,
+    };
+    const old = OldDispatchEventSchema.parse(frame);
+    const now = DispatchEventSchema.parse(frame);
+    expect(now).toEqual(old);
+    expect(now.payload).toEqual(payload);
+    expect(now.actor).toEqual(actor);
+    // Released readers ignore unknown event fields, but preserve the payload's marker list.
+    expect(now).not.toHaveProperty("withheld");
+  }
+});
+
+test("released and current bus readers preserve attribution moves with and without reasons", () => {
+  const retained = {
+    repo: "acme/widgets",
+    number: 42,
+    url: "https://github.com/acme/widgets/pull/42",
+    from: "CORE-1",
+    to: "CORE-2",
+    source: "title_body",
+  };
+  for (const payload of [
+    retained,
+    { ...retained, reason: 'the body\'s trailer "Dispatch: CORE-2"' },
+    { ...retained, to: null, withheld: ["to", "reason"] },
+  ]) {
+    const frame = {
+      issue_key: "CORE-1",
+      type: "issue.pull_request_attribution_changed",
+      actor: { kind: "system", id: "delivery-attribution" },
+      payload,
+    };
+    expect(OldDispatchEventSchema.parse(frame)).toEqual(frame);
+    expect(DispatchEventSchema.parse(frame)).toEqual(frame);
+  }
+});

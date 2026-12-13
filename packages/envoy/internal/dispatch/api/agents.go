@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -29,7 +31,7 @@ type agentResponse struct {
 
 // agentOpenAskCounts counts each session's open asks on open issues and on project documents. The
 // asks are found by their author, a session the list answers the viewer, through
-// dispatch_session_asks (plan D6, form F2, migration 20261129182417), which reads
+// dispatch_session_asks (form F2, migration 20261129182417), which reads
 // asks_session_author_created_at_id_idx as the owner: under row security no index serves the
 // author's expression. Each ask it answers is read by its id under row security, so a count holds
 // only the asks the viewer reads. The count reads the ask's row's state, not its node's: the one
@@ -72,7 +74,7 @@ const agentOpenAskCountsQuery = `
 	`
 
 // agentLastActivityQuery reads one session's newest event, and does that once for each session
-// asked for. dispatch_session_last_event (plan D6, form F3, migration 20261129182417) reads it
+// asked for. dispatch_session_last_event (form F3, migration 20261129182417) reads it
 // through events_session_actor_created_at_idx, ((actor->>'id'), created_at desc) where the actor
 // is a session, as the owner, the newest event events' own rule passes: an ordered read that
 // stops at its first row, which under row security no index would serve, since the index keys an
@@ -130,9 +132,9 @@ var agentSessionsSeenQuery = `
 
 // sessionsSeenThrough is the set of sessionIDs the request's viewer may see
 // (agentSessionsSeenQuery), read through q, which sends the request's viewer (dispatch_viewer()):
-// the request store's pool, for the agents list of both versions (agentRows), or a write's own
-// transaction, which a write that judges a session's sight asks whether its writer sees that
-// session (refusalOfSeenSession).
+// the request store's pool, for both versions of the agents and states lists (rosterSessions),
+// or a write's transaction, which asks whether its writer sees that session
+// (refusalOfSeenSession).
 func sessionsSeenThrough(ctx context.Context, q queryer, sessionIDs []string) (map[string]bool, error) {
 	rows, err := q.Query(ctx, agentSessionsSeenQuery, sessionIDs)
 	if err != nil {
@@ -185,66 +187,17 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	if !s.requireAuthenticated(w, r) {
 		return nil, false
 	}
-	if s.deps.Envoy == nil {
-		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+	listed, ok := s.rosterSessions(w, r)
+	if !ok {
 		return nil, false
 	}
-
-	roster, err := s.readRouteRoster(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
-	if !roster.answered && s.lifetime.Err() != nil {
-		// The process is shutting down: the shared fetch runs on its lifetime, so it has ended or
-		// failed at once, and its silence says nothing about the listener. A request the drain
-		// still serves asks the listener on its own context instead, as every agents list did
-		// before the copy existed.
-		roster = s.listRouteRoster(r.Context())
-	}
-	if !roster.answered {
-		// The roster's reason is the one every process reads, stored on the row beside the
-		// answer, so a refill one process met answers ENVOY_REFILLING here too, with the
-		// Retry-After the listener sent, never the unreachable listener dispatch://INFRA-261
-		// forbids (readIssueListing, the issue list of both versions, refuses a judged filter the
-		// same way).
-		if roster.reason == model.RouteReasonRefilling {
-			writeEnvoyRefilling(w, r, roster.retryAfter)
-			return nil, false
-		}
-		s.writeEnvoyError(w, r, roster.err)
-		return nil, false
-	}
-	if len(roster.sessions) == 0 {
-		// Nothing to look up: the session rule's read and both aggregates would bind an empty id
-		// list and return no rows.
+	if len(listed) == 0 {
 		return []agentResponse{}, true
 	}
-	// The roster's list is every read's, so the sessions the viewer sees are copied out of it, and
-	// the sort orders the copy. A viewer that sees every project (model.Viewer.SeesEveryProject),
-	// whom the session rule passes every session, keeps the whole list, so nothing is asked.
-	var sessions []envoy.Session
+	// The sort must not reorder the shared copy that rosterSessions hands an all-project viewer.
+	sessions := listed
 	if viewer, _ := store.ViewerFrom(r.Context()); viewer.SeesEveryProject() {
-		sessions = slices.Clone(roster.sessions)
-	} else {
-		listed := make([]string, len(roster.sessions))
-		for index, session := range roster.sessions {
-			listed[index] = session.SessionID
-		}
-		seen, err := sessionsSeenThrough(r.Context(), s.deps.Store.Pool, listed)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return nil, false
-		}
-		sessions = make([]envoy.Session, 0, len(seen))
-		for _, session := range roster.sessions {
-			if seen[session.SessionID] {
-				sessions = append(sessions, session)
-			}
-		}
-	}
-	if len(sessions) == 0 {
-		return []agentResponse{}, true
+		sessions = slices.Clone(listed)
 	}
 	sort.SliceStable(sessions, func(left, right int) bool {
 		if sessions[left].LastSeen != sessions[right].LastSeen {
@@ -284,4 +237,155 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		})
 	}
 	return rows, true
+}
+
+// rosterSessions returns, in the listener's order, the listed sessions the request's viewer sees.
+// A viewer that sees every project gets the shared copy itself, which callers must not reorder or
+// change; any other viewer gets a slice of its own.
+func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, bool) {
+	if s.deps.Envoy == nil {
+		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+		return nil, false
+	}
+
+	roster, err := s.readRouteRoster(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	if !roster.answered && s.lifetime.Err() != nil {
+		// The shared fetch uses the process lifetime, so its failure during shutdown says
+		// nothing about the listener. Drain requests use their own context instead.
+		roster = s.listRouteRoster(r.Context())
+	}
+	if !roster.answered {
+		// The stored refusal is shared across processes. Preserve a listener refill and its
+		// Retry-After instead of reporting the listener as unreachable.
+		if roster.reason == model.RouteReasonRefilling {
+			writeEnvoyRefilling(w, r, roster.retryAfter)
+			return nil, false
+		}
+		s.writeEnvoyError(w, r, roster.err)
+		return nil, false
+	}
+	if viewer, _ := store.ViewerFrom(r.Context()); viewer.SeesEveryProject() || len(roster.sessions) == 0 {
+		return roster.sessions, true
+	}
+	listed := make([]string, len(roster.sessions))
+	for index, session := range roster.sessions {
+		listed[index] = session.SessionID
+	}
+	seen, err := sessionsSeenThrough(r.Context(), s.deps.Store.Pool, listed)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	sessions := make([]envoy.Session, 0, len(seen))
+	for _, session := range roster.sessions {
+		if seen[session.SessionID] {
+			sessions = append(sessions, session)
+		}
+	}
+	return sessions, true
+}
+
+// agentStateRow omits fields that change during otherwise unchanged work, so heartbeats do not
+// invalidate a page's state read. LastSeen is null while live and preserves the listener's last
+// registration time when unresponsive. open_asks and last_activity change with work; tmux_place
+// rides every registration. Those fields belong only to the full agents list.
+type agentStateRow struct {
+	SessionID    string   `json:"session_id"`
+	Title        string   `json:"title"`
+	Dir          string   `json:"dir"`
+	MachineID    string   `json:"machine_id"`
+	Host         string   `json:"host"`
+	Roles        []string `json:"roles"`
+	Capabilities []string `json:"capabilities"`
+	State        string   `json:"state" enum:"live,unresponsive"`
+	LastSeen     *int64   `json:"last_seen"`
+}
+
+type agentStatesQuery struct {
+	pageQuery
+	// ID is one session id a page draws, repeated.
+	ID []string `query:"id"`
+	// Role is one role token a page draws, repeated: the read lists the session that holds it.
+	Role []string `query:"role"`
+}
+
+// A role has at most one holder, so the query's name bound also bounds the number of sessions.
+// One page can therefore hold the entire answer. Missing ids have no row because they name
+// sessions that are not running.
+func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	query := v2Query[agentStatesQuery](r)
+	if err := checkAgentStatesQuery(query); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	sessions, ok := s.rosterSessions(w, r)
+	if !ok {
+		return
+	}
+	ids := make(map[string]struct{}, len(query.ID))
+	for _, id := range query.ID {
+		ids[id] = struct{}{}
+	}
+	roles := make(map[string]struct{}, len(query.Role))
+	for _, role := range query.Role {
+		roles[role] = struct{}{}
+	}
+	holdsNamedRole := func(role string) bool {
+		_, named := roles[role]
+		return named
+	}
+	rows := []agentStateRow{}
+	for _, session := range sessions {
+		if _, named := ids[session.SessionID]; !named && !slices.ContainsFunc(session.Roles, holdsNamedRole) {
+			continue
+		}
+		row := agentStateRow{
+			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,
+			Host: cmp.Or(session.Host, session.MachineID), Roles: session.Roles, Capabilities: session.Capabilities,
+			State: session.State,
+		}
+		if session.State != envoy.StateLive {
+			row.LastSeen = &session.LastSeen
+		}
+		rows = append(rows, row)
+	}
+	slices.SortFunc(rows, func(left, right agentStateRow) int { return strings.Compare(left.SessionID, right.SessionID) })
+	WriteJSON(w, http.StatusOK, pageOf(rows, query.pageQuery))
+}
+
+// Validate names before reading the roster. Duplicates count toward the bound because it limits
+// the submitted query, not only the resulting session set.
+func checkAgentStatesQuery(query agentStatesQuery) error {
+	switch named := len(query.ID) + len(query.Role); {
+	case named == 0:
+		return errorf(apicode.InvalidQuery,
+			"id or role is required: name each session a page draws in an id parameter of its own and each role in a "+
+				"role parameter of its own, 1 to %d values in all", contracts.KnownSessionsMax)
+	case named > contracts.KnownSessionsMax:
+		return errorf(apicode.InvalidQuery,
+			"id and role name at most %d values in all (%d named)", contracts.KnownSessionsMax, named)
+	}
+	for _, parameter := range []struct {
+		key    string
+		values []string
+	}{{"id", query.ID}, {"role", query.Role}} {
+		for _, value := range parameter.values {
+			switch {
+			case value == "":
+				return errorf(apicode.InvalidQuery, "%s holds an empty value", parameter.key)
+			case len(value) > knownSessionIDMax:
+				return errorf(apicode.InvalidQuery,
+					"%s names a value of %d bytes, and no reference in text names one longer than %d",
+					parameter.key, len(value), knownSessionIDMax)
+			}
+		}
+	}
+	return nil
 }

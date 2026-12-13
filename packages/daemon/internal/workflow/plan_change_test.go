@@ -352,9 +352,10 @@ func runningRefusal() *intake.Refusal {
 // A later version changes a task that waits or is stopped, and of a running task its text alone
 // (TestALaterVersionChangesTheTextOfARunningTaskAlone). While task a runs, a version that changes
 // its steps is refused naming a, and writes nothing. A version that leaves a's block as it is, and
-// changes only the prose outside it, is taken, a goes on at its step, and the run's plan node is
-// written again at that version. A version at or below the one in force, and a version of another
-// document, are refused. A version given while a is stopped that leaves its block as it is
+// changes only the prose outside the task and role blocks, is taken, a goes on at its step, and
+// the run's plan node is written again at that version. A version at or below the one in force,
+// and a version of another document, are refused. A version given while a is stopped that leaves
+// its block as it is
 // is taken and a stays stopped; one with other steps is taken, and starts a again at its first
 // step on the new steps: the hold is cleared, the issue stands in that step's phase, its role is
 // started at a raised entry told why, the pass rises by one, and no pair, round or hook is counted.
@@ -376,8 +377,8 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 		assertPlanRefusal(t, pool, engine, key, gen, id,
 			apply(id, ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))), runningRefusal(), before)
 
-		// The control: the same block, with only the prose outside it changed, which no
-		// plan.Plan holds, is taken, and a goes on at its step.
+		// The control: the same block, with only the prose outside the task and role blocks
+		// changed, which no plan.Plan holds, is taken, and a goes on at its step.
 		mustTake(t, "version 4 with a's block as it is", apply(planID(key, gen, 4), ownersPlan(t, key, gen, 4, built)))
 		kept := planStandingOf(t, pool, engine, key, gen)
 		if !reflect.DeepEqual(kept.versions, []string{"1 owner", "4 owner"}) {
@@ -698,9 +699,9 @@ func walkStandingOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 }
 
 // The walk of the version an owner gave holds to its end, and holds the same across a boot. The
-// issue walks the line of version 1, implementing, reviewing, retro, merging and, at its merge,
-// verifying, where it waits for the checks of its goal with its task done; its run's plan holds
-// version 1 alone at each move. With the daemon booted in the middle of the walk,
+// issue walks the line of version 1, implementing, reviewing, merging, with the retro beside it,
+// and, at its merge, verifying, where it waits for the checks of its goal with its task done; its
+// run's plan holds version 1 alone at each move. With the daemon booted in the middle of the walk,
 // the engine built again on the same store, the walk is the same. The control: version 2 given
 // while the task waits, before its first step, is taken, and the walk starts planning. The twin:
 // an issue that started its work before Legion took plans walks today's line, and its walk writes
@@ -714,7 +715,6 @@ func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 	want := []walkStanding{
 		{phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning, []string{"1 owner"}, versionOne},
 		{phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning, []string{"1 owner"}, versionOne},
-		{phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, record.TaskRunning, []string{"1 owner"}, versionOne},
 		{phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning, []string{"1 owner"}, versionOne},
 		{phase.Verifying, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone, []string{"1 owner"}, versionOne},
 	}
@@ -731,7 +731,6 @@ func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 			func() { move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}) },
 			func() { move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{}) },
 			func() { move(t, pool, engine, key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{}) },
-			func() { move(t, pool, engine, key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{}) },
 			func() {
 				if result := applyFacts(t, pool, engine)("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: merged}); result.Refusal != nil {
 					t.Fatalf("the merge was refused: %+v", result.Refusal)
@@ -813,8 +812,8 @@ func firstStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.StartFirstPhase(ctx, tx, issue, nil) })
 }
 
-// planRowsOf is how many rows of key each of the three plan tables holds, of every generation:
-// issue_plans, plan_tasks and plan_steps.
+// planRowsOf is how many rows of key three of the four plan tables hold, of every generation:
+// issue_plans, plan_tasks and plan_steps (it does not count plan_roles).
 func planRowsOf(t *testing.T, pool *pgxpool.Pool, key string) [3]int {
 	t.Helper()
 	var rows [3]int

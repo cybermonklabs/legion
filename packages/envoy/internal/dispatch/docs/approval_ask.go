@@ -49,15 +49,20 @@ func OpenApprovalAskForDocuments(ctx context.Context, tx pgx.Tx, artifactIDs []s
 // leaves it: open, with no answer and no resolution.
 func openApprovalAskAmong(ctx context.Context, tx pgx.Tx, artifactIDs, restored []string) (*model.Ask, error) {
 	state := `a.state = 'open'`
+	candidates := `select found.id from public.dispatch_open_approval_asks($1::text[]) found`
 	args := []any{artifactIDs}
 	if len(restored) > 0 {
 		state = `(a.state = 'open' or a.id = any($2::uuid[]))`
+		// Restores are queued, so these closed rows are not in the ordinary open candidates yet.
+		// The membership test needs no duplicate removal, so the two sets are appended.
+		candidates += ` union all select unnest($2::uuid[])`
 		args = append(args, restored)
 	}
 	row := tx.QueryRow(ctx, `
 		select `+AskColumns+`
 		from asks a
-		where a.kind = 'approval' and `+state+` and `+ApprovalDocumentsJSONPath+` ?| $1::text[]
+		where a.id in (`+candidates+`)
+		  and a.kind = 'approval' and `+state+` and `+ApprovalDocumentsJSONPath+` ?| $1::text[]
 		order by a.created_at desc, a.id desc
 		limit 1
 	`, args...)
@@ -277,8 +282,12 @@ func rewriteApprovalAsk(
 	if err != nil {
 		return fmt.Errorf("index approval ask: %w", err)
 	}
+	// The edit's time beside the spec of the request's issue, in one statement: a request is on
+	// no block and has no anchor, so its question map document, which its ask.edited names, is the
+	// project document that owns it, else that spec (refs.AskScopeOf).
 	var editedAt time.Time
-	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&editedAt); err != nil {
+	var issueSpec *string
+	if err := tx.QueryRow(ctx, `select clock_timestamp(), `+refs.IssueSpec(`$1::text`), ask.IssueKey).Scan(&editedAt, &issueSpec); err != nil {
 		return fmt.Errorf("read approval ask edit time: %w", err)
 	}
 	ask.EditedAt = askTimestamp(&editedAt)
@@ -293,7 +302,7 @@ func rewriteApprovalAsk(
 	if err != nil {
 		return fmt.Errorf("index the parts of approval ask %s: %w", ask.ID, err)
 	}
-	payload := model.NewAskEditEventPayload(row, previous, actor, changes)
+	payload := model.NewAskEditEventPayload(row, previous, actor, changes, refs.AskScopeOf(row, stringOf(issueSpec)))
 	payload.Quiet = quiet
 	return write(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("rewrite approval ask", `

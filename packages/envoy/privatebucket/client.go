@@ -139,9 +139,10 @@ func (h Handle) ReadStreamState(ctx context.Context) (StreamState, error) {
 }
 
 // Get is the value the bucket holds at key, and found false, with no error, where it holds none:
-// a key never written, or one deleted.
+// a key never written, or one deleted. The read is made under the context call hands it
+// (bus.KeyValue.GetWithin), so it ends once call has given it up.
 func (h Handle) Get(ctx context.Context, key string) (value []byte, found bool, err error) {
-	entry, _, err := call(ctx, h, func() (nats.KeyValueEntry, error) { return h.kv.Get(key) })
+	entry, _, err := call(ctx, h, func(ctx context.Context) (nats.KeyValueEntry, error) { return h.kv.GetWithin(ctx, key) })
 	if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, nats.ErrKeyDeleted) {
 		return nil, false, nil
 	}
@@ -152,31 +153,31 @@ func (h Handle) Get(ctx context.Context, key string) (value []byte, found bool, 
 }
 
 // Put writes data at key, and reports whether the write may have reached the bucket (call): a
-// failed write that may have reached it can have changed the key. A value the bus refuses for its
-// size is an error wrapping ErrValueTooLarge, naming key.
+// failed write that may have reached it can have changed the key. The put is sent under the
+// context call hands it (bus.KeyValue.PutWithin), so no part of it is sent once call has given it
+// up. A value the bus refuses for its size is an error wrapping ErrValueTooLarge, naming key.
 func (h Handle) Put(ctx context.Context, key string, data []byte) (sent bool, err error) {
-	_, sent, err = call(ctx, h, func() (uint64, error) { return h.kv.Put(key, data) })
+	_, sent, err = call(ctx, h, func(ctx context.Context) (uint64, error) { return h.kv.PutWithin(ctx, key, data) })
 	if errors.Is(err, bus.ErrTooLarge) {
 		return sent, fmt.Errorf("%w: the value of key %q: %w", ErrValueTooLarge, key, err)
 	}
 	return sent, err
 }
 
-// PutReconciled writes data, an encoded Reconciled value, at ReconciledKey only if the stream's
-// last sequence is lastSeq. It publishes on the same connection that opened h.
+// The sequence precondition fences writes that raced the reconcile's final stream read.
 func (h Handle) PutReconciled(ctx context.Context, data []byte, lastSeq uint64) error {
 	message := nats.NewMsg("$KV." + Bucket + "." + ReconciledKey)
 	message.Data = data
 	message.Header.Set(nats.ExpectedLastSeqHdr, strconv.FormatUint(lastSeq, 10))
-	_, _, err := call(ctx, h, func() (*nats.PubAck, error) {
+	_, _, err := call(ctx, h, func(ctx context.Context) (*nats.PubAck, error) {
 		return h.js.PublishMsg(message, nats.Context(ctx))
 	})
 	return err
 }
 
-// Delete deletes key from the bucket.
+// The bounded context also stops a delete from being sent after its caller gives up.
 func (h Handle) Delete(ctx context.Context, key string) error {
-	_, _, err := call(ctx, h, func() (struct{}, error) { return struct{}{}, h.kv.Delete(key) })
+	_, _, err := call(ctx, h, func(ctx context.Context) (struct{}, error) { return struct{}{}, h.kv.DeleteWithin(ctx, key) })
 	return err
 }
 
@@ -198,11 +199,13 @@ func (h Handle) Scan(ctx context.Context, visit func(key string, value []byte)) 
 // call is do, one call on the bucket through h, waited for within ctx and WriteTimeout
 // (bus.Bounded), and whether it may have reached the bucket: a call that answered, and one still
 // in flight when the wait ended, may have; one the hub refused, nats.go refused before sending it,
-// or that never started while nats.go reconnects did not.
-func call[T any](ctx context.Context, h Handle, do func() (T, error)) (value T, sent bool, err error) {
+// or that never started while nats.go reconnects did not. do is handed the context the wait ends
+// with, ctx bounded by WriteTimeout, so a write it sends under that context sends nothing after
+// the wait has given it up.
+func call[T any](ctx context.Context, h Handle, do func(ctx context.Context) (T, error)) (value T, sent bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, WriteTimeout)
 	defer cancel()
-	value, answered, err := bus.Bounded(ctx, h.kv.Conn(), do)
+	value, answered, err := bus.Bounded(ctx, h.kv.Conn(), func() (T, error) { return do(ctx) })
 	unsent := errors.Is(err, bus.ErrReconnecting) || answered && (errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrRefused))
 	return value, !unsent, err
 }

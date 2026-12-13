@@ -128,7 +128,7 @@ func (s *server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo s
 		slog.Warn("dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number, "error", refreshErr)
 	}
 	var learned refreshedMerge
-	pull, found, err := delivery.MergedPullRequestOf(ctx, s.deps.Store.Pool, s.deps.Renames.Canonical(repo), number, *fills.answers)
+	pull, found, err := delivery.MergedPullRequestOf(ctx, s.deps.Store.Pool, repo, number, *fills.answers)
 	if err != nil {
 		slog.Warn("dispatch: read a refreshed merged pull request", "repo", repo, "number", number, "error", err)
 	} else {

@@ -86,7 +86,7 @@ function renderPanel(
       not_signed_in: [],
       people: [newPerson],
     }),
-    revoke: spyOn(api, "revokeProjectAccessToken").mockResolvedValue(undefined),
+    revoke: spyOn(api, "revokeProjectAccessToken").mockResolvedValue({ value: null }),
     transfer: spyOn(api, "patchProjectAccess").mockResolvedValue({ ...access, owner: newOwner }),
     whoami: spyOn(api, "whoAmIDetails").mockResolvedValue({
       admin: false,
@@ -214,6 +214,25 @@ test("the owner confirms token revocation and transfer before either write is se
     expect(panel.transfer).toHaveBeenCalledWith(project, { owner: newOwner }, bounds);
     expect(screen.queryByRole("region", { name: "Personal tokens" })).not.toBeInTheDocument();
     expect(panel.listTokens).toHaveBeenCalledTimes(1);
+  } finally {
+    panel.dispose();
+  }
+});
+
+test("a revoked token leaves the list when its DELETE answers no body", async () => {
+  const panel = renderPanel();
+  const user = userEvent.setup();
+  panel.revoke.mockResolvedValueOnce(undefined);
+  try {
+    const tokens = within(await screen.findByRole("region", { name: "Personal tokens" }));
+    await user.click(
+      await tokens.findByRole("button", { name: `Revoke ${token.name} (${token.prefix})` })
+    );
+    await user.click(screen.getByRole("button", { name: "Revoke token" }));
+    expect(await tokens.findByText("No personal tokens list this project.")).toBeInTheDocument();
+    expect(tokens.queryByText(token.name)).not.toBeInTheDocument();
+    expect(panel.revoke).toHaveBeenCalledTimes(1);
+    expect(panel.revoke).toHaveBeenCalledWith(project, token.id, bounds);
   } finally {
     panel.dispose();
   }

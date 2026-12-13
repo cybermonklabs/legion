@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -68,6 +69,15 @@ var bucketInventory = map[config.NATSServiceKind]bucketRow{
 		why:     "it reads every stream's info and its consumers' names, list and infos, the bucket's stream among them, and no message of any stream: its watch and its gets are refused",
 	},
 	config.NATSStepDown: {entry: "stepdown/-/*=" + stepdownAccount, inbox: natsgrant.StepDownInbox},
+	config.NATSOSSVFind: {
+		entry: "ossv-find/-/*=system:serviceaccount:ossv-find:ossv-find-builder", inbox: natsgrant.OSSVFindInbox,
+	},
+	config.NATSOSSVFindConsumers: {
+		entry: "ossv-find-consumers/-/*=system:serviceaccount:ossv-find:ossv-find-consumers", inbox: natsgrant.OSSVFindConsumersInbox,
+	},
+	config.NATSTopology: {
+		entry: "topology/-/*=system:serviceaccount:envoy:topology", inbox: natsgrant.TopologyInbox,
+	},
 	config.NATSOperator: {
 		entry: "operator/-/*=system:serviceaccount:envoy-operator:envoy-operator", inbox: natsgrant.OperatorInbox,
 		reaches: []string{"$JS.API.CONSUMER.LIST.*", "$JS.API.STREAM.DELETE.*", "$JS.API.CONSUMER.DELETE.*.*"},
@@ -167,7 +177,7 @@ func declaredKinds(t *testing.T) []config.NATSServiceKind {
 // parsedEntry is text, one BROKER_NATS_SERVICES entry, as the setting's own parse reads it.
 func parsedEntry(t *testing.T, text string) config.NATSService {
 	t.Helper()
-	services, err := config.ParseNATSServices(text)
+	services, err := config.ParseNATSServices(text, boot.Settings{})
 	require.NoError(t, err)
 	require.Len(t, services, 1)
 	return services[0]
@@ -275,7 +285,7 @@ func TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone(t *testing.T) {
 		for _, kind := range slices.Sorted(maps.Keys(bucketInventory)) {
 			texts = append(texts, bucketInventory[kind].entry)
 		}
-		services, err := config.ParseNATSServices(strings.Join(texts, " "))
+		services, err := config.ParseNATSServices(strings.Join(texts, " "), boot.Settings{})
 		require.NoError(t, err)
 		session := newSession(t, "ses_a", 15*time.Minute)
 		hub := startJSReadHubWith(t, services, Deps{ServiceToken: readUnsignedToken, Introspect: introspector(session)})

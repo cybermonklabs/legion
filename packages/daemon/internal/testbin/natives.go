@@ -14,9 +14,12 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/lookpath"
 )
 
 // OMPHome puts in home, a fresh HOME a test runs omp under, the native module omp would otherwise
@@ -106,16 +109,19 @@ func fillNativesCache(root, omp string) (string, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	stale, err := filepath.Glob(cache + ".fill-*")
-	if err != nil {
-		return "", err
-	}
-	for _, dead := range stale {
+	prefix := digest + ".fill-"
+	entries, _ := os.ReadDir(root)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		dead := filepath.Join(root, name)
 		if err := os.RemoveAll(dead); err != nil {
 			return "", err
 		}
 	}
-	staging, err := os.MkdirTemp(root, digest+".fill-")
+	staging, err := os.MkdirTemp(root, prefix)
 	if err != nil {
 		return "", err
 	}
@@ -175,9 +181,21 @@ var (
 
 // readBinary returns the digest that names omp's cache and the native files omp embeds, each with
 // its size, which every extracted file must match. A binary that lists none is refused, since then
-// no file it extracted could be checked.
+// no file it extracted could be checked. Both are read from the file that
+// lookpath.ResolveSessionAgent, the launcher's rule, returns for path: a marked agent-session
+// wrapper (a Legion pod's /opt/omp/bin/omp) is read through its sibling omp.real, while
+// fillNativesCache still runs path, which execs omp.real when no session id is set, and any other
+// file is read where its symlinks resolve.
 func readBinary(path string) (string, map[string]int64, error) {
-	file, err := os.Open(path)
+	read, err := lookpath.ResolveSessionAgent(path)
+	if err != nil {
+		return "", nil, err
+	}
+	named := path
+	if read != path {
+		named = path + " (read at " + read + ")"
+	}
+	file, err := os.Open(read)
 	if err != nil {
 		return "", nil, err
 	}
@@ -188,7 +206,7 @@ func readBinary(path string) (string, map[string]int64, error) {
 	}
 	data, err := syscall.Mmap(int(file.Fd()), 0, int(info.Size()), syscall.PROT_READ, syscall.MAP_SHARED)
 	if err != nil {
-		return "", nil, fmt.Errorf("map %s: %w", path, err)
+		return "", nil, fmt.Errorf("map %s: %w", named, err)
 	}
 	defer func() { _ = syscall.Munmap(data) }()
 	embedded := map[string]int64{}
@@ -205,15 +223,15 @@ func readBinary(path string) (string, map[string]int64, error) {
 		name := string(match[1])
 		size, err := strconv.ParseInt(string(match[2]), 10, 64)
 		if err != nil {
-			return "", nil, fmt.Errorf("%s lists %s at size %q: %w", path, name, match[2], err)
+			return "", nil, fmt.Errorf("%s lists %s at size %q: %w", named, name, match[2], err)
 		}
 		if listed, ok := embedded[name]; ok && listed != size {
-			return "", nil, fmt.Errorf("%s lists %s at %d bytes and at %d", path, name, listed, size)
+			return "", nil, fmt.Errorf("%s lists %s at %d bytes and at %d", named, name, listed, size)
 		}
 		embedded[name] = size
 	}
 	if len(embedded) == 0 {
-		return "", nil, fmt.Errorf("%s lists no embedded natives (%s), so no file it extracted could be checked", path, embeddedNative)
+		return "", nil, fmt.Errorf("%s lists no embedded natives (%s), so no file it extracted could be checked", named, embeddedNative)
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:16]), embedded, nil

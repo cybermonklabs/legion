@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // API is the live document operation surface used by Dispatch's HTTP handlers.
@@ -23,6 +24,7 @@ type API interface {
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error)
 	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
 	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
+	InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error
 	Text(ctx context.Context, artifactID string) (string, error)
 	TextWithToken(ctx context.Context, artifactID string) (string, string, error)
 	Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error)
@@ -35,6 +37,8 @@ type API interface {
 	SetFormGate(gate FormGate)
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
 	WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]BlockRef, error)
+	WriteDocumentAskStates(ctx context.Context, artifactID string, asks []model.Ask, actor model.Actor) error
+	SettleRestoredDocument(ctx context.Context, artifactID string) error
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string) error
 	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
@@ -45,12 +49,14 @@ type API interface {
 	KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor model.Actor) error
 	SetAskBlockText(ctx context.Context, artifactID, blockID string, edit AskBlockEdit, actor model.Actor) (AskBlockText, error)
 	TextWithAsks(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
+	// kept for one release: heading-keep
+	DecisionHeading(ctx context.Context, q store.Queryer, artifactID, blockID string) (HeadingDecision, bool, error)
 	// kept for one release: stored-ask-state
 	KeptText(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
 	VersionAskedText(ctx context.Context, artifactID, markdown string, withBlocks, kept bool) (AskedText, error)
 	ScheduleSettlement(artifactID string)
 	SettleCopiesOf(ctx context.Context, ask model.Ask) error
-	CopiesOf(ctx context.Context, ask model.Ask) ([]string, error)
+	SettleCopiesOfWithdrawn(ctx context.Context, asks ...model.Ask) error
 	MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error)
 	VerifyMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error)
 	BlockForQuote(ctx context.Context, artifactID, quote string) (string, error)
@@ -63,6 +69,7 @@ type API interface {
 	JoinWrite(ctx context.Context, artifactID string) error
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
+	CloseDeletedRoom(ctx context.Context, artifactID string) error
 	Quiesce(ctx context.Context) error
 }
 
@@ -77,11 +84,17 @@ type API interface {
 // before the event that records the version exists, and no tuple may be updated afterwards, so
 // the facts travel here and the caller appends them under that event, in the same transaction
 // (graphstore.Caused).
+//
+// held is, where SnapshotVersion or SettleVersion wrote no version because the latest version
+// holds the live document (snapshotVersion), the rendering of the live document it compared, and
+// the zero value otherwise: the decisions step's restore indexes the latest version from it
+// (issueRestore.indexHeldVersion).
 type VersionResult struct {
 	Version model.Version
 	Wrote   bool
 	Changes model.ReferenceChanges
 	Blocks  graphstore.Uncaused
+	held    renderedTree // kept for one release: decisions-step
 }
 
 // EditOutcome is what one batch of document edit operations did. Changed compares the document's
@@ -98,14 +111,21 @@ type VersionResult struct {
 // under the id of an ask the document already holds and settlement leaves closed: answered, or
 // resolved by a person. Written is what the batch wrote, read back off the tree it wrote
 // (editBatch.readBack), so a caller sees the markdown it left rather than only how many
-// operations landed.
+// operations landed. UnguardedBlocks is, for an edit under a block guard, each typed block a
+// replace's with of blocks rewrote in place under its own id that the guard did not name, with
+// the token it carried before the edit rewrote it (requirePreconditionCoverage), for the caller
+// to compare with the token its own read listed: the guard did not name them, and a named block
+// that holds one may still cover it; naming them in it refuses the edit when one of them
+// changed. A block the batch removed that the guard did not cover refuses the edit instead
+// (ErrPreconditionFailed.Unguarded), naming it at the token it carries now.
 type EditOutcome struct {
-	Applied        int
-	Changed        bool
-	Unchanged      []int
-	Token          string
-	AddedAskBlocks []AddedAskBlock
-	Written        string
+	Applied         int
+	Changed         bool
+	Unchanged       []int
+	Token           string
+	AddedAskBlocks  []AddedAskBlock
+	Written         string
+	UnguardedBlocks []model.EditBlockPrecondition
 }
 
 // AddedAskBlock is one ask block an edit added: its block id and its question as settlement reads

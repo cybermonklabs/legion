@@ -35,6 +35,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -109,7 +110,7 @@ func Start(t testing.TB, services string, verify Verifier) *Hub {
 	if verify == nil {
 		t.Fatal("testnatscallout: a hub verifies each service token with the test's Verifier, and Start was given none")
 	}
-	listed, err := config.ParseNATSServices(services)
+	listed, err := config.ParseNATSServices(services, identityboot.Settings{})
 	if err != nil {
 		t.Fatalf("testnatscallout: read the services the hub lists: %v", err)
 	}

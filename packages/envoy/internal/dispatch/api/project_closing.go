@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
@@ -75,7 +76,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 	return current, append(committed, events...), err
 }
 
-func (s *server) missingClosingConfirmations(ctx context.Context, q access.Querier, key string, since time.Time, daemon, broker bool) ([]string, error) {
+func (s *server) missingClosingConfirmations(ctx context.Context, q store.Queryer, key string, since time.Time, daemon, broker bool) ([]string, error) {
 	required := []string{"session-watch", "store-fence", "scheduler", "scheduler-transcripts", "ctx-publish"}
 	for stopper := range s.deps.ClosingConfirmers {
 		required = append(required, stopper)

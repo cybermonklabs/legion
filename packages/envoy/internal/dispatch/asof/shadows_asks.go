@@ -14,8 +14,8 @@ var askStateTypes = []string{
 // the partial index events_ask_state (migration 20261120004316) names exactly these types, in
 // this order, and so do the owner lookups that read it (dispatch_ask_state_at,
 // dispatch_ask_state_after, dispatch_ask_handed_back_at, dispatch_ask_opened_by_session_at,
-// dispatch_ask_events_at, dispatch_ask_unchanged_after, migrations 20261129182417 and
-// 20261203222830), so that the planner can prove that the index serves those reads: a change here
+// dispatch_ask_events_at, migrations 20261129182417 and 20261203222830), so that the planner can
+// prove that the index serves those reads: a change here
 // needs a new index and new lookups. That predicate also holds created_at is not null, so each
 // read of the index compares created_at, as those lookups do.
 func AskStateTypes() []string { return slices.Clone(askStateTypes) }
@@ -30,12 +30,12 @@ func AskStateTypes() []string { return slices.Clone(askStateTypes) }
 //
 // It reads the row of each ask by its id under the viewer's row security (asks_pkey), so an id
 // that is no uuid, or that names no ask the viewer reads, names no event, and that row's events
-// through dispatch_ask_events_at, an owner-run function given the row's id alone (plan D6, form
+// through dispatch_ask_events_at, an owner-run function given the row's id alone (form
 // F2): the payload's ->> is not leakproof, so row security would leave the request role no index
 // for it, and the function reads events_ask_state as the owner, keyed by the ask's id at every
 // cut. The id is cast in a lateral subquery of its own, which `offset 0` keeps a column, so the
 // join of asks on it is a uuid_eq over a value already computed, which is leakproof and keeps
-// asks_pkey (plan D6, form F1). The function reads the ask's state events in a subquery of its own
+// asks_pkey (form F1). The function reads the ask's state events in a subquery of its own
 // that names the ask's id and its state types alone, and tests the cut outside that subquery:
 // beside the ask's id, a test of the time can be planned near the start of the log through
 // events_created_at, every event before the cut, or through another index by created_at. The from
@@ -73,14 +73,20 @@ func AskEventsAtCut(ids, cut string) string {
 // carry each option's part id, and the row's options and an edit's previous options do not.
 //
 // It reads each ask's row by its id under the viewer's row security (asks_pkey), and that row's
-// events through owner-run functions given the row's id alone (plan D6, form F2):
+// events through owner-run functions given the row's id alone (form F2):
 // dispatch_ask_state_at and dispatch_ask_state_after read events_ask_state as the owner, since the
 // payload's ->> is not leakproof and row security would leave the request role no index for it. An
-// id that is no uuid, or names no ask the viewer reads, names no row. It names public.asks by its
-// schema, so that the store's binding at a cut does not read a shadow in its place (Bind).
+// id that is no uuid, or names no ask the viewer reads, names no row. The id is read as a uuid in a
+// lateral sub-select of its own, which `offset 0` keeps from being pulled up into the join, so the
+// join compares asks' key with a plain column, as AskEventsAtCut's does: pg_input_is_valid and the
+// cast are not leakproof, and PostgreSQL holds a join condition leaky when it applies one to a
+// column of the other side, so under row security a join on the guarded cast itself keeps no index
+// of asks and reads the table whole. It names public.asks by its schema, so that the store's
+// binding at a cut does not read a shadow in its place (Bind).
 var AsksWordingUnknownStatement = `select a.id
 	from unnest($1::text[]) as a(id)
-	join public.asks r on r.id = (case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)
+	cross join lateral (select case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end as uuid offset 0) a_id
+	join public.asks r on r.id = a_id.uuid
 	left join lateral public.dispatch_ask_state_at(r.id::text, $2::timestamptz) s on true
 	left join lateral public.dispatch_ask_state_after(r.id::text, $2::timestamptz) n on true
 	where case
@@ -163,7 +169,7 @@ var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", "dispatch_as
 //     documents, which migration 20261102110100 filled in the row with no event: the field is
 //     absent at such a cut (reason B).
 //   - node_kind and node_address: none. A read of the present takes the answer state of an ask
-//     whose row names its node from that node (api's askNodeAnswerColumn, asks.NodeAnswer), and a
+//     whose row names its node from that node (asks.NodeAnswerColumn, asks.NodeAnswer), and a
 //     read at a cut takes it from this shadow: the node's tuples give no answer state that the
 //     boot step's backfill folded into one fact, and every write of an answer state appends the
 //     ask's state event with the row that the node projects into (asks.Settle). So the shadow
@@ -177,8 +183,8 @@ var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", "dispatch_as
 //     row holds it at the present, and so the payload's are given whole.
 //
 // It reads the ask's row, and its replies' rows for the hand-back, under the viewer's row
-// security, and their events through owner-run functions given those rows' ids alone (plan D6,
-// form F2): the ask's newest state event (dispatch_ask_state_at), its newest hand-back
+// security, and their events through owner-run functions given those rows' ids alone
+// (form F2): the ask's newest state event (dispatch_ask_state_at), its newest hand-back
 // (dispatch_ask_handed_back_at) and each reply's creating event (dispatch_comment_created_at).
 func asksShadow(cut string) string {
 	question, options := askWordingAt.question, askWordingAt.options
@@ -223,36 +229,6 @@ func asksShadow(cut string) string {
 	cross join lateral public.dispatch_ask_state_at(a.id::text, ` + cut + `) s`
 }
 
-// AskUnchangedAfter is the SQL test that the newest state event (askStateTypes) of the ask whose
-// present row the alias ask names is the same at the cut cut (a timestamptz literal) as now: the
-// ask has a state event at or before the cut, which the asks shadow requires of an ask at the
-// cut, and none after it. It is false for an ask with no state event, which the shadow holds at no
-// cut. Where it holds, the newest state event at the cut (s) is the ask's newest of all, so each
-// column the shadow takes from a payload is that event's, and each other column the row's own,
-// but handed_back_reply_id, which the shadow reads from the ask's thread as its newest hand-back
-// recorded it.
-//
-// It does not make the whole present row the ask at the cut: the row keeps an answer that the
-// shadow lays aside with the node's state (answer and resolution), the restore of a decided
-// wording writes the question and the options with no event (AsksWordingUnknownStatement), and a
-// migration filled in approvals with no event. A reader that takes columns of the present row in
-// place of the shadow's where this holds says why each column it takes is the newest payload's
-// (api's searchAsOfRowThen).
-//
-// The present row is read under the viewer's row security, and its state events through
-// dispatch_ask_unchanged_after, an owner-run function given the row's id alone (plan D6, form F2),
-// which reads events_ask_state as the owner, one probe of the ask's id, and tests their times with
-// bool_and (CommentUnchangedAfter says why). Its condition holds `e.created_at > '-infinity'`, true
-// of every event: a comparison of created_at in the where clause is what proves the index's
-// predicate `created_at is not null` to the planner (migration 20261120004316). With
-// `created_at is not null` written in its place, PostgreSQL 18.7 dropped that test of a column that
-// is not null and read all of events for each ask; and a probe that compared created_at with the
-// cut itself, for an event after it, was read through events_created_at, every event after the
-// cut for each ask.
-func AskUnchangedAfter(ask, cut string) string {
-	return `coalesce((select u.unchanged from public.dispatch_ask_unchanged_after(` + ask + `.id::text, ` + cut + `) u), false)`
-}
-
 // askFollowersShadow is decision 2's ask_followers: of each ask, the sessions that followed it at
 // the cut. Every follow is one of three writes, each in a transaction that appends the event
 // read here: a session that opens the ask (ask.opened, its author), a session that writes in its
@@ -265,7 +241,7 @@ func AskUnchangedAfter(ask, cut string) string {
 // cut reads a tuple.
 //
 // It reads the ask's row and its replies' rows under the viewer's row security, and their events
-// through owner-run functions given those rows' ids alone (plan D6, form F2): the ask's opening
+// through owner-run functions given those rows' ids alone (form F2): the ask's opening
 // by a session (dispatch_ask_opened_by_session_at), each reply's creating event
 // (dispatch_comment_created_at) and the ask's follows and unfollows (dispatch_ask_follows_at).
 func askFollowersShadow(cut string) string {

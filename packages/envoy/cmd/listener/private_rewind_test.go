@@ -783,6 +783,8 @@ func TestASessionThatGainsAPrivateProjectRestartsWhereItWasFirstOwedItsMessages(
 		rig := newOwedRig(t)
 		s := startOwedSession(t, rig, rig.token(owedForged, rewindMember, rewindProject), owedForged)
 		unlock := holdRefilter(t, rig, owedForged)
+		// Dispatch holds the key a forger overwrote, so its key list names it.
+		rig.listKeys(t, rewindProject)
 		revision := rig.forgeValue(t, rewindProject, []byte(`{"key":"RWND","people":["rewind-member@example.com"]}`))
 		entry, err := rig.bucket(t).Get(rewindProject)
 		if err != nil || entry.Revision() != revision {

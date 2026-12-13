@@ -46,7 +46,7 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	if walk.step != keptCopyWait {
 		t.Errorf("the walk with no holder judges the copy as step %d, want %d: it waits for the role's next holder", walk.step, keptCopyWait)
 	}
-	kept, held, err := heldKeptRoleCopy(ctx, harness.config, role, bus.KeptRoleSubject(role), ack.Sequence)
+	kept, held, err := heldKeptRoleCopy(ctx, harness.config, role, ack.Sequence)
 	if err != nil {
 		t.Fatalf("judge the copy a duplicate keep met: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	} else if kept.sequence != ack.Sequence {
 		t.Errorf("the keep holds the copy at sequence %d, want %d", kept.sequence, ack.Sequence)
 	}
-	wakes, err := keptLaneWakesItsRole(ctx, harness.client, role, ack.Sequence, time.Now(), roleKeepScanMax)
+	wakes, err := keptLaneWakesItsRole(ctx, harness.client, keptLane{role: role}, ack.Sequence, time.Now(), roleKeepScanMax)
 	if err != nil {
 		t.Fatalf("scan role %s's kept lane: %v", role, err)
 	}

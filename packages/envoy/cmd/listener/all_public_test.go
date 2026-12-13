@@ -169,7 +169,7 @@ func TestAnAllPublicListenerIsUnchanged(t *testing.T) {
 				requireStatus(t, kept, http.StatusAccepted, "a role message to "+allPublicUnheldRole+", which no session holds")
 				requireStoredOnce(t, rig, before, "the kept copy of a role message nobody holds", eventOf(t, kept),
 					"notifications.envoy.kept.role.legion-pub-pub-2-architect")
-				requireWakeStoredOnce(t, rig, before, "a role wake", `"kind":"role_message","role":"legion-pub-pub-2-architect"`, "notifications.legion.wake")
+				requireWakeStoredOnce(t, rig, before, "a role wake", `"kind":"role_message","role":"legion-pub-pub-2-architect"`, "notifications.legion.wake", "notifications.legion.pub.wake")
 
 				before = rig.lastSeq(t)
 				gone := rig.post(t, senderToken, "/v1/messages/send", sendFields(allPublicSender, allPublicGone, "a send to a session with no record", ""))
@@ -326,14 +326,16 @@ func requireStoredOnce(t *testing.T, rig *privateRig, before uint64, what, event
 	}
 }
 
-// requireWakeStoredOnce fails the test unless the stream holds, past sequence before, one wake
-// report whose payload holds payload, on stored: a report published off the route's answer.
-func requireWakeStoredOnce(t *testing.T, rig *privateRig, before uint64, what, payload, stored string) {
+// requireWakeStoredOnce requires one report, stored once on every expected subject.
+// Waiting for the final copy also waits for the producer's shared-first publication.
+func requireWakeStoredOnce(t *testing.T, rig *privateRig, before uint64, what, payload string, stored ...string) {
 	t.Helper()
 	isWake := func(item contracts.Envelope) bool { return strings.Contains(item.Payload, payload) }
-	rig.awaitStored(t, before, what+" stored", func(message privateRigStored) bool { return isWake(message.item) })
-	if subjects := rig.subjectsOf(t, before, isWake); !slices.Equal(subjects, []string{stored}) {
-		t.Fatalf("%s (%s) is stored on %v, want once on %s", what, payload, subjects, stored)
+	rig.awaitStored(t, before, what+" stored", func(message privateRigStored) bool {
+		return isWake(message.item) && message.subject == stored[len(stored)-1]
+	})
+	if subjects := rig.subjectsOf(t, before, isWake); !slices.Equal(subjects, stored) {
+		t.Fatalf("%s (%s) is stored on %v, want one report on %v", what, payload, subjects, stored)
 	}
 }
 

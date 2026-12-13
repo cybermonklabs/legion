@@ -2,6 +2,8 @@ import { replaceEqualDeep } from "@tanstack/react-query";
 import { createContext, useContext } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { compiledBlockSchema } from "../doc/schema";
+import { decisionBlockOf } from "../issue/decision-text";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
 import { nodeWords, type TreeNode } from "./issue-tree";
 import { rowSelectorOf } from "./tree-focus";
@@ -29,8 +31,9 @@ export function useNoteOwnAct(): (reference: string) => void {
  * The note of the node the reader last acted on themselves, by its id, with the tree drawn as it
  * was noted (`root`): a read that drops that node's row is theirs (`IssueTree.tsx`'s `ownAct`). A
  * Keep of a decision notes the node as that tree draws it (`node`). An edit in a row's editor notes
- * the words it left in the row's block (`editWords`), and the row it was made in, not yet `ended`.
- * Each tree drawn after it decides whether the note lasts (`noteAfterDraw`).
+ * the words it left in the row's block (`editWords`; a decision's own content's, for a decision's
+ * block, `decisionOwnContent`), and the row it was made in, not yet `ended`. Each tree drawn after
+ * it decides whether the note lasts (`noteAfterDraw`).
  */
 export type OwnAct =
   | {
@@ -130,10 +133,40 @@ function editWords(block: DisplayTree): string {
 }
 
 /**
+ * The types of block a `decision` block admits after its own content, as the manifest this page
+ * was built with names them (`BlockTypeSchema.parents`): the readings a decision closes with.
+ */
+const AFTER_DECISION_CONTENT: ReadonlySet<string> = new Set(
+  compiledBlockSchema.types
+    .filter((type) => type.parents?.includes("decision") === true)
+    .map((type) => type.name)
+);
+
+/**
+ * A decision's own content, by the one rule both sides of an edit's note read a decision by: the
+ * blocks of its `decision` block, with the trailing run of blocks of the types it admits after
+ * that content (`AFTER_DECISION_CONTENT`) left out, as the server leaves them out of the text the
+ * decisions read answers (`pmdoc.TypedContent`). `tree` is the `decision` block itself, as the
+ * row's editor holds it, its readings included (`node-caret.ts`'s `holdEditsToBlock`); that block
+ * wrapped in a document, as the reference read reads the block's whole stored text
+ * (`tree-drafts.ts`'s `addDocumentBlocks`); or its content already, as the decisions read sends
+ * it (`decisionContent`). Each is taken to one shape, a `decision` block of that content alone,
+ * whose words `editWords` reads.
+ */
+function decisionOwnContent(tree: DisplayTree): DisplayTree {
+  const block = tree.type === "decision" ? tree : (decisionBlockOf(tree) ?? tree);
+  const blocks = Array.isArray(block.content) ? (block.content as DisplayTree[]) : [];
+  let end = blocks.length;
+  while (end > 0 && AFTER_DECISION_CONTENT.has(blocks[end - 1]?.type ?? "")) end -= 1;
+  return { content: blocks.slice(0, end), type: "decision" };
+}
+
+/**
  * The note of the reader's own edit in the row whose key is `row` (`tree-keys.ts`'s `rowKeyOf`),
  * among the rows `container` draws: the row's node, the words the edit left in the row's block
- * (`block`, read by `editWords`) and the tree or view drawn as the edit is noted (`root`). The
- * outline and the Spec view each note it at each edit of the reader's that changes the document
+ * (`block`, read by `editWords`; a `decision` block by its own content, `decisionOwnContent`, as
+ * a read draws it) and the tree or view drawn as the edit is noted (`root`). The outline and the
+ * Spec view each note it at each edit of the reader's that changes the document
  * (`useNodeEditing.ts`'s `onOwnEdit`). Undefined where `container` draws no such row.
  */
 export function editNote(
@@ -143,9 +176,9 @@ export function editNote(
   root: TreeNode
 ): OwnAct | undefined {
   const id = container?.querySelector<HTMLElement>(rowSelectorOf(row))?.dataset.nodeId;
-  return id === undefined
-    ? undefined
-    : { ended: false, id, kind: "edit", root, row, words: editWords(block) };
+  if (id === undefined) return undefined;
+  const words = editWords(block.type === "decision" ? decisionOwnContent(block) : block);
+  return { ended: false, id, kind: "edit", root, row, words };
 }
 
 /**
@@ -154,17 +187,24 @@ export function editNote(
  * them (`issue-tree.ts`'s `nodeWords`), the server's reading of them (`TreeNode.tree`), which for
  * a block of a document is the reading of the block's whole stored text. A node whose read sent
  * no reading - this page asks every read for one (`api/client.ts`'s `Dispatch-Trees`) - is read
- * from its words as that read holds them (`TreeNode.text`). A decision's reading is the reading
- * of its section, whose first block is the decision's own heading, the block its row edits, so a
- * decision whose read sent one is drawn with the words of the first block of it that holds any
- * (`refs/tree-fragment.ts`'s `firstWordedBlock`), the block its one line is read from
- * (`lineReading`). The issue's words join its key to its title, which no edit leaves, but the
- * outline draws no row of the issue, so no edit notes it.
+ * from its words as that read holds them (`TreeNode.text`). A decision whose row holds its whole
+ * `decision` block (`TreeNode.decisionBlock`) is read by its own content, as the edit of that
+ * block is (`decisionOwnContent`): its heading and its body, the readings it closes with left
+ * out as `pmdoc.TypedContent` leaves them, whether its reading is the decisions read's or the
+ * reference read's. Any other decision whose read sent a reading is drawn with the words of the
+ * first block of it that holds any (`refs/tree-fragment.ts`'s `firstWordedBlock`), the block its
+ * one line is read from (`lineReading`). For a section a server of the release before read
+ * (`withEntries`), that block is the decision's own heading, the block its row edits. The issue's
+ * words join its key to its title, which no edit leaves, but the outline draws no row of the
+ * issue, so no edit notes it.
  */
 function drawnWords(node: TreeNode): string {
-  const block =
-    node.type === "decision" && node.tree !== undefined ? firstWordedBlock(node.tree) : undefined;
-  return block === undefined ? flatWords(nodeWords(node)) : editWords(block);
+  if (node.type === "decision" && node.tree !== undefined) {
+    if (node.decisionBlock === true) return editWords(decisionOwnContent(node.tree));
+    const block = firstWordedBlock(node.tree);
+    if (block !== undefined) return editWords(block);
+  }
+  return flatWords(nodeWords(node));
 }
 
 /** `words` with each run of white space made one space and none left at either end. */

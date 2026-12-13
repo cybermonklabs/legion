@@ -1,11 +1,11 @@
 -- 20261129165558_block_refs_by_source.up.sql — heldByABlock's probe of block_refs keeps
--- block_refs_to_source under row security (plan D6, group C, form F2; departure 19, INFRA-6168).
+-- block_refs_to_source under row security.
 --
 -- heldByABlock (refs/graph.go) hides a document's own mention of a target behind the edge of a
 -- block of that document that links to the same target: it asks block_refs whether a row of the
 -- target's to_kind and to_id names the document. block_refs_to_source keys those three, the
 -- document as text, `(artifact_id)::text`, so one probe reads the document's links to the target
--- and no other (INFRA-4704's c-graph-edges, refs TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid).
+-- and no other (refs TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid).
 -- The cast calls uuid_out, which is not leakproof, so under row security PostgreSQL uses no index
 -- for it: the request role keyed only to_kind and to_id and tested the document in a filter after
 -- the policy, a read of every block link to the target for each document that mentions it. The

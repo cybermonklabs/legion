@@ -54,10 +54,11 @@ func startup() []byte {
 // The recorder reads a statement whatever the reads and writes cut its bytes into: here a startup,
 // a statement prepared by name, a portal bound to it and a second bound and never run, an Execute
 // of the first, a Sync and a ping, and the server's answers to each, a few bytes at a time at every
-// width. It records the Execute, with the values its portal was bound with, once the server says
-// it ran it, and the ping - not the Bind that nothing ran. An answer nothing waits for, and a run
-// of a portal the server never acknowledged binding, are each something it cannot read, which it
-// reports rather than passing over; an Execute the server refuses is recorded as failed.
+// width. It records the Execute, with the values its portal was bound with and the bytes of the row
+// the server answered it with, once the server says it ran it, and the ping, which answers no row -
+// not the Bind that nothing ran. An answer nothing waits for, and a run of a portal the server never
+// acknowledged binding, are each something it cannot read, which it reports rather than passing
+// over; an Execute the server refuses is recorded as failed.
 func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
 	const query = "select $1::bigint, $2::text"
 	written := append(startup(), encoded[pgproto3.FrontendMessage](t,
@@ -68,13 +69,15 @@ func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
 		&pgproto3.Sync{},
 		&pgproto3.Query{String: PoolPing},
 	)...)
+	row := &pgproto3.DataRow{Values: [][]byte{[]byte("42"), []byte("destination")}}
+	rowBytes := len(encoded[pgproto3.BackendMessage](t, row))
 	answered := encoded[pgproto3.BackendMessage](t,
 		&pgproto3.AuthenticationOk{},
 		&pgproto3.ReadyForQuery{TxStatus: 'I'},
 		&pgproto3.ParseComplete{},
 		&pgproto3.BindComplete{},
 		&pgproto3.BindComplete{},
-		&pgproto3.DataRow{Values: [][]byte{[]byte("42"), []byte("destination")}},
+		row,
 		&pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")},
 		&pgproto3.ReadyForQuery{TxStatus: 'I'},
 		&pgproto3.EmptyQueryResponse{},
@@ -90,6 +93,10 @@ func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
 		destination, readDestination := got[0].Text(1)
 		if !readEvent || !readDestination || event != 42 || destination != "destination" {
 			t.Fatalf("read %d bytes at a time: the Execute's values read %d %q, want 42 and destination", width, event, destination)
+		}
+		if got[0].ResultBytes != rowBytes || got[1].ResultBytes != 0 {
+			t.Fatalf("read %d bytes at a time: the Execute answered %d bytes of rows and the ping %d, want the one DataRow's %d and none",
+				width, got[0].ResultBytes, got[1].ResultBytes, rowBytes)
 		}
 	}
 
@@ -275,6 +282,66 @@ func TestSentStatementsCountWhatTheServerRuns(t *testing.T) {
 	}
 	if reads != ways || pings == 0 || len(sent.Blind()) != 0 {
 		t.Fatalf("recorded %d reads and %d pings, blind %v; want %d reads, the ping and nothing it could not read", reads, pings, sent.Blind(), ways)
+	}
+}
+
+// Each statement carries the bytes of the rows the server answered it with: here two rows of one
+// text column of 1,000 bytes read through pgx's extended protocol, whose statement carries two of
+// that row's DataRow messages; a simple query of two statements, whose first answers one such row
+// and whose second answers none, each counted apart; and a write that answers no row. One such row
+// is 1,011 bytes on the wire: its type byte, its length, its column count, the column's length and
+// its 1,000 bytes.
+func TestSentStatementsCountTheBytesOfTheRowsEachStatementAnswers(t *testing.T) {
+	ctx := context.Background()
+	database := Open(t)
+	sent := &SentStatements{}
+	recorded := SentStore(t, database, sent)
+	rowBytes := len(encoded[pgproto3.BackendMessage](t, &pgproto3.DataRow{Values: [][]byte{[]byte(strings.Repeat("x", 1000))}}))
+	if rowBytes != 1011 {
+		t.Fatalf("control: a DataRow of one 1,000-byte column encodes to %d bytes, want 1,011", rowBytes)
+	}
+
+	const twoRows = "select repeat('x', 1000) from generate_series(1, 2)"
+	rows, err := recorded.Pool.Query(ctx, twoRows)
+	if err != nil {
+		t.Fatalf("read two rows: %v", err)
+	}
+	read := 0
+	for rows.Next() {
+		read++
+	}
+	if rows.Close(); rows.Err() != nil || read != 2 {
+		t.Fatalf("read two rows: %d rows, %v", read, rows.Err())
+	}
+	conn, err := recorded.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection: %v", err)
+	}
+	defer conn.Release()
+	const oneThenNone = "select repeat('x', 1000); select 1 where false"
+	if _, err := conn.Conn().PgConn().Exec(ctx, oneThenNone).ReadAll(); err != nil {
+		t.Fatalf("run two statements in one simple query: %v", err)
+	}
+	const write = "create table sent_row_bytes (v text)"
+	if _, err := conn.Exec(ctx, write); err != nil {
+		t.Fatalf("%s: %v", write, err)
+	}
+
+	var got []string
+	for _, statement := range sent.Statements() {
+		switch statement.SQL {
+		case twoRows, oneThenNone, write:
+			got = append(got, fmt.Sprintf("%s: %d", statement.SQL, statement.ResultBytes))
+		}
+	}
+	want := []string{
+		fmt.Sprintf("%s: %d", twoRows, 2*rowBytes),
+		fmt.Sprintf("%s: %d", oneThenNone, rowBytes),
+		fmt.Sprintf("%s: %d", oneThenNone, 0),
+		fmt.Sprintf("%s: %d", write, 0),
+	}
+	if !slices.Equal(got, want) || len(sent.Blind()) != 0 {
+		t.Fatalf("recorded the statements with their row bytes %q, blind %v; want %q and nothing it could not read", got, sent.Blind(), want)
 	}
 }
 

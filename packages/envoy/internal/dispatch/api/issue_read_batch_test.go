@@ -142,7 +142,7 @@ func createIssueAsk(t *testing.T, handler http.Handler, key, question string) st
 // sequentialIssueRead builds getIssue's body from the loaders the other routes call, in the order
 // getIssue once called them, written with WriteJSON's own encoding into the one type the read
 // answers (issueDetail). loadArtifacts and queryOwnerAsks send the same queueArtifactDetails and
-// queueAskDetails the read queues, so the comparison checks how readIssue puts its two batches
+// queueAskReadDetails the read queues, so the comparison checks how readIssue puts its two batches
 // and its answer together, not those detail statements themselves. The read it is compared with
 // sends no `Dispatch-Trees` header, so neither path carries a display tree.
 func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
@@ -158,7 +158,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err := pool.QueryRow(ctx, issueBlocksStatement, issue.Key).Scan(&blocks); err != nil {
 		t.Fatalf("read the issues it blocks: %v", err)
 	}
-	artifacts, err := served.loadArtifacts(ctx, pool, issue.Key)
+	artifacts, err := served.loadArtifacts(ctx, pool, issue.Key, false)
 	if err != nil {
 		t.Fatalf("load the artifacts: %v", err)
 	}
@@ -184,6 +184,15 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err != nil {
 		t.Fatalf("load the design gates: %v", err)
 	}
+	stepRows, err := pool.Query(ctx, issueGatedStepsStatement, issue.Key)
+	if err != nil {
+		t.Fatalf("query the project's gated steps: %v", err)
+	}
+	steps, err := scanIssueGatedSteps(stepRows)
+	stepRows.Close()
+	if err != nil {
+		t.Fatalf("load the project's gated steps: %v", err)
+	}
 	counts, err := refs.BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{issue.Key}, nil)
 	if err != nil {
 		t.Fatalf("count the issue's backlinks: %v", err)
@@ -192,17 +201,19 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err := pool.QueryRow(ctx, issueCommentCountStatement, issue.Key).Scan(&comments); err != nil {
 		t.Fatalf("count the issue's comments: %v", err)
 	}
+	count := counts[issue.Key]
 	recorder := httptest.NewRecorder()
 	WriteJSON(recorder, http.StatusOK, issueDetail{
 		Issue:             issue,
 		Blocks:            blocks,
 		Progress:          progress,
+		ApprovalGate:      issueApprovalGate(issue, steps, artifacts),
 		CommentCount:      comments,
 		Artifacts:         artifactReads(artifacts, nil),
 		OpenAsks:          issueOpenAsksOf(asks, replies, nil),
 		Children:          children,
 		DesignGates:       gates,
-		ReferencedByCount: counts[issue.Key],
+		ReferencedByCount: &count,
 	})
 	return recorder.Body.Bytes()
 }
@@ -416,11 +427,13 @@ func countedGet(t *testing.T, handler http.Handler, target string) *httptest.Res
 // trip, is counted as what its caller sent (store.RequestPipeline): one statement, or one
 // batch of the caller's statements. Beside that count it keeps the SQL of each statement of a
 // counted batch, as pgx reads the batch's results (TraceBatchQuery), so a test can say which
-// statements a batch held: of a pipeline, the statements of its caller's batch alone.
+// statements a batch held: of a pipeline, the statements of its caller's batch alone. It also
+// counts successful executed SET command tags, including those in a single-statement pipeline.
 type roundTrips struct {
-	mu         sync.Mutex
-	statements []string
-	batched    []string
+	mu          sync.Mutex
+	statements  []string
+	batched     []string
+	setCommands int
 }
 
 // take returns the statements counted since the last take, a batch as one "batch" entry.
@@ -437,6 +450,15 @@ func (r *roundTrips) takeBatched() (trips, batched []string) {
 	trips, batched = r.statements, r.batched
 	r.statements, r.batched = nil, nil
 	return trips, batched
+}
+
+// takeSetCommands returns the number of SET command tags executed since its last call.
+func (r *roundTrips) takeSetCommands() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	count := r.setCommands
+	r.setCommands = 0
+	return count
 }
 
 func (r *roundTrips) record(ctx context.Context, statement string) {
@@ -486,11 +508,14 @@ func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	if ctx.Value(countedRead{}) == nil {
 		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if data.Err == nil && data.CommandTag.String() == "SET" {
+		r.setCommands++
+	}
 	if kept, pipelined := ctx.Value(pipelineBatch{}).(map[string]bool); pipelined && !kept[data.SQL] {
 		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.batched = append(r.batched, data.SQL)
 }
 
@@ -555,12 +580,16 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	fixture := buildFullIssueRead(t, handler)
 
 	response := countedIssueRead(t, handler, fixture.key)
-	batched := counter.take()
+	trips, batched := counter.takeBatched()
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if len(batched) != 2 {
-		t.Fatalf("the read made %d round trips, want 2: %v", len(batched), batched)
+	if len(trips) != 2 {
+		t.Fatalf("the read made %d round trips, want 2: %v", len(trips), trips)
+	}
+	steps, versions := slices.Index(batched, issueGatedStepsStatement), slices.Index(batched, artifactVersionsStatement)
+	if steps < 0 || versions < 0 || steps >= versions {
+		t.Errorf("the project steps must be batched before the artifact details: %v", issueReadStatementNames(batched))
 	}
 
 	bareKey := bareIssue(t, handler, database, deps)
@@ -589,7 +618,9 @@ func issueReadStatementNames(statements []string) []string {
 		issueExternalLinksStatement: "issueExternalLinksStatement",
 		issueArtifactsStatement:     "issueArtifactsStatement",
 		issueBlocksStatement:        "issueBlocksStatement",
+		issueGatedStepsStatement:    "issueGatedStepsStatement",
 		issueChildrenStatement:      "issueChildrenStatement",
+		artifactVersionsStatement:   "artifactVersionsStatement",
 		issueCommentCountStatement:  "issueCommentCountStatement",
 	}
 	names := make([]string, len(statements))
@@ -655,7 +686,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 	for _, member := range []string{
 		"artifacts", "open_asks", "children", "comment_count", "blocks", "progress", "design_gates",
-		"referenced_by_count", "reach", "legion", "pull_request",
+		"referenced_by_count", "reach", "legion", "pull_request", "approval_gate",
 	} {
 		if value, held := row[member]; held {
 			t.Errorf("the row read carries %s, a member of the issue's detail: %s", member, value)
@@ -770,7 +801,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	served := directServer(deps)
 	ctx := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
 
-	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false); err != nil {
+	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false, true); err != nil {
 		t.Fatalf("read the issue: %v", err)
 	}
 	prepared := preparedStatementNames(t, deps.Store)
@@ -778,7 +809,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 		t.Fatal("the read prepared no statement, so a deallocation would not show here")
 	}
 
-	if _, err := served.readIssue(ctx, model.Actor{}, "NOPE-1", false); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := served.readIssue(ctx, model.Actor{}, "NOPE-1", false, true); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read a missing issue: %v, want pgx.ErrNoRows", err)
 	}
 	after := preparedStatementNames(t, deps.Store)
@@ -787,7 +818,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 			t.Fatalf("the missing key's read left %s deallocated: %v are prepared, %v were", name, after, prepared)
 		}
 	}
-	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false); err != nil {
+	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false, true); err != nil {
 		t.Fatalf("read the issue after the missing key: %v", err)
 	}
 	if again := preparedStatementNames(t, deps.Store); len(again) != len(after) {

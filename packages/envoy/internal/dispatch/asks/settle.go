@@ -26,6 +26,9 @@ const (
 	StateResolved = "resolved"
 )
 
+// States are the states a settlement may leave on an ask.
+var States = []string{StateOpen, StateAnswered, StateResolved}
+
 // ErrStateMoved is a Settle whose Change names the state it answers from (Change.From) over an
 // ask the row no longer holds in that state: another write decided it first.
 var ErrStateMoved = errors.New("the ask is no longer in the state this write answers from")
@@ -113,6 +116,11 @@ func Recorded(state string, answer *model.AskAnswer, resolution *model.AskResolu
 // that backfill, which reads the row this writes. A marked row's node is the one its foreign key
 // names, so it always exists.
 //
+// Every fact it states goes out of the ask's node and changes it (graphstore.Tuple's Changes), so
+// a settle made for a run of the command bar - an answer, a resolution, a decline, an issue's
+// close or reopen - names the ask as changed by that run (store.WithRun); the person node of
+// whoever answered is never marked.
+//
 // Settle runs the write at once, for a transaction that queues no write phase: it locks the ask's
 // row first, refuses a change whose From the row no longer holds (ErrStateMoved) before it writes
 // anything, plans the change as PlanSettle does, and runs its statements (Settled.Queue) as a
@@ -136,11 +144,6 @@ func Settle(ctx context.Context, tx pgx.Tx, askID string, change Change) (model.
 		return model.Ask{}, err
 	}
 	return settled.Ask, nil
-}
-
-// RowQueryer is the pgx surface PlanSettle reads through: a pgx.Tx, or a pool.
-type RowQueryer interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // Settled is one change of an ask's answer state as PlanSettle planned it, decided before anything
@@ -176,7 +179,7 @@ type Settled struct {
 // for a later event (Change.Held), the planned write is put there (assigned, never added to
 // another: each planned node write carries a mark of its own), and the caller hands it to
 // graphstore.QueueCaused after that event.
-func PlanSettle(ctx context.Context, q RowQueryer, askID string, change Change) (Settled, error) {
+func PlanSettle(ctx context.Context, q store.Queryer, askID string, change Change) (Settled, error) {
 	held, err := readHeldAnswer(ctx, q, askID, false)
 	if err != nil {
 		return Settled{}, err
@@ -192,6 +195,31 @@ func PlanSettle(ctx context.Context, q RowQueryer, askID string, change Change) 
 // before the write phase has run.
 func PlanSettleAfter(earlier Settled, change Change) (Settled, error) {
 	return planSettle(earlier.askID, change, earlier.leaves)
+}
+
+// HeldAnswerRead is PlanSettle's read of one ask queued on a batch (QueueHeldAnswer) that its
+// caller sends with other reads in one round trip, under the owner lock PlanSettle's caller
+// holds; once the batch has run, its PlanSettle plans from what that read found.
+type HeldAnswerRead struct {
+	askID string
+	held  heldAnswer
+}
+
+// QueueHeldAnswer queues in b the read PlanSettle makes of the ask askID: its row and what its
+// node holds of the answer, unlocked (readHeldAnswer).
+func QueueHeldAnswer(b *pgx.Batch, askID string) *HeldAnswerRead {
+	read := &HeldAnswerRead{askID: askID}
+	b.Queue(heldAnswerStatement(false), heldAnswerArguments(askID)...).QueryRow(func(row pgx.Row) error {
+		var err error
+		read.held, err = scanHeldAnswer(row, askID)
+		return err
+	})
+	return read
+}
+
+// PlanSettle is asks.PlanSettle over what the read found, for the batch that read it has run.
+func (r *HeldAnswerRead) PlanSettle(change Change) (Settled, error) {
+	return planSettle(r.askID, change, r.held)
 }
 
 // planSettle is PlanSettle over held, the row and the node as they were read, or as an earlier
@@ -214,6 +242,9 @@ func planSettle(askID string, change Change, held heldAnswer) (Settled, error) {
 		var err error
 		if nodes, tuples, err = answerFacts(askID, change, held); err != nil {
 			return Settled{}, err
+		}
+		for index := range tuples {
+			tuples[index].Changes = true
 		}
 		settled.Held = graphstore.PlanUncaused(nodes, tuples)
 		// The facts to the person who answered are given in that person's name, who need not be
@@ -337,14 +368,17 @@ type heldAnswer struct {
 // state would lock it, where lock says so (Settle, which runs at once) - and what its node holds
 // of the answer: the newest value of each value kind while it asserts, and every current far end
 // of the two relations.
-func readHeldAnswer(ctx context.Context, q RowQueryer, askID string, lock bool) (heldAnswer, error) {
-	held := heldAnswer{values: map[string]string{}, relations: map[string][]string{}}
-	var values, relations, storedAnswer, storedResolution []byte
+func readHeldAnswer(ctx context.Context, q store.Queryer, askID string, lock bool) (heldAnswer, error) {
+	return scanHeldAnswer(q.QueryRow(ctx, heldAnswerStatement(lock), heldAnswerArguments(askID)...), askID)
+}
+
+// heldAnswerStatement is readHeldAnswer's statement, its arguments heldAnswerArguments.
+func heldAnswerStatement(lock bool) string {
 	locking := ""
 	if lock {
 		locking = "for no key update of k"
 	}
-	err := q.QueryRow(ctx, `
+	return `
 		select k.node_kind is not null, k.state, k.answer, k.resolution,
 		       coalesce((select jsonb_object_agg(v.kind, v.to_id) from (
 		           select distinct on (t.kind) t.kind, t.to_id, t.asserted
@@ -353,14 +387,25 @@ func readHeldAnswer(ctx context.Context, q RowQueryer, askID string, lock bool) 
 		           order by t.kind, t.seq desc) v
 		         where v.asserted), '{}'),
 		       coalesce((select jsonb_agg(jsonb_build_array(r.kind, r.to_id)) from (
-		           `+graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_id, t.asserted`,
-		`t.from_kind = $2 and t.from_id = $1::uuid::text and t.to_kind <> $3 and t.kind = any($5)`)+`) r
+		           ` + graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_id, t.asserted`,
+		`t.from_kind = $2 and t.from_id = $1::uuid::text and t.to_kind <> $3 and t.kind = any($5)`) + `) r
 		         where r.asserted), '[]')
 		from asks k
 		where k.id = $1::uuid
-		`+locking+`
-	`, askID, graphstore.KindAsk, graphstore.KindValue, answerValueKinds[:], answerRelationKinds[:]).Scan(
-		&held.marked, &held.state, &storedAnswer, &storedResolution, &values, &relations)
+		` + locking + `
+	`
+}
+
+// heldAnswerArguments is heldAnswerStatement's arguments for the ask askID.
+func heldAnswerArguments(askID string) []any {
+	return []any{askID, graphstore.KindAsk, graphstore.KindValue, answerValueKinds[:], answerRelationKinds[:]}
+}
+
+// scanHeldAnswer is what readHeldAnswer answers for the row heldAnswerStatement returns.
+func scanHeldAnswer(row pgx.Row, askID string) (heldAnswer, error) {
+	held := heldAnswer{values: map[string]string{}, relations: map[string][]string{}}
+	var values, relations, storedAnswer, storedResolution []byte
+	err := row.Scan(&held.marked, &held.state, &storedAnswer, &storedResolution, &values, &relations)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return heldAnswer{}, fmt.Errorf("settle ask %s: no such ask", askID)
 	}
@@ -530,11 +575,12 @@ func AnswerKinds() []string {
 // whose id, as text, the SQL expression id names, a value by its kind and a relation by its far
 // end (graphstore.CurrentTupleRead), as t.kind, t.to_kind, t.to_id and t.asserted, which the
 // caller's `where asserted` cuts to the facts that stand. A fact of a kind a reader does not read
-// is left by it, as Read leaves one. It is the one reading of the node's answer in SQL, which
-// every statement that reads the answer off the node shares: api's ask reads (askNodeAnswerOf),
-// docs' text routes and writes (askNodeAnswers), the answers a session was delivered
-// (sessionanswers' nodeAnswer), and the replay's check of the answers it serves, through
-// NodeAnswerTuplesIn (loadtest's servedAnswersQuery).
+// is left by it, as Read leaves one. It is the one reading of the node's answer as a list of facts
+// in SQL, which every statement that reads the answer so shares: every read of NodeAnswerColumn
+// (api's ask reads among them), docs' text routes and writes (askNodeAnswers), and the replay's
+// check of the answers it serves, through NodeAnswerTuplesIn (loadtest's servedAnswersQuery). A
+// statement that reads the answer as values of its own reads it through the Node...Of fragments
+// of node_answer.go instead, as the session answers and the search text read NodeAnswerJSONOf.
 func NodeAnswerTuples(id string) string {
 	return NodeAnswerTuplesIn(`graph_tuples`, id)
 }
@@ -548,8 +594,12 @@ func NodeAnswerTuplesIn(table, id string) string {
 	return graphstore.CurrentTupleReadIn(table,
 		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,
 		`t.kind, t.to_kind, t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+id+` and t.kind in ('`+strings.Join(AnswerKinds(), `', '`)+`')`)
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+id+` and t.kind in (`+answerKindsList+`)`)
 }
+
+// answerKindsList is AnswerKinds as the SQL list NodeAnswerTuplesIn reads, each quoted, built once:
+// every ask read that selects NodeAnswerColumn splices it in.
+var answerKindsList = `'` + strings.Join(AnswerKinds(), `', '`) + `'`
 
 // NodeAnswer is what an ask's node holds of its answer state, read off the facts of AnswerKinds
 // that stand on it (Read): the answer state, "" where the node holds none; the answer's words,
@@ -575,30 +625,29 @@ type NodeAnswer struct {
 
 // Read takes value, the far end of one fact of kind that stands on the node - the value itself
 // for a value kind, the person for a relation - into the answer, and refuses one that does not
-// decode as Settle encodes it: an answer state none of the three, a selection that is no list of
-// labels (SelectedValue), an answered_at that is no time (AnsweredAtValue), or a resolution that
-// is no resolution (ResolutionValue). A fact of a kind the answer does not read is left.
+// decode as Settle encodes it, with ErrNodeAnswerUnreadable: an answer state none of the three, a
+// selection that is no list of labels (SelectedValue), an answered_at that is no time
+// (AnsweredAtValue), or a resolution that is no resolution (ResolutionValue). A fact of a kind the
+// answer does not read (IsAnswerKind) is left.
 func (n *NodeAnswer) Read(kind, value string) error {
 	switch kind {
 	case graphstore.TupleAnswerState:
-		switch value {
-		case StateOpen, StateAnswered, StateResolved:
-			n.State = value
-		default:
-			return fmt.Errorf("answer_state holds %q, which is none of open, answered and resolved", value)
+		if !slices.Contains(States, value) {
+			return fmt.Errorf("%w: answer_state holds %q, which is none of open, answered and resolved", ErrNodeAnswerUnreadable, value)
 		}
+		n.State = value
 	case graphstore.TupleAnswer:
 		n.Answer = &value
 	case graphstore.TupleSelected:
 		selected := []string{}
 		if err := json.Unmarshal([]byte(value), &selected); err != nil {
-			return fmt.Errorf("selected holds %q, which is no list of labels: %w", value, err)
+			return fmt.Errorf("%w: selected holds %q, which is no list of labels: %w", ErrNodeAnswerUnreadable, value, err)
 		}
 		n.Selected = selected
 	case graphstore.TupleAnsweredAt:
 		at, err := time.Parse(time.RFC3339Nano, value)
 		if err != nil {
-			return fmt.Errorf("answered_at holds %q, which is no time: %w", value, err)
+			return fmt.Errorf("%w: answered_at holds %q, which is no time: %w", ErrNodeAnswerUnreadable, value, err)
 		}
 		n.AnsweredAt = &at
 	case graphstore.TupleAnsweredBy:
@@ -606,7 +655,7 @@ func (n *NodeAnswer) Read(kind, value string) error {
 	case graphstore.TupleResolution:
 		var resolution model.AskResolution
 		if err := json.Unmarshal([]byte(value), &resolution); err != nil {
-			return fmt.Errorf("resolution holds %q, which is no resolution: %w", value, err)
+			return fmt.Errorf("%w: resolution holds %q, which is no resolution: %w", ErrNodeAnswerUnreadable, value, err)
 		}
 		n.Resolution = &resolution
 	}

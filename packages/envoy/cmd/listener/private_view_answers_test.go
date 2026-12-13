@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/privatebucket"
 )
 
@@ -103,16 +104,16 @@ type viewRow struct {
 //   - refused_before_any_key: a token grant refusal answers every project unknown;
 //   - refused_after_a_key_settles_lost: a refusal after PRIV's key was held settles the view lost:
 //     PRIV and PUB unknown and every caller refused 503; with the grant back and PRIV's key deleted
-//     meanwhile, PRIV stays unknown for the carry and answers public at its end;
+//     meanwhile, PRIV stays unknown until the carry ends and a current-generation marker and
+//     key list allow it;
 //   - missing_bucket: absent projects and limitations are unknown;
-//   - recreated_empty_carries_the_key: PRIV is unknown during the carry and remains unknown
-//     after it until that generation has a complete marker;
+//   - recreated_empty_carries_the_key: ending the carry cannot make an incomplete generation public;
 //   - recreated_with_the_key: the bucket deleted and created again with PRIV's key: PRIV private;
 //   - forged_after_a_valid_value: a value that is no record on PRIV's key and on limited-members, on
 //     a view that saw a valid value of each: each keeps its last valid value;
-//   - forged_with_no_valid_value: the same values on a view that never saw a valid one: PRIV
-//     unknown, and every person's limitation unknown, so every /v1 call of a token that names a
-//     person is 503, of PUB too;
+//   - forged_with_no_valid_value: the same values on a view that never saw a valid one, on keys the
+//     key list names: PRIV unknown, and every person's limitation unknown, so every /v1 call of a
+//     token that names a person is 503, of PUB too;
 //   - silent_watch: no confirmation for longer than privatebucket.FailClosedAfter: PRIV and PUB
 //     unknown, and every caller of a project refused 503; with no limited-members key, no person
 //     is limited;
@@ -120,10 +121,10 @@ type viewRow struct {
 //   - silent_watch_before_any_key: the same silence on a view that never held a key: PRIV and PUB
 //     unknown, Slack's route 503 too, and no person limited;
 //   - carry_ended_before_its_drop: the view's copy driven by hand, with no loop, as its watch
-//     drives it: a read of PRIV's key and of limited-members, then a read of a bucket created again
-//     empty, which carries both, and the view's clock past the carry's end, confirmed again before
-//     the loop's next tick would drop the carried keys (endCarry): both keys in the held set alone,
-//     so PRIV unknown and every person's limitation unknown, PUB public;
+//     drives it: a read of the key list, PRIV's key and limited-members, then a read of a bucket
+//     created again empty, which carries both, and the view's clock past the carry's end, confirmed
+//     again before the loop's next tick would drop the carried keys (endCarry): both keys in the
+//     held set alone, so PRIV unknown and every person's limitation unknown, PUB public;
 //   - limited_member_and_outsider: limited-members holds viewLimited to PRIV and PUB, and PRIV's
 //     value does not name it: the view holds it to PUB alone, current and once it has failed
 //     closed, so its claim of a PRIV role is 403 role_not_in_project; the same claim by a token of
@@ -280,6 +281,7 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 			name: "forged_with_no_valid_value", options: withKey, copies: true,
 			reach: func(t *testing.T, rig *privateRig) {
 				viewStart(t, rig)
+				rig.listKeys(t, viewPriv, privatebucket.LimitedMembersKey)
 				rig.forgeValue(t, viewPriv, []byte(forgedValue))
 				rig.awaitApplied(t, rig.forgeValue(t, privatebucket.LimitedMembersKey, []byte(forgedValue)))
 			},
@@ -422,24 +424,27 @@ func viewWatcher(t *testing.T, rig *privateRig) (*kvwatch.Watcher, uint64) {
 	return watcher, watcher.Epoch()
 }
 
-// viewRecreate deletes the bucket and creates it again empty, as the hub's own user, within one
-// probe period of the view.
+// viewRecreate deletes the bucket and creates it again, as the hub's own user, within one probe
+// period of the view, holding the empty key list alone, as Dispatch's reconcile creates it again
+// when the tables hold no key.
 func viewRecreate(t *testing.T, rig *privateRig) {
 	t.Helper()
 	if err := rig.adminJS.DeleteKeyValue(privatebucket.Bucket); err != nil {
 		t.Fatalf("delete the bucket: %v", err)
 	}
 	rig.createBucket(t)
+	rig.listKeys(t)
 }
 
 // viewCarryEnded is carry_ended_before_its_drop's reach. The view's loop is never started, so
 // nothing but this drives its copy (privateProjectsCopy), with the reads its watch makes: the view
-// is set watching, as its open of the bucket sets it (watch), and the first read, of PRIV's key and
-// of a limited-members value that does not name viewMember, is its first answer, after which the
-// target and the holder register. A read of the bucket created again, empty, then carries both
-// keys for privatebucket.ReconcileEvery on the view's clock, which then moves past it, and one more
-// read confirms the view again. A running loop would drop the carried keys at its next tick
-// (endCarry), within privatebucket.ProbeEvery; with none, both stay in the held set alone.
+// is set watching, as its open of the bucket sets it (watch), and the first read, of the key list
+// that names both keys, PRIV's key and a limited-members value that does not name viewMember, is
+// its first answer, after which the target and the holder register. A read of the bucket created
+// again, empty, then carries both keys for privatebucket.ReconcileEvery on the view's clock, which
+// then moves past it, and one more read confirms the view again. A running loop would drop the
+// carried values at its next tick (endCarry), within privatebucket.ProbeEvery, and keep both keys
+// lost; with none, both stay in the held set alone.
 func viewCarryEnded(t *testing.T, rig *privateRig) {
 	t.Helper()
 	put := func(revision uint64, value privatebucket.Value) kvwatch.Entry {
@@ -456,10 +461,11 @@ func viewCarryEnded(t *testing.T, rig *privateRig) {
 	watch := privateProjectsCopy{v: rig.view}
 	first := kvwatch.Read{Epoch: 1, Stream: rig.clock.now()}
 	watch.BeginRead(first)
-	watch.Apply(put(1, viewPrivValue(rig)), first)
-	watch.Apply(put(2, privatebucket.NewLimitedMembers(map[string][]string{viewLimited: {viewPub}})), first)
-	watch.Apply(put(3, privatebucket.Reconciled{ReconciledAt: rig.clock.now().UTC(), Generation: first.Stream.UTC()}), first)
-	first.LastSeq = 3
+	watch.Apply(put(1, privatebucket.NewKeyList([]string{viewPriv, privatebucket.LimitedMembersKey})), first)
+	watch.Apply(put(2, viewPrivValue(rig)), first)
+	watch.Apply(put(3, privatebucket.NewLimitedMembers(map[string][]string{viewLimited: {viewPub}})), first)
+	watch.Apply(put(4, privatebucket.Reconciled{ReconciledAt: rig.clock.now().UTC(), Generation: first.Stream.UTC()}), first)
+	first.LastSeq = 4
 	watch.CompleteRead(first)
 	testwait.Receive(t, "the view's first answer of the bucket", rig.view.answeredCh())
 	_, target, holder, _ := viewTokens(rig)
@@ -468,12 +474,14 @@ func viewCarryEnded(t *testing.T, rig *privateRig) {
 
 	recreated := kvwatch.Read{Epoch: 2, Recreated: true, Stream: first.Stream.Add(time.Second)}
 	watch.BeginRead(recreated)
-	watch.Apply(put(1, privatebucket.Reconciled{ReconciledAt: rig.clock.now().UTC(), Generation: recreated.Stream.UTC()}), recreated)
+	watch.Apply(put(1, privatebucket.NewKeyList(nil)), recreated)
+	watch.Apply(put(2, privatebucket.Reconciled{ReconciledAt: rig.clock.now().UTC(), Generation: recreated.Stream.UTC()}), recreated)
 	watch.CompleteRead(recreated)
 	rig.clock.advance(privatebucket.ReconcileEvery + time.Second)
 	again := kvwatch.Read{Epoch: 2, Stream: recreated.Stream}
 	watch.BeginRead(again)
-	watch.Apply(put(1, privatebucket.Reconciled{ReconciledAt: rig.clock.now().UTC(), Generation: again.Stream.UTC()}), again)
+	watch.Apply(put(1, privatebucket.NewKeyList(nil)), again)
+	watch.Apply(put(2, privatebucket.Reconciled{ReconciledAt: rig.clock.now().UTC(), Generation: again.Stream.UTC()}), again)
 	watch.CompleteRead(again)
 	if !rig.viewCurrent() {
 		t.Fatal("the view is not current once a read past the carry's end has confirmed it")
@@ -610,8 +618,21 @@ func viewGatedCallers(t *testing.T, rig *privateRig) {
 		{"a send naming PRIV", sender, "/v1/messages/send", sendFields(viewSender, viewTarget, "before the view's answer", viewPriv)},
 		{"a send from a token held to PRIV", named, "/v1/messages/send", sendFields(viewNamed, viewTarget, "before the view's answer", "")},
 		{"a claim of a PRIV role", holder, "/v1/roles/set", map[string]any{"session_id": viewHolder, "role": viewPrivRole}},
+		{"a conditional claim of a PRIV role", holder, "/v1/roles/set-if-holder", map[string]any{"session_id": viewHolder, "role": viewPrivRole, "if_holder_session_id": viewHolder}},
 	} {
-		requireServiceStarting(t, rig.post(t, call.token, call.path, call.body), call.what)
+		answer := rig.post(t, call.token, call.path, call.body)
+		switch call.path {
+		case "/v1/roles/set", "/v1/roles/set-if-holder":
+			var body map[string]string
+			err := json.Unmarshal(answer.Body.Bytes(), &body)
+			if answer.Code != http.StatusServiceUnavailable || err != nil || len(body) != 2 ||
+				body["error"] != "service starting" || body["code"] != listenerwire.CodeRoleClaimNotWritten {
+				t.Fatalf("%s: %d %s; want exactly the gate's 503 service starting with code role_claim_not_written",
+					call.what, answer.Code, answer.Body.String())
+			}
+		default:
+			requireServiceStarting(t, answer, call.what)
+		}
 	}
 	answer, _ := rig.slackEvent(t, viewPrivChannel, "before the view's answer")
 	requireServiceStarting(t, answer, "a Slack event of PRIV's channel")
@@ -803,7 +824,7 @@ func viewCopies(t *testing.T, rig *privateRig, priv projectState, privEvents map
 		holder: viewLateHolder,
 		form:   projectAnswer{project: viewPriv, state: projectPrivate},
 	}
-	if _, withdrawn, answered := standingSend.standing(ctx, ack.Sequence); answered || !withdrawn {
+	if _, _, withdrawn, answered := standingSend.standing(ctx, ack.Sequence); answered || !withdrawn {
 		t.Fatalf("roleSend.standing returned withdrawn=%t answered=%t, want withdrawn=true answered=false", withdrawn, answered)
 	}
 

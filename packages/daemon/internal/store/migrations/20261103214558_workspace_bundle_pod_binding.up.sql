@@ -32,6 +32,10 @@
 -- the table holds one row per issue only between a release and the restore of the pod that
 -- replaces it, the issue's next release saves again, and the pods of this change's own
 -- deployments are the only ones that could hold such a row.
+--
+-- It carries no way back: the idle release it came with changes no table the earlier release
+-- reads, beyond the check 20261101201850_claim_suspended_by_released widens, so the database needs
+-- no restore to roll that release back.
 delete from workspace_bundles;
 alter table workspace_bundles
   add column source_pod_uid  text not null check (source_pod_uid <> ''),

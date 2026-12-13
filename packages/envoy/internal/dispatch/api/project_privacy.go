@@ -59,7 +59,7 @@ const projectPrivacyQuery = `select p.visibility,p.closing_since,p.public_since,
 		from project_return_confirmations c where c.project_key=p.key and c.public_since=p.public_since),'[]'::jsonb)
 	from projects p where p.key=$1`
 
-func (s *server) readProjectPrivacy(ctx context.Context, q access.Querier, key string) (projectPrivacy, error) {
+func (s *server) readProjectPrivacy(ctx context.Context, q store.Queryer, key string) (projectPrivacy, error) {
 	answer := projectPrivacy{Project: key}
 	err := q.QueryRow(ctx, projectPrivacyQuery, key).Scan(&answer.State, &answer.ClosingSince, &answer.PublicSince,
 		&answer.Confirmations, &answer.ReturnConfirmations)

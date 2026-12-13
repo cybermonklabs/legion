@@ -74,7 +74,7 @@ func (e *Engine) closeRoot(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot
 		return intake.Result{}, err
 	}
 	root.Status = "done"
-	return intake.Result{}, e.leave(ctx, tx, *root, "done")
+	return intake.Result{}, e.leave(ctx, tx, *root, "done", "its root architect (close_root)")
 }
 
 // CloseRootRefusal is the refusal the root architect's close_root fact meets as the daemon records

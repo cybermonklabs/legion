@@ -22,18 +22,19 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/privatebucket"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // allPublicMachineID is the machine id of the Dispatch user of the all-public hub.
@@ -102,7 +103,7 @@ func TestDispatchStartsUnderTheGrantOfAnAllPublicHub(t *testing.T) {
 		if refusals := hub.refusals(); len(refusals) != 1 {
 			t.Fatalf("logged %d refusals %v before the intake's clock moved, want the first alone", len(refusals), refusals)
 		}
-		if refused := hub.busRefusals(); refused != 1 {
+		if refused := hub.awaitBusRefusals(t, 1); refused != 1 {
 			t.Fatalf("the private durable's client logged %d refusals of the hub before the intake's clock moved, want 1", refused)
 		}
 
@@ -112,7 +113,7 @@ func TestDispatchStartsUnderTheGrantOfAnAllPublicHub(t *testing.T) {
 		if retried["level"] != "WARN" || retried["step"] != "look up NATS consumer" {
 			t.Fatalf("the retried refusal is %v, want a WARN naming the refused lookup", retried)
 		}
-		if refused := hub.busRefusals(); refused != 2 {
+		if refused := hub.awaitBusRefusals(t, 2); refused != 2 {
 			t.Fatalf("the private durable's client logged %d refusals of the hub after one retry, want 2", refused)
 		}
 
@@ -194,8 +195,9 @@ type allPublicHub struct {
 
 // startAllPublicHub starts a nats-server with JetStream whose users are Dispatch's nkey user and
 // reconcileUser, each holding mainsDispatchGrant, and an operator's with every subject, which
-// publishes as the listeners do and reads the hub's durables (allPublicHubConfig); seeds PUB, a
-// public project whose Legion setting names a daemon at state sequence 10; makes a logger over one
+// provisions the stream (bustest.ProvisionStream), since Dispatch owns none, publishes as the
+// listeners do and reads the hub's durables (allPublicHubConfig); seeds PUB, a public project
+// whose Legion setting names a daemon at state sequence 10; makes a logger over one
 // buffer the default logger and the intake's, so the lines of the delivery intakes and of the held
 // durables, which take the default logger as they are built, are read with the intake's own; and
 // starts the delivery intakes and the Legion state intake on clients of Dispatch's nkey user, as
@@ -203,8 +205,9 @@ type allPublicHub struct {
 // private durable's.
 func startAllPublicHub(t *testing.T) *allPublicHub {
 	t.Helper()
+	changes := &rigChanges{}
 	logs := &logtest.Buffer{}
-	logger := slog.New(slog.NewJSONHandler(logs, nil))
+	logger := slog.New(slog.NewJSONHandler(signalledLog{logs: logs, changes: changes}, nil))
 	logtest.SetDefault(t, logger.Handler())
 
 	grant := mainsDispatchGrant(t, natsgrant.Dispatch(allPublicMachineID))
@@ -218,7 +221,9 @@ func startAllPublicHub(t *testing.T) *allPublicHub {
 	reconcileURL.User = url.UserPassword(reconcileUser, reconcileUser)
 
 	database := storetest.Open(t)
-	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(operatorSeed)))
+	operator := testnats.SeedOnly(operatorSeed)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{Environment: operator})
+	publisher, err := bus.Connect([]string{uri}, bus.WithEnvironment(operator))
 	if err != nil {
 		t.Fatalf("connect the operator: %v", err)
 	}
@@ -246,7 +251,7 @@ func startAllPublicHub(t *testing.T) *allPublicHub {
 	t.Cleanup(github.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopIntakes, err := delivery.StartIntakes(ctx, connect, database.Pool, deliveryLeases, testGitHubApp(t, github.URL),
-		events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil)
+		events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the delivery intakes: %v", err)
@@ -258,9 +263,9 @@ func startAllPublicHub(t *testing.T) *allPublicHub {
 
 	rig := &intakeRig{
 		t: t, database: database, publisher: publisher, leases: legionLeases, wake: make(chan struct{}, 1),
-		clock: &intakeClock{done: t.Context().Done()}, logs: logs, logger: logger, connect: connect, run: rigRun,
+		clock: newIntakeClock(changes), logs: logs, logger: logger, changes: changes, connect: connect, run: rigRun, backs: map[*parkedHandBack]struct{}{},
 	}
-	rig.intake, rig.stop = rig.launch(rig.clock.now)
+	rig.intake, rig.stop = rig.launch(rig.clock)
 	rig.subject = rig.awaitBound(bus.DispatchLegionStateDurable, "")
 	return &allPublicHub{rig: rig, logs: logs, reconcileURL: reconcileURL.String()}
 }
@@ -384,7 +389,8 @@ func (h *allPublicHub) awaitRefusals(t *testing.T, want int) []map[string]any {
 
 // busRefusals is how many of the hub's refusals the private durable's client logged: the bus logs
 // each refusal the server reports to a client, "envoy nats async error" naming the client's
-// connection, which the refused take-over call draws.
+// connection, which the refused take-over call draws. Its line is written off the callback
+// goroutine, so it can trail the durable's own refusal line.
 func (h *allPublicHub) busRefusals() int {
 	refused := 0
 	for line := range strings.Lines(h.logs.String()) {
@@ -394,6 +400,19 @@ func (h *allPublicHub) busRefusals() int {
 			refused++
 		}
 	}
+	return refused
+}
+
+// awaitBusRefusals waits up to 10 s for at least want bus refusals, and answers the count read.
+func (h *allPublicHub) awaitBusRefusals(t *testing.T, want int) int {
+	t.Helper()
+	var refused int
+	h.rig.waitFor(10*time.Second, func() bool {
+		refused = h.busRefusals()
+		return refused >= want
+	}, func() string {
+		return fmt.Sprintf("the private durable's client logged %d refusals of the hub, want %d", refused, want)
+	})
 	return refused
 }
 

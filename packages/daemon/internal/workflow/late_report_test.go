@@ -195,9 +195,10 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-		// The type is forged: no plan of this release writes it. Each failed step a plan can hold
-		// comes after its implementer (plan.Supported), so only a stored type that no plan gives
-		// stops the task here (returnTarget).
+		// The type is forged: no plan of this release writes it. Each failed step of Legion's a plan
+		// can hold comes after its implementer (plan.Supported), so only a stored type that no plan
+		// gives, or a role of the deployment standing before the implementer, stops the task here
+		// (returnTarget).
 		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
 			t.Fatalf("store the implementer step's type as review: %v", err)
 		}
@@ -239,7 +240,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return engine.leave(ctx, tx, *issue, "backlog")
+			return engine.leave(ctx, tx, *issue, "backlog", "a test")
 		})
 
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskLeft {
@@ -325,6 +326,7 @@ func TestALateReportOfTheRetroOrTheMergeAfterAStopIsNotCurrent(t *testing.T) {
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer")
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			walksTodaysLine(t, pool, root.Key, root.Generation)
 			implementer := seedPhaseWorker(t, pool, root.Key, claim.RoleImplementer, "")
 			if result := apply("implemented", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer,
 				Summary: "implemented", Commit: head, HandoffRecord: "implement-1", HandoffVersion: 1}); result.Refusal != nil {

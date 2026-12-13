@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,9 +46,9 @@ func pooledDocumentHandlerWith(
 			t.Fatalf("open test pool: %v", err)
 		}
 		database.Pool = store.NewPool(pool)
-		t.Cleanup(pool.Close)
+		testcleanup.Add(t, pool.Close)
 		service = docs.New(docs.Deps{Store: database, Settle: settle})
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			shut := make(chan error, 1)
 			go func() { shut <- service.Shutdown(context.Background()) }()
 			if err := testwait.Receive(t, "the document service's shutdown", shut); err != nil {

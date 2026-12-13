@@ -136,6 +136,20 @@ func (c Client) GetHeaders(ctx context.Context, path string, into any) (http.Hea
 	return headers, err
 }
 
+// GetRaw reads path under the client's REST base with GitHub's raw media type (rawAccept) and
+// answers GitHub's body as it sent it, not decoded from JSON: the contents API's own bytes of a
+// file. Its GET is never conditional, whatever ETags the client holds, since what ETags keep is
+// keyed by URL alone and a raw answer is not the JSON one of the same URL. An answer other than
+// 2xx is an *Answer.
+func (c Client) GetRaw(ctx context.Context, path string) (string, error) {
+	c.ETags = nil
+	var body rawBody
+	if _, _, _, _, err := c.exchange(ctx, HTTPClient(), http.MethodGet, c.API+path, nil, &body, rawAccept); err != nil {
+		return "", err
+	}
+	return string(body), nil
+}
+
 // Post sends body, as JSON, to path under the client's API, and reads GitHub's answer into into
 // when into is not nil. An answer other than 2xx is an *Answer.
 func (c Client) Post(ctx context.Context, path string, body, into any) error {
@@ -348,8 +362,26 @@ func sameOrigin(target, base *url.URL) bool {
 	return target.Scheme == base.Scheme && strings.EqualFold(target.Host, base.Host)
 }
 
-// restAccept is the media type every REST call asks for.
+// restAccept is the media type every REST call asks for but GetRaw.
 const restAccept = "application/vnd.github+json"
+
+// rawAccept is the media type GetRaw asks for: GitHub's raw media type, under which the contents
+// API answers a file's own bytes.
+const rawAccept = "application/vnd.github.raw+json"
+
+// rawBody is the answer GetRaw reads: decode keeps GitHub's body whole in it rather than decoding
+// JSON.
+type rawBody []byte
+
+// decode reads body, an answer GitHub sent, into into: whole into a *rawBody (GetRaw), and as
+// JSON into anything else.
+func decode(body []byte, into any) error {
+	if raw, ok := into.(*rawBody); ok {
+		*raw = body
+		return nil
+	}
+	return json.Unmarshal(body, into)
+}
 
 // call sends method to target, with body as JSON when it is not nil, reads a 2xx answer into into
 // when into is not nil and the answer is not a 204, which carries no body, and returns GitHub's
@@ -370,6 +402,15 @@ func (c Client) call(ctx context.Context, method, target string, body []byte, in
 // (redirectDrain) only where its declared length is unknown or no longer than that bound, and
 // closed unread otherwise, so a connection cut in it fails nothing.
 func (c Client) exchange(ctx context.Context, through *http.Client, method, target string, body []byte, into any, accept string) (status int, next, redirect string, headers http.Header, err error) {
+	var retainPrice func([]byte)
+	if accept == graphQLAccept {
+		if pricing, ok := through.Transport.(interface {
+			GraphQLReceipt(context.Context) (context.Context, func([]byte))
+		}); ok {
+			ctx, retainPrice = pricing.GraphQLReceipt(ctx)
+			defer retainPrice(nil)
+		}
+	}
 	var payload io.Reader
 	if body != nil {
 		payload = bytes.NewReader(body)
@@ -409,6 +450,9 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 		return 0, "", resolved.String(), response.Header, nil
 	}
 	answer, err := io.ReadAll(response.Body)
+	if retainPrice != nil {
+		retainPrice(answer)
+	}
 	if err != nil {
 		return 0, "", "", response.Header, err
 	}
@@ -417,7 +461,7 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 		if into == nil {
 			return http.StatusOK, kept.next, "", response.Header, nil
 		}
-		return http.StatusOK, kept.next, "", response.Header, json.Unmarshal(kept.body, into)
+		return http.StatusOK, kept.next, "", response.Header, decode(kept.body, into)
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return 0, "", "", response.Header, c.refusal(method, request.URL, response, answer)
@@ -429,7 +473,7 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 	if into == nil || response.StatusCode == http.StatusNoContent {
 		return response.StatusCode, next, "", response.Header, nil
 	}
-	return response.StatusCode, next, "", response.Header, json.Unmarshal(answer, into)
+	return response.StatusCode, next, "", response.Header, decode(answer, into)
 }
 
 // redirectDrain is the most of a redirect's body exchange reads, and discards, before it closes

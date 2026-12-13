@@ -90,15 +90,33 @@ func (c *Counter) Add(delta int64, labels ...[2]string) {
 	if c == nil || delta <= 0 {
 		return
 	}
+	c.entry(labels).value.Add(delta)
+}
+
+// Declare creates the series of the given label set at 0 where the counter has none, and moves
+// no series that has one, so a scrape shows a series that has not risen yet as 0 rather than not
+// at all: a reader of a rate, or of a rise from the counter's start, then reads the series from
+// the moment it was declared, not from its first rise. Add creates no series for a delta of 0 or
+// less, so this is the one call that makes a series at 0. A nil counter declares nothing, as it
+// counts nothing (Add).
+func (c *Counter) Declare(labels ...[2]string) {
+	if c == nil {
+		return
+	}
+	c.entry(labels)
+}
+
+// entry is the counter's series of labels, created at 0 where it has none.
+func (c *Counter) entry(labels [][2]string) *counterEntry {
 	key := labelKey(labels)
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	e, ok := c.series[key]
 	if !ok {
 		e = &counterEntry{formatted: labelFormat(labels)}
 		c.series[key] = e
 	}
-	c.mu.Unlock()
-	e.value.Add(delta)
+	return e
 }
 
 // ---------------------------------------------------------------------------

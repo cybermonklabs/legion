@@ -24,10 +24,13 @@ import (
 // that session, whose last try found no live session for it, which this process has a publisher
 // for, and which does not ask for a session that is running now.
 //
-// "no live session" is the one answer that says neither the listener's registry nor its
-// known-session store holds the session: the registry read's 404 (resolveDeliveryTarget) and the
-// send's own 404 are that fact, so a person sees one outcome for it. A session either store holds
-// is the listener's to queue, and it answers the send stopped (deliveryOutcome).
+// "no live session" (contracts.NoLiveSession) is the one answer that says neither the listener's
+// registry nor its known-session store holds the session: the registry read's 404
+// (resolveDeliveryTarget) and the send's own 404 are that fact, so a person sees one outcome for
+// it. A session either store holds is the listener's to queue, and it answers the send stopped
+// (deliveryOutcome). A send to a stopped Legion agent's session whose read said a Legion daemon
+// takes a send to it, and that the listener refused or only stored, is judged by the listener's
+// own answer for the route (sendOutcome.refused), "no live session" for that session.
 //
 // queueForUnknownSession builds the subject from the attempt's session (attemptSessionID), and
 // for a record the registry calls gone that is the id the listener answered rather than the one
@@ -43,7 +46,7 @@ import (
 func (s *server) mayQueueForUnknownSession(
 	message model.Message, pending pendingMessageDelivery, connectedOnly bool, failure string,
 ) bool {
-	if !s.queuesForUnknownSessions() || connectedOnly || !strings.HasPrefix(failure, deliverymask.NoLiveSessionPrefix) {
+	if !s.queuesForUnknownSessions() || connectedOnly || !strings.HasPrefix(failure, contracts.NoLiveSession) {
 		return false
 	}
 	route, err := model.ParseRoute(messageTarget(message.Target))
@@ -57,8 +60,8 @@ func (s *server) mayQueueForUnknownSession(
 // answers as a send to a stopped session does - queued, with the envelope it stored, or with
 // none and duplicate when the stream already held it.
 //
-// A message on an issue of a closing or private project (privateProjectOf, read on the system
-// store) is published on that subject's private form instead,
+// A message whose issue or source project is closing or private (privateProjectOf, read on the
+// system store) is published on that subject's private form instead,
 // private.<P>.notifications.agent.<session>, with the envelope's own
 // topic left the session's subject, as the listener's send that names the project stores it. Its
 // stream id follows the rule of a publish on the envelope's own topic (bus.EnvelopeMsgID of the
@@ -66,15 +69,18 @@ func (s *server) mayQueueForUnknownSession(
 // and a repeat is the duplicate either way.
 //
 // The listener's delivery of that copy finds no record of the session, waits once for its agent
-// wait and then reports the agent wake, which brings a released Legion pod back. The session
-// reads the copy from its consumer when it registers again under its id, since that consumer
-// starts at the first message stored on the subject that the session has not acknowledged. A
-// repeat under the same key - the delivery sweep resuming an attempt whose sender died between
-// this publish and its settle, or a Retry in the same mode - is the duplicate the stream reports,
-// not a second copy.
+// wait and then reports the agent wake, which brings a released Legion pod back. For a stopped
+// Legion agent whose project answers, an agent whose idle pod the daemon released among them, the
+// delivery hands the copy to the agent's daemon after that wait, in place of the wake
+// (decideNoRecordAgentMessage and offerAgentDeliveryToLegion in packages/envoy/cmd/listener). The
+// session reads the copy from its consumer when it registers again under its id, since that
+// consumer starts at the first message stored on the subject that the session has not
+// acknowledged. A repeat under the same key - the delivery sweep resuming an attempt whose sender
+// died between this publish and its settle, or a Retry in the same mode - is the duplicate the
+// stream reports, not a second copy.
 //
-// A session that does not see the message's project, its issue's, has nothing queued: the
-// attempt settles failed with why (withheldFromSession), as a send to it does. One whose sight
+// A session that does not see the message's issue or source project has nothing queued: the
+// attempt settles failed with why (withheldFromMessage), as a send to it does. One whose sight
 // Dispatch could not judge has nothing queued on that read either, and its sender queues it
 // again on a take-over window of its own (retryQueueForUnknownSession). Both reads come before the
 // publish starts (publishQueuedMessage).
@@ -87,12 +93,15 @@ func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
 ) (sendOutcome, error) {
-	if withheld := s.withheldFromSession(ctx, pending.resolved.attemptSessionID, message.IssueKey, nil); withheld != "" {
+	if pending.limits.Failure != "" {
+		return sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, errors.New(pending.limits.Failure))}, nil
+	}
+	if withheld := s.withheldFromMessage(ctx, pending.resolved.attemptSessionID, message, pending); withheld != "" {
 		return sendOutcome{failure: withheld}, nil
 	}
 	// The copy goes to the session's own subject, so its frame is what that session may read
 	// (encodeFrame), as a send's is.
-	frame, err := s.encodeFrame(ctx, pending.frame, "", pending.resolved.attemptSessionID)
+	frame, err := s.encodeFrame(ctx, pending.frame, "", pending.resolved.attemptSessionID, pending.limits)
 	if err != nil {
 		return sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, err)}, nil
 	}

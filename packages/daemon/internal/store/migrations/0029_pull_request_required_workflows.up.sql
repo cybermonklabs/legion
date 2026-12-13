@@ -7,5 +7,7 @@
 -- Every existing row starts with none: the daemon's required-checks pass reads each open pull
 -- request's set and runs as it boots, and a read that finds a required workflow differs from the
 -- row, so it is applied and decides the head's verdict again.
+--
+-- It carries no way back.
 alter table pull_requests add column required_workflows jsonb not null default '[]'::jsonb;
 alter table pull_requests add column required_workflows_head text not null default '';

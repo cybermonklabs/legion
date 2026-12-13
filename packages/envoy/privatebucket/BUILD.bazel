@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "privatebucket",
+    srcs = [
+        "client.go",
+        "privatebucket.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/privatebucket",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/kvwatch",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "privatebucket_test",
+    srcs = ["privatebucket_test.go"],
+    deps = [":privatebucket"],
+)

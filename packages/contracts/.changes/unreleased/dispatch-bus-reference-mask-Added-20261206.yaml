@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch bus payloads can carry optional `withheld`, a list of fields that a topic or kept-role
+  copy omitted or shortened. These values are unknown, not empty. A reader that needs them reads
+  the issue with its own credential. Actor reductions also name shortened holder lists and
+  reduced payload actors in that list. A published event's own optional `withheld` names only
+  its reduced `actor`. Actor reductions on new session copies and API answers add neither list.
+  A kept copy retains existing lists at handover. Payload readers preserve the lists without
+  requiring them on older events. Actor shapes and deployed inbound event readers are unchanged.
+time: 2026-12-06T08:57:58Z

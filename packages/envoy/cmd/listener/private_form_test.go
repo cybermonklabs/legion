@@ -100,8 +100,8 @@ const (
 //     <target>, with project PUB and with no project field on notifications.agent.<target>;
 //   - send_from_token_held_to_project: a send from a token held to PRIV alone, naming no project,
 //     is stored in PRIV's form; one from a token listing PRIV and PUB is not;
-//   - role_wake: the wake of a role of PRIV is stored on private.PRIV.notifications.legion.wake, an
-//     agent wake on notifications.legion.wake;
+//   - role_wake: both copies of a PRIV role wake take PRIV's private form; an agent
+//     wake whose registry entry names no project stays on the shared public subject;
 //   - kept_copy: a message to a role of PRIV with no holder is kept on private.PRIV.notifications.
 //     envoy.kept.role.<role> under bus.KeptMsgID of that subject, drained to a new holder in PRIV's
 //     form, its cursor written there and read back, a second compare-and-swap of the same cursor
@@ -344,7 +344,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		before := rig.lastSeq(t)
 		kept := rig.post(t, senderToken, "/v1/messages/publish", publishFields(privateFormSender, contracts.RoleTopicPrefix+privateFormWakeRole, "a role message of PRIV nobody holds"))
 		requireStatus(t, kept, http.StatusAccepted, "a role message to "+privateFormWakeRole+", which no session holds")
-		requireWakeStoredOnce(t, rig, before, "the wake of a role of PRIV", `"kind":"role_message","role":"`+privateFormWakeRole+`"`, contracts.PrivateSubject(privateFormPrivate, bus.LegionWakeTopic))
+		requireWakeStoredOnce(t, rig, before, "the wake of a role of PRIV", `"kind":"role_message","role":"`+privateFormWakeRole+`"`, contracts.PrivateSubject(privateFormPrivate, bus.LegionWakeTopic), "private.PRIV.notifications.legion.priv.wake")
 
 		before = rig.lastSeq(t)
 		gone := rig.post(t, senderToken, "/v1/messages/send", sendFields(privateFormSender, privateFormGone, "a send naming PRIV to a session with no record", privateFormPrivate))
@@ -384,15 +384,17 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		}
 
 		cfg := rig.harness.config
-		head, err := readKeptLaneHead(ctx, rig.harness.client, privateFormKeptRole)
+		// The default lane, the one a keep with no keep time stores on.
+		keptDefault := keptLane{role: privateFormKeptRole}
+		head, err := readKeptLaneHead(ctx, rig.harness.client, keptDefault)
 		if err != nil {
 			t.Fatalf("read %s's lane head: %v", privateFormKeptRole, err)
 		}
-		first, err := openLaneCursor(ctx, cfg, privateFormKeptRole, "", head)
+		first, err := openLaneCursor(ctx, cfg, keptDefault, "", head)
 		if err != nil {
 			t.Fatalf("open a hold of %s's cursor: %v", privateFormKeptRole, err)
 		}
-		second, err := openLaneCursor(ctx, cfg, privateFormKeptRole, "", head)
+		second, err := openLaneCursor(ctx, cfg, keptDefault, "", head)
 		if err != nil {
 			t.Fatalf("open a second hold of %s's cursor: %v", privateFormKeptRole, err)
 		}
@@ -406,7 +408,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		if err := second.write(ctx, head.cursor); !errors.Is(err, bus.ErrCursorMoved) {
 			t.Fatalf("a concurrent hold's write of the cursor answered %v, want bus.ErrCursorMoved", err)
 		}
-		stale, err := openLaneCursor(ctx, cfg, privateFormKeptRole, "", head)
+		stale, err := openLaneCursor(ctx, cfg, keptDefault, "", head)
 		if err != nil {
 			t.Fatalf("open a hold of %s's cursor on the head read before the write: %v", privateFormKeptRole, err)
 		}
@@ -437,11 +439,12 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 			t.Fatalf("keep an outbox copy on %s: %v", expiredLane, err)
 		}
 		planted := rig.awaitStored(t, before, "the outbox copy", func(message privateRigStored) bool { return message.item.EventID == outbox.EventID })
-		head, err = readKeptLaneHead(ctx, rig.harness.client, privateFormExpiredRole)
+		expiredDefault := keptLane{role: privateFormExpiredRole}
+		head, err = readKeptLaneHead(ctx, rig.harness.client, expiredDefault)
 		if err != nil || !head.left {
 			t.Fatalf("read %s's lane head: %+v (%v); want copies left", privateFormExpiredRole, head, err)
 		}
-		if _, err := walkKeptRole(ctx, cfg, privateFormExpiredRole, "", liveRoleActEntry, head, func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) }); err != nil {
+		if _, err := walkKeptRole(ctx, cfg, expiredDefault, "", liveRoleActEntry, head, func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) }); err != nil {
 			t.Fatalf("walk %s's lane past the copy's hour: %v", privateFormExpiredRole, err)
 		}
 		noticeSubject := contracts.PrivateSubject(privateFormPrivate, bus.KeptExpiredSubject(privateFormExpiredRole))

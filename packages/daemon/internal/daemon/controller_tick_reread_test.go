@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -71,6 +72,7 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 
 	seedWaitingRoot(t, pool, "LEGION-FREE", "A")
 	seedTickMirror(t, pool, "LEGION-FREE", "todo", 1)
+	seedFixtureRank(t, pool, "CAPTURE", nil, []string{"LEGION-FREE"}, []string{"LEGION-FREE"})
 
 	w.applyControllerTick(context.Background(), time.Now())
 
@@ -84,8 +86,10 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 
 // The backstop the turn exists for: the event closing a blocker never arrived, so the mirror
 // still shows it open and the root it holds has stood on the waiting line. The turn re-reads that
-// blocker, the mirror handler writes what Dispatch answered ahead of the handlers that judge in
-// the same transaction, and the root is admitted on this very tick.
+// blocker, and the mirror handler writes what Dispatch answered ahead of the handlers that judge in
+// the same transaction: the judgement sees the root start to wait for a slot, which makes the
+// decision read while it was held back no longer current, so the turn asks for a new one, and the
+// root is admitted on the read that follows.
 func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -97,18 +101,39 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
 	seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "CAPTURE-B1")
 	seedTickMirror(t, pool, "CAPTURE-B1", "todo", 1)
+	// The open blocker is not a rank input of the root, and the root waits on it, not for a slot.
+	seedFixtureRank(t, pool, "CAPTURE", nil, []string{"LEGION-BLOCKED"}, nil)
 	if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 		t.Fatalf("slots = %v before the turn, want the blocked root waiting", slotted)
 	}
 
 	w.applyControllerTick(context.Background(), time.Now())
 
-	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
-		t.Fatalf("slots = %v, want the root admitted once the turn saw its blocker is done", slotted)
-	}
 	if row := tickMirrored(t, pool)["CAPTURE-B1"]; row.Status != "done" || row.Seq != 7 {
 		t.Fatalf("the mirror holds CAPTURE-B1 at %q seq %d, want the turn's own reading (done, 7)", row.Status, row.Seq)
 	}
+	if unread := tickRankUnread(t, pool); unread != record.RankReasonWaitingChanged {
+		t.Fatalf("the turn's rank state is unread %q, want %q: its judgement saw the root start to wait for a slot", unread, record.RankReasonWaitingChanged)
+	}
+	drainFixtureRank(t, pool, w.admission, client, w.handlers...)
+	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
+		t.Fatalf("slots = %v, want the root admitted once the turn saw its blocker is done", slotted)
+	}
+}
+
+// tickRankUnread is why the rig's line has no current delivery rank decision, "" where it has one.
+func tickRankUnread(t *testing.T, pool *store.Pool) string {
+	t.Helper()
+	state, err := store.ReadOnly(t.Context(), pool, "read the rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
+		return record.NewStore().RankState(ctx, tx, "CAPTURE")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Unread == nil {
+		return ""
+	}
+	return state.Unread.Reason
 }
 
 // A failed read never skips the tick: the tick is also the controller's daily-report wake and the
@@ -224,6 +249,9 @@ type tickDispatch struct {
 	keys      []string
 	lists     int
 	err       error
+	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
+	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
+	t testing.TB
 }
 
 func (d *tickDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
@@ -304,7 +332,10 @@ func (d *tickDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dis
 func (d *tickDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
 }
-func (d *tickDispatch) PostMessage(context.Context, string, string) error { return nil }
+func (d *tickDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+func (d *tickDispatch) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *tickDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return nil
 }
@@ -314,6 +345,12 @@ func (d *tickDispatch) MessageBodiesSince(context.Context, string, time.Time) ([
 }
 func (d *tickDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
+}
+func (d *tickDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "tickDispatch", key, id)
+}
+func (d *tickDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "tickDispatch", project, id)
 }
 func (d *tickDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
@@ -325,8 +362,8 @@ func (d *tickDispatch) WebhookAppInstalled(context.Context, string) (bool, error
 func (d *tickDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *tickDispatch) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (d *tickDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 func (d *tickDispatch) PutGatedSteps(context.Context, string, []string) error             { return nil }
 func (d *tickDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error { return nil }
@@ -510,4 +547,170 @@ func tickNotices(t *testing.T, pool *store.Pool) int {
 		t.Fatalf("read the tick notices: %v", err)
 	}
 	return notices
+}
+
+// Source recovery selects the newest actual status change, not the newest author or event, and
+// recovers links through the native decoder before the observation can advance the shared fence.
+func TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks(t *testing.T) {
+	t.Parallel()
+	event := func(seq int64, by, status, changed string, fields map[string]any) json.RawMessage {
+		raw := liveChildStatusEvent(seq, by, status, changed)
+		var envelope map[string]any
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		payload := envelope["payload"].(map[string]any)
+		// These historical inputs name links only where a case supplies a snapshot.
+		delete(payload, "external_links")
+		for key, value := range fields {
+			payload[key] = value
+		}
+		raw, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	const write = "00000000-0000-4000-8000-000000000001"
+	marked := event(2, "daemon", "todo", "status", map[string]any{"write_id": write,
+		"external_links": []map[string]string{{"url": "https://github.com/acme/old/pull/11"}}})
+	linkEdit := event(4, "person", "todo", "external_links", map[string]any{
+		"external_links": []map[string]string{{"url": "https://github.com/acme/new/pull/12"}}})
+	edit := event(5, "person", "todo", "title", nil)
+	away := event(3, "person", "in_progress", "status", nil)
+	back := event(4, "person", "todo", "status", nil)
+	for _, tc := range []struct {
+		name       string
+		after      int64
+		events     []json.RawMessage
+		detail     bool
+		seq        int64
+		write      string
+		linksKnown bool
+		link       int
+		fails      bool
+	}{
+		{name: "latest known link edit, later author changes no status", after: 1, events: []json.RawMessage{marked, linkEdit, edit}, seq: 2, write: write, linksKnown: true, link: 12},
+		{name: "a newer person's round trip beats the mark", after: 1, events: []json.RawMessage{marked, away, back, edit}, seq: 4, linksKnown: true, link: 11},
+		{name: "the source below the applied fence is still recovered", after: 4, events: []json.RawMessage{marked, linkEdit, edit}, seq: 2, write: write},
+		{name: "an old links snapshot is not a new links observation", after: 3, events: []json.RawMessage{marked, edit}, seq: 2, write: write},
+		{name: "a detail read keeps its own links", after: 1, detail: true, events: []json.RawMessage{marked, linkEdit, edit}, seq: 2, write: write, linksKnown: true, link: 99},
+		{name: "an explicit empty links list clears links", after: 1, events: []json.RawMessage{marked,
+			event(4, "person", "todo", "external_links", map[string]any{"external_links": []any{}}), edit}, seq: 2, write: write, linksKnown: true},
+		{name: "unreadable new links make the read inconclusive", after: 1, events: []json.RawMessage{marked,
+			event(4, "person", "todo", "external_links", map[string]any{"external_links": "not a list"}), edit}, fails: true},
+		{name: "a future malformed change is not this reading's source", after: 1, events: []json.RawMessage{marked, edit,
+			json.RawMessage(`{"seq":6,"type":"issue.updated","payload":false}`)}, seq: 2, write: write, linksKnown: true, link: 11},
+		{name: "history that ends before the reading is inconclusive", after: 1, events: []json.RawMessage{marked}, fails: true},
+		{name: "an edit proves no status change", after: 1, events: []json.RawMessage{edit}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reading := intake.DispatchIssue{Key: writeChild, Status: "todo", Seq: 5}
+			if tc.detail {
+				reading.LinksKnown, reading.Links = true, []intake.PullRequestLink{{Repo: "acme/detail", Number: 99}}
+			}
+			w := &workflowRuntime{dispatchProject: "CAPTURE"}
+			source, err := w.todoReadingSource(reading, tc.after, tc.events)
+			if tc.fails {
+				if err == nil {
+					t.Fatal("an inconclusive history supplied a todo preservation proof")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.seq == 0 {
+				if source.Change != nil {
+					t.Fatalf("an edit supplied status authority: %+v", source.Change)
+				}
+			} else if source.Change == nil || source.Change.Seq != tc.seq || source.Change.WriteID != tc.write {
+				t.Fatalf("newest source = %+v, want sequence %d and exact write %q", source.Change, tc.seq, tc.write)
+			}
+			links := source.Reading.Links
+			if source.Reading.LinksKnown != tc.linksKnown || tc.link == 0 && len(links) != 0 ||
+				tc.link != 0 && (len(links) != 1 || links[0].Number != tc.link) {
+				t.Fatalf("bounded links = %+v (known %t), want known %t and link %d", links, source.Reading.LinksKnown, tc.linksKnown, tc.link)
+			}
+		})
+	}
+}
+
+// This recovery is a todo-only read, not a widening of every controller observation into a
+// workflow action. The current phase, open change and DispatchStatus do not narrow eligibility.
+func TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	client := &countedTodoLog{Client: &eventLogDispatch{}}
+	w := tickRuntime(t, pool, client)
+	var observed []intake.IssueStatus
+	readings := map[string]intake.DispatchIssue{}
+	for i, tc := range []struct {
+		name, status, reading, dispatch string
+		root, handed                    bool
+		seq                             int64
+		next                            uint64
+		phase                           phase.Phase
+		read                            bool
+	}{
+		{name: "newer todo of a done member", status: "done", reading: "todo", dispatch: "testing", seq: 4, phase: phase.Done, read: true},
+		{name: "same endpoint still needs recovery", status: "done", reading: "todo", dispatch: "todo", seq: 4, phase: phase.Done, read: true},
+		{name: "an open change does not skip source recovery", status: "done", reading: "todo", seq: 4, next: 1, phase: phase.Done, read: true},
+		{name: "phase is checked again by the deciding handler", status: "done", reading: "todo", seq: 4, phase: phase.Verifying, read: true},
+		{name: "a phase echo", status: "done", reading: "testing", seq: 4, phase: phase.Done},
+		{name: "an active member", status: "testing", reading: "todo", seq: 4, phase: phase.Testing},
+		{name: "an own root", status: "done", reading: "todo", root: true, seq: 4, phase: phase.Done},
+		{name: "a handed-over child", status: "done", reading: "todo", handed: true, seq: 4, phase: phase.Done},
+		{name: "equal sequence", status: "done", reading: "todo", seq: 3, phase: phase.Done},
+		{name: "older sequence", status: "done", reading: "todo", seq: 2, phase: phase.Done},
+		{name: "unsequenced", status: "done", reading: "todo", phase: phase.Done},
+	} {
+		key := fmt.Sprintf("CAPTURE-%d", i+700)
+		issue := record.Issue{Key: key, Project: "CAPTURE", Tree: "CAPTURE-699", Parent: record.ParentOf("CAPTURE-699"),
+			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 1,
+			Phase: tc.phase, Status: tc.status, DispatchStatus: tc.dispatch, LastDispatchSeq: 3, NextChange: tc.next}
+		if tc.root {
+			issue.Tree = issue.Key
+		}
+		if tc.handed {
+			issue.HandedOverFrom = "CAPTURE-698"
+		}
+		seedTickIssue(t, pool, issue)
+		observed = append(observed, intake.IssueStatus{Key: key, Project: "CAPTURE", Status: tc.reading, Seq: tc.seq})
+		readings[key] = intake.DispatchIssue{Key: key, Status: tc.reading, Seq: tc.seq}
+		if tc.read {
+			client.want = append(client.want, key)
+		}
+	}
+	// A repeated mention of one issue on the turn must not make a second network read.
+	observed = append(observed, observed[0])
+	w.sourceTodoReadings(context.Background(), observed, readings)
+	if !slices.Equal(client.keys, client.want) {
+		t.Fatalf("todo source reads = %v, want only %v", client.keys, client.want)
+	}
+	for _, after := range client.afters {
+		if after != 0 {
+			t.Fatalf("todo recovery started after %d, hiding a consumed source at or below the record", after)
+		}
+	}
+	for _, status := range observed {
+		if status.Source != nil {
+			t.Fatalf("an empty, inconclusive history supplied source authority: %+v", status)
+		}
+	}
+}
+
+type countedTodoLog struct {
+	dispatch.Client
+	keys, want []string
+	afters     []int64
+}
+
+func (d *countedTodoLog) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	if store.CommitScoped(ctx) {
+		return nil, errors.New("the todo history read ran inside an intake transaction")
+	}
+	d.keys = append(d.keys, key)
+	d.afters = append(d.afters, after)
+	return d.Client.EventsAfter(ctx, key, after)
 }

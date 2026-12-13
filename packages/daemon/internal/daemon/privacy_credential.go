@@ -21,7 +21,7 @@ func privacyCredential(cfg config.Config, bearer string, getenv func(string) str
 		return dispatch.BearerTransport(bearer, http.DefaultTransport), nil
 	}
 	plain := &http.Client{Transport: http.DefaultTransport, Timeout: bootTimeout}
-	client, _, err := newDaemonBrokerClient(cfg, getenv, nil, plain)
+	client, _, err := newDaemonBrokerClient(cfg, brokerReason(cfg), getenv, nil, plain)
 	if err != nil {
 		return nil, err
 	}

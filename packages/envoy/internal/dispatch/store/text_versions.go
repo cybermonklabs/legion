@@ -32,12 +32,71 @@ type TextVersions struct {
 // raises the row's rules, so no time is reached while the cursor row records an earlier version.
 const TextVersionsRules = 2
 
+// TextVersionParts is the formula of the whole vector of an issue version that
+// search_text_versions_spec marks 'version' (migration 20261202072449), as SQL in two parts that
+// Whole joins: Head, the key and the title at weight A with their positions, ts_filter of the
+// vector the row stores, which a narrowed row keeps too; and Spec, the spec version's
+// artifact_versions.search at weight C. The relation answers Whole as such a version's search
+// (TextVersions.SQL); textversions' pass narrows a row only where the vector it stores equals
+// Whole byte for byte, and its restore writes Whole back. All three are made from this one text,
+// so the restore writes back exactly the vector the relation answers and the pass proved equal to
+// the one it replaced.
+type TextVersionParts struct {
+	Head, Spec string
+}
+
+// TextVersionPartsOf is the parts of the whole vector of an issue version whose row's stored
+// vector is the SQL expression stored and whose spec version's artifact_versions.search is the
+// expression spec.
+func TextVersionPartsOf(stored, spec string) TextVersionParts {
+	return TextVersionParts{Head: "ts_filter(" + stored + ", '{a}')", Spec: "setweight(" + spec + ", 'C')"}
+}
+
+// Whole is the whole vector the parts make, Head || Spec: the spec's positions follow the head's.
+func (p TextVersionParts) Whole() string {
+	return p.Head + " || " + p.Spec
+}
+
 // SQL is the relation as one parenthesised select, for a statement to join as `from <SQL> v`
 // and match, filter, rank, page and cut snippets in itself, as the present search's arms do over
 // the items' own tables. Its columns, in this order, are a contract its readers build on
 // (TestTheKeywordRelationAnswersTheContractColumns): kind text, id text, issue_key text,
 // project_key text, event_id bigint, event_seq integer, started_at timestamptz, body text,
-// spec_artifact_id uuid, spec_version integer, search tsvector and deleted_at timestamptz.
+// spec_artifact_id uuid, spec_version integer, search tsvector, deleted_at timestamptz and
+// match_search tsvector.
+//
+// search is the version's whole vector, which a reader ranks and rechecks a match on, and
+// match_search the vector the row stores, which the table's GIN index holds, so a reader that
+// matches through the index names match_search (migration 20261202072449). They differ only for
+// an issue version that search_text_versions_spec marks 'version': the keyword fill writes every
+// issue version whole and marks none, and its background pass narrows an issue version that a
+// later version of the same issue has replaced, storing ts_filter(whole, '{a}') ||
+// strip(av.search), where av is the spec version's row of artifact_versions the version names
+// by spec_artifact_id and spec_version, and marking it 'version' where the whole vector
+// recomposes from that. For such a row search is ts_filter(search, '{a}') || setweight(av.search,
+// 'C') (TextVersionParts), which the pass proved equal to the whole vector it replaced, and the
+// stored vector where no av.search is found; for every other row it is the stored vector. The
+// stored vector holds the same lexemes as the whole one, so it answers a query's words alone, the
+// query's querytree with each phrase operator made & (lexemes, & and |), as the whole one does: a
+// search at a past time matches match_search by the words alone through the index
+// (api.searchAsOfQueryWords) and keeps and ranks the rows whose search matches the query, unless
+// its querytree is T, which it tests on search with no index read. The mark and av.search are
+// each read by a unique key in the select list, as deleted_at is, so a statement that never reads
+// search reads neither, and one that reads it for only some rows (those the index matched, say)
+// reads them for those rows alone. The mark, its row and the vector it names are read in one
+// statement's snapshot, and the pass writes a narrowed row and its mark in one statement, so a
+// read sees a row whole and unmarked or narrowed and marked.
+//
+// A mark counts only while its fill_token is the token of the fill's cursor row
+// (search_text_versions_fill.token), which the statement reads once, an uncorrelated scalar
+// subquery inside the mark's read. Each new cursor row takes a new token from its column's
+// default, the one a reset of the log writes again included, and the pass writes the token of the
+// cursor row it locked into each mark. A fill of a build before migration 20261202072449 knows no
+// mark: where it finds the log reset it empties the keyword table and writes the cursor row again,
+// and leaves the marks, each keyed by a row of the table it emptied; the table it fills again may
+// hold a whole row under such a key that does not recompose from its spec version. Such a mark
+// carries the old token, so the relation reads its row as an unmarked one, its stored vector as
+// search.
 //
 // deleted_at is the post's own delete mark as it stands now (comments.deleted_at for a comment,
 // messages.deleted_at for a message), on every version of a deleted post whatever the cut, and
@@ -45,7 +104,13 @@ const TextVersionsRules = 2
 // post's words (R3 of dispatch://INFRA-1523), the words it held before its delete included, so a
 // reader leaves out or marks each version that carries it, as the present search stamps a
 // deleted post's hit. It is read by the post's primary key, only for a row the reader takes, and
-// an id that is no uuid, which names no post, answers null rather than failing the cast.
+// an id that is no uuid, which names no post, answers null rather than failing the cast. Each read
+// compares the key with the version's guarded cast in its own correlated sub-select. Under
+// dispatch_app its plan reads the post by its primary key with that comparison as its Index Cond:
+// api's requireComputedKeysKeepTheirIndexes measures it for each kind, and its control, the post
+// left joined at the version's own level on the same comparison, must read the post with no such
+// Index Cond. The measurement is of these two reads; it says nothing of any other comparison in a
+// correlated sub-select.
 //
 // A version holds at the cut when it started at or before the cut and no later version of the
 // same item, in its owner's seq order, started at or before the cut; so an item has at most one
@@ -56,13 +121,15 @@ const TextVersionsRules = 2
 func (v TextVersions) SQL() string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
 	return `(select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
-        v.spec_artifact_id, v.spec_version, v.search,
+        v.spec_artifact_id, v.spec_version,
+        ` + TextVersionSearch("v") + ` as search,
         case v.kind
           when 'comment' then (select c.deleted_at from public.comments c
                                 where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
           when 'message' then (select m.deleted_at from public.messages m
                                 where m.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
-        end as deleted_at
+        end as deleted_at,
+        v.search as match_search
    from public.search_text_versions v
   where v.started_at <= ` + cut + `
     and not exists (select from public.search_text_versions l
@@ -70,11 +137,30 @@ func (v TextVersions) SQL() string {
                        and l.started_at <= ` + cut + `))`
 }
 
+// TextVersionSearch is the whole vector of the version aliased alias, a row of
+// public.search_text_versions whose kind, id, event_seq, spec_artifact_id, spec_version and search
+// the statement reads: the relation's search column (SQL says how it is made), the spec mark, its
+// token and the spec version's vector each read by a unique key. A statement that reads the
+// table's rows by their keys rather than through the relation (api's searchAsOfVersions, whose
+// owner-run candidate function names them) puts each kept version's whole vector together here,
+// once for each row.
+func TextVersionSearch(alias string) string {
+	whole := TextVersionPartsOf(alias+".search", `(select a.search from public.artifact_versions a
+                                            where a.artifact_id = `+alias+`.spec_artifact_id and a.number = `+alias+`.spec_version)`).Whole()
+	return `case when ` + alias + `.kind = 'issue'
+                  and (select s.spec_vector from public.search_text_versions_spec s
+                        where s.id = ` + alias + `.id and s.event_seq = ` + alias + `.event_seq
+                          and s.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1)) = 'version'
+             then coalesce(` + whole + `, ` + alias + `.search)
+             else ` + alias + `.search
+        end`
+}
+
 // Holds is the test that the version aliased alias, a row of public.search_text_versions that the
 // statement read by its key, held at the cut, as SQL tests it: it started at or before the cut,
 // and no later version of the same item started at or before it. The later version is read by
 // dispatch_text_version_later_at (20261203222830), as the table's owner, keyed by the row's
-// kind, id and event_seq (plan D6, form F2): the request role, whose policy on the table reads
+// kind, id and event_seq (form F2): the request role, whose policy on the table reads
 // project_key, reads that probe through the primary key and each later version's row, where the
 // owner reads search_text_versions_item_start alone. The test reads one bit of the lookup, whether
 // a later version exists, and that bit may come from a version of a project the viewer does not
@@ -198,7 +284,7 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 // usesysid null too is no client (only client backends, WAL senders and background workers record
 // a user, and a client of another role shows its role), so it counts in neither answer.
 //
-// The second answer is the census's test (pgmigrate.Census's long transactions): a backend in a
+// The second answer reads a hidden transaction start: a backend in a
 // transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
 // and is not idle is in a transaction whose start this role cannot read; an idle one that holds it
 // began its transaction after pg_stat_activity was read, which is later than the T0 read before.

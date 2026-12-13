@@ -7,6 +7,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -61,7 +62,7 @@ func TestAHandoverWhoseHolderLookupFailedSaysSoWhereItsWalkDrainedTheLane(t *tes
 			)
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-00")
 			item.SourceSession = sender
-			held, err := keepRoleMessage(harness.config, role, "", item)
+			held, err := keepRoleMessage(harness.config, role, "", item, bus.Keep{})
 			if err != nil {
 				t.Fatalf("keep the copy: %v; the listener log says why:\n%s", err, harness.logs.String())
 			}
@@ -78,10 +79,11 @@ func TestAHandoverWhoseHolderLookupFailedSaysSoWhereItsWalkDrainedTheLane(t *tes
 			ctx := testwait.Context(t)
 			// The copy's hour ended a minute ago and its sender is owed a dead letter for it.
 			pastItsHour := func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) }
-			handover, err := handOverKeptRole(ctx, harness.config, role, pastItsHour)
+			outcomes, err := handOverKeptLanes(ctx, harness.config, []keptLane{{role: role}}, pastItsHour)
 			if err != nil {
 				t.Fatalf("hand over role %s's kept lane: %v\n%s", role, err, harness.logs.String())
 			}
+			handover := outcomes[0].handover
 			if !test.fail && handover.resolved != roles.Live {
 				t.Fatalf("the control's handover resolved role %s's holder as %v, want %v: its walk did not have the holder:\n%s",
 					role, handover.resolved, roles.Live, harness.logs.String())

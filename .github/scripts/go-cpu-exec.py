@@ -26,6 +26,14 @@ Once the binary has started the wrapper writes nothing to stdout or stderr, beca
 silence, because no test result may depend on the record. A binary that cannot be started at all
 is one line on stderr and exit 127, as a shell gives.
 
+Bazel runs it as `bazel test --run_under` (.github/actions/bazel-test's go-cpu-exec input), in
+the form `<this> --bazel <test executable> <args...>`, for every test of the command, from the
+test's runfiles directory. There a Go test is rules_go's `<package>/<name>_/<name>`, and its row
+names the package of the target Bazel runs ($TEST_TARGET, `//<package>:<name>`) as its directory,
+from the workspace's root, and `<the package's last element>.test` as its binary, as go test
+names them, so its readers read the rows of a Bazel run as they read go test's. Any other test
+(a harness, a Bun run), or one with no TEST_TARGET, is run as with no record directory.
+
 Standard library only. Linux only: it reads /proc and uses waitid and PR_SET_PDEATHSIG.
 """
 
@@ -179,8 +187,21 @@ def end_as(status: int) -> None:
     os._exit(os.WEXITSTATUS(status))
 
 
-def run_and_record(argv: list[str], directory: str) -> None:
-    """Run the binary as a child, wait for it, write its row and exit as it did."""
+def bazel_go_test(executable: str) -> str | None:
+    """The package of the rules_go test executable Bazel runs, from the workspace's root, or None
+    when the executable is none (its directory is not `<name>_`) or TEST_TARGET names no package."""
+    directory, name = os.path.split(executable)
+    if os.path.basename(directory) != name + "_":
+        return None
+    package, colon, _ = os.environ.get("TEST_TARGET", "").lstrip("@").partition(":")
+    if not colon or not package.startswith("//"):
+        return None
+    return package[2:]
+
+
+def run_and_record(argv: list[str], directory: str, cwd: str, binary: str) -> None:
+    """Run the binary as a child, wait for it, write its row, which names cwd as its directory and
+    binary as its binary, and exit as it did."""
     global _child
     wrapper_pid = os.getpid()
     go_pid = os.getppid()
@@ -210,7 +231,7 @@ def run_and_record(argv: list[str], directory: str) -> None:
     start_ns = time.time_ns()
     started = time.monotonic_ns()
     row_id = f"{start_ns}-{wrapper_pid}"
-    if os.path.basename(argv[0]).endswith(".test"):
+    if binary.endswith(".test"):
         environment[b"GO_CPU_PARENT"] = row_id.encode()
     try:
         # close_fds=False: the binary gets every descriptor the wrapper was given, as an exec
@@ -243,8 +264,8 @@ def run_and_record(argv: list[str], directory: str) -> None:
                 "go_pid": go_pid,
                 "job": os.environ.get("GITHUB_JOB") or None,
                 "step": os.environ.get("GITHUB_ACTION") or None,
-                "cwd": cwd_field(),
-                "binary": os.path.basename(argv[0]),
+                "cwd": cwd,
+                "binary": binary,
                 "args": argv[1:],
                 "start": round(start_ns / 1e9, 6),
                 "wall_s": seconds(wall),
@@ -267,14 +288,21 @@ def run_and_record(argv: list[str], directory: str) -> None:
 
 def main() -> None:
     argv = sys.argv[1:]
+    bazel = argv[:1] == ["--bazel"]
+    if bazel:
+        argv = argv[1:]
     if not argv:
-        sys.stderr.write("go-cpu-exec: usage: go-cpu-exec.py <binary> [<argument>...]\n")
+        sys.stderr.write("go-cpu-exec: usage: go-cpu-exec.py [--bazel] <binary> [<argument>...]\n")
         os._exit(2)
     directory = record_directory()
     if directory is None:
         become(argv)
+    elif not bazel:
+        run_and_record(argv, directory, cwd_field(), os.path.basename(argv[0]))
+    elif (package := bazel_go_test(argv[0])) is not None:
+        run_and_record(argv, directory, package, os.path.basename(package) + ".test")
     else:
-        run_and_record(argv, directory)
+        become(argv)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A known private project's shared and project wake copies both use its private
+  subject prefix, while envelope topics keep their public forms. A followed-topic
+  wake of private source project A keeps its shared copy on A's private lane.
+  When the follower's daemon project B differs from A, the listener omits B's
+  project copy in every form and logs the session and both project tokens, never
+  the topic. That follower is not woken through B's lane. A follower in A keeps
+  both private copies. For a public source and private daemon project B, both
+  copies use B's private prefix. All-public wake copies, retries and dedupe keys
+  are unchanged.
+time: 2026-12-13T01:05:05Z
+custom:
+  Issue: project-wake-privacy

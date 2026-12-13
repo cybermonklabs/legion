@@ -95,10 +95,18 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	return &anchor, artifact.Name, nil, nil
 }
 
-// loadAnchorArtifact reads the document an anchor targets, which must be one of owner's. The caller
-// holds owner's lock; the read takes no row lock, since nothing deletes an artifact or changes its
-// key, and the only update an artifact row takes, its event sequence, moves nothing read here.
+// loadAnchorArtifact reads the document an anchor targets, which must be one of owner's, and
+// refuses a document its delete marked, 410 ARTIFACT_DELETED (artifactDeletedError): the anchor
+// writes its mark into the document. The caller holds owner's lock, which a delete and a restore
+// of the document take too (deleteArtifactAs), so the mark read here is the one the anchor's
+// write would land beside; the read takes no row lock, since no write changes the document's key,
+// and the only other update an artifact row takes, its event sequence, moves nothing read here.
 func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {
+	return liveArtifact(s.readAnchorArtifact(ctx, tx, owner, artifactRef))
+}
+
+// readAnchorArtifact is loadAnchorArtifact's read of the document, a deleted one among them.
+func (s *server) readAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {
 	if owner.IssueKey != nil {
 		return docs.ScanArtifact(tx.QueryRow(ctx, issueAnchorArtifactQuery, *owner.IssueKey, artifactRef))
 	}
@@ -107,7 +115,7 @@ func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner,
 	}
 	artifact, err := docs.ScanArtifact(tx.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts
+		from artifacts`+docs.ArtifactDeletionJoin+`
 		where id = $1 and issue_key is null
 	`, *owner.ArtifactID))
 	if err != nil {
@@ -122,10 +130,10 @@ func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner,
 // issueAnchorArtifactQuery is loadAnchorArtifact's read of the document of issue $1 that the anchor
 // names as $2: matched by its uuid column itself against $2 read as a canonical uuid, or by its
 // slug. Compared as text, the uuid's cast calls uuid_out, which is not leakproof, so under row
-// security that test could not be made as the index is read (form F1, plan D6).
+// security that test could not be made as the index is read (form F1).
 var issueAnchorArtifactQuery = `
 	select ` + docs.ArtifactColumns + `
-	from artifacts
+	from artifacts` + docs.ArtifactDeletionJoin + `
 	where issue_key = $1 and (id = ` + store.CanonicalUUID(`$2`) + ` or slug = $2)`
 
 // anchorBlock is where anchor's block stands in its document, for the single-record comment and
@@ -161,6 +169,6 @@ func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.A
 	}
 	// The field names the code by the name both versions give a document code and INTERNAL.
 	slog.Warn("dispatch: answer a comment or ask read without its anchor's block position",
-		"artifact", anchor.ArtifactID, "block", *anchor.BlockID, "anchor_block_error", code.V1Name(), "error", err)
+		"artifact", anchor.ArtifactID, "block", *anchor.BlockID, "anchor_block_error", code.V1Name(), "error", docs.LoggedError(err))
 	return model.AnchorPosition{AnchorBlockError: code.V1Name()}, nil
 }

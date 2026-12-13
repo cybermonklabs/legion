@@ -219,8 +219,6 @@ func New(baseURL, token string) *HTTPPublisher {
 	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{Timeout: requestTimeout}}
 }
 
-// AuthenticatesWith selects a bearer for each publish, role read and registration read.
-// Nil preserves New's bearer. DeleteSession always keeps StopsAs's independent credential.
 func (p *HTTPPublisher) AuthenticatesWith(credential Credential) *HTTPPublisher {
 	p.credential = credential
 	return p
@@ -233,8 +231,7 @@ func (p *HTTPPublisher) bearer(call Call) (string, error) {
 	return p.token, nil
 }
 
-// PublicationHold checks the credential before an outbox executor allocates or expires a message.
-// The eventual HTTP call selects again: state and a projected token can change during execution.
+// State and projected credentials can change between the outbox preflight and the request.
 func (p *HTTPPublisher) PublicationHold() error {
 	if _, err := p.bearer(PublishCall); err != nil {
 		return fmt.Errorf("%w: %w", ErrPublishHeld, err)
@@ -242,13 +239,16 @@ func (p *HTTPPublisher) PublicationHold() error {
 	return nil
 }
 
-// StopsAs has p's DeleteSession present the token in file, `envoy_daemon_token_file`, in place of
-// p's own bearer, and answers p. That token is of the daemon's own platform identity (a projected
-// ServiceAccount token, or a Google identity token), which the listener's
-// ENVOY_LEGION_DAEMON_PRINCIPALS names with the projects the daemon serves, so the listener
-// removes the registration of a session of a closing or private project for this daemon's stop
-// and for no pane's. The file is read again before each stop, since such a token rotates.
-// Other calls use AuthenticatesWith where supplied, otherwise p's bearer; "" leaves the delete on it.
+// Redirects must not receive the daemon's token or a proof for the listener's URL.
+func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
+	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), client: &http.Client{
+		Timeout: requestTimeout, Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
+// The platform token rotates independently of the bearer selected for reads.
+// A broker transport owns every request's Authorization and uses no stop-token file.
 func (p *HTTPPublisher) StopsAs(file string) *HTTPPublisher {
 	p.stopTokenFile = file
 	return p
@@ -537,13 +537,13 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 // decode, a 404 naming no holder under any reason but unclaimed, its own 500
 // (listenerwire.FaultStatus, a claim record it cannot decode on this route), and any status but
 // 200, 404 and an outage — is a *RoleLookupRefused, a fault an operator fixes. A listener it
-// cannot reach, an answer whose body could not be read to its end (unreadAnswer), and every
-// listener outage status (listenerwire.Outage, which says where each comes from) are plain errors
-// the caller waits on and asks again about; the wait is bounded by the caller's own. The
-// listener answers from a direct get of its role-claim bucket, which a lagging copy of the bucket
-// can answer for the milliseconds after a claim write: the race any read of the bucket has, and a
-// forget made on such an answer is no worse than one made a moment earlier (review round 16 of
-// #4220, #64).
+// cannot reach and an answer whose body could not be read to its end (unreadAnswer) are plain
+// errors, and every listener outage status (listenerwire.Outage, which says where each comes
+// from) is a *RoleLookupOutage, which carries the status: asking again can clear each of them, and
+// a caller that waits on one bounds the wait itself. The listener answers from a direct get of
+// its role-claim bucket, which a lagging copy of the bucket can answer for the milliseconds after
+// a claim write: the race any read of the bucket has, and a forget made on such an answer is no
+// worse than one made a moment earlier.
 func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, state string, err error) {
 	token, err := p.bearer(RoleReadCall)
 	if err != nil {
@@ -594,7 +594,7 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 		return "", "", refused(fmt.Sprintf("the listener's 404 names no holder and gives reason %q, not %q: %s", refusal.Reason, roleholder.Unclaimed, excerpt(body, cut)))
 	}
 	if listenerwire.Outage(response.StatusCode) {
-		return "", "", fmt.Errorf("look up the holder of role %s: listener returned %s: %s", role, response.Status, excerpt(body, cut))
+		return "", "", fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupOutage{Status: response.StatusCode, Answer: response.Status + ": " + excerpt(body, cut)})
 	}
 	return "", "", refused(fmt.Sprintf("listener returned %s: %s", response.Status, excerpt(body, cut)))
 }
@@ -614,6 +614,18 @@ type RoleLookupRefused struct {
 func (e *RoleLookupRefused) Error() string {
 	return fmt.Sprintf("the Envoy listener refuses the role lookup (status %d): %s", e.Status, e.Reason)
 }
+
+// RoleLookupOutage is a role lookup the listener, or a server in front of it, answered with an
+// outage status (listenerwire.Outage, which says where each comes from), which asking again a
+// little later can clear (RoleHolder). Status is the answer's HTTP status, so a caller that waits
+// out only some of those statuses can tell which one it got, and Answer is the answer's status
+// line and an excerpt of its body, which the error names.
+type RoleLookupOutage struct {
+	Status int
+	Answer string
+}
+
+func (e *RoleLookupOutage) Error() string { return "listener returned " + e.Answer }
 
 // excerpt is body as an error names it, where cut says whether its read was cut
 // (redact.ReadBounded): trimmed, and no longer than refusalBodyLimit. The body is the listener's,

@@ -250,12 +250,13 @@ func TestAResumedIdNoParserCanMisreadIsTheOnlyOnePassed(t *testing.T) {
 
 // With exchange_audience unset — every deployment before it, with no agent_secrets block or with
 // one that names no audience — no Oh My Pi launch names a session id: each agent command is the one
-// it was before the runtime chose ids, `--resume=<file>` on the recorded session when it resumes
-// and no session word when it starts one, a resume a launch that trades is refused (a file whose
-// name gives no id and no recorded id, or a recorded id that reads as a flag) resumes by its file
-// as it always did, the runtime answers no session for any launch, and every golden of
-// manifestCases without the key is byte for byte as it was. A Claude Code launch's command is
-// claudelaunch's, which named its session before this change too, so it is passed over.
+// it was before the runtime chose ids, `--resume=<file>` on the recorded session, followed by the
+// `--resume-in-cwd` every Oh My Pi resume carries, when it resumes and no session word when it
+// starts one, a resume a launch that trades is refused (a file whose name gives no id and no
+// recorded id, or a recorded id that reads as a flag) resumes by its file as it always did, the
+// runtime answers no session for any launch, and every golden of manifestCases without the key is
+// byte for byte as it was. A Claude Code launch's command is claudelaunch's, which named its
+// session before this change too, so it is passed over.
 func TestNothingChangesWithoutTheKey(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -281,7 +282,7 @@ func TestNothingChangesWithoutTheKey(t *testing.T) {
 			}
 			var session []string
 			if tc.spec.ResumeSessionFile != "" {
-				session = []string{"--resume=" + tc.spec.ResumeSessionFile}
+				session = []string{"--resume=" + tc.spec.ResumeSessionFile, "--resume-in-cwd"}
 			}
 			want := slices.Concat(r.agent, []string{"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default"},
 				session, []string{"--mode", "rpc", "--append-system-prompt", systemPromptPath(tc.spec.Generation)})

@@ -1,0 +1,47 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "computed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "flags_source": {
+      "type": "string"
+    },
+    "freshness": {
+      "$ref": "#/components/schemas/DeliveryFreshnessView"
+    },
+    "measures": {
+      "$ref": "#/components/schemas/DeliveryMeasures"
+    },
+    "status": {
+      "$ref": "#/components/schemas/DeliveryKpiStatus"
+    },
+    "targets": {
+      "$ref": "#/components/schemas/DeliveryTargets"
+    },
+    "unowned_p0": {
+      "items": {
+        "$ref": "#/components/schemas/DeliveryUnownedIssue"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "window": {
+      "$ref": "#/components/schemas/DeliveryWindowView"
+    }
+  },
+  "required": [
+    "window",
+    "computed_at",
+    "measures",
+    "flags_source",
+    "unowned_p0",
+    "targets",
+    "status",
+    "freshness"
+  ],
+  "type": "object"
+}

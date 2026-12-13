@@ -1,9 +1,13 @@
 package cireconcile
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"maps"
@@ -16,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
@@ -26,7 +31,8 @@ import (
 // built on the shape of delivery's own newFakeGitHub: it mounts the installation lookup and the
 // token mint, and over them the three reads this package makes of a commit -- its check runs,
 // check suites and commit statuses -- each paged as GitHub pages them, each answered with an ETag
-// of its own, and each recorded with the route it was answered by.
+// of its own, and each recorded with the route it was answered by. It answers GitHub's GraphQL
+// query of commits' CI rollups too (graphQLRoute), from the same check runs and statuses.
 //
 // Its ETag is a digest of the body the URL (path and query together) would answer with, so the
 // ETag of a URL changes exactly when a test changes what that URL answers, and a request whose
@@ -58,6 +64,12 @@ type fakeGitHub struct {
 	granted         map[string]string
 	minted          map[string]map[string]string
 	refusedStatuses map[string]struct{}
+	// refusedRollups is the commits, keyed "owner/repo@sha", whose CI rollup the GraphQL query is
+	// refused, as GitHub refuses it a token that cannot read checks (refuseRollup).
+	refusedRollups map[string]struct{}
+	// graphQLAnswer is what every GraphQL query is answered with, at 200, in place of its route's
+	// answer, and nil for the route's answer (answerGraphQL).
+	graphQLAnswer map[string]any
 	// etags is the ETag the stand-in last answered each URL with, so a test can read one.
 	etags map[string]string
 	// requests is every request the stand-in received, oldest first.
@@ -69,15 +81,21 @@ type fakeGitHub struct {
 	// failOnce answers that many more requests to one path with GitHub's 502, which is no rate
 	// limit and no answer about anything: GitHub's own trouble (failNext).
 	failOnce map[string]int
-	// stalls is how long one path's answer is held back before it is given, which is how a test
+	// stalls is the paths whose answer is held back until the request ends, which is how a test
 	// makes GitHub slower than the pass's own bound (stall).
-	stalls map[string]time.Duration
-	// stalled is called as the stand-in begins holding an answer back (stall, stallQuery), which
-	// is the moment a test that ends the pass's bound itself ends it (boundEndsAtTheStall). Nil
-	// calls nothing, and the answer waits out its stall or its caller's end.
+	stalls map[string]struct{}
+	// stalled is called as the stand-in begins holding an answer back (stall), which is the
+	// moment a test that ends the pass's bound itself ends it (boundEndsAtTheStall). Nil calls
+	// nothing, and the answer waits for its caller's end.
 	stalled func()
-	// now is the test's clock for request timing. Nil keeps real request timing.
-	now func() time.Time
+	// queried is called as the stand-in is sent a GraphQL query, before it answers it, with no
+	// lock held: a test that makes GitHub take time over a query moves its own clock there
+	// (atGraphQL). Nil calls nothing.
+	queried func()
+	// clock is the moment every reset the stand-in answers is stamped from (X-RateLimit-Reset),
+	// and the clock its client reads a limit's wait against (client), so the wait a client reads
+	// is exactly the one the stand-in names. It stands at harnessStart and no test moves it.
+	clock *clocktest.Fake
 	// answerCodes is the status one path is answered with in place of its route's answer, which
 	// is how a test makes GitHub give up on or refuse that one read (answerStatus).
 	answerCodes map[string]int
@@ -123,7 +141,13 @@ const (
 	checkRunsRoute    = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 	checkSuitesRoute  = "GET /repos/{owner}/{repo}/commits/{sha}/check-suites"
 	statusRoute       = "GET /repos/{owner}/{repo}/commits/{sha}/status"
+	graphQLRoute      = "POST " + graphQLPath
 )
+
+// graphQLPath is the path GitHub answers every GraphQL query at: the path a test fails, refuses or
+// rate-limits the rollup query by (failNext, answerStatus, rateLimitNext) and counts it by
+// (sincePath).
+const graphQLPath = "/graphql"
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
 	t.Helper()
@@ -131,6 +155,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		t:         t,
 		mux:       http.NewServeMux(),
 		installID: 1,
+		clock:     clocktest.New(harnessStart),
 		repos:     map[string]fakeRepository{},
 		runs:      map[string][]object{},
 		suites:    map[string][]object{},
@@ -140,10 +165,11 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		granted:         map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"},
 		minted:          map[string]map[string]string{},
 		refusedStatuses: map[string]struct{}{},
+		refusedRollups:  map[string]struct{}{},
 		etags:           map[string]string{},
 		limitOnce:       map[string]int{},
 		failOnce:        map[string]int{},
-		stalls:          map[string]time.Duration{},
+		stalls:          map[string]struct{}{},
 		answerCodes:     map[string]int{},
 		suspended:       map[string]string{},
 	}
@@ -296,6 +322,80 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			"statuses":    onePage(r, statuses),
 		})
 	})
+	// GitHub's CI rollup of commits, one aliased field of the query for each: field h<i> names
+	// its repository's owner, its repository's name and its commit in the variables o<i>, n<i>
+	// and s<i>, from h0 on, and answers the commit's statusCheckRollup (rollupState). A
+	// repository GitHub answers nothing about -- one the App is not installed on, as the
+	// installation lookup reads f.repos, and one hideRepository hides -- answers its field null,
+	// with GitHub's NOT_FOUND entry against the field's path, beside the other fields' data. A
+	// commit whose rollup GitHub refuses (refuseRollup) answers its commit with the rollup null,
+	// and GitHub's FORBIDDEN entry against the rollup's path. A test can answer every query with
+	// an answer of its own (answerGraphQL). A body that is not JSON is answered 400 as GitHub
+	// answers it, and fails no test here: the pass reads that answer as a failed query, which its
+	// rollups line shows, and a body whose read a client's giving up cut short (stall, the pass's
+	// bound) is no fault of the pass.
+	f.mux.HandleFunc(graphQLRoute, func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		fixed := f.graphQLAnswer
+		f.mu.Unlock()
+		if fixed != nil {
+			f.encode(w, fixed)
+			return
+		}
+		var asked struct {
+			Variables map[string]any `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+			http.Error(w, `{"message":"Problems parsing JSON"}`, http.StatusBadRequest)
+			return
+		}
+		data := map[string]any{}
+		var failures []any
+		for i := 0; ; i++ {
+			index := strconv.Itoa(i)
+			owner, ownerNamed := asked.Variables["o"+index].(string)
+			name, nameNamed := asked.Variables["n"+index].(string)
+			sha, shaNamed := asked.Variables["s"+index].(string)
+			if !ownerNamed || !nameNamed || !shaNamed {
+				break
+			}
+			alias := "h" + index
+			repository := owner + "/" + name
+			f.mu.Lock()
+			known, found := f.repos[repository]
+			runs, statuses := f.runs[repository+"@"+sha], f.statuses[repository+"@"+sha]
+			_, refused := f.refusedRollups[repository+"@"+sha]
+			f.mu.Unlock()
+			if !found || known.unreadable {
+				data[alias] = nil
+				failures = append(failures, map[string]any{
+					"type":    "NOT_FOUND",
+					"path":    []string{alias},
+					"message": fmt.Sprintf("Could not resolve to a Repository with the name '%s'.", repository),
+				})
+				continue
+			}
+			if refused {
+				data[alias] = map[string]any{"object": map[string]any{"statusCheckRollup": nil}}
+				failures = append(failures, map[string]any{
+					"type":    "FORBIDDEN",
+					"path":    []string{alias, "object", "statusCheckRollup"},
+					"message": "Resource not accessible by integration",
+				})
+				continue
+			}
+			var rollup any
+			if state := rollupState(runs, statuses); state != "" {
+				rollup = map[string]any{"state": state}
+			}
+			data[alias] = map[string]any{"object": map[string]any{"statusCheckRollup": rollup}}
+		}
+		answer := map[string]any{"data": data}
+		if len(failures) > 0 {
+			answer["errors"] = failures
+		}
+		f.encode(w, answer)
+	})
 	return f
 }
 
@@ -331,13 +431,48 @@ func combinedState(statuses []object) string {
 	return state
 }
 
+// rollupState is the state of GitHub's statusCheckRollup of one commit, made of its check runs and
+// its commit statuses, and "" where it holds neither, which GitHub answers as a null rollup:
+// PENDING where a run has not completed or a status is pending, else FAILURE where a completed run
+// concluded other than success, neutral or skipped or a status is a failure or an error, else
+// SUCCESS. Check suites are no part of it, as they are no part of GitHub's rollup.
+func rollupState(runs, statuses []object) string {
+	if len(runs) == 0 && len(statuses) == 0 {
+		return ""
+	}
+	failed := false
+	for _, run := range runs {
+		if run["status"] != "completed" {
+			return "PENDING"
+		}
+		switch run["conclusion"] {
+		case "success", "neutral", "skipped":
+		default:
+			failed = true
+		}
+	}
+	for _, status := range statuses {
+		switch status["state"] {
+		case "pending":
+			return "PENDING"
+		case "failure", "error":
+			failed = true
+		}
+	}
+	if failed {
+		return "FAILURE"
+	}
+	return "SUCCESS"
+}
+
 // commitKey is the key a commit's check objects are held under: "owner/repo@sha".
 func commitKey(r *http.Request) string {
 	return r.PathValue("owner") + "/" + r.PathValue("repo") + "@" + r.PathValue("sha")
 }
 
-// serve records one request, answers it as a rate limit, as GitHub's own failure, or with its
-// path's status when a test asked for that, and otherwise hands it to the routes above.
+// serve records one request, calls the test's hook of a GraphQL query (atGraphQL), answers it as a
+// rate limit, as GitHub's own failure, or with its path's status when a test asked for that, and
+// otherwise hands it to the routes above.
 func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	_, route := f.mux.Handler(r)
 	f.mu.Lock()
@@ -357,33 +492,36 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		f.failOnce[r.URL.Path] = left - 1
 		failed = true
 	}
-	stall := f.stalls[r.URL.Path]
+	_, stall := f.stalls[r.URL.Path]
 	stalled := f.stalled
+	var queried func()
+	if r.URL.Path == graphQLPath {
+		queried = f.queried
+	}
 	status := f.answerCodes[r.URL.Path]
 	countable := f.countable
 	f.mu.Unlock()
+	if queried != nil {
+		queried()
+	}
 	if countable {
 		w.Header().Set("X-RateLimit-Resource", "core")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(time.Hour).Unix(), 10))
 	}
-	if stall > 0 {
+	if stall {
 		if stalled != nil {
 			stalled()
 		}
-		// GitHub is slower to answer this than the pass has left. The caller giving up on the
-		// request closes its context here, so the answer is abandoned at once rather than held
-		// until the wait is over, which would keep the server's own Close waiting at the end of
-		// the test.
-		select {
-		case <-time.After(stall):
-		case <-r.Context().Done():
-			return
-		}
+		// GitHub is slower to answer this than the pass has left. Only the caller giving up on the
+		// request ends it: its context closes here, and the answer is abandoned at once, which
+		// leaves the server's own Close nothing to wait for at the end of the test.
+		<-r.Context().Done()
+		return
 	}
 	if limited {
 		// GitHub's own answer to an exhausted rate limit.
 		w.Header().Set("X-RateLimit-Remaining", "0")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(90*time.Second).Unix(), 10))
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(90*time.Second).Unix(), 10))
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 		return
@@ -459,13 +597,38 @@ func queryNumber(values url.Values, name string, fallback int) int {
 	return number
 }
 
-// client is a githubapp.Client on a throwaway key, pointed at this stand-in, obeying and
-// recording the shared rate limits as every Dispatch process's client does, with options added.
+// appKeyPEM is the PEM of the one App key every client of this test binary signs with: each
+// harness's, each replica's and each counted one's (fakeGitHub.client). No route of the stand-in
+// reads the App's JWT (the installation lookup, the token mint and the installation list, which
+// GitHub answers under it, answer any), and githubtest.Server compares a bearer only where its Spec
+// names a Token, which client's names none: so one key changes no test's verdict, while a fresh
+// 2048-bit key for every client costs tens to hundreds of milliseconds each, the time
+// rsa.GenerateKey takes to find its primes. TestMain makes it before any test runs, so no test's
+// own time carries it.
+var appKeyPEM = sync.OnceValues(func() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
+})
+
+// client is a githubapp.Client on the binary's App key (appKeyPEM), pointed at this stand-in,
+// obeying and recording the shared rate limits as every Dispatch process's client does, with
+// options added. It reads a limit's wait against the stand-in's clock, the one each reset is
+// stamped from, so the wait it reads and records is exactly the one the stand-in names. Each call
+// it sends ends at the test's give-up and not at githubapp.RequestTimeout's 20 s of the wall
+// clock, so only the test's own step or its give-up ends a call the stand-in holds (stall).
 func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
-	_, text := githubapptest.Key(f.t)
+	text, err := appKeyPEM()
+	if err != nil {
+		f.t.Fatalf("generate App key: %v", err)
+	}
 	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append([]githubapp.Option{githubapp.WithLimits(limits)}, options...)...)
+	defaults := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock),
+		githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(f.t))}
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append(defaults, options...)...)
 	if err != nil {
 		f.t.Fatalf("new client: %v", err)
 	}
@@ -546,24 +709,45 @@ func (f *fakeGitHub) failNext(path string) {
 	f.failOnce[path]++
 }
 
-// stall holds back every answer to path by wait, as GitHub answering a poller slowly does. A
-// wait of zero answers it as fast as every other path again.
-func (f *fakeGitHub) stall(path string, wait time.Duration) {
+// stall holds back every answer to path until its request ends, as GitHub answering a poller slowly
+// does.
+func (f *fakeGitHub) stall(path string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if wait <= 0 {
-		delete(f.stalls, path)
-		return
-	}
-	f.stalls[path] = wait
+	f.stalls[path] = struct{}{}
 }
 
-// atStall makes the stand-in call stalled as it begins holding an answer back (stall,
-// stallQuery), before it waits.
+// atStall makes the stand-in call stalled as it begins holding an answer back (stall), before it
+// waits.
 func (f *fakeGitHub) atStall(stalled func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stalled = stalled
+}
+
+// atGraphQL makes the stand-in call queried as it is sent each GraphQL query, before it answers
+// the query whatever it answers, with no lock held.
+func (f *fakeGitHub) atGraphQL(queried func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queried = queried
+}
+
+// refuseRollup makes the GraphQL query answer the CI rollup of one commit null, with GitHub's
+// FORBIDDEN entry against that rollup's path, beside the commit and the other fields' data: the
+// answer a token that cannot read checks gets.
+func (f *fakeGitHub) refuseRollup(repository, sha string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refusedRollups[repository+"@"+sha] = struct{}{}
+}
+
+// answerGraphQL answers every GraphQL query from now on with answer, at 200, in place of what its
+// route would answer.
+func (f *fakeGitHub) answerGraphQL(answer map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.graphQLAnswer = answer
 }
 
 // answerStatus answers every request to path with status and GitHub's short message for it,
@@ -664,11 +848,4 @@ func (f *fakeGitHub) forgetRequests() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = nil
-}
-
-func (f *fakeGitHub) clockNow() time.Time {
-	if f.now != nil {
-		return f.now()
-	}
-	return time.Now()
 }

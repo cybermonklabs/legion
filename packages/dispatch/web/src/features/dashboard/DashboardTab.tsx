@@ -11,10 +11,10 @@ import {
 } from "../../api/queries";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
-import { decisionsDocumentId } from "../decision-card/change-anchor";
-import { issueDecisionsQuery } from "../doc/spec-marks";
+import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
+import { CachedNaming } from "../refs/agent-registry";
 import { PublishedReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
@@ -65,7 +65,6 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH });
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   // The list counts and draws once each read its items come from has answered (`loaded`), so no
@@ -104,7 +103,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
               ]),
             ];
           case "decision":
-            return [item.decision.heading, item.decision.text];
+            return [decisionHeading(item.decision), item.decision.text];
           default:
             return [];
         }
@@ -117,7 +116,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
     () => [
       ...items.flatMap((item) =>
         item.kind === "decision"
-          ? (item.decision.links ?? []).flatMap((link) =>
+          ? (item.decision.shaped ?? []).flatMap((link) =>
               link.to.ref === undefined ? [] : [link.to.ref]
             )
           : []
@@ -139,35 +138,36 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
     texts,
   });
   return (
-    <NoTooltips>
-      <PublishedReferenceNames published={names.published}>
-        <div
-          className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
-          ref={walkRoot}
-        >
-          <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
-          <WaitingList
-            decisionsDocument={decisionsDocumentId(issue.data?.artifacts, decisions.data)}
-            drawn={drawn}
-            issue={issue.data}
-            items={loaded ? items : undefined}
-            names={names}
-            onMore={() => setDrawn((count) => count + WAITING_STEP)}
-            page={page}
-            viewer={viewer.data?.login}
-          />
-          {issue.data === undefined ? null : (
-            <Tiles
-              asks={asks.data}
-              coverage={coverage.data}
+    <CachedNaming.Provider value={true}>
+      <NoTooltips>
+        <PublishedReferenceNames published={names.published}>
+          <div
+            className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+            ref={walkRoot}
+          >
+            <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
+            <WaitingList
+              drawn={drawn}
               issue={issue.data}
-              results={results.data}
+              items={loaded ? items : undefined}
+              names={names}
+              onMore={() => setDrawn((count) => count + WAITING_STEP)}
+              page={page}
               viewer={viewer.data?.login}
             />
-          )}
-          <Agents legion={legion} />
-        </div>
-      </PublishedReferenceNames>
-    </NoTooltips>
+            {issue.data === undefined ? null : (
+              <Tiles
+                asks={asks.data}
+                coverage={coverage.data}
+                issue={issue.data}
+                results={results.data}
+                viewer={viewer.data?.login}
+              />
+            )}
+            <Agents legion={legion} />
+          </div>
+        </PublishedReferenceNames>
+      </NoTooltips>
+    </CachedNaming.Provider>
   );
 }

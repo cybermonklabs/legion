@@ -1,0 +1,56 @@
+-- pgmigrate:non-transactional
+-- 20261206023337_embeddings_cosine_message_block.up.sql — the HNSW index of the message windows'
+-- vectors alone, which search's message arm (meaning_message_candidates) orders by, built
+-- concurrently.
+--
+-- Why it exists. embeddings_cosine (0072) holds every kind's vectors in one graph, and a meaning
+-- arm reads it under its own `e.kind = '<kind>'`, which the index scan tests on each row it walks.
+-- For a kind that holds a small share of the graph the walk passes over most of what it reads, and
+-- the planner, which prices that, sorts every vector of the kind instead. On production on
+-- 2026-12-06 the graph held 3,471,625 vectors, 75,079 of them message windows (2.2%), and the plan
+-- of search's statement of every project read all 74,618 that the planner counted through
+-- embeddings_kind_project, hashed the whole of messages to join them, and sorted them by distance
+-- to keep 1,000 (dispatch://INFRA-6601/artifact/infra6601-meaning-plans-out-txt); the statement
+-- of one project did the same over that project's windows. Each vector is out of line in the
+-- TOAST table, so each row sorted reads about nine buffers: the message arm read 638,476 to
+-- 638,796 shared buffers of the statement's 1.25 million in production's split of 2026-11-26, the
+-- same for each of its rare, medium and common words
+-- (dispatch://INFRA-4864/artifact/production-split-report-txt).
+--
+-- This index holds the message windows alone, so the arm's walk reads its own kind and stops at
+-- its limit. On a seeded copy whose planner estimates match production's, with this index present
+-- the planner walked it in place of the sort, and the arm read 21,127 shared buffers where it had
+-- read 454,491 (dispatch://INFRA-6601). Its predicate is the arm's own conditions,
+-- `kind = 'message_block' and embedding is not null`, which the arm writes as literals, so the
+-- planner proves it under the generic plan too. Its operator class and build parameters are
+-- embeddings_cosine's, so the arm's distances and the depth of its walk (hnsw.ef_search,
+-- searchMeaningScan) are the ones the document and comment arms already read. Like theirs, the
+-- walk is approximate where the sort was exact: it finds the nearest windows the graph reaches.
+-- A message window's vector goes into this index beside embeddings_cosine, so each such write adds
+-- one HNSW insert.
+--
+-- What it costs at boot. The build reads every heap page of embeddings in each of its two passes
+-- and builds the graph of the kind's vectors, which it reads out of TOAST, in
+-- maintenance_work_mem, which the runner sets for the build (pgmigrate.IndexBuildMaintenanceWorkMem
+-- says why). The serving pods keep serving while it runs: production rolls two replicas one at a
+-- time (packages/envoy/infra/gcp/dispatch_kube.go).
+--
+-- Why it is exempt from the census's size limit. A migration whose first line is
+-- `-- pgmigrate:non-transactional` holding exactly one non-unique
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction and
+-- is exempt from the size limit (pgmigrate/nontransactional.go, concurrentIndex, and
+-- pgmigrate/census.go, Census). What the build takes on embeddings is SHARE UPDATE EXCLUSIVE,
+-- which no ordinary read or write of the table waits on; what it costs instead is two passes over
+-- the table and a wait for every older snapshot between them.
+--
+-- What a failed build leaves. CREATE INDEX CONCURRENTLY commits its catalog rows before it scans,
+-- so a build that fails, is cancelled or is killed leaves an index of this name marked invalid,
+-- which the planner ignores and Postgres still maintains on each write once the build reached its
+-- second phase. Nothing has to be repaired by hand: the version is recorded only after a build
+-- that finished, so the next boot runs this migration again, and the runner drops an invalid index
+-- of this name on this table with DROP INDEX CONCURRENTLY and builds it again
+-- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). While it is invalid,
+-- the arm plans as it did before this index, at that cost.
+create index concurrently if not exists embeddings_cosine_message_block
+    on embeddings using hnsw (embedding vector_cosine_ops)
+    where kind = 'message_block' and embedding is not null;

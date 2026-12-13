@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# edited-migrations-base picks the base the edited-migrations check compares a run's tree with
-# (.github/workflows/ci-job-envoy-go-build.yaml), fetches it into the checkout, and prints its sha.
-# The pmdoc differential takes the base output of that check. actions/checkout leaves the tree
-# one commit deep, and both checks read the base's files with git, so fetch it before they run.
-# ci.yaml's changes job runs it too, on a pull request, on the approval-time run of a large pull
-# request (pull_request_review), on a merge group and on a dispatch of a branch that selects by
-# its diff, and hands the base it prints to the filter generation as CI_FILTERS_BASE
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The text-checks job runs it
+# edited-migrations-base picks the base the edited-migrations check, migration lint and pmdoc
+# differential compare a run's tree with (.github/workflows/ci-job-envoy-go-build.yaml, the step
+# with id migration-base), fetches it into the checkout, and prints its sha, which that step writes
+# as its base output for all three checks. actions/checkout leaves the tree one commit deep, and
+# each check reads the base with git, so fetch it before they run.
+# That file's readme-guard job runs it too (the step "Write the base the README guard compares
+# with"), for the guard, which reads the base's README and builds its server.
+# ci.yaml's changes job runs it too, on a pull request, on a merge group and on a dispatch, and
+# hands the base it prints to bazel-shards plan as --base, the commit bazel-diff compares the head
+# with on pull requests and history checks read on every run.
+# The text-checks job runs it
 # too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
 # run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the
 # lint job's step "Find main's commit under this merge group" runs it once for the daemon API
@@ -26,8 +29,7 @@
 #     first parent would check the group's own entry alone; from main a group checks every entry
 #     ahead of it too, so a group that passes has checked every entry it lands. With the queue's
 #     `HEADGREEN` grouping, the queue merges the entries ahead of a passing group whose own groups
-#     failed, and this is what makes that safe
-#     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Once the group ahead has
+#     failed, and this is what makes that safe. Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
 #   * a workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never

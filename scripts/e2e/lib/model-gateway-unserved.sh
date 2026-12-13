@@ -27,7 +27,8 @@
 #            started from a shell that already carried a LEGION_GENERATION); - when it sets no role
 #            (a harness's `omp -p`)
 #   outcome  served; timeout (the Hawk route's own deadline, its wait behind another call's mint,
-#            or hawk-token saying it spent its whole budget — the key-file route never times out:
+#            a lock taken with too little of the deadline left to mint, or hawk-token saying it
+#            spent its whole budget — the key-file route never times out:
 #            every call is a plain file read); killed (a signal ended the Hawk route's mint while
 #            it had time left; the key-file route never forks a mint to kill); failed (anything
 #            else, the key-file route's only failure mode: the file could not be read, or was

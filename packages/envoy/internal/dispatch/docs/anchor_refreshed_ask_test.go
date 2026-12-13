@@ -52,7 +52,7 @@ func TestLoadAnchorRefreshedAskAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *t
 	}
 	defer tx.Rollback(ctx)
 
-	asks, err := loadAnchorRefreshedAsks(ctx, tx, []string{canonical, uncastable})
+	asks, scopes, err := loadAnchorRefreshedAsks(ctx, tx, []string{canonical, uncastable})
 	if err != nil {
 		t.Fatalf("load the refreshed asks: %v", err)
 	}
@@ -64,6 +64,9 @@ func TestLoadAnchorRefreshedAskAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *t
 	if ask.AnchorArtifact == nil || *ask.AnchorArtifact != want {
 		t.Fatalf("canonically anchored ask's anchor document = %#v, want %#v", ask.AnchorArtifact, want)
 	}
+	if scopes[canonical] != artifactID {
+		t.Fatalf("canonically anchored ask's scope = %q, want its anchor's document %q", scopes[canonical], artifactID)
+	}
 
 	ask, read = asks[uncastable]
 	if !read {
@@ -74,5 +77,10 @@ func TestLoadAnchorRefreshedAskAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *t
 	}
 	if ask.BlockArtifact == nil || ask.BlockArtifact.ID != blockDocument {
 		t.Fatalf("uncastable anchor ask's block document = %#v, want %q", ask.BlockArtifact, blockDocument)
+	}
+	// Its scope is its block's document, which the scope reads first, and the anchor that names no
+	// document is never cast.
+	if scopes[uncastable] != blockDocument {
+		t.Fatalf("uncastable anchor ask's scope = %q, want its block's document %q", scopes[uncastable], blockDocument)
 	}
 }

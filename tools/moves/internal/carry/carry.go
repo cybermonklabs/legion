@@ -6,6 +6,7 @@ package carry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -14,18 +15,26 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
+	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
+// splitSides is what the steps after the merge read besides the merge: the entries each split of
+// T(B) and of T(H) wrote, for the settle rules; the whole shared file each map with a joiner split
+// there, for the whole-file merge; and U, the target commit.
 type splitSides struct {
-	base, branch transform.SplitEntries
+	base, branch           transform.SplitEntries
+	baseJoins, branchJoins transform.SplitJoins
+	upstream               string
 }
 
-// afterMerge are the steps a kind's own file of this package registers from its init, run in
-// order on the one merge-tree result before anything is written (file_split's settle rules).
-// Each returns the result to write and may print what it changed; a step that settles every
-// conflicted path returns Clean true and no Stages.
-var afterMerge []func(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, entries splitSides, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, error)
+// afterMerge are the steps run in this order on the one merge-tree result, after the whole-file
+// merge of a file_split map whose entry boundaries moved (whole.go) and before anything is
+// written: file_split's settle rules (settle.go). Each returns the result to write and may print
+// what it changed; a step that settles every conflicted path returns Clean true and no Stages.
+var afterMerge = []func(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, sides splitSides, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, error){
+	settle,
+}
 
 // Options is one carry: the checkout (Dir, default the working directory), the target U (default
 // main as the remote has it), an explicit merge base for a branch whose parent squash-merged
@@ -45,8 +54,16 @@ type Result struct {
 
 // Run carries the branch checked out in o.Dir onto o.Target. It prints its report to stdout and
 // returns any refusal or failure for the caller to print with refuse.Print, which gives its exit
-// code. With no map in B..U it makes the same merge over B, an ordinary merge.
-func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
+// code. With no map in B..U it makes the same merge over B, an ordinary merge. T(B), T(H) and a
+// refusal's application of a map to the move's parent share one bridge to TypeScript, which stops
+// before anything is written.
+func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err error) {
+	ctx, stopBridge := tsbridge.With(ctx)
+	defer func() {
+		if stopErr := stopBridge(); stopErr != nil {
+			err = errors.Join(err, stopErr)
+		}
+	}()
 	co, err := vcs.Detect(ctx, o.Dir)
 	if err != nil {
 		return Result{}, err
@@ -85,7 +102,6 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	var result Result
 	for _, m := range moves {
 		result.Moves = append(result.Moves, m.ID)
 	}
@@ -95,22 +111,35 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 		_, _ = fmt.Fprintf(stdout, "legion-carry: moves in %s..%s, in %s's first-parent order: %s\n", gitx.Short(base), gitx.Short(upstream), target, strings.Join(result.Moves, ", "))
 	}
 
-	entries := splitSides{base: transform.SplitEntries{}, branch: transform.SplitEntries{}}
+	sides := splitSides{
+		base: transform.SplitEntries{}, branch: transform.SplitEntries{},
+		baseJoins: transform.SplitJoins{}, branchJoins: transform.SplitJoins{},
+		upstream: upstream,
+	}
 	baseSide, headSide := base, head
 	if len(moves) > 0 {
-		if baseSide, err = transform.Compose(transform.WithSplitEntries(ctx, entries.base), r, base+"^{tree}", moves); err != nil {
-			return result, fmt.Errorf("T(B), the merge base %s with the moves applied: %w", gitx.Short(base), err)
+		baseCtx := transform.WithSplitJoins(transform.WithSplitEntries(ctx, sides.base), sides.baseJoins)
+		if baseSide, err = transform.Compose(baseCtx, r, base+"^{tree}", moves); err != nil {
+			return result, baseTransformRefusal(ctx, co, base, head, upstream, target, o, err)
 		}
-		if headSide, err = transform.Compose(transform.WithSplitEntries(ctx, entries.branch), r, head+"^{tree}", moves); err != nil {
+		headCtx := transform.WithSplitJoins(transform.WithSplitEntries(ctx, sides.branch), sides.branchJoins)
+		if headSide, err = transform.Compose(headCtx, r, head+"^{tree}", moves); err != nil {
 			return result, fmt.Errorf("T(H), the branch head %s with the moves applied: %w", gitx.Short(head), err)
 		}
+	}
+	if err := stopBridge(); err != nil {
+		return result, err
 	}
 	merged, err := r.MergeTree(ctx, baseSide, upstream, headSide)
 	if err != nil {
 		return result, err
 	}
+	merged, unsplit, err := mergeWhole(ctx, r, moves, sides, merged, stdout)
+	if err != nil {
+		return result, err
+	}
 	for _, step := range afterMerge {
-		if merged, err = step(ctx, r, moves, entries, merged, stdout); err != nil {
+		if merged, err = step(ctx, r, moves, sides, merged, stdout); err != nil {
 			return result, err
 		}
 	}
@@ -127,7 +156,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 		}
 		return result, nil
 	}
-	m.Stages = merged.Stages
+	m.Stages, m.Unsplit = merged.Stages, unsplit
 	if err := co.WriteConflict(ctx, m); err != nil {
 		return result, err
 	}
@@ -139,6 +168,68 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	}
 	_, _ = fmt.Fprintf(stdout, "Next: %s\n", co.Next(vcs.Conflicted, m))
 	return result, nil
+}
+
+// baseTransformRefusal identifies a refusal while transforming B as a merge-base problem and
+// gives the branch author the carry to the move's parent, P, that clears it: B cannot take a map
+// that main took at P, so carrying to P first moves the merge base to a tree the map applies to.
+// When P cannot take the map either, no tree the map applies to exists, and only a merge by hand
+// carries the branch. A refusal of the map itself (unsupported-kind, go_decl_extract's invalid-map,
+// file_split's bad-move-map) is no tree's fault, and is returned as it is, as is a refusal of the
+// machine: no Bun on PATH for the specifier pass (no-bun).
+func baseTransformRefusal(ctx context.Context, co vcs.Checkout, base, head, upstream, target string, o Options, err error) error {
+	r := co.Repo()
+	var original *refuse.Refusal
+	m, mapped := transform.FailedMap(err)
+	if !mapped || !errors.As(err, &original) {
+		return fmt.Errorf("T(B), the merge base %s with the moves applied: %w", gitx.Short(base), err)
+	}
+	if original.Kind == "unsupported-kind" || original.Kind == "invalid-map" || original.Kind == "bad-move-map" || original.Kind == "no-bun" {
+		return original
+	}
+	parent, parentErr := moveParent(ctx, r, base, upstream, m.ID)
+	if parentErr != nil {
+		return fmt.Errorf("T(B), the merge base %s with the moves applied: %w", gitx.Short(base), err)
+	}
+	refusal := *original
+	refusal.Reason = fmt.Sprintf("the merge base %s cannot take map %s: %s", gitx.Short(base), m.ID, original.Reason)
+	if _, applyErr := transform.Apply(ctx, r, parent+"^{tree}", m); applyErr != nil {
+		refusal.Next = fmt.Sprintf("legion-carry cannot carry this branch across map %s, which %s itself does not take: %s", m.ID, gitx.Short(parent), co.Next(vcs.ByHand, vcs.Merge{Head: head, Upstream: upstream, Target: target}))
+		return &refusal
+	}
+	carry := "legion-carry -C " + vcs.ShellQuoted(co.Root())
+	first := carry
+	if o.Base != "" {
+		first += " --base " + vcs.ShellQuoted(o.Base)
+	}
+	second := carry
+	if o.Target != "" {
+		second += " " + vcs.ShellQuoted(o.Target)
+	}
+	refusal.Next = first + " " + gitx.Short(parent) + " && " + second
+	return &refusal
+}
+
+func moveParent(ctx context.Context, r *gitx.Repo, base, upstream, mapID string) (string, error) {
+	out, err := r.Run(ctx, nil, "rev-list", "--first-parent", "--reverse", base+".."+upstream)
+	if err != nil {
+		return "", err
+	}
+	mapPath := manifest.RegistryDir + "/" + mapID + "/manifest.json"
+	for commit := range strings.Lines(string(out)) {
+		commit = strings.TrimSpace(commit)
+		if commit == "" {
+			continue
+		}
+		added, err := r.Run(ctx, nil, "diff-tree", "--diff-merges=first-parent", "--no-commit-id", "--name-only", "--diff-filter=A", "-r", commit, "--", mapPath)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(string(added)) != "" {
+			return r.Commit(ctx, commit+"^")
+		}
+	}
+	return "", fmt.Errorf("no commit in %s..%s adds %s", gitx.Short(base), gitx.Short(upstream), mapPath)
 }
 
 // mergeBase is B: the explicit base where one is given, which must be an ancestor of H past which

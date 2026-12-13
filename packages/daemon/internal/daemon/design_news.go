@@ -160,6 +160,13 @@ type resolvedBaselines struct {
 // item whose read failed names no pair and fills nothing. A failed read records its question
 // unread, or is returned beside what was read, as giveUpReason answers, and a failure is never
 // written as a version.
+//
+// Each approved review that is no person's which the read passed over
+// is logged once, right after the read (intake.NotAPersonsApprovalLine), with read `design_news`,
+// the question's document and the tree whose news it is (the row's issue, the tree's root), and no
+// issue and no sequence: a question names only a document and a version, a review of Dispatch's
+// list names neither an issue nor a sequence, and the told row's issue is the news's recipient, not
+// the document's owner.
 func (r *outbox) resolveBaselines(ctx context.Context, row record.OutboxRow, items []record.OwedNewsItem) (resolvedBaselines, error) {
 	type answer struct {
 		version int
@@ -176,7 +183,12 @@ func (r *outbox) resolveBaselines(ctx context.Context, row record.OutboxRow, ite
 			question := item.Question()
 			got, asked := answers[question]
 			if !asked {
-				got.version, got.err = r.dispatch.ApprovedVersionBefore(ctx, question.ArtifactID, question.To)
+				var passed []dispatch.Review
+				got.version, passed, got.err = r.dispatch.ApprovedVersionBefore(ctx, question.ArtifactID, question.To)
+				for _, review := range passed {
+					r.log.Info(intake.NotAPersonsApprovalLine, append([]any{"read", "design_news", "artifact", question.ArtifactID, "tree", row.Issue},
+						intake.ReviewAttrs(review)...)...)
+				}
 				answers[question] = got
 				if got.err == nil {
 					resolved.answered = append(resolved.answered, question)
@@ -268,7 +280,7 @@ func (r *outbox) giveUpReason(row record.OutboxRow, err error, what string) (rea
 }
 
 // changesFromDispatch is Dispatch's answer for pair as the record keeps it, read at at: whether the
-// decision blocks were the whole change, whether nothing changed, and each changed unit and block,
+// ask blocks were the whole change, whether nothing changed, and each changed unit and block,
 // a run of the text outside every section with the place Dispatch named it at.
 func changesFromDispatch(pair record.VersionPair, answer dispatch.ArtifactChanges, at time.Time) record.DesignChanges {
 	changes := record.DesignChanges{VersionPair: pair, State: record.DesignChangesRead, DecisionOnly: answer.DecisionOnly,
@@ -294,7 +306,7 @@ const (
 	// settles it then.
 	settleLater newsSettlement = iota
 	// settleRaise raises the told versions directly and sends nothing: no pair changed anything of
-	// the work, each changing decision blocks alone or nothing at all, which tells nobody anything,
+	// the work, each changing ask blocks alone or nothing at all, which tells nobody anything,
 	// and no opening is owed. Each pair is raised over as a credit counted from its From
 	// (record.Store.RaiseTold), so a raise read off a version an unfinal delivery's credit gave the
 	// row reaches nothing once that credit is given back, and the news before it stays owed.
@@ -306,7 +318,7 @@ const (
 // settlementOf is what the reconcile does for one told row owed items, given what is recorded:
 // settleLater while the record cannot yet tell some item (newsRecorded.change); settleRaise, which
 // raises the row past items, when no pair changed anything of the work
-// (record.DesignChanges.WorkUnchanged: decision blocks alone, or nothing at all) and the row owes
+// (record.DesignChanges.WorkUnchanged: ask blocks alone, or nothing at all) and the row owes
 // no opening; and settleSend otherwise. An item whose review history could not be read is sent,
 // never raised: nothing says what changed since the version its holder took. A pair that changed
 // no work, owed with the opening, is sent, not raised: the gate closed on that version, the holder
@@ -437,17 +449,16 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 // recorded unread that stand (readNewsRecorded), and settles each told row owed news (settlementOf),
 // each agent of a member on its own record (record.OwedNews):
 //
-//   - a row whose every pair changed decision blocks alone or nothing at all, and that owes no
+//   - a row whose every pair changed ask blocks alone or nothing at all, and that owes no
 //     opening, has its versions raised directly (record.Store.RaiseTold), and nothing is sent;
-//   - otherwise an agent's news goes to the claim of its running step by a news-only start
-//     (record.SuperviseRequest.News), one for each owed agent, queued as a row of its own on the
-//     member's issue for the role of that step, whose claim (record.PhaseHolder: the role's own
-//     token) holds that agent's step, unless one is queued for that claim already, or the claim
-//     holds a task its worker has not taken yet (record.HoldsUntakenTask), or the claim is one a
-//     news-only start may not reach (record.RecordedClaimTakesNews): none, behind the entry its
-//     phases row names — owed its phase start, which carries the news — retired, failed, or one a
-//     suspension that holds (the operator's or the controller's) is over, each of which the start
-//     that brings its agent back tells;
+//   - otherwise an agent's news goes by a news-only start (record.SuperviseRequest.News), queued
+//     on the member's issue for the role of its running step. The start goes to the claim that
+//     works that step (record.PhaseHolder, record.WorkerClaim), named on the row if it is not the
+//     role's own token (record.SuperviseClaimNamed). No start is queued if one is already queued
+//     for that claim, if its worker has an untaken task (record.HoldsUntakenTask), or if a
+//     news-only start may not reach the claim (record.RecordedClaimTakesNews): none, behind the
+//     entry its phases row names — owed its phase start, which carries the news — retired, failed,
+//     or suspended by the operator or the controller. The start that brings its agent back tells it;
 //   - a member in accepting is held by the architect that owns it (record.NewsClaims.HolderOf, the
 //     owner walk over the architect claims the record holds: its own architect while that claim
 //     holds its role, else the nearest one above it whose claim does, else the tree root's), and
@@ -549,6 +560,13 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			if start.Role != claim.RoleArchitect {
 				request.Phase, request.PlanTask = start.Phase, start.PlanTask
 			}
+			// The start names the holder's claim where it is not its role's own token, since a row
+			// naming none reaches that token (record.SuperviseRequest.ClaimOf).
+			named, err := record.SuperviseClaimNamed(r.project, start.Issue.Key, start.Role, start.Token)
+			if err != nil {
+				return err
+			}
+			request.Claim = named
 			queue, err := workflow.StartRow(ctx, tx, r.records, start.Issue.Key, request, now)
 			if err != nil {
 				return err
@@ -575,10 +593,11 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 }
 
 // startNews is what a start carries of news of the approved design (newsForStart): the task it
-// delivers — the start's own text, a blank line, then the news — the news itself as the delivery
+// delivers — the start's own text, a blank line, then the news, and the daemon's sentences of a
+// review round last where the task ends with them (renderNews) — the news itself as the delivery
 // carries it (record.DeliveryNews, encoded; nil where nothing is attached), whether the news says
-// anything a task of its own is worth (newsAtSend.says), and whether the task ends with the
-// daemon's two sentences of a reviewer's review round (roundNamed, which the delivery carries as
+// anything a task of its own is worth (newsAtSend.says), and whether the task is named with those
+// sentences as the workflow names it (roundNamed, which the delivery carries as
 // supervise.RequestDeliver.RoundNamed).
 type startNews struct {
 	task       string
@@ -598,15 +617,21 @@ type startNews struct {
 // with its review history unread carries that history's reason and time
 // (record.DeliveryNewsItem.HistoryUnread), so every later send of the task tells it as attached,
 // whatever a reconcile does before then (carriedChange). The task is the start's own text
-// (record.DeliveryNews.Task), a blank line, then the news; a start that carries nothing delivers
-// its own text.
+// (record.DeliveryNews.Task), a blank line, then the news, with the daemon's sentences of a review
+// round after the news where the task ends with them (renderNews); a start that carries nothing
+// delivers its own text.
 //
-// A start of the reviewer queued for news alone carries no task, so the workflow's queue named
-// no round on it. Where it carries news, its task is named here, in the same read: the daemon's
-// two sentences of the round, read from the phase the issue stands in and the reviewer's row
-// (workflow.ReviewerTask), which the news goes before and which the delivery then carries as
-// named, so the claim's send adds no second pair (supervise's Delivery.message). A record that
-// holds no reviewed commit or no entry's task names `none` for it, as the queue does.
+// A start of the reviewer or of a role of the deployment or of the issue's plan
+// (workflow.NamesTheRound) queued for news alone carries no task, so the workflow's queue named no
+// round on it. Where it carries news, its task is named here, in the same read: the daemon's
+// sentences of the round, read from the phase the issue stands in, that role's own row and the type
+// the plan in force gives that row's step (workflow.RoundTask), the reviewer's two or a review
+// step's one. Its task is then the news and those sentences after it, with nothing before the news,
+// and the delivery carries it as named, so the claim's send adds no second pair (supervise's
+// Delivery.message). A reviewer's record that holds no reviewed commit or no entry's task names
+// `none` for it, as the queue does; a role of the deployment or of the plan whose row holds no
+// commit, and no other agent's review step on the task read one, gets no sentence, and its task is
+// the news alone, as is the task of a step of a type other than review.
 func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (startNews, error) {
 	carried := record.DeliveryNews{Task: payload.Task}
 	sent := renderedNews{task: payload.Task}
@@ -622,8 +647,8 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 		if carried.Empty() {
 			return nil
 		}
-		if payload.News && payload.Role == claim.RoleReviewer && !roundNamed {
-			if carried.Task, err = workflow.ReviewerTask(ctx, tx, r.records, issue.Key, carried.Task); err != nil {
+		if payload.News && workflow.NamesTheRound(payload.Role) && !roundNamed {
+			if carried.Task, err = workflow.RoundTask(ctx, tx, r.records, issue.Key, payload.Role, carried.Task, nil); err != nil {
 				return err
 			}
 			roundNamed = true

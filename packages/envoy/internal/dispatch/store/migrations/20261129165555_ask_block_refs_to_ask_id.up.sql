@@ -5,7 +5,7 @@
 -- own, a parameter of the probe. ask_block_refs_to keys the ask as text, `ask_id::text`, whose cast
 -- calls uuid_out, which is not leakproof: under row security PostgreSQL uses no index for such a
 -- condition, so the request role keyed only to_kind and to_id and tested the ask in a filter after
--- the policy, one read of every link to the target for each probe (plan D6, group C; departure 19).
+-- the policy, one read of every link to the target for each probe.
 -- This index keys the typed column itself, so each probe is one index probe of one ask's links to
 -- one target. ask_block_refs_to stays: the build before this one reads it.
 -- It is built `concurrently`, outside the runner's transaction, because while a release rolls the

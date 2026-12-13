@@ -20,6 +20,11 @@
 -- writes it on each project that is closing or private, from closing_since where the project is
 -- closing and from the update's statement_timestamp() otherwise: a value of a new column, which no
 -- reader had. The identifier is the UTC moment this migration was written.
+-- The smallest whole second at which one attempt at this lock was granted in at least 90% of the
+-- times of each sample of the production database's locks (96.4% and 93.9%); the lock test's
+-- heldTableWaits gives the samples and their waits.
+set local lock_timeout = '16s';
+
 alter table projects add column private_since timestamptz;
 
 update projects set private_since = coalesce(closing_since, statement_timestamp())

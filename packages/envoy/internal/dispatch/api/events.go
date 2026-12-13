@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -229,7 +231,8 @@ func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.
 // At a cut the page also ends at the newest event id at the cut (newestEventIDAtTheCut). The wait
 // for the horizon runs with no cut: it reads no table as it stood at the cut, and where the
 // horizon observes through the shared pool, which binds each statement under a cut, the begin of
-// its observation would be refused.
+// its observation would be refused. A reader who does not see every project reads past the
+// events the masks leave out (readVisibleEventPage), so a short page is the last up to the cap.
 func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -259,7 +262,12 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		}
 		through = min(through, newest)
 	}
-	events, err := s.readEventsAfterID(r.Context(), who, after, through, limit)
+	var events []model.Event
+	if readsAsTheOwner(r.Context()) {
+		events, err = s.readEventsAfterID(r.Context(), who, after, through, limit)
+	} else {
+		events, err = s.readVisibleEventPage(r.Context(), who, `e.id > $1 and e.id <= $2`, []any{after, through}, eventWalk{order: idOrder, limit: limit})
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -357,6 +365,21 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 			order by e.seq asc
 		`, arguments...)
 	}
+	if !readsAsTheOwner(ctx) {
+		arguments := []any{ownerValue}
+		where := predicate
+		if options.descending {
+			if options.hasBefore {
+				where += " and e.seq < $2"
+				arguments = append(arguments, options.before)
+			}
+		} else {
+			where += " and e.seq > $2"
+			arguments = append(arguments, options.after)
+		}
+		exclude, arguments := options.excludeTypesCondition(arguments...)
+		return s.readVisibleEventPage(ctx, who, where+exclude, arguments, eventWalk{order: seqOrder, descending: options.descending, limit: options.limit})
+	}
 	if options.descending {
 		if options.hasBefore {
 			exclude, arguments := options.excludeTypesCondition(ownerValue, options.before, options.limit)
@@ -426,8 +449,23 @@ func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
 
 // eventFeedHeadWait bounds how long eventFeedHead waits on a process that has proven no horizon
 // yet, while no mark it keeps counts (an event insert of this database open since before every
-// mark). It waits nowhere else.
-const eventFeedHeadWait = 2 * time.Second
+// mark), measured on the server's poll clock (Deps.PollClock). It waits nowhere else.
+//
+// While it waits it marks again after each wait of eventFeedHeadBackoff: eventFeedHeadFirstWait,
+// doubling up to eventFeedHeadLongestWait. eventFeedHeadFirstWait is how soon a whoami held by an
+// insert that ends at once marks again, so such a hold costs it about 10 ms;
+// eventFeedHeadLongestWait bounds what a held whoami costs the database, one mark and the reads
+// that judge it every 250 ms until the insert ends or eventFeedHeadWait has passed, and how late
+// past the insert's end it answers.
+const (
+	eventFeedHeadWait        = 2 * time.Second
+	eventFeedHeadFirstWait   = 10 * time.Millisecond
+	eventFeedHeadLongestWait = 250 * time.Millisecond
+)
+
+// eventFeedHeadBackoff is eventFeedHead's schedule of waits between its marks, read by the wait it
+// last used (Next).
+var eventFeedHeadBackoff = retry.Backoff{Base: eventFeedHeadFirstWait, Cap: eventFeedHeadLongestWait}
 
 // ErrEventHeadUnproven is eventFeedHead's answer when it has no id it can vouch for: GET
 // /auth/whoami answers it, and only it, 503 EVENT_HEAD_UNAVAILABLE, which the page asks again for
@@ -448,17 +486,19 @@ var ErrEventHeadUnproven = errors.New("no event id is proven final yet: an event
 //
 // It never answers 0 for a log it cannot vouch for: a process with no mark counting and no horizon
 // proven or persisted (a first boot, a reset log) would send its page to replay the whole log. That
-// one waits, eventFeedHeadWait at most, marking again, and past it answers ErrEventHeadUnproven,
-// which is logged and which the page asks again for.
+// one waits, eventFeedHeadWait at most, marking again after each wait of eventFeedHeadBackoff, and
+// past it answers ErrEventHeadUnproven, which is logged and which the page asks again for. The
+// waits and their bound run on the server's poll clock (Deps.PollClock).
 func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 	floor, ok, _, err := s.writerFloor(ctx)
 	if err != nil || ok || floor > 0 {
 		return floor, err
 	}
-	deadline := time.Now().Add(eventFeedHeadWait)
-	for wait := 10 * time.Millisecond; time.Now().Before(deadline); wait = min(2*wait, 250*time.Millisecond) {
-		if !waitFor(ctx, wait) {
-			return 0, ctx.Err()
+	polls := s.pollClock()
+	deadline := polls.Now().Add(eventFeedHeadWait)
+	for wait := eventFeedHeadBackoff.Next(0); polls.Now().Before(deadline); wait = eventFeedHeadBackoff.Next(wait) {
+		if err := polls.Sleep(ctx, wait); err != nil {
+			return 0, err
 		}
 		if floor, ok, _, err = s.writerFloor(ctx); err != nil || ok || floor > 0 {
 			return floor, err
@@ -472,12 +512,25 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 // and each post's marks read on the same pool: the request store's for a request's read, the
 // system store's for the relay's page of the whole log.
 func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
+	events, err := s.readStoredEventRows(ctx, pool, query, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	return s.prepareEventRows(ctx, pool, who, events)
+}
+
+func (s *server) readStoredEventRows(ctx context.Context, pool *store.Pool, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	// The loop only copies each row out, and the actors are decoded once the rows are read: pgx
+	// holds the statement, and the pooled connection under it, until the last row is read, so
+	// work done inside the loop keeps the connection from the pool and counts as database time
+	// (store.requestTimer). A replay reads up to maxLiveReplay rows here.
 	events := []model.Event{}
+	actors := [][]byte{}
 	for rows.Next() {
 		var event model.Event
 		var actor, payload []byte
@@ -495,15 +548,22 @@ func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.
 		); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(actor, &event.Actor); err != nil {
-			return nil, fmt.Errorf("decode event actor: %w", err)
-		}
 		event.Payload = json.RawMessage(payload)
 		events = append(events, event)
+		actors = append(actors, actor)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	for index, actor := range actors {
+		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
+			return nil, fmt.Errorf("decode event actor: %w", err)
+		}
+	}
+	return events, nil
+}
+
+func (s *server) prepareEventRows(ctx context.Context, pool *store.Pool, who model.Actor, events []model.Event) ([]model.Event, error) {
 	if err := s.attachAskEventFields(ctx, pool, who, events); err != nil {
 		return nil, err
 	}
@@ -519,6 +579,75 @@ func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.
 	}
 	masked, _, err = s.maskIssueEvents(ctx, pool, masked, changed)
 	return masked, err
+}
+
+// eventOrder is a column an event log is paged by, and each event's value of it.
+type eventOrder struct {
+	column string
+	of     func(model.Event) int64
+}
+
+var (
+	seqOrder = eventOrder{column: "e.seq", of: func(event model.Event) int64 { return int64(event.Seq) }}
+	idOrder  = eventOrder{column: "e.id", of: func(event model.Event) int64 { return event.ID }}
+)
+
+// eventWalk is how readVisibleEventPage pages: by order, descending or not, at most limit events
+// after the first skip the reader would be answered. largestRead is the route's largest page, the
+// most rows one read asks for while events remain to skip.
+type eventWalk struct {
+	order       eventOrder
+	descending  bool
+	limit       int
+	skip        int
+	largestRead int
+}
+
+// readVisibleEventPage reads one page of the events where selects for a reader whose masks
+// (prepareEventRows) can leave events out of the rows read. Each read goes past the last row
+// examined before it and asks for limit rows, or, while events remain to skip, for the rest of the
+// skip and limit together, up to largestRead, so a skip of n costs about n/largestRead reads
+// rather than n/limit. The page keeps the visible events after the first skip of them until it
+// holds limit or a read comes back short. So a short page is the last of where's range, and an
+// offset or a cursor at the page's last event counts only answered events: a page full in the
+// middle of a read leaves the rest of that read to the next page.
+func (s *server) readVisibleEventPage(ctx context.Context, who model.Actor, where string, arguments []any, walk eventWalk) ([]model.Event, error) {
+	comparison, direction, edge := ">", "asc", int64(0)
+	if walk.descending {
+		comparison, direction, edge = "<", "desc", int64(math.MaxInt64)
+	}
+	edgeArgument := len(arguments)
+	arguments = append(slices.Clip(arguments), edge, walk.limit)
+	statement := eventSelect + ` where ` + where + fmt.Sprintf(` and %[1]s %[2]s $%[3]d::bigint order by %[1]s %[4]s limit $%[5]d`,
+		walk.order.column, comparison, edgeArgument+1, direction, edgeArgument+2)
+	events := make([]model.Event, 0, walk.limit)
+	skip := walk.skip
+	for {
+		read := walk.limit
+		if skip > 0 {
+			read = max(walk.limit, min(skip+walk.limit, walk.largestRead))
+		}
+		arguments[edgeArgument+1] = read
+		source, err := s.readStoredEventRows(ctx, s.deps.Store.Pool, statement, arguments...)
+		if err != nil {
+			return nil, err
+		}
+		if len(source) == 0 {
+			return events, nil
+		}
+		arguments[edgeArgument] = walk.order.of(source[len(source)-1])
+		visible, err := s.prepareEventRows(ctx, s.deps.Store.Pool, who, source)
+		if err != nil {
+			return nil, err
+		}
+		skipped := min(skip, len(visible))
+		skip -= skipped
+		visible = visible[skipped:]
+		events = append(events, visible[:min(len(visible), walk.limit-len(events))]...)
+		if len(events) == walk.limit || len(source) < read {
+			return events, nil
+		}
+	}
 }
 
 // askEventKinds are the kinds of event whose payload is an ask, to which a read adds the ask's
@@ -742,7 +871,7 @@ func (s *server) readPostMarks(ctx context.Context, pool *store.Pool, ids map[re
 // among ids (refs.CanonicalUUIDs), so a payload id that is not a uuid is left out rather than
 // failing the read, as it would under a cast of the whole parameter: compared as text, the
 // column's cast calls uuid_out, which is not leakproof, so under row security no index served it
-// (form F1, plan D6). No id to read is no statement, "".
+// (form F1). No id to read is no statement, "".
 func postMarksStatement(ids map[refs.ItemKind][]string) (string, []any, error) {
 	// One select per kind that has an id to read, in a fixed order rather than a map's, each
 	// with the parameter its ids are passed as.
@@ -986,7 +1115,7 @@ func (s *server) attachAskDocumentArtifacts(ctx context.Context, pool *store.Poo
 // jsonb in a sub-select run with offset 0, so each join to artifacts compares its primary key with
 // a plain column: under row security a cast of the ask's id to text, or a join condition that reads
 // another table's jsonb, is held to be leaky, and the request role read asks and artifacts whole
-// (form F1, plan D6).
+// (form F1).
 var askDocumentArtifactsQuery = `
 	select a.id::text, aa.project_key, aa.slug, aa.name, aa.is_primary,
 		pa.project_key, pa.slug, pa.name, pa.is_primary

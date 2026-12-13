@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"weak"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -735,7 +734,7 @@ func TestStoredOrderRemeasuredClassMovesCreditAndSettlement(t *testing.T) {
 // stores do not grow with the time its checks take.
 func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration, paused *atomic.Bool) {
 	t.Helper()
-	peer := connectPeer(t, serverURL, artifactID, "alice")
+	peer := connectWriter(t, serverURL, artifactID, "alice")
 	fragment := peer.Doc.GetXmlFragment(fragmentName)
 	stopped := make(chan struct{})
 	var done sync.WaitGroup
@@ -828,8 +827,8 @@ func (s *soakStore) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, 
 }
 
 // unstoredRoomUpdates counts the room's updates not yet stored: committed and not yet classified
-// (its replica's log), classified and not handed to the store (pendingUpdates), and handed and not
-// yet committed (durableAppends).
+// (its rendering state's log), classified and not handed to the store (pendingUpdates), and handed
+// and not yet committed (durableAppends).
 func (s *Service) unstoredRoomUpdates(room string) int {
 	state := s.room(room)
 	state.mu.Lock()
@@ -837,10 +836,8 @@ func (s *Service) unstoredRoomUpdates(room string) int {
 	state.mu.Unlock()
 	unstored += int(state.durableAppends.Load())
 	if live := s.srv.GetDoc(room); live != nil {
-		if listed, ok := s.replicas.Load(weak.Make(live)); ok {
-			if replica := listed.(weak.Pointer[renderedReplica]).Value(); replica != nil {
-				unstored += replica.log.Pending()
-			}
+		if rendering := s.renderingOf(live); rendering != nil {
+			unstored += rendering.log.Pending()
 		}
 	}
 	return unstored

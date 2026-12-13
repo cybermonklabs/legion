@@ -28,7 +28,7 @@ func BenchmarkFindMarks(b *testing.B) {
 					}
 				}
 			})
-			// FindMark and MarkAttrs are lookups in FindMarks, so the per-key loop is measured on
+			// FindMark and FindMarkAttrs are lookups in FindMarks, so the per-key loop is measured on
 			// the frozen copies.
 			b.Run(fmt.Sprintf("%s/%d/FindMarkLoop", size.name, count), func(b *testing.B) {
 				b.ReportAllocs()

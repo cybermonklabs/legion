@@ -1,4 +1,6 @@
 import { afterEach, beforeEach } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { useRowGuard } from "./deadline";
 
 /**
  * One thing a row or a hook waits for: what it is, and the bound it must end within, in
@@ -27,8 +29,22 @@ interface Clock {
   readonly of: string;
 }
 
-/** The running row's clock (fileLimit), or a fixture hook's own (onHookClock); none between. */
-let clock: Clock | undefined;
+/** A callback's clock, or an explicit hook with no clock, and its enclosing callback scope. */
+type ClockScope = {
+  readonly parent: ClockScope | undefined;
+  ended: boolean;
+} & ((Clock & { readonly bounded: true }) | { readonly bounded: false });
+
+const callbackClocks = new AsyncLocalStorage<ClockScope>();
+/** The running row's fileLimit clock, used outside a live callback scope. */
+let fileClock: Clock | undefined;
+
+function currentClock(): Clock | undefined {
+  let scope = callbackClocks.getStore();
+  while (scope?.ended) scope = scope.parent;
+  if (scope === undefined) return fileClock;
+  return scope.bounded ? scope : undefined;
+}
 
 /**
  * The limit each test file states through fileLimit, by the file's path. Bun runs every file of
@@ -51,19 +67,44 @@ const stated = new Map<string, number>();
 export function fileLimit(limitMs: number): number {
   stated.set(Bun.main, limitMs);
   beforeEach(() => {
-    clock = { started: performance.now(), limitMs, of: `its row's limit of ${limitMs} ms` };
+    fileClock = { started: performance.now(), limitMs, of: `its row's limit of ${limitMs} ms` };
   });
   afterEach(() => {
-    clock = undefined;
+    fileClock = undefined;
   });
   return limitMs;
 }
 
 /**
- * Runs `run` on a clock of its own, started now at the limit the running file states
- * (fileLimit), and then puts back the clock it found. A file that states no limit gives it no
- * clock, and then only a part's own bound stops a process, or, for a part with none, the CI
- * job's own timeout.
+ * Runs `run` at a row's own limit, keeping the start of its live callback or file clock so earlier
+ * work still counts. Without an existing clock it starts now. Shared waits take the same limit
+ * through useRowGuard, until the row-deadline preload's next mark. The process clock belongs to
+ * the callback's async chain until `run` settles, not to other rows Bun starts after a timeout.
+ * Work after completion skips this scope for a live parent or the file clock.
+ */
+export async function onRowClock<T>(limitMs: number, run: () => T | Promise<T>): Promise<T> {
+  const found = currentClock();
+  useRowGuard(limitMs);
+  const scope: ClockScope = {
+    bounded: true,
+    started: found?.started ?? performance.now(),
+    limitMs,
+    of: `its row's limit of ${limitMs} ms`,
+    parent: callbackClocks.getStore(),
+    ended: false,
+  };
+  try {
+    return await callbackClocks.run(scope, run);
+  } finally {
+    scope.ended = true;
+  }
+}
+
+/**
+ * Runs `run` synchronously on a clock of its own, started now at the limit the running file states
+ * (fileLimit). A file that states no limit gives the scope explicitly no clock, and then only a
+ * part's own bound stops a process, or, for a part with none, the CI job's own timeout.
+ * The scope ends when `run` returns or throws, even when its answer is a promise.
  *
  * It is for a hook of temporary-directories.ts. Bun times each hook apart from its row, and the
  * fixture's afterEach can run after fileLimit's own has stopped the row's clock (Bun runs an
@@ -71,16 +112,23 @@ export function fileLimit(limitMs: number): number {
  * hook's process is held to the file's limit from the hook's start, wherever the hook runs.
  */
 export function onHookClock<T>(run: () => T): T {
-  const found = clock;
+  const parent = callbackClocks.getStore();
   const limitMs = stated.get(Bun.main);
-  clock =
+  const scope: ClockScope =
     limitMs === undefined
-      ? undefined
-      : { started: performance.now(), limitMs, of: `the file's limit of ${limitMs} ms` };
+      ? { bounded: false, parent, ended: false }
+      : {
+          bounded: true,
+          started: performance.now(),
+          limitMs,
+          of: `the file's limit of ${limitMs} ms`,
+          parent,
+          ended: false,
+        };
   try {
-    return run();
+    return callbackClocks.run(scope, run);
   } finally {
-    clock = found;
+    scope.ended = true;
   }
 }
 
@@ -99,7 +147,7 @@ export function spawnWithin(
     readonly stderr?: "pipe";
   } = {}
 ) {
-  const running = clock;
+  const running = currentClock();
   const timeout = timeoutOf(wait, running);
   const result = Bun.spawnSync(command, {
     ...options,
@@ -125,7 +173,7 @@ export async function spawnWithinAsync(
     readonly env?: Record<string, string | undefined>;
   } = {}
 ): Promise<{ exitCode: number | null; stderr: string }> {
-  const running = clock;
+  const running = currentClock();
   const timeout = timeoutOf(wait, running);
   const child = Bun.spawn(command, {
     ...options,
@@ -151,7 +199,7 @@ export async function spawnWithinAsync(
 
 /** How long a process for `wait` may run on the clock `running`: its bound, or less where the
  * clock leaves it less, and at least 1 ms. */
-function timeoutOf(wait: Wait, running: typeof clock): number {
+function timeoutOf(wait: Wait, running: Clock | undefined): number {
   const left =
     running === undefined
       ? Number.POSITIVE_INFINITY
@@ -160,7 +208,7 @@ function timeoutOf(wait: Wait, running: typeof clock): number {
 }
 
 /** The failure of a process for `wait` that was killed at `timeout` on the clock `running`. */
-function timedOut(wait: Wait, running: typeof clock, timeout: number): Error {
+function timedOut(wait: Wait, running: Clock | undefined, timeout: number): Error {
   if (running === undefined || timeout === wait.boundMs) {
     return new Error(`${wait.part} did not end within its bound of ${wait.boundMs} ms`);
   }

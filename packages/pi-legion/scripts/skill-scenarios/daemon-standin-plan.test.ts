@@ -1,15 +1,17 @@
 // register_plan of daemon-standin.ts as the rig runs it: a real process on a port of its own, with a
 // stub Dispatch and a planted label checkout whose `label-texts.sh` is a stub of the entry. Each row
 // starts its own stand-in and reads what it answered and what it wrote to its log.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { LegionErrorResponse } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
+import { z } from "zod";
+import { blockSchemaRead } from "./block-schema";
 import {
   grant,
   lineOf,
@@ -23,9 +25,27 @@ import {
   type Standin,
   withStandin,
 } from "./daemon-standin-harness";
+import type { LaunchRole } from "./deployment-roles";
+import { type DispatchBlocks, isRefusal } from "./dispatch-blocks";
+import { capturedAnswer, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
+import { dispatchReplayStandIn } from "./dispatch-replay";
+import type { StandInFault } from "./owner-cases-contracts";
+import { ReplayWrites } from "./replay-writes";
+import { worldIssueKey } from "./rig-world";
 import { PlanRequest } from "./scored-runs-contracts";
+import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
 setDefaultTimeout(60_000);
+
+/** The tests' parser (repositoryParser), built or opened in this file's beforeAll under one
+ *  shared PARSER_BUILD allowance for the kept-build wait and any cold Go build after a holder dies.
+ *  A run that selects no row of this file builds nothing. */
+let parser: DispatchBlocks;
+beforeAll(
+  ...rowWithLimit(() => {
+    parser = repositoryParser();
+  }, PARSER_BUILD)
+);
 
 const freshDir = temporaryDirectories("daemon-standin-plan");
 
@@ -41,7 +61,8 @@ interface SeenRequest {
  *  Dispatch's version read answers them
  *  (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`). With `documentStatus`, the document
  *  read is refused with that status; with `versionAnswer`, the version read answers what it
- *  returns at the time of the read. It records each request. */
+ *  returns at the time of the read; with `versionHeaders`, the version read carries them. It
+ *  records each request. */
 function stubDispatch(document: {
   readonly artifactId: string;
   readonly issue: string | null;
@@ -51,6 +72,7 @@ function stubDispatch(document: {
   readonly blocks: readonly Record<string, unknown>[];
   readonly documentStatus?: number;
   readonly versionAnswer?: () => Record<string, unknown>;
+  readonly versionHeaders?: Record<string, string>;
 }): { readonly server: Server<undefined>; readonly url: string; readonly seen: SeenRequest[] } {
   const seen: SeenRequest[] = [];
   const server = Bun.serve({
@@ -90,7 +112,8 @@ function stubDispatch(document: {
             number: document.version,
             named: false,
             blocks: document.blocks,
-          }
+          },
+          { headers: document.versionHeaders }
         );
       }
       return Response.json(
@@ -102,13 +125,15 @@ function stubDispatch(document: {
   return { server, url: server.url.origin, seen };
 }
 
-/** `--issues` and the file of a world whose plan document's issue, LWEVAL-8, is a backlog issue of
- *  the tree of LWEVAL-7, the claim of the register_plan rows. */
+/** `--issues` and the file of a world whose plan document's issue (number 8) is a backlog issue
+ *  of tree number 7, the claim of the register_plan rows. */
 function plannedIssue(dir: string): string[] {
   const file = path.join(dir, "issues.json");
   writeFileSync(
     file,
-    JSON.stringify([{ key: "LWEVAL-8", tree: "LWEVAL-7", phase: null, status: "backlog" }])
+    JSON.stringify([
+      { key: worldIssueKey(8), tree: worldIssueKey(7), phase: null, status: "backlog" },
+    ])
   );
   return ["--issues", file];
 }
@@ -134,7 +159,7 @@ test("register_plan reads the version from Dispatch and answers what the label's
   const to = Buffer.byteLength(markdown.slice(0, markdown.lastIndexOf(":::") + 3));
   const dispatch = stubDispatch({
     artifactId,
-    issue: "LWEVAL-8",
+    issue: worldIssueKey(8),
     latest: 3,
     version: 2,
     markdown,
@@ -157,7 +182,7 @@ test("register_plan reads the version from Dispatch and answers what the label's
       dir,
       [
         PROJECT,
-        "LWEVAL-7",
+        worldIssueKey(7),
         "architect",
         ...REPO,
         "admitted",
@@ -171,7 +196,7 @@ test("register_plan reads the version from Dispatch and answers what the label's
       async (standin) => {
         const claim = await register(standin);
         const grantId = await grant(standin, claim);
-        const body = { grantId, issue: "LWEVAL-8", artifactId, version: 2 };
+        const body = { grantId, issue: worldIssueKey(8), artifactId, version: 2 };
         const response = await post(standin, "/legion/v1/plans/register", body);
 
         expect(response.status).toBe(planted.status);
@@ -212,6 +237,125 @@ test("register_plan reads the version from Dispatch and answers what the label's
   }
 });
 
+// Catches: a register_plan of a plan the run itself wrote answered 502 PLAN_UNREADABLE because
+// the replay's Dispatch answered the version read with `?blocks=true` without its blocks, where
+// Legion's daemon hands the label's check the blocks Dispatch's own route lists; or a check handed
+// other blocks than the case's parser program lists of that version. The run's Dispatch here is
+// the owner-cases replay stand-in, over a capture of the plan's issue, with the tests' parser.
+test("register_plan of a plan the run wrote through the replay's Dispatch is answered by the label's check", async () => {
+  const dir = freshDir();
+  const { label, entryDir } = plantLabel(dir, OWN_CONTRACT);
+  const planted = {
+    status: 409,
+    body: JSON.stringify({ code: "PLAN_REFUSED", error: `planted refusal ${randomUUID()}` }),
+  };
+  writeFileSync(path.join(entryDir, "planted-answer.json"), JSON.stringify(planted));
+  const at = "2026-01-01T00:00:00Z";
+  const reads = [
+    capturedAnswer(
+      `/api/v1/issues/${worldIssueKey(8)}`,
+      dispatchIssue(worldIssueKey(8), worldIssueKey(7), { created_at: at })
+    ),
+    blockSchemaRead(parser.embeddedSchema()),
+  ];
+  const writes = new ReplayWrites(reads, { at }, parser);
+  const replayDir = path.join(dir, "replay");
+  mkdirSync(replayDir);
+  const faults: StandInFault[] = [];
+  const replay = await dispatchReplayStandIn(replayDir, {
+    issueReadCounts: true,
+    reads,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    writes,
+    onFault: (fault) => faults.push(fault),
+  });
+  const tokenFile = path.join(dir, "dispatch-token");
+  writeFileSync(tokenFile, `${fixtureSecret("dsp")}\n`, { mode: 0o600 });
+  try {
+    const uploaded = await fetch(
+      new URL(`/api/v1/issues/${worldIssueKey(8)}/artifacts`, replay.url),
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "plan.md",
+          content:
+            '# Plan\n\nIntro — é.\n\n:::plan_task{#build steps="implementer reviewer"}\nBuild it.\n:::\n',
+          actor: { kind: "session", id: "ses-owner" },
+        }),
+      }
+    );
+    expect(uploaded.status).toBe(201);
+    const artifactId = z
+      .object({ artifact: z.object({ id: z.string() }) })
+      .parse(await uploaded.json()).artifact.id;
+    const version = writes.memory.read(
+      `/api/v1/artifacts/${artifactId}/versions/1`,
+      new URLSearchParams()
+    );
+    const stored = z
+      .object({ markdown: z.string() })
+      .parse(JSON.parse(String(version?.body))).markdown;
+    const listed = writes.memory.parser().versionBlocks(stored);
+    if (listed === undefined || isRefusal(listed))
+      throw new Error("the tests' parser lists no blocks of the plan's version");
+    expect(listed.blocks.map(({ id, type }) => [id, type])).toEqual([["build", "plan_task"]]);
+    await withStandin(
+      dir,
+      [
+        PROJECT,
+        worldIssueKey(7),
+        "architect",
+        ...REPO,
+        "admitted",
+        ...plannedIssue(dir),
+        "--label",
+        label,
+        "--dispatch",
+        replay.url.origin,
+        tokenFile,
+      ],
+      async (standin) => {
+        const claim = await register(standin);
+        const body = {
+          grantId: await grant(standin, claim),
+          issue: worldIssueKey(8),
+          artifactId,
+          version: 1,
+        };
+        const response = await post(standin, "/legion/v1/plans/register", body);
+        expect([response.status, await response.text()]).toEqual([planted.status, planted.body]);
+        expect(lineOf(standin, "/legion/v1/plans/register")).toMatchObject({
+          status: planted.status,
+          body,
+        });
+        expect(
+          PlanRequest.parse(
+            JSON.parse(readFileSync(path.join(entryDir, "request-seen.json"), "utf8"))
+          )
+        ).toEqual({
+          artifactId,
+          version: 1,
+          latestVersion: 1,
+          blocks: [
+            {
+              id: "build",
+              type: "plan_task",
+              attributes: { steps: "implementer reviewer" },
+              text: "Build it.",
+            },
+          ],
+        });
+      }
+    );
+  } finally {
+    await replay.stop(true);
+  }
+  expect(faults).toEqual([]);
+});
+
 // Catches: a stand-in that answers a failed check with a status of its own choosing or a 200, that
 // names some other line of the entry's stderr, or that answers 200 when it was given no label or
 // no Dispatch to ask.
@@ -224,7 +368,7 @@ test("register_plan answers 500 naming the entry's exit and its stderr's last li
   const markdown = ":::plan_task{#a}\nThe task.\n:::\n";
   const dispatch = stubDispatch({
     artifactId,
-    issue: "LWEVAL-8",
+    issue: worldIssueKey(8),
     latest: 1,
     version: 1,
     markdown,
@@ -236,12 +380,12 @@ test("register_plan answers 500 naming the entry's exit and its stderr's last li
     const flags = [...plannedIssue(dir), "--label", label, "--dispatch", dispatch.url, tokenFile];
     await withStandin(
       dir,
-      [PROJECT, "LWEVAL-7", "architect", ...REPO, "admitted", ...flags],
+      [PROJECT, worldIssueKey(7), "architect", ...REPO, "admitted", ...flags],
       async (standin) => {
         const claim = await register(standin);
         const body = {
           grantId: await grant(standin, claim),
-          issue: "LWEVAL-8",
+          issue: worldIssueKey(8),
           artifactId,
           version: 1,
         };
@@ -259,12 +403,12 @@ test("register_plan answers 500 naming the entry's exit and its stderr's last li
     const bare = freshDir();
     await withStandin(
       bare,
-      [PROJECT, "LWEVAL-7", "architect", ...REPO, "admitted", ...plannedIssue(bare)],
+      [PROJECT, worldIssueKey(7), "architect", ...REPO, "admitted", ...plannedIssue(bare)],
       async (standin) => {
         const claim = await register(standin);
         const body = {
           grantId: await grant(standin, claim),
-          issue: "LWEVAL-8",
+          issue: worldIssueKey(8),
           artifactId,
           version: 1,
         };
@@ -280,15 +424,17 @@ test("register_plan answers 500 naming the entry's exit and its stderr's last li
   }
 });
 
-/** A stand-in with a planted label and a stub Dispatch of one document of LWEVAL-8 (or of the
- *  issue `dispatchOptions` names) at latest version 3, whose version 2 holds one plan task. `body`
- *  gets a call of register_plan for LWEVAL-8 at one version of it, the stand-in, the requests
- *  Dispatch saw, the entry's directory and the document's id. */
+/** A stand-in with a planted label and a stub Dispatch of one document on issue number 8 (or on
+ *  the issue `dispatchOptions` names) at latest version 3, whose version 2 holds one plan task.
+ *  `body` gets a call of register_plan for issue number 8 at one version of it, the stand-in, the
+ *  requests Dispatch saw, the entry's directory and the document's id. */
 async function withPlanCheck(
   dispatchOptions: {
     readonly issue?: string | null;
     readonly documentStatus?: number;
     readonly versionAnswer?: () => Record<string, unknown>;
+    readonly versionHeaders?: Record<string, string>;
+    readonly roles?: string;
   },
   body: (context: {
     readonly registerPlan: (version: number) => Promise<Response>;
@@ -299,31 +445,40 @@ async function withPlanCheck(
   }) => Promise<void>
 ): Promise<void> {
   const dir = freshDir();
+  const { roles, ...stubOptions } = dispatchOptions;
   const { label, entryDir } = plantLabel(dir, OWN_CONTRACT);
   const artifactId = randomUUID();
   const markdown = ":::plan_task{#a}\nThe task.\n:::\n";
   const dispatch = stubDispatch({
     artifactId,
-    issue: "LWEVAL-8",
+    issue: worldIssueKey(8),
     latest: 3,
     version: 2,
     markdown,
     blocks: [{ id: "a", type: "plan_task", from: 0, to: markdown.length - 1, attributes: [] }],
-    ...dispatchOptions,
+    ...stubOptions,
   });
   const tokenFile = path.join(dir, "dispatch-token");
   writeFileSync(tokenFile, `${fixtureSecret("dsp")}\n`, { mode: 0o600 });
-  const flags = [...plannedIssue(dir), "--label", label, "--dispatch", dispatch.url, tokenFile];
+  const flags = [
+    ...plannedIssue(dir),
+    "--label",
+    label,
+    ...(roles === undefined ? [] : ["--roles", roles]),
+    "--dispatch",
+    dispatch.url,
+    tokenFile,
+  ];
   try {
     await withStandin(
       dir,
-      [PROJECT, "LWEVAL-7", "architect", ...REPO, "admitted", ...flags],
+      [PROJECT, worldIssueKey(7), "architect", ...REPO, "admitted", ...flags],
       async (standin) => {
         const claim = await register(standin);
         const registerPlan = async (version: number): Promise<Response> =>
           post(standin, "/legion/v1/plans/register", {
             grantId: await grant(standin, claim),
-            issue: "LWEVAL-8",
+            issue: worldIssueKey(8),
             artifactId,
             version,
           });
@@ -374,7 +529,7 @@ test("register_plan refuses a document on no issue 404 ARTIFACT_NOT_ON_ISSUE, an
     expect(response.status).toBe(404);
     expect(LegionErrorResponse.parse(await response.json())).toMatchObject({
       code: "ARTIFACT_NOT_ON_ISSUE",
-      error: `${artifactId} is not a document of LWEVAL-8`,
+      error: `${artifactId} is not a document of ${worldIssueKey(8)}`,
     });
     expect(existsSync(path.join(entryDir, "request-seen.json"))).toBe(false);
     expect(planStatuses(standin)).toEqual([404]);
@@ -392,7 +547,7 @@ test("register_plan refuses another issue's document 404 ARTIFACT_NOT_ON_ISSUE, 
   const markdown = ":::plan_task{#a}\nThe task.\n:::\n";
   const dispatch = stubDispatch({
     artifactId,
-    issue: "LWEVAL-9",
+    issue: worldIssueKey(9),
     latest: 1,
     version: 1,
     markdown,
@@ -404,16 +559,16 @@ test("register_plan refuses another issue's document 404 ARTIFACT_NOT_ON_ISSUE, 
   writeFileSync(
     issuesFile,
     JSON.stringify([
-      { key: "LWEVAL-8", tree: "LWEVAL-7", phase: null, status: "backlog" },
-      { key: "LWEVAL-9", tree: "LWEVAL-7", phase: null, status: "backlog" },
-      { key: "LWEVAL-30", tree: "LWEVAL-29", phase: null, status: "backlog" },
+      { key: worldIssueKey(8), tree: worldIssueKey(7), phase: null, status: "backlog" },
+      { key: worldIssueKey(9), tree: worldIssueKey(7), phase: null, status: "backlog" },
+      { key: worldIssueKey(30), tree: worldIssueKey(29), phase: null, status: "backlog" },
     ])
   );
   const flags = ["--issues", issuesFile, "--label", label, "--dispatch", dispatch.url, tokenFile];
   try {
     await withStandin(
       dir,
-      [PROJECT, "LWEVAL-7", "architect", ...REPO, "admitted", ...flags],
+      [PROJECT, worldIssueKey(7), "architect", ...REPO, "admitted", ...flags],
       async (standin) => {
         const claim = await register(standin);
         const registerPlan = async (issue: string): Promise<Response> =>
@@ -423,24 +578,24 @@ test("register_plan refuses another issue's document 404 ARTIFACT_NOT_ON_ISSUE, 
             artifactId,
             version: 1,
           });
-        const foreign = await registerPlan("LWEVAL-8");
+        const foreign = await registerPlan(worldIssueKey(8));
         expect(foreign.status).toBe(404);
         expect(LegionErrorResponse.parse(await foreign.json())).toMatchObject({
           code: "ARTIFACT_NOT_ON_ISSUE",
-          error: `${artifactId} is not a document of LWEVAL-8`,
+          error: `${artifactId} is not a document of ${worldIssueKey(8)}`,
         });
         // An issue of another tree, and one the world does not hold.
-        for (const issue of ["LWEVAL-30", "LWEVAL-40"]) {
+        for (const issue of [worldIssueKey(30), worldIssueKey(40)]) {
           const outside = await registerPlan(issue);
           expect(outside.status).toBe(403);
           expect(LegionErrorResponse.parse(await outside.json())).toMatchObject({
             code: "ISSUE_OUTSIDE_TREE",
-            error: `${issue} is outside the architect tree LWEVAL-7`,
+            error: `${issue} is outside the architect tree ${worldIssueKey(7)}`,
           });
         }
         expect(existsSync(path.join(entryDir, "request-seen.json"))).toBe(false);
         // The document's own issue, in the claim's tree, reaches the label's check.
-        expect((await registerPlan("LWEVAL-9")).status).toBe(200);
+        expect((await registerPlan(worldIssueKey(9))).status).toBe(200);
         expect(existsSync(path.join(entryDir, "request-seen.json"))).toBe(true);
         expect(planStatuses(standin)).toEqual([404, 403, 403, 200]);
       }
@@ -479,6 +634,30 @@ test("register_plan answers 502 for a version whose blocks it cannot read, and r
       }
       expect(existsSync(path.join(entryDir, "request-seen.json"))).toBe(false);
       expect(planStatuses(standin)).toEqual([502, 502, 502, 502]);
+    }
+  );
+});
+
+// Catches: a stand-in that reads a stored file's bytes as the version's plan, here a file saved as
+// JSON that spells version 2 with its block under `Content-Disposition: attachment`, and runs the
+// label's check on it, where the label's client refuses such an answer unread and its route answers
+// 409 PLAN_VERSION_STORED_FILE (api/plan.go planAt).
+test("register_plan refuses a version Dispatch serves as a stored file's bytes 409 PLAN_VERSION_STORED_FILE, and runs no entry", async () => {
+  await withPlanCheck(
+    {
+      versionHeaders: {
+        "Content-Disposition": `attachment; filename="plan-v2.md"; filename*=UTF-8''plan-v2.md`,
+      },
+    },
+    async ({ registerPlan, standin, entryDir }) => {
+      writeFileSync(path.join(entryDir, "planted-answer.json"), RAN_ANYWAY);
+      const response = await registerPlan(2);
+      expect(response.status).toBe(409);
+      expect(LegionErrorResponse.parse(await response.json())).toMatchObject({
+        code: "PLAN_VERSION_STORED_FILE",
+      });
+      expect(existsSync(path.join(entryDir, "request-seen.json"))).toBe(false);
+      expect(planStatuses(standin)).toEqual([409]);
     }
   );
 });
@@ -535,5 +714,48 @@ test("register_plan answers 500 for a label answer whose status no response carr
       expect(refusal.error).toContain(`status ${status}`);
     }
     expect(planStatuses(standin)).toEqual([500, 500]);
+  });
+});
+
+// Catches: a B3 owner's register_plan judged against builtin roles only, or a role-context
+// refusal by an older label read as a plan refusal.
+test("register_plan sends the case's deployment roles, and an unknown roles field is a check failure", async () => {
+  const roles = path.join(freshDir(), "roles.json");
+  const deployment: LaunchRole[] = [
+    { name: "security-reviewer", type: "review", promptFile: "/run/roles/security-reviewer.md" },
+  ];
+  writeFileSync(roles, JSON.stringify(deployment));
+  await withPlanCheck({ roles }, async ({ registerPlan, standin, entryDir }) => {
+    writeFileSync(
+      path.join(entryDir, "planted-answer.json"),
+      JSON.stringify({ status: 200, body: '{"taken":true}' })
+    );
+    expect((await registerPlan(2)).status).toBe(200);
+    expect(
+      PlanRequest.parse(JSON.parse(readFileSync(path.join(entryDir, "request-seen.json"), "utf8")))
+        .roles
+    ).toEqual(deployment);
+    rmSync(path.join(entryDir, "planted-answer.json"));
+    writeFileSync(
+      path.join(entryDir, "planted-failure.txt"),
+      'rig_plan_test.go:36: the plan request: json: unknown field "roles"\nFAIL\n'
+    );
+    const refused = await registerPlan(2);
+    expect(refused.status).toBe(500);
+    expect(LegionErrorResponse.parse(await refused.json())).toMatchObject({
+      code: "PLAN_CHECK_FAILED",
+      error: expect.stringContaining('unknown field "roles"'),
+    });
+    expect(planStatuses(standin)).toEqual([200, 500]);
+  });
+  await withPlanCheck({}, async ({ registerPlan, entryDir }) => {
+    writeFileSync(
+      path.join(entryDir, "planted-answer.json"),
+      JSON.stringify({ status: 200, body: '{"taken":true}' })
+    );
+    expect((await registerPlan(2)).status).toBe(200);
+    expect(
+      JSON.parse(readFileSync(path.join(entryDir, "request-seen.json"), "utf8"))
+    ).not.toHaveProperty("roles");
   });
 });

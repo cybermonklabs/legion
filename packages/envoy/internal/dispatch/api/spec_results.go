@@ -2,14 +2,15 @@ package api
 
 // spec_results.go is the route a CI job writes the result of a check of the spec files with,
 // POST /api/v1/projects/{key}/results, and the read beside it (R12 of the spec). The job holds a
-// results token the secrets broker minted for its run (ciphertoken.Caller.ResultsOnly), and this
-// route is the one route that token reaches (routeDecl.ResultsScope). Dispatch takes who wrote the
-// result and what it is for from that token, from GitHub and from the spec files at the run's
-// commit; the body says only what the job observed. The recorder of a result is the run, and no
-// person: the broker's result entry names a person, whom nobody authenticated for this write and
-// who ran no test, so that person stays inside the server. The reads of GitHub the route judges a
-// result by, and the one writer of its row, are package specresults', which every recorder of a
-// result shares. Each result is a new row of spec_check_results, which nothing updates or deletes.
+// results token the secrets broker minted for its run (ciphertoken.Caller.ResultsOnly). It
+// reaches the results write (routeDecl.ResultsScope) and caller-introspection routes. Dispatch
+// takes who wrote the result and what it is for from that token, from GitHub and from the spec
+// files at the run's commit; the body says only what the job observed. The recorder of a result
+// is the run, and no person: the broker's result entry names a person, whom nobody authenticated
+// for this write and who ran no test, so that person stays inside the server. The reads of GitHub
+// the route judges a result by, and the one writer of its row, are package specresults', which
+// every recorder of a result shares. Each result is a new row of spec_check_results, which
+// nothing updates or deletes.
 
 import (
 	"context"
@@ -102,7 +103,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	// its numbers and its workflow's path are read off it, never parsed again here.
 	project := r.PathValue("key")
 	ctx := r.Context()
-	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, s.deps.Renames, project, run.Repository)
+	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, project, run.Repository)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -147,6 +148,8 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// What the job observed is stored with line feeds alone and cut to its bound
+	// (specresults.CutObserved), as Dispatch's read of a CI-results run stores it.
 	row := specresults.Row{
 		Project: project, Check: input.Check, ProcedureDigest: check.Digest, Job: job, Leg: leg,
 		Run: run, Verdict: input.Verdict, Observed: specresults.CutObserved(input.Observed),
@@ -239,8 +242,8 @@ func jobRefusal(err error) error {
 // listSpecCheckResults is GET /api/v1/projects/{key}/results: every stored result of the project
 // at ?commit=, of ?check= alone when it is given, newest first by record number, and every read
 // Dispatch recorded of a CI-results run of the project at that commit, whatever ?check= says
-// (readSpecCheckResults). A results token never reaches it (refuseLimitedToken): it writes
-// results and reads nothing.
+// (readSpecCheckResults). A results token never reaches this read (refuseLimitedToken): it is
+// neither a results write nor a caller-introspection route.
 func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -311,7 +314,7 @@ func (s *server) readSpecCheckRunReadReasons(ctx context.Context, tx pgx.Tx, pro
 		}
 		reason, found := reasons[read.Repository]
 		if !found {
-			projects, err := specresults.DefaultRepositoryProjects(ctx, tx, s.deps.Renames, read.Repository)
+			projects, err := specresults.DefaultRepositoryProjects(ctx, tx, read.Repository)
 			if err != nil {
 				return err
 			}

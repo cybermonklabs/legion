@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	cipherconfig "github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -320,7 +321,7 @@ func startMovedAloneHub(t *testing.T, admission movedAloneAdmission) *movedAlone
 		}
 		return path
 	}
-	services, err := cipherconfig.ParseNATSServices("listener/" + privateRigMachine + "/*=" + movedAloneAccount)
+	services, err := cipherconfig.ParseNATSServices("listener/"+privateRigMachine+"/*="+movedAloneAccount, identityboot.Settings{})
 	if err != nil {
 		t.Fatalf("read the auth service's listener entry: %v", err)
 	}
@@ -542,7 +543,7 @@ func movedAloneDeliveries(t *testing.T, listener *listenerProcess, js natsgo.Jet
 	kept := movedAlonePost(t, listener, "/v1/messages/publish", publishFields(allPublicSender, contracts.RoleTopicPrefix+allPublicUnheldRole, "a role message nobody holds"))
 	requireStatus(t, kept, http.StatusAccepted, "a role message to "+allPublicUnheldRole+", which no session holds")
 	requireStoredOnce(t, stream, before, "the kept copy of a role message nobody holds", eventOf(t, kept), "notifications.envoy.kept.role."+allPublicUnheldRole)
-	requireWakeStoredOnce(t, stream, before, "a role wake", `"kind":"role_message","role":"`+allPublicUnheldRole+`"`, "notifications.legion.wake")
+	requireWakeStoredOnce(t, stream, before, "a role wake", `"kind":"role_message","role":"`+allPublicUnheldRole+`"`, "notifications.legion.wake", "notifications.legion.pub.wake")
 
 	before = stream.lastSeq(t)
 	gone := movedAlonePost(t, listener, "/v1/messages/send", sendFields(allPublicSender, allPublicGone, "a send to a session with no record", ""))

@@ -6,4 +6,6 @@
 -- with nobody in it. The claim records the row id of the newest start executed against it, so a
 -- stop older than that is finished as superseded however late it runs and whatever the retry
 -- timing is. Zero is a claim no start has run for.
+--
+-- It carries no way back.
 alter table claims add column last_start_row bigint not null default 0;

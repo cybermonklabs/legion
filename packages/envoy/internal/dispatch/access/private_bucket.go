@@ -19,12 +19,23 @@ import (
 )
 
 // The bucket envoy_private_projects (privatebucket) holds one key for each closing or
-// private project and the key limited-members, and every listener reads it to hold such a
-// project's messages to the people who see it. Dispatch writes it inside
-// each access write that changes what it holds, before the write's transaction commits, and the
-// write fails when the bucket write fails. Each value is computed from the tables as
+// private project, the key limited-members and the key list (privatebucket.KeyList), and every
+// listener reads it to hold such a project's messages to the people who see it. Dispatch writes it
+// inside each access write that changes what it holds, before the write's transaction commits, and
+// the write fails when the bucket write fails. Each value is computed from the tables as
 // the write's own transaction reads them under bucketLockSQL, never patched from the bucket, so
 // two writes of one key each read the other's commit and the last one holds both.
+//
+// The key list names every key Dispatch holds in the bucket, and a listener answers unknown for a
+// key it names that the listener's copy lacks, and for every project while the bucket's stream has
+// stored a message and the copy holds no valid list: so a purge of the bucket's stream, which leaves
+// no delete marker, never reads as a project made public. Every write of a key writes the list too,
+// from the tables under the same lock. Before a transaction commits the list only adds: it names
+// each key of the committed tables and each key the transaction adds, and still each key the
+// transaction takes out (BucketWrite.left), so a listener reads a key that leaves as unknown until
+// the commit. After the commit the settle deletes that key and then writes the list without it; a
+// transaction that does not commit is settled to the committed tables' list (settling). Either
+// order of a key's write and the list's write fails closed at a listener.
 
 // bucketLockSQL takes, for the rest of the transaction, the one lock every write of the bucket
 // takes: after every other lock its access write takes (the project's owner lock, the Slack channel
@@ -137,8 +148,8 @@ func (b *Bucket) handle(ctx context.Context) (kv privatebucket.Handle, cached bo
 	return kv, false, nil
 }
 
-// onBucket runs do on a handle that creates a missing bucket, even for a delete-only write.
-// A seed client asks for nothing. A handle kept from an earlier
+// A cold all-public writer must recreate a lost bucket too. Seed clients ask for nothing.
+// A handle kept from an earlier
 // open still names a bucket the hub has deleted since, and each call through it then fails as gone
 // (privatebucket.Gone): when do fails so on a kept handle, b drops that handle and runs do once
 // more on a handle opened again, which creates the missing bucket.
@@ -227,7 +238,7 @@ func limitedMembersStand(ctx context.Context, kv privatebucket.Handle) (held []b
 
 // closedProjectKeys is the key of each project of keys that is closing or private as q reads it
 // (ClosedToDeveloperBoxesSQL), sorted; with keys nil, of every such project.
-func closedProjectKeys(ctx context.Context, q Querier, keys []string) ([]string, error) {
+func closedProjectKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
 	var closed []string
 	if err := q.QueryRow(ctx, `
 		select array(select p.key from projects p
@@ -237,6 +248,50 @@ func closedProjectKeys(ctx context.Context, q Querier, keys []string) ([]string,
 		return nil, fmt.Errorf("read the closing and private projects: %w", err)
 	}
 	return closed, nil
+}
+
+// heldKeyList is the key list (privatebucket.KeyList) of what Dispatch holds in the bucket as q
+// reads the tables: the key of each closing or private project, each key of extra, and
+// limited-members where the bucket holds that key or the caller writes it (limitedHeld) or q reads
+// a limited member, whose value the next reconcile writes where the bucket lacks it. extra is what
+// a transaction adds or takes out: the closing key StartClosing writes before closing_since, and
+// each key the transaction took out of the closing or private state, which the list names until
+// the commit. q runs as the owner, as readProjects' does.
+func heldKeyList(ctx context.Context, q store.Queryer, extra []string, limitedHeld bool) (privatebucket.KeyList, error) {
+	closed, err := closedProjectKeys(ctx, q, nil)
+	if err != nil {
+		return privatebucket.KeyList{}, err
+	}
+	if !limitedHeld {
+		if err := q.QueryRow(ctx, `select exists (select 1 from people where member_kind = $1)`,
+			string(model.MemberRestricted)).Scan(&limitedHeld); err != nil {
+			return privatebucket.KeyList{}, fmt.Errorf("read whether any person is a limited member: %w", err)
+		}
+	}
+	keys := append(closed, extra...)
+	if limitedHeld {
+		keys = append(keys, privatebucket.LimitedMembersKey)
+	}
+	return privatebucket.NewKeyList(keys), nil
+}
+
+// putKeyList writes list at the key list's key unless the bucket holds those bytes there already,
+// and answers whether the write may have reached the bucket (privatebucket.Handle.Put):
+// privatebucket.ErrValueTooLarge for a list larger than one message, ErrBucketUnavailable for any
+// other failure.
+func putKeyList(ctx context.Context, kv privatebucket.Handle, list privatebucket.KeyList) (sent bool, err error) {
+	data, err := privatebucket.Encode(list, kv.MaxPayload())
+	if err != nil {
+		return false, err
+	}
+	held, _, err := kv.Get(ctx, privatebucket.KeyListKey)
+	if err != nil {
+		return false, fmt.Errorf("%w: read key %q: %w", ErrBucketUnavailable, privatebucket.KeyListKey, err)
+	}
+	if bytes.Equal(held, data) {
+		return false, nil
+	}
+	return putData(ctx, kv, privatebucket.KeyListKey, data)
 }
 
 // projectPeopleSQL is the people of the project p names who see it, as a text[]: its owner, the
@@ -262,7 +317,7 @@ func projectPeopleSQL(p string) string {
 // project with no private_since is an error. Each value carries the project's stored
 // private_since, so every put of a key writes the time of its first put. q must read every project
 // and person: the caller runs it as the owner (store.AsOwner).
-func readProjects(ctx context.Context, q Querier, keys []string) ([]privatebucket.Project, error) {
+func readProjects(ctx context.Context, q store.Queryer, keys []string) ([]privatebucket.Project, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -294,7 +349,7 @@ func readProjects(ctx context.Context, q Querier, keys []string) ([]privatebucke
 // readLimitedMembers is each limited member with the key of every project the one visibility rule
 // admits for that person (store.PersonSeesProjectSQL), public or private, as q reads it; empty when
 // no person is a limited member. q runs as the owner, as readProjects' does.
-func readLimitedMembers(ctx context.Context, q Querier) (map[string][]string, error) {
+func readLimitedMembers(ctx context.Context, q store.Queryer) (map[string][]string, error) {
 	rows, err := q.Query(ctx, `
 		select person.email, array(select p.key from projects p
 			where coalesce(`+store.PersonSeesProjectSQL("person.email", "person.member_kind", "p")+`, false)
@@ -337,10 +392,12 @@ func lockBucket(ctx context.Context, tx pgx.Tx) error {
 // is never nil; WriteWithBucket makes it, and NoBucket's records nothing.
 type BucketWrite struct {
 	bucket *Bucket
-	// written is each key the transaction wrote that may have reached the bucket.
+	// written is each key the transaction wrote that may have reached the bucket, the key list's
+	// among them.
 	written map[string]struct{}
 	// left is each project the transaction took out of the closing or private state, whose key
-	// the settle deletes once the transaction has committed (settling).
+	// the settle deletes once the transaction has committed (settling), and which every key list
+	// the transaction writes still names.
 	left map[string]struct{}
 }
 
@@ -373,9 +430,12 @@ type bucketChange struct {
 // tables as tx reads them, as the owner (store.AsOwner), so a request's transaction running as
 // dispatch_app under its caller's viewer still reads every project and person. A write that
 // reaches the bucket also reads limited-members and replaces a value there that is no record, and
-// puts no limited-members value the bucket already holds (put). A change that reaches no key reads
-// and writes nothing of the bucket and needs no bus. Every write that reaches the bucket creates
-// it if it does not exist, including a delete-only change. A seed client asks for nothing.
+// puts no limited-members value the bucket already holds (put). Before any of those it writes the
+// key list (heldKeyList) where the bucket holds another: the list of the committed tables and of
+// each key the transaction adds, which still names each key the transaction took out of the closing
+// or private state, of this change and of the transaction's earlier ones (left), since that key's
+// delete waits for the commit. A change that reaches no key reads and writes nothing of the bucket
+// and needs no bus. A write that reaches the bucket creates it even for a delete-only change.
 func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChange) error {
 	if !w.bucket.writes() {
 		return nil
@@ -405,10 +465,23 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 		if err != nil {
 			return err
 		}
+		// The list names what this transaction adds, closing included, and what it takes out.
+		named := append(slices.Collect(maps.Keys(w.left)), keys...)
+		if change.left != "" {
+			named = append(named, change.left)
+		}
 		puts := len(keys) > 0 || limited
 		err = w.bucket.onBucket(ctx, func(kv privatebucket.Handle) error {
 			held, stands, err := limitedMembersStand(ctx, kv)
 			if err != nil {
+				return err
+			}
+			writesLimited := limited || !stands
+			list, err := heldKeyList(ctx, tx, named, writesLimited || held != nil)
+			if err != nil {
+				return err
+			}
+			if err := w.putList(ctx, kv, list); err != nil {
 				return err
 			}
 			for _, project := range projects {
@@ -416,7 +489,7 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 					return err
 				}
 			}
-			if limited || !stands {
+			if writesLimited {
 				members, err := readLimitedMembers(ctx, tx)
 				if err != nil {
 					return err
@@ -435,6 +508,18 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 		}
 		return nil
 	})
+}
+
+// putList writes list, the key list as the transaction leaves it before its commit, unless the
+// bucket holds those bytes already (putKeyList), recording the list's key as written when the write
+// may have reached the bucket, so a transaction that does not commit settles the list to the
+// committed tables' (settling).
+func (w *BucketWrite) putList(ctx context.Context, kv privatebucket.Handle, list privatebucket.KeyList) error {
+	sent, err := putKeyList(ctx, kv, list)
+	if sent {
+		w.written[privatebucket.KeyListKey] = struct{}{}
+	}
+	return err
 }
 
 // put writes value, recording its key as written when the write may have reached the bucket. A
@@ -459,7 +544,8 @@ func (w *BucketWrite) put(ctx context.Context, kv privatebucket.Handle, value pr
 // settling is the keys the settle of w's transaction writes, sorted: after a commit, each project
 // the transaction took out of the closing or private state, whose key it deletes (a delete before
 // the commit would have widened access before the database did); otherwise each key the
-// transaction may have written, which it writes as the committed tables now hold it. None for
+// transaction may have written, which it writes as the committed tables now hold it, the key list
+// among them. The settle writes the committed tables' key list in either case (settle). None for
 // NoBucket.
 func (w *BucketWrite) settling(committed bool) []string {
 	keys := w.written
@@ -534,15 +620,20 @@ func (b *Bucket) settlePending(ctx context.Context) {
 // lock, it writes each of keys as the committed tables hold it: the value of a closing or private
 // project, a delete for any other project, limited-members as the tables name them. It never
 // deletes a key only because a transaction wrote it, so a writer that committed in between keeps
-// its value. A settle creates a missing bucket even when it only deletes keys.
-// A seed client asks for nothing.
+// its value. Last it writes the key list of the committed tables (heldKeyList) where the bucket
+// holds another, after every delete, so a key leaves the list only once its delete is in the
+// bucket, and a transaction that did not commit leaves the list as the committed tables have it.
+// keys may name the key list itself, for a transaction that wrote only the list.
+// A missing bucket is created even for a delete-only settle. Seed clients ask for nothing.
 func (b *Bucket) settle(ctx context.Context, keys []string) error {
 	return pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
 		if err := lockBucket(ctx, tx); err != nil {
 			return err
 		}
 		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-			projects := slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return key == privatebucket.LimitedMembersKey })
+			projects := slices.DeleteFunc(slices.Clone(keys), func(key string) bool {
+				return key == privatebucket.LimitedMembersKey || key == privatebucket.KeyListKey
+			})
 			closed, err := closedProjectKeys(ctx, tx, projects)
 			if err != nil {
 				return err
@@ -572,12 +663,25 @@ func (b *Bucket) settle(ctx context.Context, keys []string) error {
 						}
 					}
 				}
+				// The list names limited-members where the bucket holds it now or the tables name a
+				// limited member.
+				held := limited
 				if limited {
 					if _, err := put(ctx, kv, privatebucket.NewLimitedMembers(members)); err != nil {
 						return err
 					}
+				} else {
+					var err error
+					if _, held, err = kv.Get(ctx, privatebucket.LimitedMembersKey); err != nil {
+						return fmt.Errorf("%w: read key %q: %w", ErrBucketUnavailable, privatebucket.LimitedMembersKey, err)
+					}
 				}
-				return nil
+				list, err := heldKeyList(ctx, tx, nil, held)
+				if err != nil {
+					return err
+				}
+				_, err = putKeyList(ctx, kv, list)
+				return err
 			})
 			return noKeyToDelete(puts, err)
 		})
@@ -630,12 +734,10 @@ func WriteWithBucket(ctx context.Context, begin func(context.Context) (pgx.Tx, e
 	return err
 }
 
-// ReconcilePrivateBucket makes the bucket equal to the tables under the bucket's transaction
-// lock. Every non-seed run creates a missing bucket, including the first all-public run.
-// It writes reconciled last, with the transaction time and the stream generation it scanned,
-// only after every write and stale delete succeeded. An unchanged snapshot still gets a marker.
-// Dispatch runs it once its bus connects and every privatebucket.ReconcileEvery thereafter.
-// An all-public run on a hub that refuses the bucket returns nil. Seed clients ask for nothing.
+// The key list precedes the keys it names so a partially written snapshot cannot widen access.
+// Reconciled follows every successful write and stale delete and binds them to their generation.
+// An unchanged snapshot still gets a marker. Every non-seed run creates a missing bucket,
+// including the first all-public run; an all-public run on a hub that refuses it returns nil.
 func ReconcilePrivateBucket(ctx context.Context, bucket *Bucket) error {
 	if !bucket.writes() {
 		return nil
@@ -698,7 +800,7 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	// With nothing closing, private or limited, only the reconciliation marker remains.
+	// An all-public snapshot keeps the empty key list and the generation's completeness marker.
 	nothing := len(projects) == 0 && len(members) == 0
 	limited := slices.Sorted(maps.Keys(members))
 	unwritten := func(keys []string, err error) error {
@@ -706,8 +808,14 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 		if slices.Contains(keys, privatebucket.LimitedMembersKey) {
 			people = limited
 		}
-		return fmt.Errorf("the reconcile did not write the bucket %s, so a listener reads what it held before for projects %v and limited members %v: %w",
-			privatebucket.Bucket, slices.DeleteFunc(keys, func(key string) bool { return key == privatebucket.LimitedMembersKey }), people, err)
+		list := ""
+		if slices.Contains(keys, privatebucket.KeyListKey) {
+			list = " and the key list it held before"
+		}
+		return fmt.Errorf("the reconcile did not write the bucket %s, so a listener reads what it held before for projects %v and limited members %v%s: %w",
+			privatebucket.Bucket, slices.DeleteFunc(keys, func(key string) bool {
+				return key == privatebucket.LimitedMembersKey || key == privatebucket.KeyListKey
+			}), people, list, err)
 	}
 	want := make([]privatebucket.Value, 0, len(projects)+1)
 	keys := make([]string, 0, len(projects)+1)
@@ -738,7 +846,7 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 	case err != nil && nothing:
 		return err
 	case err != nil:
-		return unwritten(keys, err)
+		return unwritten(append([]string{privatebucket.KeyListKey}, keys...), err)
 	}
 	if _, found := held[privatebucket.LimitedMembersKey]; found && len(members) == 0 && !nothing {
 		// No person is limited, the bucket holds closing or private projects' keys, and the key is
@@ -746,6 +854,11 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 		// limited member no more.
 		want, keys = append(want, privatebucket.NewLimitedMembers(nil)), append(keys, privatebucket.LimitedMembersKey)
 	}
+	// The key list, of every key the reconcile leaves, goes first: a key it adds is named before
+	// the key's put, and one it deletes, which no table holds, answers by its own value until its
+	// delete. The obsolete keys' delete below never takes the list.
+	want = append([]privatebucket.Value{privatebucket.NewKeyList(keys)}, want...)
+	keys = append(keys, privatebucket.KeyListKey)
 	var failed []string
 	var failures []error
 	for _, value := range want {

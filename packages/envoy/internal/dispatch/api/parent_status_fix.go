@@ -28,8 +28,10 @@ import (
 const parentStatusFixLease = "parent-status-fix"
 
 // parentStatusFixWait is how long a boot waits before it reads the fix's record again while
-// another process holds the lease, and parentStatusFixLogEvery is how often it says in its log
-// which lease it waits on.
+// another process holds the lease: a boot that waits costs the database two small reads a second,
+// the record's (parentStatusFixRecorded) and the lease's (duty.LeaseHeld), and answers at most
+// about a second after the record is written. parentStatusFixLogEvery is how often it says in its
+// log which lease it waits on. Both run on the server's poll clock (Deps.PollClock).
 const (
 	parentStatusFixWait     = time.Second
 	parentStatusFixLogEvery = 15 * time.Second
@@ -42,7 +44,7 @@ func parentStatusRuleOn() ParentStatusRule { return ParentStatusRule{on: true} }
 // RunParentStatusFixAtBoot runs R25's fix once per database, before the server takes any write,
 // and answers the rule that the server is built with. deps needs Store, Docs and Events, as
 // RunIssueAskRepair's do, and leases is the lease pool's connection that the boot reserved for the
-// fix.
+// fix. Its wait for another process's fix runs on deps' PollClock.
 //
 // With on false it answers the rule off at once, and reads and writes nothing. With on true it
 // answers the rule on only once the fix's record exists. It reads the record. While another
@@ -57,7 +59,7 @@ func parentStatusRuleOn() ParentStatusRule { return ParentStatusRule{on: true} }
 // the next time and writes only the record. A context that ends answers its error.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
+// statements under it run on the system pool whatever context its caller hands it.
 func RunParentStatusFixAtBoot(ctx context.Context, deps Deps, leases duty.Leases, on bool) (ParentStatusRule, error) {
 	if !on {
 		return ParentStatusRule{}, nil
@@ -71,6 +73,7 @@ func RunParentStatusFixAtBoot(ctx context.Context, deps Deps, leases duty.Leases
 		return ParentStatusRule{}, err
 	}
 	pass := &parentStatusFixPass{server: s}
+	polls := s.pollClock()
 	var logged time.Time
 	for {
 		recorded, err := parentStatusFixRecorded(ctx, pool)
@@ -99,12 +102,12 @@ func RunParentStatusFixAtBoot(ctx context.Context, deps Deps, leases duty.Leases
 			// Another process took the lease between the read and the try, or the try failed and
 			// logged why: wait as for a lease that another process holds.
 		}
-		if now := time.Now(); now.Sub(logged) >= parentStatusFixLogEvery {
+		if now := polls.Now(); now.Sub(logged) >= parentStatusFixLogEvery {
 			slog.Info("dispatch: the boot waits for the parent status fix, which another process runs under its lease", "lease", parentStatusFixLease)
 			logged = now
 		}
-		if !waitFor(ctx, parentStatusFixWait) {
-			return ParentStatusRule{}, ctx.Err()
+		if err := polls.Sleep(ctx, parentStatusFixWait); err != nil {
+			return ParentStatusRule{}, err
 		}
 	}
 }
@@ -267,12 +270,12 @@ func parentStatusFixSteps(issues []ruleIssue) []parentStatusFixStep {
 // locks before any step writes. It reads the plan with plain reads, then, in a transaction
 // of its own that writes nothing, takes the owner locks of every step's issue and of each step's
 // current and new parent in one store.LockOwners call, reads the plan again under them, and checks
-// the whole plan as Dispatch's system actor writes it (refuseIssueWritePlan), with the rule on: a
-// plan that breaks the rule is refused before any step writes. A plan whose issues moved between
-// the two reads, so that it needs a lock the transaction does not hold, starts over with what the
-// second read found, as planStatusChange does, and a plan that moves at every attempt is refused
-// with nothing applied. The transaction rolls back before the first step, and each step takes
-// its own locks in its own transaction.
+// the whole plan (parentStatusConflictOf) as Dispatch's system actor writes it, the server's own
+// work with no viewer, with the rule on: a plan that breaks the rule is refused before any step
+// writes. A plan whose issues moved between the two reads, so that it needs a lock the transaction
+// does not hold, starts over with what the second read found, as planStatusChange does, and a plan
+// that moves at every attempt is refused with nothing applied. The transaction rolls back before
+// the first step, and each step takes its own locks in its own transaction.
 func (s *server) planParentStatusFix(ctx context.Context) ([]parentStatusFixStep, error) {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -332,7 +335,7 @@ func (s *server) planParentStatusFixUnderLocks(ctx context.Context, steps []pare
 		again[index].title, again[index].project = row.title, row.project
 		writes.steps = append(writes.steps, again[index].issueWriteStep)
 	}
-	conflict, err := s.refuseIssueWritePlan(ctx, tx, parentStatusFixWriter(), writes)
+	conflict, err := parentStatusConflictOf(ctx, tx, writes)
 	if err != nil {
 		return nil, false, err
 	}

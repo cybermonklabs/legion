@@ -12,7 +12,9 @@ package api
 // field. Each takes limit and offset beside them, and answers the envelope with its exact total -
 // but the global event log and the caller's dismissed threads, whose total is null (logPage):
 // counting the global log costs about ten times its page for a reader near the oldest event, and
-// counting the dismissed threads is a count of every thread the caller has ever dismissed.
+// counting the dismissed threads is a count of every thread the caller has ever dismissed. An
+// issue's or a document's log answers a null total too to a reader who does not see every
+// project, whose page leaves out events a count of the log's rows would count.
 
 import (
 	"cmp"
@@ -30,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -49,8 +52,8 @@ func listRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // The position fields of this file's logs (R5; a post's corrections read correctionPosition,
-// v2_threads.go): an owner's events by seq, the global log by id, the references by the source_seq
-// of the event that introduced each mention, and the caller's dismissed threads by when each was
+// v2_threads.go): an owner's events by seq, the global log by id, the references by source_seq,
+// each mention's publication position, and the caller's dismissed threads by when each was
 // dismissed, ties broken by the thread's id.
 var (
 	seqPosition       = positionField{Field: "seq", Type: positionInteger}
@@ -64,8 +67,12 @@ var (
 const ownerLogText = "Position: seq, each event's place in its owner's log. after=<seq> keeps the events above it and " +
 	"before=<seq> those below it, both together a window; ids=<id>,<id>... (event ids, at most 50) keeps those events alone. " +
 	"sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before " +
-	"past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total " +
-	"the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no " +
+	"past the last seq answers the newest page. limit 1 to 200 (default 200). For a reader who sees every project, offset " +
+	"skips that many events once and total is the exact count of the events the filters keep. For any other reader, " +
+	"read-time masks can leave events out: limit and offset count the events that reader is answered, additional indexed " +
+	"reads continue in the page's direction until the page holds limit events or its range is exhausted, and total is null; " +
+	"its offset reads through every event before it, so it walks the log more cheaply by after or before. " +
+	"A short page is the last in its range. An after above the log's last seq, or an after or a before that is no " +
 	"integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and " +
 	"seq; more than 50 ids is 400 INVALID_QUERY."
 
@@ -143,7 +150,7 @@ type myThreadsV2Query struct {
 // myThreadsV2 is the body GET /api/v2/me/threads answers: the envelope, its total null under
 // state=dismissed (logPage), with the snapshot every row was read in beside it.
 type myThreadsV2 struct {
-	logPage[model.MyReplyRow]
+	logPage[displaymodel.MyReplyRow]
 	AsOf time.Time `json:"as_of"`
 }
 
@@ -233,7 +240,9 @@ func sqlDirection(sort querySort) string {
 }
 
 // listEventLogV2 answers GET /api/v2/events: one page of the global event log by id, capped at the
-// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total.
+// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total. A reader who does
+// not see every project reads past the events the masks leave out (readVisibleEventPage), and its
+// offset skips events it would be answered.
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -254,15 +263,19 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	if positions.after != nil {
 		after = *positions.after
 	}
-	arguments := []any{after, through}
-	statement := eventSelect + ` where e.id > $1 and e.id <= $2`
+	where, arguments := `e.id > $1 and e.id <= $2`, []any{after, through}
 	if positions.before != nil {
-		arguments = append(arguments, *positions.before)
-		statement += ` and e.id < $3`
+		where, arguments = where+` and e.id < $3`, append(arguments, *positions.before)
 	}
-	arguments = append(arguments, query.Limit, query.Offset)
-	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), s.deps.Store.Pool, s.requestReader(r), statement, arguments...)
+	var events []model.Event
+	if readsAsTheOwner(r.Context()) {
+		arguments = append(arguments, query.Limit, query.Offset)
+		statement := eventSelect + ` where ` + where + fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
+		events, err = s.readEventRows(r.Context(), s.deps.Store.Pool, s.requestReader(r), statement, arguments...)
+	} else {
+		events, err = s.readVisibleEventPage(r.Context(), s.requestReader(r), where, arguments,
+			eventWalk{order: idOrder, descending: order.Descending, limit: query.Limit, skip: query.Offset, largestRead: maxEventReplay})
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -307,8 +320,11 @@ func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (o
 }
 
 // readOwnerEventsV2 reads one page of owner's event log, an issue's or a document's, as read names
-// it and who may see it, and the count of every event its filters keep, the page's total.
-func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner owner, read ownerEventsRead) (page[model.Event], error) {
+// it and who may see it. A reader who sees every project is answered the count of every event the
+// filters keep as the page's total. Any other reader's page is read past the events the masks
+// leave out (readVisibleEventPage), its offset skips events it would be answered, and its total is
+// null: a count of the rows would count the events it is not answered.
+func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner owner, read ownerEventsRead) (logPage[model.Event], error) {
 	var arguments []any
 	argument := func(value any) string {
 		arguments = append(arguments, value)
@@ -321,7 +337,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 	case owner.ArtifactID != nil:
 		conditions = append(conditions, "e.artifact_id = "+argument(*owner.ArtifactID))
 	default:
-		return page[model.Event]{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+		return logPage[model.Event]{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
 	if read.after != nil {
 		conditions = append(conditions, "e.seq > "+argument(*read.after))
@@ -333,17 +349,28 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
 	where := strings.Join(conditions, " and ")
-	var total int
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e where `+where, arguments...).Scan(&total); err != nil {
-		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
+	answer := logPage[model.Event]{Limit: read.page.Limit, Offset: read.page.Offset}
+	var err error
+	if readsAsTheOwner(ctx) {
+		var total int
+		if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e where `+where, arguments...).Scan(&total); err != nil {
+			return logPage[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
+		}
+		answer.Total = &total
+		statement := eventSelect + ` where ` + where + ` order by e.seq ` + sqlDirection(read.sort) +
+			` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
+		answer.Items, err = s.readEventRows(ctx, s.deps.Store.Pool, who, statement, arguments...)
+	} else {
+		answer.Items, err = s.readVisibleEventPage(ctx, who, where, arguments,
+			eventWalk{order: seqOrder, descending: read.sort.Descending, limit: read.page.Limit, skip: read.page.Offset, largestRead: maxEventPage})
 	}
-	statement := eventSelect + ` where ` + where + ` order by e.seq ` + sqlDirection(read.sort) +
-		` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
-	events, err := s.readEventRows(ctx, s.deps.Store.Pool, who, statement, arguments...)
 	if err != nil {
-		return page[model.Event]{}, err
+		return logPage[model.Event]{}, err
 	}
-	return newPage(events, total, read.page), nil
+	if answer.Items == nil {
+		answer.Items = []model.Event{}
+	}
+	return answer, nil
 }
 
 // eventFeedV2Route names the kept answers of GET /api/v2/issues/{key}/events apart from those of
@@ -433,7 +460,7 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -441,7 +468,8 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	var lastSeq int64
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select last_seq from artifacts where id = $1`, artifact.ID).Scan(&lastSeq); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			// Deleted since documentOwnerFromRequest read it: a document nothing holds (R7).
+			// Removed since documentOwnerFromRequest read it, by an earlier build's removal, which
+			// kept no row: a document nothing holds.
 			s.writeHandlerError(w, r, errorf(apicode.ArtifactNotFound, "no document %s", artifact.ID))
 			return
 		}
@@ -589,7 +617,7 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	// The dismissed threads are every thread the caller has ever dismissed, read a page at a time
 	// from a position, so their total is not counted (null), as the global event log's is not;
 	// every other state's is the exact count readMyReplies read.
-	answer := myThreadsV2{logPage: logPage[model.MyReplyRow]{Items: response.Rows, Limit: query.Limit, Offset: query.Offset}, AsOf: response.AsOf}
+	answer := myThreadsV2{logPage: logPage[displaymodel.MyReplyRow]{Items: response.Rows, Limit: query.Limit, Offset: query.Offset}, AsOf: response.AsOf}
 	if query.State != myRepliesStateDismissed {
 		answer.Total = &response.Total
 	}

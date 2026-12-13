@@ -82,17 +82,14 @@ func (r *idleRig) releaseMark(t *testing.T) (kind, role string) {
 // and the task a claim still holds are read back.
 func (r *idleRig) storedClaim(t *testing.T, token claim.Token) supervise.Claim {
 	t.Helper()
-	claims, err := r.st.Claims(context.Background())
+	c, found, err := r.st.ReadClaim(context.Background(), token)
 	if err != nil {
 		t.Fatalf("read the stored claims: %v", err)
 	}
-	for _, c := range claims {
-		if c.Token == token {
-			return c
-		}
+	if !found {
+		t.Fatalf("no stored claim for %s", token)
 	}
-	t.Fatalf("no stored claim for %s", token)
-	return supervise.Claim{}
+	return c
 }
 
 // awaitedWake leaves the issue what an earlier release of its pod left behind: the backstop that
@@ -105,9 +102,9 @@ func (r *idleRig) awaitedWake(t *testing.T) {
 		values ('legion', $1, 'implementer', now() + interval '55 minutes')`, r.issue.Key); err != nil {
 		t.Fatalf("arm the earlier release's backstop: %v", err)
 	}
-	if _, err := r.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at)
-		values (0, 'legion', $1, 'implementer', $2, now())`,
-		r.issue.Key, pods.WakeChecks); err != nil {
+	if _, err := r.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)
+		values (0, 'legion', $1, 'implementer', $3, $2, now())`,
+		r.issue.Key, pods.WakeChecks, string(r.token)); err != nil {
 		t.Fatalf("seed the open resume the earlier release's wake left: %v", err)
 	}
 }

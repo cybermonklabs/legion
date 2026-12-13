@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "githubappjwt",
+    srcs = ["githubappjwt.go"],
+    importpath = "github.com/sjawhar/envoy/internal/githubappjwt",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

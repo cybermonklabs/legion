@@ -44,7 +44,7 @@ func TestThePrivacyReaderNeverWaitsForTheGatedCredentialLog(t *testing.T) {
 	cfg := brokerConfig(server.URL)
 	env := getenvOf(podIdentity(t, broker.url))
 	blocked := &privacyBlockedLog{entered: make(chan struct{}), release: make(chan struct{})}
-	client, _, err := daemonBrokerClient(cfg, env, slog.New(slog.NewJSONHandler(blocked, nil)))
+	client, _, err := daemonBrokerClient(cfg, brokerReason(cfg), env, slog.New(slog.NewJSONHandler(blocked, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

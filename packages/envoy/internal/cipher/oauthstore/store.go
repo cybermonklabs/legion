@@ -106,11 +106,16 @@ const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_
 
 // sweepRefreshDelete deletes those of the candidates $1 that are not redeemable on their own
 // terms (inactive, expired, or past their grace) and whose family (rows sharing request_id) has
-// no redeemable row: active, unexpired, and in its rotation's grace or never rotated.
+// no redeemable row: active, unexpired, and in its rotation's grace or never rotated. Its family
+// check reads 0063's oauth_refresh_tokens_redeemable in one range, the family's active rows never
+// rotated or still in their grace, so it reads those few rows rather than every row the family's
+// rotations left active, and a family's retries, whose ended branches are inactive, add no rows to
+// it. It writes the grace test as that index's expression, which the planner matches only to the
+// same expression, and the test means what `grace_until is null or grace_until >= now()` means.
 const sweepRefreshDelete = `delete from oauth_refresh_tokens t where signature = any($1)
 	and (not t.active or t.expires_at <= now() or t.grace_until < now())
 	and not exists (select 1 from oauth_refresh_tokens r where r.request_id = t.request_id
-		and r.active and r.expires_at > now() and (r.grace_until is null or r.grace_until >= now()))`
+		and coalesce(r.grace_until, 'infinity') >= now() and r.active and r.expires_at > now())`
 
 // sweepCursor is where the refresh sweep's walk over oauth_refresh_tokens stands: the last
 // (expires_at, signature) it examined. Its zero value sorts before every row.
@@ -216,10 +221,16 @@ type Store struct {
 	// nothing.
 	sessionPairs map[string][]string
 
+	// sessionHandovers is the reviewed configuration's declaration for each session name
+	// (SetSessionHandovers), read only by a claim carrying the registrar the exchange proved.
+	// nil declares no handover.
+	sessionHandovers map[string]SessionHandover
+
 	// Reserved maps each session name the configuration fixes to the principal it fixes it for,
-	// so BindSession refuses a pair any name the configuration fixes, even one another principal
-	// still holds as an ordinary claim. oauth.New sets it from the exchange policy the provider is
-	// composed with (exchange.Set.Reservations), the same map the provider's own fixed claim and
+	// so BindSession and BindExchangeSession refuse a pair or a handover any name the configuration
+	// fixes, even one another principal still holds as an ordinary claim. oauth.New sets it from
+	// the exchange policy the provider is composed with (exchange.Set.Reservations), the same map
+	// the provider's own fixed claim and
 	// ReserveSessions read. nil reserves nothing. It must be set before the store serves an
 	// enrollment or a token exchange.
 	Reserved map[string]string
@@ -888,6 +899,16 @@ func (s *Store) DeleteRefreshTokenSession(ctx context.Context, signature string)
 	return nil
 }
 
+// The statements that read a refresh token family by its request_id outside the sweep:
+// RotateRefreshToken's end of an earlier branch, and RevokeRefreshToken's read of the family's
+// credentials and its revoke of the family. 0063's oauth_refresh_tokens_redeemable leads with
+// request_id and holds every row, inactive ones included, so it serves each of them.
+const (
+	refreshFamilyEndOtherBranches = `update oauth_refresh_tokens set active = false where request_id = $1 and signature <> $2 and active`
+	refreshFamilyCredentials      = `select distinct credential_id::text from oauth_refresh_tokens where request_id = $1 and credential_id is not null`
+	refreshFamilyRevoke           = `update oauth_refresh_tokens set active = false where request_id = $1 and active`
+)
+
 // RotateRefreshToken starts the redeemed refresh token's grace (refreshGrace from its first
 // rotation; a retry within it does not extend it) and revokes the request's access tokens. A
 // token redeemed again within its grace (a client retrying a refresh whose answer it lost) ends
@@ -901,7 +922,7 @@ func (s *Store) RotateRefreshToken(ctx context.Context, requestID string, signat
 		return fmt.Errorf("rotate refresh token: %w", err)
 	}
 	if again {
-		if _, err := s.db(ctx).Exec(ctx, `update oauth_refresh_tokens set active = false where request_id = $1 and signature <> $2 and active`, requestID, signature); err != nil {
+		if _, err := s.db(ctx).Exec(ctx, refreshFamilyEndOtherBranches, requestID, signature); err != nil {
 			return fmt.Errorf("end the earlier redemption's branch: %w", err)
 		}
 	}
@@ -933,7 +954,7 @@ func (s *Store) RevokeRefreshToken(ctx context.Context, requestID string) error 
 	if s.Reused == nil {
 		return errors.New("oauthstore: a reused refresh token's credential has no Reused step to end it")
 	}
-	rows, err := state.tx.Query(ctx, `select distinct credential_id::text from oauth_refresh_tokens where request_id = $1 and credential_id is not null`, requestID)
+	rows, err := state.tx.Query(ctx, refreshFamilyCredentials, requestID)
 	if err != nil {
 		return fmt.Errorf("read a reused family's credential: %w", err)
 	}
@@ -946,7 +967,7 @@ func (s *Store) RevokeRefreshToken(ctx context.Context, requestID string) error 
 			return fmt.Errorf("end a reused family's credential: %w", err)
 		}
 	}
-	if _, err := state.tx.Exec(ctx, `update oauth_refresh_tokens set active = false where request_id = $1 and active`, requestID); err != nil {
+	if _, err := state.tx.Exec(ctx, refreshFamilyRevoke, requestID); err != nil {
 		return fmt.Errorf("revoke refresh tokens: %w", err)
 	}
 	return nil

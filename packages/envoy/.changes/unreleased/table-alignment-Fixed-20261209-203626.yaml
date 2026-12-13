@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch keeps a table column with no alignment unaligned when an editor loads it from the
+  shared document, types in a cell, or copies and pastes it. A peer's selection no longer writes
+  an alignment nobody chose or discards the other editor's local Redo. Explicit left, centre
+  and right alignments are unchanged, and no stored document is migrated.
+time: 2026-12-09T20:36:26Z
+custom:
+  Issue: table-alignment

@@ -41,9 +41,8 @@ func isSessionSwitchCommand(body string) bool {
 // session may still set to ask the same (api.createAgentMessageInput.ConnectedOnly). A tab loaded
 // before connected_only existed sends the switch without the field, and a switch stored for a
 // stopped session would change that session's model or thinking level at an unknown later time,
-// long after the person chose it. The spec keeps the switch out of the queued path (its non-goal,
-// dispatch://INFRA-626/spec), and plan D9 and its switch rule table refuse it for a stopped session
-// with nothing stored (dispatch://INFRA-626/artifact/plan-md).
+// long after the person chose it. So a switch stays out of the queued path: a send of one to a
+// stopped session is refused with nothing stored.
 func IsSessionSwitch(message Message, delivery string) bool {
 	return message.IssueKey == nil && message.BroadcastID == nil &&
 		message.Author.Kind == "user" && message.Author.Act == nil &&

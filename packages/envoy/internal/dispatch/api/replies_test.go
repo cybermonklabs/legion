@@ -14,22 +14,23 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func getMyReplies(t *testing.T, handler http.Handler, login, query string) model.MyRepliesResponse {
+func getMyReplies(t *testing.T, handler http.Handler, login, query string) displaymodel.MyRepliesResponse {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies"+query, nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("list my replies%s: status=%d body=%s", query, response.Code, response.Body.String())
 	}
-	return decodeBody[model.MyRepliesResponse](t, response)
+	return decodeBody[displaymodel.MyRepliesResponse](t, response)
 }
 
 // replyRow is the row for threadID, failing the test when the page does not list it.
-func replyRow(t *testing.T, page model.MyRepliesResponse, threadID string) model.MyReplyRow {
+func replyRow(t *testing.T, page displaymodel.MyRepliesResponse, threadID string) displaymodel.MyReplyRow {
 	t.Helper()
 	for _, row := range page.Rows {
 		if row.ThreadID == threadID {
@@ -37,10 +38,10 @@ func replyRow(t *testing.T, page model.MyRepliesResponse, threadID string) model
 		}
 	}
 	t.Fatalf("thread %s is not on the page: %#v", threadID, page.Rows)
-	return model.MyReplyRow{}
+	return displaymodel.MyReplyRow{}
 }
 
-func listsThread(page model.MyRepliesResponse, threadID string) bool {
+func listsThread(page displaymodel.MyRepliesResponse, threadID string) bool {
 	for _, row := range page.Rows {
 		if row.ThreadID == threadID {
 			return true
@@ -320,7 +321,7 @@ func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 	if own.Code != http.StatusOK {
 		t.Fatalf("Alice's own token reading her reply page: status=%d body=%s", own.Code, own.Body.String())
 	}
-	if read := decodeBody[model.MyRepliesResponse](t, own); read.Total != 3 {
+	if read := decodeBody[displaymodel.MyRepliesResponse](t, own); read.Total != 3 {
 		t.Fatalf("Alice's own token read %d threads, want her three", read.Total)
 	}
 }
@@ -551,9 +552,15 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 // appends that event before the answer moves Alice's row (docs/anchor_refresh.go's refreshAnchors,
 // then ask_transitions.go's update asks): the mark takes the issue before Alice's row, so it never
 // holds the row the answer's trigger waits on while waiting for the event lock the answer holds.
+// The answer writes its block's attributes (docs.KeepAskBlockInStep): while another build serves,
+// the ones that build's pages read, its words among them, and on a fleet of one build the ones a
+// version keeps, since an answer writes one version that changes only the server-owned attributes
+// of the ask's block (R3). The test registers a process of each of two builds, whose write holds
+// the most.
 func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) {
 	t.Parallel()
 	handler, database := blockAskHandler(t)
+	registerTwoBuilds(t, database)
 	issue, askID := seedBlockAsk(t, handler, "Block race", "decision", transportAsk, "Which transport?")
 	anchored := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "Say which.", "anchor": map[string]any{"artifact": "spec", "quote": "Which transport"},

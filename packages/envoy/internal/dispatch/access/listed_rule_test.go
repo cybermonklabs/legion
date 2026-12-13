@@ -7,7 +7,7 @@ import (
 
 // TestListedAgreesWithTheReadRule: outside sign-in admits an email exactly when Listed says some
 // project names it directly, by its owner or its access list. The read rule admits a restricted
-// (limited) member by those two arms and by a group its list names (plan D8), which Listed does
+// (limited) member by those two arms and by a group its list names, which Listed does
 // not read. So, for every seeded person read as a restricted member and taken out of every group,
 // Listed is true exactly when the read rule shows them some project: the two direct arms cannot
 // drift apart.

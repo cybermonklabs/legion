@@ -22,7 +22,7 @@
  *    holds its own connections and rooms, or to the remaining process alone while the other is
  *    stopped. The answer is A's, or the first non-2xx of A's and B's.
  *  - A path containing `/_proxy/` is the proxy's own and never forwarded: `GET /_proxy/requests`
- *    lists every HTTP request forwarded (`[{path, method, upstream}]`, path with its query), `GET
+ *    lists every HTTP request forwarded (`[{id, path, method, upstream}]`, path with its query), `GET
  *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
  *    order they opened, `openedAt` in epoch milliseconds, `open` false once either side closed),
  *    `POST /_proxy/stopped/{a|b}` and `POST /_proxy/started/{a|b}` mark a process stopped or
@@ -30,9 +30,12 @@
  *    upgrade that would go to it goes to the other, and logs name the process that answered),
  *    and `POST /_proxy/reset` empties both lists and starts both alternations over at A while
  *    leaving the stopped set as it is.
+ *  - In the local RUM fixture, `POST /api/v2/rum` receives batches from Dispatch itself.
  *  The relay is e2e/http-relay.ts, which e2e/plain-http-proxy.ts shares. A spec reads the two
  *  lists' rows as `ProxiedRequest` and `ProxiedSocket`, imported as types only: importing this
  *  file's values starts the listener. */
+import type { RumEvent } from "@datadog/browser-rum-slim";
+
 import { harnessPorts } from "./harness-ports";
 import {
   apiPinCookie,
@@ -42,6 +45,7 @@ import {
   pagePinCookie,
   processPinCookie,
   processPinHeader,
+  responseAttributionHeader,
 } from "./harness-processes";
 import {
   forwardedHeaders,
@@ -55,6 +59,7 @@ import {
 
 /** One HTTP request the proxy forwarded, as `GET /_proxy/requests` lists it. */
 export interface ProxiedRequest {
+  readonly id: string;
   readonly path: string;
   readonly method: string;
   readonly upstream: DispatchProcess;
@@ -99,6 +104,7 @@ let sockets: ProxiedSocket[] = [];
 let nextSocketId = 1;
 const turns = { http: 0, websocket: 0 };
 const stopped = new Set<DispatchProcess>();
+const captureRum = process.env.DISPATCH_E2E_RUM_FIXTURE === "1";
 
 function takeTurn(kind: keyof typeof turns): DispatchProcess {
   return dispatchProcesses[turns[kind]++ % dispatchProcesses.length] as DispatchProcess;
@@ -179,9 +185,17 @@ async function forward(
 ): Promise<Response> {
   const { name, origin } = upstreams[upstream];
   const url = upstreamUrl(request, origin, false);
-  requests.push({ method: request.method, path: `${url.pathname}${url.search}`, upstream });
+  const id = crypto.randomUUID();
+  requests.push({ id, method: request.method, path: `${url.pathname}${url.search}`, upstream });
   try {
-    return await relayHttp(request, url, headers, body);
+    const response = await relayHttp(request, url, headers, body);
+    const attributed = new Headers(response.headers);
+    attributed.set(responseAttributionHeader, JSON.stringify({ id, origin, process: upstream }));
+    return new Response(response.body, {
+      headers: attributed,
+      status: response.status,
+      statusText: response.statusText,
+    });
   } catch (error) {
     return Response.json(
       {
@@ -256,6 +270,28 @@ function answerOwn(request: Request, path: string): Response {
   return route.answer();
 }
 
+// A status only this receiver returns for the SDK's app-created Inbox view. That status travels
+// back through Dispatch's forward and tells the walk that the beacon arrived, without retaining it.
+async function receiveRum(request: Request): Promise<Response> {
+  if (request.method !== "POST") {
+    return new Response(null, { headers: { Allow: "POST" }, status: 405 });
+  }
+  if (["origin", "sec-fetch-mode", "cookie", "authorization"].some((h) => request.headers.has(h))) {
+    return new Response(null, { status: 403 });
+  }
+  try {
+    const hasInboxView = (await request.text()).split("\n").some((line) => {
+      if (!line) return false;
+      const event = JSON.parse(line) as RumEvent;
+      const view = event?.type === "view" ? event.view : undefined;
+      return view?.name === "/" && typeof view.id === "string";
+    });
+    return new Response(null, { status: hasInboxView ? 202 : 204 });
+  } catch {
+    return new Response(null, { status: 400 });
+  }
+}
+
 const listener = Bun.serve<RoundRobinSocket>({
   hostname: "127.0.0.1",
   // A request the server under test is slow to answer sends nothing while it waits, and Bun's
@@ -265,6 +301,7 @@ const listener = Bun.serve<RoundRobinSocket>({
   async fetch(request, server) {
     const { pathname } = new URL(request.url);
     if (pathname.includes("/_proxy/")) return answerOwn(request, pathname);
+    if (captureRum && pathname === "/api/v2/rum") return receiveRum(request);
     const pin = pinOf(request, pathname);
     if (pin instanceof Response) return pin;
     const websocket = isWebSocketUpgrade(request);

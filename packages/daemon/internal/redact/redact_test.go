@@ -14,10 +14,11 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // planted is the credential every case writes into a URL, so that one search of an output finds
@@ -395,12 +396,8 @@ func TestHostShownPrintsNoHostOfAURLWithCredentials(t *testing.T) {
 // written so prints neither the port as written nor its digits, and the password stays out. The
 // password is made up.
 func TestRequestErrorMasksAPortWrittenWithLeadingZeros(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	_, port, err := net.SplitHostPort(testport.Refused(t))
 	if err != nil {
-		t.Fatal(err)
-	}
-	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
-	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
 	route := "http://op:" + "madeuphead0123" + "@127.0.0.1:00" + port + "/x"

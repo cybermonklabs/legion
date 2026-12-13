@@ -115,9 +115,9 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 			log: quietLogger(), pool: pool, dispatchProject: adoptionProject, records: records, supervisor: sup,
 			handlers: []intake.Handler{engine, admission}, trees: st, tokens: outboxTokens{}, project: "legion",
 			stateDir: t.TempDir(), now: time.Now,
-			provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
+			acts: outboxActs{provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
-			},
+			}},
 		},
 	}
 }
@@ -186,7 +186,7 @@ func (r *adoptionRig) admitClaims(claims ...supervise.Claim) {
 // with its agent's connection.
 func (r *adoptionRig) restoreClaims() {
 	r.t.Helper()
-	claims, err := r.st.Claims(r.ctx)
+	claims, err := r.st.EveryClaimOfProject(r.ctx, "legion")
 	if err != nil {
 		r.t.Fatalf("read the seeded claims: %v", err)
 	}
@@ -214,10 +214,7 @@ func (r *adoptionRig) worker(token claim.Token) *fake.Conn {
 // keyed by its id.
 func (r *adoptionRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	result, err := intake.ApplyFact(r.ctx, r.pool, "test", id, fact, r.engine, r.admission)
-	if err != nil || result.Refusal != nil {
-		r.t.Fatalf("apply %s = %#v, %v", id, result, err)
-	}
+	applyFact(r.t, r.pool, "test", id, fact, r.engine, r.admission)
 }
 
 // run runs every start row the outbox holds past the last one the rig ran, oldest first, as the

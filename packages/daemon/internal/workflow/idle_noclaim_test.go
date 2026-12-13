@@ -363,6 +363,43 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			sandbox: true, kept: true, want: IdleHoldNone,
 		},
 		{
+			// No path of the pod can read its disk: no time ends the decline, so the pod is held
+			// past the retry of a failed read.
+			name: "a decline of a pod no path can read, past the retry of a failed read",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.PodUID = "pod-a"
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a"}
+				return v
+			}(),
+			sandbox: true, want: IdleHoldUnownedWorkspaceNoReader,
+		},
+		{
+			// A kept volume the next pod mounts is not deleted, so no read is owed, as for a failed
+			// read.
+			name: "a kept volume and a decline of a pod no path can read",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.PodUID = "pod-a"
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-30 * time.Minute), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a"}
+				return v
+			}(),
+			sandbox: true, kept: true, want: IdleHoldNone,
+		},
+		{
+			// A person confirmed that the pod's workspace may go: the release is marked, and its
+			// launcher's read finds the confirmation.
+			name: "a decline of a pod no path can read and a confirmation that holds",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.PodUID = "pod-a"
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-30 * time.Minute), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a",
+					Confirmation: pods.ReleaseConfirmation{ID: 1, PodUID: "pod-a"}}
+				return v
+			}(),
+			sandbox: true, want: IdleHoldNone,
+		},
+		{
 			// The ordinary case this rule meets: an earlier idle release suspended the role and
 			// no wake brought it back.
 			name: "a claim an earlier release suspended",
@@ -405,8 +442,8 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			if want := got.Release && !tc.kept; got.Read != want {
 				t.Fatalf("read = %v, want %v: a release reads the disk it deletes, and a kept volume is not deleted", got.Read, want)
 			}
-			if len(got.Roles) != 0 {
-				t.Fatalf("roles = %v, want none: this release suspends no role", got.Roles)
+			if len(got.Roles()) != 0 {
+				t.Fatalf("roles = %v, want none: this release suspends no role", got.Roles())
 			}
 		})
 	}
@@ -526,6 +563,25 @@ func TestTheCloseOfALeftPodReadsTheWorkspaceOfALiveRoleFirst(t *testing.T) {
 			}(),
 			want: IdleHoldUnownedWorkspaceUnread,
 		},
+		{
+			name: "a live role and a standing decline of a pod no path can read",
+			view: func() pods.IdleView {
+				v := leftChild()
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a"}
+				return v
+			}(),
+			want: IdleHoldWorkspaceNoReader,
+		},
+		{
+			name: "no live claim and a decline of a pod no path can read",
+			view: func() pods.IdleView {
+				v := failedImplementer()
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), CheckedAt: idleNow.Add(-2 * pods.DeclineUnreadRetry),
+					Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a"}
+				return v
+			}(),
+			want: IdleHoldUnownedWorkspaceNoReader,
+		},
 		{name: "no live claim and no decline", view: failedImplementer()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -533,8 +589,8 @@ func TestTheCloseOfALeftPodReadsTheWorkspaceOfALiveRoleFirst(t *testing.T) {
 			if got.Hold != tc.want || got.Close != (tc.want == IdleHoldNone) || got.Release {
 				t.Fatalf("decision = %+v, want hold %s and a close only where nothing holds", got, tc.want)
 			}
-			if !slices.Equal(got.Roles, tc.roles) {
-				t.Fatalf("roles = %v, want %v", got.Roles, tc.roles)
+			if !slices.Equal(got.Roles(), tc.roles) {
+				t.Fatalf("roles = %v, want %v", got.Roles(), tc.roles)
 			}
 			// R6: a close with no live role has the pod's launcher read the disk first; one with a
 			// live role reads through that role.
@@ -551,7 +607,7 @@ func TestTheCloseOfALeftPodReadsTheWorkspaceOfALiveRoleFirst(t *testing.T) {
 		v := leftChild()
 		v.WorkspaceCheckQueued, v.Declined = true, standing
 		v.Claims[0].LastTurnStart = turnStart
-		if got := LeftPodCloseAfterCheck(v, turnStart); !got.Close || !slices.Equal(got.Roles, []claim.Role{claim.RoleImplementer}) {
+		if got := LeftPodCloseAfterCheck(v, turnStart); !got.Close || !slices.Equal(got.Roles(), []claim.Role{claim.RoleImplementer}) {
 			t.Fatalf("decision after a clean read = %+v, want the close of the implementer", got)
 		}
 		// A turn that started after the pass, of a claim that is no longer live as much as of a

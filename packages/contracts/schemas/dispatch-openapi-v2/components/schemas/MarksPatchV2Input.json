@@ -1,0 +1,34 @@
+{
+  "properties": {
+    "filter": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/InboxThreadFilters"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/MarkItemV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "set": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/MarkSetV2"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "type": "object"
+}

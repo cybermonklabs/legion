@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -52,6 +53,9 @@ func TestSenderStampNamesTheCurrentRegistration(t *testing.T) {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// The test's own server: its stores create the copied buckets they find missing, as a
+	// fixture's do, since no listener creates one.
+	bustest.Fixture(client.Conn)
 	// Each stamp below reads the role claim view (senderStamp), so the listener's own startup gate
 	// is taken before the freeze (openStampRig).
 	rig := openStampRig(t, client)
@@ -188,7 +192,7 @@ func TestTheSenderStampReadsTheInterestRecordBeforeTheSessionEntry(t *testing.T)
 // that answered writes no line: a cache hit makes no read, a sender neither bucket holds a row of
 // is answered nats.ErrKeyNotFound, and a record this build cannot decode is an answer about the
 // record, which the registry logs on its own line (interestReadAnswered). The rows whose read must
-// not answer end the window before the stamp starts, which bus.Bounded answers as a read the
+// not answer end the window before the stamp starts, which bus.BoundedOn answers as a read the
 // window ended without starting it; the last row's session bucket fails the read instead, the bus
 // failing it rather than the window ending. The first row ends the window too, with both caches
 // holding the sender, so an ended window alone is shown to write no line.

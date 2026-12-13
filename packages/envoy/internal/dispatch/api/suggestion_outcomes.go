@@ -472,7 +472,7 @@ func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *event
 // against all its events.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
+// statements under it run on the system pool whatever context its caller hands it.
 func RunSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}) {
 	runSuggestionOutcomeSweep(store.WithSystemWork(ctx), pool, horizon, wake, suggestionOutcomeSchedule)
 }

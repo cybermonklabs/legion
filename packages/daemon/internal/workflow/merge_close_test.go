@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -489,9 +490,8 @@ func seedMergedRoot(t *testing.T, children ...record.Issue) mergedRootRig {
 // its open tree, and one child of it per entry of children — each seeded with the key, phase,
 // status and hold its entry names — then merges the root's pull request at merge, under an engine
 // whose production checks are role's, and which opens none when role is empty. The slot rows are
-// the ones the admission pass leaves such a tree: the root in merging stands past its review and
-// holds none (record.KeepsSlot), and a child holds one where it has started in a phase that keeps
-// one, which is every phase it is seeded in here but admitted.
+// the ones the admission pass leaves such a tree: the root in merging has no live binding,
+// and a child holds a slot where it has started in a phase that keeps one (record.KeepsSlot).
 func seedMergedRootUnder(t *testing.T, role claim.Role, children ...record.Issue) mergedRootRig {
 	t.Helper()
 	pool := migratedPool(t)
@@ -572,16 +572,42 @@ func seedMergingChild(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
 }
 
-// productionCheck reads issue's production check, nil for none.
+// productionCheck reads the newest check in single-check tests, including after a re-entry.
 func productionCheck(t *testing.T, pool *pgxpool.Pool, issue string) *record.ProductionCheck {
 	t.Helper()
 	var check *record.ProductionCheck
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		check, err = record.NewStore().ProductionCheck(t.Context(), tx, issue)
+		check, err = record.NewStore().NewestProductionCheck(t.Context(), tx, issue)
 		return err
 	})
 	return check
+}
+
+// checkOfEachMerge fails the test unless issue's production checks are one of each of merges, in
+// any order, each naming its pull request's repository, its number and its merge commit, after
+// after. It answers the checks in the order of merges.
+func checkOfEachMerge(t *testing.T, pool *pgxpool.Pool, issue, after string, merges ...record.Merge) []record.ProductionCheck {
+	t.Helper()
+	var checks []record.ProductionCheck
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		checks, err = record.NewStore().ProductionChecksOfIssue(t.Context(), tx, issue)
+		return err
+	})
+	got := make([]record.ProductionCheck, 0, len(merges))
+	for _, merge := range merges {
+		at := slices.IndexFunc(checks, func(check record.ProductionCheck) bool {
+			return check.Repo == merge.Repo && check.Number == merge.Number && check.MergeSHA == merge.SHA
+		})
+		if at < 0 {
+			break
+		}
+		got = append(got, checks[at])
+	}
+	if len(got) != len(merges) || len(checks) != len(merges) {
+		t.Fatalf("after %s the checks of %s = %+v, want one of each merge %+v", after, issue, checks, merges)
+	}
+	return got
 }
 
 // outboxRow is one outbox row of an issue as the tests read it: its id, when it is due and its

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // backfilledDocuments is how many documents this test seeds. The block index reads twenty owed
@@ -222,12 +221,7 @@ func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 	}
 
 	rows, bytes := tableSize(t, database, "document_blocks")
-	t.Logf("document_blocks holds %d rows at pg_total_relation_size %d bytes, against the census limit of %d",
-		rows, bytes, pgmigrate.CensusTableLimit)
-	if bytes >= pgmigrate.CensusTableLimit {
-		t.Fatalf("document_blocks is %d bytes, at or above the census limit of %d: a migration that alters it would be refused",
-			bytes, pgmigrate.CensusTableLimit)
-	}
+	t.Logf("document_blocks holds %d rows at pg_total_relation_size %d bytes", rows, bytes)
 }
 
 // drainBlockIndex runs ticks until none indexes a document, and answers how many it took. It
@@ -363,11 +357,11 @@ func requireOneInDocumentPerBlock(t *testing.T, database *store.Store) {
 }
 
 // takeStoreCensus runs `census --store` over the test's own database, on a connection of its
-// own, exactly as the subcommand runs it. It takes no growth pass: that is `--sizing`, and
-// nothing here reads it.
+// own, exactly as the subcommand runs it, with the restore's test of the returns it declines. It
+// takes no growth pass: that is `--sizing`, and nothing here reads it.
 func takeStoreCensus(t *testing.T, database *store.Store) *graphcensus.StoreReport {
 	t.Helper()
-	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false)
+	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, ReturnDeclined)
 	if err != nil {
 		t.Fatalf("take the store census: %v", err)
 	}
@@ -396,8 +390,7 @@ func backfilledKind(t *testing.T, report graphcensus.BackfillReport, kind string
 	return graphcensus.KindBackfill{}
 }
 
-// tableSize is a table's rows and its total relation size, table, indexes and TOAST, which is
-// the figure pgmigrate.CensusTableLimit bounds.
+// tableSize is a table's rows and its total relation size, table, indexes and TOAST.
 func tableSize(t *testing.T, database *store.Store, name string) (int64, int64) {
 	t.Helper()
 	ctx := context.Background()

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The `legion` tool's rule for ending a child now covers a phase turn. A move out of the workflow
+    that keeps an agent in a phase turn keeps that turn. The daemon sends that turn a notice that
+    its phase work stops.
+time: 2026-12-07T18:31:02Z
+custom:
+    Issue: close-kept-turn

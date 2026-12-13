@@ -67,7 +67,7 @@ func TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode(t *test
 	if want := []string{differs}; !slices.Equal(incomplete, want) {
 		t.Errorf("after the backfill ProjectComplete answers %q, want %q: the unscoped node given its project, the differing one left", incomplete, want)
 	}
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindIssue, "CURE-1")
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindIssue, "CURE-1")
 	if err != nil || !held || node.Project != "CURE" {
 		t.Errorf("after the backfill the node of CURE-1 is %+v (held %t, %v), want it in project CURE", node, held, err)
 	}
@@ -79,12 +79,13 @@ func TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode(t *test
 	}
 }
 
-// A removal of this build takes the document's issue owner lock, states its node gone and deletes
-// the row, and commits. A batch of the backfill that read the row before then takes the same owner
-// lock before it writes (lockObjectOwners), so it waits for the removal, reads under that lock that
-// the document is gone, and writes no node for it: the removal's gone statement stands, and the
-// census names nothing. Here the removal holds the issue's owner lock, with its node stated gone
-// and its row deleted, while the batch is shown queued behind it; then the removal commits.
+// The removal of a release whose removal states the node gone takes the document's issue owner
+// lock, states its node gone and deletes the row, and commits. A batch of the backfill that read
+// the row before then takes the same owner lock before it writes (lockObjectOwners), so it waits
+// for the removal, reads under that lock that the document is gone, and writes no node for it:
+// the removal's gone statement stands, and the census names nothing. Here the removal holds the
+// issue's owner lock, with its node stated gone and its row deleted, while the batch is shown
+// queued behind it; then the removal commits.
 //
 // Its control is the batch's owner lock taken out: the batch then reads the row the removal has not
 // committed yet, waits only on the node, and moves it live after the removal commits, which the
@@ -178,7 +179,7 @@ func TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest(t *testing.T) 
 	if done := reportedKind(t, report, graphstore.KindArtifact); done.Skipped != 1 || done.Nodes != 1 {
 		t.Errorf("the backfill reports %+v for documents, want one node written and one row skipped", done)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "IDEN-1/notes-md"); err != nil || !held || node.State != graphstore.StateLive {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "IDEN-1/notes-md"); err != nil || !held || node.State != graphstore.StateLive {
 		t.Errorf("the issue's document's node is %+v (held %t, %v), want live: one bad row stops nothing else", node, held, err)
 	}
 	incomplete, err := ProjectComplete(ctx, database.Pool)

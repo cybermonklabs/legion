@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -69,8 +72,8 @@ type followedWakeFollower struct {
 // reports the wake (reportFollowedWakes).
 //
 // The negative controls are removals, each of which fails a row: the report of the PRIV message
-// published on the public wake lane (bus.LegionWakeTopic in place of the lane followedWakeLane
-// names) fails private_project and only_followers_that_see_priv; the follower match given the
+// published on the public wake lane instead of the source's private form fails
+// private_project and only_followers_that_see_priv; the follower match given the
 // stored private subject unread (the durable's store.Registry.AnyStopped given private.PRIV.<S> in
 // place of S), after which the durable skips the message and no report is stored at all, fails
 // both too; and followedWakeSees answering true for every follower fails
@@ -206,5 +209,91 @@ func TestAFollowerOfAProjectTheViewCannotTellIsWokenByItsLastValidValue(t *testi
 	want := []string{contracts.PrivateSubject(followedWakePriv, bus.LegionWakeTopic) + " names " + named + " on " + topic}
 	if !slices.Equal(reports, want) {
 		t.Fatalf("followed_topic reports stored while the view cannot tell PRIV = %q, want only %q", reports, want)
+	}
+}
+
+// A private source's topic never crosses into a different daemon project's lane,
+// and a public source never publishes a private daemon project's token publicly.
+func TestFollowedWakeCopiesKeepSourceAndDaemonProjectsSeparate(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                         string
+		sourcePrivate, daemonPrivate bool
+		daemon                       string
+		want                         []string
+		omitted                      bool
+	}{
+		{"private_source_other_daemon", true, true, "other", []string{"private.PRIV.notifications.legion.wake"}, true},
+		{"private_source_same_daemon", true, true, "priv", []string{"private.PRIV.notifications.legion.wake", "private.PRIV.notifications.legion.priv.wake"}, false},
+		{"all_public", false, false, "other", []string{"notifications.legion.wake", "notifications.legion.other.wake"}, false},
+		{"public_source_private_daemon", false, true, "other", []string{"private.OTHER.notifications.legion.wake", "private.OTHER.notifications.legion.other.wake"}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
+			if row.sourcePrivate {
+				rig.putValue(t, rig.projectValue("PRIV", nil, []string{followedWakePerson}))
+			}
+			if row.daemonPrivate {
+				project := strings.ToUpper(row.daemon)
+				rig.putValue(t, rig.projectValue(project, nil, []string{followedWakePerson}))
+			}
+			rig.startView(t)
+			rig.awaitCurrent(t)
+			const follower = "ses_followed_wake_project_boundary"
+			daemon := strings.ToUpper(row.daemon)
+			rig.withLegionAgent(t, legionagents.Entry{
+				SessionID: follower, LegionProject: row.daemon, Issue: daemon + "-1",
+				Role: "tester", RoleToken: "legion-" + row.daemon + "-" + row.daemon + "-1-tester",
+				Title: "A stopped tester", Harness: "omp", StartedAt: "2026-12-07T00:00:00Z",
+			})
+			storeFollowerRecord(t, rig.adminJS, rig.harness, follower, followedWakePerson, "PRIV", daemon)
+			const topic = "notifications.dispatch.issue.PRIV-101.comment"
+			putWakeFollower(t, rig.harness, follower, topic, true)
+			subject := topic
+			if row.sourcePrivate {
+				subject = "private.PRIV." + topic
+			}
+			item := newEnvelope("agent", topic, "a comment the stopped tester follows")
+			ack, err := rig.adminJS.Publish(subject, marshalListenerEnvelope(t, item))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := rig.adminJS.GetMsg(bus.Stream, ack.Sequence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.harness.handler(&natsgo.Msg{Subject: stored.Subject, Data: stored.Data})
+			var subjects []string
+			for _, message := range rig.storedSince(t, ack.Sequence) {
+				var wake followedWakeOnWire
+				if json.Unmarshal([]byte(message.item.Payload), &wake) != nil || wake.Kind != followedKindOnWire || wake.Session != follower {
+					continue
+				}
+				subjects = append(subjects, message.subject)
+				if message.item.Topic != contracts.PublicForm(message.subject) {
+					t.Errorf("stored on %s with envelope topic %s; want its public form", message.subject, message.item.Topic)
+				}
+			}
+			if !slices.Equal(subjects, row.want) {
+				t.Fatalf("followed wake stored on %v; want exactly %v, with no other project copy in any form", subjects, row.want)
+			}
+			diagnostic := rig.harness.logs.Lines("listener followed-topic wake project copy omitted: source and daemon projects differ")
+			if row.omitted {
+				if count := strings.Count(diagnostic, "listener followed-topic wake project copy omitted: source and daemon projects differ"); count != 1 {
+					t.Errorf("omitted project copy logged %d diagnostics; want one: %s", count, diagnostic)
+				}
+				for _, field := range []string{fmt.Sprintf(`"session":%q`, follower), `"source_project":"priv"`, `"daemon_project":"other"`} {
+					if !strings.Contains(diagnostic, field) {
+						t.Errorf("omitted project copy diagnostic lacks %s: %s", field, diagnostic)
+					}
+				}
+				if strings.Contains(diagnostic, topic) || strings.Contains(diagnostic, `"topic"`) {
+					t.Errorf("omitted project copy diagnostic exposes the topic: %s", diagnostic)
+				}
+			} else if diagnostic != "" {
+				t.Errorf("a stored project copy has an omission diagnostic: %s", diagnostic)
+			}
+		})
 	}
 }

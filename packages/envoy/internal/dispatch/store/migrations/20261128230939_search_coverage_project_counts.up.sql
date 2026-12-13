@@ -1,12 +1,11 @@
 -- 20261128230939_search_coverage_project_counts.up.sql — the search coverage counts by project,
--- which GET /api/v1/search/coverage sums under the request's viewer (plan departure 16, INFRA-6168).
+-- which GET /api/v1/search/coverage sums under the request's viewer.
 --
 -- Why it exists. The counts 20261124011834_search_coverage_counts keeps are deployment-wide: one
 -- row per class, with the items of every project in it, private ones included. Under row security
 -- the route runs as dispatch_app under its caller's viewer and answers the items of the projects
 -- that viewer sees, so each count must carry the project of the items it counts, and row security
--- must pass a count only to a viewer of its project. The architect accepted these as new tables
--- (dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284): main's three tables stay
+-- must pass a count only to a viewer of its project. They are new tables: main's three tables stay
 -- as they are, for the release before this one, whose fold writes them on conflict of their own
 -- key (kind, model, matched, dead), which a project in that key would break.
 --
@@ -21,8 +20,9 @@
 --     release's counts loop has filled them once, as main's route did before its first fill.
 --
 -- A class is main's (kind, model, matched, dead). project_key is the project of the item counted,
--- and '' for an item of no project, which passes an open viewer alone (the policy is
--- 20261128230940_row_security_merged_tables's):
+-- and '' for an item of no project, which passes an open viewer alone (the policies are
+-- 20261128230942_row_security_search_coverage_project_deltas's and
+-- 20261128230943_row_security_search_coverage_project_counts's):
 --
 --   - a window row of embeddings: its own project_key, which embeddings_label_project_key fills
 --     with its owner's (20261110064913), '' where that is null (the windows of a conversation's
@@ -73,7 +73,7 @@
 -- these tables, which no process folds, a few for each write statement, until this release runs
 -- again; the release before this one recounts main's tables at its start (search_coverage_filled
 -- holds its row), so its counts are current after its first recount. main's three tables are
--- dropped by a later release (comment 13cf7988 above), not by this one.
+-- dropped by a later release, not by this one.
 --
 -- What it locks. search_coverage_issues, ACCESS EXCLUSIVE for the added column and then its rows
 -- for the update, both first, so the update runs while search_coverage_issue_classes is still
@@ -86,13 +86,8 @@
 -- table, which no other session reaches before the commit, and creating or replacing a function
 -- writes pg_proc and locks no table.
 --
--- The census. Each statement but the update is a catalog-only kind (pgmigrate's
--- catalogOnlyStatements): a set of lock_timeout; create table, with no INHERITS or PARTITION OF;
--- create function in plpgsql, replacing or not; and add column of a text column whose default is
--- a constant, with not null beside it. The update makes the migration one the census sizes, and
--- search_coverage_issues holds one narrow row per issue. Its census answers 0, for the reason
--- 0133's gives: the update fills a column only this release reads, changes no value any reader
--- had, and cannot be named by the census, which runs before the column exists.
+-- search_coverage_issues holds one narrow row per issue. The update fills a column only this
+-- release reads and changes no value any reader had.
 set local lock_timeout = '500ms';
 
 alter table public.search_coverage_issues add column project_key text not null default '';

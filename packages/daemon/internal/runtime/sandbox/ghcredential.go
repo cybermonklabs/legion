@@ -53,7 +53,9 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // refreshGitHubCredentials brings each live pod's slot Secrets to the current render of their
 // GitHub credentials. A valid launch record supplies the role unless the stored claim is
 // newer. Otherwise the slot uses the stored claim's role, or its own name if there is no
-// stored holder (slotAppRole). A slot whose role names no App keeps its last credential.
+// stored holder (slotAppRole). A slot whose role names no App on the issue its Secret records
+// (appauth.RoleApps.Of: a role that neither Legion, the deployment nor that issue's plan
+// defines) keeps its last credential.
 // The kubelet rewrites the gh files each container projects (GHConfigDir) once its Secret changes.
 // The walk covers Pending and Running pods of this project that are not being deleted. It skips
 // repository cache pods (refreshCacheTokens) and Secrets another Sandbox owns.
@@ -140,17 +142,33 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		cacheReads[cache] = token
 		return token
 	}
-	holders, holdersErr := r.slotHolders(ctx)
+	// The slot holders are read for the issues of the issue pods this tick refreshes alone, each
+	// pod's exact key from its workspace-init (provisionedIssue): the controller's pod refreshes its
+	// one configured role, which needs no stored holder. The pods are listed once, for that read and
+	// for the walk that refreshes them.
+	pods := r.pods.GetStore().List()
+	var issues []string
+	for _, obj := range pods {
+		pod := obj.(*corev1.Pod)
+		if !refreshable(pod) {
+			continue
+		}
+		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+			issues = append(issues, issue)
+		}
+	}
+	slices.Sort(issues)
+	holders, holdersErr := r.slotHolders(ctx, slices.Compact(issues))
 	if holdersErr != nil {
 		r.log.Warn("sandbox runtime: github credential refresh cannot read the stored claims; issue pods keep their tokens until the next tick", "err", holdersErr)
 	}
-	for _, obj := range r.pods.GetStore().List() {
+	for _, obj := range pods {
 		pod := obj.(*corev1.Pod)
-		kind, err := podKindOf(pod.Labels)
-		if err != nil {
+		if !refreshable(pod) {
 			continue
 		}
-		if phase := pod.Status.Phase; (phase != corev1.PodPending && phase != corev1.PodRunning) || pod.DeletionTimestamp != nil {
+		kind, err := podKindOf(pod.Labels)
+		if err != nil {
 			continue
 		}
 		owner := metav1.GetControllerOf(pod)
@@ -183,6 +201,13 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			return readCacheToken(repo, cache, bootToken)
 		})
 	}
+}
+
+// refreshable is whether the GitHub credential refresh walks pod: it is Pending or Running, and
+// not being deleted.
+func refreshable(pod *corev1.Pod) bool {
+	phase := pod.Status.Phase
+	return (phase == corev1.PodPending || phase == corev1.PodRunning) && pod.DeletionTimestamp == nil
 }
 
 // refreshProvisioningToken updates the provisioning Secret of pod, owned by the Sandbox with uid,
@@ -253,6 +278,12 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 // It chooses the role again on each Secret read so a conflict cannot hide a launch record.
 // It cannot update the Secret during a launch or if a launch overtakes its read: even a launch
 // using the same App can wait for a different token from the one this tick's bundle holds.
+// The role's App is read on the issue the Secret records (annotationIssue), whose plan can define
+// the role: the slot of an agent named for a role of that plan (`coder`) holds the App of its
+// type there. A role that neither Legion, the deployment nor that issue's plan defines
+// (appauth.ErrRoleNotDefined) is written nothing and logs nothing, so its lease expires without
+// another mint; a read of the plan that fails is logged, and the slot keeps its last tokens until
+// the next tick.
 func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, holders map[slotKey]slotHolder, repo ghrepo.Repository, bundles *appauth.Bundles) {
 	key := slotKey{sandbox: pod.Name, slot: slot}
 	r.launchedMu.Lock()
@@ -283,9 +314,19 @@ var (
 	errSlotLaunching  = errors.New("a launch into the slot is in flight or overtook the refresh")
 )
 
-func (r *Runtime) namesApp(role claim.Role) bool {
-	_, err := appauth.AppRoleFor(role, r.deploymentApps)
-	return err == nil
+// namesApp is whether role acts as an App for a claim of issue (appauth.RoleApps.Of over the
+// runtime's roleApps, the reader the daemon's bundle source reads too): each of Legion's roles,
+// each role the deployment defines, and each role the plan in force of issue defines, as the App
+// of its type there, and no role that none of them defines (appauth.ErrRoleNotDefined). A role
+// of a plan is its issue's alone, so two issues can define one name, and an issue whose plan does
+// not define it gives it no App. A read of the plan that fails is the error, and no answer that
+// the role names none.
+func (r *Runtime) namesApp(ctx context.Context, issue string, role claim.Role) (bool, error) {
+	_, err := r.roleApps.Of(ctx, issue, role)
+	if errors.Is(err, appauth.ErrRoleNotDefined) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 type slotFence struct {
@@ -406,7 +447,9 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 
 // writeSlotCredential updates the slot's projected gh files and, for a launch, its role record
 // in one Secret update. It keeps the launcher token and any keys the fixed projection still
-// names. A conflict retries once, deciding the role and render again on the fresh Secret.
+// names. A conflict retries once, deciding the role and render again on the fresh Secret. The
+// bundle is asked for on the issue the Secret records (annotationIssue), whose plan can define the
+// role and then decides its App (appauth.RoleApps.Of).
 //
 // A workflow role's credential is rendered for that repository, and not for the Secret's
 // recorded default, which names an owner and so could never name a repository: the repository
@@ -469,7 +512,10 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 // creation, and the kubelet rewrites that file in place when the Secret changes, so a pair
 // configured after the pod started reaches the wrappers in it without the pod being replaced.
 // What a pod created before the file existed lacks is the projection item itself, which no
-// Update can add and the drift check replaces the pod for (movedGhDirs).
+// Update can add and the drift check replaces the pod for (movedGhDirs). The deployment's trusted
+// list (PrepushRepositoriesKey, ghconfig.PrepushRepositoriesFile) is rewritten the same way where
+// it differs, so a daemon restarted under another list reaches every kept pod that projects it;
+// a pod that projects none reads none until its next pod, and no drift replaces it for that.
 //
 // bundles is the tick's memo for a refresh and r.newGitHubBundles() for a launch. Slots of one
 // App and repository share a bundle within that memo. The controller's bundle is fetched by
@@ -505,7 +551,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		if launcher == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, owner)
 		} else {
-			bundle, err = bundles.Bundle(minting, role, repo)
+			bundle, err = bundles.Bundle(minting, secret.Annotations[annotationIssue], role, repo)
 		}
 		cancel()
 		if err != nil {
@@ -532,6 +578,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		pairs := ghconfig.RenderPairs(bundle.Pairs)
 		stalePairs := string(secret.Data[GitHubPairsKey]) != pairs
+		stalePrepush := string(secret.Data[PrepushRepositoriesKey]) != r.prepushRepositories
 		// A record of the same role stays with the generation that took it. For a later
 		// generation, the refresher then falls back to the stored role, which is the same.
 		record := false
@@ -539,7 +586,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			_, was, ok := readLaunched(secret.Annotations[launchedRoleAnnotation])
 			record = !ok || was != write.launched.role
 		}
-		if len(changed) == 0 && !stalePairs && !record {
+		if len(changed) == 0 && !stalePairs && !stalePrepush && !record {
 			return wrote, role, nil
 		}
 		for _, dir := range changed {
@@ -547,6 +594,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			secret.Data[GitHubHostsKey(dir)], secret.Data[GitHubConfigKey(dir)] = []byte(rendered.Hosts), []byte(rendered.Config)
 		}
 		secret.Data[GitHubPairsKey] = []byte(pairs)
+		secret.Data[PrepushRepositoriesKey] = []byte(r.prepushRepositories)
 		if record {
 			if secret.Annotations == nil {
 				secret.Annotations = map[string]string{}
@@ -558,13 +606,13 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			return err
 		})
 		if err == nil {
-			if len(changed) > 0 || stalePairs {
+			if len(changed) > 0 || stalePairs || stalePrepush {
 				message := "sandbox runtime: github credential refreshed"
 				if write.launched != nil {
 					message = "sandbox runtime: a launch wrote its slot's github credential"
 				}
 				r.log.Info("sandbox runtime: github credential written", "log_message", message, "sandbox", pod.Name, "slot", slot, "role", role, "app", written.App,
-					"expiresAt", written.ExpiresAt, "dirs", changed, "renames", stalePairs)
+					"expiresAt", written.ExpiresAt, "dirs", changed, "renames", stalePairs, "prepushRepositories", stalePrepush)
 			}
 			return wrote, role, nil
 		}
@@ -619,9 +667,14 @@ type slotHolder struct {
 	generation uint64
 }
 
-// slotHolders reads the stored claims once and indexes them by Sandbox name and slot.
-func (r *Runtime) slotHolders(ctx context.Context) (map[slotKey]slotHolder, error) {
-	claims, err := r.store.Claims(ctx)
+// slotHolders reads the stored claims of issues once, in any state (a retired holder's stored role
+// and generation still decide its slot's credential), and indexes them by Sandbox name and slot.
+// No issue named reads nothing.
+func (r *Runtime) slotHolders(ctx context.Context, issues []string) (map[slotKey]slotHolder, error) {
+	if len(issues) == 0 {
+		return map[slotKey]slotHolder{}, nil
+	}
+	claims, err := r.store.IssuesClaims(ctx, r.project, issues)
 	if err != nil {
 		return nil, err
 	}

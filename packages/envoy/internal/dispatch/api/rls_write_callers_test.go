@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -241,7 +242,7 @@ func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller(t *testing.
 						sweep.stand = who
 					}
 					request := row.write.setup(t, sweep, who)
-					sent := tourRequest{Path: request.path, Query: request.query, As: tourPerson(caller.login)}
+					sent := tourRequest{Path: request.path, Query: request.query, Header: request.header, As: tourPerson(caller.login)}
 					switch {
 					case caller.login != "":
 						sent.Body = request.withoutActor(t)
@@ -329,7 +330,7 @@ func (s *actorSweep) asCaller(who, method, target string) *http.Request {
 // request), whose record names no project as the full search's does: this test is about the
 // caller's own record, and a full search's time on a database this size has a case of its own
 // (TestAFullMembersSearchAnswersWithinItsBoundWhileAProjectIsPrivate).
-func (s *actorSweep) ownSearch(t *testing.T, who string) (string, []model.SearchResult) {
+func (s *actorSweep) ownSearch(t *testing.T, who string) (string, []displaymodel.SearchResult) {
 	t.Helper()
 	word := "quill" + strings.Map(func(digit rune) rune { return 'a' + digit - '0' }, strconv.Itoa(s.next()))
 	for _, topic := range []string{"harbour wall", "lamp oil"} {
@@ -421,18 +422,16 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	}
 	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
-	// The documents: a removal, a rename, a subscriber's end, a rebuild, and a decision kept, each
-	// a person's write, which the shared token is refused.
-	both(http.MethodDelete, "/artifacts/{id}", personScope(fromTour("DELETE /api/v2/artifacts/{id}")))
-	both(http.MethodPatch, "/artifacts/{id}", personScope(fromTour("PATCH /api/v2/artifacts/{id}")))
-	both(http.MethodDelete, "/artifacts/{id}/subscribers/{session_id}", personScope(fromTour("DELETE /api/v2/artifacts/{id}/subscribers/{session_id}")))
-	both(http.MethodDelete, "/issues/{key}/subscribers/{session_id}", personScope(fromTour("DELETE /api/v2/issues/{key}/subscribers/{session_id}")))
+	// A rebuild and a decision kept need a person scope. Delete and restore instead record
+	// the admitted session as well as a person, so sessionActorWrites drives both credentials.
 	v1(http.MethodPost, "/artifacts/{id}/rebuild", personScope(fromTour("POST /api/v2/artifacts/{id}/rebuilds")))
 	v2(http.MethodPost, "/artifacts/{id}/rebuilds", personScope(fromTour("POST /api/v2/artifacts/{id}/rebuilds")))
 	v2(http.MethodPut, "/issues/{key}/decisions/{block_id}/state", personScope(fromTour("PUT /api/v2/issues/{key}/decisions/{block_id}/state")))
 	v1(http.MethodPost, "/artifacts/{id}/blocks/{block_id}/keep", personScope(onSetup(func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
 		issue := sweep.issue(t)
-		document := sweep.issueDocument(t, issue.Key, "decisions.md", "## Keep the sweep short\n\nThe sweep reads one decision and keeps it.\n")
+		// A decision is a `decision` block of a document, never a decisions.md heading, which an
+		// upload is refused (409 DECISIONS_ARE_NODES).
+		document := sweep.issueDocument(t, issue.Key, "choices.md", ":::decision{#keep-the-sweep-short}\nThe sweep reads one decision and keeps it.\n:::\n")
 		read := dispatchRequest(t, sweep.handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read the decisions of %s: %d %s", issue.Key, read.Code, read.Body.String())
@@ -444,17 +443,15 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 		return actorRequest{path: map[string]string{"id": document.ID, "block_id": decisions[0].BlockID},
 			body: map[string]any{"text_sha256": decisions[0].TextSHA256}}
 	})))
-	// A thread the caller reopens once alice resolved it, and an ask handed to alice.
-	v1(http.MethodPost, "/comments/{id}/reopen", personScope(onSetup(func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
-		comment := sweep.routeTour.comment(t, sweep.issue(t))
-		if resolved := dispatchRequest(t, sweep.handler, http.MethodPost, "/api/v1/comments/"+comment+"/resolve", map[string]any{}, "alice"); resolved.Code != http.StatusOK {
-			t.Fatalf("resolve alice's thread %s: %d %s", comment, resolved.Code, resolved.Body.String())
-		}
-		return actorRequest{path: map[string]string{"id": comment}}
-	})))
+	// An ask handed to alice. A thread's reopen records the session that makes it, so the session
+	// sweep's table writes it (sessionActorWrites).
 	v1(http.MethodPut, "/asks/{id}/asked-of", personScope(onSetup(func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
 		return actorRequest{path: map[string]string{"id": sweep.aliceAsk(t, sweep.issue(t))}, body: map[string]any{"asked_of": "alice"}}
 	})))
+	// Rewrite and Define use the tour's model-backed ask fixtures; the shared token lacks their
+	// person scope, while either person caller makes the real write.
+	both(http.MethodPost, "/asks/{id}/rewrites", personScope(fromTour("POST /api/v2/asks/{id}/rewrites")))
+	both(http.MethodPost, "/definitions", personScope(fromTour("POST /api/v2/definitions")))
 
 	// The caller's own tokens, marks, reads, snoozes and Inbox, and its own conversation's
 	// message, stop and broadcast.
@@ -495,6 +492,32 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	v1(http.MethodPost, "/me/inbox/read", personScope(onSetup(func(*testing.T, *actorSweep, string) actorRequest {
 		return actorRequest{body: map[string]any{"read_through": now()}}
 	})))
+	typedInbox := func(mark string) sessionActorWrite {
+		write := onSetup(func(t *testing.T, sweep *actorSweep, who string) actorRequest {
+			issue := sweep.issue(t)
+			thread := sweep.comment(t, issue, who)
+			ownDismissComment(t, sweep.handler, "/api/v1/issues/"+issue.Key+"/comments",
+				map[string]any{"body": "The caller has not read this reply.", "reply_to": thread}, "alice")
+			return actorRequest{body: map[string]any{"type": []string{"comment"}, "issue": issue.Key, mark: now()}}
+		})
+		write.stored = func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+			if sweep.caller.login == "" {
+				return
+			}
+			var changed int
+			if mark == "read_through" {
+				changed = markedBy(t, sent.response)
+			} else {
+				changed = dismissedBy(t, sent.response)
+			}
+			if changed != 1 {
+				t.Errorf("the typed Inbox write changed %d threads, want the caller's one unread comment thread", changed)
+			}
+		}
+		return personScope(write)
+	}
+	v1(http.MethodPost, "/me/inbox/dismiss-by-type", typedInbox("dismiss_through"))
+	v1(http.MethodPost, "/me/inbox/read-by-type", typedInbox("read_through"))
 	both(http.MethodPost, "/agents/{session_id}/messages", personScope(fromTour("POST /api/v2/agents/{session_id}/messages")))
 	// The stop of a turn of the session the tour stops, whose stop the tour's agent stream answers
 	// nothing_to_stop, tied to the phase's project as the message's recipient is to both, so each
@@ -540,7 +563,8 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	v2(http.MethodPost, "/markdown-file-round-trips", fromTour("POST /api/v2/markdown-file-round-trips"))
 
 	// The projects: an architecture sync, one source's and every source's, a search for an
-	// issue's related work, a CI job's results, and the settings of a project of its own.
+	// issue's related work, a delivery rank decision, a CI job's results, and the settings of a
+	// project of its own.
 	sync := fromTour("POST /api/v2/projects/{key}/architecture-syncs")
 	v2(http.MethodPost, "/projects/{key}/architecture-syncs", sync)
 	v1(http.MethodPost, "/projects/{key}/architecture-sources/sync", sync)
@@ -558,6 +582,15 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	v2(http.MethodPost, "/projects/{key}/related-searches", fromTour("POST /api/v2/projects/{key}/related-searches"))
 	v1(http.MethodPost, "/projects/{key}/related", onSetup(func(_ *testing.T, sweep *actorSweep, _ string) actorRequest {
 		return actorRequest{path: map[string]string{"key": sweep.project}, body: map[string]any{"title": "Astrolabe calibration", "keywords_only": true}}
+	}))
+	// A rank decision of two issues of the phase's project, one returned holding its slot and one
+	// starting that waits for one, as the route tour's step reads it: a read of the line that names
+	// nothing of its caller's own.
+	both(http.MethodPost, "/projects/{key}/delivery-rank", onSetup(func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+		returned, starting := sweep.issue(t).Key, sweep.issue(t).Key
+		return actorRequest{path: map[string]string{"key": sweep.project}, body: map[string]any{
+			"returned": []string{returned}, "starting": []string{starting}, "holding": []string{returned}, "waiting": []string{starting},
+		}}
 	}))
 	// Only a CI job's results token writes a spec check's result (spec_results_test.go).
 	results := onNewProject(func() map[string]any {
@@ -713,7 +746,7 @@ func callerRefusals() map[string]map[string]callerRefusal {
 		"PUT /api/v1/issues/{key}/steps/{id}/experiment", "PUT /api/v2/issues/{key}/steps/{id}/experiment",
 		"PUT /api/v1/issues/{key}/steps/{id}/commit-set", "PUT /api/v2/issues/{key}/steps/{id}/commit-set")
 	refuse(person, http.StatusForbidden, "only the project's Legion daemon names an issue's role holders: the route refuses a person 403 ROLE_HOLDER_FORBIDDEN",
-		"PUT /api/v1/issues/{key}/role-holders", "PUT /api/v2/issues/{key}/role-holder-set")
+		"PUT /api/v1/issues/{key}/role-holders", "PUT /api/v2/issues/{key}/role-holder-set", "PUT /api/v2/issues/{key}/role-holder-session-set")
 	refuse(person, http.StatusForbidden, resultsOnlyWhy, "POST /api/v1/projects/{key}/results")
 	refuse(person, http.StatusForbidden, "only a deployment administrator can manage members: requireAdmin refuses callers outside the admin list 403 ADMIN_REQUIRED",
 		"PUT /api/v1/members/{email}", "PUT /api/v2/members/{email}")

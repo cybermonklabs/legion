@@ -8,4 +8,8 @@
 -- The ALTER holds the table's ACCESS EXCLUSIVE lock for the catalog write alone, with the
 -- migration runner's lock timeout bounding the wait. The previous release does not read
 -- or write this column. The identifier is the UTC moment this migration was written.
+-- The smallest whole second at which one attempt at this lock was granted in at least 90% of the
+-- times of each sample of the production database's locks (96.4% and 93.9%); the lock test's
+-- heldTableWaits gives the samples and their waits.
+set local lock_timeout = '16s';
 alter table projects add column closing_seen_at timestamptz;

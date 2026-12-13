@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The issue detail carries the open asks themselves, not a count: agents read them from here
@@ -751,7 +751,7 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 	}
 
 	var planJSON []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+listIssuesQuery, "", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "").Scan(&planJSON); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) "+listingTextsV1.walk.unpaged, "", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "").Scan(&planJSON); err != nil {
 		t.Fatalf("explain list query: %v", err)
 	}
 
@@ -773,7 +773,7 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 // switches the underlying prepared statement from a per-execution custom plan (built for that
 // call's actual bound values) to a cached generic plan, which it automatically considers
 // starting on a statement's 6th execution. The open list picks the issue's asks by their node's
-// state (askNodeStateOf, R3), which no index of asks holds, so it reaches them through the
+// state (asks.NodeStateOf, R3), which no index of asks holds, so it reaches them through the
 // issue's own index, asks_issue_key (20261101182426), keyed on the issue the statement binds,
 // and filters each by its node: the partial index asks_open (0001) is keyed on the row's state,
 // which this read no longer tests. The test's name is from when it read asks_open; what it holds
@@ -1082,7 +1082,7 @@ func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	logs := &bytes.Buffer{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -1300,7 +1300,7 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the other issue's link: %v", err)
 	}
-	t.Cleanup(func() { _ = other.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
 	if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, raced); err != nil {
 		t.Fatalf("link %s to %s uncommitted: %v", raced, first.Key, err)
 	}

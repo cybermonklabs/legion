@@ -1,6 +1,6 @@
 package api
 
-// rls_world_test.go is the fixture the row-security tests of plan.md (INFRA-6168) share: a test
+// rls_world_test.go is the fixture the row-security tests share: a test
 // server built as production builds it, the request store and the system store from testDeps,
 // and a world of people, projects and content in which some projects are private, some people
 // are limited members, and every kind of object exists on each side of a project's visibility.
@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -47,7 +48,7 @@ const (
 	// rlsListed is a limited member rlsVeil's and rlsList's access lists name directly.
 	rlsListed = "liam"
 	// rlsUnlisted is a limited member no access list names, directly or through a group: he sees
-	// no project at all, a public one included (the architect's ruling on departure 6).
+	// no project at all, a public one included.
 	rlsUnlisted = "una"
 	// rlsGroup is the access group rlsHush's list names.
 	rlsGroup = "crew"
@@ -76,7 +77,7 @@ var rlsWord = map[string]string{rlsOpen: "pangolin", rlsHush: "quokka", rlsVeil:
 const rlsCommonWord = "lantern"
 
 // rlsPriorityName is the name of the priority seeded beside each project's content: a word no
-// project's content holds, since a priority belongs to no project (plan D4) and every open viewer
+// project's content holds, since a priority belongs to no project and every open viewer
 // reads it and its events whichever project's issue advances it.
 var rlsPriorityName = map[string]string{rlsOpen: "heron", rlsHush: "ibis", rlsVeil: "egret", rlsList: "stork"}
 
@@ -218,7 +219,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	}
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Request: input.Store, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond, Identity: headerIdentity(database)})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
@@ -252,11 +253,14 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	deps.LiveSocketClock = config.liveSocketClock
 	mux := newRecordingMux()
 	served := register(mux, t.Context(), deps)
+	// rls_held_validators_test.go and rls_reads_writes_search_test.go read an issue's references on
+	// this server, so it takes the test servers' bound too.
+	served.referencesBound = testReferencesClosureBound
 	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
 	// background work and its document service's; the registration counts its read workers too,
 	// which awaitWork waits for.
 	registerQuietServer(t, database, served, documents)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return &rlsServer{handler: mux, served: served, deps: deps, mux: mux, database: database}
 }
 
@@ -353,11 +357,11 @@ func (s *rlsServer) awaitWork(t *testing.T) {
 		if mark := s.served.bootMark; mark != nil {
 			<-mark
 		}
-		s.served.readWorkers.wait()
+		s.served.readWorkers.Wait()
 		for _, project := range projects {
 			<-s.served.termStats.DoChan(project, func() (any, error) { return nil, nil })
 		}
-		s.served.detached.wait()
+		s.served.detached.Wait()
 	}()
 	testwait.Receive(t, "the server's background work to end", idle)
 }
@@ -387,7 +391,7 @@ type rlsWorld struct {
 
 // seedRLSPeople records the world's people with their member kinds and the group rlsGroup with
 // rlsGrouped in it, written straight to the tables (a group's write takes a limited member too,
-// access.PutGroup, since INFRA-6168's work step 4).
+// access.PutGroup).
 func seedRLSPeople(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -559,7 +563,7 @@ func (w *rlsWorld) presenting(t *testing.T, token, method, target string, body a
 }
 
 // personalToken mints a personal token of owner's holding the person scope, with projects as its
-// list (agent_tokens.projects, which only INFRA-6170 will let a person write).
+// list (agent_tokens.projects), written straight to the table.
 func (w *rlsWorld) personalToken(t *testing.T, owner string, projects ...string) string {
 	t.Helper()
 	token := personalTokenOwnedBy(t, w.database, owner, model.ScopePerson)

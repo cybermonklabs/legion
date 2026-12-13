@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -76,7 +77,7 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 		WriteJSON(w, http.StatusOK, map[string]any{"project": project, "live_tokens": count, "last_expires_at": last, "counted": "outside", "daemon_listed": false})
 	})}}
 	broker.Start()
-	t.Cleanup(broker.Close)
+	testcleanup.Add(t, broker.Close)
 
 	confirmers := closingRegressionConfirmers()
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: database, agentSecretsURL: broker.URL, closingConfirmers: confirmers})

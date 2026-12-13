@@ -480,7 +480,7 @@ func TestEachEntryListsItsService(t *testing.T) {
 		{poolPrincipal, exchange.Listing{Where: `google entry 2, "` + poolAccount + `"`, Principal: poolPrincipal, Service: poolService}},
 		{fixedPrincipal, exchange.Listing{Where: `google entry 3, "` + fixedAccount + `"`, Principal: fixedPrincipal, Session: machineSession, Service: poolService}},
 	} {
-		if got, ok := registry.Policy().Listed(c.principal); !ok || got != c.want {
+		if got, ok := registry.Policy().Listed(c.principal); !ok || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Listed(%s) = %+v, %t; want %+v", c.principal, got, ok, c.want)
 		}
 	}

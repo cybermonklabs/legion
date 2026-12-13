@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -40,9 +41,12 @@ func newLegionAgentRegistry(store *legionagents.Store) *legionAgentRegistry {
 	return r
 }
 
+// newLegionListener is the listener the /v1/legion/agents routes are tested on, built on client,
+// whose connection it marks as a fixture's (bustest.Fixture) so its session registry creates its
+// bucket.
 func newLegionListener(t *testing.T, client *bus.Client) *legionListener {
 	t.Helper()
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -488,13 +492,10 @@ authorization {
 // A listener whose NATS user lacks the grant on the legion_agents bucket, as one deployed before
 // that grant is applied, starts and serves every other route, logs one registry ERROR naming the
 // bucket however often it retries the open, and answers each registry route 503 naming the failed
-// open. The one registry ERROR is not the only ERROR a missing grant leaves: the server refuses
-// each open's publish to $JS.API.STREAM.INFO.KV_legion_agents, which the connection logs as one
-// `envoy nats async error` at ERROR per open -- six in the first two minutes, and about one every
-// 70 s only once the backoff has reached its 1 min cap (plus the open's own 10 s JetStream
-// timeout), since every reconnect wakes the retry at once and sets its backoff back to 1 s. Once
-// the server applies the grant and the listener reconnects, its reconnect hook wakes the retry,
-// which opens the bucket, and the routes serve.
+// open. The connection logs `envoy nats async error` at WARN once per bucket and request kind,
+// until the server answers a request of that kind for that bucket. Once the server applies the
+// grant and the listener reconnects, its reconnect hook wakes the retry, which opens the bucket
+// and the routes serve.
 func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing.T) {
 	t.Parallel()
 	bucket := "KV_" + bus.LegionAgentBucket
@@ -544,9 +545,9 @@ func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing
 
 // A registry whose first open fails on a listener that holds the grant, a JetStream timeout or a
 // slow first create, answers its routes 503 naming the failed open and logs one registry ERROR
-// however often its retry fails (an open the server refuses for a missing grant also logs one
-// `envoy nats async error` at ERROR per open, which this open, failed by its stub, does not);
-// once an open succeeds, with no NATS connection event in between, the routes serve and one INFO
+// however often its retry fails. A missing grant would also log one `envoy nats async error` at
+// WARN per bucket and request kind until the server answers; this test's stub does not. Once an
+// open succeeds, with no NATS connection event in between, the routes serve and one INFO
 // says the registry opened.
 func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *testing.T) {
 	t.Parallel()

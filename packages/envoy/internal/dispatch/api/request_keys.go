@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,9 +42,10 @@ import (
 // draft; Google AIP-155): the dashboard mints one per press and the agents' client one per command,
 // and both retry a failed fetch, a timeout, a 5xx, a 408, a 429 and a 409 KEY_IN_FLIGHT under it
 // (retriesUnderKey in packages/contracts), none of which says whether the first attempt ran.
-// keyedWrites, which register wraps around every route keyedMethod keys - every POST and PATCH,
-// and every PUT and DELETE of a route the rules of /api/v2 bind (apiRoute.v2Bound) - makes that
-// retry safe with one request_keys row per key (migration 0137):
+// keyedWrites, which register wraps around every route keyedMethod keys - of the routes not
+// declared with NoRequestKey, every POST and PATCH, and every PUT and DELETE of a route the rules
+// of /api/v2 bind (apiRoute.v2Bound) - makes that retry safe with one request_keys row per key
+// (migration 0137):
 //
 //   - The row is inserted in flight, in a statement of its own, before the handler runs, and on a
 //     context the client's cancellation does not reach. A repeat that finds it answers from it
@@ -67,19 +69,23 @@ import (
 //     while it runs, and an abandoned run's for a freed key - and for an ANSWER_NOT_KEPT, and []
 //     for every other (refuseStatusChangeKey).
 //   - The handler finishes whatever its client does: it runs on the request's context with the
-//     client's cancellation taken off, bounded by keyedHandlerLimit and counted in the server's
+//     client's cancellation taken off, bounded by IdempotencyRunLimit and counted in the server's
 //     background wait, so a client that gives up and asks again waits on the first run rather than
 //     starting over. The lease is renewed until that bound and no further, so a handler that runs
-//     on past it holds its key a lease longer at most.
+//     on past it holds its key a lease longer at most. Clients wait for this same shared limit.
 //   - The handler runs on a writer that keeps its answer (keyedAnswer). A 2xx or a 4xx is stored and
 //     the row finished in one statement; a 5xx, a 401 (a session that lapsed mid-write), a 408, a 429
 //     and a panic release the key, so the next attempt runs the handler again - unless the request
-//     committed a write (below).
+//     committed a write (below), or its run kept its failure (keepKeyedFailure): a run that has done
+//     what a repeat must not do again and no commit records, a Define's model call, keeps a 5xx it
+//     answers from there as its key's answer, stored as a 4xx is, so a repeat is answered that 5xx,
+//     or from its recovery point where the run committed one, and the handler does not run again.
+//     Its 401, 408 and 429 still release the key.
 //   - Every transaction the handler commits marks the key committed in that same transaction, when
 //     it wrote anything (markRequestKeyCommitted, through the pool's store.WithBeforeCommit). A row
-//     whose holder never answered - its process died - is taken over by the first repeat past the
-//     lease only when it holds no such mark; one that does is answered 409 KEY_COMMITTED, since the
-//     write landed and its answer was lost, and the handler never runs twice. Every write the holder
+//     whose holder never answered - its process died - can be taken over by a repeat past the
+//     lease if it holds no mark or recovery point. A mark with no point is answered 409
+//     KEY_COMMITTED, since the write landed and its answer was lost. Every write the holder
 //     makes to the row is scoped to its own attempt number, so a holder that was only slow and lost
 //     its key commits nothing more: its next commit is refused.
 //   - A write that also delivers to sessions keeps its own recovery point (Brandur Leach,
@@ -92,6 +98,12 @@ import (
 //     whose mentions deliver it. Their first answer shows deliveries the repeat must report as they
 //     stand now. A delivery a dead process owed is made once whether anyone asks again or not: the
 //     delivery sweep resumes it (resumeOwedDeliveries), and a repeat only sooner.
+//   - An upload keeps its artifact id and version number in its recovery point. A repeat
+//     returns the kept answer byte for byte, or reads that version if the answer is unavailable.
+//   - A Define keeps its definition's id in its recovery point, bound in the transaction that
+//     commits the definition. A repeat returns a kept success byte for byte, or reads that
+//     definition where the key kept none, its answer lost or a 5xx (replayDefinition), and never
+//     defines again.
 //   - A write made of steps that each commit in a transaction of their own, the status change
 //     (status_change.go), keeps its progress as its recovery point instead: each step adds what it
 //     made in its own transaction - the ids of its events and of the asks it withdrew to the head
@@ -115,10 +127,10 @@ import (
 //     drops or moves the echo turns every stored write, and every such refusal, back into an
 //     unsettled one.
 //
-// A write without the header runs as it always did, unkeyed, and is logged at DEBUG: a script, a
-// test and the Legion daemon's outbox send writes that name no intent, and are expected to. A write
-// with the header never runs unkeyed: a caller the layer cannot resolve is answered that refusal,
-// and a body past its route's limit the route's 413, and neither runs the handler.
+// A write without the header runs as it always did, unkeyed, and is logged at DEBUG. Scripts,
+// tests and some Legion daemon writes send no key. A write with the header never runs unkeyed: a
+// caller the layer cannot resolve is answered that refusal, and a body past its route's limit the
+// route's 413, and neither runs the handler.
 
 const (
 	// keyedAnswerKept is the largest answer a key keeps. A larger one is still answered in full, but
@@ -135,18 +147,15 @@ const (
 	keyedBodyMax = maxArtifactBlobSize + 1<<20
 	// keyedBookkeeping bounds the layer's work around the handler - the claim before it, and each
 	// statement recording its answer after it - which runs on past a client that went away, since
-	// its retry needs the key claimed and the answer recorded.
+	// its retry needs the key claimed and the answer recorded. The claim, settlement and release
+	// deadlines run on the server's clock (server.clock), as the handler's own bound does. Three
+	// other statements take the same bound on the process's clock (context.WithTimeout): the lease
+	// renewal (renewRequestKey), the drained repeat's read of its key (answerFromKeyAlone), and the
+	// read of the key's recovery point for an unjudged KEY_IN_FLIGHT (writeUnjudgedKeyInFlight).
 	keyedBookkeeping = 10 * time.Second
 	// keyedClaimTries bounds how often one request goes round the claim's insert, read and takeover
 	// when another request moves the row between them; each pass is one such move.
 	keyedClaimTries = 4
-	// keyedHandlerLimit bounds a keyed handler's run once its client's cancellation no longer
-	// does (keyedWrites): past it the run's context ends, its work rolls back, and the key is
-	// released as for a 5xx. It is far past what any route takes - an architecture refresh's
-	// imports each end at two minutes - and only stops a run that would otherwise hold its key,
-	// its connections and the shutdown wait for ever. The bound runs on the server's clock
-	// (server.clock): a test whose server runs on a fake ends the run by moving the fake to it.
-	keyedHandlerLimit = 10 * time.Minute
 	// keyedLeaseRenewal is how often a running keyed handler renews its key's lease, a third of
 	// IdempotencyLease, so two renewals can fail in a row before a repeat presumes the run dead.
 	keyedLeaseRenewal = 20 * time.Second
@@ -172,11 +181,13 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 // (bindRequestKeyRecovery): it puts on its way whatever the write still owes, then answers what the
 // write made as it stands now, with the status the route's write answers - a stale success, in
 // Google AIP-155's words, never a second write. The status change's replay answers what its steps
-// stored instead, each issue as its step's write answered it (replayStatusChange). stored is the
-// first answer's body, or nil in five cases: when the first request never answered, when it
-// answered a refusal, when it answered more than a key keeps (storedSuccess), when a delete ended
-// the success it answered (answerEndedByDelete), and on a route that resumes (answerHeldKey).
-type keyedReplay func(w http.ResponseWriter, r *http.Request, recovery json.RawMessage, stored []byte)
+// stored instead, each issue as its step's write answered it (replayStatusChange). held is the
+// key's row, including its recovery point and the metadata needed to replay a kept answer
+// (replayKeptOrRecovered). stored is the first answer's body, or nil in five cases: when the first
+// request never answered, when it answered a refusal, when it answered more than a key keeps
+// (storedSuccess), when a delete ended the success it answered (answerEndedByDelete), and on a
+// route that resumes (answerHeldKey).
+type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 // keyedRoute is what the keyed layer knows of a keyed route. For a route that commits a recovery
 // point, it holds the route's keyedReplay, and whether a repeat resumes the route's write
@@ -203,17 +214,23 @@ type keyedRoute struct {
 	reread keyedReread
 }
 
-// keyedReplays is every route whose write commits a recovery point, by method and pattern: the
-// writes that also deliver to sessions, whose deliveries a repeat finishes, and the status change,
-// whose steps a repeat finishes. Each key names a registered route
-// (TestEveryKeyedRouteTableNamesARoute).
+// keyedReplays lists the /api/v1 routes whose write commits a recovery point: writes that also
+// deliver to sessions, whose deliveries a repeat finishes; uploads, whose stored version a repeat
+// can read; and the status change, whose steps a repeat finishes.
+// Each key names a registered route (TestEveryKeyedRouteTableNamesARoute).
 func (s *server) keyedReplays() map[string]keyedRoute {
+	upload := replayKeptOrRecovered(s, s.replayUpload(func(_ context.Context, _ *http.Request, a model.Artifact, v model.Version) (any, error) {
+		return uploadBodyV1(a, v), nil
+	}))
 	return map[string]keyedRoute{
-		http.MethodPost + " /api/v1/agents/{session_id}/messages": {replay: replayRecovered(s, s.replayAgentMessage)},
-		http.MethodPost + " /api/v1/broadcasts":                   {replay: replayRecovered(s, s.replayBroadcast)},
-		http.MethodPost + " /api/v1/issues/{key}/messages":        {replay: replayRecovered(s, s.replayIssueMessage)},
-		http.MethodPost + " /api/v1/issues/{key}/comments":        {replay: replayRecovered(s, s.replayComment)},
-		http.MethodPost + " /api/v1/artifacts/{id}/comments":      {replay: replayRecovered(s, s.replayComment)},
+		http.MethodPost + " /api/v1/agents/{session_id}/messages":  {replay: replayRecovered(s, s.replayAgentMessage)},
+		http.MethodPost + " /api/v1/broadcasts":                    {replay: replayRecovered(s, s.replayBroadcast)},
+		http.MethodPost + " /api/v1/issues/{key}/messages":         {replay: replayRecovered(s, s.replayIssueMessage)},
+		http.MethodPost + " /api/v1/issues/{key}/comments":         {replay: replayRecovered(s, s.replayComment)},
+		http.MethodPost + " /api/v1/artifacts/{id}/comments":       {replay: replayRecovered(s, s.replayComment)},
+		http.MethodPost + " /api/v1/agents/{session_id}/artifacts": {replay: upload},
+		issueUploadRoute: {replay: upload},
+		http.MethodPost + " /api/v1/projects/{key}/artifacts": {replay: upload},
 		statusChangeRoute: s.statusChangeKeyedRoute(),
 	}
 }
@@ -295,8 +312,19 @@ var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate"
 // writeRefreshed answers a keyed replay with fresh, the resource as it stands now, in the first
 // answer's shape: the replayKeptMembers stored holds and fresh does not kept, and nothing else of
 // stored, so a member the fresh read leaves out is never answered stale. With no stored answer it
-// answers fresh alone. Its status is the write's own, status.
+// answers fresh alone. Its status is the write's own, status. Its audience is stored's, read again
+// (replayedWriteRecipients), or, where stored names none, the one the recovered post's event names
+// (recoveredPostRecipients).
 func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any) {
+	if sight := answerSightOf(w); sight != nil {
+		masked, _, err := sight.mask(fresh)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		fresh = masked
+		stored = s.maskStoredAnswer(r, status, stored)
+	}
 	encoded, err := json.Marshal(fresh)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("encode a replayed resource: %w", err))
@@ -317,18 +345,37 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 			}
 		}
 	}
+	if r != nil && s.deps.Store != nil {
+		var previous struct {
+			Recipients *model.WriteRecipients `json:"write_recipients"`
+		}
+		var recipients *model.WriteRecipients
+		if json.Unmarshal(stored, &previous) == nil && previous.Recipients != nil {
+			recipients = s.replayedWriteRecipients(r.Context(), previous.Recipients)
+		} else {
+			recipients = s.recoveredPostRecipients(r.Context(), fresh, current)
+		}
+		if recipients != nil {
+			current["write_recipients"], _ = json.Marshal(recipients)
+		}
+	}
 	WriteJSON(w, status, current)
 }
 
-// keyedMethod reports whether register keys route: every write method of a route the rules of
-// /api/v2 bind (dispatch://INFRA-4071/spec R8), a POST, a PATCH, a PUT and a DELETE, and a POST or a
-// PATCH of every other route. On /api/v1 a PUT and a DELETE are idempotent already and stay unkeyed,
-// so no /api/v1 answer changes (R3); so do a test hook's and a row of the INFRA-979 tree's at either
-// version, which no rule of /api/v2 binds (apiRoute.v2Bound). A GET writes nothing.
+// keyedMethod reports whether register keys route. A route declared with NoRequestKey is never
+// keyed, whatever its method or version. Of the rest, register keys every write method of a route
+// the rules of /api/v2 bind (dispatch://INFRA-4071/spec R8), a POST, a PATCH, a PUT and a DELETE,
+// and a POST or a PATCH of every other route. On /api/v1 a PUT and a DELETE are idempotent already
+// and stay unkeyed, so no /api/v1 answer changes (R3); so do a test hook's and a row of the
+// INFRA-979 tree's at either version, which no rule of /api/v2 binds (apiRoute.v2Bound). A GET
+// writes nothing.
 //
 // The idempotency fingerprint holds the route's whole pattern (writeRequestFields), so one key sent
 // to a /api/v1 route and then to its /api/v2 route is two requests under one key, 422 KEY_REUSED.
 func keyedMethod(route apiRoute) bool {
+	if route.NoRequestKey {
+		return false
+	}
 	switch route.Method {
 	case http.MethodPost, http.MethodPatch:
 		return true
@@ -357,6 +404,24 @@ type requestKeyClaim struct {
 // requestKeyClaimKey carries a request's requestKeyClaim to its handler, for
 // bindRequestKeyRecovery.
 type requestKeyClaimKey struct{}
+
+// keepKeyedFailureKey carries a keyed run's flag that a 5xx it answers is its key's answer
+// (keepKeyedFailure) from keyedWrites to its handler.
+type keepKeyedFailureKey struct{}
+
+// keepKeyedFailure marks the keyed run ctx carries as one whose 5xx is its key's answer: from here
+// on a 5xx the run answers is stored as a 2xx or a 4xx is, and a repeat under the key is answered
+// it (storedStatus), or from the recovery point where the run committed one, where the key would
+// otherwise be released for the next attempt to run the request again. A handler calls it once
+// its run has done what a repeat must not do again and no commit records, so neither the
+// committed mark nor a recovery point would stop a second run: a Define's model call. A 401, a
+// 408 and a 429 the run answers still release the key. A request without a key carries no flag,
+// and is left as it is.
+func keepKeyedFailure(ctx context.Context) {
+	if keep, ok := ctx.Value(keepKeyedFailureKey{}).(*atomic.Bool); ok {
+		keep.Store(true)
+	}
+}
 
 // resolvedCallerKey carries a caller already decided to the layers behind it, so optionalActor
 // neither verifies one bearer twice in a request nor presents one DPoP proof twice: keyedWrites
@@ -403,7 +468,7 @@ func readOnlyCredential(ctx context.Context) *model.Credential {
 //
 // A keyed request's handler finishes on the server whatever its client does: it runs on its
 // request's context with the client's cancellation taken off (context.WithoutCancel), bounded by
-// keyedHandlerLimit instead, and counted in the server's background wait, so a shutdown lets it
+// IdempotencyRunLimit instead, and counted in the server's background wait, so a shutdown lets it
 // finish as it lets a delivery finish. A client that gives up - the page's attempt cut off by its
 // own silence bound, a closed tab, a proxy's timeout - asks again under its key and is answered
 // 409 KEY_IN_FLIGHT for as long as the first run lives, then that run's stored answer. While the
@@ -427,6 +492,12 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			if selected, ok := mounted.KeyedFor(r); ok {
 				route = selected
 			}
+		}
+		if refused, ok := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); ok {
+			// A request whose run withinGoingRun refused, left to its key: answered from the key
+			// or refused, and never run.
+			s.answerRefusedRun(w, r, mounted, wildcards, refused.login, refused.key, route)
+			return
 		}
 		key, present, err := requestKeyHeader(r)
 		if !present {
@@ -503,12 +574,12 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		if answered {
 			return
 		}
-		s.detached.start()
-		defer s.detached.done()
+		s.detached.Begin(1)
+		defer s.detached.Done()
 		detached, stop := s.clock().WithTimeout(context.WithoutCancel(r.Context()), s.keyedRunLimit())
 		defer stop()
 		stopRenewing := s.renewRequestKeyLease(detached, claim)
-		answer := &keyedAnswer{w: w}
+		answer := &keyedAnswer{w: w, request: r, sight: answerSightOf(w)}
 		// running bounds the commit step to the handler: a delivery the handler detached (a
 		// broadcast's recipients) commits after the answer, and is not the request's write.
 		var running atomic.Bool
@@ -524,14 +595,18 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 				s.releaseRequestKey(detached, claim)
 			}
 		}()
+		// keepsFailure is the run's flag that a 5xx it answers is its key's answer, which its
+		// handler sets (keepKeyedFailure).
+		var keepsFailure atomic.Bool
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
+		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		run(answer, r.WithContext(runs))
 		// The lease stops moving before the answer is kept, so a renewal never lands on a row the
 		// answer released and holds a repeat at KEY_IN_FLIGHT for a lease it no longer has.
 		stopRenewing()
 		running.Store(false)
-		s.settleRequestKey(detached, r, claim, answer, keepsAnswer)
+		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load())
 		settled = true
 		answer.deliver()
 	}
@@ -577,12 +652,12 @@ func (s *server) keyLease() time.Duration {
 }
 
 // keyedRunLimit is how long a keyed handler runs once its client's cancellation no longer bounds
-// it (keyedHandlerLimit; requestKeyRunLimit in a test), on the server's clock (server.clock).
+// it (contracts.IdempotencyRunLimit; requestKeyRunLimit in a test), on the server's clock.
 func (s *server) keyedRunLimit() time.Duration {
 	if s.requestKeyRunLimit > 0 {
 		return s.requestKeyRunLimit
 	}
-	return keyedHandlerLimit
+	return contracts.IdempotencyRunLimit
 }
 
 // renewRequestKeyLease renews claim's lease every keyedLeaseRenewal until the returned stop is
@@ -628,7 +703,7 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 // fails is logged and tried again at the next tick: the lease lapses only once renewals have
 // failed for all of it. It runs on a context of its own, marked as the server's own work
 // (store.WithSystemWork), since it renews the keyed layer's bookkeeping (request_keys) and reads
-// no row for the request's caller (plan D3).
+// no row for the request's caller.
 func (s *server) renewRequestKey(claim requestKeyClaim) bool {
 	ctx, cancel := context.WithTimeout(store.WithTransactionTracking(store.WithSystemWork(context.Background())), keyedBookkeeping)
 	defer cancel()
@@ -710,14 +785,28 @@ func patternWildcards(pattern string) []string {
 }
 
 // writeRequestFields writes to digest everything a keyed request is judged by but its body: the
-// method, the route pattern, its path values, the query, and the media type with its parameters,
-// less a multipart boundary. Each is length-prefixed, so no two requests' fields run together into
-// one digest.
+// run of the command bar it is made for, where it names one, the method, the route pattern, its
+// path values, the query, and the media type with its parameters, less a multipart boundary. Each
+// is length-prefixed, so no two requests' fields run together into one digest.
 func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern string, wildcards []string) {
 	field := func(value string) {
 		var length [binary.MaxVarintLen64]byte
 		digest.Write(length[:binary.PutUvarint(length[:], uint64(len(value)))])
 		io.WriteString(digest, value)
+	}
+	// The run (contracts.GoingRunHeader), so a repeat under the key that names another run, or
+	// none, is the key reused (spec R4), spelled as withinGoingRun admits it (goingRunNamed) where
+	// it names one, and as sent, its values joined, where it names none withinGoingRun admits. It
+	// comes first, and only where the request names a run: a request that names none is judged by
+	// exactly the fields it always was, so a key a build before this one claimed still answers its
+	// repeat; and a request naming a run cannot run into one naming none, since that would take a
+	// method equal to a route pattern.
+	if runs := r.Header.Values(contracts.GoingRunHeader); len(runs) > 0 {
+		run, ok := goingRunNamed(runs)
+		if !ok {
+			run = strings.Join(runs, ", ")
+		}
+		field(run)
 	}
 	field(method)
 	field(pattern)
@@ -1033,7 +1122,8 @@ func (s *server) requestKeyInFlight(ctx context.Context, login, key string) (boo
 // (KEY_COMMITTED, or its recovery point). A key no row holds, one past its window and one whose
 // holder died with nothing committed report false: a repeat of the first request runs the handler
 // there. It judges no digest, since it runs before the body is spooled. It is how a check ahead of
-// this layer (refuseUploadToAClosedIssue) leaves a repeat to be answered as its first request was.
+// this layer (withinGoingRun, refuseUploadToAClosedIssue) leaves a repeat to be answered as its
+// first request was, through lookUpRequestKeyAnswers.
 func (s *server) requestKeyAnswersItself(ctx context.Context, login, key string) (bool, error) {
 	var answers bool
 	err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -1051,6 +1141,20 @@ func (s *server) requestKeyAnswersItself(ctx context.Context, login, key string)
 	return answers, nil
 }
 
+// lookUpRequestKeyAnswers is requestKeyAnswersItself on ctx for a check ahead of this layer, which
+// answers a lookup that fails to r as this layer answers its own: under the key, which nothing has
+// claimed, so the client asks again under it. failed reports that it answered so, and that the
+// check must answer nothing more.
+func (s *server) lookUpRequestKeyAnswers(ctx context.Context, w http.ResponseWriter, r *http.Request, login, key string) (answers, failed bool) {
+	answers, err := s.requestKeyAnswersItself(ctx, login, key)
+	if err != nil {
+		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+		s.writeHandlerError(w, r, err)
+		return false, true
+	}
+	return answers, false
+}
+
 // claimRequestKey takes login's key for r, whose digest is digest, and answers whatever the key
 // already holds instead: answered reports that it did, and that the handler must not run. Every
 // statement is its own transaction, so no lock outlives it; a row another request moved between
@@ -1063,7 +1167,7 @@ func (s *server) requestKeyAnswersItself(ctx context.Context, login, key string)
 func (s *server) claimRequestKey(
 	w http.ResponseWriter, r *http.Request, login, key, digest string, route keyedRoute,
 ) (claim requestKeyClaim, answered bool) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
+	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
 	pool := s.deps.Store.Pool
 	// recovery is the point of the row the last round found and could not take over, which a
@@ -1177,11 +1281,13 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 // refusal.
 //
 // A recovery replay answers what the write made as it stands now and keeps beside it the
-// replayKeptMembers of the stored answer (writeRefreshed). An answer a delete ended
-// (answerEndedByDelete) lends it none of them: the replay is handed no stored answer, as when
+// replayKeptMembers of the stored answer (writeRefreshed), or, for an upload, the stored answer
+// whole. An answer a delete ended (answerEndedByDelete) is not passed to the replay, as when
 // the first request never answered. The status change's replay, on the one route that resumes,
 // answers what its steps stored instead, each issue as its step's write answered it
-// (replayStatusChange), and is handed no stored answer.
+// (replayStatusChange), and takes from the stored answer only the event ids its recipients were
+// named from and whether it called that audience known (replayRecovered), so it names the first
+// answer's audience.
 func (s *server) answerHeldKey(
 	w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, state keyState, route keyedRoute,
 ) bool {
@@ -1192,13 +1298,12 @@ func (s *server) answerHeldKey(
 			"%s %q was already used for %s %s with different content; this request was not run: a changed request needs a new key",
 			contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
 	case keyRecovered:
-		// A route that resumes answers from its point alone (replayStatusChange), so it is handed
-		// no stored answer and no delete is read for one.
-		var stored []byte
-		if !route.resumes {
-			stored = held.storedSuccess()
-		}
-		if stored != nil {
+		// A route that resumes answers from its point (replayStatusChange), whose answer holds no
+		// post, so no delete is read for its stored answer: the replay takes from that answer
+		// only the event ids its recipients were named from and whether it called that audience
+		// known (replayRecovered).
+		stored := held.storedSuccess()
+		if stored != nil && !route.resumes {
 			ended, err := s.answerEndedByDelete(r.Context(), held)
 			if err != nil {
 				s.refuseKeyed(w, r, route, err, nil)
@@ -1209,7 +1314,7 @@ func (s *server) answerHeldKey(
 			}
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		route.replay(w, r, held.recovery, stored)
+		route.replay(w, r, held, stored)
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
 	case keyInFlight:
@@ -1225,29 +1330,21 @@ func (s *server) answerHeldKey(
 }
 
 // answerDrainedRepeat answers a repeat whose key a first request still running held when it
-// arrived (requestKeyInFlight). Its body is read off the connection and discarded, never spooled,
-// and written on the way into the digest any keyed request is judged by; then the key is read again
-// and the repeat judged by that digest as claimRequestKey judges one (answerHeldKey), since a body
-// that takes a while to arrive outlives what the key held when it began: a first request that
-// answered meanwhile is replayed, a request whose body differs is 422 KEY_REUSED whether the first
-// has answered or not, and a first still running is 409 KEY_IN_FLIGHT. A key its first request
-// gave up meanwhile - released after a 5xx, its holder dead with nothing committed, on a route
-// that resumes its holder dead before its point's mark, its window past - would run the request,
-// which this one cannot, its body gone: it is told to ask again (writeKeyFreed), and that ask runs
-// it. route is the route's keyedRoute, so the key is judged and answered as claimRequestKey judges
-// and answers it.
+// arrived (requestKeyInFlight), from that key alone (answerFromKeyAlone), since a body that takes a
+// while to arrive outlives what the key held when it began: a first request that answered
+// meanwhile is replayed, a request whose body differs is 422 KEY_REUSED whether the first has
+// answered or not, and a first still running is 409 KEY_IN_FLIGHT. A key its first request gave up
+// meanwhile - released after a 5xx, its holder dead with nothing committed, on a route that resumes
+// its holder dead before its point's mark, its window past - would run the request, which this one
+// cannot, its body gone: it is told to ask again (writeKeyFreed), and that ask runs it. route is the
+// route's keyedRoute, so the key is judged and answered as claimRequestKey judges and answers it.
 //
 // A client that asked to be told to continue before it sends its body (Expect: 100-continue) is
 // answered 409 KEY_IN_FLIGHT at once, with nothing read: it has sent nothing, so the answer is as
-// fresh as the key, and a read would ask it for its whole body only to judge it.
-//
-// The body is read for at most bodyDrainLimit on Deps.BodyDrainClock (readFor): one that stops
-// arriving is answered 409 KEY_IN_FLIGHT, which is what the key said, and the connection closes
-// after it. Neither of those two answers reads the key again to judge the repeat; each names the
-// recovery point the key holds when it is answered (writeUnjudgedKeyInFlight). A body past the
-// route's limit is answered the route's 413 (routeRow.BodyLimit), as a first request's body past
-// it is. Either keeps the read's deadline for net/http's own reads after the answer; only a body
-// read to its end lifts it.
+// fresh as the key, and a read would ask it for its whole body only to judge it. A body that stops
+// arriving is answered 409 KEY_IN_FLIGHT too, which is what the key said. Neither of those two
+// answers reads the key again to judge the repeat; each names the recovery point the key holds
+// when it is answered (writeUnjudgedKeyInFlight).
 func (s *server) answerDrainedRepeat(
 	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
 ) {
@@ -1256,6 +1353,55 @@ func (s *server) answerDrainedRepeat(
 		s.writeUnjudgedKeyInFlight(w, r, route, login, key)
 		return
 	}
+	s.answerFromKeyAlone(w, r, mounted, wildcards, login, key, route, func(w http.ResponseWriter, stopped bool, freed json.RawMessage) {
+		if stopped {
+			s.writeUnjudgedKeyInFlight(w, r, route, login, key)
+			return
+		}
+		s.writeKeyFreed(w, r, route, key, freed)
+	})
+}
+
+// answerRefusedRun answers a keyed request whose run withinGoingRun refused and left to this
+// layer, login's key holding an answer when it looked (requestKeyAnswersItself): from that key
+// alone (answerFromKeyAlone) and never by its handler, so no write is made for a run withinGoingRun
+// refused. A repeat of a write already answered is answered what the key holds - its stored
+// answer, its route's keyedReplay of what it made, or the post it acted on as it stands now where
+// its route rereads one (keyedRereads) - so a retry after its run ended reads the write it made
+// (spec R4) and never the text of a post deleted since; one that names another run, or none, is
+// 422 KEY_REUSED, since the run is part of the digest (writeRequestFields); and a first still
+// running is 409 KEY_IN_FLIGHT, whose retry is judged again. A key that no longer holds an answer
+// - released after a 5xx since withinGoingRun looked, its holder dead with nothing committed, on a
+// route that resumes its holder dead before its point's mark, its window past - and a body that
+// stops arriving are answered the run's refusal, as withinGoingRun answers a refused run whose key
+// holds nothing, and the key is not claimed.
+func (s *server) answerRefusedRun(
+	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
+) {
+	s.answerFromKeyAlone(w, r, mounted, wildcards, login, key, route, func(w http.ResponseWriter, _ bool, _ json.RawMessage) {
+		writeGoingRequestNotFound(w, r)
+	})
+}
+
+// answerFromKeyAlone answers a keyed request to the mounted route from what login's key holds, and
+// neither runs its handler nor claims the key. Its body is read off the connection and discarded,
+// never spooled, and written on the way into the digest any keyed request is judged by; then the
+// key is read again and the request judged by that digest as claimRequestKey judges a repeat
+// (answerHeldKey), by route, its keyedRoute, whose reread is its route's (apiRoute.Reread). Where
+// the key holds nothing that answers it, unanswered answers instead, with freed the recovery point
+// of a key its own first request gave up (keyAbandoned), which an ask again resumes from, and nil
+// for a key past its window, whose point is a request's long gone, and for a key that holds no
+// row.
+//
+// The body is read for at most bodyDrainLimit on Deps.BodyDrainClock (readFor): one that stops
+// arriving is answered by unanswered with stopped set, and the connection closes after it. A body
+// past the route's limit is answered the route's 413 (routeRow.BodyLimit), as a first request's
+// body past it is, in the route's shape (refuseKeyed). Either keeps the read's deadline for
+// net/http's own reads after the answer; only a body read to its end lifts it.
+func (s *server) answerFromKeyAlone(
+	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
+	unanswered func(w http.ResponseWriter, stopped bool, freed json.RawMessage),
+) {
 	limit, tooLarge := mounted.BodyLimit.Bytes, mounted.BodyLimit.TooLarge
 	digest := sha256.New()
 	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
@@ -1265,7 +1411,7 @@ func (s *server) answerDrainedRepeat(
 	case err != nil:
 		w.Header().Set("Connection", "close")
 		w.Header().Set(contracts.IdempotencyKeyHeader, key)
-		s.writeUnjudgedKeyInFlight(w, r, route, login, key)
+		unanswered(w, true, nil)
 		return
 	case size > limit:
 		s.refuseKeyed(w, r, route, tooLarge, nil)
@@ -1292,7 +1438,7 @@ func (s *server) answerDrainedRepeat(
 			freed = held.recovery
 		}
 	}
-	s.writeKeyFreed(w, r, route, key, freed)
+	unanswered(w, false, freed)
 }
 
 // writeKeyFreed answers a repeat whose body was read and not kept while its first request gave the
@@ -1373,12 +1519,16 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 }
 
 // replayStoredAnswer answers a repeat with the first request's stored answer: its status, every
-// header its handler set, and its body; on /api/v1, with the Link the first answer carried, from
-// the values its handler recorded for it (recordStoredSuccessorValues). The read of the row keeps
+// header its handler set, and its body, whose write_recipients is read again
+// (refreshWriteRecipients) and whose actors and acts are reduced for the replaying viewer
+// (maskStoredAnswer), with the key's row left as it is; on /api/v1, with the Link the first
+// answer carried, from the values its handler recorded for it (recordStoredSuccessorValues).
+// The read of the row keeps
 // those values apart from the headers (readHeldRequestKey), so the two steps can run in either
-// order and no stored value reaches the client. held is keyAnswered, so its status is set. An
-// answer the key did not keep, and one a delete ended (ended, answerEndedByDelete), is answered
-// ANSWER_NOT_KEPT under the first answer's status instead, saying which of the two it is and
+// order and no stored value reaches the client. held has a stored status (keyAnswered, or a kept
+// success passed by replayKeptOrRecovered). An answer the key did not keep, and one a delete ended
+// (ended, answerEndedByDelete), is answered ANSWER_NOT_KEPT under the first answer's status instead,
+// saying which of the two it is and
 // what the request did as its key records it (committed, markRequestKeyCommitted): a request that
 // wrote ran, and its caller reads what it wrote to see the answer, where one that wrote nothing
 // can be sent again under a new key and answered afresh. A client takes a replayed 2xx reading
@@ -1389,9 +1539,22 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
-		maps.Copy(w.Header(), held.headers)
-		w.WriteHeader(*held.status)
-		if _, err := w.Write(held.response); err == nil && held.filePickerUpload.artifactID != "" {
+		body := s.refreshWriteRecipients(r.Context(), held.response)
+		if held.headers.Get(canonicalWriteValueHeader) != "" {
+			if start, end, found := topLevelMember(body, "value"); found {
+				masked := s.maskStoredAnswer(r, *held.status, body[start:end])
+				if !bytes.Equal(masked, body[start:end]) {
+					body = slices.Concat(body[:start], masked, body[end:])
+				}
+			}
+		} else {
+			body = s.maskStoredAnswer(r, *held.status, body)
+		}
+		headers := held.headers.Clone()
+		if !bytes.Equal(body, held.response) {
+			headers.Del("Content-Length")
+		}
+		if err := deliverWriteAnswer(w, r, *held.status, headers, body); err == nil && held.filePickerUpload.artifactID != "" {
 			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)
 		}
 		return
@@ -1562,31 +1725,41 @@ func versionNumber(version any) (int64, bool) {
 // storedStatus reports whether an answer of this status is a key's answer. An outage
 // (httpoutage.Is: a 5xx, which says nothing of whether the write could succeed, a 408 or a 429)
 // and a 401 (a session that lapsed mid-write) say only that this attempt was not heard: each
-// leaves the next attempt to run the request again.
-func storedStatus(status int) bool {
+// leaves the next attempt to run the request again. keepsFailure is set for a run that kept its
+// failure (keepKeyedFailure): it has done what the next attempt must not do again, so a 5xx it
+// answers is the key's answer. Its 401, 408 and 429 still leave the next attempt to run the
+// request again.
+func storedStatus(status int, keepsFailure bool) bool {
+	if keepsFailure && status >= http.StatusInternalServerError {
+		return true
+	}
 	return !httpoutage.Is(status) && status != http.StatusUnauthorized
 }
 
 // settleRequestKey records what claim's handler answered: a stored status finishes the row with
 // it, and any other - or any answer of a route that never keeps one (answerHoldsSecret) - releases
-// the key (releaseRequestKey). A row another attempt has taken over is left as it is. A failure is
+// the key (releaseRequestKey). keepsFailure is whether the run kept its failure (keepKeyedFailure),
+// which makes a 5xx a stored status (storedStatus): the row is finished with it as with a 2xx or a
+// 4xx. A row another attempt has taken over is left as it is. A failure to record the answer is
 // logged and the caller is still answered, since the handler has run: its row stays in flight, and
 // a repeat past the lease is answered KEY_COMMITTED (or from its recovery point) when the request
 // committed a write, and runs it again when it did not. The answer is kept with the values the
 // handler recorded on r for a /api/v1 answer's Link and with the facts of a marked file-picker
 // upload. Neither is part of the stored answer's public headers.
-func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer bool) {
+func (s *server) settleRequestKey(
+	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, keepsFailure bool,
+) {
 	status := answer.finalStatus()
-	if !storedStatus(status) || !keepsAnswer {
+	if !storedStatus(status, keepsFailure) || !keepsAnswer {
 		s.releaseRequestKey(ctx, claim)
 		return
 	}
 	var response []byte
-	if !answer.passed {
+	if answer.kept() {
 		// Non-nil, so an empty answer is stored as empty rather than as one not kept.
 		response = append([]byte{}, answer.body.Bytes()...)
 	}
-	bookkeeping, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
+	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
 	headers := withSuccessorValues(r, answer.Header())
 	if response != nil {
@@ -1609,7 +1782,7 @@ func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim re
 // marked - keeps it, and is released at once, so the next attempt is answered from that point, or
 // KEY_COMMITTED, rather than making the write a second time.
 func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
-	bookkeeping, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
+	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
 		with released as (
@@ -1693,20 +1866,20 @@ func outlivingTheClient(r *http.Request) context.Context {
 
 // recoveryPoint is every value a keyed write commits as its key's recovery point: the message a
 // send to one session or an issue message made, the broadcast, the comment whose mentions deliver
-// it, and the progress of a status change. A route binds one (bindRequestKeyRecovery) and its
-// keyedReplay reads the same type back (replayRecovered), so the two cannot disagree about the
-// point's shape. A status change's point is a head on the key's row - the ids of the events and
-// the asks its steps made, then the mark and the answer's issue - and one row per step in
-// request_key_steps holding the step's entry and what a step of an option changed, which every
-// reader reads back under changed and moved (recoveryPointRead); status_change_recovery.go
-// names each member once (pointChanged and the others). Each step writes its part in its own
-// transaction, right after its write phase's batch (queueStatusChangeStep, which writeIssue
-// queues through docs.Ledger.AfterWrites), since the step's issue as its write answered it is
-// known only once that batch has run, and the call marks the point finished in the transaction
-// that ends it, with the comment on the named issue where it owes one (statusChangeRun.finish,
-// markStatusChangeFinished).
+// it, an upload's stored version, a Define's definition, and the progress of a status change. A
+// route binds one (bindRequestKeyRecovery), and its keyedReplay reads the same type back
+// (replayRecovered), so the two cannot disagree about the point's shape. A status change's point is
+// a head on the key's row - the ids of the events and the asks its steps made, then the mark and
+// the answer's issue - and one row per step in request_key_steps holding the step's entry and what
+// a step of an option changed, which every reader reads back under changed and moved
+// (recoveryPointRead); status_change_recovery.go names each member once (pointChanged and the
+// others). Each step writes its part in its own transaction, right after its write phase's batch
+// (queueStatusChangeStep, which writeIssue queues through docs.Ledger.AfterWrites), since the
+// step's issue as its write answered it is known only once that batch has run, and the call marks
+// the point finished in the transaction that ends it, with the comment on the named issue where it
+// owes one (statusChangeRun.finish, markStatusChangeFinished).
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery
 }
 
 // recoveryPointRead is a request_keys row's recovery point as every reader of it reads it: the
@@ -1787,17 +1960,42 @@ func queueRequestKeyRecovery[T recoveryPoint](ctx context.Context, b *store.Writ
 }
 
 // replayRecovered is the keyedReplay of a route whose write binds a T: it reads the key's recovery
-// point back as that T and hands it to replay.
+// point back as that T and hands it to replay, under the recipients of stored, the first answer's
+// (nameWriteRecipients), whose event ids name the replay's audience again. A replay handed no
+// stored answer names the post it reads again (writeRefreshed), or calls its audience unknown.
 func replayRecovered[T recoveryPoint](
 	s *server, replay func(w http.ResponseWriter, r *http.Request, point T, stored []byte),
 ) keyedReplay {
-	return func(w http.ResponseWriter, r *http.Request, recovery json.RawMessage, stored []byte) {
+	return func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte) {
 		var point T
-		if err := json.Unmarshal(recovery, &point); err != nil {
+		if err := json.Unmarshal(held.recovery, &point); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read a recovery point: %w", err))
 			return
 		}
-		replay(w, r, point, stored)
+		var previous struct {
+			Recipients *model.WriteRecipients `json:"write_recipients"`
+		}
+		_ = json.Unmarshal(stored, &previous)
+		s.nameWriteRecipients(func(w http.ResponseWriter, r *http.Request) {
+			replay(w, r, point, stored)
+		}, previous.Recipients)(w, r)
+	}
+}
+
+// replayKeptOrRecovered replays a kept success through the ordinary keyed-answer path, preserving
+// its status, headers, successor values and access-log attribution. It recovers from the point
+// only when no replayable success remains. A route that still owes work before answering, such
+// as delivery or resuming committed steps, uses replayRecovered instead.
+func replayKeptOrRecovered[T recoveryPoint](
+	s *server, replay func(w http.ResponseWriter, r *http.Request, point T, stored []byte),
+) keyedReplay {
+	recover := replayRecovered(s, replay)
+	return func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte) {
+		if stored != nil {
+			s.replayStoredAnswer(w, r, keyedRoute{}, held, false)
+			return
+		}
+		recover(w, r, held, nil)
 	}
 }
 
@@ -1808,15 +2006,50 @@ func replayRecovered[T recoveryPoint](
 // every header the first answer did (a Location as much as a Content-Type); they reach the client
 // with the answer.
 //
-// It has no Flush, Hijack or Unwrap on purpose: a handler that streamed or took the connection
-// would hand its client an answer the key had not kept, so http.ResponseController refuses it
-// (ErrNotSupported) and every byte waits for the key.
+// The key keeps the handler's unreduced bytes. WriteJSON and a write answer's audience
+// (writeRecipientWriter.writeKept) use sight to encode a separate answer only when the reader's
+// sight changes it (writeReduced). The first encoding enters a bounded retention writer; the
+// second is held within that bound or written straight to the client.
+// A replay reduces the stored answer for its own reader (maskStoredAnswer).
+//
+// It has no Flush, Hijack or Unwrap: a handler cannot force a held answer out before its key is
+// settled, so http.ResponseController refuses those operations (ErrNotSupported).
+//
+// passed means the unreduced body exceeded the keep limit; streamed means the client's answer
+// has begun. They differ when the first encoding crosses the limit before the second is written.
 type keyedAnswer struct {
-	w      http.ResponseWriter
-	header http.Header
-	status int
-	body   bytes.Buffer
-	passed bool
+	w        http.ResponseWriter
+	request  *http.Request
+	header   http.Header
+	status   int
+	body     bytes.Buffer
+	passed   bool
+	streamed bool
+	sight    *answerSight
+	sent     []byte
+	reduced  bool
+}
+
+// keyedSight is separate from answerSight: a plain Write keeps exactly what the handler writes.
+func (a *keyedAnswer) keyedSight() *answerSight { return a.sight }
+
+// keyedAnswerOf finds the keyed writer without bypassing a captured error answer. Such a capture
+// is not the request's answer; its caller writes the final typed answer after reading the capture.
+func keyedAnswerOf(w http.ResponseWriter) *keyedAnswer {
+	for w != nil {
+		switch layer := w.(type) {
+		case *keyedAnswer:
+			return layer
+		case *errorAnswer:
+			return nil
+		}
+		inner, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		w = inner.Unwrap()
+	}
+	return nil
 }
 
 func (a *keyedAnswer) Header() http.Header {
@@ -1836,6 +2069,10 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 	if a.status == 0 {
 		a.status = http.StatusOK
 	}
+	if a.reduced {
+		_, _ = (keyedRetentionWriter{a}).Write(p)
+		return (keyedDeliveryWriter{a}).Write(p)
+	}
 	if a.passed {
 		return a.w.Write(p)
 	}
@@ -1843,6 +2080,13 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 		return a.body.Write(p)
 	}
 	a.passed = true
+	a.streamed = true
+	if a.Header().Get(canonicalWriteValueHeader) != "" {
+		body := append(a.body.Bytes(), p...)
+		err := deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body)
+		a.body = bytes.Buffer{}
+		return len(p), err
+	}
 	a.writeHeader()
 	if _, err := a.w.Write(a.body.Bytes()); err != nil {
 		return 0, err
@@ -1851,9 +2095,96 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 	return a.w.Write(p)
 }
 
+// writeReduced encodes body only into the key's bounded retention writer, then encodes masked
+// into the client's writer. The safe prefix is separated first: neither a later overflow nor
+// either encoder's failure can send any of the unreduced encoding to the client.
+func (a *keyedAnswer) writeReduced(body, masked any) error {
+	if !a.reduced {
+		a.sent = bytes.Clone(a.body.Bytes())
+		a.reduced = true
+	}
+	if err := json.NewEncoder(keyedRetentionWriter{a}).Encode(body); err != nil {
+		return fmt.Errorf("encode kept json: %w", err)
+	}
+	return json.NewEncoder(keyedDeliveryWriter{a}).Encode(masked)
+}
+
+// keyedRetentionWriter keeps only unreduced bytes, never writes to the client and discards its
+// buffer past the keep limit. An oversized encoder write is not copied into a second body buffer.
+type keyedRetentionWriter struct{ answer *keyedAnswer }
+
+func (w keyedRetentionWriter) Write(p []byte) (int, error) {
+	a := w.answer
+	if !a.passed {
+		if len(p) <= keyedAnswerKept-a.body.Len() {
+			return a.body.Write(p)
+		}
+		a.passed = true
+		a.body = bytes.Buffer{}
+	}
+	return len(p), nil
+}
+
+// keyedDeliveryWriter receives only bytes already reduced for the reader. Once either body
+// crosses the bound, it sends the held safe prefix and writes through without copying the body.
+type keyedDeliveryWriter struct{ answer *keyedAnswer }
+
+func (w keyedDeliveryWriter) Write(p []byte) (int, error) {
+	a := w.answer
+	if !a.streamed {
+		if !a.passed && len(p) <= keyedAnswerKept-len(a.sent) {
+			a.sent = append(a.sent, p...)
+			return len(p), nil
+		}
+		a.streamed = true
+		if a.Header().Get(canonicalWriteValueHeader) != "" {
+			body := p
+			if len(a.sent) > 0 {
+				body = slices.Concat(a.sent, p)
+			}
+			a.sent = nil
+			err := deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body)
+			return len(p), err
+		}
+		a.writeHeader()
+		prefix := a.sent
+		a.sent = nil
+		if len(prefix) > 0 {
+			n, err := a.w.Write(prefix)
+			if err != nil {
+				return 0, err
+			}
+			if n != len(prefix) {
+				return 0, io.ErrShortWrite
+			}
+		}
+	}
+	n, err := a.w.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	return n, err
+}
+
+func (a *keyedAnswer) deliveredBody() []byte {
+	if a.reduced {
+		return a.sent
+	}
+	return a.body.Bytes()
+}
+
+// kept reports whether the key keeps the answer's bytes: an answer within keyedAnswerKept, which
+// was held rather than written through.
+func (a *keyedAnswer) kept() bool {
+	return !a.passed
+}
+
 // writeHeader puts the handler's headers and status on the client's answer.
 func (a *keyedAnswer) writeHeader() {
 	maps.Copy(a.w.Header(), a.header)
+	if a.reduced {
+		a.w.Header().Del("Content-Length")
+	}
 	a.w.WriteHeader(a.finalStatus())
 }
 
@@ -1865,13 +2196,17 @@ func (a *keyedAnswer) finalStatus() int {
 	return a.status
 }
 
-// deliver writes the held answer to the client.
+// deliver writes the held answer to the client after its key has been settled.
 func (a *keyedAnswer) deliver() {
-	if a.passed {
+	if a.streamed {
 		return
 	}
-	a.writeHeader()
-	_, _ = a.w.Write(a.body.Bytes())
+	a.streamed = true
+	headers := a.Header().Clone()
+	if a.reduced {
+		headers.Del("Content-Length")
+	}
+	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), headers, a.deliveredBody())
 }
 
 // sweepRequestKeys deletes every key older than IdempotencyKeyTTL, the window a key is kept for,

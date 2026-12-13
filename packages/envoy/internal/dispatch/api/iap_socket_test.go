@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -131,8 +132,8 @@ func TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires(t *testing.T
 
 	const lifetime = 2 * time.Second
 	expiring := iap.expiring(t, lifetime)
-	short := rig.dial(t, expiring)
-	long := rig.dial(t, iap.assertion(t, judged.Now().Add(9*time.Minute)))
+	short := rig.dialBuild(t, "dev", expiring)
+	long := rig.dialBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute)))
 
 	// The verifier admits the short assertion until its exp plus the skew, and the exp is rounded up
 	// to a whole second (expiring), so that moment lies up to a second beyond lifetime past judged's
@@ -154,10 +155,10 @@ func TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires(t *testing.T
 		t.Fatalf("control: the socket on a nine-minute assertion ended: %v", long.err)
 	default:
 	}
-	if status := rig.refused(t, expiring); status != http.StatusUnauthorized {
+	if status := rig.refusedBuild(t, "dev", expiring); status != http.StatusUnauthorized {
 		t.Fatalf("a reopen that carried the expired assertion again was refused %d, want 401", status)
 	}
-	reopened := rig.dial(t, iap.assertion(t, judged.Now().Add(9*time.Minute)))
+	reopened := rig.dialBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute)))
 	reopened.send(t, LiveUnsubscribe{Type: "unsubscribe"})
 	reopened.refusal(t, "", "INVALID_FRAME")
 }
@@ -226,7 +227,7 @@ func TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *testing
 				store: database, streamHeartbeat: heartbeat, identity: switched, clock: fake, liveSocketClock: clocktest.Held(),
 			}, nil)
 			expiring := iap.expiring(t, time.Second)
-			socket := rig.dial(t, expiring)
+			socket := rig.dialBuild(t, "dev", expiring)
 			judged.Set(iap.pastExpiry(t, expiring))
 			switched.swap(change.apply(t, iap))
 			// The socket's one heartbeat on the server's clock; the socket it closes arms no other.
@@ -237,7 +238,7 @@ func TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *testing
 				t.Fatalf("the socket whose upgrade's assertion expired, %s, closed with %d %q, want %d: it is refused, not rotated",
 					change.name, closed.Code, closed.Text, gws.ClosePolicyViolation)
 			}
-			if status := rig.refused(t, iap.assertion(t, judged.Now().Add(9*time.Minute))); status != http.StatusUnauthorized {
+			if status := rig.refusedBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute))); status != http.StatusUnauthorized {
 				t.Fatalf("%s: a reopen with a fresh assertion was answered %d, want 401", change.name, status)
 			}
 		})
@@ -275,7 +276,7 @@ func newIAPDocumentRig(t *testing.T, heartbeat time.Duration, clk, judged clock.
 		Store: database, Request: storetest.Request(t, database), Events: broker, Identity: rig.switched,
 		Clock: clocktest.New(time.Now()), PeerWriteDeadline: giveUp, CloseFrameDeadline: giveUp,
 	})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
 		Store: stores.Store, System: stores.System, Identity: rig.switched, AgentTokens: sharedAgentTokens(t, "agent-token"),
@@ -286,10 +287,10 @@ func newIAPDocumentRig(t *testing.T, heartbeat time.Duration, clk, judged clock.
 	}
 	mux := http.NewServeMux()
 	background := Register(mux, t.Context(), deps)
-	t.Cleanup(func() { testwait.Returns(t, "the server's background work to end", background.Wait) })
+	testcleanup.Add(t, func() { testwait.Returns(t, "the server's background work to end", background.Wait) })
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
-	t.Cleanup(rig.server.Close)
+	testcleanup.Add(t, rig.server.Close)
 
 	viaIAP := func(method, target string, body any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -328,7 +329,7 @@ func (rig *iapDocumentRig) openDocument(t *testing.T, headers http.Header) *sync
 		headers: headers, artifactID: rig.artifactID, doc: crdt.New(),
 	}
 	peer.connect(t)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	return peer
 }
 

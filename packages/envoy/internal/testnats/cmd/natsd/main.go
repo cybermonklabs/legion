@@ -4,6 +4,10 @@
 // runtime, so neither script can run the NATS image. e2e-refill.sh also stops, kills and restarts
 // it under a running listener, and a restart reads back the JetStream store the directory holds.
 //
+// With -envoy-stream it provisions ENVOY_NOTIFICATIONS with one replica and no byte limit
+// after NATS accepts connections. Wait for "natsd: provisioned ENVOY_NOTIFICATIONS" before
+// starting a client that needs the stream. -envoy-stream cannot be used with -callout-keys.
+//
 // With -callout-keys <dir> it runs the configuration testnats.StartWithCallout runs instead, on
 // options of its own, so it keeps nats-server's short first PING as a deployed hub does: every
 // client but the auth service's own user is sent to the auth service (packages/envoy/scripts/
@@ -13,15 +17,10 @@
 // server's configuration (nats.conf); a later start on the same dir keeps them, so a restarted
 // server still answers to the brokers that read them.
 //
-// It is a test fixture, not a product. Nothing deployed runs it: it listens on loopback by
-// default (-a changes the host), has no users but the callout's, keeps its JetStream store
-// wherever the caller says and never cleans it up, and lives under internal/testnats so nothing
-// outside this module can import it. The server the tests run is the one testnats starts (nats.go);
-// this is the same server for a shell script's sake.
-//
-// With -ready-file <path> it atomically writes JSON after its listeners are ready. client_url
-// names the bound client address, including the port the kernel chose for -p 0 or -p -1.
-// monitor_url names the bound monitoring address when monitoring is enabled.
+// It is a test fixture, not a product. Nothing deployed runs it. Each server claims its own
+// loopback address unless -a supplies one, so concurrent stacks cannot take its ports while it
+// restarts. -claim-for assigns that claim to a script that outlasts a server restart.
+// -ready-file atomically reports the bound client and optional monitoring URLs after provisioning.
 package main
 
 import (
@@ -30,6 +29,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -40,14 +40,16 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // readyPace is how often the wait for the server to accept connections asks again; it bounds
 // nothing. The server's own failures end this command: Start reports a listen error, a port
 // another process holds among them, through the logger's Fatalf, which exits 1 naming it, and a
 // server that shuts down before it accepts any connection ends the wait below. A server that is
-// merely slow to start, as on a loaded machine, is waited for for as long as it takes, since every
-// caller's own wait for the port has no bound either.
+// merely slow to start, as on a loaded machine, is waited for for as long as it takes, and a
+// signal during that wait shuts it down as it shuts down a server that is ready.
 const readyPace = time.Second
 
 func main() {
@@ -57,50 +59,61 @@ func main() {
 	}
 }
 
-// run serves until a signal shuts the server down.
 func run(args []string) error {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(signals)
-	srv, err := start(args)
+	srv, release, err := start(args, signals)
 	if err != nil || srv == nil {
 		return err
 	}
 	defer func() {
 		srv.Shutdown()
 		srv.WaitForShutdown()
+		release()
 	}()
 	<-signals
 	return nil
 }
 
-// start takes nats-server's flags plus -callout-keys and -ready-file. The default host remains
-// 127.0.0.1. The native -a, -addr and -net flags select another host.
-func start(args []string) (*natsserver.Server, error) {
+func start(args []string, signals <-chan os.Signal) (*natsserver.Server, func(), error) {
 	flags := flag.NewFlagSet("natsd", flag.ContinueOnError)
 	calloutDir := flags.String("callout-keys", "", "run behind an auth callout whose keys are in (or are made in) this directory")
 	readyFile := flags.String("ready-file", "", "atomically write bound client_url and optional monitor_url as JSON to this file once ready")
+	envoyStream := flags.Bool("envoy-stream", false, "provision the Envoy notification stream before reporting it ready")
+	claimFor := flags.Int("claim-for", 0, "with no -a, claim the address for this process id (a script's own, which outlasts a restart) rather than for natsd's own; the claim is free once that process exits, and a later claim sweeps its file")
 	help := func() { flags.PrintDefaults() }
 	opts, err := natsserver.ConfigureOptions(flags, args, help, help, help)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if opts == nil {
 		// -v, -h or -help_tls: ConfigureOptions has printed what was asked for.
-		return nil, nil
+		return nil, nil, nil
 	}
+	if *envoyStream && *calloutDir != "" {
+		return nil, nil, errors.New("-envoy-stream cannot be used with -callout-keys")
+	}
+	host, release, err := listenHost(opts.Host, *claimFor)
+	if err != nil {
+		return nil, nil, err
+	}
+	succeeded := false
+	defer func() {
+		if !succeeded {
+			release()
+		}
+	}()
 	if *calloutDir != "" {
 		config, err := calloutConfig(*calloutDir)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := opts.ProcessConfigFile(config); err != nil {
-			return nil, fmt.Errorf("read %s: %w", config, err)
+			return nil, nil, fmt.Errorf("read %s: %w", config, err)
 		}
 	}
-	if opts.Host == "" {
-		opts.Host = "127.0.0.1"
-	}
+	testnats.ListenOn(opts, host)
 	flags.Visit(func(f *flag.Flag) {
 		if (f.Name == "p" || f.Name == "port") && opts.Port == 0 {
 			// nats-server otherwise treats zero as its default port, including an omitted -p.
@@ -111,9 +124,8 @@ func start(args []string) (*natsserver.Server, error) {
 	opts.NoSigs = true
 	srv, err := natsserver.NewServer(opts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	succeeded := false
 	defer func() {
 		if !succeeded {
 			srv.Shutdown()
@@ -127,20 +139,40 @@ func start(args []string) (*natsserver.Server, error) {
 		close(stopped)
 	}()
 	go srv.Start()
-	for !srv.ReadyForConnections(readyPace) {
-		select {
-		case <-stopped:
-			return nil, fmt.Errorf("the server on %s:%d shut down before it accepted a connection", opts.Host, opts.Port)
-		default:
+	ready := make(chan struct{})
+	go func() {
+		for !srv.ReadyForConnections(readyPace) {
+			select {
+			case <-stopped:
+				return
+			default:
+			}
 		}
-	}
-	if *readyFile != "" {
-		if err := writeReadyFile(*readyFile, srv, opts); err != nil {
-			return nil, fmt.Errorf("write the ready file: %w", err)
+		close(ready)
+	}()
+	select {
+	case <-ready:
+		if *envoyStream {
+			config, err := testnatsstream.Provision([]string{srv.ClientURL()}, testnatsstream.Settings{
+				Replicas: 1, Environment: testnats.SeedOnly(""),
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+			fmt.Printf("natsd: provisioned %s\n", config.Name)
 		}
+		if *readyFile != "" {
+			if err := writeReadyFile(*readyFile, srv, opts); err != nil {
+				return nil, nil, fmt.Errorf("write the ready file: %w", err)
+			}
+		}
+	case <-signals:
+		return nil, nil, nil
+	case <-stopped:
+		return nil, nil, fmt.Errorf("the server on %s:%d shut down before it accepted a connection", opts.Host, opts.Port)
 	}
 	succeeded = true
-	return srv, nil
+	return srv, release, nil
 }
 
 type readyAddresses struct {
@@ -148,7 +180,7 @@ type readyAddresses struct {
 	MonitorURL string `json:"monitor_url,omitempty"`
 }
 
-// writeReadyFile publishes complete URLs from the bound listeners, never from requested ports.
+// Requested zero ports are not the ports a client can dial.
 func writeReadyFile(path string, srv *natsserver.Server, opts *natsserver.Options) error {
 	addr := srv.Addr()
 	if addr == nil {
@@ -179,6 +211,41 @@ func writeReadyFile(path string, srv *natsserver.Server, opts *natsserver.Option
 		return err
 	}
 	return os.Rename(file.Name(), path)
+}
+
+// listenHost is the address natsd listens on, and what releases it: requested, the address -a
+// gave, when it is a loopback address, released by nobody since the caller owns it; or, when -a
+// gave none, an address testport.Claim claims for claimFor, else for this process. natsd releases
+// only a claim of its own, on its way out. A claim for another process (-claim-for) is that
+// process's, and nothing removes its file: once that process has exited the address is free, and
+// the next claim on this machine sweeps the file (testport.Claim). Any other -a is refused: natsd
+// listens on loopback only.
+func listenHost(requested string, claimFor int) (string, func(), error) {
+	if requested != "" {
+		if ip := net.ParseIP(requested); ip == nil || !ip.IsLoopback() {
+			return "", nil, fmt.Errorf("-a %s is no loopback address; natsd listens on loopback only", requested)
+		}
+		return requested, func() {}, nil
+	}
+	dir, owner := testport.ClaimDir(), os.Getpid()
+	if claimFor < 0 {
+		return "", nil, fmt.Errorf("-claim-for %d names no process", claimFor)
+	}
+	if claimFor != 0 {
+		owner = claimFor
+	}
+	host, err := testport.Claim(dir, owner)
+	if err != nil {
+		return "", nil, err
+	}
+	if owner != os.Getpid() {
+		return host, func() {}, nil
+	}
+	return host, func() {
+		if err := testport.Release(dir, host, owner); err != nil {
+			fmt.Fprintf(os.Stderr, "natsd: release the claim on %s: %v\n", host, err)
+		}
+	}, nil
 }
 
 // calloutSeeds are the files -callout-keys keeps the three keys in.

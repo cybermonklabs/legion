@@ -39,6 +39,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -65,10 +66,10 @@ const handoverRecordLife = contracts.DeliveryDuplicateWindow
 
 // errHandoverUnrecorded wraps the failure of the handover record of a claim that landed and named
 // the session it replaces (publishHandover): a full stream, a write that went unanswered within
-// takeoverRecordWindow, a leader election. The claim stands, but nothing would copy the replaced
-// session's messages, so the claim route answers 503 with Retry-After: 1 and the client claims
-// again, which writes the record: the claim it makes again lands, as the claimant already holds
-// the role.
+// takeoverRecordWindow on the listener's clock (cfg.clk()), a leader election. The claim stands,
+// but nothing would copy the replaced session's messages, so the claim route answers 503 with
+// Retry-After: 1 and the client claims again, which writes the record: the claim it makes again
+// lands, as the claimant already holds the role.
 var errHandoverUnrecorded = errors.New("the claim landed, but the handover record of the session it replaces did not store, so claim again")
 
 // publishHandover writes the handover record of a claim of role that landed for successor and
@@ -93,7 +94,7 @@ func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 			return fmt.Errorf("%w: record the handover of %s's messages to %s for role %s: %w", errHandoverUnrecorded, previous, successor, role, err)
 		}
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, sendRequestBound(takeoverRecordWindow))
+	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, sendRequestBound(takeoverRecordWindow))
 	defer cancel()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli()}
 	if err := cfg.client.WriteHandoverRecord(writeCtx, cfg.roleForm(role, bus.HandoverSubject(role, previous, successor)), record); err != nil {
@@ -122,17 +123,17 @@ func requestPrincipal(r *http.Request) string {
 // known-session bucket's leader did not answer, or the claimant's own registration is not
 // recorded with its principal yet. The claim stands, and the claim route answers 503 with
 // Retry-After: 1, as for a handover record that did not store, so the client claims again and the
-// handover is judged then, rather than refused on a read that did not answer. A bucket that is
-// not open is no such read: it opens only once an attempt of the store's own succeeds
-// (session.KnownSessions says how often it attempts), which on a listener whose NATS grant
-// does not carry the bucket is not before the grant does, so the claim is refused instead
-// (handoverRefusal) rather than answered a 503 its client would retry for as long as that lasts.
+// handover is judged then, rather than refused on a read that did not answer. While the bucket
+// is not open (session.KnownSessions), every claim is refused its handover (handoverRefusal),
+// rather than answered a 503 its client would retry.
 var errHandoverUnjudged = errors.New("the claim landed, but whether this claim may hand over the messages of the session it replaces could not be read, so claim again")
 
 // handoverReadBound bounds each read of a known-session record a handover is judged by
 // (recordedPrincipal, for handoverRefusal, handoverStands and handoverSuccessors), each from the
 // bucket's leader: the bound a claim's read of a role's holder takes (roleHolderReadTimeout),
-// inside the claim route's own budget.
+// inside the claim route's own budget. It runs on the clock its caller passes: listenerDeps.clk
+// from the claim and successors routes, the delivery's clock from a pass's fence, the real one in
+// every deployment.
 const handoverReadBound = roleHolderReadTimeout
 
 // handoverRefusal is the rule a claim that landed and names replaced as the session it replaces
@@ -169,19 +170,15 @@ const handoverReadBound = roleHolderReadTimeout
 // through a listener whose bucket was not open), and a store that cannot answer
 // (principalUnavailable: its bucket is not open, a listener with no known-session store at all
 // among them). The refused claim is answered 200 with a warning, and its client does not name
-// replaced again, so replaced's messages stay on its own subject. On a listener with a store, a
-// bucket that is not open is no lasting state: the store attempts it again on its own
-// (session.KnownSessions says how often), and picks up a grant that lands later with no restart,
-// so a claim refused in the window before an attempt opens it loses a handover a later claim
-// would have made. What only a later claim can read is the error, wrapping errHandoverUnjudged: a
-// read the leader did not answer, and a claimant whose own registration is not recorded with its
-// principal - a registration whose record did not store, or one an earlier build took - which its
-// next registration writes.
+// replaced again, so replaced's messages stay on its own subject. Every claim is refused its
+// handover while the bucket is not open (session.KnownSessions). What only a later claim can read
+// is the error, wrapping errHandoverUnjudged: a read the leader did not answer, and a claimant
+// whose own registration is not recorded with its principal, which its next registration writes.
 // Dispatch lets a session answer a delivery attempt of the session it replaced only where a
 // handover record names it and the two still register as one principal (sessionSuccessorsHandler),
 // so that reply rule is held to this one too.
-func handoverRefusal(ctx context.Context, r *http.Request, known *session.KnownSessions, replaced, claimant string) (string, error) {
-	previous, state, err := recordedPrincipal(ctx, known, replaced)
+func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, known *session.KnownSessions, replaced, claimant string) (string, error) {
+	previous, state, err := recordedPrincipal(ctx, clk, known, replaced)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errHandoverUnjudged, err)
 	}
@@ -193,7 +190,7 @@ func handoverRefusal(ctx context.Context, r *http.Request, known *session.KnownS
 	case principalUnrecorded:
 		return fmt.Sprintf("the record of %s names no principal that a registration through a listener of this build recorded", replaced), nil
 	}
-	own, state, err := recordedPrincipal(ctx, known, claimant)
+	own, state, err := recordedPrincipal(ctx, clk, known, claimant)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errHandoverUnjudged, err)
 	}
@@ -222,9 +219,8 @@ const knownBucketNotOpenRefusal = "this listener's known-session bucket (envoy_k
 const knownBucketNotOpenWarning = "this registration's principal is not recorded, since this listener's known-session bucket (envoy_known_sessions) is not open: until it opens, no claim through this listener is handed the unread messages of the session it replaces"
 
 // knownBucketNotOpenWarnings holds back warnKnownBucketNotOpen's line for a minute after each one,
-// counting what it held back: the bucket stays shut until an attempt of the store's own opens it,
-// which on a listener whose NATS grant does not carry the bucket is not before the grant does, and
-// every registration and heartbeat meets it meanwhile.
+// counting what it held back. While the bucket is not open (session.KnownSessions), every
+// registration and heartbeat meets the closed bucket, and every claim is refused its handover.
 var knownBucketNotOpenWarnings struct {
 	mu   sync.Mutex
 	last time.Time
@@ -234,10 +230,11 @@ var knownBucketNotOpenWarnings struct {
 // warnKnownBucketNotOpen logs a registration of sessionID admitted with no principal recorded
 // because the known-session bucket is not open, at most once a minute for the whole listener,
 // naming the bucket, the session and how many such registrations it held back since its last line.
-func warnKnownBucketNotOpen(logger *logging.Logger, sessionID string) {
+// now is the moment of the registration on the route's clock (d.clk()), which the minute is
+// weighed by.
+func warnKnownBucketNotOpen(logger *logging.Logger, now time.Time, sessionID string) {
 	w := &knownBucketNotOpenWarnings
 	w.mu.Lock()
-	now := time.Now()
 	if !w.last.IsZero() && now.Sub(w.last) < time.Minute {
 		w.held++
 		w.mu.Unlock()
@@ -288,7 +285,7 @@ func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger
 	case d.delivery.edge != nil:
 		return fmt.Sprintf("this edge listener hands over no messages: the unread messages of %s stay on its own subject, and a claim through a shared listener hands them to this session", replaced), nil
 	}
-	why, err := handoverRefusal(ctx, r, d.known, replaced, claimant)
+	why, err := handoverRefusal(ctx, d.clk(), r, d.known, replaced, claimant)
 	switch {
 	case err != nil:
 		return "", err
@@ -313,8 +310,8 @@ func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger
 // the caller to try again, and so is a store that cannot answer (principalUnavailable): a pass on a
 // listener that can read no principal ends there without setting its record back (setBack), and a
 // later pass, on a listener that can read them, judges it again.
-func handoverStands(ctx context.Context, known *session.KnownSessions, previous, successor string) (string, bool, error) {
-	principal, state, err := recordedPrincipal(ctx, known, previous)
+func handoverStands(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, previous, successor string) (string, bool, error) {
+	principal, state, err := recordedPrincipal(ctx, clk, known, previous)
 	switch {
 	case err != nil:
 		return "", false, err
@@ -323,7 +320,7 @@ func handoverStands(ctx context.Context, known *session.KnownSessions, previous,
 	case state != principalRecorded:
 		return "", false, nil
 	}
-	other, state, err := recordedPrincipal(ctx, known, successor)
+	other, state, err := recordedPrincipal(ctx, clk, known, successor)
 	return principal, state == principalRecorded && other == principal, err
 }
 
@@ -364,7 +361,7 @@ func (f *handoverFence) judge(ctx context.Context) (passVerdict, error) {
 	if live {
 		return passWaits, nil
 	}
-	principal, stands, err := handoverStands(ctx, f.cfg.known, f.previous, f.successor)
+	principal, stands, err := handoverStands(ctx, f.cfg.clk(), f.cfg.known, f.previous, f.successor)
 	if err != nil {
 		return passCopies, err
 	}
@@ -381,10 +378,9 @@ func (f *handoverFence) judge(ctx context.Context) (passVerdict, error) {
 type principalRecord uint8
 
 const (
-	// principalUnavailable: the store cannot answer, since its bucket is not open
-	// (session.ErrKnownSessionsUnavailable), a nil store among them: whether the bucket holds a
-	// record of the session was not read. It lasts until an attempt of the store's own opens the
-	// bucket (session.KnownSessions), and on a nil store for good.
+	// principalUnavailable: while the bucket is not open (session.KnownSessions), the store
+	// cannot read whether it holds a record of the session (session.ErrKnownSessionsUnavailable),
+	// so every claim is refused its handover. A nil store never opens the bucket.
 	principalUnavailable principalRecord = iota
 	// principalAbsent: the bucket holds no record of the session, none registered within the
 	// retention.
@@ -401,10 +397,11 @@ const (
 )
 
 // recordedPrincipal is what the known-session bucket's leader records of the principal sessionID
-// last registered as (principalRecord), read within sendRequestBound(handoverReadBound), and that
-// principal, which is "" for every answer but principalRecorded. A read that did not answer is the error.
-func recordedPrincipal(ctx context.Context, known *session.KnownSessions, sessionID string) (string, principalRecord, error) {
-	readCtx, cancel := context.WithTimeout(ctx, sendRequestBound(handoverReadBound))
+// last registered as (principalRecord), read within sendRequestBound(handoverReadBound) on clk (the
+// route's clock for a claim's read, the listener's for a pass's), and that principal, which is ""
+// for every answer but principalRecorded. A read that did not answer is the error.
+func recordedPrincipal(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, sessionID string) (string, principalRecord, error) {
+	readCtx, cancel := clock.WithShownTimeout(clk, ctx, sendRequestBound(handoverReadBound))
 	defer cancel()
 	record, found, err := known.Read(readCtx, sessionID)
 	switch {
@@ -430,7 +427,7 @@ func sessionLiveNow(ctx context.Context, cfg listenerDeliveryHandlerConfig, sess
 	if cfg.sessions == nil {
 		return false, errors.New("this listener holds no session registry")
 	}
-	_, _, err := liveSessionEntry(ctx, cfg.clk(), cfg.sessions, sessionID, roleHolderReadTimeout, sessionIsLive, cfg.sessions.RefreshFromLeader)
+	_, _, err := liveSessionEntry(ctx, cfg.clk(), cfg.sessions, sessionID, roleHolderReadBound(), sessionIsLive, cfg.sessions.RefreshFromLeader)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return false, nil
@@ -480,7 +477,7 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	subject := form.form(handed.Topic)
 	msgID := handedOverMsgID(subject, handed.EventID)
 	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (contracts.StoredAck, error) {
-		return cfg.keepPublish(ctx, subject, handed, msgID)
+		return cfg.keepPublish(ctx, subject, handed, msgID, bus.Keep{})
 	}); err != nil {
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
 	}

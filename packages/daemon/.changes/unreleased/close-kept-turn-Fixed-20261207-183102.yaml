@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+    A done, backlog, icebox or triage can keep an agent while a turn of the issue's phase work
+    runs. The daemon now publishes one message to that agent's role topic.
+
+    The kept agent is one of three: the agent of the retro the close starts or keeps, the agent of
+    an open retro of no phase, or the checking role's worker at a merged done.
+
+    The message names the issue, the status, who moved the issue and when. Then one fixed sentence
+    says that the phase work of the turn stops:
+    `The phase work of this turn stops: do no more work for its phase, complete no phase, and end this turn.`
+    Where the agent is kept for a retro, the message also says that the retro follows. A turn of
+    the retro itself, or of a production check's look, gets no message.
+
+    A second fixed sentence ends every message. It says that the message stops no task of the
+    issue's retro or of a production check's look, because the message can reach a later turn:
+    `This notice does not stop a task of this issue's retro or of a look of its production check: if you hold one, in this turn or a later one, do it and report it.`
+
+    Before, such a turn went on with phase work for an issue out of the workflow until a refusal
+    told it.
+
+    The rule for ending a child (`record.EndChildRule`) and the architect's instructions now say
+    that such a move keeps the turn, and that the daemon tells the turn that its phase work stops.
+time: 2026-12-07T18:31:02Z
+custom:
+    Issue: close-kept-turn

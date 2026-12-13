@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -58,11 +59,16 @@ func answeredBy(holds func(context.Context) bool) *consumerGrantAnswer {
 }
 
 // dispatchListener is a listener of the rig's deployment that connects as the grant hub's dispatch
-// user, on the row's clock and with the rig's takeover seams (depsOn). Its takeover grant's answer
-// is a session delivery of its own, on that user, as main.go wires it.
+// user, on the row's clock and with the rig's takeover seams (depsOn), its own bounds held on a
+// clock of its own that nothing moves (holdDeliveryBounds). Its takeover grant's answer is a session
+// delivery of its own, on that user, as main.go wires it.
 func (rig *crashRig) dispatchListener(dispatchURL string) listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	return *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
+	cfg := *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
+	// Held after depsOn wired the forwarder, so the forward is built again on the held clock
+	// (holdDeliveryBounds) and the forwarder wired with it, as holdHarnessDeliveryBounds does.
+	holdDeliveryBounds(&cfg)
+	return wireTestRoleForwarder(rig.t, cfg)
 }
 
 // refusedProbes counts the dispatch user's consumer list requests the server refused.
@@ -95,14 +101,12 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 	names := rig.burstRecords("nogrant", records, roles, 10*time.Minute, false)
 	dispatch := rig.dispatchListener(dispatchURL)
 	wire := watchTakeoverWire(t, listenerURL)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
 
-	sweepOnce(ctx, dispatch)
+	sweepOnce(rig.ctx, dispatch)
 	if reads := wire.count(dispatch.client); reads.records != 0 || reads.previous != 0 {
 		t.Fatalf("the sweep of the listener without the grant read %d takeover records and %d previous holders' subjects, want none", reads.records, reads.previous)
 	}
-	runTakenRoleDrain(dispatch, names[0])
+	runTakenRoleDrain(rig.ctx, dispatch, names[0])
 	if reads := wire.count(dispatch.client); reads.records != 0 || reads.previous != 0 {
 		t.Fatalf("the claim handover of the listener without the grant read %d takeover records and %d previous holders' subjects, want none", reads.records, reads.previous)
 	}
@@ -110,7 +114,7 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 		t.Fatalf("the server refused no consumer list of the dispatch user, so no row asked it for the grant:\n%s", server.Log())
 	}
 
-	sweepOnce(ctx, rig.cfg())
+	sweepOnce(rig.ctx, rig.cfg())
 	if reads := wire.count(rig.cfg().client); reads.records < records || reads.previous < records {
 		t.Fatalf("control: the sweep of the listener with the grant read %d takeover records and %d previous holders' subjects, want at least %d of each", reads.records, reads.previous, records)
 	}
@@ -120,7 +124,8 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 // from the pass of the listener whose user holds the session consumers' calls, while the claim's own
 // handover and the sweep of Dispatch's listener, which holds none of them, copy nothing and read no
 // record. The claim here starts no handover of its own (skipClaimHandover), as a claim through
-// Dispatch's listener runs no pass, so the copy is the sweep's.
+// Dispatch's listener runs no pass, so the copy is the sweep's. The holder receives it once,
+// counted up to a marker on its own subject once no handover runs (crashRig.heardThroughHandover).
 func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 	t.Parallel()
 	_, listenerURL, dispatchURL := grantHub(t)
@@ -136,7 +141,7 @@ func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 	dispatch := rig.dispatchListener(dispatchURL)
 	wire := watchTakeoverWire(t, listenerURL)
 
-	runTakenRoleDrain(dispatch, role)
+	runTakenRoleDrain(rig.ctx, dispatch, role)
 	rig.sweep(dispatch, role)
 	if reads := wire.count(dispatch.client); reads.records != 0 || reads.previous != 0 {
 		t.Fatalf("the listener without the grant read %d takeover records and %d previous holders' subjects, want none", reads.records, reads.previous)
@@ -150,9 +155,8 @@ func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 	requireNoneHeard(t, heard, b, unread...)
 
 	rig.sweep(rig.cfg(), role)
-	if !heard.await(crashWatch, unread...) {
-		t.Fatalf("the new holder never received the message the previous holder did not read; it received %v", heard.all())
-	}
+	heard.awaitEach(t, "the new holder to receive the message the previous holder did not read", unread...)
+	rig.heardThroughHandover(heard, b, role)
 	if n := heard.count(unread[0]); n != 1 {
 		t.Fatalf("the new holder received the unread message %d times, want once", n)
 	}
@@ -169,13 +173,13 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	var clock stateClock
 	delivery := func(url string) *sessionDelivery {
 		t.Helper()
-		client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+		client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
 		t.Cleanup(client.Close)
 		harness := newListenerDeliveryHarnessOn(t, client)
-		m, err := connectSessionDelivery([]string{url}, 0, client, allPublicView(), harness.sessions, harness.config.logger)
+		m, err := connectSessionDelivery([]string{url}, 0, client, allPublicView(), harness.sessions, harness.config.logger, heldClient(t)...)
 		if err != nil {
 			t.Fatalf("open the session delivery: %v", err)
 		}
@@ -184,8 +188,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 		m.now = clock.Now
 		return m
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	ctx := testwait.Context(t)
 
 	dispatch := delivery(dispatchURL)
 	for range 3 {
@@ -215,5 +218,235 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	reads := wire.countAfter(func() error { return listener.consumers.Publish(ctx, &natsgo.Msg{Subject: wire.mark}) })
 	if reads.consumerLists != 1 || reads.consumers != 0 {
 		t.Fatalf("three asks of the listener user's delivery sent %d consumer lists and %d consumer info reads, want one list and no info: the first answer counts as a call that succeeded", reads.consumerLists, reads.consumers)
+	}
+}
+
+// grantCacheRig keeps the stores and observer on the permitted user while deliveryURL chooses
+// the real grant of the listener's consumer connection. Only the grant-cache clock advances.
+func grantCacheRig(t *testing.T, listenerURL, deliveryURL string) (*sessionConsumerRig, *stateClock) {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{listenerURL}, heldClient(t, bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig := newSessionConsumerRigWithConnections(t, client, listenerURL, deliveryURL, nil, nil)
+	holdRouteBounds(rig.deps)
+	now := &stateClock{at: time.Now()}
+	rig.deps.consumers.now = now.Now
+	return rig, now
+}
+
+type grantCacheState struct {
+	grantedAt, noGrantUntil time.Time
+	noGrantLogged           bool
+}
+
+func readGrantCache(m *sessionDelivery) grantCacheState {
+	m.grantMu.Lock()
+	defer m.grantMu.Unlock()
+	return grantCacheState{m.grantedAt, m.noGrantUntil, m.noGrantLogged}
+}
+
+// countDelivery puts the wire's mark on the connection whose consumer requests it counts.
+func (w *takeoverWire) countDelivery(m *sessionDelivery) takeoverReads {
+	return w.countAfter(func() error {
+		return m.consumers.Publish(testwait.Context(w.t), &natsgo.Msg{Subject: w.mark})
+	})
+}
+
+func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
+	t.Parallel()
+	t.Run("unknown answer", func(t *testing.T) {
+		server, listenerURL, dispatchURL := grantHub(t)
+		rig, _ := grantCacheRig(t, listenerURL, dispatchURL)
+		m := rig.deps.consumers
+		wire := watchTakeoverWire(t, listenerURL)
+		rig.deregister(t, "ses.no.consumer", "")
+		if got := readGrantCache(m); got != (grantCacheState{}) {
+			t.Fatalf("no-call cleanup changed an unknown answer: %+v", got)
+		}
+		if reads := wire.countDelivery(m); reads.consumers != 0 || reads.consumerLists != 0 {
+			t.Fatalf("no-call cleanup sent %d info reads and %d lists", reads.consumers, reads.consumerLists)
+		}
+		if m.holdsConsumerGrant(testwait.Context(t)) {
+			t.Fatal("no-call cleanup made a refused user answer that it holds the grant")
+		}
+		if refused := refusedProbes(server); refused != 1 {
+			t.Fatalf("the ordinary grant check made %d refused LIST requests, want one:\n%s", refused, server.Log())
+		}
+	})
+	t.Run("existing positive keeps its original expiry", func(t *testing.T) {
+		_, listenerURL, _ := grantHub(t)
+		rig, now := grantCacheRig(t, listenerURL, listenerURL)
+		m := rig.deps.consumers
+		wire := watchTakeoverWire(t, listenerURL)
+		if !m.holdsConsumerGrant(testwait.Context(t)) || !m.consumerGrantHeld() {
+			t.Fatal("the real answered probe did not establish the grant")
+		}
+		if reads := wire.countDelivery(m); reads.consumerLists != 1 {
+			t.Fatalf("the initial probe sent %d lists, want one", reads.consumerLists)
+		}
+		before := readGrantCache(m)
+		now.advance(noGrantBackoff - time.Minute)
+		rig.deregister(t, "ses.no.consumer", "")
+		if got := readGrantCache(m); got != before {
+			t.Fatalf("no-call cleanup refreshed an earlier reply: before %+v, after %+v", before, got)
+		}
+		if !m.holdsConsumerGrant(testwait.Context(t)) {
+			t.Fatal("the original positive answer expired early")
+		}
+		if reads := wire.countDelivery(m); reads.consumers != 0 || reads.consumerLists != 0 {
+			t.Fatalf("cleanup or a cached check sent %d info reads and %d lists", reads.consumers, reads.consumerLists)
+		}
+		now.advance(time.Minute)
+		if !m.holdsConsumerGrant(testwait.Context(t)) {
+			t.Fatal("the permitted user's probe failed at the original expiry")
+		}
+		if reads := wire.countDelivery(m); reads.consumerLists != 1 {
+			t.Fatalf("the original expiry sent %d lists, want one; no-call cleanup must not extend it", reads.consumerLists)
+		}
+	})
+	t.Run("active refusal keeps its original backoff", func(t *testing.T) {
+		server, listenerURL, dispatchURL := grantHub(t)
+		rig, now := grantCacheRig(t, listenerURL, dispatchURL)
+		m := rig.deps.consumers
+		if m.holdsConsumerGrant(testwait.Context(t)) || !m.grantRefused() {
+			t.Fatal("the real refused probe did not establish a refusal episode")
+		}
+		before := readGrantCache(m)
+		if before.noGrantUntil.IsZero() || !before.noGrantLogged || !before.grantedAt.IsZero() {
+			t.Fatalf("the refused probe left the wrong cache state: %+v", before)
+		}
+		logged := len(server.Log())
+		now.advance(noGrantBackoff - time.Nanosecond)
+		rig.deregister(t, "ses.no.consumer", "")
+		if got := readGrantCache(m); got != before {
+			t.Fatalf("no-call cleanup changed the refusal: before %+v, after %+v", before, got)
+		}
+		if m.holdsConsumerGrant(testwait.Context(t)) {
+			t.Fatal("the ordinary grant check forgot the active refusal")
+		}
+		if extra := server.Log()[logged:]; strings.Contains(extra, "$JS.API.CONSUMER.") {
+			t.Fatalf("cleanup or the cached grant check sent a new refused consumer request:\n%s", extra)
+		}
+		if refused := refusedProbes(server); refused != 1 {
+			t.Fatalf("inside the original backoff, the server refused %d lists, want one", refused)
+		}
+		now.advance(time.Nanosecond)
+		if m.grantRefused() {
+			t.Fatal("no-call cleanup extended the original refusal boundary")
+		}
+		// At the boundary the episode no longer stops the delete (tryDelete), so this cleanup
+		// reaches the bus call, which makes no consumer request for an id that names no consumer.
+		rig.deregister(t, "ses.no.consumer", "")
+		if got := readGrantCache(m); got != before {
+			t.Fatalf("no-call cleanup at the original backoff boundary changed the refusal: before %+v, after %+v", before, got)
+		}
+		if m.holdsConsumerGrant(testwait.Context(t)) {
+			t.Fatal("the refused user answered yes at the original backoff boundary")
+		}
+		if refused := refusedProbes(server); refused != 2 {
+			t.Fatalf("at the original backoff boundary, the server refused %d lists, want two", refused)
+		}
+	})
+}
+
+func TestNoConsumerCleanupRemainsIdempotent(t *testing.T) {
+	t.Parallel()
+	for _, sessionID := range []string{"ses.no.consumer", "ses_already_absent"} {
+		t.Run(sessionID, func(t *testing.T) {
+			_, listenerURL, _ := grantHub(t)
+			rig, _ := grantCacheRig(t, listenerURL, listenerURL)
+			if sessionID == "ses_already_absent" {
+				rig.requireNoConsumer(t, sessionID)
+			}
+			for range 2 {
+				answer := rig.deregister(t, sessionID, "")
+				// deregister requires HTTP 200 and waits for the asynchronous cleanup.
+				if answer.Body.Len() != 0 {
+					t.Fatalf("successful unconditional cleanup answered %q, want an empty body", answer.Body.String())
+				}
+				failed := &rig.deps.consumers.failed
+				failed.mu.Lock()
+				_, kept := failed.ids[sessionID]
+				failed.mu.Unlock()
+				if kept || rig.deps.consumers.grantRefused() {
+					t.Fatal("idempotent cleanup failed or recorded a grant refusal")
+				}
+			}
+			if sessionID == "ses_already_absent" {
+				rig.requireNoConsumer(t, sessionID)
+			}
+		})
+	}
+}
+
+func TestAnsweredConsumerOperationsKeepTheGrantAnswer(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"cleanup", "registration"} {
+		t.Run(operation, func(t *testing.T) {
+			server, listenerURL, dispatchURL := grantHub(t)
+			rig, now := grantCacheRig(t, listenerURL, listenerURL)
+			m := rig.deps.consumers
+			const sessionID = "ses_answered_operation"
+			body := `{"session_id":"` + sessionID + `","self_subscribed":true,"topics":[],
+				"delivery":{"consumer":true,"epoch":"e"}}`
+			rig.subscribe(t, body)
+			before := readGrantCache(m)
+			if before.grantedAt != now.Now() {
+				t.Fatalf("the real registration did not cache its answer: %+v", before)
+			}
+
+			// A real refused cleanup records a refusal after the earlier positive answer.
+			// Restore the permitted connection only after that episode's original boundary.
+			permitted := m.consumers
+			refused, err := bus.ConnectSessionConsumers([]string{dispatchURL}, 0, nil, heldClient(t)...)
+			if err != nil {
+				t.Fatalf("connect the refused consumer user: %v", err)
+			}
+			t.Cleanup(refused.Close)
+			t.Cleanup(func() { m.consumers = permitted })
+			m.consumers = refused
+			now.advance(time.Minute)
+			rig.deregister(t, "ses_refused_cleanup", "")
+			refusal := readGrantCache(m)
+			if !m.grantRefused() || !refusal.noGrantLogged || refusal.grantedAt != before.grantedAt {
+				t.Fatalf("the real refused cleanup did not preserve the prior positive and record its refusal: %+v", refusal)
+			}
+			if !strings.Contains(server.Log(), "$JS.API.CONSUMER.INFO."+bus.Stream+".s-ses_refused_cleanup") {
+				t.Fatalf("the server recorded no refusal of the cleanup's INFO request:\n%s", server.Log())
+			}
+			now.advance(noGrantBackoff)
+			m.consumers = permitted
+			wire := watchTakeoverWire(t, listenerURL)
+			switch operation {
+			case "cleanup":
+				rig.deregister(t, sessionID, "")
+			case "registration":
+				rig.subscribe(t, body)
+			}
+			want := grantCacheState{grantedAt: now.Now()}
+			if got := readGrantCache(m); got != want {
+				t.Fatalf("answered %s did not refresh the positive answer and clear the refusal: got %+v, want %+v", operation, got, want)
+			}
+			if reads := wire.countDelivery(m); reads.consumers == 0 || reads.consumerLists != 0 {
+				t.Fatalf("answered %s sent %d info reads and %d lists, want a real info reply and no grant probe", operation, reads.consumers, reads.consumerLists)
+			}
+			now.advance(noGrantBackoff - time.Nanosecond)
+			if !m.holdsConsumerGrant(testwait.Context(t)) {
+				t.Fatalf("the answered %s did not retain its positive answer before expiry", operation)
+			}
+			if reads := wire.countDelivery(m); reads.consumerLists != 0 {
+				t.Fatalf("the cached answer after %s sent %d extra lists, want none", operation, reads.consumerLists)
+			}
+			now.advance(time.Nanosecond)
+			if !m.holdsConsumerGrant(testwait.Context(t)) {
+				t.Fatal("the permitted grant probe failed at the refreshed expiry")
+			}
+			if reads := wire.countDelivery(m); reads.consumerLists != 1 {
+				t.Fatalf("the refreshed expiry sent %d lists, want one", reads.consumerLists)
+			}
+		})
 	}
 }

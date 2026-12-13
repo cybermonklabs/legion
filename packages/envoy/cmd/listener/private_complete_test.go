@@ -44,19 +44,18 @@ func TestTheListenerReadsOnlyACompleteBucket(t *testing.T) {
 	t.Run("coldWatchDuringPausedRecreationIsUnknown", func(t *testing.T) {
 		r := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bearers: true})
 		db := listenerSnapshotDatabase(t, true)
-		reconcileListenerSnapshot(t, r, db, nil)
+		reconcileListenerSnapshot(t, r, db)
 		if err := r.adminJS.DeleteKeyValue(privatebucket.Bucket); err != nil {
 			t.Fatal(err)
 		}
-		entered, release := make(chan struct{}), make(chan struct{})
+		writer, relay := listenerSnapshotRelay(t, r, privatebucket.KeyListKey)
+		release := make(chan struct{})
 		unblock := sync.OnceFunc(func() { close(release) })
 		defer unblock()
-		once := sync.Once{}
+		relay.HoldNext(release)
 		done := make(chan error, 1)
-		go func() {
-			done <- listenerSnapshotReconcile(t.Context(), r, db, func(string, []byte) error { once.Do(func() { close(entered); <-release }); return nil })
-		}()
-		testwait.Receive(t, "Dispatch's first key write after recreation", entered)
+		go func() { done <- listenerSnapshotReconcile(t.Context(), writer, db) }()
+		testwait.Eventually(t, "Dispatch's first key-list write after recreation to reach the relay", func() bool { return relay.Sent() == 1 })
 		r.startView(t)
 		for _, project := range []string{"PRIV", "OTHER", "PUB"} {
 			requireViewAnswer(t, r.view, project, projectUnknown, "a cold watch of the paused recreation")
@@ -75,7 +74,7 @@ func TestTheListenerReadsOnlyACompleteBucket(t *testing.T) {
 	t.Run("reconnectedWatchDuringAFailedKeyWriteIsUnknown", func(t *testing.T) {
 		r := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant})
 		db := listenerSnapshotDatabase(t, true)
-		reconcileListenerSnapshot(t, r, db, nil)
+		reconcileListenerSnapshot(t, r, db)
 		r.startView(t)
 		awaitListenerSnapshot(t, r)
 		if err := r.adminJS.DeleteKeyValue(privatebucket.Bucket); err != nil {
@@ -86,27 +85,26 @@ func TestTheListenerReadsOnlyACompleteBucket(t *testing.T) {
 		testwait.Eventually(t, "the listener to reconnect after losing the hub", func() bool {
 			return r.harness.client.Connected() && r.harness.client.Connection().Stats().Reconnects > reconnects
 		})
-		err := listenerSnapshotReconcile(t.Context(), r, db, func(key string, _ []byte) error {
-			if key == "OTHER" {
-				return bus.ErrPublishDenied
-			}
-			return nil
-		})
-		if err == nil {
+		writer, relay := listenerSnapshotRelay(t, r, "OTHER")
+		relay.Arm(1)
+		done := make(chan error, 1)
+		go func() { done <- listenerSnapshotReconcile(t.Context(), writer, db) }()
+		testwait.Eventually(t, "OTHER's write to reach the dropping relay", func() bool { return relay.Sent() > 0 })
+		if err := testwait.Receive(t, "the reconcile with OTHER's unanswered write", done); err == nil {
 			t.Fatal("the failed project write succeeded")
 		}
 		testwait.Eventually(t, "the reconnected copy to read the partial generation", func() bool { return r.view.project("PRIV").state == projectPrivate })
 		requireViewAnswer(t, r.view, "OTHER", projectUnknown, "a failed key write in the new generation")
 		requireViewAnswer(t, r.view, "PUB", projectUnknown, "an incomplete reconnected snapshot")
 		requireUnknownSnapshotActions(t, r, "OTHER")
-		reconcileListenerSnapshot(t, r, db, nil)
+		reconcileListenerSnapshot(t, r, db)
 		awaitListenerSnapshot(t, r)
 		requireViewAnswer(t, r.view, "OTHER", projectPrivate, "the next complete reconcile")
 	})
 	t.Run("completeBucketAnswersAbsentProjectsPublic", func(t *testing.T) {
 		r := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant})
 		db := listenerSnapshotDatabase(t, true)
-		reconcileListenerSnapshot(t, r, db, nil)
+		reconcileListenerSnapshot(t, r, db)
 		r.startView(t)
 		awaitListenerSnapshot(t, r)
 		for _, project := range []string{"PRIV", "OTHER"} {
@@ -116,7 +114,7 @@ func TestTheListenerReadsOnlyACompleteBucket(t *testing.T) {
 	t.Run("completeBucketKeepsFollowingWritesWithNoAgeBound", func(t *testing.T) {
 		r := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant})
 		db := listenerSnapshotDatabase(t, false)
-		reconcileListenerSnapshot(t, r, db, nil)
+		reconcileListenerSnapshot(t, r, db)
 		r.startView(t)
 		awaitListenerSnapshot(t, r)
 		r.clock.advance(365 * 24 * time.Hour)
@@ -205,7 +203,7 @@ func TestTheListenerReadsOnlyACompleteBucket(t *testing.T) {
 		r.createBucket(t)
 		testwait.Eventually(t, "Dispatch's listener to watch the incomplete bucket", func() bool { return r.viewState() == privateProjectsWatched })
 		requireViewAnswer(t, r.view, "PUB", projectUnknown, "Dispatch's listener with no marker")
-		reconcileListenerSnapshot(t, r, listenerSnapshotDatabase(t, false), nil)
+		reconcileListenerSnapshot(t, r, listenerSnapshotDatabase(t, false))
 		awaitListenerSnapshot(t, r)
 	})
 	t.Run("webhookSlackEventWaitsForACompleteBucket", func(t *testing.T) {
@@ -217,7 +215,7 @@ func TestTheListenerReadsOnlyACompleteBucket(t *testing.T) {
 		if answerCode(answer) != privateProjectsUnconfirmedCode || len(r.storedSince(t, before)) != 0 {
 			t.Fatal("an incomplete Slack event was stored or got the wrong refusal")
 		}
-		reconcileListenerSnapshot(t, r, listenerSnapshotDatabase(t, false), nil)
+		reconcileListenerSnapshot(t, r, listenerSnapshotDatabase(t, false))
 		awaitListenerSnapshot(t, r)
 		before = r.lastSeq(t)
 		answer, key := r.slackEvent(t, "C0PUB", "complete")
@@ -239,7 +237,7 @@ func TestTheListenerReadsOnlyACompleteBucket(t *testing.T) {
 		r := newPrivateRig(t, privateRigOptions{grant: listenerBucketGrant, bucket: true, incomplete: true})
 		r.startView(t)
 		requireUnknownPersonRequest(t, r)
-		reconcileListenerSnapshot(t, r, listenerSnapshotDatabase(t, false), nil)
+		reconcileListenerSnapshot(t, r, listenerSnapshotDatabase(t, false))
 		awaitListenerSnapshot(t, r)
 		if r.view.limitation("reader@example.com", nil).state != limitNone {
 			t.Fatal("a complete bucket without limited-members does not mean nobody limited")
@@ -268,7 +266,7 @@ func TestTheListenerReadsOnlyACompleteBucket(t *testing.T) {
 	t.Run("oldGenerationAndInvalidMarkersNeverCompleteTheWatch", func(t *testing.T) {
 		r := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant})
 		db := listenerSnapshotDatabase(t, false)
-		reconcileListenerSnapshot(t, r, db, nil)
+		reconcileListenerSnapshot(t, r, db)
 		old, err := r.bucket(t).Get(privatebucket.ReconciledKey)
 		if err != nil {
 			t.Fatal(err)
@@ -288,7 +286,7 @@ func TestTheListenerReadsOnlyACompleteBucket(t *testing.T) {
 			return ok && valid && !r.view.created.IsZero() && !marker.Generation.Equal(r.view.created) && r.view.applied >= rev
 		})
 		requireViewAnswer(t, r.view, "PUB", projectUnknown, "an old marker that landed in a recreated stream")
-		reconcileListenerSnapshot(t, r, db, nil)
+		reconcileListenerSnapshot(t, r, db)
 		awaitListenerSnapshot(t, r)
 		r.awaitApplied(t, r.forgeValue(t, privatebucket.ReconciledKey, []byte(`{}`)))
 		requireViewAnswer(t, r.view, "PUB", projectUnknown, "the latest marker is malformed")
@@ -360,15 +358,28 @@ func listenerSnapshotDatabase(t *testing.T, closed bool) *dispatchstore.Store {
 	}
 	return db
 }
-func reconcileListenerSnapshot(t *testing.T, r *privateRig, db *dispatchstore.Store, beforePut func(string, []byte) error) {
+func reconcileListenerSnapshot(t *testing.T, r *privateRig, db *dispatchstore.Store) {
 	t.Helper()
-	if err := listenerSnapshotReconcile(t.Context(), r, db, beforePut); err != nil {
+	if err := listenerSnapshotReconcile(t.Context(), r.admin, db); err != nil {
 		t.Fatal(err)
 	}
 }
-func listenerSnapshotReconcile(ctx context.Context, r *privateRig, db *dispatchstore.Store, beforePut func(string, []byte) error) error {
-	client := privatebucket.NewClient(&listenerSnapshotClient{conn: r.admin, js: &listenerSnapshotJS{JetStreamContext: r.adminJS, beforePut: beforePut}})
+
+func listenerSnapshotReconcile(ctx context.Context, conn *natsgo.Conn, db *dispatchstore.Store) error {
+	js, err := conn.JetStream()
+	if err != nil {
+		return err
+	}
+	client := privatebucket.NewClient(&listenerSnapshotClient{conn: conn, js: js})
 	return access.ReconcilePrivateBucket(ctx, access.NewBucket(func(context.Context) (access.BusClient, error) { return client, nil }, 1, db.Pool))
+}
+
+func listenerSnapshotRelay(t *testing.T, r *privateRig, key string) (*natsgo.Conn, *testnats.UnansweredRelay) {
+	t.Helper()
+	relay := testnats.StartUnansweredRelayOn(t, r.adminURL, testnats.KVSubject(privatebucket.Bucket, key))
+	conn := testnats.Connect(t, relay.URL())
+	t.Cleanup(conn.Close)
+	return conn, relay
 }
 func awaitListenerSnapshot(t *testing.T, r *privateRig) {
 	t.Helper()
@@ -384,33 +395,6 @@ func (c *listenerSnapshotClient) JS() natsgo.JetStreamContext { return c.js }
 func (c *listenerSnapshotClient) Connection() *natsgo.Conn    { return c.conn }
 func (c *listenerSnapshotClient) Connected() bool             { return c.conn.IsConnected() }
 func (*listenerSnapshotClient) ConnectsBySeed() bool          { return false }
-
-type listenerSnapshotJS struct {
-	natsgo.JetStreamContext
-	beforePut func(string, []byte) error
-}
-
-func (js *listenerSnapshotJS) KeyValue(bucket string) (natsgo.KeyValue, error) {
-	kv, err := js.JetStreamContext.KeyValue(bucket)
-	if err != nil {
-		return nil, err
-	}
-	return listenerSnapshotKV{KeyValue: kv, beforePut: js.beforePut}, nil
-}
-
-type listenerSnapshotKV struct {
-	natsgo.KeyValue
-	beforePut func(string, []byte) error
-}
-
-func (kv listenerSnapshotKV) Put(key string, data []byte) (uint64, error) {
-	if kv.beforePut != nil {
-		if err := kv.beforePut(key, data); err != nil {
-			return 0, err
-		}
-	}
-	return kv.KeyValue.Put(key, data)
-}
 
 // The dependency skip tests the real source capability, not an observed permission failure.
 // Once the answer exists, a wrong grant fails the live callout test instead of skipping it.
@@ -496,7 +480,7 @@ func TestEveryListenerModeRunsAsOnMainWhenAllIsPublic(t *testing.T) {
 			if mode.kind == "webhook-listener" {
 				r.view.mode = privateProjectsWebhookMode
 			}
-			reconcileListenerSnapshot(t, r, listenerSnapshotDatabase(t, false), nil)
+			reconcileListenerSnapshot(t, r, listenerSnapshotDatabase(t, false))
 			r.startView(t)
 			awaitListenerSnapshot(t, r)
 			s := newTextSession("ses_mode_public", "PUB", "mode-public")

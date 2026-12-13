@@ -17,7 +17,7 @@ const searchItemsWorkerInterval = time.Second
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // every searchItemsWorkerInterval it drains the queue 20261201082432's triggers fill
 // (store.DrainSearchItemsQueue), and drains again at once while a batch comes back full, until ctx
-// ends. The boot starts it in every process (cmd/dispatch/main.go).
+// ends. The boot starts it in every process (cmd/dispatch/startup_store_loops.go).
 //
 // It polls rather than waking on a notification because no trigger notifies: inside a person's
 // transaction the trigger writes at most one queue row and nothing else, so the poll is what finds
@@ -32,7 +32,7 @@ const searchItemsWorkerInterval = time.Second
 // the batch's commit; ctx ending is how the loop stops and is no failure.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
+// statements under it run on the system pool whatever context its caller hands it.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
 	ctx = store.WithSystemWork(ctx)
 	tick := time.NewTicker(searchItemsWorkerInterval)
@@ -79,18 +79,19 @@ const searchItemsFillRetry = 5 * time.Minute
 
 // RunSearchItemsFill makes store.FillSearchItems' pass under searchItemsFillLease, and keeps
 // trying for that lease until the fill's record reads done, whichever process finishes it. The boot
-// starts it in the background (cmd/dispatch/main.go); this is the lease around it.
+// starts it in the background (cmd/dispatch/startup_store_loops.go); this is the lease around it.
 //
 // Its loop is runLeasedFill's (api/leased_fill.go), for the reasons given there:
 // duty.Exclusive makes one attempt, so the process that skipped tries again every
 // searchItemsFillRetry, jittered; duty's loops tick for ever and gate on a period, and a pass made
 // once in the life of a release has no period. A failure is logged and the process serves on,
-// since nothing in this release reads the table; ctx ending is no failure. The one failure it
-// stops on for good is the fill's record not being there to read (store.ErrSearchItemsFillGone,
-// progressRowGone): waiting brings neither the row nor its table back.
+// refusing a search of the present until a later try finishes the fill (searchItemsReady); ctx
+// ending is no failure. The one failure it stops on for good is the fill's record not being there
+// to read (store.ErrSearchItemsFillGone, progressRowGone): waiting brings neither the row nor its
+// table back.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
+// statements under it run on the system pool whatever context its caller hands it.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
 	ctx = store.WithSystemWork(ctx)
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
@@ -99,8 +100,7 @@ func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.
 // runSearchItemsFillOn is RunSearchItemsFill with its wait between tries on c, so a test moves a
 // fake to the next try.
 func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
-	runLeasedFill(ctx, c, leases, leasedFill{
-		lease:          searchItemsFillLease,
+	runLeasedFill(ctx, c, leases, searchItemsFillLease, fillLoop{
 		fill:           database.FillSearchItems,
 		done:           database.SearchItemsFillDone,
 		retry:          searchItemsFillRetry,

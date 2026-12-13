@@ -56,18 +56,17 @@ const shellHandlers: RequestHandler[] = [
     Response.json({ code: "NO_IDENTITY", error: "no identity" }, { status: 401 })
   ),
   // Settings reads the scopes Dispatch says the signed-in person's own credential holds, and offers
-  // the Set P0 box only where they name p0 (`features/settings/AgentTokensSection.tsx`), so every
-  // test that renders Settings makes this read without being about scopes. The answer is the
-  // server's own for a person at a browser, who holds every scope of a person's own credential,
-  // p0 among them. A test about another answer - a build before p0, a read still out, a failed
-  // read - answers this route itself.
+  // Set P0 and Create issues boxes only where they name those scopes, so every test that renders
+  // Settings makes this read without being about scopes. The answer is the server's own for a
+  // person at a browser, who holds every scope of a person's own credential. A test about an
+  // older build, a read still out, or a failed read answers this route itself.
   http.get("/api/v1/whoami", () =>
     Response.json({
       admin: false,
       kind: "user",
       login: "alice",
       member_kind: "full",
-      scopes: ["person", "approve", "p0"],
+      scopes: ["person", "approve", "p0", "issue-create"],
     } satisfies WhoamiUser)
   ),
   // The full member above can see Settings → Groups. Tests about groups supply their own list.
@@ -75,6 +74,14 @@ const shellHandlers: RequestHandler[] = [
     Response.json({ items: [], total: 0, limit: 100, offset: 0 })
   ),
   http.get("/api/v1/agents", () => Response.json([])),
+  // Every page that draws an agent's name reads the states of the sessions and roles it draws
+  // (`features/refs/agent-registry.ts`), so every test that renders a name makes this read
+  // without being about the registry. The answer is the server's own for sessions the listener
+  // does not list: no row, which a name draws as not running. A test that asserts on a state
+  // spies `api.listAgentStates` above MSW.
+  http.get("/api/v1/agents/states", () =>
+    Response.json({ items: [], limit: 100, offset: 0, total: 0 })
+  ),
   // The sidebar reads the project list wherever it is drawn - on a wide viewport with the sidebar
   // shown, or in the compact navigation drawer while it is open - with no `enabled` guard
   // (`features/sidebar/Sidebar.tsx:91`, drawn by `app.tsx:375`). The issue header reads the same
@@ -95,6 +102,17 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
   http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
+  // The shell's Inbox number reads the count of the asks waiting on the reader wherever a person is
+  // signed in (`useInboxCount`, drawn by the sidebar and the compact header), the project page
+  // reads one project's count for its Blocked on you pill (`ProjectPage.tsx`), and the Agents page
+  // and a machine page read each session's counts (`sessionAskCountsQuery`), so every test that
+  // renders the shell or one of those pages for a person makes these reads without being about
+  // counts. The answers are the server's own for a reader nothing waits on and no session that
+  // wrote an open ask, which draw no number. A test that asserts a count answers the route itself,
+  // or spies the `api` method that reads it.
+  http.get("/api/v1/me/asks/waiting-count", () => Response.json({ count: 0 })),
+  http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
+  http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
   // The base an upload names: before it posts a markdown file, the Upload control reads the
   // token of the document the owner already holds under that name

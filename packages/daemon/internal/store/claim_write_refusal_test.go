@@ -154,7 +154,7 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		}, supervise.RulePauseStop},
 		{"a pause's owed launch whose wake names no project", func() error {
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
-				_, err := (&PodRecords{store: st}).TakePodWake(ctx, tx, implementer.Issue, implementer.Role, pods.WakePause, pausedAt, pause.ID)
+				_, err := (&PodRecords{store: st}).TakePodWake(ctx, tx, implementer.Issue, implementer.Role, implementer.Claim, pods.WakePause, pausedAt, pause.ID)
 				return err
 			})
 		}, supervise.RulePauseStop},

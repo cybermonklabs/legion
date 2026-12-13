@@ -18,15 +18,28 @@ func IssueProjectClause(keyExpr, viewerParam string) string {
 // (artifactExpr) owns: when the viewer sees the project that owner is in - the issue's, else the
 // document's - or, for a file of an agent's conversation, which no project owns, when the viewer
 // may read that conversation, whose one party is the conversation's session (PartyClause, which
-// holds that session to the content rule as well, SessionContentClause).
+// holds that session to the content rule as well, SessionContentClause). It is OwnedRowClause over
+// the owner it reads itself, by the issue's key and the document's id.
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
 	project := `coalesce(` + issueProjectSQL(issueExpr) + `,
 		(select item_document.project_key from artifacts item_document where item_document.id = ` + artifactExpr + `))`
-	// Each parties expression is a scalar subquery cast to text[], so PartyClause's `= any(...)`
-	// reads it as an array; a bare subquery there is compared row by row.
-	file := `(select array['session:' || item_file.session_id] from artifacts item_file
-		where item_file.id = ` + artifactExpr + ` and item_file.session_id is not null)::text[]`
-	return clause("ItemOwnerClause", `(case when `+project+` is not null then `+ProjectClause(project, viewerParam)+`
+	session := `(select item_file.session_id from artifacts item_file where item_file.id = ` + artifactExpr + `)`
+	return clause("ItemOwnerClause", OwnedRowClause(project, session, viewerParam))
+}
+
+// OwnedRowClause is ItemOwnerClause's rule over an owner a statement has joined already: the
+// row's project (projectExpr: its issue's, else its document's), and, for a row no project owns,
+// the session whose conversation file the row sits on (sessionExpr, null where it sits on none).
+// A row of a project passes where the viewer sees that project (ProjectClause); a row of none
+// passes where the viewer may read the conversation whose one party is that session (PartyClause),
+// and a row on no file, whose conversation names no party, as PartyClause answers a conversation
+// that names none. A statement that joins the owner - each arm of search's, the present's and at a
+// past time over the tables the cut gives - binds it with no read of its own.
+func OwnedRowClause(projectExpr, sessionExpr, viewerParam string) string {
+	// The parties expression is cast to text[], so PartyClause's `= any(...)` reads it as an
+	// array, and is null, not an array of a null, for a row on no file.
+	file := `(case when (` + sessionExpr + `) is not null then array['session:' || (` + sessionExpr + `)] end)::text[]`
+	return clause("OwnedRowClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
 		else `+PartyClause(file, viewerParam)+` end)`)
 }
 
@@ -56,13 +69,18 @@ func MessagePartiesSQL(idExpr string) string {
 // MessageClause passes the messages row alias names: one on an issue when the viewer sees the
 // issue's project, and one on no issue when the viewer may read its conversation (PartyClause
 // over MessagePartiesSQL, which holds each session party to SessionContentClause too, since a
-// session's messages can hold what it read). A conversation whose parties were never stated, a
-// message whose node Dispatch does not hold or whose node names no party, passes an open viewer
-// alone while no project is private, as every conversation did before a project could be, and no
-// viewer but the server's once one is.
+// session's messages can hold what it read) and, where the message carries a project's text, also
+// sees that project (ProjectClause over the row's source_project): a Rewrite's side question and
+// every reply in its thread stay its conversation's, and a party that no longer sees the project
+// no longer reads them. The source comes from this row, not another read that its SQL role could
+// hide, and ProjectClause uses the explicit viewerParam rather than connection settings. A
+// conversation whose parties were never stated, a message whose node Dispatch does not hold or
+// whose node names no party, passes an open viewer alone while no project is private, as every
+// conversation did before a project could be, and no viewer but the server's once one is.
 func MessageClause(alias, viewerParam string) string {
 	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+IssueProjectClause(alias+`.issue_key`, viewerParam)+`
-		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
+		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` and
+			(`+alias+`.source_project is null or `+ProjectClause(alias+`.source_project`, viewerParam)+`) end)`)
 }
 
 // BroadcastClause passes the broadcast idExpr names (its uuid) - one person's message to many

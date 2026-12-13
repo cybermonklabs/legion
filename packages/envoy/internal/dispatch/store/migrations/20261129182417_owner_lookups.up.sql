@@ -1,6 +1,6 @@
 -- 20261129182417_owner_lookups.up.sql — the owner lookups of the reads at a past time and of the
--- request reads of plan D6's groups D, E and G (form F2, with F3 where no row the viewer reads
--- gives the key), INFRA-6168.
+-- request reads of groups D, E and G of api's indexDisposition (form F2 of api's indexForm, with F3
+-- where no row the viewer reads gives the key).
 --
 -- Under row security PostgreSQL uses no index for a condition that calls a function that is not
 -- leakproof on a table with a policy: jsonb_object_field_text (->>) and lower are none of them, so
@@ -54,7 +54,7 @@
 -- asof.TestTheShadowsUseTheirIndexes and api.TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole
 -- hold each to its index.
 --
--- This makes functions. It neither reads, rewrites nor refuses any row, and the census answers 0.
+-- This makes functions. It neither reads, rewrites nor refuses any row.
 -- The release before this one names none of them, and rollback is an image rollback alone.
 
 -- The issues shadow (asof/shadows_issues.go) and the shadows that read an issue's own payload.
@@ -370,7 +370,7 @@ as $$
 	order by e.seq desc limit 1
 $$;
 
--- The request reads of plan D6's groups D and E.
+-- The request reads of groups D and E.
 
 -- The newest issue.updated of the issue that moved its status into a parked status, icebox or
 -- backlog, and who moved it (events_backlog_moves, whose predicate names the same conditions):
@@ -437,7 +437,7 @@ as $$
 		and split_part(e.id, '#', 1) = $2
 $$;
 
--- The results path's reads of plan D6's group G. Each compares a repository or a URL without case
+-- The results path's reads of group G. Each compares a repository or a URL without case
 -- (lower, not leakproof), so the request role reads its table whole through the comparison; each
 -- of these reads its index by that comparison as the owner and answers keys alone: the primary key
 -- (repo, number) of a stored pull request head, or the URL of an issue's external link, which the

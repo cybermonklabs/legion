@@ -41,12 +41,12 @@ request is on no list. A request the judge cannot decide comes to you once,
 as an ordinary card. If you open such a request's page while the judge holds it, the page is
 read-only and says the judge is deciding it. A judged grant's **State** line reads
 `approved by the model judge judge:<model id> at <time>`, with no person beside it.
-The grant is still yours to end: it records you as its
-approver, or anyone for a shared secret, so it is on your Settings page, where the row reads
-**Approved by** `judge:<model id>`, and `agent-secrets grant revoke` ends it
-([revoke a session or a grant](/legion/broker/guides/revoke-a-session/)). Ending it ends that grant
-alone and withholds nothing, so the session may ask again, and the judge may approve that request
-as it approved this one.
+The grant is still yours to end.
+It records you as its approver, or your group for a group's secret, so it is on your Settings page, and on each member's page for a group's secret.
+There the row reads **Approved by** `judge:<model id>`, and `agent-secrets grant revoke` ends it ([revoke a session or a grant](/legion/broker/guides/revoke-a-session/)).
+A judged grant of a shared secret records `anyone` as its approver, which names no person, so only the person whose session holds it lists it.
+Any full member who may see it can still end it by its id.
+Ending a judged grant ends that grant alone and withholds nothing, so the session may ask again, and the judge may approve that request as it approved this one.
 [Concepts](/legion/broker/concepts/#the-model-judge) says what the judge checks before it asks a
 model anything.
 
@@ -89,9 +89,9 @@ along:
   names any. A person's session names the projects it started with (`AGENT_SECRETS_PROJECTS`). A
   person's pod names the projects it enrolled with, as its person's session does; any other pod
   names the one its operator's `BROKER_EXCHANGE_ACCOUNTS` entry maps its service account to, or the
-  list of its `BROKER_EXCHANGE_JOB_ACCOUNTS` entry, and a machine's own session the one
-  `BROKER_VM_EXCHANGE_ACCOUNTS` maps its fleet's Google account to, or the list of its
-  `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` entry.
+  list of its `BROKER_EXCHANGE_JOB_ACCOUNTS` entry, while that entry names the issuer whose token
+  enrolled the pod, and a machine's own session the one `BROKER_VM_EXCHANGE_ACCOUNTS` maps its
+  fleet's Google account to, or the list of its `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` entry.
   A session that moved to another box since it asked shows the projects named on either box,
   and the request is hidden from, and refused to, anyone either list would hide it from.
 - **Requested by (verified by the broker)**: the enrollment asking, as kind, operator and runtime

@@ -1,6 +1,7 @@
 package google
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -30,6 +31,7 @@ var (
 	_ identity.ServicingConfig    = Config{}
 	_ identity.NATSAudienceConfig = Config{}
 	_ identity.LoggingConfig      = Config{}
+	_ identity.IssuerNamingConfig = Config{}
 )
 
 // AccountTag opens the account of a setting's entry whose caller presents a Google identity
@@ -423,11 +425,11 @@ func orDefault(v, d string) string {
 }
 
 // Open builds the Google provider from this configuration: the issuer BROKER_GOOGLE_OIDC_ISSUER
-// names, its key set read only where BROKER_GOOGLE_OIDC_AUDIENCE or BROKER_NATS_GOOGLE_AUDIENCE
-// gives it an audience, the machine and person audiences, the sign-in domain the broker's own
-// settings name, the exchange's Google entries, and the API's and the NATS auth service's callers
-// at their audiences.
-func (c Config) Open(keys identity.Keys) (identity.Opened, error) {
+// names, its key set read through keys, which refuses the boot where it cannot be read, only where
+// BROKER_GOOGLE_OIDC_AUDIENCE or BROKER_NATS_GOOGLE_AUDIENCE gives it an audience, the machine and
+// person audiences, the sign-in domain the broker's own settings name, the exchange's Google
+// entries, and the API's and the NATS auth service's callers at their audiences.
+func (c Config) Open(_ context.Context, keys identity.Keys) (identity.Opened, error) {
 	if c.Audience != "" || c.NATSAudience != "" {
 		var err error
 		if c.Keys, err = keys(c.Issuer); err != nil {
@@ -448,6 +450,27 @@ func (c Config) Open(keys identity.Keys) (identity.Opened, error) {
 		built.Callers[identity.UseNATS] = p.CallerVerifier([]string{c.NATSAudience})
 	}
 	return built, nil
+}
+
+// ExchangeListings is this configuration's exchange listing, validated and spelled by the same
+// constructor Open uses, without reading issuer keys. The settings loader reads its fixed
+// names before opening providers so a declared handover cannot name an entry's fixed session.
+func (c Config) ExchangeListings() ([]exchange.Listing, error) {
+	provider, err := New(c)
+	if err != nil {
+		return nil, err
+	}
+	return provider.Listings(), nil
+}
+
+// EntryIssuers refuses an issuer name on an entry that names a Google account
+// (identity.IssuerNamingConfig): Google issues that account's token, and a name names an issuer of
+// another provider's. An entry that names none takes no issuer.
+func (c Config) EntryIssuers(setting, text, names string) ([]string, error) {
+	if names != "" {
+		return nil, fmt.Errorf("%s names an issuer on a Google account, got %q: Google issues that account's token, so name none", setting, text)
+	}
+	return nil, nil
 }
 
 // WithShared is this configuration carrying what the broker's own settings know: the Workspace

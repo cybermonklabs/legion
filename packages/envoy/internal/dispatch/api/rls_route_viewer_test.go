@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestEveryRouteResolvesItsViewer (plan D3, R3): every route of the table runs under the viewer of
+// TestEveryRouteResolvesItsViewer: every route of the table runs under the viewer of
 // the request's own caller, which one layer of the chain register builds for every row, withViewer,
 // resolves once. The server is mounted on a recording mux, which keeps every pattern register
 // mounts, and each row of the table among them is served one request, GET and writes alike, as a
@@ -19,8 +19,8 @@ import (
 // statement, access.VisibleProjectsSQL, on the system store it resolves on (access.Resolve), which
 // no other code of a request sends: the server's system store is traced, and the statements of
 // that resolution each request sends must be exactly one; the test lists each route where they
-// were not. The two websockets mounted beside the table resolve their viewer at the upgrade (plan
-// D11) and are no row of it.
+// were not. The two websockets mounted beside the table resolve their viewer at the upgrade and
+// are no row of it.
 func TestEveryRouteResolvesItsViewer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

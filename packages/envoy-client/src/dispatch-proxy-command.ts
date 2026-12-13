@@ -8,7 +8,7 @@ import { resolve } from "node:path";
  *
  * This module imports nothing that imports `@legion/cipher-client`: the docs generator's program
  * is `dispatch-command.ts`'s, which imports this module and holds no cipher-client source
- * (`.github/ci-gates/docs.py`, the docs gate's read of envoy-client's sources).
+ * (the docs generator compiles it with envoy-client's sources).
  */
 
 /** The proxy's command word. */
@@ -48,6 +48,7 @@ export function proxyHelp(): string {
     "",
     "What it sends:",
     "  GET /api/...                         any GET whose path starts with /api/",
+    "  GET /metrics                         Dispatch's metrics, with or without a query",
     "  POST /api/v1/issues/<key>/comments   a comment that carries an Idempotency-Key header",
     "It sends no other write. A tool reads much and writes little. Where a dispatch command sends a",
     "write, the write goes through that command, so AskGate reviews it wherever AskGate gates that",

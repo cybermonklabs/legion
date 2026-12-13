@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "logmask",
+    srcs = ["logmask.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/logmask",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/answer",
+        "//packages/envoy/internal/cipher/placeholder",
+    ],
+)
+
+go_test(
+    name = "logmask_test",
+    srcs = [
+        "default_log_test.go",
+        "logmask_test.go",
+        "prefixes_test.go",
+    ],
+    embed = [":logmask"],
+    deps = [
+        "//packages/envoy/internal/cipher/answer",
+        "//packages/envoy/internal/cipher/placeholder",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
+    ],
+)

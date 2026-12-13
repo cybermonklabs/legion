@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "awstest",
+    srcs = [
+        "builders.go",
+        "endpoint_retryer.go",
+        "local.go",
+        "use.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/secretstore/aws",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2//aws/retry",
+        "@com_github_aws_aws_sdk_go_v2_service_kms//:kms",
+        "@com_github_aws_aws_sdk_go_v2_service_kms//types",
+        "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",
+        "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//types",
+        "@com_github_aws_aws_sdk_go_v2_service_sts//:sts",
+    ],
+)
+
+go_test(
+    name = "awstest_test",
+    srcs = ["local_test.go"],
+    embed = [":awstest"],
+    deps = [
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/secretstore/aws",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",
+        "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//types",
+    ],
+)

@@ -3,8 +3,8 @@
  *
  * How the counter reaches the built page: the dashboard the server serves is a Vite build, so no
  * hook of this suite is inside it. This rewrites every JavaScript asset the browser asks for as
- * it is served (`context.route`), turning each call of a parse function into the same call
- * through a counting property name:
+ * it is served (`rewriteScripts`, `e2e/rewrite-scripts.ts`), turning each call of a parse
+ * function into the same call through a counting property name:
  *
  *   engine.parseMarkdown(markdown, softBreaks)  ->  engine[count("display")](markdown, softBreaks)
  *   editor.setMarkdown(markdown)                ->  editor[count("editor")](markdown)
@@ -27,6 +27,8 @@
  * them leaves it at zero, so a row that asserts it is above zero cannot pass vacuously.
  */
 import type { BrowserContext, Page } from "@playwright/test";
+
+import { rewriteScripts } from "./rewrite-scripts";
 
 /** The parses one page made, by the engine that made them. */
 export interface ParseCounts {
@@ -71,8 +73,8 @@ function counted(source: string): { code: string; rewritten: number } {
   return { code: rewritten === 0 ? source : `${prelude}\n${code}`, rewritten };
 }
 
-/** How many call sites the rewrite replaced in the assets each context was served. */
-const rewrittenCallSites = new WeakMap<BrowserContext, number>();
+/** How many call sites the rewrite has replaced so far in the assets each context was served. */
+const rewrittenCallSites = new WeakMap<BrowserContext, () => number>();
 
 /**
  * Counts every markdown parse the pages of `context` make, from now on. Install it before the
@@ -108,22 +110,12 @@ export async function countParses(context: BrowserContext): Promise<void> {
       }
     };
   });
-  await context.route(/\.js(\?|$)/, async (route) => {
-    const response = await route.fetch();
-    const { code, rewritten } = counted(await response.text());
-    const headers = { ...response.headers() };
-    // The body is the decoded one, so what the response said about its encoding and its length
-    // no longer holds.
-    delete headers["content-encoding"];
-    delete headers["content-length"];
-    rewrittenCallSites.set(context, (rewrittenCallSites.get(context) ?? 0) + rewritten);
-    await route.fulfill({ body: code, headers, status: response.status() });
-  });
+  rewrittenCallSites.set(context, await rewriteScripts(context, counted));
 }
 
 /** How many parse call sites `countParses` has rewritten for `context` so far. */
 export function rewrittenParseCallSites(context: BrowserContext): number {
-  return rewrittenCallSites.get(context) ?? 0;
+  return rewrittenCallSites.get(context)?.() ?? 0;
 }
 
 /** The parses `page` has made since it was opened. */

@@ -39,12 +39,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The environment of TestAsOfMeaningCostOnASyntheticCorpus: the database it builds the corpus in
-// and times it on, the factor of every count, the memory and the parallel workers of the build of
-// embeddings_cosine, and the one query and the one cut it times in place of every query and every
-// cut.
+// and times it on, the factor of every count, the memory and the parallel workers of the builds of
+// its HNSW indexes (asOfSyntheticVectorIndexes), and the one query and the one cut it times in
+// place of every query and every cut.
 const (
 	asOfSyntheticURLEnv     = "DISPATCH_ASOF_SYNTHETIC_URL"
 	asOfSyntheticScaleEnv   = "DISPATCH_ASOF_SYNTHETIC_SCALE"
@@ -213,7 +214,7 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // many statements the last run sent and the longest of them, and the status each run answered,
 // including a 503 when a meaning timeout has no keyword fallback results. A successful
 // fallback appears as a 200 whose elapsed time includes the timeout. The report gives the sizes
-// of events, the keyword table, embeddings and embeddings_cosine, and the time of each build step.
+// of events, the keyword table, embeddings and each of its HNSW indexes, and the time of each build step.
 //
 // Why the data is synthetic: no text of production may leave production
 // (dispatch://INFRA-5539/spec#b-rd4-copy), and production's own embeddings cannot be copied, as
@@ -232,9 +233,11 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // this test, each named beside asOfSyntheticProjectShare, and the busy issues of
 // asOfSyntheticCorpus.busyIssue. The corpus is written as production's log, into corpus.events,
 // and the present tables are derived from it and the keyword table filled as
-// TestAsOfCostOnACorpusCopy derives and fills its copy (deriveAsOfCorpus, fillTextVersionsPast).
-// Each window of embeddings is one row, embedded after its item last changed, with
-// embeddings_cosine dropped while the rows load and built again after.
+// TestAsOfCostOnACorpusCopy derives and fills its copy (deriveAsOfCorpus, fillTextVersionsPast),
+// and so is search_items, which a search of the present reads (fillAsOfSearchItems).
+// Each window of embeddings is one row, embedded after its item last changed, with every HNSW
+// index of embeddings (asOfSyntheticVectorIndexes) dropped while the rows load and built again
+// after.
 //
 // To run it: make an empty database on a server with pgvector (createdb, or create database
 // through psql) and name it in DISPATCH_ASOF_SYNTHETIC_URL. DISPATCH_ASOF_SYNTHETIC_SCALE (a
@@ -242,7 +245,7 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // writes 1.65 million vectors of 6 KB each, which needs a machine with room for them and their
 // index. DISPATCH_ASOF_SYNTHETIC_MAINTENANCE_WORK_MEM (default 1GB) and
 // DISPATCH_ASOF_SYNTHETIC_WORKERS (default 2) are the maintenance_work_mem and the
-// max_parallel_maintenance_workers of the index's build. DISPATCH_ASOF_SYNTHETIC_QUERY, when set,
+// max_parallel_maintenance_workers of the indexes' builds. DISPATCH_ASOF_SYNTHETIC_QUERY, when set,
 // is the one query the test times in place of asOfSyntheticQueries, embedded and checked as they
 // are. DISPATCH_ASOF_SYNTHETIC_CUT, when set, is the one cut the test times: present times the
 // present search alone, newest the search at the corpus's newest event alone, and an RFC 3339 time
@@ -250,8 +253,10 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // With the two, a job that restarts PostgreSQL between runs times one query at one cut in each
 // process, its first run on cold shared buffers; the corpus's newest event is read only when it is
 // timed. The test migrates the database. A database that holds the corpus already (its
-// embeddings) is timed as it stands, with no build, so a second run after a restart of Postgres
-// reads cold shared buffers; a database that holds an event log and no embedding is a build that
+// embeddings) is timed with no build of the corpus, so a second run after a restart of Postgres
+// reads cold shared buffers; only fillAsOfSearchItems runs first, which fills and indexes
+// search_items where an earlier run left it empty and otherwise leaves it as it stands. A database
+// that holds an event log and no embedding is a build that
 // stopped, which the test refuses: make a new one. It is gated on DISPATCH_ASOF_SYNTHETIC_URL, so
 // CI never runs it, and it fails no bound.
 //
@@ -288,9 +293,11 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the synthetic corpus's database: %v", err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	database = storetest.Reopened(t, database, asOfJITOff)
-	asOfSyntheticCheckQueries(t, database, queries)
+	if err := asOfSyntheticCheckQueries(t.Context(), database, queries); err != nil {
+		t.Fatal(err)
+	}
 	started := time.Now()
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the synthetic corpus's database: %v", err)
@@ -301,7 +308,8 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `
 		select exists (select from public.embeddings),
 		       exists (select from public.events) or to_regclass('corpus.events') is not null,
-		       to_regclass('public.embeddings_cosine') is not null`).Scan(&embedded, &logged, &indexed); err != nil {
+		       (select bool_and(to_regclass('public.' || n) is not null) from unnest($1::text[]) n)`,
+		asOfSyntheticVectorIndexes).Scan(&embedded, &logged, &indexed); err != nil {
 		t.Fatalf("read whether the database holds the synthetic corpus: %v", err)
 	}
 	switch {
@@ -311,10 +319,10 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 			t.Fatalf("read how many windows the corpus holds: %v", err)
 		}
 		t.Logf("the database holds the synthetic corpus already (about %.0f windows embedded): no step of its build runs, "+
-			"and the reads are timed on it as it stands", windows)
+			"and the reads are timed on it once fillAsOfSearchItems has checked its search_items", windows)
 		steps = append(steps, "the corpus's build skipped: an earlier run built it")
 		if !indexed {
-			t.Logf("embeddings_cosine is missing (a build that stopped while it built the index): building it")
+			t.Logf("a vector index is missing (a build that stopped while it built the indexes): building each missing one")
 			steps = append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 		}
 	case logged:
@@ -325,6 +333,7 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 		t.Logf("building the synthetic corpus at scale %v: %+v", scale, counts)
 		steps = append(steps, buildAsOfSyntheticCorpus(t, database, counts, memory, workers)...)
 	}
+	steps = append(steps, fillAsOfSearchItems(t, database).steps...)
 
 	cuts, heading := timed.fixed, ""
 	if timed.newest {
@@ -359,7 +368,8 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 		union all
 		select 'embeddings heap (pg_relation_size)', pg_relation_size('public.embeddings'), 1
 		union all
-		select 'index embeddings_cosine', pg_relation_size('public.embeddings_cosine'), 2
+		select 'index ' || n, pg_relation_size(to_regclass('public.' || n)), 2
+		  from unnest(array['`+strings.Join(asOfSyntheticVectorIndexes, "', '")+`']) n
 		order by 3, 1`))
 	t.Logf("steps: %s", strings.Join(steps, "; "))
 }
@@ -410,31 +420,39 @@ func asOfSyntheticOneCut(value string) (asOfSyntheticCuts, error) {
 	return asOfSyntheticCuts{fixed: []asof.Cut{cut}}, nil
 }
 
-// asOfSyntheticCheckQueries fails the test when one of queries shares a lexeme with a text of the
-// corpus, as a keyword leg could then match it and the time would not be the meaning arms' alone.
+// asOfSyntheticCheckQueries answers an error naming each of queries that shares a lexeme with a
+// text of the corpus, as a keyword leg could then match it and the time would not be the meaning
+// arms' alone; the test fails on it before the build.
 // One statement, which reads no table, asks PostgreSQL for the lexemes of each query's
 // to_tsvector('english', ...) that to_tsvector('english', ...) of the corpus's words holds: each
-// word of the vocabulary (asOfSyntheticItems, the words the corpus is drawn with) and the key of
+// word of the vocabulary (asOfSyntheticItems, the words the corpus is drawn with), the key of
 // every project a build at any scale can make (asOfSyntheticProjectKeys over the whole vocabulary,
-// whose first keys are a build's).
+// whose first keys are a build's), and the names and slugs of the documents of kind doc as
+// makeDocuments writes them: each spec's asOfSyntheticSpecName and asOfSyntheticSpecSlug, and each
+// other one's phrase of the vocabulary with asOfSyntheticDocExtension after its last word, which
+// the parser reads as one lexeme.
 //
 // What the keyword legs read of the corpus is an issue's key, its title and its spec, a comment's
 // or a message's body, and an ask's question, its options and its answer, in the present tables
-// and in search_text_versions alike. Every title, body, question, option and answer is words of
-// the vocabulary joined by spaces, a question ending in a question mark, and every spec is empty,
-// as no event holds a document's text. An issue's key is its project's key, a hyphen and its
-// number. A project's key is the first six letters of a word of the vocabulary upper-cased, the
-// whole word for a word of five letters: made of the vocabulary's letters, as token of the plan's
-// snapshot token is, so a plan query could share its lexeme, and the check covers the keys.
-// It does not cover an issue's number, nor its key and number together, which only a query that
-// holds a digit can share. The rest of what the corpus writes, the names of its projects and
-// documents, its people's ids, its uuids and hashes, and the text of its windows, no keyword leg
-// reads.
-func asOfSyntheticCheckQueries(t *testing.T, database *store.Store, queries []string) {
-	t.Helper()
+// and in search_text_versions alike, and, in search_items, which a search of the present reads, a
+// document of kind doc's name and slug, in its text and in its name (store.SearchNameOfDocument).
+// Every title, body, question, option and answer is words of the vocabulary joined by spaces, a
+// question ending in a question mark, and every spec is empty, as no event holds a document's
+// text. An issue's key is its project's key, a hyphen and its number. A project's key is the first
+// six letters of a word of the vocabulary upper-cased, the whole word for a word of five letters:
+// made of the vocabulary's letters, as token of the plan's snapshot token is, so a plan query could
+// share its lexeme, and the check covers the keys. It does not cover an issue's number, nor its key
+// and number together, which only a query that holds a digit can share. The rest of what the
+// corpus writes, the names of its projects, of its files and of its images, its people's ids, its
+// uuids and hashes, and the text of its windows, no keyword leg reads.
+func asOfSyntheticCheckQueries(ctx context.Context, database *store.Store, queries []string) error {
 	_, words := asOfSyntheticItems()
-	text := strings.Join(slices.Concat(words, asOfSyntheticProjectKeys(words, len(words))), " ")
-	rows, err := database.Pool.Query(t.Context(), `
+	documents := []string{asOfSyntheticSpecName, asOfSyntheticSpecSlug, store.SearchNameOfDocument(asOfSyntheticSpecName, asOfSyntheticSpecSlug)}
+	for _, word := range words {
+		documents = append(documents, word+asOfSyntheticDocExtension)
+	}
+	text := strings.Join(slices.Concat(words, asOfSyntheticProjectKeys(words, len(words)), documents), " ")
+	rows, err := database.Pool.Query(ctx, `
 		with corpus as (select array(select l.lexeme from unnest(to_tsvector('english', $2::text)) l) as lexemes)
 		select q.query, shared.lexemes
 		  from unnest($1::text[]) with ordinality as q (query, n)
@@ -444,7 +462,7 @@ func asOfSyntheticCheckQueries(t *testing.T, database *store.Store, queries []st
 		 where cardinality(shared.lexemes) > 0
 		 order by q.n`, queries, text)
 	if err != nil {
-		t.Fatalf("read the lexemes the queries share with the corpus: %v", err)
+		return fmt.Errorf("read the lexemes the queries share with the corpus: %w", err)
 	}
 	defer rows.Close()
 	var shared []string
@@ -452,15 +470,36 @@ func asOfSyntheticCheckQueries(t *testing.T, database *store.Store, queries []st
 		var query string
 		var lexemes []string
 		if err := rows.Scan(&query, &lexemes); err != nil {
-			t.Fatalf("scan the lexemes a query shares with the corpus: %v", err)
+			return fmt.Errorf("scan the lexemes a query shares with the corpus: %w", err)
 		}
 		shared = append(shared, fmt.Sprintf("the query %q shares %s", query, strings.Join(lexemes, ", ")))
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the lexemes the queries share with the corpus: %v", err)
+		return fmt.Errorf("read the lexemes the queries share with the corpus: %w", err)
 	}
 	if len(shared) > 0 {
-		t.Fatalf("a query shares a lexeme with a text of the corpus, so a keyword leg could match it: %s", strings.Join(shared, "; "))
+		return fmt.Errorf("a query shares a lexeme with a text of the corpus, so a keyword leg could match it: %s", strings.Join(shared, "; "))
+	}
+	return nil
+}
+
+// asOfSyntheticCheckQueries passes the measurement's own queries and refuses a query that shares a
+// lexeme only with a document's name or slug, which search_items holds in its text and its name:
+// a spec's name and slug, and another document of kind doc's name, a word of the vocabulary with
+// asOfSyntheticDocExtension after it, which the parser reads as one lexeme. Each is a query a
+// keyword leg of the present would match, so the measurement would not time the meaning arms alone.
+func TestAsOfSyntheticCheckRefusesADocumentsNameAndSlug(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if err := asOfSyntheticCheckQueries(t.Context(), database, asOfSyntheticQueries); err != nil {
+		t.Fatalf("the measurement's own queries: %v; want them passed", err)
+	}
+	_, words := asOfSyntheticItems()
+	for _, query := range []string{asOfSyntheticSpecSlug, asOfSyntheticSpecName, words[0] + asOfSyntheticDocExtension} {
+		err := asOfSyntheticCheckQueries(t.Context(), database, []string{query})
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the query %q shares ", query)) {
+			t.Errorf("q=%q answered %v; want the lexeme it shares with a document's name or slug", query, err)
+		}
 	}
 }
 
@@ -506,7 +545,7 @@ func asOfSyntheticUnit(random *rand.Rand, components []float64) {
 
 // buildAsOfSyntheticCorpus builds the corpus of counts in an empty, migrated database: it writes
 // the event log into corpus.events, derives the present tables from it, fills the keyword table to
-// its newest event, loads the embeddings and builds embeddings_cosine. It answers the time of each
+// its newest event, loads the embeddings and builds each of asOfSyntheticVectorIndexes. It answers the time of each
 // step.
 func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, memory string, workers int) []string {
 	t.Helper()
@@ -548,40 +587,67 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 	steps = append(steps, fmt.Sprintf("fill %v", time.Since(started).Round(time.Millisecond)))
 
 	started = time.Now()
-	if _, err := database.Pool.Exec(ctx, `drop index if exists public.embeddings_cosine`); err != nil {
-		t.Fatalf("drop embeddings_cosine before the load: %v", err)
-	}
+	dropAsOfSyntheticVectorIndexes(t, database)
 	windows := corpus.loadEmbeddings(t, database)
 	steps = append(steps, fmt.Sprintf("load %v (%d windows)", time.Since(started).Round(time.Millisecond), windows))
 	return append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 }
 
-// asOfSyntheticFinish builds embeddings_cosine as its newest migration writes it
-// (asOfMigrationIndex), under maintenance_work_mem memory and max_parallel_maintenance_workers
-// workers, and vacuums embeddings. It answers the time of each.
+// asOfSyntheticVectorIndexes is every HNSW index of embeddings: embeddings_cosine, which holds
+// every kind's vectors, and the index of each kind's vectors alone that search's issue, ask and
+// message arms read (searchMeaningArmIndexes). The load drops each, so no row is inserted into a
+// graph one at a time, and asOfSyntheticFinish builds each again.
+var asOfSyntheticVectorIndexes = []string{
+	"embeddings_cosine", "embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
+}
+
+// dropAsOfSyntheticVectorIndexes drops each of asOfSyntheticVectorIndexes before a bulk load of
+// embeddings, which asOfSyntheticFinish then builds again.
+func dropAsOfSyntheticVectorIndexes(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, index := range asOfSyntheticVectorIndexes {
+		if _, err := database.Pool.Exec(t.Context(), `drop index if exists public.`+index); err != nil {
+			t.Fatalf("drop %s before the load: %v", index, err)
+		}
+	}
+}
+
+// asOfSyntheticFinish builds each of asOfSyntheticVectorIndexes that is missing, as its newest
+// migration writes it (asOfMigrationIndex), under maintenance_work_mem memory and
+// max_parallel_maintenance_workers workers, and vacuums embeddings. It answers the time of each.
 func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()
-	statement := asOfMigrationIndex(t, "embeddings_cosine")
-	started := time.Now()
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("take a connection for the build of embeddings_cosine: %v", err)
+		t.Fatalf("take a connection for the builds of the vector indexes: %v", err)
 	}
 	defer conn.Release()
 	if _, err := conn.Exec(ctx, `select set_config('maintenance_work_mem', $1, false), set_config('max_parallel_maintenance_workers', $2, false)`,
 		memory, strconv.Itoa(workers)); err != nil {
-		t.Fatalf("set the memory and the workers of the build of embeddings_cosine: %v", err)
+		t.Fatalf("set the memory and the workers of the builds of the vector indexes: %v", err)
 	}
-	if _, err := conn.Exec(ctx, statement); err != nil {
-		t.Fatalf("build embeddings_cosine: %v", err)
+	var steps []string
+	for _, index := range asOfSyntheticVectorIndexes {
+		var present bool
+		if err := conn.QueryRow(ctx, `select to_regclass('public.' || $1) is not null`, index).Scan(&present); err != nil {
+			t.Fatalf("read whether %s exists: %v", index, err)
+		}
+		if present {
+			continue
+		}
+		statement := asOfMigrationIndex(t, index)
+		started := time.Now()
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatalf("build %s: %v", index, err)
+		}
+		steps = append(steps, fmt.Sprintf("%s build %v (maintenance_work_mem %s, %d parallel maintenance workers)",
+			index, time.Since(started).Round(time.Millisecond), memory, workers))
 	}
 	if _, err := conn.Exec(ctx, `reset maintenance_work_mem; reset max_parallel_maintenance_workers`); err != nil {
-		t.Fatalf("reset the settings of the build of embeddings_cosine: %v", err)
+		t.Fatalf("reset the settings of the builds of the vector indexes: %v", err)
 	}
-	steps := []string{fmt.Sprintf("index build %v (maintenance_work_mem %s, %d parallel maintenance workers)",
-		time.Since(started).Round(time.Millisecond), memory, workers)}
-	started = time.Now()
+	started := time.Now()
 	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.embeddings`); err != nil {
 		t.Fatalf("vacuum embeddings: %v", err)
 	}
@@ -977,6 +1043,15 @@ func (c *asOfSyntheticCorpus) makeIssues() {
 	c.issueOrder = c.random.Perm(len(c.issues))
 }
 
+// asOfSyntheticSpecName and asOfSyntheticSpecSlug are the name and the slug of every issue's spec,
+// and asOfSyntheticDocExtension the extension of every other document of kind doc's name: what
+// makeDocuments writes, and what asOfSyntheticCheckQueries holds a query to.
+const (
+	asOfSyntheticSpecName     = "spec.md"
+	asOfSyntheticSpecSlug     = "spec"
+	asOfSyntheticDocExtension = ".md"
+)
+
 // makeDocuments makes each issue's spec, its primary document, which its issue.created names and
 // no artifact.created does; then the documents, files and images and their artifact.created,
 // one in asOfSyntheticProjectShare of each a project's; then the versions after the first of the
@@ -985,14 +1060,14 @@ func (c *asOfSyntheticCorpus) makeIssues() {
 func (c *asOfSyntheticCorpus) makeDocuments() {
 	for index, issue := range c.issues {
 		c.documents = append(c.documents, asOfSyntheticDocument{
-			id: issue.spec, kind: "doc", name: "spec.md", slug: "spec", issue: index, project: issue.project,
+			id: issue.spec, kind: "doc", name: asOfSyntheticSpecName, slug: asOfSyntheticSpecSlug, issue: index, project: issue.project,
 			created: issue.created, text: issue.created, primary: true, version: 1,
 		})
 	}
 	for _, made := range []struct {
 		kind, extension string
 		count           int
-	}{{"doc", ".md", c.counts.documents}, {"file", ".pdf", c.counts.files}, {"image", ".png", c.counts.images}} {
+	}{{"doc", asOfSyntheticDocExtension, c.counts.documents}, {"file", ".pdf", c.counts.files}, {"image", ".png", c.counts.images}} {
 		for number := range made.count {
 			base := asOfSyntheticPhrase(c.random, c.words, 1, 3)
 			document := asOfSyntheticDocument{

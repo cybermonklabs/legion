@@ -2,7 +2,7 @@
 -- function's predicate only on the row its key finds.
 --
 -- The id-keyed rule functions of row security (20261128165628_row_security_functions and
--- 20261202081226_row_security_controllers_search_records) look up a parent row by its key and
+-- 20261202081226_row_security_project_controllers) look up a parent row by its key and
 -- apply that parent's visibility rule. Each is declared at cost 0.0001 so generic plans keep the
 -- owner's scan choices. Where a function tests its rule in the WHERE clause beside the key
 -- equality (`exists (select 1 from T seen where seen.id = $1 and rule(...))`), the rule's
@@ -40,13 +40,16 @@
 -- Every function keeps its signature, language, volatility, parallel safety, security definer,
 -- search_path and cost declaration unchanged.
 --
--- CREATE OR REPLACE FUNCTION writes only the function's row in pg_proc and takes no table lock,
--- so the census admits the migration at any table size (pgmigrate's catalog-only kinds). It
--- neither reads, rewrites nor refuses any row, and the census answers 0. Rollback is an image
+-- CREATE OR REPLACE FUNCTION writes only the function's row in pg_proc and takes no table lock.
+-- It neither reads, rewrites nor refuses any row. Rollback is an image
 -- rollback: the functions keep their signatures and answers, and the release before row security
 -- runs as the owner and meets no policy.
 --
--- It names no role, so it comes before 20261205112700_dispatch_app_role.
+-- It names no role, so it comes before 20261211150005_dispatch_app_role.
+-- A reference to a recorded result uses the same result rule as a graph tuple's end
+-- (dispatch_node_visible, restated by 20261207104632 and 20261208173638): both the result's own
+-- issue and its check's issue, each through dispatch_issue_visible. A result has no graph_nodes
+-- row, so the rule probes check_results itself by uuid.
 
 create or replace function public.dispatch_going_request_id_visible(request_id uuid) returns boolean
 language sql stable cost 0.0001 parallel safe security definer set search_path = pg_catalog, public
@@ -180,6 +183,7 @@ begin
 		when 'comment_block' then public.dispatch_comment_visible(public.dispatch_uuid_of(split_part(split_part(p_to_id, '#', 1), '/', 2)))
 		when 'ask_block' then public.dispatch_ask_visible(public.dispatch_uuid_of(split_part(split_part(p_to_id, '#', 1), '/', 2)))
 		when 'message_block' then public.dispatch_message_id_visible(public.dispatch_uuid_of(split_part(split_part(p_to_id, '#', 1), '/', 2)))
+		when 'result' then public.dispatch_node_visible('result', p_to_id, null, null)
 		else public.dispatch_viewer_open() end;
 	return coalesce(to_ok, false);
 end;

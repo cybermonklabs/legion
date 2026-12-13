@@ -269,7 +269,7 @@ func pinPrivateSince(t *testing.T, pool *store.Pool) {
 }
 
 // privateSince is project key's private_since as q reads it, nil where it has none.
-func (r *bucketRig) privateSince(q Querier, key string) *time.Time {
+func (r *bucketRig) privateSince(q store.Queryer, key string) *time.Time {
 	r.t.Helper()
 	var since *time.Time
 	if err := q.QueryRow(r.ctx, `select private_since from projects where key = $1`, key).Scan(&since); err != nil {

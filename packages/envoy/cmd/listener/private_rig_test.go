@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -64,8 +65,8 @@ const (
 	// names no envoy_private_projects: the hub refuses the bucket, as a hub with no auth service
 	// does.
 	listenerStaticGrant privateRigGrant = iota
-	// listenerBucketGrant is the static grant and the reads of the bucket (natsgrant.KVRead), as
-	// the auth service grants a listener: no write of a key and no create of the bucket.
+	// listenerBucketGrant is the static grant and the reads of the bucket (privateBucketReads),
+	// as the auth service grants a listener: no write of a key and no create of the bucket.
 	listenerBucketGrant
 	// listenerPrivateGrant is listenerBucketGrant and the private form of what the listener's
 	// grant names (listenerPrivateEntries), which a listener needs to store a closing or private
@@ -90,12 +91,28 @@ func listenerPrivateEntries(grant natsgrant.Permissions) natsgrant.Permissions {
 func privateRigPermissions(grant privateRigGrant) natsgrant.Permissions {
 	permissions := natsgrant.Listener(privateRigMachine)
 	if grant == listenerBucketGrant || grant == listenerPrivateGrant {
-		permissions.Publish = append(permissions.Publish, natsgrant.KVRead(privatebucket.Bucket)...)
+		permissions.Publish = append(permissions.Publish, privateBucketReads(privatebucket.Bucket)...)
 	}
 	if grant == listenerPrivateGrant {
 		permissions = listenerPrivateEntries(permissions)
 	}
 	return permissions
+}
+
+// privateBucketReads is the read of a key-value bucket that the auth service grants a listener
+// beside its static grant: the stream's info, a direct or stream get of a key, a watcher's
+// ephemeral consumer and its flow-control replies. It holds no write to a key and no create or
+// update of the bucket's stream.
+func privateBucketReads(bucket string) []string {
+	stream := "KV_" + bucket
+	return []string{
+		"$JS.API.STREAM.INFO." + stream,
+		"$JS.API.DIRECT.GET." + stream + ".>",
+		"$JS.API.STREAM.MSG.GET." + stream,
+		"$JS.API.CONSUMER.CREATE." + stream + ".>",
+		"$JS.API.CONSUMER.DELETE." + stream + ".>",
+		"$JS.FC." + stream + ".>",
+	}
 }
 
 // allPublicView is a view of envoy_private_projects settled as a listener that connects by an nkey
@@ -154,8 +171,8 @@ type privateRigOptions struct {
 // clock the
 // test moves (clock.advance moves it, edge_rig_test.go's edgeClock), its Slack route, the two
 // starting gates main puts in front of /v1 and the webhooks (handler), the broker stand-in
-// (broker, caller), and the hub's own user (admin), which writes the bucket as Dispatch does and
-// reads what the stream stored.
+// (broker, caller), and the hub's own user (admin), which writes the bucket as Dispatch does,
+// its key list (privatebucket.KeyList) among it, and reads what the stream stored.
 type privateRig struct {
 	*relayRig
 	owner       *testing.T
@@ -179,6 +196,10 @@ type privateRig struct {
 	// deleted since (projectValue), under firstPutsMu.
 	firstPutsMu sync.Mutex
 	firstPuts   map[string]time.Time
+	// listed is each key the key list the rig last wrote names (listKeys), as Dispatch's list names
+	// each key it holds, under listedMu. createBucket empties it: a new bucket holds no list.
+	listedMu sync.Mutex
+	listed   map[string]struct{}
 }
 
 // newPrivateRig starts a hub whose listener user holds options.grant and whose own user, admin,
@@ -459,9 +480,13 @@ func (r *privateRig) failClosed(t *testing.T) (release func()) {
 	return release
 }
 
-// createBucket creates the bucket, empty, as Dispatch does before its first key, as the hub's own user.
+// createBucket creates the bucket, empty, as Dispatch does before its first key, as the hub's own
+// user. The new bucket holds no key list, so the rig's next put writes one (listKeys).
 func (r *privateRig) createBucket(t *testing.T) natsgo.KeyValue {
 	t.Helper()
+	r.listedMu.Lock()
+	r.listed = nil
+	r.listedMu.Unlock()
 	return testnats.CreateKeyValueOn(t, r.admin, privatebucket.KeyValueConfig(1))
 }
 
@@ -519,8 +544,23 @@ func (r *privateRig) projectValue(key string, channels, people []string) private
 }
 
 // putValue writes value at its key through privatebucket.Encode and returns the write's revision.
+// As Dispatch does, it first writes the key list naming the key where the list the rig last wrote
+// does not (listKeys), so a view that applied the returned revision applied both. A key list value
+// it writes as it is, and takes as the list the rig last wrote.
 func (r *privateRig) putValue(t *testing.T, value privatebucket.Value) uint64 {
 	t.Helper()
+	if list, ok := value.(privatebucket.KeyList); ok {
+		r.listedMu.Lock()
+		r.listed = map[string]struct{}{}
+		for _, key := range list.Keys() {
+			r.listed[key] = struct{}{}
+		}
+		r.listedMu.Unlock()
+	} else if value.Key() == privatebucket.ReconciledKey {
+		r.listKeys(t)
+	} else {
+		r.listKeys(t, value.Key())
+	}
 	data, err := privatebucket.Encode(value, r.admin.MaxPayload())
 	if err != nil {
 		t.Fatalf("encode the value of %s: %v", value.Key(), err)
@@ -528,7 +568,37 @@ func (r *privateRig) putValue(t *testing.T, value privatebucket.Value) uint64 {
 	return r.forgeValue(t, value.Key(), data)
 }
 
-// forgeValue writes data at key as it is, a value no encoder made, and returns the write's revision.
+// listKeys writes the key list, as Dispatch writes it before a key it adds, naming keys beside
+// each key the list the rig last wrote names, where that list names any of keys not, and returns
+// the write's revision, 0 where it wrote nothing. With no keys it writes the list the rig last
+// wrote where the bucket created since holds none: the empty list of a bucket Dispatch holds no key
+// in, which Dispatch's reconcile writes into a bucket it created again.
+func (r *privateRig) listKeys(t *testing.T, keys ...string) uint64 {
+	t.Helper()
+	r.listedMu.Lock()
+	changed := r.listed == nil
+	if changed {
+		r.listed = map[string]struct{}{}
+	}
+	for _, key := range keys {
+		if _, named := r.listed[key]; !named {
+			r.listed[key], changed = struct{}{}, true
+		}
+	}
+	list := privatebucket.NewKeyList(slices.Collect(maps.Keys(r.listed)))
+	r.listedMu.Unlock()
+	if !changed {
+		return 0
+	}
+	data, err := privatebucket.Encode(list, r.admin.MaxPayload())
+	if err != nil {
+		t.Fatalf("encode the key list %v: %v", list.Keys(), err)
+	}
+	return r.forgeValue(t, privatebucket.KeyListKey, data)
+}
+
+// forgeValue writes data at key as it is, a value no encoder made, and returns the write's
+// revision. It writes no key list: a row that forges a key Dispatch holds lists it (listKeys).
 func (r *privateRig) forgeValue(t *testing.T, key string, data []byte) uint64 {
 	t.Helper()
 	revision, err := r.bucket(t).Put(key, data)
@@ -538,7 +608,10 @@ func (r *privateRig) forgeValue(t *testing.T, key string, data []byte) uint64 {
 	return revision
 }
 
-// deleteKey deletes key from the bucket and returns the revision of its delete marker.
+// deleteKey deletes key from the bucket and returns the last sequence of the bucket's stream once
+// it is gone: as Dispatch does after the commit that takes the key out, it deletes the key and then
+// writes the key list without it, where the list the rig last wrote names it, so a view that
+// applied the returned sequence applied both.
 func (r *privateRig) deleteKey(t *testing.T, key string) uint64 {
 	t.Helper()
 	if err := r.bucket(t).Delete(key); err != nil {
@@ -547,6 +620,18 @@ func (r *privateRig) deleteKey(t *testing.T, key string) uint64 {
 	r.firstPutsMu.Lock()
 	delete(r.firstPuts, key)
 	r.firstPutsMu.Unlock()
+	r.listedMu.Lock()
+	_, named := r.listed[key]
+	delete(r.listed, key)
+	list := privatebucket.NewKeyList(slices.Collect(maps.Keys(r.listed)))
+	r.listedMu.Unlock()
+	if named {
+		data, err := privatebucket.Encode(list, r.admin.MaxPayload())
+		if err != nil {
+			t.Fatalf("encode the key list %v: %v", list.Keys(), err)
+		}
+		r.forgeValue(t, privatebucket.KeyListKey, data)
+	}
 	info, err := r.adminJS.StreamInfo("KV_" + privatebucket.Bucket)
 	if err != nil {
 		t.Fatalf("read the bucket's stream after deleting %s: %v", key, err)
@@ -734,7 +819,11 @@ func (r *privateRig) stop(t *testing.T, token, session, role string) {
 
 // withLegionAgent puts a Legion agent registry holding entry on the listener, states that entry's
 // Legion project answers, and puts the hand-off over the registry and the view on the routes and on
-// the durable's configuration, as main.go wires it (legionHandoff.privateProjects).
+// the durable's configuration, as main.go wires it (legionHandoff.privateProjects). The durable's
+// handler is built again from that configuration: newPrivateRig built it from a copy that held no
+// hand-off, where main.go builds it only after the hand-off. A roleLane rig's lane keeps the handler
+// it was connected with, which holds no hand-off, so a row that needs the lane after the hand-off
+// must build its rig with the hand-off first.
 func (r *privateRig) withLegionAgent(t *testing.T, entry legionagents.Entry) {
 	t.Helper()
 	agents, err := legionagents.Open(t.Context(), r.deps.client.Conn, legionagents.WithReplicas(1))
@@ -751,6 +840,7 @@ func (r *privateRig) withLegionAgent(t *testing.T, entry legionagents.Entry) {
 	r.deps.handoff = newLegionHandoff(r.deps.client, r.deps.registry, r.deps.sessions, r.deps.legionAgents, r.harness.config.logger, r.view)
 	r.deps.delivery.handoff = r.deps.handoff
 	r.harness.config.handoff = r.deps.handoff
+	r.harness.handler = durableTestHandler(t, r.harness.config)
 }
 
 // coreWatch is what the hub's own user heard over core NATS on the subjects a row watches.

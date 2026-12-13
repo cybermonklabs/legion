@@ -1,9 +1,5 @@
 package sandbox
 
-//ci:reads deploy/kubernetes/operator-route/pod.yml operatorRouteFixture
-//ci:reads packages/contracts/fixtures/dispatch-public-url.json TestCheckPodHoldsDispatchPublicURLToTheAgentsRule reads it through ../../../../contracts/fixtures
-//ci:reads packages/daemon/docker/worker.Dockerfile TestTheRuntimeRefusesAnOperatorPodCollidingWithLegionsOwn
-
 import (
 	"bufio"
 	"bytes"
@@ -23,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // operatorRouteFixture is the Go live harnesses' operator pod (deploy/kubernetes/operator-route/
@@ -137,8 +134,6 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		}
 	}
 	env := func(name, value string) Pod { return Pod{Env: map[string]string{name: value}} }
-	// Each refusal's names (refusalNaming): the field and what in it is refused, then each name it
-	// gives beside them as what that collides with.
 	envSets := func(name string, setter []string) []string { return append([]string{podEnvField, name}, setter...) }
 	overlaps := func(path, owned string) []string { return []string{podMountField, path, owned} }
 	throughLinks := func(path, owned, spelled, against string) []string {
@@ -160,7 +155,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 	// What a refusal names of the setter of a variable: the setting, the file or the launch secret
 	// behind it, and nothing where Legion's runtime, its image or every launch sets it on no
 	// setting of the operator's.
-	var byRuntime, byIdentity, byRoles, bySessions, byResume, byProbe []string
+	var byRuntime, byIdentity, byRoles, bySessions, byResume, byProbe, byLauncher []string
 	var (
 		byImage      = []string{"packages/daemon/docker/worker.Dockerfile"}
 		byEnvoy      = []string{"ENVOY_TOKEN"}
@@ -227,6 +222,10 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: envSets("LEGION_ROLE_IDENTITIES", byRoles)},
 		{name: "a provider key for the identities of the issue's roles", keys: map[string]string{"LEGION_ROLE_IDENTITIES": "identities"},
 			want: keyNames("LEGION_ROLE_IDENTITIES", byRoles)},
+		{name: "the launch's role catalog", pod: env(runtime.RoleProfileVariable, "legacy"),
+			want: envSets(runtime.RoleProfileVariable, byRuntime)},
+		{name: "a provider key for the launch's role catalog", keys: map[string]string{runtime.RoleProfileVariable: "profile"},
+			want: keyNames(runtime.RoleProfileVariable, byRuntime)},
 		{name: "a variable pointing at a launch secret", pod: env("ENVOY_TOKEN_FILE", "/etc/envoy"), want: envSets("ENVOY_TOKEN_FILE", byEnvoy)},
 		// The daemon names its controller's Slack channels from the project's slack_channels alone: an
 		// operator's value would have the controller hear another project's mentions.
@@ -239,6 +238,13 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "the image probe's run", pod: env("LEGION_IMAGE_PROBE_RUN", "build"), want: envSets("LEGION_IMAGE_PROBE_RUN", byProbe)},
 		{name: "a provider key for the image probe's run", keys: map[string]string{"LEGION_IMAGE_PROBE_RUN": "run"},
 			want: keyNames("LEGION_IMAGE_PROBE_RUN", byProbe)},
+		// The pod's launcher tells every role the bytecode pair of the shared leak check its install
+		// built (launcherOwned): the operator's pod env may not name another, and a provider key,
+		// which the shim exports after the launcher's own, may not replace it.
+		{name: "the leak check's bytecode pair", pod: env("LEGION_LEAK_CHECKER_BYTECODE_SHA256", "cpython-313:"+strings.Repeat("6f", 32)),
+			want: envSets("LEGION_LEAK_CHECKER_BYTECODE_SHA256", byLauncher)},
+		{name: "a provider key for the leak check's bytecode pair", keys: map[string]string{"LEGION_LEAK_CHECKER_BYTECODE_SHA256": "bytecode"},
+			want: keyNames("LEGION_LEAK_CHECKER_BYTECODE_SHA256", byLauncher)},
 		// DISPATCH_TOKEN_BROKER is Legion's word to a role only under dispatch_token_broker: a
 		// deployment without the setting tells no role it, so it stays the operator's to set, as it
 		// was before the setting existed.
@@ -446,6 +452,31 @@ func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 	}
 }
 
+// An operator's pod may not name the agent directory Oh My Pi keeps a file session under
+// (PI_CODING_AGENT_DIR). Legion's runtime sets none, so Oh My Pi would take the operator's and
+// keep the session, its path key and its profile there, where nothing of this deployment reads
+// them: a pod's disk dies with the pod, and every session a resume reads is a row in the session
+// database. The tmux runtime refuses the same name in a pane and in a provider key
+// (runtime.SessionPlacingNames, tmux.CheckOperatorNames), so the name is refused under either
+// runtime; here a provider key of it is refused too, since the shim would export it into Oh My
+// Pi's environment.
+func TestCheckPodRefusesPICodingAgentDir(t *testing.T) {
+	t.Parallel()
+	const who = "moves the agent directory Oh My Pi keeps a file session under (Legion's runtime sets none, and keeps every pod's sessions in the database runtime.kubernetes.session_store names)"
+	check := func(pod Pod, keys map[string]string) error {
+		return CheckPod(pod, claim.Roles, keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
+			[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
+	}
+	want := "runtime.kubernetes.pod.env sets PI_CODING_AGENT_DIR, which " + who
+	if err := check(Pod{Env: map[string]string{"PI_CODING_AGENT_DIR": "/srv/agent"}}, nil); err == nil || err.Error() != want {
+		t.Fatalf("CheckPod of an operator's agent directory = %v, want %q", err, want)
+	}
+	want = "provider_keys names PI_CODING_AGENT_DIR, which " + who + ": a provider key must name a variable nothing else in the pod sets"
+	if err := check(Pod{}, map[string]string{"PI_CODING_AGENT_DIR": "agent-dir"}); err == nil || err.Error() != want {
+		t.Fatalf("CheckPod of a provider key naming the agent directory = %v, want %q", err, want)
+	}
+}
+
 // CheckPod accepts only DISPATCH_PUBLIC_URL values the agents' dispatch command accepts: both read
 // packages/contracts/fixtures/dispatch-public-url.json, where boot accepts `valid` alone and the
 // agents' test accepts `valid` and `agentsOnly`, so a value the daemon lets through at load never
@@ -554,6 +585,33 @@ func TestTheRuntimeRefusesAnOperatorPodCollidingWithLegionsOwn(t *testing.T) {
 			tc.change(&opts)
 			if _, err := configure(opts); err == nil || err.Error() != tc.want {
 				t.Fatalf("configure = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The launch owns both git-origin inputs, even when no CA bundle is configured. Otherwise an
+// operator's pod environment or provider could add a bundle that legion.yaml never selected.
+func TestTheGitOriginInputsAreReservedToTheLaunch(t *testing.T) {
+	t.Parallel()
+	for _, variable := range []string{runtime.GitBaseURLVariable, workspace.GitOriginCAFileVariable} {
+		t.Run(variable, func(t *testing.T) {
+			t.Parallel()
+			for _, source := range []string{"runtime.kubernetes.pod.env", "provider_keys"} {
+				t.Run(source, func(t *testing.T) {
+					t.Parallel()
+					opts := testOptions()
+					opts.GitBaseURL = "https://git.example.test/mirror"
+					if source == "runtime.kubernetes.pod.env" {
+						opts.Pod.Env = map[string]string{variable: "not-from-the-launch"}
+					} else {
+						opts.ProviderKeys = map[string]string{variable: "git_origin"}
+					}
+					_, err := configure(opts)
+					if err == nil || !strings.Contains(err.Error(), variable) || !strings.Contains(err.Error(), source) {
+						t.Fatalf("configure with %s in %s = %v; want a refusal naming the variable and its input", variable, source, err)
+					}
+				})
 			}
 		})
 	}

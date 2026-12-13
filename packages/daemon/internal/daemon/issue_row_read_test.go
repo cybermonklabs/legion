@@ -79,8 +79,8 @@ func oneIssueRead(r *http.Request) (string, bool) {
 	return "", false
 }
 
-// catchUpOverHTTP is the Dispatch a boot catch-up reads: the daemon's own client for the read of
-// the root, and the catch-up's fake for the root's approval and its event log.
+// catchUpOverHTTP uses the daemon's HTTP client for the root and a fake for approvals, events
+// and the delivery rank decision.
 type catchUpOverHTTP struct {
 	dispatch.Client
 	fake *awaitingDispatch
@@ -92,6 +92,10 @@ func (d *catchUpOverHTTP) Approval(ctx context.Context, artifactID string) (disp
 
 func (d *catchUpOverHTTP) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
 	return d.fake.EventsAfter(ctx, key, after)
+}
+
+func (d *catchUpOverHTTP) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
 }
 
 // The boot's catch-up of a root reads the root's latest sequence from the root's row alone, so a
@@ -153,7 +157,7 @@ func TestTheBootCatchUpReadsARootsRowWhenItsDetailCannotBeRead(t *testing.T) {
 // of the issue: the write, and the post of its reason with the read that finds it already posted.
 type statusWriteCalls interface {
 	SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error)
-	PostMessage(ctx context.Context, key, body string) error
+	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
 	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 }
 
@@ -168,8 +172,12 @@ func (d *statusOverHTTP) SetStatusAt(ctx context.Context, issue dispatch.Issue, 
 	return d.fake.SetStatusAt(ctx, issue, status)
 }
 
-func (d *statusOverHTTP) PostMessage(ctx context.Context, key, body string) error {
-	return d.fake.PostMessage(ctx, key, body)
+func (d *statusOverHTTP) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
+func (d *statusOverHTTP) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
+	return d.fake.PostMessage(ctx, key, body, idempotencyKey)
 }
 
 func (d *statusOverHTTP) MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error) {

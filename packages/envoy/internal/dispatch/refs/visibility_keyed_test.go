@@ -33,18 +33,22 @@ func TestKeyedVisibilityKeepsTheAuthorAndMissingNodeRules(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			statement := `with graph_nodes as (
 				select 'comment'::text as kind, 'held'::text as id, $1::text as visibility, $2::jsonb as made_by
-			) select ` + VisibleKind("comment", "$3::text", "$4") + `, ` + VisibleKindKeyed("comment", "$3::text", "$4")
-			var plain, keyed bool
+			) select ` + VisibleKind("comment", "$3::text", "$4") + `, ` + VisibleKindKeyed("comment", "$3::text", "$4") +
+				`, ` + unhiddenKind("comment", "$3::text", "$4")
+			var plain, keyed, unhidden bool
 			if err := database.Pool.QueryRow(t.Context(), statement,
-				test.visibility, test.madeBy, test.address, VisibilityArg(test.who)).Scan(&plain, &keyed); err != nil {
-				t.Fatalf("read the two visibility predicates: %v", err)
+				test.visibility, test.madeBy, test.address, VisibilityArg(test.who)).Scan(&plain, &keyed, &unhidden); err != nil {
+				t.Fatalf("read the visibility predicates: %v", err)
 			}
-			if plain != test.want || keyed != test.want {
-				t.Errorf("VisibleKind = %t, VisibleKindKeyed = %t; want %t", plain, keyed, test.want)
+			if plain != test.want || keyed != test.want || unhidden != test.want {
+				t.Errorf("VisibleKind = %t, VisibleKindKeyed = %t, unhiddenKind = %t; want %t", plain, keyed, unhidden, test.want)
 			}
 		})
 	}
 	if got := VisibleKindKeyed("unknown-kind", "$1", "$2"); got != "false" {
 		t.Errorf("unknown kind's keyed predicate = %q; want false", got)
+	}
+	if got := unhiddenKind("unknown-kind", "$1", "$2"); got != "false" {
+		t.Errorf("unknown kind's hidden-index predicate = %q; want false", got)
 	}
 }

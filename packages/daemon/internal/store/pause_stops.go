@@ -189,7 +189,7 @@ type PauseStopRecord struct {
 // dispatch://INFRA-3759): the stop row (RecordPauseStoppedTx) and, on that stop's first record,
 // the pod's hold where rec.HoldPod asks for one (OpenPausePodHoldTx) and rec.Backstop where the
 // stop owes no launch (ArmPodBackstopTx) — a role owed a launch comes back by that launch, whose
-// held wake cancels the role's backstop (PodRecords.TakePodWake). It answers whether this was
+// held wake cancels the role's backstop where the woken claim is its worker (PodRecords.TakePodWake, OwnsBackstop). It answers whether this was
 // the stop's first record, as RecordPauseStoppedTx does: a stop recorded again writes no second
 // hold and no second backstop. The stop transaction (internal/daemon's projectPause.stopTx) and a
 // cancel of a release made while the project is paused (stopReleasedForPause) record their stops
@@ -392,7 +392,7 @@ const (
 // caller wakes the lifecycle lane of each key once the transaction commits.
 func ExpeditePauseStopRowsTx(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role, at time.Time) ([]string, error) {
 	rows, err := tx.Query(ctx, `update outbox set next_at = $4
-		where `+pauseStopRows+` and split_part(issue, '-', 1) = $1 and (issue = $2 or payload->>'issue' = $2)
+		where `+pauseStopRows+` and project = $1 and (issue = $2 or payload->>'issue' = $2)
 		and payload->>'role' = $3 and next_at > $4 returning issue`,
 		project, issue, string(role), at)
 	if err != nil {

@@ -20,15 +20,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"service-account token's Kubernetes subject, or the service a broker-issued token naming no person " +
 			"names: the fleet of a machine nobody has signed in on, a read entry's service, the Kubernetes account " +
 			"an exchange entry lists, or a job's identity as its job entry lists it, null for every other; project " +
-			"is the project key of a single-project named or results token, null otherwise. A person-scoped token " +
-			"returns null for project even if it lists one project. A token that names a project writes other projects' " +
-			"objects as a credential that names none does, a private project it does not name excepted. project_scope " +
-			"is the project scope of an access token the secrets broker issued, null for every other credential: " +
-			"named for a token an operator's or a job's entry mapped to its project, or for an exchange entry's token " +
-			"naming its account and no project. public is for a job's token that names no one project. person is for " +
-			"a person's own token, including a limited member's machine login or Dispatch sign-in, and for a machine's " +
-			"token that names no person. none is for a read entry's token. A token narrowed to reading answers the " +
-			"word it narrows. " +
+			"is the project key the credential's token names, null where it names none, a job's token " +
+			"whose entry names public among them, and null for a person-scoped token even where it lists one project; " +
+			"a token that names a project writes other projects' objects as a " +
+			"credential that names none does, a private project it does not name excepted. project_scope is the project scope of an access token the secrets " +
+			"broker issued, null for every other credential: named for a token an operator's or a job's entry mapped " +
+			"to its project, " +
+			"and for an exchange entry's token naming its account and no project, public for a job's " +
+			"token that names no one project, person for a person's own token, a limited member's machine login and " +
+			"Dispatch sign-in among them, and for a machine's token that names " +
+			"no person, and none for a read entry's token; a token narrowed to reading answers the word it narrows. " +
 			"scopes is the " +
 			"OAuth scopes the credential holds, [] for none: person acts as the person on the routes the dashboard " +
 			"reaches, approve settles what a person settles, and p0 makes work P0: it sets an issue's own priority 0, " +
@@ -39,11 +40,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"no other broker-issued token, shared token or service-account token holds it). Read-only credentials " +
 			"list read after those scopes. " +
 			"cut is their past read time in UTC, or null when there is no cut; this route reports the cut rather than " +
-			"reading Dispatch at that time. A Legion daemon's own broker token answers [\"legion-status\"]: with " +
-			"DISPATCH_LEGION_STATUS_SCOPE on, legion-status or person lets a credential make the writes of a " +
-			"Legion issue that PATCH /api/v2/issues/{key} refuses to every other credential, but " +
-			"for the owning architect's status write: a broker-issued token whose session the daemon's own token " +
-			"published as the architect of an issue above writes done, backlog, icebox or triage. sign_in_required " +
+			"reading Dispatch at that time. A Legion daemon's own broker token answers [\"legion-status\"], the " +
+			"scope that proves it for its step records, its plans and its role-holder publications. A project " +
+			"controller's own broker token, whose account entry the broker's BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS " +
+			"marks, answers [\"issue-create\"]: with DISPATCH_ISSUE_CREATE_SCOPE on, it creates issues only in the " +
+			"one project it names. sign_in_required " +
 			"is true where Dispatch refuses " +
 			"every write of the credential with a 403 until a person signs in on its machine, which " +
 			"is a broker-issued token of a machine nobody has signed in on, and false for every other credential, " +

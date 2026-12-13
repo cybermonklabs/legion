@@ -192,6 +192,10 @@
                 {
                   "key": "github-renames",
                   "path": "renames.txt"
+                },
+                {
+                  "key": "prepush-repositories",
+                  "path": "prepush-repositories.txt"
                 }
               ],
               "secretName": "legion-legion-controller-controller-boot"

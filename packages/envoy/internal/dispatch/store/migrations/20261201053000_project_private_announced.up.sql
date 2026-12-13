@@ -18,8 +18,8 @@
 -- holds differs from that text. CREATE OR REPLACE resets what it does not state, so it states
 -- security definer and search_path pinned to pg_catalog, public, as 20261128165628 set them.
 --
--- This replaces a function. It neither reads, rewrites nor refuses any row, and the census
--- answers 0. The release before this one has no handler of dispatch_access_changed: its
+-- This replaces a function. It neither reads, rewrites nor refuses any row.
+-- The release before this one has no handler of dispatch_access_changed: its
 -- cmd/dispatch listens on no store.AccessChangedChannel, and a notice no process listens for
 -- does nothing. The function records the same pairs as before, so rollback is an image rollback
 -- alone, which leaves this function in place.

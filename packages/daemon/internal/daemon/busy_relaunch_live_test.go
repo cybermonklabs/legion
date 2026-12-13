@@ -341,9 +341,8 @@ func (r *busyRelaunchLive) overrides() overrides {
 // deliver of this driver would be refused `a delivery is already pending` — and every pane
 // answers it before the first step. The root architect's issue stands in accepting, where no
 // phase worker runs, so the repair passes it over as it passes over every architect; its claim
-// holds nothing, as an architect's start leaves it. Its slot is the one a daemon would not hold:
-// accepting keeps none (record.KeepsSlot), so admission's release takes it back (admit's
-// releaseSlots).
+// holds nothing, as an architect's start leaves it. The issue has no live binding, so
+// admission takes back its seeded slot (record.KeepsSlot, admit's releaseSlots).
 func (r *busyRelaunchLive) seed() {
 	t := r.t
 	t.Helper()

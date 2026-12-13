@@ -26,9 +26,9 @@ import (
 // marks the comparison unordered, and each merged head stays a basis. An issue with no pull
 // request compares with nothing, and nothingReason says which of the three kinds of nothing it is.
 //
-// scope is the scope of the repository a check CI proves names in `ci_repo` (ciRepoScope), and ""
-// for every other check. Where it names one, the heads are the issue's pull requests in that
-// repository alone (repositoryHeads, R3), and each decision above is made within them: whether a
+// scope is the repository an ordinary or CI-derived check names in `ci_repo` (ciRepoScope),
+// and "" where it names none. Scoped heads are the issue's pull requests in that
+// repository alone (repositoryHeads), and each decision above is made within them: whether a
 // pull request is open there, whether the merged ones there can be ordered, and which of them
 // merged last there. A head of another repository is then neither a basis nor a subject of the
 // check, and where the issue has no pull request in that repository, the check compares with
@@ -137,9 +137,9 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 // beside its number, compared without case (R18); a head of the issue's own repository names
 // none, and nor does any head where Dispatch cannot name the issue's repository (a nil issueRepo),
 // so each prints with its number alone, as before. The head of a pull request the issue links in
-// a repository it does not resolve to names that repository under the canonical name the link is
-// read by (AttributedHead.LinkedRepo), whatever issueRepo is, so a reader can tell it from a pull
-// request of the same number in the issue's own repository.
+// a repository it does not resolve to names that repository as its link names it, lowercased
+// (AttributedHead.LinkedRepo), whatever issueRepo is, so a reader can tell it from a pull request
+// of the same number in the issue's own repository.
 func headBasis(head delivery.AttributedHead, issueRepo *string) model.CheckBasis {
 	number := head.Number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: head.HeadSHA, PullRequest: &number, Merged: !head.Open}

@@ -17,15 +17,18 @@ The error's message is that text, under its `code`, or under `HTTP_<status>` whe
 
 Any other body did not come from Dispatch: a gateway's HTML page, an empty body, or JSON of another shape.
 It is a `DispatchGatewayError`, whose `fromDispatch` is false.
-Its message names the method and the URL with its query, and leaves out a user and a password that the URL may carry.
+Its message names the method and the request's URL as built, its query included, where the configured URL is a plain http(s) URL, and that URL's fixed phrase otherwise (`requestForText`, `@legion/contracts/log-text`).
 The bearer is a header, so no message names it.
 The message then names the status and the reason phrase, a one-line plain-text excerpt of the body, and what asking again can do.
 The excerpt drops scripts, styles and tags, and it reads at most the first 64 KiB of the body, in linear time.
-In the excerpt and in the reason phrase, the client redacts the value after `Authorization:` or `Bearer`.
-It also redacts each run of 8 or more characters of its own bearer, and a shorter bearer only whole.
-So a copy of the bearer that is cut short, split by markup or overlapped by another copy leaves no piece behind.
+In the excerpt and in the reason phrase, the client redacts the value after `Authorization:`, `Bearer` or `DPoP`, and every value shaped as a JWS (`eyJ…`, a proof or a JWT) wherever it stands.
+It also redacts each run of 8 or more characters of each token it presented lately (its credential's now, and those it sent before a renewal: `SentTokens` in `excerpt.ts`), and a shorter token only whole.
+So a copy of a token that is cut short, split by markup or overlapped by another copy leaves no such run behind.
 The message names a body with no text in the part that the excerpt reads by its size in bytes.
 Only a body with nothing in it is "an empty body".
+
+A 2xx of a read, a `PUT` or a `DELETE` is no answer of Dispatch's either where its body is empty, not typed JSON or not JSON, but for a bodiless 204 or 205.
+Every route the client reads as JSON answers JSON, so such an answer is a `DispatchGatewayError` too, and a retry may succeed: a proxy or a captive portal in the way can be got past.
 
 What asking again can do depends on the status (`gatewayAdvice`).
 A status that cannot clear gets the same answer until someone fixes the Dispatch URL, or whatever answers in its place.
@@ -106,12 +109,17 @@ So no argument of the command reaches this refusal: a program that ran every com
 Once an attempt may have reached a handler, a call without a definitive keyed answer throws `DispatchWriteUnsettledError`, not the last attempt's raw error.
 It carries the write's key as `key` and the last safe error as `last` and `cause`.
 It is deliberately not a `DispatchServiceError`, which a caller reads as a refusal Dispatch decided.
-The message gives the last answer, attempt count and possible effect, and says to read the write back before a new command sends a new key.
+Without `running`, the message gives the last answer, attempt count and possible effect.
+It says to read the write back before a new command sends a new key.
+When a deadline ends the wait for a write that Dispatch is, or may be, still running, the error carries `running`.
+Its `running.told` is true when Dispatch answered `409 KEY_IN_FLIGHT`, and false when the run is inferred from silence.
+The message then says to collect the outcome with the same request under the same `Idempotency-Key`, not a new-key command.
 
 A write that ends with no answer at all is a `DispatchWriteUnsettledError` too, and its message names the request.
 The client cut off its last attempt for silence ("made no progress for 20 s, so it was cut off").
 Or the call's deadline ended it, while an attempt was out or after one that may have reached Dispatch.
-The message then says that the write "had no definitive answer when its deadline ended it".
+Without `running`, the message says that the write "had no definitive answer when its deadline ended it".
+With `running`, it says that the deadline ended the wait, and that the write "is" or "may still be running" on Dispatch.
 Its `last` is the cut or the timeout.
 The client does not send an attempt that the deadline ends before it goes out.
 Neither that attempt nor a credential that could not present counts as an attempt that may have reached Dispatch.
@@ -159,8 +167,7 @@ On a route that stores what it is sent, these answers are a landing when they na
   The table settles on a 2xx that names the call's key back and whose body, read whole, is JSON, or a 204 or a 205, which carries none (`answerEvent`).
   JSON that is not the row is such a landing, and so is a 204 or a 205 where the row needs a body.
 
-Every `POST` and `PATCH` of the client reads its 2xx into the row that its callers read (`dispatch-write-rows.ts`).
-A row holds those members, in the forms that the route answers.
+A keyed write's row holds the members its callers read, in the forms that the route answers (`dispatch-write-rows.ts`).
 A 2xx that names the key back and gives the row is the call's answer.
 
 A landing is no refusal and no `DispatchServiceError`, and the client never asks it again.
@@ -168,7 +175,7 @@ Its message is the one line that a session reads.
 It says that the method and URL were made, and why the answer is gone.
 It then says to read back what it made with `dispatch read` or the matching list.
 
-Three routes store nothing: the round trip of a text, the related-item check and the dry run of a result.
+Keyed routes that store nothing include the round trip of a text, the related-item check and the dry run of a result.
 An answer of any of them that is not its answer made nothing, so it is never a landing.
 That holds for a 2xx with no row, a 2xx that names no key back, a 2xx whose body is empty or not JSON, a replay whose first answer Dispatch did not keep, and a `409 KEY_COMMITTED`.
 Each is a `DispatchAnswerMissingError` (`ANSWER_LOST`), which says that nothing was made and that asking again is safe.
@@ -176,8 +183,7 @@ A 204 or a 205 that names the call's key back is the answer of such a route: an 
 
 ## A 2xx that names no key back
 
-Dispatch's keyed layer runs on every `POST` and `PATCH` route.
-So a 2xx that names no key back, or another request's key, is never this call's answer, whatever it holds.
+For a keyed write, a 2xx that names no key back, or another request's key, is never this call's answer, whatever it holds.
 The client compares nothing of it with what the call sent, because an equal value does not tell this call's write from another call's.
 A proxy's page, a server that is not Dispatch, a proxy or cache that answers one write with another's, and a proxy that drops the header give such an answer.
 A Dispatch older than the keyed layer names no key back either, so each of its 2xx is such an answer.
@@ -193,11 +199,54 @@ A captive portal's 200 page is such an answer.
 The write ends there, and where an attempt may have reached Dispatch its outcome is unknown, a `DispatchWriteUnsettledError`.
 Its message says that something in Dispatch's place answered.
 
-The client reads every answer's body inside its attempt, so a 2xx settles the write only once its body is read whole.
+For a keyed write, the client reads every answer's body inside its attempt.
+So a 2xx settles the write only once its body is read whole.
 A 2xx whose body breaks off before it is read whole (`body-broken`) is asked again under the key, and Dispatch replays what it stored.
 So is a 2xx whose body, read whole, is not the JSON that its `Content-Type` says (`body-malformed`), an answer cut short on the way.
 A 2xx whose body the call's deadline or its caller's stop ends is that stop, with an attempt in flight: the write ends, and its outcome is unknown.
 When the asking runs out after such an answer, the write ends with it as `last`.
+
+## Who a write reaches
+
+A write's optional `write_recipients` member names receiving people, sessions and addressed roles.
+It belongs to the write answer, not the row returned by a read, nor the answer of a computation that stores nothing: a markdown or file round trip, a related-item check, a result's dry run, a machine-login lookup or the delivery rank.
+The existing `recipients` array of a broadcast still holds its delivery copies.
+The OpenAPI components keep their existing response names and declare the optional member in place, even when reads share the schema.
+Read answers omit it.
+The `WriteRecipients` component states the recipient rule once; individual route descriptions do not repeat it.
+
+`known: true` with an empty `items` list means nobody.
+`known: false` means the audience could not be fully resolved, even when `items` is empty.
+An absent member establishes no audience either.
+A command that makes several writes reports an unknown audience if some write answers include the member and others do not.
+The command prints no recipient line when the server sends no member.
+Otherwise `withWriteRecipients` in `src/dispatch-commands/results.ts` prints the recipients, `Recipients: nobody.`, or `Recipients: unknown` with any known recipients.
+Commands that print JSON keep the member in their JSON instead of appending prose.
+
+Each item names a `person`, `session` or `role`, with its routing state.
+A role can name its holder or say that Envoy will keep the copy for the next holder.
+Recorded delivery attempts retain their item, target, session, attempt number, delivery mode, state and kept flag.
+A session reached through a subscription and another route is counted once.
+An owner's event topic is not itself a recipient.
+
+The audience is a routing snapshot at the time of the answer, not proof of delivery.
+Claims, routes and subscriptions can change before publication.
+The published destinations and recorded mention deliveries remain the delivery record.
+A keyed replay reads the stored event identities against the present routing state without recording the write again or replacing its original advice.
+A replay of a stored answer changes only its `write_recipients` value, so it is the first answer byte for byte while the audience has not moved.
+A status change answered from its recovery point names the audience from the event identities of its stored first answer, and calls the audience unknown when the key kept no answer.
+An audience that a write's first answer called unknown stays unknown in every replay of that answer, whatever the present routing state reads.
+A status change that finishes the steps of an earlier attempt calls its audience unknown, since that attempt's events are not its own.
+A new deploy calls its audience unknown, since the `deploy.recorded` events it owes are appended after the answer.
+A Rewrite that starts a run calls its audience unknown, since the run sends the asking session its side question after the answer.
+A definition that sends the asking session a side question calls its audience unknown, since that question reaches the session with no event.
+A stop of a session's turn calls its audience unknown, since the stop reaches the session through the agent stream with no event.
+
+For an array or bodiless success, the client requests `Prefer: return=representation; include="dispatch-recipients"`.
+The answer is then an object with the original answer under `value` and optional `write_recipients` beside it.
+A bodiless 204 becomes 200 with `value: null`.
+Without the preference, the server preserves the original array or 204, including on keyed replay.
+The preference changes neither the write's idempotency identity nor its stored canonical answer.
 
 ## What the `dispatch` command prints
 

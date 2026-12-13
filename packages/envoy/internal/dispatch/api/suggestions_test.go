@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -140,7 +141,7 @@ func TestRelatedCheckReportsNotMadeWhenItsContextIsDone(t *testing.T) {
 	<-expired.Done()
 
 	suggestions := srv.relatedCheck(expired, relatedInput{
-		project: "ANY", text: "a title that would otherwise search",
+		project: "ANY", text: "a title that would otherwise search", viewer: fixedRelatedViewer(everyProjectViewer),
 		source: suggestionSource{kind: "issue", issueKey: "ANY-1"},
 	})
 	if suggestions.Outcome != "not_made" || suggestions.Missing != "the request that ran it ended before the check finished" || suggestions.Search != "" {
@@ -271,7 +272,7 @@ func suggestionsBehindLock(
 	}
 	oneConnection := &store.Store{Pool: store.NewPool(opened)}
 	// Registered before the lock's rollback, so the rollback runs first and this closes after.
-	t.Cleanup(oneConnection.Pool.Close)
+	testcleanup.Add(t, oneConnection.Pool.Close)
 	// The call's request store holds one connection of its own too (storetest.Request opens it no
 	// larger than the pool beside it), and its backend is the one the call's statements queue on.
 	callStore := testDeps(t, oneConnection).Store
@@ -293,7 +294,7 @@ func suggestionsBehindLock(
 	}
 	// The call below ends once its allowance does, which the move past it reaches, so the receive
 	// that answers it returns before this rollback releases the lock.
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	// table is a literal from this file's callers, never input.
 	if _, err := lockTx.Exec(context.Background(), "lock table "+table+" in access exclusive mode"); err != nil {
 		t.Fatalf("lock %s: %v", table, err)
@@ -301,8 +302,9 @@ func suggestionsBehindLock(
 
 	answered := make(chan *model.Suggestions, 1)
 	asked := asPerson(t, srv, "alice")
+	viewer, _ := store.ViewerFrom(asked)
 	go func() {
-		answered <- srv.relatedCheck(asked, relatedInput{project: project, text: text, source: source})
+		answered <- srv.relatedCheck(asked, relatedInput{project: project, text: text, source: source, viewer: fixedRelatedViewer(viewer)})
 	}()
 	// The wait ends on one of two facts: the call's backend queued behind the lock, which takes
 	// milliseconds, or the call's answer arriving first, which fails the row; the call's allowance

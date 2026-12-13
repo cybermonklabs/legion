@@ -45,7 +45,7 @@ function renderGroups(memberKind: "full" | "limited" = "full") {
       not_signed_in: [],
       owner: input.owner ?? login,
     })),
-    remove: spyOn(api, "deleteAccessGroup").mockResolvedValue(undefined),
+    remove: spyOn(api, "deleteAccessGroup").mockResolvedValue({ value: null }),
   };
   const view = render(
     <QueryClientProvider client={client}>
@@ -165,6 +165,25 @@ test("does not delete on cancel and sends a keyed DELETE on confirmation", async
     await waitFor(() =>
       expect(screen.queryByRole("rowheader", { name: "crew" })).not.toBeInTheDocument()
     );
+    expect(page.remove).toHaveBeenCalledTimes(1);
+    expect(page.remove).toHaveBeenCalledWith("crew", keyedAttempt);
+  } finally {
+    page.dispose();
+  }
+});
+
+test("removes a deleted group from the list when its DELETE answers no body", async () => {
+  const page = renderGroups();
+  const user = userEvent.setup();
+  page.remove.mockResolvedValueOnce(undefined);
+  try {
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Delete crew?" }));
+    await user.click(dialog.getByRole("button", { name: "Delete group" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("rowheader", { name: "crew" })).not.toBeInTheDocument()
+    );
+    expect(screen.getByRole("rowheader", { name: "ops" })).toBeInTheDocument();
     expect(page.remove).toHaveBeenCalledTimes(1);
     expect(page.remove).toHaveBeenCalledWith("crew", keyedAttempt);
   } finally {

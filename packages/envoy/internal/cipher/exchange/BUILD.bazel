@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "exchange",
+    srcs = [
+        "exchange.go",
+        "jobs.go",
+        "private_projects.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/exchange",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/contracts",
+    ],
+)
+
+go_test(
+    name = "exchange_test",
+    srcs = [
+        "daemon_session_test.go",
+        "entry_project_key_test.go",
+        "exchange_test.go",
+        "jobs_test.go",
+        "private_projects_test.go",
+        "projects_test.go",
+        "restricted_test.go",
+        "signin_principal_test.go",
+    ],
+    deps = [
+        ":exchange",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/github",
+        "//packages/envoy/internal/cipher/identity/google",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/oauthwire",
+    ],
+)

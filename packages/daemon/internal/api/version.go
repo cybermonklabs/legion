@@ -5,13 +5,9 @@ package api
 // (`internal/runtime/sandbox`'s `contractAnnotation`, DaemonAPIVersion()), and the drift read gives
 // a pod recorded below the floor the floor kind (`runtime.DriftFloor`), which breaks, so the
 // daemon opens an update round over it. The opening follows `pod_update_max_open_rounds` and
-// `pod_update_rounds_per_minute`, except when a reviewer waits on that pod. A project's pause
-// can still hold the opening. A pod recorded above this daemon's own contract, after a pin
+// `pod_update_rounds_per_minute`. A project's pause can still hold the opening.
+// A pod recorded above this daemon's own contract, after a pin
 // moved back, gets no floor kind. The rule for raising the floor is below.
-//
-// It is the number this build gives the entry of the reviewer's own clone
-// (reviewerOwnCloneContract): a pod an older daemon made runs a role-init that makes no reviewer's
-// clone, so a reviewer starts only in a pod at or above that entry.
 func DaemonAPIFloor() int { return entryNumber(reviewerOwnCloneContract) }
 
 // DaemonAPIFirstFloor is the first floor, the contract of the change that began the record
@@ -3743,11 +3739,10 @@ const DaemonAPIFirstFloor = 293
 // `DisallowUnknownFields`), so an unsent `intake-gave-up` notice row is refused at every attempt
 // and logged `outbox row failed` each time; and it applies or drops a message with an open failure
 // without telling the table, so after a roll forward the sweep would give up as passed a message
-// that applied. The way back is the migration header's last paragraph (`migrations.WayBack`), the
-// same text `docs/kubernetes.md` carries under "Rolling back the release that gives up on intake
-// messages": with the daemon stopped, delete the project's unsent `intake-gave-up` controller
-// notices and its open failures, each statement naming the project. The given-up records and the
-// three tables stay, which the older binary never reads and a roll forward finds in place.
+// that applied. The way back is the migration header's last paragraph (`migrations.WayBack`):
+// with the daemon stopped, delete the project's unsent `intake-gave-up` controller notices and its
+// open failures, each statement naming the project. The given-up records and the three tables
+// stay, which the older binary never reads and a roll forward finds in place.
 // (This entry took 195 when main declared 193, read on 2026-11-20 at 8a9540682d, and the open
 // pull requests read that day declared 194 and 196 to 199. The forward merge of 2026-11-20 that
 // brought in 6a85d7237c brought main's 199 (#4495, INFRA-4605's entry above). A reading of every

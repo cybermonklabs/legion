@@ -1,6 +1,7 @@
 import type { dispatchToolSpecs } from "@legion/contracts";
 import { answerCommand } from "./answer";
 import { apiCommand } from "./api";
+import { architectureSourceCommand } from "./architecture-source";
 import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
 import type {
   CommandContext,
@@ -11,22 +12,29 @@ import type {
   SessionContext,
 } from "./context";
 import {
+  acceptSuggestionCommand,
   commentCommand,
   deleteCommentCommand,
   deleteMessageCommand,
   editCommentCommand,
   editMessageCommand,
   followCommand,
+  followersCommand,
   messageCommand,
+  rejectSuggestionCommand,
+  reopenCommentCommand,
   resolveCommentCommand,
   sendToAgentCommand,
   suggestCommand,
   unfollowCommand,
 } from "./conversation";
+import { deliveryRankCommand } from "./delivery-rank";
 import { deployCommand, deploysCommand } from "./deploy";
+import { artifactDeleteCommand, artifactRestoreCommand } from "./document-delete";
 import {
   artifactCommand,
   artifactDryRun,
+  artifactRenameCommand,
   docEditCommand,
   docReadCommand,
   planApproveCommand,
@@ -39,10 +47,9 @@ import {
   issuesCommand,
   issueUpdateCommand,
   relatedCommand,
-  resultCommand,
-  resultsCommand,
   searchCommand,
 } from "./issues";
+import { mergeBotShadowCommand } from "./merge-bot-shadow";
 import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
 import {
@@ -52,6 +59,20 @@ import {
   projectUpdateCommand,
 } from "./projects";
 import { readCommand } from "./read";
+import {
+  constraintCommand,
+  constraintsCommand,
+  findingCommand,
+  lensCommand,
+  lensesCommand,
+  pointerCommand,
+  premortemConvertCommand,
+  proposedCommand,
+  riskCommand,
+  settleCommand,
+  stateCommand,
+} from "./reasoning";
+import { resultCommand, resultsCommand } from "./result-commands";
 import { reviewCommand } from "./reviews";
 import { answersCommand, inboxCommand, limitsCommand, whoamiCommand } from "./session";
 import { specFormCommand } from "./spec-form";
@@ -158,12 +179,14 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_claim: acting(claimCommand),
   dispatch_issues: acting(issuesCommand),
   dispatch_related: acting(relatedCommand),
+  dispatch_delivery_rank: acting(deliveryRankCommand),
   dispatch_search: reading(searchCommand),
   dispatch_project: acting(projectCommand),
   dispatch_projects: acting(projectsCommand),
   dispatch_project_update: acting(projectUpdateCommand),
   dispatch_priorities: acting(prioritiesCommand),
   dispatch_architecture_sync: acting(architectureSyncCommand),
+  dispatch_architecture_source: acting(architectureSourceCommand),
   dispatch_spec_source: acting(specSourceCommand),
   dispatch_ask: acting(askCommand),
   dispatch_edit_ask: acting(editAskCommand),
@@ -171,10 +194,14 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_answer: acting(answerCommand),
   dispatch_follow: acting(followCommand),
   dispatch_unfollow: acting(unfollowCommand),
+  dispatch_followers: acting(followersCommand),
   dispatch_open_asks: readingOnSession(openAsksCommand),
   dispatch_comment: acting(commentCommand),
   dispatch_suggest: acting(suggestCommand),
+  dispatch_accept_suggestion: acting(acceptSuggestionCommand),
+  dispatch_reject_suggestion: acting(rejectSuggestionCommand),
   dispatch_resolve_comment: acting(resolveCommentCommand),
+  dispatch_reopen_comment: acting(reopenCommentCommand),
   dispatch_edit_comment: acting(editCommentCommand),
   dispatch_delete_comment: acting(deleteCommentCommand),
   dispatch_edit_message: acting(editMessageCommand),
@@ -191,6 +218,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_results: reading(resultsCommand),
   dispatch_deploy: acting(deployCommand),
   dispatch_deploys: acting(deploysCommand),
+  dispatch_merge_bot_shadow: onSession(mergeBotShadowCommand),
   // `content` is the text `dispatch artifact` stores as a Markdown document, and `path` names the
   // file it uploads, which it stores as one when the file is Markdown.
   dispatch_artifact: {
@@ -199,6 +227,9 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
     documentFields: ["content"],
     documentPathField: "path",
   },
+  dispatch_artifact_delete: acting(artifactDeleteCommand),
+  dispatch_artifact_restore: acting(artifactRestoreCommand),
+  dispatch_artifact_rename: acting(artifactRenameCommand),
   dispatch_handoff_write: acting(handoffWriteCommand),
   dispatch_handoff_read: acting(handoffReadCommand),
   dispatch_steps: acting(stepsCommand),
@@ -209,4 +240,15 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_limits: onSession(limitsCommand),
   dispatch_api: onSession(apiCommand),
   dispatch_inbox: readingOnSession(inboxCommand),
+  dispatch_lens: acting(lensCommand),
+  dispatch_finding: acting(findingCommand),
+  dispatch_risk: acting(riskCommand),
+  dispatch_constraint: acting(constraintCommand),
+  dispatch_constraints: acting(constraintsCommand),
+  dispatch_pointer: acting(pointerCommand),
+  dispatch_lenses: onSession(lensesCommand),
+  dispatch_state: acting(stateCommand),
+  dispatch_settle: acting(settleCommand),
+  dispatch_proposed: acting(proposedCommand),
+  dispatch_premortem_convert: acting(premortemConvertCommand),
 };

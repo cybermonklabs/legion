@@ -67,15 +67,10 @@ func migratedSchema(ctx context.Context, st *store.Store) (string, error) {
 	return schema, nil
 }
 
-// holdRoutes is the wiring of the NATS writer hold's routes: the broker's own pool and the schema
-// its migrations ran in, the operator's keys, the process's floor of the hold row, which the auth
-// service's hold view shares, and the operator entry's account with the auth service's own
-// verifier of its token. A broker that lists no operator entry, or runs no auth service and so
-// holds no NATS verifier, gets no verifier, and its routes refuse every caller 403 not_operator.
 func holdRoutes(cfg config.Config, st *store.Store, schema string, services []config.NATSService, tokens natscallout.PlatformTokens, floor *signedrecord.Floor) api.NATSHold {
 	hold := api.NATSHold{Pool: st.Pool, Schema: schema, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor}
 	if operator, listed := operatorEntry(services); listed && len(tokens.Verifiers) > 0 {
-		hold.OperatorToken, hold.OperatorAccount = tokens.Verify, operator.Account
+		hold.OperatorToken, hold.OperatorAccount, hold.OperatorIssuers = tokens.Verify, operator.Account, operator.Issuers
 	}
 	return hold
 }

@@ -402,12 +402,11 @@ const SessionAccessChannel = "dispatch_session_access_changed"
 // commit.
 const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 
-// eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey, and an event naming none
-// of them is one of exactly three kinds, each told by its payload: a session-addressed message or
-// viewer state (agentEventSessionID), keyed "agent:<session>"; a priority's write
-// (model.PriorityEventPayload, `priority.updated`), keyed "priority:<id>"; and a group's write
-// (model.AccessGroupEventPayload, `access_group.changed`), keyed "access_group:<name>", since a
-// group belongs to no project. Any other ownerless event is refused, so there is still no
+// eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey. An event naming none
+// is a session-addressed message or viewer state (agentEventSessionID), keyed "agent:<session>";
+// a priority's write, keyed "priority:<id>"; a group's write, keyed "access_group:<name>"; or a
+// late document index's publication, keyed "references:<artifact>". Their typed payloads supply
+// their keys. Any other ownerless event is refused, so there is still no
 // ownerless event for a plain configuration change: a cross-project singleton settings table (no
 // project, issue, or artifact of its own) has nothing valid to pass here. See
 // api/settings_delivery.go's putDeliverySettings doc comment for a worked example of a route that
@@ -443,6 +442,11 @@ func eventOwnerKey(e model.Event) (string, error) {
 				return "", fmt.Errorf("ownerless group event requires type access_group.changed and a group name")
 			}
 			return "access_group:" + payload.Name, nil
+		case model.ReferencesPublishedEventPayload:
+			if e.Type != "references.published" || payload.ArtifactID == "" {
+				return "", fmt.Errorf("ownerless references event requires type references.published and an artifact id")
+			}
+			return "references:" + payload.ArtifactID, nil
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -549,18 +553,16 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // Quiet reports whether an event carries nothing for a reader that follows its owner topic: a
 // delivery receipt, an anchor refresh, settings or per-viewer bookkeeping, a targeted message the
 // session it names already had through the synchronous listener send, an ask edit that only moved
-// the version it names, a document version nobody named, or an issue update that moved only the
-// priority the issue resolves to or the issue that priority comes from: a write to another issue
-// above it appends that one, which asks nobody anything and which one write appends on every issue
-// under it that takes its priority from it.
+// the version it names, a rewrite of an already closed ask's resolution, a document version nobody
+// named, or an issue update that moved only the priority the issue resolves to or the issue that
+// priority comes from: a write to another issue above it appends that one, which asks nobody
+// anything and which one write appends on every issue under it that takes its priority from it.
 //
 // It is the half of Notify that does not depend on who acted, and it is what the outbox puts on
 // the wire (`quiet`), because the two answer different questions. Notify answers whether to wake
 // the route, the claimant and the authors, so an agent's own comment is not a wake. Quiet answers
-// whether the event is worth showing at all, so an agent's comment, document or ask is not quiet:
-// a session that subscribed to `notifications.dispatch.issue.<KEY>.>` asked for exactly that
-// activity (skills/dispatch/SKILL.md), and a reader that skipped every non-notifying frame saw
-// none of it.
+// whether the event is worth showing at all. An issue subscriber needs agents' activity even
+// when that activity does not wake the issue's route.
 func Quiet(e model.Event) bool {
 	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
 		return true
@@ -571,6 +573,9 @@ func Quiet(e model.Event) bool {
 		}
 	}
 	switch e.Type {
+	case "references.published":
+		// A late index publishes positions for cursor readers, not an owner's activity.
+		return true
 	case "issue.updated":
 		// A write to one issue that moves what it passes down to the issues under it that take
 		// their priority from it - a change or a clear of its own priority, a move, a detach -
@@ -589,6 +594,11 @@ func Quiet(e model.Event) bool {
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		// Refresh is a document mutation side effect, not a human addressing its
 		// author. Retain it for every stream consumer without waking anyone.
+		return true
+	case "ask.rewriting", "ask.rewrite_failed":
+		// A person's Rewrite of an ask that runs, and one that failed or was not applied: an open
+		// page follows the rewrite on them, and no session is told of either as a card. Its
+		// ask.edited is quiet by its payload (quietAskEdit).
 		return true
 	case "project.created", "settings.repo_project.updated", "settings.architecture_source.updated",
 		"settings.project_default_assignee.updated", "settings.spec_source.updated",
@@ -612,8 +622,18 @@ func Quiet(e model.Event) bool {
 		// opened or last handed back changes only the version it names, and a settlement's move
 		// that keeps the request waiting on the human (a settlement's version byte for byte the
 		// text the request names, docs.MoveApprovalAsk) changes only the number that text is
-		// stored under.
+		// stored under. A rewrite's edit (model.AskEditEventPayload.Rewrite) asks no agent anything
+		// either.
 		if quietAskEdit(e.Payload) {
+			return true
+		}
+	case "ask.resolved":
+		// On a closed issue, a document's delete rewrites each ask the close withdrew to
+		// document_deleted, and its restore rewrites each such ask back to withdrawn, each with an
+		// ask.resolved marked quiet (model.AskEventPayload.Quiet) so that the read at a past time
+		// reads the resolution the live read does. The ask was closed before the event and stays
+		// closed after it, so nobody is told again that it closed.
+		if quietAskResolution(e.Payload) {
 			return true
 		}
 	case "artifact.version":
@@ -665,8 +685,8 @@ func namedVersion(payload any) bool {
 // Quiet is asked of one event from two payload shapes, and must answer the same for both: at
 // append time (Broker.Notify) the payload is the typed value the caller built, and at publish
 // time it is the event the outbox scanned out of Postgres, whose payload JSON decodes into a
-// map[string]any (outbox/batch_read.go, readRows). quietAskEdit, namedVersion and
-// resolvedPriorityOnly read their field the same way.
+// map[string]any (outbox/batch_read.go, readRows). quietAskEdit, quietAskResolution, namedVersion
+// and resolvedPriorityOnly read their field the same way.
 func targetedMessage(payload any) bool {
 	switch message := payload.(type) {
 	case model.MessageEventPayload:
@@ -681,8 +701,8 @@ func targetedMessage(payload any) bool {
 	}
 }
 
-// quietAskEdit reports whether an ask edit marks itself a quiet version move of an approval
-// request (model.AskEditEventPayload.Quiet), from either payload shape.
+// quietAskEdit reports whether an ask edit marks itself quiet (model.AskEditEventPayload.Quiet): a
+// quiet version move of an approval request, or a rewrite's edit, from either payload shape.
 func quietAskEdit(payload any) bool {
 	switch edit := payload.(type) {
 	case model.AskEditEventPayload:
@@ -690,6 +710,21 @@ func quietAskEdit(payload any) bool {
 	case map[string]any:
 		// Quiet is omitempty, so the decoded field is absent unless the edit set it.
 		quiet, _ := edit["quiet"].(bool)
+		return quiet
+	default:
+		return false
+	}
+}
+
+// quietAskResolution reports whether an ask resolution marks itself a rewrite of an already closed
+// ask's resolution (model.AskEventPayload.Quiet), from either payload shape.
+func quietAskResolution(payload any) bool {
+	switch resolution := payload.(type) {
+	case model.AskEventPayload:
+		return resolution.Quiet
+	case map[string]any:
+		// Quiet is omitempty, so the decoded field is absent unless the rewrite set it.
+		quiet, _ := resolution["quiet"].(bool)
 		return quiet
 	default:
 		return false

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch's schema-derivation guard compares type names instead of a count and reports missing and unexpected derivations.
+time: 2026-12-09T03:12:32Z
+custom:
+  Issue: schema-derivation-names

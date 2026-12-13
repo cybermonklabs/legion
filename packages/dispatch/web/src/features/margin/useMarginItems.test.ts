@@ -15,18 +15,23 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type {
   Artifact,
+  AskWithTrees,
   Comment,
   CommentWithTrees,
-  Decision,
+  DecisionEntry,
   DecisionLink,
   DispatchEvent,
+  IssueAskRow,
   IssueDecisions,
 } from "../../api/types";
+import type { DecisionDocuments } from "../decision-card/change-anchor";
+import type { DecisionsRead } from "../issue/decision-entries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {
   anchoredThreadComments,
   fetchPinnedEvents,
+  type MarginOwner,
   marginItemId,
   useMarginItems,
 } from "./useMarginItems";
@@ -201,7 +206,6 @@ test("useMarginItems orders found and missing document anchors", () => {
       comment("C", "m-c", "2026-09-09T00:02:00Z", true),
     ]
   );
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
 
   const view = render(
@@ -256,7 +260,6 @@ test("useMarginItems groups replies flat under their root and separates resolved
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(
     ["artifact", artifact.id, "comments"],
@@ -287,7 +290,6 @@ function renderDocumentMargin(comments: Comment[]) {
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["artifact", artifact.id, "comments"], comments);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   return renderHook(
     () =>
@@ -443,7 +445,6 @@ test("a document owner loads asks and comments from the artifact routes, hides p
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([
     documentComment,
   ]);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -467,11 +468,190 @@ test("a document owner loads asks and comments from the artifact routes, hides p
     expect(getMyState).not.toHaveBeenCalled();
   } finally {
     view.unmount();
-    getInbox.mockRestore();
     getMyState.mockRestore();
     listArtifactAsks.mockRestore();
     listArtifactComments.mockRestore();
   }
+});
+
+function documentAsk(id: string, fields: Partial<AskWithTrees> = {}): AskWithTrees {
+  return {
+    anchor: null,
+    answer: null,
+    artifact_id: "artifact-1",
+    asked_of: null,
+    asked_of_at: null,
+    asked_of_by: null,
+    author: { id: "session-1", kind: "session" },
+    block_id: null,
+    created_at: "2026-09-09T09:00:00Z",
+    edited_at: null,
+    id,
+    issue_key: null,
+    kind: "question",
+    multiple: false,
+    opened_event_id: 1,
+    options: [],
+    question: `Question ${id}?`,
+    state: "open",
+    urgency: "med",
+    waiting_on: "human",
+    ...fields,
+  };
+}
+
+function issueAskRow(id: string, fields: Partial<IssueAskRow> = {}): IssueAskRow {
+  return {
+    ...documentAsk(id),
+    artifact_id: null,
+    issue_key: "CORE-1",
+    last_reply: null,
+    ...fields,
+  };
+}
+
+const ISSUE_OWNER: MarginOwner = { key: "CORE-1", kind: "issue" };
+const DOCUMENT_OWNER: MarginOwner = {
+  artifactId: "artifact-1",
+  kind: "document",
+  project: "CORE",
+  slug: "design-notes",
+};
+
+function OpenAsks({ closed, owner }: { closed?: boolean; owner: MarginOwner }): ReactNode {
+  const { answeredAsksPending, needsYou } = useMarginItems(
+    owner,
+    "comments",
+    owner.kind === "issue" ? artifact : { ...artifact, issue_key: null, slug: "design-notes" },
+    new Map(),
+    new Map(),
+    undefined,
+    { issueClosed: closed }
+  );
+  return createElement(
+    "output",
+    { "aria-label": "Open asks" },
+    answeredAsksPending ? "pending" : needsYou.map((ask) => ask.id).join(" ")
+  );
+}
+
+/**
+ * The margin's open asks, by id in the order its "Needs you" cards are drawn, for `owner` whose own
+ * ask list answers `asks` and whose comment list answers `comments`. The Inbox read is spied
+ * through, so a call to it reaches the network, which fails the row, and is counted besides.
+ */
+async function openAsksOf(
+  owner: MarginOwner,
+  asks: readonly (AskWithTrees | IssueAskRow)[],
+  { closed, comments = [] }: { closed?: boolean; comments?: Comment[] } = {}
+): Promise<string> {
+  const getInbox = spyOn(api, "getInbox");
+  const spies = [
+    getInbox,
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    owner.kind === "issue"
+      ? spyOn(api, "listIssueAsks").mockResolvedValue(asks as IssueAskRow[])
+      : spyOn(api, "listArtifactAsks").mockResolvedValue([...asks]),
+    owner.kind === "issue"
+      ? spyOn(api, "listComments").mockResolvedValue(comments)
+      : spyOn(api, "listArtifactComments").mockResolvedValue(comments),
+  ];
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = render(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(OpenAsks, { closed, owner })
+      )
+    )
+  );
+  try {
+    const output = () => screen.getByLabelText("Open asks").textContent ?? "";
+    await waitFor(() => expect(output()).not.toBe("pending"));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(getInbox).not.toHaveBeenCalled();
+    return output();
+  } finally {
+    view.unmount();
+    for (const spy of spies) spy.mockRestore();
+  }
+}
+
+test("an open issue's margin lists its unanchored open ask and one anchored to another document, from its own list", async () => {
+  const asks = [
+    issueAskRow("ask-unanchored", { created_at: "2026-09-09T09:00:00Z" }),
+    issueAskRow("ask-elsewhere", {
+      anchor: anchorOn("artifact-2"),
+      created_at: "2026-09-09T08:00:00Z",
+    }),
+    issueAskRow("ask-answered", { anchor: anchorOn(artifact.id), state: "answered" }),
+  ];
+  expect(await openAsksOf(ISSUE_OWNER, asks, { closed: false })).toBe(
+    "ask-unanchored ask-elsewhere"
+  );
+});
+
+test("a closed issue's margin lists only the open ask anchored to the visible document", async () => {
+  const asks = [
+    issueAskRow("ask-unanchored"),
+    issueAskRow("ask-elsewhere", { anchor: anchorOn("artifact-2") }),
+    issueAskRow("ask-here", { anchor: anchorOn(artifact.id) }),
+  ];
+  expect(await openAsksOf(ISSUE_OWNER, asks, { closed: true })).toBe("ask-here");
+});
+
+test("a document's margin lists its open asks from the document's own list", async () => {
+  const asks = [
+    documentAsk("ask-open", { anchor: anchorOn("artifact-1"), created_at: "2026-09-09T10:00:00Z" }),
+    documentAsk("ask-whole-document", { created_at: "2026-09-09T09:00:00Z" }),
+    documentAsk("ask-answered", { state: "answered" }),
+  ];
+  expect(await openAsksOf(DOCUMENT_OWNER, asks)).toBe("ask-open ask-whole-document");
+});
+
+// The Inbox's order within one issue, whose resolved priority all three share: the person's turn
+// first, then the newest activity, the thread's newest reply or else the asking. The issue's own
+// list is in the order they were asked, which is not it.
+test("three open asks of one issue keep the Inbox's order, not the order they were asked in", async () => {
+  const asks = [
+    issueAskRow("ask-oldest", { created_at: "2026-09-09T07:00:00Z" }),
+    issueAskRow("ask-replied", {
+      created_at: "2026-09-09T08:00:00Z",
+      last_reply: {
+        author: { id: "session-1", kind: "session" },
+        created_at: "2026-09-09T10:30:00Z",
+      },
+    }),
+    issueAskRow("ask-agent-turn", {
+      created_at: "2026-09-09T10:00:00Z",
+      last_reply: { author: { id: "alice", kind: "user" }, created_at: "2026-09-09T11:00:00Z" },
+      waiting_on: "agent",
+    }),
+  ];
+  expect(await openAsksOf(ISSUE_OWNER, asks, { closed: false })).toBe(
+    "ask-replied ask-oldest ask-agent-turn"
+  );
+});
+
+// A document's own ask list carries no newest reply, but its comment list holds the replies to its
+// asks, from which the margin takes each ask's newest reply, as the Inbox's order reads it.
+test("a document's older open ask with a reply newer than a later ask's asking stays first", async () => {
+  const asks = [
+    documentAsk("ask-older", { created_at: "2026-09-09T08:00:00Z" }),
+    documentAsk("ask-later", { created_at: "2026-09-09T09:00:00Z" }),
+  ];
+  const reply = {
+    ...comment("reply-1", null, "2026-09-09T10:00:00Z"),
+    ask_id: "ask-older",
+    issue_key: null,
+  };
+  expect(await openAsksOf(DOCUMENT_OWNER, asks, { comments: [reply] })).toBe("ask-older ask-later");
+  expect(await openAsksOf(DOCUMENT_OWNER, asks)).toBe("ask-later ask-older");
 });
 
 function ActionButtons() {
@@ -523,7 +703,6 @@ function renderActionButtons() {
   });
   queryClient.setQueryData(["asks", "CORE-1"], []);
   queryClient.setQueryData(["comments", "CORE-1"], []);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   // Each write refetches the issue's comments, which the seeded cache holds none of: the
   // refetch answers the same empty set, so no optimistic update is dropped.
@@ -801,7 +980,6 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
   });
   queryClient.setQueryData(["asks", "CORE-1"], []);
   queryClient.setQueryData(commentsKey, [open]);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   // Each read of the comments, listed as it calls its function: a read the resolve holds is
   // listed before it waits, and one that is not held has asked by then.
@@ -905,7 +1083,6 @@ test("a comment somebody else writes while a resolve is out shows once the resol
   });
   queryClient.setQueryData(["asks", "CORE-1"], []);
   queryClient.setQueryData(commentsKey, [open]);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   // Each read of the comments, listed as it calls its function: a read the resolve holds is
   // listed before it waits, and one that is not held has asked by then.
@@ -1013,58 +1190,133 @@ test("an action the reader stopped says Retry makes it again, not that it failed
   }
 });
 
-function decisionLink(fromBlock: string, to: string): DecisionLink {
+function decisionLink(fromBlock: string, to: string, document = "CORE-1/spec"): DecisionLink {
   return {
+    changed_since_tie: false,
     created_at: "2026-10-01T00:00:00Z",
     created_version: 1,
     from_block: fromBlock,
     stale: false,
-    to: graphNode({ block_id: to, id: `CORE-1/spec#${to}`, kind: "block" }),
+    to: graphNode({ block_id: to, id: `${document}#${to}`, kind: "block" }),
   };
 }
 
+/** An agent's decision of `document` under block `blockId`, an entry of the Decisions read. */
 function decisionOf(
   blockId: string,
-  links: DecisionLink[],
-  { replaced = false, unsure = false }: { replaced?: boolean; unsure?: boolean } = {}
-): Decision {
+  shaped: DecisionLink[],
+  {
+    document = "choices-md",
+    replaced = false,
+    unsure = false,
+  }: { document?: string; replaced?: boolean; unsure?: boolean } = {}
+): DecisionEntry {
   return {
-    asks: [],
-    block_id: blockId,
+    answer: null,
+    answer_state: null,
+    answered_at: null,
+    answered_by: null,
     changed_at: "2026-10-02T00:00:00Z",
     changed_version: 2,
-    heading: `Decision ${blockId}`,
+    decided_by: { id: "session-1", kind: "session" },
+    declined: false,
+    declined_note: null,
+    document: {
+      artifact_id: `${document}-id`,
+      block: `CORE-1/${document}#${blockId}`,
+      block_id: blockId,
+      ref: `dispatch://CORE-1/artifact/${document}`,
+    },
+    from_ask: [],
     kept: null,
+    kept_by: null,
+    kept_text_sum: null,
     kind: "agent",
-    links,
-    ref: `dispatch://CORE-1/artifact/decisions-md#b-${blockId}`,
+    multiple: null,
+    node: { id: `CORE-1/${document}#${blockId}`, kind: "block" },
+    options: null,
+    question: null,
+    readings: [],
+    ref: `dispatch://CORE-1/artifact/${document}#b-${blockId}`,
     replaced,
-    text: "We decided.",
+    resolution: null,
+    selected: null,
+    shaped,
+    text: `:::decision{#${blockId}}\nWe decided.\n:::\n`,
     text_sha256: `sum-${blockId}`,
-    unsure,
+    uncertainty: unsure ? "high" : null,
+    uncertainty_reason: null,
+    urgency: null,
     waiting_review: true,
   };
 }
 
 const issueDecisions: IssueDecisions = {
-  decisions: [
-    // One decision that links two spec blocks, one of them from two of its own blocks.
+  decisions: [],
+  document: null,
+  entries: [
+    // One decision that shaped two spec blocks, and a block of another document beside the spec.
     decisionOf("d-1", [
       decisionLink("d-1", "p-a"),
-      decisionLink("d-1-para", "p-b"),
-      decisionLink("d-1-list", "p-b"),
+      decisionLink("d-1", "p-b"),
+      decisionLink("d-1", "n-1", "CORE-1/notes-md"),
     ]),
     decisionOf("d-2", [decisionLink("d-2", "p-b")], { unsure: true }),
+    // A decision of another document under the same block id: an item of its own.
+    decisionOf("d-2", [decisionLink("d-2", "p-b")], { document: "notes-md" }),
     // A replaced decision shaped nothing the spec says now.
     decisionOf("d-3", [decisionLink("d-3", "p-a")], { replaced: true }),
     // A spec block the document has not placed yet: after every placed one.
     decisionOf("d-4", [decisionLink("d-4", "p-c")]),
   ],
-  document: "dispatch://CORE-1/artifact/decisions-md",
   open_questions: [],
 };
 
-function DecisionItems({ document }: { document: Artifact }) {
+/** An ask of the spec in answer state `state` that shaped the spec block `to`: an entry of the
+ *  Decisions read held by the ask's own node, declined where `declined` says so. */
+function askOf(id: string, state: string, to: string, declined = false): DecisionEntry {
+  const answered = state === "answered";
+  return {
+    ...decisionOf(id, [decisionLink(id, to)]),
+    answer: answered ? "Yes." : null,
+    answer_state: state,
+    answered_at: answered ? "2026-10-02T00:00:00Z" : null,
+    answered_by: answered ? "bob" : null,
+    declined,
+    declined_note: declined ? "Not mine to choose." : null,
+    kind: declined ? "declined" : "person",
+    node: { id, kind: "ask" },
+    question: `Question ${id}?`,
+    ref: `dispatch://CORE-1/ask/${id}`,
+    selected: answered ? [] : null,
+    waiting_review: false,
+  };
+}
+
+test("an open and a declined ask are no decision beside the spec, and an answered one is", async () => {
+  const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
+    ...issueDecisions,
+    entries: [
+      askOf("open-ask", "open", "p-a"),
+      askOf("declined-ask", "resolved", "p-b", true),
+      askOf("answered-ask", "answered", "p-a"),
+    ],
+  });
+  const view = renderDecisionItems(artifact);
+  try {
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByLabelText("Margin decisions").textContent ?? "")).toEqual({
+        decisions: [["p-a", "answered-ask", false, "choices-md-id"]],
+        items: ["decision:answered-ask:CORE-1/spec#p-a"],
+      })
+    );
+  } finally {
+    view.unmount();
+    getIssueDecisions.mockRestore();
+  }
+});
+
+function DecisionItems({ document, issue }: { document: Artifact; issue?: DecisionDocuments }) {
   const { decisions, items } = useMarginItems(
     { key: "CORE-1", kind: "issue" },
     "comments",
@@ -1075,7 +1327,7 @@ function DecisionItems({ document }: { document: Artifact }) {
       ["p-a", { pos: 12, top: 72 }],
     ]),
     undefined,
-    { documentShown: true }
+    { documentShown: true, issue }
   );
   return createElement(
     "output",
@@ -1083,21 +1335,21 @@ function DecisionItems({ document }: { document: Artifact }) {
     JSON.stringify({
       decisions: decisions.map((item) => [
         item.blockId,
-        item.decision.block_id,
-        item.decision.unsure,
+        item.decision.node.id,
+        item.decision.uncertainty === "high",
+        item.documentId ?? null,
       ]),
       items: items.map(marginItemId),
     })
   );
 }
 
-function renderDecisionItems(document: Artifact) {
+function renderDecisionItems(document: Artifact, issue?: DecisionDocuments) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["comments", "CORE-1"], []);
   queryClient.setQueryData(["asks", "CORE-1"], []);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   return render(
     createElement(
@@ -1106,7 +1358,7 @@ function renderDecisionItems(document: Artifact) {
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(DecisionItems, { document })
+        createElement(DecisionItems, { document, issue })
       )
     )
   );
@@ -1119,12 +1371,19 @@ test("each decision is a margin item beside every spec block it links, in the sp
     await waitFor(() =>
       expect(JSON.parse(screen.getByLabelText("Margin decisions").textContent ?? "")).toEqual({
         decisions: [
-          ["p-b", "d-1", false],
-          ["p-b", "d-2", true],
-          ["p-a", "d-1", false],
-          ["p-c", "d-4", false],
+          ["p-b", "CORE-1/choices-md#d-1", false, "choices-md-id"],
+          ["p-b", "CORE-1/choices-md#d-2", true, "choices-md-id"],
+          ["p-b", "CORE-1/notes-md#d-2", false, "notes-md-id"],
+          ["p-a", "CORE-1/choices-md#d-1", false, "choices-md-id"],
+          ["p-c", "CORE-1/choices-md#d-4", false, "choices-md-id"],
         ],
-        items: ["decision:d-1:p-b", "decision:d-2:p-b", "decision:d-1:p-a", "decision:d-4:p-c"],
+        items: [
+          "decision:CORE-1/choices-md#d-1:CORE-1/spec#p-b",
+          "decision:CORE-1/choices-md#d-2:CORE-1/spec#p-b",
+          "decision:CORE-1/notes-md#d-2:CORE-1/spec#p-b",
+          "decision:CORE-1/choices-md#d-1:CORE-1/spec#p-a",
+          "decision:CORE-1/choices-md#d-4:CORE-1/spec#p-c",
+        ],
       })
     );
     expect(getIssueDecisions).toHaveBeenCalledWith("CORE-1");
@@ -1145,6 +1404,69 @@ test("an issue document that is not its spec reads no decisions and shows none",
       })
     );
     expect(getIssueDecisions).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    getIssueDecisions.mockRestore();
+  }
+});
+
+// A server of the release before answers the Decisions read with no `entries`: its decisions are
+// the sections of the issue's decisions document, an agent's or, where a section cites an ask, a
+// person's, each with the links it shaped. During a roll a page of this build can reach one, and
+// the margin still draws each beside the spec blocks it links, as it draws an entry. Such an entry
+// names no document, so its card's text resolves against the issue's document its address names,
+// found among the documents the issue read lists, as every other view finds it.
+test("a Decisions read of the release before, with no entries, still draws its decisions beside the spec", async () => {
+  const section = (
+    block: string,
+    to: string,
+    kind: string,
+    { replaced = false, unsure = false } = {}
+  ) => ({
+    asks: kind === "person" ? ["ask-1"] : [],
+    block_id: block,
+    changed_at: "2026-10-02T00:00:00Z",
+    changed_version: 2,
+    heading: `Decision ${block}`,
+    kept: null,
+    kind,
+    links: [decisionLink(block, to)],
+    ref: `dispatch://CORE-1/artifact/decisions-md#b-${block}`,
+    replaced,
+    text: `## Decision ${block}\n\nWe decided.`,
+    text_sha256: `sum-${block}`,
+    unsure,
+    waiting_review: kind === "agent" && !replaced,
+  });
+  const before: DecisionsRead = {
+    decisions: [
+      section("h-agent", "p-a", "agent"),
+      section("h-person", "p-b", "person", { unsure: true }),
+      section("h-replaced", "p-a", "agent", { replaced: true }),
+    ],
+    document: "dispatch://CORE-1/artifact/decisions-md",
+    open_questions: [],
+  };
+  const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    before as IssueDecisions
+  );
+  const view = renderDecisionItems(artifact, {
+    artifacts: [artifact, { id: "decisions-md-id", slug: "decisions-md" }],
+    key: "CORE-1",
+    primary_artifact_id: artifact.id,
+  });
+  try {
+    const agent = "dispatch://CORE-1/artifact/decisions-md#b-h-agent";
+    const person = "dispatch://CORE-1/artifact/decisions-md#b-h-person";
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByLabelText("Margin decisions").textContent ?? "")).toEqual({
+        decisions: [
+          ["p-b", person, true, "decisions-md-id"],
+          ["p-a", agent, false, "decisions-md-id"],
+        ],
+        items: [`decision:${person}:CORE-1/spec#p-b`, `decision:${agent}:CORE-1/spec#p-a`],
+      })
+    );
   } finally {
     view.unmount();
     getIssueDecisions.mockRestore();

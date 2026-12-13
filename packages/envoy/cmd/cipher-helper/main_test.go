@@ -39,12 +39,19 @@ import (
 // root (registerAndWait), in place of running the tests.
 const registerEnv = "AGENT_SECRETS_HELPER_TEST_REGISTER"
 
-// TestMain runs this binary as a session root that registers with the helper at registerEnv's
-// socket, where it is set, and runs the tests otherwise. Only TestMain makes a session root of a
-// copy a test starts: in a build of these tests without it, such a copy runs the tests, each of
-// which starts copies that run them again. registerCopy refuses to start a copy in such a process
-// (registerCopyRefusal), and TestACopyStartedAsASessionRootRegisters fails in such a build by name.
+// TestMain runs a copy as a silent systemctl sleeper by its first argument, or as a session
+// root at registerEnv's socket, and runs the tests otherwise. Both roles run no test. A build
+// without this TestMain must start no further copy: copyRefusal guards both roles, the sleeper's
+// flag-shaped argument stops testing's flag parse, and TestACopyStartedAsASessionRootRegisters
+// checks the session-root dispatch.
 func TestMain(m *testing.M) {
+	if startedAsSystemctlSleeper() {
+		if err := sleepAsSystemctlChild(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if sock := os.Getenv(registerEnv); sock != "" {
 		registerAndWait(sock)
 		return
@@ -53,36 +60,40 @@ func TestMain(m *testing.M) {
 }
 
 // registerCopy is the path of this test binary, which a test runs as a session root with
-// registerEnv in the copy's environment. It fails t where registerCopyRefusal refuses.
+// registerEnv in the copy's environment. It asks copyRefusal, shared with the systemctl sleeper,
+// before naming the binary, and fails t where either role refuses another copy.
 func registerCopy(t *testing.T) string {
 	t.Helper()
-	if err := registerCopyRefusal(); err != nil {
+	if err := copyRefusal(); err != nil {
 		t.Fatal(err)
 	}
 	return os.Args[0]
 }
 
-// registerCopyRefusal is why this process may start no copy of this test binary, nil when it may.
-// A process that has registerEnv set was started as a session root, and TestMain runs such a
-// process as a session root, so one that runs the tests runs in a build without TestMain, and a
-// copy started there would run the tests again.
-func registerCopyRefusal() error {
+// copyRefusal is why this process may start no copy of this test binary, nil when it may.
+// registerEnv marks a session root and systemctlChildArg marks a silent systemctl sleeper.
+// TestMain runs either role without tests, so a marked process running tests has no such
+// TestMain in its build, and another copy could run the tests again.
+func copyRefusal() error {
 	if sock := os.Getenv(registerEnv); sock != "" {
 		return fmt.Errorf("this process has %s=%s, so a test started it as a session root, but it runs the tests: this build of the tests has no TestMain that runs a session root, and a copy started here would run the tests again", registerEnv, sock)
+	}
+	if startedAsSystemctlSleeper() {
+		return fmt.Errorf("this process has first argument %s, so a test started it as a systemctl sleeper, but it runs the tests: this build of the tests has no TestMain that runs a sleeper, and a copy started here could run the tests again", systemctlChildArg)
 	}
 	return nil
 }
 
-// registerCopyRefusal, which registerCopy asks before any copy starts, refuses a process that has
-// registerEnv set and no other. While TestMain is in the build no copy reaches it, so this test is
+// copyRefusal, which registerCopy asks before any copy starts, refuses a process that has
+// registerEnv set. While TestMain is in the build no copy reaches it, so this test is
 // what holds the refusal.
 func TestAProcessStartedAsASessionRootStartsNoCopy(t *testing.T) {
 	fixtureenv.Unset(t, registerEnv)
-	if err := registerCopyRefusal(); err != nil {
+	if err := copyRefusal(); err != nil {
 		t.Fatalf("with %s unset: %v, want no refusal", registerEnv, err)
 	}
 	t.Setenv(registerEnv, "/run/helper.sock")
-	if err := registerCopyRefusal(); err == nil || !strings.Contains(err.Error(), registerEnv+"=/run/helper.sock") {
+	if err := copyRefusal(); err == nil || !strings.Contains(err.Error(), registerEnv+"=/run/helper.sock") {
 		t.Fatalf("with %s set: %v, want a refusal that names it", registerEnv, err)
 	}
 }
@@ -117,14 +128,14 @@ func registerAndWait(sock string) {
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
 // shortTempDir is a directory of the test's own, removed when the test ends, with room under it
-// for the longest path these tests put there: the systemd unit `install` writes under the rig's
-// XDG_CONFIG_HOME, cfg/systemd/user/agent-secrets-helper.service (install_test.go), which is
-// longer than the h.sock every other caller binds. TMPDIR places it, and the helper falls back
-// to /tmp for that length alone, where t.TempDir()'s path carries the whole of the test's name
-// and passes the 107 bytes a unix socket path holds (docs/testing.md).
+// for the longest socket path these tests bind there: run/helper.sock, the AGENT_SECRETS_HELPER_SOCK
+// the serve tests hand the helper (longer than h.sock and the systemctl sleeper's child.sock).
+// TMPDIR places it, and testtmp falls back to /tmp only when that path would pass the system's
+// unix socket-path limit, which a t.TempDir() path, carrying the whole of the test's name, can
+// (docs/testing.md).
 func shortTempDir(t *testing.T) string {
 	t.Helper()
-	return testtmp.Dir(t, filepath.Join("cfg", "systemd", "user", "agent-secrets-helper.service"))
+	return testtmp.Dir(t, filepath.Join("run", "helper.sock"))
 }
 
 func TestConfigDerivesDefaultsAndServeRequiresURL(t *testing.T) {

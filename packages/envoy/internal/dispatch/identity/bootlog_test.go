@@ -1,7 +1,6 @@
 package identity
 
 import (
-	"bytes"
 	"log/slog"
 	"strings"
 	"testing"
@@ -23,7 +22,7 @@ func TestEachRulesBootLineNamesNoCredentialOfTheIssuer(t *testing.T) {
 			"an encoded token in the path": "https://issuer.example/%6D" + token,
 		} {
 			t.Run(ruleName+"/"+shape, func(t *testing.T) {
-				var logged bytes.Buffer
+				var logged logtest.Buffer
 				logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 				rule.BootLog(issuer, "dispatch-client")
 				if strings.Contains(logged.String(), token[:10]) || !strings.Contains(logged.String(), "dispatch-client") {
@@ -31,7 +30,7 @@ func TestEachRulesBootLineNamesNoCredentialOfTheIssuer(t *testing.T) {
 				}
 			})
 		}
-		var logged bytes.Buffer
+		var logged logtest.Buffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		rule.BootLog("https://issuer.example/pool", "dispatch-client")
 		if !strings.Contains(logged.String(), "issuer=https://issuer.example/pool") {

@@ -111,6 +111,10 @@ func (d destination) key() string {
 type batchEvent struct {
 	pendingEvent
 	item contracts.Envelope
+	// issueScope and copySight hold the batch's shared scope and session-sight read.
+	// maskChains and withholdUnseenHolders reuse them.
+	issueScope *issueCopyScope
+	copySight  *batchSight
 	// delivered is the set of the event's published_destinations (publishedDestinationSet) and
 	// of its refused_destinations: every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -771,7 +775,15 @@ const standInPayloadFieldBytes = 256
 //     reader on its own topic, which names no document, learns it from these alone. They grow
 //     with the document's name, not with the comment's body: a new document's slug may run to
 //     maxNewArtifactKeyBytes (api/artifacts.go) and an older one's has no bound.
-var standInWholeFields = map[string]bool{"ask_sessions": true, "project_key": true, "artifact_slug": true}
+//   - named_targets, on an ask.answered, is each agent and role the answer's text names: the
+//     outbox sends the answer to each of them (addAnswerParties), and a named Legion
+//     controller's plugin reads it to know the answer is addressed to it (packages/pi-envoy's
+//     controllerInbound), which drops an agent's answer that names it nowhere. It grows by one
+//     route with each party the text names, not with the answer's text, and eight session routes
+//     are already past standInPayloadFieldBytes.
+var standInWholeFields = map[string]bool{
+	"ask_sessions": true, "project_key": true, "artifact_slug": true, "named_targets": true,
+}
 
 // standInEnvelope is item with the event's payload left out: the same topic, event id and
 // payload_summary, and in place of the payload an object holding every top-level field of it

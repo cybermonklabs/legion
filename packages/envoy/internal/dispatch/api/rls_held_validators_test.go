@@ -77,6 +77,17 @@ func TestAValidatorHeldBeforeItsProjectTurnedPrivateAnswersAsMissing(t *testing.
 	if hidden := w.as(t, bob, http.MethodGet, "/api/v1/issues/"+key, nil); hidden.Code != http.StatusNotFound {
 		t.Fatalf("bob reads %s %d once %s is private, want 404: the row proves nothing", key, hidden.Code, rlsVeil)
 	}
+	// The two comment lists read with no validator held, as a plain request reads them, answer as
+	// the same read of a missing owner too.
+	for _, plain := range []struct{ name, target, missing, hiddenName, missingName string }{
+		{"plain_issue_comments", "/api/v1/issues/" + key + "/comments", "/api/v1/issues/" + rlsMissingIssue + "/comments", key, rlsMissingIssue},
+		{"plain_document_comments", "/api/v1/artifacts/" + guide.ID + "/comments", "/api/v1/artifacts/" + missingDocument + "/comments", guide.ID, missingDocument},
+	} {
+		t.Run(plain.name, func(t *testing.T) {
+			answeredAsMissing(t, "bob's plain read of "+plain.target, w.as(t, bob, http.MethodGet, plain.target, nil),
+				w.as(t, bob, http.MethodGet, plain.missing, nil), plain.hiddenName, plain.missingName)
+		})
+	}
 	for _, read := range reads {
 		tag := held[read.target]
 		hidden := w.readHolding(t, bob, read.target, tag)

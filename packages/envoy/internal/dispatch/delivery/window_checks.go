@@ -15,9 +15,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -98,6 +102,65 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 		return view
 	}
 	return *held
+}
+
+// windowCheckResults is what the reduced view s says of each check name, as the merge window's
+// readiness reads them (mergewindow.PullRequest). failed holds each failed or cancelled check and
+// each failed status (cistore.Summary.FailedChecks). passed holds each name whose every check run
+// and commit status passed: a run whose conclusion is a pass or no result by the one table of
+// conclusion classes (cievidence.Conclusion.Class), success, neutral or skipped, and a status in
+// state success. running holds each name with a run whose conclusion has not completed (none,
+// pending or waiting) or a status still pending. A name in failed is in neither of the others,
+// whatever another run or status of it says. A concluded run that neither passed nor failed does
+// not put its name in passed or running, and neither of those holds a name s holds no run or
+// status of. strict holds each name whose every producer concluded success, independently of the
+// failed-list mask. Neutral and skipped runs can pass the window but never count as strict
+// success. Each list is sorted.
+func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []string) {
+	type result struct {
+		produced, failed, notPassed, notStrict, running bool
+	}
+	results := make(map[string]result, len(s.CheckRuns)+len(s.Statuses)+len(s.Failed.Checks)+len(s.Cancelled.Checks))
+	for _, name := range s.Failed.Checks {
+		results[name] = result{failed: true}
+	}
+	for _, name := range s.Cancelled.Checks {
+		results[name] = result{failed: true}
+	}
+	for _, run := range s.CheckRuns {
+		class := cievidence.Conclusion(run.Conclusion).Class()
+		r := results[run.Name]
+		r.produced = true
+		r.notPassed = r.notPassed || !(class == cievidence.ClassPass || class == cievidence.ClassNoResult)
+		r.notStrict = r.notStrict || class != cievidence.ClassPass
+		r.running = r.running || class == cievidence.ClassNotCompleted
+		results[run.Name] = r
+	}
+	for _, status := range s.Statuses {
+		r := results[status.Context]
+		r.produced = true
+		r.failed = r.failed || status.State == "failure" || status.State == "error"
+		r.notPassed = r.notPassed || status.State != "success"
+		r.notStrict = r.notStrict || status.State != "success"
+		r.running = r.running || status.State == "pending"
+		results[status.Context] = r
+	}
+	failed = []string{}
+	for _, name := range slices.Sorted(maps.Keys(results)) {
+		r := results[name]
+		switch {
+		case r.failed:
+			failed = append(failed, name)
+		case r.running:
+			running = append(running, name)
+		case !r.notPassed:
+			passed = append(passed, name)
+		}
+		if r.produced && !r.notStrict {
+			strict = append(strict, name)
+		}
+	}
+	return failed, passed, running, strict
 }
 
 // applyWindowChecks is held once in, a newer or mixed observation, is applied whole.
@@ -235,8 +298,9 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 // transaction under the row's lock, and clears the head's checks from unread: an observation was
 // read. It answers whether the reduced view changed. A head with no row yet gets the observation
 // reduced into nothing; one with a row, an earlier observation's or one another writer has just
-// inserted, is locked, reduced into and written again.
-func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary) (bool, error) {
+// inserted, is locked, reduced into and written again. Where then is given, it runs in the same
+// transaction after the checks row is written, before the commit (commitWindowObservation).
+func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
@@ -257,7 +321,7 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, err
 	}
 	if tag.RowsAffected() == 1 {
-		return true, tx.Commit(ctx)
+		return true, commitWindowObservation(ctx, tx, then)
 	}
 	var raw []byte
 	var unread bool
@@ -272,7 +336,7 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	}
 	view := reduceWindowChecks(&held, in)
 	if !unread && windowViewsEqual(held, view) {
-		return false, tx.Commit(ctx)
+		return false, commitWindowObservation(ctx, tx, then)
 	}
 	if encoded, err = json.Marshal(view); err != nil {
 		return false, err
@@ -282,7 +346,31 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks()); err != nil {
 		return false, err
 	}
-	return true, tx.Commit(ctx)
+	return true, commitWindowObservation(ctx, tx, then)
+}
+
+// commitWindowObservation commits tx, an observation's transaction, which holds the head's
+// checks row locked, after then, where one is given, runs in it under a savepoint, so a row then
+// locks is locked after the checks row. A then that fails is rolled back alone: the observation is
+// committed as without it, and then's error answered.
+func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) error) error {
+	if then == nil {
+		return tx.Commit(ctx)
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	if thenErr := then(savepoint); thenErr != nil {
+		if err := savepoint.Rollback(ctx); err != nil {
+			return errors.Join(thenErr, err)
+		}
+		return errors.Join(thenErr, tx.Commit(ctx))
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // windowViewsEqual is whether two reduced views are the same view.

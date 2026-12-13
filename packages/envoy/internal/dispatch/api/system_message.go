@@ -29,7 +29,7 @@ import (
 //
 // It is the server's own work, which the outbox calls on its own context, so it marks that
 // context as system work (store.WithSystemWork) and its statements on the request store run on
-// the system pool (plan D3).
+// the system pool.
 func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
 	ctx = store.WithSystemWork(ctx)
 	if actor.Kind != "system" || actor.ID == "" {

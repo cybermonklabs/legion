@@ -1,4 +1,7 @@
-import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts/dispatch-api-constants";
+import {
+  SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
+} from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -240,6 +243,10 @@ function ResultOption({
         <EditedMark at={result.edited_at} className="shrink-0" deleted={deleted} />
       </div>
       {deleted === null ? (
+        // The server spells a snippet to be read whole: one from its source's start keeps the
+        // U+FEFF the source opens with, its byte order mark, and one cut from later that opens
+        // with the character has a line feed in front of it (`pieceSpelled` in `pmdoc`), so the
+        // snippet is read as a whole text, as the server reads its tree (`DisplaySnippetJSON`).
         <MarkdownPreview
           className={`mt-1 text-sm ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
           highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
@@ -248,6 +255,7 @@ function ResultOption({
           source={record}
           surface="search-result"
           tree={result.snippet_tree}
+          wholeText
         />
       ) : (
         <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
@@ -1007,7 +1015,11 @@ function PaletteDialog({
             <SearchOperators inUse={operators} />
           </div>
           {rows.length === 0 ? null : (
+            // Its options are out of the tab order (the arrows in the search box move through
+            // them), and Firefox makes a box that scrolls a Tab stop of its own, so the list is
+            // named for when the focus lands on it.
             <div
+              aria-label="Search results"
               className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
               id="search-results"
               ref={listRef}
@@ -1132,11 +1144,11 @@ function PaletteDialog({
             <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
               No results for &quot;{searchText}&quot;
             </p>
-          ) : search.data?.total !== undefined && search.data.total > results.length ? (
-            // The bar lists one page of hits, so a query matching more says so rather than
-            // looking complete.
+          ) : search.data?.total !== undefined &&
+            (search.data.total > results.length || search.data.total_capped === true) ? (
             <p className={barNoteClassName}>
-              Showing the best {results.length} of {search.data.total} matches
+              Showing the best {results.length} of {search.data.total}
+              {search.data.total_capped === true ? "+" : ""} matches
             </p>
           ) : projects.isError && needle !== "" ? (
             // Projects are rows of this list too, so a query that found none has to say
@@ -1152,17 +1164,24 @@ function PaletteDialog({
             </div>
           ) : null}
           {/* What the answer itself says, under the hits rather than over them: a search that
-              ran on words alone arrives with the answer, and a notice between the controls and
-              the first hit would move every hit each time an answer changed. */}
+              ran on words alone, or one that read around a search index still being built after
+              a deploy, arrives with the answer, and a notice between the controls and the first
+              hit would move every hit each time an answer changed. */}
           {degraded ? (
             <p
               className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
               data-testid="search-degraded"
               role="status"
             >
-              Searching words only: meaning search{" "}
-              {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"}, so a
-              hit that uses other words may be missing.
+              {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
+                "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+              ) : (
+                <>
+                  Searching words only: meaning search{" "}
+                  {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"},
+                  so a hit that uses other words may be missing.
+                </>
+              )}
             </p>
           ) : null}
           {/* The palette is a keyboard surface and never said so: the keys that drive it sit

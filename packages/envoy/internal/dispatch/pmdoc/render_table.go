@@ -18,7 +18,7 @@ func (r *renderer) table(table *Node, prefix string) {
 		if i > 0 {
 			r.writeSyntax(" | ")
 		}
-		r.writeSyntax(tableAlignment(cell.Attrs["alignment"]))
+		r.writeSyntax(tableAlignment(attrsOf[TableCellAttrs](cell.Attrs.Core).Alignment.Value()))
 	}
 	r.writeSyntax(" |")
 	for index, row := range table.Children[1:] {
@@ -61,7 +61,7 @@ func (r *renderer) tableRow(row *Node, cells []*Node, header bool, prefix string
 			r.err = fmt.Errorf("%w: table cell requires one paragraph", ErrSchema)
 			return
 		}
-		written, _ := codePipesOutOfCode(hardBreaksAsSpaces(cell.Children[0].Children))
+		written, _ := codePipesOutOfCode(hardBreaksAsSpaces(cell.Children[0].Children), r.runEnds)
 		r.tableCellInline(written, prefix)
 	}
 	r.writeSyntax(" |")
@@ -81,7 +81,11 @@ func (r *renderer) tableRow(row *Node, cells []*Node, header bool, prefix string
 // has no spelling in a cell: written `\\|`, the cell ends between the backslashes and the `|`.
 // Text outside code takes the escapes it needs (needsInlineEscape), so the `|` taken out is
 // written `\|` after the code's closing backtick, which both parsers read back as the `|`.
-func codePipesOutOfCode(nodes []*Node) ([]*Node, []string) {
+//
+// ends is the run ends of the tree nodes come from (runEnds), nil where the caller writes nothing:
+// the piece written last of a merged text it splits takes over that text's end, without the code's
+// mark where that piece is a `|`. The merged text keeps its own end, for a writing of nodes again.
+func codePipesOutOfCode(nodes []*Node, ends runEnds) ([]*Node, []string) {
 	if !slices.ContainsFunc(nodes, func(node *Node) bool {
 		if strings.IndexByte(node.Text, '|') < 0 {
 			return false
@@ -136,6 +140,12 @@ func codePipesOutOfCode(nodes []*Node) ([]*Node, []string) {
 		case from < len(node.Text):
 			out = append(out, &Node{Type: "text", Text: node.Text[from:], Marks: node.Marks})
 		}
+		if end, recorded := ends[node]; recorded && from > 0 {
+			if from == len(node.Text) {
+				end = withoutMark(slices.Clone(end), "inlineCode")
+			}
+			ends[out[len(out)-1]] = end
+		}
 	}
 	if out == nil {
 		return nodes, nil
@@ -178,7 +188,7 @@ func TableCodePipes(block *Node) (cells []TableCodePipe, err error) {
 				if len(cell.Children) != 1 {
 					continue
 				}
-				_, held := codePipesOutOfCode(cell.Children[0].Children)
+				_, held := codePipesOutOfCode(cell.Children[0].Children, nil)
 				for _, code := range held {
 					cells = append(cells, TableCodePipe{Table: node, Row: rowIndex, Column: column, Code: code})
 				}
@@ -205,7 +215,7 @@ type TableCodePipe struct {
 
 func (cell TableCodePipe) Error() string {
 	table := "a table"
-	if id := blockIDOf(cell.Table); id != "" {
+	if id := cell.Table.ID(); id != "" {
 		table = fmt.Sprintf("table %q", id)
 	}
 	where := fmt.Sprintf("row %d, column %d", cell.Row, cell.Column)
@@ -275,11 +285,12 @@ func (r *renderer) tableGrid(table *Node) (grid [][]*Node, headerCells int) {
 		for _, cell := range row.Children {
 			fill(0)
 			column := len(cells)
-			columns := max(1, min(tableSpan(cell.Attrs["colspan"]), maxColspan, limit-column))
+			spans := attrsOf[TableCellAttrs](cell.Attrs.Core)
+			columns := max(1, min(IntOr(spans.Colspan, 1), maxColspan, limit-column))
 			// A rowspan past the last row covers nothing more, and without this clamp it indexes
 			// lastCovered past its end: the panic is recovered, so every render of the table fails
 			// and its document gets no version.
-			rows := min(tableSpan(cell.Attrs["rowspan"]), len(table.Children)-rowIndex)
+			rows := min(max(1, IntOr(spans.Rowspan, 1)), len(table.Children)-rowIndex)
 			cells = append(cells, cell)
 			tail := min(columns-1, r.spanBudget)
 			r.spanBudget -= tail
@@ -313,10 +324,6 @@ func (r *renderer) tableGrid(table *Node) (grid [][]*Node, headerCells int) {
 	return grid, headerCells
 }
 
-func tableSpan(value any) int {
-	return max(1, int(num(value, 1)))
-}
-
 // maxColspan is the most columns a cell is written across, as HTML caps colspan, so the markdown
 // holds no more of a span than the browser editor draws, where a row as wide as the span would let
 // the grid's width limit reach past it.
@@ -330,13 +337,9 @@ const maxColspan = 1000
 const maxSpanCells = 100_000
 
 func emptyTableCell(kind string, like *Node) *Node {
-	var alignment any
-	if like != nil {
-		alignment = like.Attrs["alignment"]
-	}
 	return &Node{
 		Type:     kind,
-		Attrs:    Attrs{"alignment": alignment, "colspan": 1, "colwidth": nil, "rowspan": 1},
+		Attrs:    paddedCellAttrs(like),
 		Children: []*Node{{Type: "paragraph"}},
 	}
 }
@@ -344,8 +347,7 @@ func emptyTableCell(kind string, like *Node) *Node {
 // tableAlignment is the delimiter row's cell for a column's alignment. A column with none - null,
 // or the "none" this parser once stored - is written `---`, which both parsers read as no
 // alignment; `:---` reads as left.
-func tableAlignment(value any) string {
-	alignment, _ := value.(string)
+func tableAlignment(alignment string) string {
 	switch alignment {
 	case "left":
 		return ":---"

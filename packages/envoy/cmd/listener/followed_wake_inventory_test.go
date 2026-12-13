@@ -186,7 +186,7 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 				}
 				handler(msg)
 				seen <- meta
-			}, sessionID, item, 0)
+			}, sessionID, item)
 			first := testwait.Receive(t, "the handler to settle its first delivery", seen)
 			if got := storedWakeCount(t, client); got != 0 {
 				t.Errorf("the stream holds %d wake reports under the denied grant, want none", got)
@@ -229,19 +229,19 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 	}
 }
 
-// TestAFollowedWakeIsReportedInTheFormItsMessageIsStoredIn holds each followed-topic wake to the
-// form its message is stored in, whatever the view answers the message's project
-// (followedWakeLane): a report names its topic, which can hold the project's issue key, so the
-// report of a message stored in PRIV's private form is stored on PRIV's private form of the wake
-// lane, and the report of a message stored in the public form on the public wake subject, its topic
-// on a public subject already. While the view has had no answer, and so answers every project
-// unknown, as once it answers PRIV private, a message stored in PRIV's private form wakes a stopped
-// and a gone follower, whose records list PRIV, on PRIV's private form and on no public subject,
-// and a public-form message of PRIV wakes the same followers on the public wake subject and on no
-// private one; the durable needs each for the stopped row's wake. The team topic, of no project,
-// is the control on the public wake subject for the same followers. The negative control is the
-// lane taken from the view's answer for the project a public-form message's topic names: the
-// public-form rows fail, their reports on PRIV's private form.
+// TestAFollowedWakeIsReportedInTheFormItsMessageIsStoredIn holds each followed-topic wake of a
+// follower the listener reads no Legion project for to the form its message is stored in, whatever
+// the view answers the message's project (reportFollowedWakes): a report names its topic, which can
+// hold the project's issue key, so the report of a message stored in PRIV's private form is stored
+// on PRIV's private form of the wake lane, and the report of a message stored in the public form on
+// the public wake subject, its topic on a public subject already. While the view has had no answer,
+// and so answers every project unknown, as once it answers PRIV private, a message stored in PRIV's
+// private form wakes a stopped and a gone follower, whose records list PRIV, on PRIV's private form
+// and on no public subject, and a public-form message of PRIV wakes the same followers on the
+// public wake subject and on no private one; the durable needs each for the stopped row's wake. The
+// team topic, of no project, is the control on the public wake subject for the same followers. The
+// negative control is the lane taken from the view's answer for the project a public-form message's
+// topic names: the public-form rows fail, their reports on PRIV's private form.
 func TestAFollowedWakeIsReportedInTheFormItsMessageIsStoredIn(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -257,8 +257,14 @@ func TestAFollowedWakeIsReportedInTheFormItsMessageIsStoredIn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode %s's value: %v", project, err)
 	}
+	list, err := privatebucket.Encode(privatebucket.NewKeyList([]string{project}), 1<<20)
+	if err != nil {
+		t.Fatalf("encode the key list naming %s: %v", project, err)
+	}
 	privateProjectsCopy{v: answered.privateProjects}.Apply(kvwatch.Entry{Key: project, Revision: 1, Value: data, Op: kvwatch.OpPut}, kvwatch.Read{})
-	// The view watches the copy the put filled, confirmed now, so it answers PRIV private.
+	privateProjectsCopy{v: answered.privateProjects}.Apply(kvwatch.Entry{Key: privatebucket.KeyListKey, Revision: 2, Value: list, Op: kvwatch.OpPut}, kvwatch.Read{})
+	// The view watches the copy the puts filled, the key and the key list that names it, confirmed
+	// now, so it answers PRIV private.
 	answered.privateProjects.mu.Lock()
 	answered.privateProjects.state, answered.privateProjects.confirmedAt = privateProjectsWatched, answered.privateProjects.now()
 	answered.privateProjects.mu.Unlock()

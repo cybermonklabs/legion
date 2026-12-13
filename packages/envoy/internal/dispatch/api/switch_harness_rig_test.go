@@ -25,7 +25,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -301,23 +300,41 @@ func harnessBinary(t *testing.T, variable, target, name string) string {
 
 func (rig *switchHarnessRig) startOwnedNATS() {
 	binary := harnessBinary(rig.t, "SWITCH_HARNESS_NATSD_BINARY", "./internal/testnats/cmd/natsd", "switchharness-natsd")
-	cmd := exec.Command(binary, "-p", "-1", "-store_dir", filepath.Join(rig.Dir, "nats-store"))
+	readyDir, err := os.MkdirTemp(rig.Dir, "nats-ready-")
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	readyFile := filepath.Join(readyDir, "ready.json")
+	cmd := exec.Command(binary, "-p", "-1", "-store_dir", filepath.Join(rig.Dir, "nats-store"), "-ready-file", readyFile)
 	cmd.Env = harnessEnvironment("NATS_")
 	process, pid := harnessOwnedProcess(rig.t, "switchharness natsd", cmd)
-	expression := regexp.MustCompile(`Listening for client connections on (127\.0\.0\.1:[0-9]+)`)
-	address := testwait.Until(rig.t, "natsd to report its bound client address", func() (string, bool) {
-		output := process.Output.String()
-		if match := expression.FindStringSubmatch(output); len(match) == 2 {
-			return match[1], true
+	clientURL := testwait.Until(rig.t, "natsd to report its bound client address", func() (string, bool) {
+		data, err := os.ReadFile(readyFile)
+		if err == nil {
+			var ready struct {
+				ClientURL string `json:"client_url"`
+			}
+			if err := json.Unmarshal(data, &ready); err != nil {
+				rig.t.Fatalf("read natsd readiness: %v", err)
+			}
+			host, _, err := net.SplitHostPort(strings.TrimPrefix(ready.ClientURL, "nats://"))
+			ip := net.ParseIP(host)
+			if !strings.HasPrefix(ready.ClientURL, "nats://") || err != nil || ip == nil || !ip.IsLoopback() {
+				rig.t.Fatalf("natsd reported a non-loopback client URL: %q", ready.ClientURL)
+			}
+			return ready.ClientURL, true
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			rig.t.Fatalf("read natsd readiness: %v", err)
 		}
 		select {
 		case <-process.Exited:
-			rig.t.Fatalf("natsd exited before reporting its address: %s", output)
+			rig.t.Fatalf("natsd exited before reporting its address: %s", process.Output.String())
 		default:
 		}
-		return output, false
+		return "", false
 	})
-	rig.NATSURL = "nats://" + address
+	rig.NATSURL = clientURL
 	rig.NATSPID = pid
 	rig.watchProcess("natsd", process)
 }

@@ -122,6 +122,15 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
+			layer: "the run layer, a run that does not exist", method: http.MethodPatch, pattern: "/issues/{key}",
+			code: "GOING_REQUEST_NOT_FOUND",
+			request: func(t *testing.T) *http.Request {
+				request := asPerson(jsonRequest(http.MethodPatch, "/api/v2/issues/"+tour.issue(t).Key, retitle))
+				request.Header.Set(contracts.GoingRunHeader, uuid.NewString())
+				return request
+			},
+		},
+		{
 			layer: "the sign-in check", method: http.MethodPatch, pattern: "/issues/{key}", code: contracts.DispatchSignInRequired,
 			request: func(t *testing.T) *http.Request {
 				caller, token := brokerToken(t, serviceOnlyToken)
@@ -164,10 +173,11 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
-			layer: "the drain, a body past the bound of a write that reads none", method: http.MethodDelete, pattern: "/artifacts/{id}",
-			code: "REQUEST_TOO_LARGE",
+			layer: "the drain, a body past the bound of a write that reads none", method: http.MethodDelete,
+			pattern: "/artifacts/{id}/subscribers/{session_id}", code: "REQUEST_TOO_LARGE",
 			request: func(*testing.T) *http.Request {
-				return asPerson(jsonRequest(http.MethodDelete, "/api/v2/artifacts/"+uuid.NewString(), bytes.Repeat([]byte(" "), 3<<20)))
+				return asPerson(jsonRequest(http.MethodDelete, "/api/v2/artifacts/"+uuid.NewString()+"/subscribers/session-layer",
+					bytes.Repeat([]byte(" "), 3<<20)))
 			},
 		},
 		{

@@ -308,7 +308,7 @@ func TestARefreshMovesTheExpiryAndSilencesTheOldWatch(t *testing.T) {
 	if err := b.refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	timers.fire(t, "the warning of the expiry the refresh moved")
+	fireArmedAt(t, timers.fake, old.expiresAt.Add(-time.Hour), "the warning of the expiry the refresh moved")
 	// The old credential's watch has said all it will once it ends; another watch may end first.
 	for testwait.Receive(t, "the expiry watch of the credential the refresh replaced to end", watchEnded) != old {
 	}

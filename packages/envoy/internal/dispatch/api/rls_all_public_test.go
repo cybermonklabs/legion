@@ -17,12 +17,15 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,7 +66,7 @@ func newAllPublicPair(t *testing.T, world *driveWorld, documents bool, change fu
 		deps.Store, deps.System = request, world.raw
 		if documents {
 			service := docs.New(docs.Deps{Store: world.raw, Request: request, Events: deps.Events, Origins: testOrigins, Identity: headerIdentity(world.raw), Settle: time.Hour})
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				if err := service.Shutdown(context.Background()); err != nil {
 					t.Errorf("shut the document service down: %v", err)
 				}
@@ -75,15 +78,18 @@ func newAllPublicPair(t *testing.T, world *driveWorld, documents bool, change fu
 		}
 		mux := newRecordingMux()
 		served := register(mux, t.Context(), deps)
-		served.readWorkers = &backgroundWork{}
-		t.Cleanup(func() { waitBackgroundOf(t, served) })
+		served.readWorkers = &duty.Work{}
+		// every_get_route_answers_byte_for_byte reads both issue references routes on each server,
+		// so each takes the test servers' bound too.
+		served.referencesBound = testReferencesClosureBound
+		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 		return &rlsServer{handler: mux, served: served, deps: deps, mux: mux, database: world.raw}
 	}
 	baseline := build(storetest.RequestAsOwner(t, world.raw))
 	return allPublicPair{baseline: baseline, request: build(testDeps(t, world.raw).Store)}
 }
 
-// TestAllPublicDeploymentUnchanged (plan R5): in a deployment with no private project and no
+// TestAllPublicDeploymentUnchanged: in a deployment with no private project and no
 // limited member, the server on the request store answers what main answers. The state is the read
 // drive's seeded store (newDriveWorld), every kind of state a GET row reads; each row compares the
 // server production builds with a baseline server on the same database whose request store meets
@@ -133,6 +139,98 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		}
 		t.Logf("compared %d GET rows", len(names))
 	})
+	t.Run("empty_scope_personal_bearer_answers_byte_for_byte", func(t *testing.T) {
+		minted := mintPersonalToken(t, world.rig.handler, drivePerson, "the all-public personal token with no scopes", []string{})
+		if minted.Scopes == nil || len(minted.Scopes) != 0 {
+			t.Fatal("the empty-scope personal token's mint must answer scopes []")
+		}
+		var owner string
+		var scopes []string
+		if err := world.raw.Pool.QueryRow(t.Context(), `select owner, scopes from agent_tokens where id = $1`, minted.ID).Scan(&owner, &scopes); err != nil {
+			t.Fatalf("read the empty-scope personal token's stored owner and scopes: %v", err)
+		}
+		if owner != drivePerson || scopes == nil || len(scopes) != 0 {
+			t.Fatal("the personal bearer must be stored for the drive person with a non-null empty scope array")
+		}
+		world.startPersonalPair(t)
+		bearer := personalSend("the drive person's personal bearer with no scopes", minted.Token)
+		authorization := "Bearer " + minted.Token
+		pair := newAllPublicPair(t, world, false, nil)
+		drives := maps.Clone(readRowDrives)
+		maps.Copy(drives, getWriteDrives)
+		var names []string
+		for _, route := range pair.request.served.routes() {
+			if route.Method != http.MethodGet {
+				continue
+			}
+			name := route.Method + " " + route.Pattern
+			if _, driven := drives[name]; !driven {
+				t.Errorf("%s has no drive (readRowDrives, getWriteDrives) for the empty-scope personal bearer", name)
+				continue
+			}
+			names = append(names, name)
+		}
+		for _, required := range []string{
+			"GET /api/v1/whoami", "GET /api/v1/projects",
+			"GET /api/v1/me/agent-tokens", "GET /api/v2/me/agent-tokens",
+		} {
+			if !slices.Contains(names, required) {
+				t.Errorf("%s: the empty-scope personal bearer's required anchor has no registered GET drive", required)
+			}
+		}
+		// This is the owner's request-pool regression, not the separate native-main build
+		// comparison. The empty-scope bearer's own baseline decides statuses and codes;
+		// the broker's drive.status is not its oracle on routes that require a scope.
+		for _, name := range sendOrder(t, names, drives) {
+			drive := drives[name]
+			target := world.fill(t, drive.target)
+			var baseline *httptest.ResponseRecorder
+			for _, server := range []struct {
+				who    string
+				server *rlsServer
+			}{{"the baseline", pair.baseline}, {"the request store's server", pair.request}} {
+				read := bearer.request(t, target)
+				if len(read.Header) != 2 || read.Header.Get("Authorization") != authorization ||
+					len(read.Header.Values("Authorization")) != 1 ||
+					read.Header.Get(displayTreesHeader) != "1" || len(read.Header.Values(displayTreesHeader)) != 1 {
+					t.Fatal("the personal read must carry only its bearer and the drive's display-tree header, with no DPoP proof, browser identity or cookie")
+				}
+				response := server.server.serve(t, read)
+				server.server.awaitWork(t)
+				if baseline == nil {
+					baseline = response
+				} else if difference := allPublicDifference(response, baseline, append(slices.Clone(drive.volatile), allPublicVolatile[name]...)); difference != "" {
+					t.Errorf("GET %s: %s", target, difference)
+				}
+				switch name {
+				case "GET /api/v1/whoami":
+					var identity struct {
+						Kind   string   `json:"kind"`
+						Owner  *string  `json:"owner"`
+						Scopes []string `json:"scopes"`
+					}
+					if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &identity) != nil ||
+						identity.Kind != "agent" || identity.Owner == nil || *identity.Owner != drivePerson ||
+						identity.Scopes == nil || len(identity.Scopes) != 0 {
+						t.Errorf("GET %s: %s must authenticate the drive owner with scopes []", target, server.who)
+					}
+				case "GET /api/v1/projects":
+					var projects []model.Project
+					if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &projects) != nil ||
+						!slices.ContainsFunc(projects, func(project model.Project) bool { return project.Key == driveProject }) {
+						t.Errorf("GET %s: %s must return the seeded drive project to the empty-scope personal bearer", target, server.who)
+					}
+				case "GET /api/v1/me/agent-tokens", "GET /api/v2/me/agent-tokens":
+					code, _ := answerCode(response)
+					if response.Code != http.StatusForbidden || code != "OAUTH_SCOPE_REQUIRED" {
+						t.Errorf("GET %s: %s must retain the empty-scope bearer's native person-scope refusal, got %d %q",
+							target, server.who, response.Code, code)
+					}
+				}
+			}
+		}
+		t.Logf("compared %d GET rows with an empty-scope personal bearer", len(names))
+	})
 	t.Run("writes_answer_alike", func(t *testing.T) {
 		// Two databases, one each, each written the same writes from the same state: the
 		// baseline's and the request store's answers must carry one status and one code.
@@ -170,7 +268,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		// A read-only caller's results read of a result at the head of a pull request no row
 		// holds: the read learns the head from GitHub, stores it nowhere, and lays it beside the
 		// stored rows (delivery's answeredHeadsRelation), whose stored arm reads only the keys
-		// group G's owner lookups find (plan D6). The server on the request store answers that
+		// the results path's owner lookups find. The server on the request store answers that
 		// head as the baseline does, on one database, with one GitHub, each read made at a moment of
 		// the fixture's results clock (standingResultsClock), which both servers read.
 		fixture := readOnlyResultsRig(t)
@@ -183,9 +281,9 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		deps.Store = storetest.RequestAsOwner(t, rig.database)
 		baseline := newRecordingMux()
 		served := register(baseline, t.Context(), deps)
-		served.readWorkers = &backgroundWork{}
+		served.readWorkers = &duty.Work{}
 		served.resultsClock = fixture.stamps.Now
-		t.Cleanup(func() { waitBackgroundOf(t, served) })
+		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 		caller := newBrokerCaller(t)
 		const token = "a-token-that-only-reads"
 		rig.broker.Says(token, readOnlyToken(caller.jkt))
@@ -217,15 +315,79 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		}
 	})
 	t.Run("keyword_and_meaning_search_answer_alike", func(t *testing.T) {
+		ctx := t.Context()
 		embedder := &fakeEmbedder{vectors: map[string][]float32{rlsMeaningQuery: defaultVector()}}
 		processAllPending(t, world.raw, embedder)
+		// These names hold no "drive", so its few-title path stays below the depth. They are
+		// written after the embedding pass, so they reach search_items for the title cases and
+		// leave the meaning lists of the other searches as they were.
+		if _, err := world.raw.Pool.Exec(ctx, `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			select $1 || '-' || n, $1, n, 'Orrery survey ' || n,
+			       '{"kind":"user","id":"alice"}', 'U' || n
+			  from generate_series(1, $2::int) n`, driveRelatedProject, contracts.SearchKindDepth+1); err != nil {
+			t.Fatalf("seed more orrery names than the title depth: %v", err)
+		}
+		drainSearchItems(t, ctx, world.raw)
+		requireTitlePath := func(q string, wantRanked bool) {
+			t.Helper()
+			tx, err := world.raw.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin q=%q's owner-side title count: %v", q, err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			engine, err := readSearchEngine(ctx, tx, q)
+			if err != nil {
+				t.Fatalf("parse q=%q for its title path: %v", q, err)
+			}
+			if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+				t.Fatalf("set q=%q's title count to the read's English configuration: %v", q, err)
+			}
+			var names int
+			if err := tx.QueryRow(ctx, `select count(*) from (
+				select from search_items n
+				 where n.name <> '' and (n.name || '') OPERATOR(pg_catalog.@@) plainto_tsquery('english', $1)
+				 limit $2
+			) named`, store.SearchNameWords(engine.ranked), contracts.SearchKindDepth+1).Scan(&names); err != nil {
+				t.Fatalf("count q=%q's matching names as the title strategy does: %v", q, err)
+			}
+			if wantRanked {
+				if names <= contracts.SearchKindDepth {
+					t.Fatalf("q=%q has %d matching names, need more than %d for the ranked-title path", q, names, contracts.SearchKindDepth)
+				}
+			} else if names == 0 || names > contracts.SearchKindDepth {
+				t.Fatalf("q=%q has %d matching names, need 1..%d for the few-title path", q, names, contracts.SearchKindDepth)
+			}
+		}
 		pair := newAllPublicPair(t, world, false, func(deps *Deps) { deps.Embedder = embedder })
 		volatile := []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}
-		for _, search := range []struct{ what, target string }{
-			{"the keyword search", "/api/v1/search?q=drive"},
-			{"the meaning search", "/api/v1/search?q=" + strings.ReplaceAll(rlsMeaningQuery, " ", "+")},
+		for _, search := range []struct {
+			what, target string
+			checkPath    func(string)
+		}{
+			{"the keyword search", "/api/v1/search?q=drive", func(q string) { requireTitlePath(q, false) }},
+			{"the ranked-title keyword search", "/api/v1/search?q=orrery&keywords_only=true", func(q string) { requireTitlePath(q, true) }},
+			{"the conditions-only search", "/api/v1/search?q=the+-ferry&keywords_only=true", func(q string) {
+				engine, err := readSearchEngine(ctx, world.raw.Pool, q)
+				if err != nil {
+					t.Fatalf("parse q=%q for its conditions-only path: %v", q, err)
+				}
+				var nodes int
+				if err := world.raw.Pool.QueryRow(ctx, `select numnode(plainto_tsquery('english', $1))`, engine.ranked).Scan(&nodes); err != nil {
+					t.Fatalf("read q=%q's ranked lexeme gate: %v", q, err)
+				}
+				if nodes != 0 || engine.conditions == "" {
+					t.Fatalf("q=%q ranks %q with %d English query nodes and conditions %q; need zero ranked nodes and nonempty conditions for the newest-items path",
+						q, engine.ranked, nodes, engine.conditions)
+				}
+			}},
+			{"the meaning search", "/api/v1/search?q=" + strings.ReplaceAll(rlsMeaningQuery, " ", "+"), nil},
 		} {
-			baseline := pair.baseline.serve(t, writer.request(t, search.target))
+			read := writer.request(t, search.target)
+			if search.checkPath != nil {
+				search.checkPath(read.URL.Query().Get("q"))
+			}
+			baseline := pair.baseline.serve(t, read)
 			request := pair.request.serve(t, writer.request(t, search.target))
 			var found struct {
 				Results  []json.RawMessage `json:"results"`
@@ -247,8 +409,8 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		var feeds []*socketClient
 		for _, s := range []*rlsServer{pair.baseline, pair.request} {
 			listener := httptest.NewServer(s.handler)
-			t.Cleanup(listener.Close)
-			client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(listener.URL, "http")+liveSocketPattern, asUser(rlsOwner)).servedBy(world.raw).read()
+			testcleanup.Add(t, listener.Close)
+			client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(listener.URL, "http")+liveSocketPattern+"?web_build=dev", asUser(rlsOwner)).servedBy(world.raw).read()
 			subscribeEvents(t, client, "e1", &head)
 			feeds = append(feeds, client)
 		}
@@ -272,7 +434,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		var answers [][][]byte
 		for _, s := range []*rlsServer{pair.baseline, pair.request} {
 			listener := httptest.NewServer(s.handler)
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			url := "ws" + strings.TrimPrefix(listener.URL, "http") + "/ws/doc/" + spec + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 			peer := docstest.Dial(t, url, asUser(rlsOwner), spec, crdt.New())
 			answers = append(answers, testwait.Receive(t, "the room's answer to the peer's sync step 1", peer.Answers))

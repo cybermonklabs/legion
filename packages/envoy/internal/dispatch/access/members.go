@@ -34,7 +34,7 @@ func MemberKindLabel(kind model.MemberKind) string {
 }
 
 // ListMembers reads one page by email and counts all members in the same snapshot.
-func ListMembers(ctx context.Context, q Querier, limit, offset int) ([]model.Member, int, error) {
+func ListMembers(ctx context.Context, q store.Queryer, limit, offset int) ([]model.Member, int, error) {
 	rows, err := q.Query(ctx, `
 		select listed.email, coalesce(listed.member_kind, ''), coalesce(listed.signed_in, false), tally.total
 		from (select count(*) as total from people) tally

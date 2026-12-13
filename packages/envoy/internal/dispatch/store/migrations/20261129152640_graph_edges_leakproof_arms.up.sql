@@ -1,5 +1,5 @@
 -- 20261129152640_graph_edges_leakproof_arms.up.sql — graph_edges' keyed reads keep their indexes under
--- row security (plan D6, group C and F, INFRA-6168).
+-- row security.
 --
 -- Under row security PostgreSQL uses no index for a condition that calls a function that is not
 -- leakproof on a table with a policy. A read keyed on one end of an edge (refs.Edges, refs.Outgoing)
@@ -44,7 +44,7 @@
 -- keyed at a document's end (refs.Edges into a document, refs.ReferencedBy) reads the document by its
 -- ref_key under row security and the function finds the asks and comments anchored to it, by that
 -- document's id alone, through the expression index, which under row security no join condition
--- keeps (form F2, plan D6 group E); each ask and comment it answers is read by its id under row
+-- keeps (form F2); each ask and comment it answers is read by its id under row
 -- security, so the arm answers the rows it answered. A read keyed at the item's end reads the item
 -- by its id and its document by artifacts_pkey: the arm computes the anchor's document id behind
 -- `offset 0` (form F1), so the join compares two uuid columns, which no row security keeps from the
@@ -52,7 +52,7 @@
 -- FROM-less lateral selects write `limit all offset 0` because sqruff 0.44.0 cannot parse an OFFSET
 -- without a FROM; the fence is the `offset 0`. Each arm still reads its own table first, so the arm
 -- is named by it. CREATE OR REPLACE VIEW replaces a view's options with the ones it states, so it
--- states security_invoker = on again (20261128165639), and graph_edge_links is made with it:
+-- states security_invoker = on again (20261128165824), and graph_edge_links is made with it:
 -- each reads its base tables under the row security of whoever reads it. The role migration's
 -- default privileges give dispatch_app select on the new view, as on every relation this login
 -- creates.

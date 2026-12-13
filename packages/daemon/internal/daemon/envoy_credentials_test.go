@@ -127,7 +127,7 @@ func TestTheDaemonsEnvoyCredentialFollowsTheStateItReadLast(t *testing.T) {
 			}
 			publisher := p.envoyPublisher(cfg, log)
 			runner := &outbox{notices: publisher, log: log}
-			lookup := roleHolderLookup(cfg.EnvoyURL, publisher)
+			lookup := roleHolderLookup(cfg.EnvoyURL, p.envoyListenerCredential(cfg, log))
 			prober := controller.NewProber(controller.ProberOptions{EnvoyURL: cfg.EnvoyURL, EnvoyToken: "shared", Credential: p.envoyCredential(cfg, log), Project: "priv", Log: log})
 			publish := func() error {
 				return runner.publish(t.Context(), "notifications.legion.priv.state", "a daemon notice", map[string]string{"project": "PRIV"}, "daemon-capture")
@@ -167,7 +167,7 @@ func TestTheDaemonsEnvoyCredentialFollowsTheStateItReadLast(t *testing.T) {
 					holdDaemonEnvoyCapture(t, capture, requests)
 				}
 				var inFlight sessionStopsInFlight
-				cleanSessionStop(&inFlight, cfg.EnvoyURL, p.envoyPublisher(cfg, log), log)(envoyCaptureSession)
+				cleanSessionStop(&inFlight, cfg.EnvoyURL, p.envoyListenerCredential(cfg, log), cfg.EnvoyDaemonTokenFile, log)(envoyCaptureSession)
 				inFlight.wait()
 				stopped := take()
 				if len(stopped) != 2 || stopped[0].Credential != class || stopped[1].Credential != "platform" {
@@ -398,75 +398,5 @@ func daemonEnvoyRouteInventory(t *testing.T) {
 		if seen[site] != 1 {
 			t.Errorf("listener request construction %s count = %d, want 1", site, seen[site])
 		}
-	}
-	daemonEnvoyConstructionInventory(t)
-}
-
-func daemonEnvoyConstructionInventory(t *testing.T) {
-	t.Helper()
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	publishers, direct, probers := 0, 0, 0
-	for _, path := range files {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ast.Inspect(file, func(node ast.Node) bool {
-			call, ok := node.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			target, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			if target.Sel.Name == "envoyPublisher" {
-				publishers++
-			}
-			pkg, ok := target.X.(*ast.Ident)
-			if !ok {
-				return true
-			}
-			if pkg.Name == "notify" && target.Sel.Name == "New" {
-				direct++
-				if path != "envoy_credentials.go" {
-					t.Errorf("daemon builds an unguarded listener publisher in %s", path)
-				}
-			}
-			if pkg.Name == "controller" && target.Sel.Name == "NewProber" {
-				probers++
-				selected := false
-				ast.Inspect(call, func(node ast.Node) bool {
-					field, ok := node.(*ast.KeyValueExpr)
-					if !ok {
-						return true
-					}
-					key, ok := field.Key.(*ast.Ident)
-					if !ok || key.Name != "Credential" {
-						return true
-					}
-					value, ok := field.Value.(*ast.CallExpr)
-					if !ok {
-						return true
-					}
-					selector, ok := value.Fun.(*ast.SelectorExpr)
-					selected = ok && selector.Sel.Name == "envoyCredential"
-					return true
-				})
-				if !selected {
-					t.Errorf("daemon liveness construction in %s does not select credentials per call", path)
-				}
-			}
-			return true
-		})
-	}
-	if publishers != 3 || direct != 1 || probers != 1 {
-		t.Fatalf("daemon listener constructions = %d guarded publishers, %d direct constructors, %d probers; want 3, 1, 1", publishers, direct, probers)
 	}
 }

@@ -55,7 +55,7 @@ type dismissedScaleExplained struct {
 	relation string
 	noSortOn string
 	onceOver string
-	// lookup is the owner-run function the read reads index through under row security (plan D6),
+	// lookup is the owner-run function the read reads index through under row security,
 	// empty for a read whose own plan reads it: the read's plan must call it, and the plan of its
 	// body, run as its owner on the arguments dismissedScaleLookupArguments takes from the read's,
 	// must read index.

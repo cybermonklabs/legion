@@ -1,110 +1,903 @@
 {
-  "about": "GitHub's answer to the merge window reconcile's queue read, captured on 2026-11-29 by TestWindowReconcileLive (DISPATCH_WINDOW_LIVE=1) through gh's user token, not Dispatch's App installation token: `gh api graphql --include --input -`, with request on its standard input.",
-  "command": ["gh", "api", "graphql", "--include", "--input", "-"],
+  "about": "GitHub's answer to the merge window reconcile's queue read, captured on 2026-12-05 through gh's token, not Dispatch's App installation token: `gh api graphql --input -`, with request on its standard input. Each entry carries its position and its state: GitHub builds a merge group, and answers a head commit, only for the entries it does not hold QUEUED.",
+  "command": ["gh", "api", "graphql", "--input", "-"],
   "request": {
-    "query": "query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} pullRequest{number headRefOid}}}}}rateLimit{cost remaining}}",
+    "query": "query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} position state pullRequest{number headRefOid}}}}}rateLimit{cost remaining}}",
     "variables": {
-      "cursor": null,
+      "owner": "cybermonklabs",
       "name": "legion",
-      "owner": "cybermonklabs"
+      "cursor": null
     }
   },
   "response": {
     "data": {
-      "rateLimit": {
-        "cost": 1,
-        "remaining": 8675
-      },
       "repository": {
+        "nameWithOwner": "cybermonklabs/legion",
         "defaultBranchRef": {
           "name": "main",
           "target": {
-            "oid": "3201a5781bc9a6e6b8237ebb410298ce654dfa5d"
+            "oid": "e8097696e1daa75e160a322e9dff41c36190dbf5"
           }
         },
         "mergeQueue": {
           "entries": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "OTU"
+            },
             "nodes": [
               {
                 "headCommit": {
-                  "oid": "aea47e61d013f54520d174ec63546b07c044a5f6"
+                  "oid": "040b7fa2934b98a56efd9a80f5d06952c6b78ab5"
                 },
+                "position": 1,
+                "state": "AWAITING_CHECKS",
                 "pullRequest": {
-                  "headRefOid": "99af24dc1dd4930b35e0cb9015d52f561118f049",
-                  "number": 6151
+                  "number": 7216,
+                  "headRefOid": "c06c26164cf60b8fa8e684cbd7b31ba54cf74336"
                 }
               },
               {
                 "headCommit": {
-                  "oid": "395728f66e8346eacd5d3a1123e579c8a30729e6"
+                  "oid": "c6b8bdebccbba4553cf257386bae7b8969dbd825"
                 },
+                "position": 2,
+                "state": "AWAITING_CHECKS",
                 "pullRequest": {
-                  "headRefOid": "610de19e6d0533c2fcb2f584aafef870801ebba8",
-                  "number": 6177
+                  "number": 7138,
+                  "headRefOid": "b6d77f10f3728d07c70e6265171240bd17cba902"
                 }
               },
               {
                 "headCommit": {
-                  "oid": "d1e461bae7d1d4b788ab561f3e1af2378ed76861"
+                  "oid": "8261d40ef35595a05afa7ac251bdc20f1d948190"
                 },
+                "position": 3,
+                "state": "AWAITING_CHECKS",
                 "pullRequest": {
-                  "headRefOid": "0ce4ff0b9ca55b79af542409e590d9cc70715175",
-                  "number": 6069
+                  "number": 7006,
+                  "headRefOid": "9c49f65b4b9e0f969a33ad379893f7f9e3603992"
                 }
               },
               {
                 "headCommit": {
-                  "oid": "54901da5f8a54875fce7d869eb16938ee15daecd"
+                  "oid": "72efb73ad7a0a52aad0d48f78ab86dcf921c7140"
                 },
+                "position": 4,
+                "state": "AWAITING_CHECKS",
                 "pullRequest": {
-                  "headRefOid": "f0c7b77b9fa121fb131f6cfc15a2b257e5cdeb05",
-                  "number": 6081
+                  "number": 7123,
+                  "headRefOid": "c3aa2834b4be96a991d79914ca3383d3e672ccb5"
                 }
               },
               {
                 "headCommit": {
-                  "oid": "389fccdcfd04380c43db177b4c6e393a9724d167"
+                  "oid": "9342b672295655d298b972742ebe597dc7179438"
                 },
+                "position": 5,
+                "state": "AWAITING_CHECKS",
                 "pullRequest": {
-                  "headRefOid": "6bb79782c86875e189a3edde0f0057db093c4ed8",
-                  "number": 6214
+                  "number": 7136,
+                  "headRefOid": "0b88696a106534a5179b2e1f267f469d4ac35ffb"
                 }
               },
               {
-                "headCommit": {
-                  "oid": "7246af3563ddfa7eb0c34d6ff4041af7d5830833"
-                },
+                "headCommit": null,
+                "position": 6,
+                "state": "QUEUED",
                 "pullRequest": {
-                  "headRefOid": "c35c6461808b7f039fd38886a2e27955bbf0e693",
-                  "number": 5882
+                  "number": 6844,
+                  "headRefOid": "a135e0520df9444bc7ebc8982a7bbc471d0d7911"
                 }
               },
               {
-                "headCommit": {
-                  "oid": "824cea7ea76f9c1e580ba168b2110aa0af98d4cb"
-                },
+                "headCommit": null,
+                "position": 7,
+                "state": "QUEUED",
                 "pullRequest": {
-                  "headRefOid": "1fd857bf3fa19f73c0aa61a2ac7b0a46a3c0294b",
-                  "number": 5874
+                  "number": 7101,
+                  "headRefOid": "6e2aa5e3a5c1146be240d541c4e8ab8fa2448fce"
                 }
               },
               {
-                "headCommit": {
-                  "oid": "e05bbcb439d6b31ba699b50ae7840f5afa8cdc3a"
-                },
+                "headCommit": null,
+                "position": 8,
+                "state": "QUEUED",
                 "pullRequest": {
-                  "headRefOid": "0069744aac591e74e021abdbe07f72385e5c05c0",
-                  "number": 6154
+                  "number": 6999,
+                  "headRefOid": "d2c9444499aa83c81c76fea24c8504c849df7638"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 9,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6302,
+                  "headRefOid": "5cf1d7a652d36b40941a95787ec36e19c5854959"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 10,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7056,
+                  "headRefOid": "fc4be0c7702223f0454ff14426dedb94ff0d71a6"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 11,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7098,
+                  "headRefOid": "95c39d8c94f042239242e84a6c019cdc4496ebf2"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 12,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6903,
+                  "headRefOid": "b0c31e38cfc6ea86701b3c282faac8852a3b15bc"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 13,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6027,
+                  "headRefOid": "211c37af7b9c82b330cedd2e1cee36c76cd45729"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 14,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7023,
+                  "headRefOid": "1e8bca1f9655ddff2102dfca72b059ec39d7c11e"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 15,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7102,
+                  "headRefOid": "3a0ebadb3ea39349665e91ad592fe999de3d6f91"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 16,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7043,
+                  "headRefOid": "108866f747fab5c9682fc8d3f1796c2525166396"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 17,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7063,
+                  "headRefOid": "7dd6b713530620ba54b3f3b5186018cad1994799"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 18,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6828,
+                  "headRefOid": "7f87a1f4d091ff3f9d918c362c7ec2831073eb7b"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 19,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7150,
+                  "headRefOid": "b8f42b1fc540ba5cda25c534a4f5b34411bfe3b4"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 20,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6711,
+                  "headRefOid": "a18a938beab838ec8cbcabe01b433980725a320f"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 21,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6882,
+                  "headRefOid": "a2625c32fad19cf46f3ddeac3f17a694355ec1c2"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 22,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6859,
+                  "headRefOid": "734bef5286b1a21554213c6aaaf48e4735ed1eb4"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 23,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6862,
+                  "headRefOid": "fcb28279caef4857c01d1ffba29cc54fd612182b"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 24,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7164,
+                  "headRefOid": "eade6e3ade12bec20f46cfb24209c4cec90828df"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 25,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7166,
+                  "headRefOid": "259259616bc02f838852fa3ee361e0653f82a25e"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 26,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6959,
+                  "headRefOid": "6154a3c836a4eb1901d89c3e7452bc26e48556c3"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 27,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6173,
+                  "headRefOid": "d4fd87092f0f12d28316a6c38edeb802dab99b37"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 28,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6763,
+                  "headRefOid": "29f8e6f2e20f773a5481344efff268027a734e9a"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 29,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6571,
+                  "headRefOid": "d392943e8fec68a00de09924ccbce2848911ce9f"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 30,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6966,
+                  "headRefOid": "6956a6de794f46b253117587344f9229b2f9d5c3"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 31,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6328,
+                  "headRefOid": "df6696bc71644a1443249f549c5e1430d0351d05"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 32,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7085,
+                  "headRefOid": "d7701a17d587a885e6b180cd501f90a754dc0ca9"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 33,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6196,
+                  "headRefOid": "97c552b2d26b5c477b3611e3043ac936d3aca638"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 34,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6833,
+                  "headRefOid": "fe23f77ba51c9ac82205fa5170bdb3842a3d8d54"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 35,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7096,
+                  "headRefOid": "44889ead2164131f2b14c96c1f80cea5b597e1d3"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 36,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6318,
+                  "headRefOid": "fcd2860f8c35bac375a7515ea475d8f4620f86f2"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 37,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6579,
+                  "headRefOid": "02cb2561546a06df20daae85b16cb45962e0aee2"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 38,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6307,
+                  "headRefOid": "75a7b147893168ca6985187638a3f129fd2fb064"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 39,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6802,
+                  "headRefOid": "1e10ed12bc733940687913c6e48e88c2e1a63843"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 40,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6918,
+                  "headRefOid": "78ba5d5618bf56d5597347025334a027d8139078"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 41,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6473,
+                  "headRefOid": "c1df1a41a6073ae70afb1b0b2085477a158ffe69"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 42,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7162,
+                  "headRefOid": "1f97f14c9a0136ec01175845b52f5019c1e2549a"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 43,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6921,
+                  "headRefOid": "7cbace3a5a0165e00874500c44add1fb17ca7504"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 44,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6009,
+                  "headRefOid": "1922881224bbb048597e6493ee9276ce4e695112"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 45,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7131,
+                  "headRefOid": "35228a9427c16ea26afc01f605b6f78d64bb2a9f"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 46,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6953,
+                  "headRefOid": "fa0647d4cfd141045f0cc94cb288483f063bc50e"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 47,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7211,
+                  "headRefOid": "0ec12d0ca5effcd4a1b7eeba8f725e343569cb4b"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 48,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7208,
+                  "headRefOid": "ba2aea7e747a1ec579638819ba6826c51b7f823b"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 49,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6467,
+                  "headRefOid": "542880dd514576270180debf87a11d06ece94c32"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 50,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6471,
+                  "headRefOid": "8228c166a12f817c4527fa9d5ca5f12311c1f035"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 51,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6078,
+                  "headRefOid": "4bce6a490f3b31639d1e1dcd3cf9f595d01c503e"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 52,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7008,
+                  "headRefOid": "cde54f92617bfcc04143c4591a04b4c2b062e81c"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 53,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7038,
+                  "headRefOid": "6c277eda8ea69309582537d8c2cfe807472e5cc6"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 54,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6764,
+                  "headRefOid": "647154794cb5ae7a28357fe674271bce8fb3357a"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 55,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7034,
+                  "headRefOid": "56900676a6584e68d484d6f19afdfe7e6336b7ab"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 56,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6837,
+                  "headRefOid": "350915812153c1b57cc791f02ec1a2c06a7dcbbc"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 57,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 5999,
+                  "headRefOid": "867a5ba1f3f5e95759b84f0018636c74e2e3f9c3"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 58,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6677,
+                  "headRefOid": "b067f86a29b728f8923897270c70a38feff7310c"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 59,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7028,
+                  "headRefOid": "875c75dd5aac21976b01ba6228820498e2e01ae2"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 60,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6441,
+                  "headRefOid": "249eeadb49a4a076c296566abd5ad938c4843ba3"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 61,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6073,
+                  "headRefOid": "b5fb32866250a7ef32feb98b2d706c366e775401"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 62,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7021,
+                  "headRefOid": "296809d1e65c377d5228f8a3a8587c5e47b5ffee"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 63,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6946,
+                  "headRefOid": "281beea22fdcffd1bee10462536a0e3e9de9a152"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 64,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7087,
+                  "headRefOid": "f05481f28d11a89014aa3d31698c80c378b7bc99"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 65,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6989,
+                  "headRefOid": "d36abaec500892d0cd47f355e51cf9e97e718a08"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 66,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6573,
+                  "headRefOid": "e57c6ffd3f2864b0295f9404c3acd746e0a977b1"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 67,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7068,
+                  "headRefOid": "ff7d3b35c16a06458959c84128ff94e2c51ad727"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 68,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7005,
+                  "headRefOid": "2a3ec99e3694c881a652e63e7b1a8663a6b15679"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 69,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6542,
+                  "headRefOid": "68d51fbaf5a8ebaffa297183340dadb64c93c75f"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 70,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7227,
+                  "headRefOid": "7236be02ce2f86927e5cc02df1499db42e167cfe"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 71,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6662,
+                  "headRefOid": "3b68b15502afe3137077b9fb4ac440ef29a37720"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 72,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7105,
+                  "headRefOid": "7b66ac4efdd83910ec16cb65529ae22cda61f46b"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 73,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7229,
+                  "headRefOid": "dae0b48923730fc02e2efa3518ff4d979662503b"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 74,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6804,
+                  "headRefOid": "e8e5fcab273c7eb8362a92962201e54a090b0455"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 75,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6924,
+                  "headRefOid": "9567916cef57133d4d74447acb166ee2218cc374"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 76,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 5929,
+                  "headRefOid": "bde11980e738250a96a83bc33e3f15f852a711ac"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 77,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6869,
+                  "headRefOid": "d0895bc203ee8cbec6b568d82d8c7f6ac76b0d91"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 78,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7205,
+                  "headRefOid": "08baa19da1ffbc87e4a3bd32a9377d1eb5f9dcf2"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 79,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6675,
+                  "headRefOid": "ca34a2c3ae2c86bbea5ffbeb884da107c3b47dce"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 80,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7228,
+                  "headRefOid": "d5ee254647d97fc461da73101a3e526c4003c947"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 81,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6239,
+                  "headRefOid": "e2b16ec464ba0f05a1fa8b772d847f693581d37f"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 82,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6858,
+                  "headRefOid": "1659c38b64e4c6de983991e371f10ba7e3f2fa2f"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 83,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6835,
+                  "headRefOid": "19d9d60fad8e2d11bf44451431d73e2d6c9d22b8"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 84,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6813,
+                  "headRefOid": "9c284b199c7372bb9ea66e3cf3bb6f15163decf9"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 85,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6817,
+                  "headRefOid": "1bed56470f0def2294f7b232517573003bcbc8cb"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 86,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6031,
+                  "headRefOid": "b2a9c7e59757b8cb961d2761032f572851783249"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 87,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6852,
+                  "headRefOid": "8386303d754cdeee4887bc52b4906defe56b3759"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 88,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6824,
+                  "headRefOid": "936118f8dcf70d2f8a3f0895b5b6c8d22f0e6be8"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 89,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6722,
+                  "headRefOid": "57be25e60cb0baa79fedae0e0c625da053f38b79"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 90,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7064,
+                  "headRefOid": "13f4c47aaac0f2d5531cd1c5c2f473cf0625d783"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 91,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7073,
+                  "headRefOid": "f896a8d09ad51ffaaf2580cfe8c95025cc52ec88"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 92,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7074,
+                  "headRefOid": "7cb297b4afeaa37e90b95190ead7b31a88500734"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 93,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 6997,
+                  "headRefOid": "0e6c48ce66c94accdef91622bfa3928654fb513a"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 94,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7080,
+                  "headRefOid": "0277f1592769c97020b1b3d41d8943599f1f9274"
+                }
+              },
+              {
+                "headCommit": null,
+                "position": 95,
+                "state": "QUEUED",
+                "pullRequest": {
+                  "number": 7246,
+                  "headRefOid": "51a977caadb1cfd32eff0d327cc21e5e2d04894c"
                 }
               }
-            ],
-            "pageInfo": {
-              "endCursor": "OA",
-              "hasNextPage": false
-            }
+            ]
           }
-        },
-        "nameWithOwner": "cybermonklabs/legion"
+        }
+      },
+      "rateLimit": {
+        "cost": 1,
+        "remaining": 9976
       }
     }
   }

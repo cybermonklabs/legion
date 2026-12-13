@@ -18,6 +18,7 @@ import (
 // project. A trade that waits to store a token until its project answer is too old must ask again
 // and refuse if the project is now closed.
 func TestNoDevboxTokenListsAPrivateProject(t *testing.T) {
+	t.Parallel()
 	access := newFakeAccess()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key, signInKey := newKey(t), newKey(t)

@@ -1,0 +1,4 @@
+{
+  "browser": { "modelled": { "patterns": ["//scripts:modelled_test"], "runs": [] } },
+  "graph": { "graph": { "patterns": ["//scripts:modelled_test"], "runs": [] } }
+}

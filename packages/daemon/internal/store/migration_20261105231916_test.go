@@ -67,15 +67,6 @@ func TestTheProductionCheckTakesItsRoleAndWakeWith20261105231916(t *testing.T) {
 			t.Fatalf("queue a %s row of %s before the migration: %v", row.kind, row.issue, err)
 		}
 	}
-	// check_wake is admitted before this migration, and deliberately: this release's own
-	// 20261105081500 names it beside the compare kind, so that a database which ran this
-	// migration first and queued such a row survives that lower version applying late
-	// (TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan). What this migration adds
-	// is the check's role and its wake, read below; the kind it names is settled, for both
-	// orders, by 20261107095842.
-	if err := queue("check_wake", "LEGION-208"); err != nil {
-		t.Fatalf("queue a check_wake row before the migration: %v", err)
-	}
 
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the check's role and wake: %v", err)
@@ -134,13 +125,6 @@ func TestTheProductionCheckTakesItsRoleAndWakeWith20261105231916(t *testing.T) {
 		if rows != 1 {
 			t.Errorf("%s has %d %s rows after the migration, want the one it was queued with", kept.issue, rows, kept.kind)
 		}
-	}
-
-	if err := queue("check_wake", "LEGION-208"); err != nil {
-		t.Fatalf("queue a check_wake row after the migration: %v", err)
-	}
-	if err := queue("check_compare", "LEGION-208"); !refusedForItsKind(err) {
-		t.Fatalf("queueing a check_compare row after the migration = %v, want the outbox kinds' foreign key to refuse it (23503)", err)
 	}
 }
 

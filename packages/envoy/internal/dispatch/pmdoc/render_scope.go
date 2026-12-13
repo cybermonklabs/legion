@@ -79,7 +79,7 @@ func (r *renderer) definitionOpensOnALaterLine() bool {
 		return false
 	}
 	item := frame.node
-	return item.Type == "list_item" && item.Attrs["spread"] == true && !spreadByItsOwnLines(item, false, false)
+	return item.Type == "list_item" && listSpread(item).Value() && !spreadByItsOwnLines(item, false, false)
 }
 
 // itemBelowQuotes is the list item the blocks being written stand in with no quote between, or
@@ -101,7 +101,7 @@ func (r *renderer) itemBelowQuotes() *Node {
 
 func (r *renderer) inTightItemBelowQuotes() bool {
 	item := r.itemBelowQuotes()
-	return item != nil && item.Attrs["spread"] != true
+	return item != nil && !listSpread(item).Value()
 }
 
 // emptyCodeWrittenBare reports whether an empty code block is written as its fences alone, with no
@@ -125,7 +125,7 @@ func (r *renderer) emptyCodeWrittenBare() bool {
 			if !typed {
 				continue
 			}
-			if r.bareEmptyCode || r.scopes[index].node.Attrs["spread"] != true || !r.scopes[index].listReadsLoose {
+			if r.bareEmptyCode || !listSpread(r.scopes[index].node).Value() || !r.scopes[index].listReadsLoose {
 				return true
 			}
 			r.wroteBlankEmptyCode = true

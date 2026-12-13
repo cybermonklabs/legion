@@ -59,6 +59,7 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 	backIntoPlanning := func(t *testing.T) *pgxpool.Pool {
 		t.Helper()
 		pool := seedConflictIssue(t, phase.Implementing, "in_progress", settledGreen("lint"))
+		startsConflictImplementer(t, pool)
 		confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 		applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleImplementer,
 			To: phase.Planning, Reason: "the plan misses a case"})
@@ -143,6 +144,36 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 	}
 }
 
+// A withdrawal still queued when its parent moves into awaiting_children ends undelivered, as
+// every queued row of a waiting parent's does (awaitChildren, withdrawalLeft): no merge forward
+// stands in awaiting_children, which is on no task's line, and a delivery would wake a role of the
+// waiting parent. In `implementer acceptance:owner` the implementer's ask made in
+// implementing is withdrawn on the move into accepting, where the record keeps the withdrawn ask
+// and the row is delivered; the admission pass's stop for an open child then drops the ask. A rule
+// that delivers a withdrawal of an ask the record no longer holds wherever its role works no step
+// the issue stands at delivers it, since no role works awaiting_children.
+func TestAWithdrawalOfAWaitingParentEndsUndelivered(t *testing.T) {
+	t.Parallel()
+	pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), "implementer", "acceptance:owner")
+	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	completesImplementingAt(t, pool)
+	if got := toldWho(mergeForwardMessages(t, pool)); !slices.Contains(got, "implementer withdrawn") {
+		t.Fatalf("the merge-forward messages are %v, want the implementer's withdrawal on the move into accepting", got)
+	}
+	deployment := readsAfter(0).cfg.Deployment
+	if left := queuedWithdrawalLeft(t, pool, deployment, "LEGION-208", claim.RoleImplementer); left != "" {
+		t.Fatalf("the implementer's withdrawal in accepting ends undelivered (%s), want it delivered", left)
+	}
+
+	stopsForChild(t, pool)
+	if got := issuePhase(t, pool); got != phase.AwaitingChildren {
+		t.Fatalf("after the stop the issue is in %s, want awaiting_children", got)
+	}
+	if left := queuedWithdrawalLeft(t, pool, deployment, "LEGION-208", claim.RoleImplementer); left == "" {
+		t.Errorf("the implementer's withdrawal is delivered to the waiting parent, want it ended undelivered")
+	}
+}
+
 // unwithdrawn is pool with the withdrawal mark taken off the record's ask, the one field that
 // stands between that ask and an open one nobody was told to leave.
 func unwithdrawn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
@@ -155,18 +186,90 @@ func unwithdrawn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 	return pool
 }
 
+// One agent whose phase a wait on children ends, and of whose claim the dropped merge forward was
+// asked in another role, is told to finish that merge and push it, and is not told to write
+// nothing while that role merges. In the plan `implementer:a tester:a`
+// key a's agent, `…-implementer`, ran the implementer's step and runs the tester's, so the ask of
+// the implementer made in testing, by a daemon before this one (legacyRoundAsk: no conflict asks a
+// merge in the tester's round now, classify.ConflictDefersForRound), is that agent's. The
+// admission pass's stop for an open child ends the tester's phase: its phase-ended message, whose
+// row names that agent's claim (record.PhaseEnded.Claim), names no dropped merge forward, so it
+// tells the agent to commit and push what it has, and the role message of the dropped merge
+// forward reaches the same claim, so the agent finishes the merge it began and pushes it. The
+// control is the plan `implementer tester`: the implementer's claim gets the role message, and the
+// tester's claim gets the phase-ended message that names the dropped merge forward, which tells
+// it to write and push nothing more while the implementer may be merging, in a row that names no
+// claim and reaches the tester's own (record.ClaimOrOwn).
+func TestAKeyedAgentWhosePhaseAWaitOnChildrenEndsIsToldToFinishTheMergeItOwes(t *testing.T) {
+	t.Parallel()
+	dropped := record.DroppedMergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer}
+	implementer := seededClaim(t, claim.RoleImplementer)
+	for _, tc := range []struct {
+		name   string
+		steps  []string
+		tester claim.Token
+		// row is the claim the tester's phase-ended row names: key a's, and none for the tester's own.
+		row claim.Token
+		// named is the dropped merge forward the tester's phase-ended message names.
+		named *record.DroppedMergeForward
+	}{
+		{name: "key a's agent on the implementer's and the tester's steps", steps: []string{"implementer:a", "tester:a"}, tester: implementer,
+			row: implementer},
+		{name: "control: the tester on a step of no key", steps: []string{"implementer", "tester"}, tester: seededClaim(t, claim.RoleTester), named: &dropped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := plannedConflictIssue(t, phase.Testing, settledGreen("lint"), tc.steps...)
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, StepTask: "a", StepPlace: 1, Entry: 1})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tc.tester, StepTask: "a", StepPlace: 2, Entry: 1})
+			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+			legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictCheckNotGreen)
+			if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Head != conflictHead || mf.Asked() != claim.RoleImplementer {
+				t.Fatalf("the record's merge forward = %+v, want the implementer's open ask of %s", mf, conflictHead)
+			}
+			messages := len(childrenRoleMessageRecords(t, pool))
+			ends := len(cwPhaseEnded(t, pool, "LEGION-208"))
+
+			stopsForChild(t, pool)
+
+			told := childrenRoleMessageRecords(t, pool)[messages:]
+			if want := []record.RoleMessage{{Role: string(implementer), Body: dropped.RoleMessageBody("LEGION-208")}}; !reflect.DeepEqual(told, want) {
+				t.Errorf("the role messages the stop sent are %+v, want %+v: the claim the merge forward was asked of told of its drop", told, want)
+			}
+			ended := cwPhaseEnded(t, pool, "LEGION-208")[ends:]
+			if len(ended) != 1 || ended[0].Role != claim.RoleTester || ended[0].Claim != tc.row || !reflect.DeepEqual(ended[0].MergeForward, tc.named) {
+				t.Fatalf("the phase-ended messages the stop sent are %+v, want one to the tester in a row naming the claim %q and the dropped merge forward %+v",
+					ended, tc.row, tc.named)
+			}
+			if reached := claimReached(t, ended[0].Role, ended[0].Claim); reached != tc.tester {
+				t.Errorf("the phase-ended message reaches %q, want %s, the claim of the agent on the tester's step", reached, tc.tester)
+			}
+		})
+	}
+}
+
 // childrenRoleMessages is the body of every role message queued for LEGION-208, oldest first.
 func childrenRoleMessages(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	var bodies []string
+	for _, message := range childrenRoleMessageRecords(t, pool) {
+		bodies = append(bodies, message.Body)
+	}
+	return bodies
+}
+
+// childrenRoleMessageRecords is every role message queued for LEGION-208, decoded, oldest first.
+func childrenRoleMessageRecords(t *testing.T, pool *pgxpool.Pool) []record.RoleMessage {
+	t.Helper()
+	var messages []record.RoleMessage
 	for _, row := range issueOutboxOf(t, pool, "LEGION-208", string(record.OutboxKindRoleMessage)) {
 		var message record.RoleMessage
 		if err := json.Unmarshal(row.payload, &message); err != nil {
 			t.Fatalf("decode role-message row %d: %v", row.id, err)
 		}
-		bodies = append(bodies, message.Body)
+		messages = append(messages, message)
 	}
-	return bodies
+	return messages
 }
 
 // stopsForChild is the admission pass's stop of LEGION-208 for its open Dispatch child LEGION-209

@@ -75,6 +75,34 @@ func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 	}
 }
 
+// A step of a role the deployment defines runs as the phase step, whatever its type: the walk of
+// the stored steps `implementer checker linter`, whose checker does review work and whose linter
+// does work of a type of the deployment's own, is the implementer's phase, step two times, then
+// Legion's own retro and merge. The line is read from each step's role, never from its type.
+func TestAWalkOfDeploymentStepsRunsThemAsStep(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	root := stepRoot(t, pool, phase.Implementing)
+	v := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), GivenAt: stepClock}
+	task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
+	steps := []record.PlanStep{
+		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: "checker", Type: "review"},
+		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 3, Role: "linter", Type: "security"},
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+	})
+
+	w := walkOf(t, pool, engine, root.Key)
+	want := []phase.Phase{phase.Implementing, phase.Step, phase.Step, phase.Retro, phase.Merging}
+	if !w.Stored || !slices.Equal(w.Line, want) || len(w.Steps) != 3 {
+		t.Fatalf("the walk of %s with the steps implementer checker linter = %+v, want the line %v", root.Key, w, want)
+	}
+}
+
 // taskStands says why key's task does not stand at place in state with issues.phase the phase
 // that place derives, nil when it does. The phase and the task's row are read in one select, so
 // the two are the store's at one moment; want is the phase the move should have reached, which
@@ -108,14 +136,15 @@ func leaveAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, status strin
 		if err != nil {
 			return err
 		}
-		return engine.leave(ctx, tx, *issue, status)
+		return engine.leave(ctx, tx, *issue, status, "a test")
 	})
 
 }
 
 // The task's place and issues.phase move in one write: after each move of an issue with plan rows,
 // the phase the store holds is the one the task's place derives. A root and a
-// child with the plan `implementer reviewer` each walk it from admitted to their merge, and then
+// child with the plan `implementer reviewer` each walk it from admitted to their merge, which the
+// review's approval, the pass of the last step, moves them into with the retro beside it, and then
 // leave as done: the root through its linger (beginLinger), the child through its own write
 // (leave). A root and a child parked at backlog in the middle of their first step leave before
 // their task is done: the task is left at that step, and the phase it derives is done, the phase of
@@ -130,8 +159,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 	}{
 		{TriggerGateOpened, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, phase.Implementing},
 		{TriggerImplementationReady, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, phase.Reviewing},
-		{TriggerReviewApproved, record.TaskPlace{Kind: record.PlaceRetro}, phase.Retro},
-		{TriggerRetroCompleted, record.TaskPlace{Kind: record.PlaceMerge}, phase.Merging},
+		{TriggerReviewApproved, record.TaskPlace{Kind: record.PlaceMerge}, phase.Merging},
 	}
 	merge := record.TaskPlace{Kind: record.PlaceMerge}
 	walkToMerge := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
@@ -258,7 +286,8 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return engine.closeMerged(ctx, tx, s, pr)
+			_, err = engine.closeMerged(ctx, tx, s, pr, pr)
+			return err
 		})
 
 		if err := taskStands(t, pool, engine, issue.Key, merge, record.TaskDone, phase.Verifying); err != nil {
@@ -332,7 +361,8 @@ func TestABackwardMoveReachesOnlyThePhasesOfTheTasksLine(t *testing.T) {
 // A task in another order than today's goes back to a step before it by its own order: with the
 // steps `implementer reviewer tester`, the tester runs after the review, and its move back to
 // reviewing puts the task at the review's step, from which the approval moves it on to the test
-// again and the test's pass to Legion's own retro. Each place moves with issues.phase in one write.
+// again and the test's pass to Legion's own merge, with the retro beside it. Each place moves with
+// issues.phase in one write.
 // The twin: an issue with no plan rows walks today's line, where testing comes before reviewing,
 // so the tester's same move back to reviewing is refused there and moves nothing.
 func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
@@ -366,7 +396,7 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 3}, phase.Testing)
 	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-	stands(record.TaskPlace{Kind: record.PlaceRetro}, phase.Retro)
+	stands(record.TaskPlace{Kind: record.PlaceMerge}, phase.Merging)
 
 	// The twin: an issue with no plan rows, in testing, is refused the same move.
 	todays := migratedPool(t)

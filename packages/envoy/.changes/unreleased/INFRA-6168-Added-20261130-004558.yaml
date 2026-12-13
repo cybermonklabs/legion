@@ -32,10 +32,129 @@ body: |-
   answers, graph reads, event feeds and the live socket: each reads as for an issue that does
   not exist, and the listing's `parent=` filter answers such a parent as a key no issue holds. A
   write that sends `parent` null on an issue whose parent its writer does not see keeps that
-  parent.
+  parent. The stored event of an issue's create, update or close records the issue as the owner
+  reads it, whoever wrote it, so a writer who does not see its parent, a blocker or the issue its
+  priority comes from still records them; each reader's event feed names only what it sees.
   An issue's collaborators, on both API versions, list no session the reader may not see: such a
   session has no row, no title and no Legion entry, and no other session's entry names it as the
   session that took its role.
+  A comment thread's followers, on both API versions, list no session the reader may not see,
+  whichever way the session follows the thread.
+  Bus copies use the API's issue-reference mask. A session copy names only issues that session
+  sees. Topic copies keep the event's own project and public projects. Kept-role copies also
+  respect each listed limited member. Topic and kept-role payloads list shortened or omitted
+  fields in optional `withheld`, which a kept copy retains at handover. Stored events stay whole.
+  Event feeds, live frames and every bus copy give `advances` as the reader's issue read does: a
+  reader who is not open reads none, and an open reader keeps an inherited entry only where its
+  visible chain reached a live priority at the event's own time, under its present sight. Shortened
+  shared copies list `advances` in `withheld`.
+  A session the reader does not see reads as a session id that does not exist in every API
+  answer, event feed and live frame, and in the frames Dispatch sends a session itself: a stored
+  actor of such a session reads as its kind and id alone, with no origin (title, host, machine,
+  directory, tmux, pane), owner, service, project, act or proven mark, and an act that names one
+  names its session alone. The object, event or claim stays readable, and every other field
+  stays. An issue's role-holder reads and every `issue.role_holders_changed` event leave such a
+  session out of each holder list, while the stored set and the role-holder writes stay whole. A
+  claim refusal names such a holder by its id alone. Both API versions keep a hidden session's
+  persisted subscriber interest, without registry or heartbeat-cache enrichment. Its `last_seen`
+  falls back to the interest's `updated_at`, not a heartbeat, before sorting. Its title is empty,
+  `live` is false and `state` is absent. Its topics, removability and `via` stay unchanged.
+  A keyed write keeps the unreduced answer
+  within its 1 MiB limit and sends a reduced copy; above that limit it sends the reduced bytes
+  and keeps only the status. A replay reduces its answer for its own reader without changing
+  the key's row. A restricted reader's reference-target answers go out under a tag of their reduced
+  bytes, and an issue's references hash their reduced answer, so a held tag stops matching once
+  the reader's sight of a session the answer names changes. While no project is private and no
+  member is limited, every answer, tag and `304` is as before.
+  Every outbox copy applies the same session-actor, act and role-holder reductions through its
+  existing delivery reader, including role forwards, kept lanes, handover, held fallbacks and
+  expiry retries. Shared copies name reduced payload fields beside those fields in
+  `payload.withheld`; an event-level `withheld` names only `actor`. Actor reductions on new
+  known-session copies add neither list, and handover preserves earlier markers. The opaque actor
+  id in `SourceSession`, every other envelope member and every stored event remain unchanged.
+  Each API delivery try reads the paired private-project and limited-member facts in its existing
+  claim statement through a read-only owner-run function with a pinned search_path, and passes
+  them only to that try's frame reader. Retries and unknown-session queued copies read fresh
+  pairs. A failed fact read sends nothing and takes the existing sight-read retry. With no
+  private project and no limited member, masking adds no statement, including for a
+  session-authored issue mention or direct message; stored events, attempts and frame bytes stay
+  as before.
+  A message or mention for a role that no live session holds is not published to the role's kept
+  lane while its project (its issue's or document's, or for a message on no issue the project
+  whose text it carries) requires private transport because it is closing or private: a role
+  publish cannot select that transport. For a post of a project, private visibility or a person's
+  limited membership can also cause a session-sight refusal, so Dispatch withholds the publish
+  in either case, or when either check's read fails. The attempt stays pending, and the delivery
+  sweep sends it to the session that holds the role within the hour, judged by that session's
+  sight, else it fails with the no-holder answer. A post with no project is published as before;
+  a post of a project is published when its project needs no private transport and no session's
+  sight could refuse it. A role-publish `message.delivery` receipt stores the reached session's
+  title independently of the writer's sight; each reader's copy still hides a session it cannot
+  see.
+  When a session creates a lens, risk, constraint or finding, or converts a pre-mortem, the write
+  records who made it even while another project is private: the session's node, the person node
+  of the owner a credential proved for that session where there is one, each new node's
+  `authored_by` and the session's `alias_of` that owner. These attribution rows use the existing
+  owner-write path. The new nodes, their content and their other relations stay under the
+  caller's request role.
+  Reads at a past time find a document's retirement events through owner-run lookups keyed by
+  the document and retirement rows the viewer can read. They keep the role before the first
+  retirement, null roles after it, and each cut's retirement time and version mark across rollback
+  edits and repeated retirements. The first-retirement lookup keeps the bounded owner-index read
+  for both issue-owned and project-owned documents. The blocked-by candidate lookup gives its
+  JSON containment parameter an explicit text type, so its body plans independently too.
+  Pre-mortem conversion creates the destination lens before it appends the document-to-lens
+  `moved_to` relation.
+  While any project is private, a person's new Going question of a missing project and one of a
+  hidden project both answer `404 NOT_FOUND`. A run of a missing project recorded while all
+  projects were public becomes unreadable after a private turn: its stream and a write under its
+  `Dispatch-Going-Run` header both answer `404 GOING_REQUEST_NOT_FOUND`, as for a run nobody
+  recorded. Before each emitted frame, including an ending, the answerer resolves the original
+  caller's viewer again on the system pool and stores the frame under that viewer on the request
+  pool. A refused frame stores nothing. Empty-project runs remain author-only, and all-public
+  answers, including creation of a question of a missing key, stay as before.
+  Block-index marking rule 2 versions the comment row-name update's fenced UUID-key input.
+  Rule 1's digest remains recorded, and each rule keeps its own cursors, horizons and marks.
+  Private-project bucket reads now log their start before reading the stream or subscribing, and
+  their completion after applying the copy, with matching generation and stream-read identities.
+  The completion count survives watcher replacement.
+  Rewrite and Define side questions now enforce the source project's recipient admission and
+  current public/private transport even without an issue key. Rewrite keeps its conversation-only
+  message's source privately through replies and every retry; Define still stores no message or
+  event. Stored messages, their blocks, graph nodes, references and message events retain both
+  conversation-party restrictions and source-project visibility, including at a past time.
+  Definition replies and exact keyed repeats require the caller to see the source still.
+  Ordinary direct messages and all-public wire shapes stay unchanged.
+  The new rewrite, definition, recorded-word and marked-event tables have source-bound row
+  security. Writing audit, cursor and merge-group cancellation bookkeeping stay owner-only.
+  Rewrite-request actors and marked status-write answers use the existing hidden-session masks.
+  A Definition deleted after a reply's preflight keeps the existing `NOT_FOUND` answer, while a
+  Definition whose source becomes hidden answers as an unknown message and stores no answer.
+  Meaning search at a cut reads each issue's primary document by its issue key under the request
+  role.
+  Once the embeddings project-label fill is complete, a project-scoped meaning search at a cut
+  uses the window's project label for issue-owned comments. It does not read each issue again for
+  the same project filter. Status filters still read the issue at the cut, and document-owned
+  comments keep their owner test at the cut.
+  Joined document edits, table-anchor validation and anchor refresh find asks and comments through
+  read-only owner lookups, then read their original rows by primary key under the caller's row
+  security. Open approval reads use the existing indexed candidate lookup and merge queued
+  restores before their keyed row reads, preserving the newest visible matching request.
+  A write answer's `write_recipients`, fresh or replayed, omits each person, session and
+  addressed role its viewer cannot see, as a recipient, a role's holder or an attempt's target.
+  It also keeps only the event ids its viewer may read, and leaves out a recipient that only
+  events its viewer may not read reached; a recipient that stays named carries no attempt or other
+  field such an event supplied. An omitted recipient makes the audience unknown, never a known
+  smaller audience; an omitted event id, or an omitted attempt of a named recipient, does not. A
+  receiver whose sight rests on an expired listener record also makes the audience unknown, and
+  the answer leaves it out. The audience is selected from the complete routing record, as
+  publication selects it, including recorded attempts and Inbox people, and only then reduced for
+  the viewer: the idempotency key keeps the unreduced record, and each replay reduces it for its
+  own reader. While no project is private and no member is limited, it is as before.
+  Migration sets use the standard runner guardrails and CI's Squawk checks, with no pre-deploy
+  migration census or SQL companions. The migrated-catalog check holds request-role table and
+  sequence privileges to their row-security classes, and function EXECUTE to the reviewed
+  inventories, including PUBLIC's calls and the default grants on later tables and sequences.
 time: 2026-11-30T00:45:58Z
 custom:
   Issue: INFRA-6168

@@ -116,7 +116,7 @@ function commandMenu(page: Page): Locator {
 async function openComposer(page: Page): Promise<Locator> {
   await page.goto(`/agents/${COMPLETION_ID}/live`);
   const input = composer(page);
-  await expect(input).toHaveAttribute("placeholder", /\/ for commands/);
+  await expect(input).toHaveAccessibleName(/\/ for commands/);
   await input.click();
   return input;
 }

@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "steprecord",
+    srcs = ["steprecord.go"],
+    importpath = "github.com/sjawhar/envoy/steprecord",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/contracts"],
+)
+
+go_test(
+    name = "steprecord_test",
+    srcs = ["steprecord_test.go"],
+    embed = [":steprecord"],
+)

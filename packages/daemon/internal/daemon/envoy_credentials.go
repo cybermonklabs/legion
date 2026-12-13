@@ -53,9 +53,15 @@ func (p *plan) envoyCredential(cfg config.Config, log *slog.Logger) notify.Crede
 	}
 }
 
-// envoyPublisher is shared by all three publisher constructions; DELETE retains StopsAs's own
-// platform token in every state, including its legacy shared fallback only when no file is named.
+func (p *plan) envoyListenerCredential(cfg config.Config, log *slog.Logger) listenerCredential {
+	credential := p.listener
+	if p.secrets != nil {
+		credential.bearer = p.secrets["ENVOY_TOKEN"]
+	}
+	credential.credential = p.envoyCredential(cfg, log)
+	return credential
+}
+
 func (p *plan) envoyPublisher(cfg config.Config, log *slog.Logger) *notify.HTTPPublisher {
-	return notify.New(cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"]).
-		AuthenticatesWith(p.envoyCredential(cfg, log)).StopsAs(cfg.EnvoyDaemonTokenFile)
+	return p.envoyListenerCredential(cfg, log).publisher(cfg.EnvoyURL).StopsAs(cfg.EnvoyDaemonTokenFile)
 }

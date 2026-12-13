@@ -18,7 +18,7 @@ func TestTokenJSONTracksMarksButNotIdentityOrServerState(t *testing.T) {
 	}
 
 	identityOnly := cloneNode(base)
-	identityOnly.Children[0].Attrs[BlockIDAttr] = "moved-decision"
+	identityOnly.Children[0].Attrs.BlockID = Some("moved-decision")
 	identityToken, err := identityOnly.TokenJSON()
 	if err != nil {
 		t.Fatalf("token identity: %v", err)
@@ -28,7 +28,7 @@ func TestTokenJSONTracksMarksButNotIdentityOrServerState(t *testing.T) {
 	}
 
 	serverState := cloneNode(base)
-	serverState.Children[0].Attrs["state"] = "answered"
+	serverState.Children[0].Attrs.Block["state"] = "answered"
 	serverToken, err := serverState.TokenJSON()
 	if err != nil {
 		t.Fatalf("token server state: %v", err)
@@ -39,7 +39,7 @@ func TestTokenJSONTracksMarksButNotIdentityOrServerState(t *testing.T) {
 
 	marked := cloneNode(base)
 	text := marked.Children[0].Children[0].Children[0]
-	text.Marks = []Mark{{Type: "proofComment", Attrs: Attrs{"id": "comment-1", "by": "user:alice"}}}
+	text.Marks = []Mark{{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("comment-1"), By: Some("user:alice")}}}}
 	markedToken, err := marked.TokenJSON()
 	if err != nil {
 		t.Fatalf("token marked: %v", err)
@@ -73,8 +73,8 @@ func TestTokenJSONIsWhatEncodingJSONMakesOfTheRepresentation(t *testing.T) {
 		return true
 	})
 	text.Marks = append(text.Marks,
-		Mark{Type: "proofComment", Attrs: Attrs{"id": "comment-2", "by": "user:bob", "at": int64(7)}},
-		Mark{Type: "proofComment", Attrs: Attrs{"id": "comment-1", "by": "user:alice", "weight": 1.5, "tags": []string{"a", "<b>"}}},
+		Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("comment-2"), By: Some("user:bob")}, carried: carriedAttrs{"at": int64(7)}}},
+		Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("comment-1"), By: Some("user:alice")}, carried: carriedAttrs{"weight": 1.5, "tags": []string{"a", "<b>"}}}},
 	)
 	for name, tree := range map[string]*Node{"a parsed document": parsed, "a document with marks": marked} {
 		got, err := tree.TokenJSON()
@@ -93,17 +93,18 @@ func TestTokenJSONIsWhatEncodingJSONMakesOfTheRepresentation(t *testing.T) {
 
 type tokenRepresentationNode struct {
 	Type    string                     `json:"type"`
-	Attrs   Attrs                      `json:"attrs,omitempty"`
+	Attrs   map[string]any             `json:"attrs,omitempty"`
 	Content []*tokenRepresentationNode `json:"content,omitempty"`
 	Text    string                     `json:"text,omitempty"`
 	Marks   []tokenMark                `json:"marks,omitempty"`
 }
 
 // tokenRepresentation is the representation TokenJSON encodes, built whole.
+// Non-finite numbers become null after canonicalization, so their keys stay present.
 func tokenRepresentation(n *Node) *tokenRepresentationNode {
-	out := &tokenRepresentationNode{Type: n.Type, Attrs: tokenAttrs(n.Type, n.Attrs), Text: n.Text}
+	out := &tokenRepresentationNode{Type: n.Type, Attrs: jsonSafeAttrs(tokenAttrs(n.Type, n.Attrs)), Text: n.Text}
 	for _, mark := range n.Marks {
-		out.Marks = append(out.Marks, tokenMark{Type: mark.Type, Attrs: canonicalAttrs(mark.Attrs)})
+		out.Marks = append(out.Marks, tokenMark{Type: mark.Type, Attrs: canonicalAttrs(mark.Attrs.asMap(mark.Type, false))})
 	}
 	sort.Slice(out.Marks, func(left, right int) bool {
 		leftJSON, _ := json.Marshal(out.Marks[left])

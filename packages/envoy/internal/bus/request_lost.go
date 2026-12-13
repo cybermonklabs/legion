@@ -11,21 +11,22 @@ import (
 
 // ErrRequestLostWithConnection ends a request whose connection was lost before its answer came:
 // the connection the request went out on was replaced by another the client dialled, was closed,
-// or reconnected in place (connWatch.lostRequest). The server drops a request with the
-// connection it came on, and nats.go fails none that is waiting for its answer when its
-// connection drops: it fails the pending flushes (processOpErr) but leaves its request map and
-// every sync subscription waiting, so such a request would otherwise wait out its whole deadline
-// for an answer nothing will send.
+// or reconnected in place (connWatch.lostRequest). The caller can no longer tell whether that
+// answer will come. The server does not drop the request with the connection it came on: it holds
+// that connection's subscriptions, and with them the route of a reply and a waiting pull request,
+// until it reads the connection's close, so an answer it sends meanwhile can go into a socket
+// nobody reads. And nats.go fails none that is waiting for its answer when its connection drops:
+// it fails the pending flushes (processOpErr) but leaves its request map and every sync
+// subscription waiting, so such a request would otherwise wait out its whole deadline for an
+// answer that may never come.
 //
 // It is no answer of the server's. The request may have reached the server and been acted on
 // before its answer was lost, so a caller that judges whether a call changed anything counts it
 // as unanswered, and a caller that retries sends it again on the connection that came back, at
 // once rather than after a backoff: the failure says nothing about the request itself.
-// Client.requestConfirmed returns it (every session consumer call, the stream read behind them
-// and the stored-message reads), and so do Client.RequestCore (the send route's connection probe),
-// a KV call BoundedOn waits for, a call BoundedOnConnection waits for (roles.Buckets' reads) and a
-// JetStream request RequestOnConnection makes (the STREAM.INFO of Client.TakeoverRecords and
-// Client.HandoverSuccessors).
+// Client.requestConfirmed returns it, and so do Client.RequestCore (the send route's connection
+// probe), a KV call BoundedOn waits for, a call BoundedOnConnection waits for (roles.Buckets'
+// reads) and a JetStream request RequestOnConnection or RequestOnConnectionWithoutWait makes.
 //
 // A close, and so the replacement that follows one, is the exception. nats.go then fails each
 // request in its request map and wakes each sync subscription itself, with
@@ -103,14 +104,18 @@ func (w *connWatch) lost() bool {
 	}
 }
 
-// lostRequest reports whether the watched request is lost: the connection it went out on can no
-// longer answer it, because the server drops the request when that connection is replaced by
-// another the client dialled, when it is closed, and when it reconnects in place, which leaves
-// the connection the same one and moves its reconnect count. A disconnect alone ends no request:
-// it ends at the reconnect that follows, which is the first moment the caller can send it again,
-// and by then the server has dropped the old connection's request. A pull ended at the disconnect
-// could have its caller publish or pull while the server still held that request, and a message
-// the server delivered to it would wait out the consumer's ack wait.
+// lostRequest reports whether the watched request is lost: the connection it went out on was
+// replaced by another the client dialled, was closed, or reconnected in place, which leaves the
+// connection the same one and moves its reconnect count. The server holds the old connection's
+// subscriptions, and with them the route of a reply and a waiting pull request, until it reads
+// that connection's close, so the caller cannot tell whether an answer will reach it. A
+// disconnect alone ends no request: it ends at the reconnect that follows, which is the first
+// moment the caller can send it again. A pull ended at the disconnect could have its caller
+// publish or pull while the server still held that request on the connection that was only down,
+// and a message the server delivered to it would wait out the consumer's ack wait; the server can
+// still hold it after the reconnect, through the old connection's subscription, which is why the
+// relay's restart after such a pull does not keep a consumer the server holds a waiting request
+// for (SessionConsumers.RestartAtFloorDroppingRequests).
 func (w *connWatch) lostRequest() bool {
 	return w.client.Connection() != w.conn || w.conn.IsClosed() || w.conn.Stats().Reconnects != w.reconnects
 }
@@ -156,4 +161,15 @@ func (c *Client) watchWentOnForTest() {
 // watched was lost with its connection.
 func lostWithConnection(ctx context.Context) bool {
 	return errors.Is(context.Cause(ctx), ErrRequestLostWithConnection)
+}
+
+// sentNothingWhileDown reports whether err, a request's answer while ctx runs, is a send nats.go
+// refused because the request's connection was down as the request was about to go out: nats.go
+// refuses every send while it reconnects a connection (nats.ErrReconnectBufExceeded, the client
+// keeping no reconnect buffer, and nats.ErrConnectionReconnecting). The server holds nothing of
+// such a request, so requestConfirmed, RequestCore and RequestOnConnection answer it as a request
+// made while the connection is down: they wait for the connection within ctx and send it once it
+// is back.
+func sentNothingWhileDown(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && (errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting))
 }
