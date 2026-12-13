@@ -61,12 +61,18 @@ async function expectBackgroundColor(locator: Locator, swatch: Swatch): Promise<
   expect(normalizeComputedColor(actual)).toBe(expectedRgb(swatch));
 }
 
-/** Polls, since a link or button eases its `color` over 150ms (styles.css) after a scheme switch. */
+/** Polls, since a link or button eases its `color` over 150ms (styles.css) after a scheme switch.
+ *  A body draws its links again once the page's Markdown engine loads after the first paint
+ *  (`useLoadedMarkdownEngine`), so the element the locator resolved can be gone from the page
+ *  when it is read: that read answers nothing and the poll reads again. */
 async function expectTextColor(locator: Locator, swatch: Swatch): Promise<void> {
   await expect
-    .poll(async () =>
-      normalizeComputedColor(await locator.first().evaluate((el) => getComputedStyle(el).color))
-    )
+    .poll(async () => {
+      const color = await locator
+        .first()
+        .evaluate((el) => (el.isConnected ? getComputedStyle(el).color : undefined));
+      return color === undefined ? color : normalizeComputedColor(color);
+    })
     .toBe(expectedRgb(swatch));
 }
 

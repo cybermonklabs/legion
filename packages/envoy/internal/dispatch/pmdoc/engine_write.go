@@ -29,9 +29,11 @@ type engineRendered struct {
 
 // engineWriting says what a writing is for: a whole document (Render and its variants), or a
 // window of a document's top-level blocks that Splice writes. A document holding only an empty
-// paragraph is written as nothing and lists no block, which holds for a whole document alone.
+// paragraph is written as nothing and lists no block, which holds for a whole document alone. A
+// positive ceiling holds the serializer's writing to that many UTF-16 units (engineWriteWithin).
 type engineWriting struct {
 	validate, layout, window bool
+	ceiling                  int
 }
 
 // renderViaEngine writes doc through the editor's serializer. Go keeps the steps on the tree that
@@ -73,7 +75,12 @@ func renderViaEngine(doc *Node, cells int, writing engineWriting) (rendered *eng
 	if expanded != nil {
 		written = &Node{Type: written.Type, Attrs: written.Attrs, Children: expanded}
 	}
-	result, err := engineWrite(written)
+	var result mdengine.WriteResult
+	if writing.ceiling > 0 {
+		result, err = engineWriteWithin(written, writing.ceiling)
+	} else {
+		result, err = engineWrite(written)
+	}
 	if err != nil {
 		var thrown *mdengine.ScriptError
 		if errors.As(err, &thrown) && missingTypedBlockID.MatchString(thrown.Message) {

@@ -165,6 +165,33 @@ func TestAReadAllowedFewerElementsThanTheSharedReadGetsItsOwnRefusal(t *testing.
 	}
 }
 
+// TestAReadWithLessGuardHeadroomThanTheSharedReadGetsItsOwnStop: a read allowed as many elements
+// as the kept read but whose write's earlier parses left its parse guard almost no nodes is read
+// again, and stopped as it is with no shared reads.
+func TestAReadWithLessGuardHeadroomThanTheSharedReadGetsItsOwnStop(t *testing.T) {
+	late := func() *WriteBudget {
+		budget := NewWriteBudget()
+		budget.elements.nodes = 2*budget.elements.limit - 2
+		return budget
+	}
+	var sharedErr, aloneErr error
+	reads := engineReadsWith(t, freshSharedReads(), func() {
+		if _, err := readMarkdown(sharedReadsText, readOptions{frontmatter: true, budget: NewWriteBudget(), at: fromStart}); err != nil {
+			t.Fatalf("read with a whole write's budget: %v", err)
+		}
+		_, sharedErr = readMarkdown(sharedReadsText, readOptions{frontmatter: true, budget: late(), at: fromStart})
+	})
+	engineReadsWith(t, noSharedReads(), func() {
+		_, aloneErr = readMarkdown(sharedReadsText, readOptions{frontmatter: true, budget: late(), at: fromStart})
+	})
+	if !errors.Is(aloneErr, ErrTooManyElements) {
+		t.Fatalf("read alone with 2 nodes of guard headroom answered %v, want the guard's stop", aloneErr)
+	}
+	if reads != 2 || sharedErr == nil || sharedErr.Error() != aloneErr.Error() {
+		t.Errorf("made %d engine reads and answered %v, want 2 and the stop read alone: %v", reads, sharedErr, aloneErr)
+	}
+}
+
 // TestARefusedReadIsNotKept: a rendering the strict reader refuses is read again each time, and
 // refused alike each time.
 func TestARefusedReadIsNotKept(t *testing.T) {

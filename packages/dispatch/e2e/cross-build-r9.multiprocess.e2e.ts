@@ -4,6 +4,8 @@ import { runR9MemberMatrix } from "./cross-build-r9";
 import { dispatchProcesses } from "./harness-processes";
 import { test } from "./test";
 
+test.use({ trace: "off" });
+
 for (const pageProcess of dispatchProcesses) {
   for (const server of dispatchProcesses) {
     // SLOW(>=2s): every original member is saved and reloaded on both editing surfaces.

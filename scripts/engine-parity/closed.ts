@@ -78,7 +78,7 @@ const FACT_FIELDS = new Set([
   ...["ID", "CopiedFrom", "card", "found", "Position", "Done", "Total", "marker", "width"],
   ...["Kind", "Level", "Number", "Other", "checked", "Bytes", "Elements", "Counted", "Block"],
   ...["Offset", "InCode", "Item", "IssueKey", "Project", "Session", "Document", "Pin"],
-  ...["offsets", "same_markdown", "ends", "flags", "span_cells", "incremental"],
+  ...["offsets", "same_markdown", "ends", "flags", "span_cells", "incremental", "Line", "Answer"],
   ...["24", "80", "280"],
 ]);
 

@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Write {doc}, a ProseMirror document tree, as Dispatch's Markdown, answering 200 {markdown}. Writes nothing and reads no row. The tree is decoded and validated by the production JSON decoder before the server's one serializer writes it: 400 INVALID_MARKDOWN for a tree outside the schema. A server without this route answers 404 NO_ROUTE; a client must not write its own Markdown in place of that answer.",
+    "description": "Write {doc}, a ProseMirror document tree, as Dispatch's Markdown, answering 200 {markdown}. Writes nothing and reads no row. The tree is decoded and validated by the production JSON decoder before the server's one serializer writes it: 400 INVALID_MARKDOWN for a tree outside the schema or nested past the parser's block nesting bound, and 413 REQUEST_TOO_LARGE when the written Markdown would pass the document byte bound. A server without this route answers 404 NO_ROUTE; a client must not write its own Markdown in place of that answer.",
     "operationId": "postApiV2MarkdownWrites",
     "parameters": [
       {
@@ -74,8 +74,6 @@
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
-      "INVALID_ASK_BLOCK": 400,
-      "INVALID_CI_CHECK": 400,
       "INVALID_JSON": 400,
       "INVALID_MARKDOWN": 400,
       "INVALID_QUERY": 400,

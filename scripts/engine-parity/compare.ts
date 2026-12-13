@@ -41,12 +41,15 @@ import {
   vocabularyOf,
 } from "./closed.ts";
 import { Counts, type Kind, type RecordResult } from "./counts.ts";
+import { dataProof } from "./data-proof.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
 import { htmlAfterBreak, htmlBlockLine } from "./html-after-break.ts";
 import { holdsStandaloneBR, type ReplacementConsequence, tagAlone } from "./html-paragraph.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
+import { type FieldAnswer, listSpacing } from "./list-spacing.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
 import { serve } from "./serve.ts";
+import { snippetFence } from "./snippet-fence.ts";
 import { tableRowLine } from "./table-row-line.ts";
 
 const { values } = parseArgs({
@@ -896,6 +899,7 @@ function treeClasses(markdown: string, reference: DumpRecord, engineTree?: JSONN
       ? replacementConsequence(replacementReference?.edit, replacementCandidate?.edit)
       : undefined,
     tableRowLine: tableRowLine(markdown, pmdocTree, engineTree),
+    dataProof: dataProof(pmdocTree, engineTree),
   };
 }
 
@@ -1059,6 +1063,28 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
     const engine = browsers ? browser : stage === 1 ? candidate : undefined;
     if (engine && input.md !== undefined) {
       Object.assign(result, treeClasses(input.md, reference, readTree(engine)));
+    }
+    if (input.md !== undefined) {
+      const fieldsOf = (record: DumpRecord): Record<string, FieldAnswer | undefined> => {
+        const answers: Record<string, FieldAnswer | undefined> = {};
+        for (const [policy, read] of Object.entries(record.reads ?? {})) {
+          answers[countsOnly ? closedField(`read:${policy}`) : `read:${policy}`] = read;
+        }
+        for (const [name, fact] of Object.entries(record.facts ?? {})) {
+          answers[countsOnly ? closedField(`fact:${name}`) : `fact:${name}`] = fact;
+        }
+        return answers;
+      };
+      const spacing = listSpacing(fieldsOf(reference), fieldsOf(candidate));
+      if (spacing) result.listSpacing = spacing;
+      const fence = snippetFence(
+        input.md,
+        reference.facts?.code_ranges?.value,
+        candidate.facts?.code_ranges?.value,
+        reference.facts?.snippet_fence_hits?.value,
+        candidate.facts?.snippet_fence_hits?.value
+      );
+      if (fence) result.snippetFence = fence;
     }
     const outcomes = compareRecord(input, reference, candidate);
     if (input.md !== undefined && specReference) {

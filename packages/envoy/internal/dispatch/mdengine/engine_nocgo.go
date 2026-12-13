@@ -40,6 +40,11 @@ func (*Engine) Write(context.Context, json.RawMessage) (WriteResult, error) {
 	return WriteResult{}, ErrUnavailable
 }
 
+// WriteWithin answers ErrUnavailable.
+func (*Engine) WriteWithin(context.Context, json.RawMessage, int) (WriteResult, error) {
+	return WriteResult{}, ErrUnavailable
+}
+
 // WriteAttributes answers ErrUnavailable.
 func (*Engine) WriteAttributes(context.Context, string, []WrittenAttribute) (string, error) {
 	return "", ErrUnavailable

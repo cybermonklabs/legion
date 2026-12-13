@@ -11,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -27,18 +28,39 @@ type fixture struct {
 		Request json.RawMessage `json:"request"`
 		Answer  string          `json:"answer"`
 	} `json:"calls"`
-	CostReads []struct {
-		Name     string `json:"name"`
-		Head     string `json:"head"`
-		Unit     string `json:"unit"`
-		Tail     string `json:"tail"`
-		Readings []struct {
-			Repeats      int    `json:"repeats"`
-			Bytes        int    `json:"bytes"`
-			AnswerBytes  int    `json:"answerBytes"`
-			AnswerSHA256 string `json:"answerSHA256"`
-		} `json:"readings"`
-	} `json:"costReads"`
+	CostReads []costShape `json:"costReads"`
+}
+
+// costShape is one cost row of the fixture: Head, Unit repeated, then Tail, read under Policy
+// (the strict policy where it names none). A numbered shape's unit carries its 1-based repeat
+// number in place of each `%d`.
+type costShape struct {
+	Name     string      `json:"name"`
+	Head     string      `json:"head"`
+	Unit     string      `json:"unit"`
+	Tail     string      `json:"tail"`
+	Numbered bool        `json:"numbered"`
+	Policy   *ReadPolicy `json:"policy"`
+	Syntax   bool        `json:"syntax"`
+	Readings []struct {
+		Repeats      int    `json:"repeats"`
+		Bytes        int    `json:"bytes"`
+		AnswerBytes  int    `json:"answerBytes"`
+		AnswerSHA256 string `json:"answerSHA256"`
+	} `json:"readings"`
+}
+
+func (shape costShape) markdown(repeats int) string {
+	if !shape.Numbered {
+		return shape.Head + strings.Repeat(shape.Unit, repeats) + shape.Tail
+	}
+	var text strings.Builder
+	text.WriteString(shape.Head)
+	for repeat := range repeats {
+		text.WriteString(strings.ReplaceAll(shape.Unit, "%d", strconv.Itoa(repeat+1)))
+	}
+	text.WriteString(shape.Tail)
+	return text.String()
 }
 
 func readFixture(t *testing.T) fixture {
@@ -225,6 +247,48 @@ func TestACallPastItsHeapLimitAnswersErrMemoryLimitAndTheNextAnswers(t *testing.
 	expectFirstCall(t, engine, f)
 }
 
+// quotedCodeDocument is the JSON of a document whose code block of lines one-letter lines stands
+// inside depth quotes, one inside another: the writer writes each line behind every quote's `> `.
+func quotedCodeDocument(t *testing.T, depth, lines int) json.RawMessage {
+	t.Helper()
+	var node any = map[string]any{"type": "code_block", "content": []any{
+		map[string]any{"type": "text", "text": strings.TrimSuffix(strings.Repeat("x\n", lines), "\n")},
+	}}
+	for range depth {
+		node = map[string]any{"type": "blockquote", "content": []any{node}}
+	}
+	doc, err := json.Marshal(map[string]any{"type": "doc", "content": []any{node}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+// A write within a ceiling stops where what its writing has assembled passes the ceiling, so a tree
+// of half a million code lines inside a hundred quotes, whose writing would be about a hundred
+// million units, answers RefusalPastCeiling within a 96 MiB heap, and the isolate answers the next
+// call. Written with no ceiling, the same tree passes that heap.
+func TestAWriteWithinItsCeilingStopsWithinASmallHeap(t *testing.T) {
+	f := readFixture(t)
+	engine := startEngine(t, Config{Instances: 1, HeapLimit: 96 << 20}, f.Schema)
+	doc := quotedCodeDocument(t, 100, 500_000)
+	const ceiling = 9 << 18
+	_, err := engine.WriteWithin(context.Background(), doc, ceiling)
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Kind != RefusalPastCeiling {
+		t.Fatalf("the write within %d units answered %v, want a refusal of the kind %q", ceiling, err, RefusalPastCeiling)
+	}
+	inst := <-engine.idle
+	heap := inst.iso.GetHeapStatistics()
+	engine.idle <- inst
+	t.Logf("the write stopped with the isolate's heap at %d MiB total, %d MiB used", heap.TotalHeapSize>>20, heap.UsedHeapSize>>20)
+	expectFirstCall(t, engine, f)
+	if _, err := engine.Write(context.Background(), doc); !errors.Is(err, ErrMemoryLimit) {
+		t.Fatalf("the write with no ceiling answered %v, want ErrMemoryLimit: the tree shows no writing past the heap", err)
+	}
+	expectFirstCall(t, engine, f)
+}
+
 func TestCallsFromEightGoroutinesAnswerAsTheBundle(t *testing.T) {
 	f := readFixture(t)
 	engine := startEngine(t, Config{Instances: 4}, f.Schema)
@@ -287,11 +351,12 @@ func TestTheDefaultLimitsHoldAMebibyteDocument(t *testing.T) {
 	}
 }
 
-// costRequest is gen.ts's request for a cost-row read: a strict read that mints no id.
+// costRequest is gen.ts's request for a cost-row read, which mints no id.
 type costRequest struct {
 	Op       string     `json:"op"`
 	Markdown string     `json:"markdown"`
 	Policy   ReadPolicy `json:"policy"`
+	Syntax   bool       `json:"syntax"`
 }
 
 // docOutline is a ProseMirror document as a cost row compares its tree: each node's type and its
@@ -333,7 +398,7 @@ var treesBeforeTheRepair = map[string]func(repeats int) string{
 	},
 }
 
-// TestCostlyInlineReadsStayLinear holds the inline cost repairs of micromark-core-commonmark's patch
+// TestCostlyInlineReadsStayLinear holds the shared parser's cost repairs
 // (packages/proof-editor/docs/upstream.md) to the bundle's complete answers under Bun, with the
 // real adapter's default limits, and a shape whose tree before the repair is known
 // (treesBeforeTheRepair) to that tree. Each doubling may use at most 2.5 times the previous size's
@@ -357,12 +422,16 @@ func TestCostlyInlineReadsStayLinear(t *testing.T) {
 			}
 			var previous time.Duration
 			var previousRepeats int
+			policy := strictPolicy
+			if shape.Policy != nil {
+				policy = *shape.Policy
+			}
 			for _, reading := range shape.Readings {
-				markdown := shape.Head + strings.Repeat(shape.Unit, reading.Repeats) + shape.Tail
+				markdown := shape.markdown(reading.Repeats)
 				if len(markdown) != reading.Bytes {
 					t.Fatalf("%s/%d has %d bytes, want %d", shape.Name, reading.Repeats, len(markdown), reading.Bytes)
 				}
-				request, err := json.Marshal(costRequest{Op: "read", Markdown: markdown, Policy: strictPolicy})
+				request, err := json.Marshal(costRequest{Op: "read", Markdown: markdown, Policy: policy, Syntax: shape.Syntax})
 				if err != nil {
 					t.Fatal(err)
 				}
