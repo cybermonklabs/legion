@@ -1,10 +1,14 @@
 {
-  "description": "A tail check's request: the request id alone. A body ignores a field it does not know.",
+  "description": "A tail check's request: the request id and, on a heartbeat, the progress report of each predecessor the library handled copies of since its last report (native.ProgressReport). A body ignores a field it does not know.",
   "type": "CatchupTailRequest",
   "valid": [
     {
       "name": "the request id",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "a heartbeat's progress report of two predecessors",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"progress\":[{\"session\":\"ses_p1\",\"last_seq\":17},{\"session\":\"ses_p2\",\"last_seq\":42}]}"
     },
     {
       "name": "a field the decoder does not know",
@@ -52,6 +56,18 @@
     {
       "name": "a request id with an escaped lone surrogate",
       "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "a progress report naming a predecessor twice",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"progress\":[{\"session\":\"ses_p1\",\"last_seq\":17},{\"session\":\"ses_p1\",\"last_seq\":18}]}"
+    },
+    {
+      "name": "a progress entry at sequence 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"progress\":[{\"session\":\"ses_p1\",\"last_seq\":0}]}"
+    },
+    {
+      "name": "a progress report that is an object",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"progress\":{\"session\":\"ses_p1\",\"last_seq\":17}}"
     }
   ]
 }

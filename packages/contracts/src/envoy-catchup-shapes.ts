@@ -122,7 +122,15 @@ export interface CatchupShape {
     | "context_value"
     | "budget_record"
     | "record_part"
-    | "recovery_record";
+    | "recovery_record"
+    | "native";
+  /** For a `native` shape alone: the piece of INFRA-8631's catch-up codec
+   *  (`envoy-native-catchup.ts`) that the shape is, whole, which that codec alone reads and
+   *  writes, so the shape declares no field of its own. */
+  readonly native?: CatchupNativePiece;
+  /** For a `record` alone: the protocol it carries, CATCHUP_RECORD_PROTOCOL where it names none.
+   *  A record that gained a field carries the next. */
+  readonly protocol?: number;
   /** An answer: `request_id`, then exactly one of `result` and `refusal`. */
   readonly answer?: true;
   /** The longest encoding a decoder takes, in bytes. */
@@ -130,6 +138,9 @@ export interface CatchupShape {
   readonly doc: string;
   readonly fields: readonly CatchupField[];
 }
+
+/** The pieces of INFRA-8631's catch-up codec a `native` shape can be. */
+export type CatchupNativePiece = "progress_report" | "inherited_request" | "inherited_answer";
 
 /** The closed lists a field may name, by the name the codecs and the generator read. */
 export type CatchupClosedListName =
@@ -376,15 +387,58 @@ export const CATCHUP_SHAPES = {
   },
   CatchupTailRequest: {
     kind: "body",
-    doc: "A tail check, envoy.catchup.v1.tail.session.<sid>.<ctx>: the mailbox stream's identity, tail and time, and the context's state, with no reader.",
-    fields: [requestId],
+    doc: "A tail check, envoy.catchup.v1.tail.session.<sid>.<ctx>: the mailbox stream's identity, tail and time, the context's state, and whether a predecessor holds mail for the context, with no reader.",
+    fields: [
+      requestId,
+      {
+        name: "progress",
+        go: "Progress",
+        type: { of: "object", shape: "CatchupProgressReport" },
+        optional: true,
+        doc: "A heartbeat's progress report: the last sequence of each predecessor whose copies the library handled since its last report, which the service stores before it answers.",
+      },
+    ],
   },
   CatchupTailResult: {
     kind: "body",
-    doc: "What a tail check answers: the identity, tail and time captured together.",
-    fields: tailFields,
+    doc: "What a tail check answers: the identity, tail and time captured together, whether a predecessor holds a copy that can reach the context, and the restored_through of the restore that made the identity.",
+    fields: [
+      ...tailFields,
+      {
+        name: "predecessor_mail",
+        go: "PredecessorMail",
+        type: { of: "bool" },
+        doc: "Whether a predecessor in the session's chain holds a copy that can reach the context, after which the library sends an inherited read.",
+      },
+      {
+        name: "restored_through",
+        go: "RestoredThrough",
+        type: seq(),
+        optional: true,
+        doc: "For an identity that a restore of ENVOY_MAILBOXES made, and only then: that restore's restored_through from its recovery record, never above tail_seq.",
+      },
+    ],
   },
   CatchupTailAnswer: answer("tail", { of: "object", shape: "CatchupTailResult" }),
+  CatchupProgressReport: {
+    kind: "native",
+    native: "progress_report",
+    doc: "A progress report, INFRA-8631's ProgressReport: for each predecessor, its session id and the last sequence of its copies the library handled.",
+    fields: [],
+  },
+  CatchupInheritedRequest: {
+    kind: "native",
+    native: "inherited_request",
+    doc: "An inherited read, envoy.catchup.v1.inherited.session.<sid>.<ctx>: INFRA-8631's InheritedReadRequest, its request id, its progress report and the predecessor it goes on from. Its frames go to the context's live subject and its answer comes after its last frame.",
+    fields: [],
+  },
+  CatchupInheritedResult: {
+    kind: "native",
+    native: "inherited_answer",
+    doc: "What an inherited read answers after its last frame: INFRA-8631's InheritedReadAnswer, the predecessors it covered, each with the last sequence it sent, and the predecessor to go on from.",
+    fields: [],
+  },
+  CatchupInheritedAnswer: answer("inherited", { of: "object", shape: "CatchupInheritedResult" }),
   CatchupCatchupRequest: {
     kind: "body",
     doc: "A catch-up read, envoy.catchup.v1.catchup.session.<sid>.<ctx>, in exactly one of two forms: an own-mailbox read from mailbox_seq, or a merged-view read from read_seq under mailbox_stream_id. Its frames go to the context's live subject and its answer comes after its last frame.",
@@ -725,7 +779,8 @@ export const CATCHUP_SHAPES = {
   CatchupReplayAnswer: answer("replay", { of: "object", shape: "CatchupFramesResult" }),
   CatchupQueuedRequest: {
     kind: "record",
-    doc: "A catch-up request as the endpoint stores it on its context's subject of ENVOY_CATCHUP_REQUESTS: the request, the caller's reply subject and the endpoint's receipt time.",
+    protocol: 2,
+    doc: "A catch-up or inherited read as the endpoint stores it on its context's subject of ENVOY_CATCHUP_REQUESTS: exactly one of the two requests, the caller's reply subject and the endpoint's receipt time. Protocol 2 added inherited, beside request.",
     fields: [
       {
         name: "session_id",
@@ -743,7 +798,15 @@ export const CATCHUP_SHAPES = {
         name: "request",
         go: "Request",
         type: { of: "object", shape: "CatchupCatchupRequest" },
-        doc: "The session's catch-up request, its request id within.",
+        optional: true,
+        doc: "A catch-up read, its request id within; in place of inherited.",
+      },
+      {
+        name: "inherited",
+        go: "Inherited",
+        type: { of: "object", shape: "CatchupInheritedRequest" },
+        optional: true,
+        doc: "An inherited read, its request id within; in place of request.",
       },
       {
         name: "reply_subject",
