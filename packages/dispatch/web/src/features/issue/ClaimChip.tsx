@@ -2,14 +2,13 @@ import type { ClaimHolderLiveness, ClaimHolding } from "@legion/contracts";
 import { claimHolds, claimTakeableAt, claimTakeableNow } from "@legion/contracts/claim-holds";
 import { pillClassName, usePillWrapped } from "@legion/design/components/Pill";
 import { Row } from "@legion/design/components/Row";
-import { useSurface } from "@legion/design/components/surface";
+import { useTooltips } from "@legion/design/components/surface";
 import { Tooltip } from "@legion/design/components/Tooltip";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import type { ReactNode } from "react";
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { IssueClaim } from "../../api/types";
 import { usePageWords } from "../../components/tooltips";
-import { pageInkText } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
 import { exactTimeLabel, Timestamp } from "../refs/Timestamp";
@@ -166,8 +165,7 @@ export function ClaimChip({
 }): ReactNode {
   const registry = useAgentRegistry(claim?.actor.kind === "session");
   const page = usePageWords();
-  const surface = useSurface();
-  const tooltips = surface === null;
+  const tooltips = useTooltips();
   const text = useAgentText();
   const inDetails = page !== null && inRow;
   // Inside `NoTooltips`, and where the host asks it to (`wraps`), nothing of the claim stops its
@@ -243,9 +241,9 @@ export function ClaimChip({
           className={
             inDetails
               ? // A sentence wraps within its own value cell instead of moving whole flex groups.
-                `block min-w-0 max-w-full type-prose xl:type-body [overflow-wrap:anywhere] ${pageInkText}`
+                "block min-w-0 max-w-full type-prose text-text xl:type-body [overflow-wrap:anywhere]"
               : // The pill's Since group moves whole under Holder when it does not fit.
-                `${pillClassName(takeable ? "label" : "selected-label", surface?.pill ?? null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
+                `${pillClassName(takeable ? "label" : "selected-label", true, pill.wrapped)} min-w-0 max-w-full gap-1`
           }
           data-testid="issue-claim"
           ref={pill.ref}

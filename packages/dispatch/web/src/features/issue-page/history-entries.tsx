@@ -5,8 +5,6 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, HandoffSummary } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
-import { pageRowAct, pageStateText, pageStatusProgressText } from "../../theme/classes";
-import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
@@ -262,7 +260,7 @@ export function Entry({
                     file.name
                   ) : (
                     <Link
-                      className={`dispatch-inline-link ${ROW_LINK} ${pageInkText}`}
+                      className={`dispatch-inline-link ${ROW_LINK} text-text`}
                       to={buildIssuePath({ key: issueKey, kind: "artifact", slug: file.slug })}
                     >
                       {file.name}
@@ -382,9 +380,9 @@ const STEP_RESULTS = CONTROL_LABELS.step_results;
  *  (`RunField`). Each is a state of `StepEnd` but `other`, so a state `StepEnd` adds fails to
  *  compile until it has a colour here. */
 const RESULT_COLOURS: Record<Exclude<StepRow["state"], "other">, string> = {
-  failed: pageStateText.failed,
-  passed: pageStateText.passed,
-  running: pageStatusProgressText,
+  failed: "text-danger",
+  passed: "text-success",
+  running: "text-progress",
   stopped: "",
 };
 
@@ -529,7 +527,7 @@ function DocumentLine({
             {
               label: name,
               to: buildReferencePath(documentRoute(artifact)),
-              className: `dispatch-inline-link ${ROW_LINK} ${pageInkText}`,
+              className: `dispatch-inline-link ${ROW_LINK} text-text`,
             },
             part.slice(at + name.length),
           ];
@@ -574,7 +572,7 @@ function BlockName({ block }: { block: HistoryBlock }): ReactNode {
         <span {...marks}>{words}</span>
       ) : (
         <Link
-          className={`dispatch-inline-link ${ROW_LINK} ${pageInkText}`}
+          className={`dispatch-inline-link ${ROW_LINK} text-text`}
           to={block.path}
           {...marks}
         >
@@ -617,7 +615,7 @@ function Turn({
       <Row className="min-w-0" sizing="content">
         <p className="min-w-0 break-words">
           <Link
-            className={`dispatch-inline-link ${TIME} ${pageRowAct}`}
+            className={`dispatch-inline-link ${TIME} hover:text-text hover:underline`}
             data-history-time=""
             to={buildIssuePath({ id: turn.id, key: issueKey, kind: turn.kind })}
             {...{ [KEEPS_DETAILS_ATTRIBUTE]: "" }}
@@ -648,7 +646,7 @@ function Turn({
       {writer === undefined || threads || turn.deleted !== null ? null : (
         <p>
           <Button
-            className={`dispatch-inline-link min-h-0! px-0 py-0 type-meta font-medium ${pageMutedText} ${pageRowAct}`}
+            className="dispatch-inline-link min-h-0! px-0 py-0 type-meta font-medium text-text-muted hover:text-text hover:underline"
             data-history-reply={turn.id}
             onClick={() => {
               // On a phone Details covers the outline whose foot the line is at, so it closes

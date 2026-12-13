@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { appKeymap } from "@legion/design/shell/keymap";
-import { useDialog } from "@legion/design/shell/useDialog";
+import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
 import { controlBar } from "@legion/design/testing/chips-line";
 import { realClock, settle, tick } from "@legion/design/testing/fake-clock";
 import { afterFrameAndTasks } from "@legion/design/testing/frames";
@@ -2019,14 +2019,14 @@ test("board: checking - a second drop while the first is checking waits behind i
   }
 });
 
-/** A dialog of another part of the page, open over the board: `useDialog` takes the focus as it
- *  opens and gives it to its control a frame later. */
+/** A dialog of another part of the page, open over the board. */
 function AnotherDialog(): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => {}, open: true });
   return (
-    <div aria-label="Another dialog" ref={dialog.containerRef} role="dialog">
-      <button type="button">In another dialog</button>
-    </div>
+    <Dialog open>
+      <DialogPopup aria-label="Another dialog">
+        <button type="button">In another dialog</button>
+      </DialogPopup>
+    </Dialog>
   );
 }
 
@@ -2353,7 +2353,7 @@ describe("the Board's hand-off after a checked keyboard move, for each kind of t
 });
 
 // The rule's question takes the focus as it opens and gives it back as it closes
-// (`useDialog`). A keyboard move whose card a choice of the question places takes the focus to
+// (`Dialog`). A keyboard move whose card a choice of the question places takes the focus to
 // that card only where the question took the focus from the card the press moved, or from a
 // control inside it, as a Tab onto the card's own link leaves it while the move's dry run is out.
 // A reader who puts the focus on the body while the move's dry run is out has the question open

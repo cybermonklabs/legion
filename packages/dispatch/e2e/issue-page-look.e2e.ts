@@ -338,7 +338,11 @@ for (const route of ROUTES) {
     const visit = await TYPEFACE_ROUTES[route.id](page);
     await page.goto(visit.path);
     for (const drawn of visit.drawn) await expect(drawn).toBeVisible();
-    if (route.id === "replies") await expect(page).toHaveURL(/\/\?type=reply$/);
+    if (route.id === "replies" && route.redirectTo !== undefined) {
+      await expect(page).toHaveURL(
+        new RegExp(`${route.redirectTo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`)
+      );
+    }
     if (route.id !== "not-found") {
       await expect(page.getByRole("heading", { name: "Page not found" })).toHaveCount(0);
     }

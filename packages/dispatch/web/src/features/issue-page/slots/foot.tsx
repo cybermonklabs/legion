@@ -18,7 +18,7 @@ import type { SlotProps } from "../slot-props";
  * The wrapper is the outline's measure, at most 1,000 px in the middle of the column, and 10 px
  * from each side of the screen at 760 px and below, where the column's own inset is 14 px. It
  * draws no padding: the 8 px under the box and the fade above it are the box's own section
- * (`pageComposer.foot`), so nothing of the box shows while it is hidden. Its layer is over the
+ * (`IssueComposer`), so nothing of the box shows while it is hidden. Its layer is over the
  * outline's rows and under the view row and Details. It is an element of the foot's page layer
  * (`useFootInset`), so the shell's floats - the update banner, the status corner - keep clear
  * of it while it has a box on the screen, riding above it.

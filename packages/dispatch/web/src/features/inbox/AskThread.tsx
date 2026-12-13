@@ -23,7 +23,6 @@ import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
-import { pageInkText, pageLineBorder, pageQuietText } from "../../theme/shell-classes";
 import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { useAgentPerson } from "../refs/AgentName";
@@ -227,9 +226,9 @@ function replySubject(askId: string): string {
  * page's grounds.
  */
 const ON_PAGE = {
-  ink: pageInkText,
-  quiet: pageQuietText,
-  rule: pageLineBorder,
+  ink: "text-text",
+  quiet: "text-text-muted",
+  rule: "border-border",
 } as const;
 
 /** Text the reader wrote that no form will send any more, read-only and copyable where its box

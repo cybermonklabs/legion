@@ -6,8 +6,6 @@ import { type ReactNode, useMemo, useState } from "react";
 import { comparedTexts } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { AskApproval } from "../../api/types";
-import { pageFailedText } from "../../theme/classes";
-import { pageQuietText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { ChangeView } from "../doc/ChangeView";
 import { cutDecisionBlocks } from "../doc/decision-blocks";
@@ -22,7 +20,7 @@ import { type AskPalette, authored, ownPart, type TextMarks } from "./ask-text";
  *  be read the failed red. */
 const TONES = {
   main: { failed: dangerText, quiet: textMutedOnSurface },
-  page: { failed: pageFailedText, quiet: pageQuietText },
+  page: { failed: dangerText, quiet: textMutedOnSurface },
 } as const;
 
 /**

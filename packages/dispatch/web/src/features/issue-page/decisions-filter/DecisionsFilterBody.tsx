@@ -20,7 +20,6 @@ import {
 import { useNavigate } from "react-router-dom";
 import type { Artifact, IssueDetails } from "../../../api/types";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
-import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
 import {
   PublishedReferenceNames,
@@ -850,14 +849,14 @@ export function DecisionsFilterBody({
                 data-decisions-heading=""
               >
                 <span
-                  className={`type-meta font-semibold ${pageInkText}`}
+                  className="type-meta font-semibold text-text"
                   id={`${headings}-${part}`}
                   {...pageChrome}
                 >
                   {DECISIONS_WORDS.parts[part]}
                 </span>
                 <span
-                  className={`type-meta ${pageQuietText}`}
+                  className="type-meta text-text-muted"
                   data-decisions-count=""
                   {...authorText}
                 >
@@ -883,7 +882,7 @@ export function DecisionsFilterBody({
             <Button
               aria-controls={footShown ? footRows : undefined}
               aria-expanded={footShown}
-              className={`dispatch-inline-link rounded-control py-1 text-left type-body font-medium hover:text-text ${pageMutedText} ${focusVisibleRing}`}
+              className={`dispatch-inline-link rounded-control py-1 text-left type-body font-medium text-text-muted hover:text-text ${focusVisibleRing}`}
               data-decisions-heading=""
               id={foot}
               onBlur={footTaken}

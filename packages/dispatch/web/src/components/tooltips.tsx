@@ -96,7 +96,7 @@ export function withoutEllipsis(words: string): string {
  * mounts beside the router, so no prop of the page reaches it. Outside the issue page it holds
  * nothing, and every control draws what it draws on `main`.
  *
- * Inside it a control also draws in the page's colours (`PAGE_COLORS`), lets every value wrap
+ * Inside it a control also lets every value wrap
  * with `[overflow-wrap:anywhere]`, draws a glyph the page's typeface lacks as an inline svg, and
  * keeps the focus on a control whose own write is out (`aria-disabled`, never `disabled`); the
  * cases of `features/issue-page/shared-controls.tooltips.test.tsx` and

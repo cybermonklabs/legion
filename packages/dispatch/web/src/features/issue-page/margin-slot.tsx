@@ -1,4 +1,3 @@
-import type { SurfaceLooks } from "@legion/design/components/surface";
 import {
   createContext,
   type ReactNode,
@@ -18,7 +17,6 @@ import { useFollowing } from "./slots/following";
 export interface MarginRegistration {
   readonly documentUp: boolean;
   readonly panelHost: (host: HTMLElement) => void | (() => void);
-  readonly looks: SurfaceLooks;
   readonly words: PageWords;
 }
 

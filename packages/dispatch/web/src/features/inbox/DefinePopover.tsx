@@ -16,14 +16,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
-import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
-import {
-  liveDotBg,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  pageSegmentDoneBg,
-} from "../../theme/shell-classes";
+import { liveDotBg } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import {
   buildReferencePath,
@@ -36,24 +29,13 @@ import type { DefinitionPlace } from "./ask-rewrite";
 import { citationLabel } from "./citation-label";
 import { runningDefine } from "./define-write";
 
-/**
- * Each colour the popover draws inside `NoTooltips`, the new issue page's, by the role its colour
- * has on today's pages: the popover is the page's paper inside its hairline rule, with a hairline
- * over the agent's answer; the meaning, the agent's answer and the line that says the words are
- * being defined are the muted grey, what qualifies them - the agent's name, why Dispatch could not
- * define the words, the dots while the agent is asked - the quiet grey, a link the ink with its
- * underline, and the lines drawn while the words are defined the hairline grey. The agent's dot, a
- * mark that draws no words, is the running mark `AgentName` draws there (`pageSegmentDoneBg`). A
- * link's words, a reason and an answer are values there, which break anywhere inside the
- * popover's width.
- */
-const ON_PAGE = {
-  agentRule: pageHairBorder,
-  frame: `${pageHairBorder} ${pagePaperBg}`,
-  link: `${pageInkText} underline max-w-full [overflow-wrap:anywhere]`,
-  prose: `${pageMutedText} max-w-full [overflow-wrap:anywhere]`,
-  quiet: pageQuietText,
-  skeleton: pageHairBg,
+const TOOLTIP_FREE = {
+  agentRule: "border-border",
+  frame: "border-border bg-surface",
+  link: "text-accent underline max-w-full [overflow-wrap:anywhere]",
+  prose: "text-text-muted max-w-full [overflow-wrap:anywhere]",
+  quiet: "text-text-muted",
+  skeleton: "bg-border",
 } as const;
 
 /** How often the popover reads the definition again while the agent's answer is on its way, and
@@ -260,7 +242,7 @@ function ReferenceDefinitionLink({
   const name = useCitationName(route);
   return (
     <Link
-      className={`${definitionLinkShape} ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}
+      className={`${definitionLinkShape} ${tooltips ? `${linkText} ${linkHoverText}` : TOOLTIP_FREE.link}`}
       onClick={onFollow}
       to={buildReferencePath(route)}
     >
@@ -274,7 +256,7 @@ function WebDefinitionLink({ href }: { href: string }): ReactNode {
   if (!/^https?:\/\//.test(href)) return null;
   return (
     <a
-      className={`${definitionLinkShape} ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}
+      className={`${definitionLinkShape} ${tooltips ? `${linkText} ${linkHoverText}` : TOOLTIP_FREE.link}`}
       href={href}
       rel="noreferrer"
       target="_blank"
@@ -424,7 +406,7 @@ export function DefinePopover({
   }, [range, rect]);
 
   const tooltips = useTooltips();
-  const prose = `type-prose ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
+  const prose = `type-prose ${tooltips ? textSecondaryOnSurface : TOOLTIP_FREE.prose}`;
   const failure =
     definition === undefined
       ? answer?.failure
@@ -449,7 +431,7 @@ export function DefinePopover({
         sideOffset={0}
         keepFocus
         closeOnOutsidePointerDown
-        className={`rounded-card border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+        className={`rounded-card border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : TOOLTIP_FREE.frame}`}
         data-define-popover=""
         ref={panelRef}
         style={{ width: Math.min(WIDTH, window.innerWidth - SPACE_SCALE[8]) }}
@@ -463,10 +445,10 @@ export function DefinePopover({
             <div aria-label={defining} className="space-y-2 py-1" role="status">
               <p className={prose}>{defining}</p>
               <div
-                className={`h-3 w-full animate-pulse rounded-control ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
+                className={`h-3 w-full animate-pulse rounded-control ${tooltips ? skeletonBg : TOOLTIP_FREE.skeleton}`}
               />
               <div
-                className={`h-3 w-4/5 animate-pulse rounded-control ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
+                className={`h-3 w-4/5 animate-pulse rounded-control ${tooltips ? skeletonBg : TOOLTIP_FREE.skeleton}`}
               />
             </div>
           )
@@ -483,25 +465,25 @@ export function DefinePopover({
         )}
         {failure === undefined ? null : (
           <p
-            className={`mt-1 max-w-full type-meta [overflow-wrap:anywhere] ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+            className={`mt-1 max-w-full type-meta [overflow-wrap:anywhere] ${tooltips ? textMutedOnSurface : TOOLTIP_FREE.quiet}`}
           >
             {failure}
           </p>
         )}
         {!agentShown || agent?.session === undefined ? null : (
           <div
-            className={`mt-3 border-t pt-3 ${tooltips ? borderDefault : ON_PAGE.agentRule}`}
+            className={`mt-3 border-t pt-3 ${tooltips ? borderDefault : TOOLTIP_FREE.agentRule}`}
             data-define-agent={agent.state}
           >
             {/* The agent's name is the one label: it tells its words from the record's. Inside
               `NoTooltips` it is the page's name of the session - An agent for one nothing names -
               and a value, which breaks anywhere beside its dot. */}
             <p
-              className={`flex items-center gap-2 type-meta font-medium ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+              className={`flex items-center gap-2 type-meta font-medium ${tooltips ? textMutedOnSurface : TOOLTIP_FREE.quiet}`}
             >
               <span
                 aria-hidden="true"
-                className={`size-1.5 shrink-0 rounded-full ${tooltips ? liveDotBg : pageSegmentDoneBg}`}
+                className={`size-1.5 shrink-0 rounded-full ${liveDotBg}`}
               />
               {tooltips ? (
                 agentText.sessionShown(agent.session, undefined)
@@ -519,7 +501,7 @@ export function DefinePopover({
               <span aria-label="Asking the agent" className="mt-2 flex gap-1" role="status">
                 {[0, 200, 400].map((delay) => (
                   <span
-                    className={`size-1.5 animate-pulse rounded-full bg-current ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+                    className={`size-1.5 animate-pulse rounded-full bg-current ${tooltips ? textMutedOnSurface : TOOLTIP_FREE.quiet}`}
                     key={delay}
                     style={{ animationDelay: `${delay}ms` }}
                   />

@@ -38,8 +38,7 @@ import * as shellClassesFeature from "./shell-classes";
  * `styles.css` declares each token with its light value in `@theme` (or `@theme static`, which
  * keeps a token whether or not a class names it) and its dark value in the dark scheme's `:root`,
  * and `classes.ts` says which swatch each token renders in each scheme (`THEME_COLORS`), which its
- * `ColorPair` constants and so its contrast checks read. `page-colours.test.ts` holds the issue
- * page's own tokens (`--color-page-*`, `--color-icon-rail*`) and `PAGE_COLORS` the same way.
+ * `ColorPair` constants and so its contrast checks read.
  *
  * The two modules of classes are held to a baseline: every export name each keeps exporting, and
  * for each colour export each colour it draws in each scheme, so a class string drawn through
@@ -68,6 +67,10 @@ type TokenRow = readonly [token: string, light: string, dark?: string];
 
 /** Dispatch class roles: feature swatches or aliases of the sheet's hovered surface. */
 const THEME_TOKENS: readonly TokenRow[] = [
+  ["icon-rail", "icon-rail"],
+  ["icon-rail-accent", "icon-rail-accent"],
+  ["icon-rail-active", "icon-rail-active"],
+  ["icon-rail-text", "icon-rail-text"],
   ["switch-on", "sky-600", "sky-500"],
   ["badge-info-hover", "sheet-surface-hover-light", "sheet-surface-hover-dark"],
   ["badge-info-outline", "sky-300", "sky-800"],
@@ -78,11 +81,11 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["success-strong", "emerald-600", "emerald-400"],
   ["diff-added", "emerald-100", "emerald-900"],
   ["diff-added-ink", "emerald-950", "emerald-100"],
-  ["status-connected", "emerald-100", "emerald-950"],
+  ["status-connected", "sheet-surface-hover-light", "sheet-surface-hover-dark"],
   ["chart-empty", "slate-300", "slate-600"],
   ["chart-target", "slate-500", "slate-300"],
   ["reference-line", "sky-300"],
-  ["rail-needs-you", "amber-500"],
+  ["rail-needs-you", "sheet-attention-dark"],
   ["selection-bar", "neutral-900"],
   ["selection-bar-ink", "neutral-100"],
   ["selection-bar-key-ink", "neutral-300"],
@@ -101,10 +104,13 @@ const THEME_TOKENS: readonly TokenRow[] = [
 /** All shared roles remain in the build, including roles that no class names yet. */
 const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set(Object.keys(classes.THEME_COLORS));
 
-/** This app's own class-role tokens no class string names, which `styles.css` declares in its own
- *  `@theme static`: a `ColorPair` constant that only a contrast check of `classes.ts` reads. */
-const FEATURE_STATIC_THEME_TOKENS: ReadonlySet<string> = new Set(["status-connected"]);
-
+/** Dispatch tokens whose light value stays in `@theme` rather than `@theme static`. */
+const NON_STATIC_FEATURE_TOKENS: ReadonlySet<string> = new Set([
+  "icon-rail",
+  "icon-rail-accent",
+  "icon-rail-active",
+  "icon-rail-text",
+]);
 /** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 6 read
  *  from `FEATURE_COLORS`, 14 read from the package's `THEME_COLORS`, and the 4 aliases
  *  `PROGRESS_TRACK`, `PROGRESS_FILL`, `STATUS_OFFLINE_BG` and `STATUS_OFFLINE_TEXT` of the
@@ -167,14 +173,9 @@ const SCRIPT_READ_TOKENS: readonly TokenRow[] = [
 ];
 
 const TINT_TOKENS: readonly TokenRow[] = [
-  ["header-shadow", "rgb(28 25 23 / 0.06)"],
-  ["composer-shadow", "rgb(28 25 23 / 0.07)"],
-  ["margin-shadow", "rgb(28 25 23 / 0.14)"],
-  ["menu-shadow", "rgb(28 25 23 / 0.18)"],
   ["details-scrim", "rgb(28 25 23 / 0.25)"],
   ["selection-bar-tint", "rgb(255 255 255 / 0.12)"],
   ["contents-shadow", "rgb(0 0 0 / 0.2)"],
-  ["sheet-shadow", "rgb(15 23 42 / 0.08)"],
 ];
 
 /** The prose tokens: the colours of Markdown's `prose`, in place of `dark:prose-invert`, in
@@ -216,8 +217,13 @@ const RULE_TOKENS: readonly TokenRow[] = [
   ["mark-insert", "var(--color-green-500)"],
   ["mark-delete", "var(--color-red-500)"],
   ["mark-delete-ink", "var(--color-slate-500)"],
+  ["mark-comment-bg", "color-mix(in oklab, var(--color-mark-comment) 30%, transparent)"],
+  ["mark-comment-active-bg", "color-mix(in oklab, var(--color-mark-comment) 50%, transparent)"],
+  ["mark-compose-bg", "color-mix(in oklab, var(--color-mark-comment) 22%, transparent)"],
+  ["mark-insert-bg", "color-mix(in oklab, var(--color-mark-insert) 25%, transparent)"],
+  ["mark-delete-bg", "color-mix(in oklab, var(--color-mark-delete) 20%, transparent)"],
+  ["mark-ask-bg", "color-mix(in srgb, var(--color-merged) 18%, transparent)"],
 ];
-
 /** Each colour declaration of `styles.css`'s own rules and the rule token it reads. */
 const RULE_READINGS: readonly (readonly [selector: string, property: string, value: string])[] = [
   [":root", "color", "var(--color-root-ink)"],
@@ -255,43 +261,23 @@ const RULE_READINGS: readonly (readonly [selector: string, property: string, val
     "color",
     "var(--color-diff-removed-ink)",
   ],
-  [
-    ".dispatch-doc .mark-comment",
-    "background-color",
-    "color-mix(in oklab, var(--color-mark-comment) 30%, transparent)",
-  ],
+  [".dispatch-doc .mark-comment", "background-color", "var(--color-mark-comment-bg)"],
   [".dispatch-doc .mark-comment", "border-bottom", "2px solid var(--color-mark-comment)"],
   [
     ".dispatch-doc .mark-comment.mark-active",
     "background-color",
-    "color-mix(in oklab, var(--color-mark-comment) 50%, transparent)",
+    "var(--color-mark-comment-active-bg)",
   ],
   [
     ".dispatch-doc .mark-comment.mark-active",
     "border-bottom-color",
     "var(--color-mark-comment-active-line)",
   ],
-  [
-    ".dispatch-doc .mark-compose-anchor",
-    "background-color",
-    "color-mix(in oklab, var(--color-mark-comment) 22%, transparent)",
-  ],
-  [
-    ".dispatch-doc .mark-compose-anchor",
-    "border-bottom",
-    "2px dashed var(--color-mark-compose-line)",
-  ],
-  [
-    ".dispatch-doc .mark-insert",
-    "background-color",
-    "color-mix(in oklab, var(--color-mark-insert) 25%, transparent)",
-  ],
+  [".dispatch-doc .mark-compose-anchor", "background-color", "var(--color-mark-compose-bg)"],
+  [".dispatch-doc .mark-compose-anchor", "border-bottom", "2px dashed var(--color-mark-compose-line)"],
+  [".dispatch-doc .mark-insert", "background-color", "var(--color-mark-insert-bg)"],
   [".dispatch-doc .mark-insert", "border-bottom", "2px solid var(--color-mark-insert)"],
-  [
-    ".dispatch-doc .mark-delete",
-    "background-color",
-    "color-mix(in oklab, var(--color-mark-delete) 20%, transparent)",
-  ],
+  [".dispatch-doc .mark-delete", "background-color", "var(--color-mark-delete-bg)"],
   [".dispatch-doc .mark-delete", "color", "var(--color-mark-delete-ink)"],
   [
     ":is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name]",
@@ -349,19 +335,6 @@ const TINT_CONSUMERS: readonly (readonly [
   exportClasses?: string,
 ])[] = [
   [
-    "theme/classes.ts pageComposer.answering",
-    "composer-shadow",
-    "var(--color-composer-shadow)",
-    classesFeature.pageComposer.answering,
-  ],
-  [
-    "theme/classes.ts pageComposer.box",
-    "composer-shadow",
-    "var(--color-composer-shadow)",
-    classesFeature.pageComposer.box,
-  ],
-  ["theme/classes.ts pageMenu", "menu-shadow", "var(--color-menu-shadow)", classesFeature.pageMenu],
-  [
     "theme/classes.ts detailsBackdrop25",
     "details-scrim",
     "bg-details-scrim",
@@ -397,11 +370,6 @@ const TINT_CONSUMERS: readonly (readonly [
     "var(--color-contents-shadow)",
     classesFeature.selectionBarShadow,
   ],
-  ["features/issue-page/IssueHeader.tsx", "header-shadow", "var(--color-header-shadow)"],
-  ["features/margin/Margin.tsx", "margin-shadow", "var(--color-margin-shadow)"],
-  ["features/issue-page/IssueActionsMenu.tsx", "menu-shadow", "var(--color-menu-shadow)"],
-  ["features/issue-page/contents-frame.tsx", "contents-shadow", "var(--color-contents-shadow)"],
-  ["features/margin/MarginSheet.tsx", "sheet-shadow", "var(--color-sheet-shadow)"],
 ];
 
 // ------------------------------------------------------------------------------------------
@@ -417,12 +385,6 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "statusConnecting",
   "railNeedsYouBadgeBg",
   "railNeedsYouBadgeText",
-  "pageInkText",
-  "pageMutedText",
-  "pageQuietText",
-  "pageLineBorder",
-  "pageInkFill",
-  "pageSegmentDoneBg",
 ];
 
 /** The baseline export names of Dispatch's `classes.ts`. */
@@ -482,54 +444,6 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "unreadDotBg",
   "secondaryButtonGroupHoverBorder",
   "secondaryButtonGroupDisabledText",
-  "PAGE_COLORS",
-  "pagePaperBg",
-  "pageHairBorder",
-  "pagePaneBg",
-  "pageMarkBg",
-  "pageGuideBg",
-  "pageInkBg",
-  "pageInkBorder",
-  "pageHairBg",
-  "pageQuestionBg",
-  "pagePersonBg",
-  "pageIssueBg",
-  "pageWaitingBg",
-  "pageHeaderControl",
-  "pageField",
-  "pageStatusProgressText",
-  "pageStatusDoneText",
-  "pageStatusIdleText",
-  "pageWaitingChip",
-  "pageLabelChip",
-  "pageAvatar",
-  "pageSegmentProgressBg",
-  "pageSegmentBg",
-  "pageRowBorder",
-  "pageRowHoverBg",
-  "pageFailedText",
-  "pageDecisionText",
-  "pageWordsText",
-  "pageGuideLineBg",
-  "pageFocusedRow",
-  "pageOwnWordsRule",
-  "pageFoldedHalo",
-  "pagePointRing",
-  "pagePointRingFolded",
-  "pagePathRing",
-  "pagePathRingFolded",
-  "pageKindBullet",
-  "pageKindTag",
-  "pageStateText",
-  "pageComposer",
-  "pageSend",
-  "pageSendAnswer",
-  "pageComposerControl",
-  "pageRowActs",
-  "pageRowAct",
-  "pageRowOption",
-  "pageMenu",
-  "pageMenuItem",
   "iconRailBg",
   "iconRailText",
   "iconRailHoverBg",
@@ -561,12 +475,6 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
 const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › liveDotBg": ["bg=success"],
   "shell-classes.ts › offlineDotBorder": ["border=text-muted"],
-  "shell-classes.ts › pageInkFill": ["bg=page-ink/slate-100", "text=page-paper/slate-950"],
-  "shell-classes.ts › pageInkText": ["text=page-ink/slate-100"],
-  "shell-classes.ts › pageLineBorder": ["border=page-line/slate-800"],
-  "shell-classes.ts › pageMutedText": ["text=page-muted/slate-300"],
-  "shell-classes.ts › pageQuietText": ["text=page-quiet/slate-400"],
-  "shell-classes.ts › pageSegmentDoneBg": ["bg=page-passed/green-400"],
   "shell-classes.ts › railNeedsYouBadgeBg": ["bg=sheet-attention-dark/sheet-attention-dark"],
   "shell-classes.ts › railNeedsYouBadgeText": ["text=sheet-bg-dark/sheet-bg-dark"],
   "shell-classes.ts › stalledDotBorder": ["border=progress"],
@@ -628,153 +536,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › issueStatusScale.retro": ["bg=sky-900/sky-900", "text=white/white"],
   "classes.ts › issueStatusScale.done": ["bg=sky-950/sky-950", "text=white/white"],
   "classes.ts › newDividerLine": ["bg=accent"],
-  "classes.ts › pageAvatar": ["bg=page-ink/slate-100", "text=page-paper/slate-950"],
-  "classes.ts › pageComposer.answering": [
-    "border=page-waiting/orange-400",
-    "focus-within:border=page-waiting/orange-400",
-  ],
-  "classes.ts › pageComposer.box": [
-    "bg=page-paper/slate-950",
-    "border=page-hair/slate-700",
-    "focus-within:border=page-ink/slate-100",
-  ],
-  "classes.ts › pageComposer.chipOff.ask": [
-    "bg=page-paper/slate-950",
-    "border=page-question/blue-400",
-    "text=page-question/blue-400",
-  ],
-  "classes.ts › pageComposer.chipOff.comment": [
-    "bg=page-paper/slate-950",
-    "border=page-ink/slate-100",
-    "text=page-ink/slate-100",
-  ],
-  "classes.ts › pageComposer.chipOn.ask": [
-    "bg=page-question/blue-400",
-    "border=page-question/blue-400",
-    "text=page-paper/slate-950",
-  ],
-  "classes.ts › pageComposer.chipOn.comment": [
-    "bg=page-ink/slate-100",
-    "border=page-ink/slate-100",
-    "text=page-paper/slate-950",
-  ],
-  "classes.ts › pageComposer.field": [
-    "bg=transparent/transparent",
-    "placeholder:text=page-quiet/slate-400",
-    "text=page-ink/slate-100",
-  ],
-  "classes.ts › pageComposer.option": [
-    "aria-pressed:bg=page-waiting-tint/orange-950",
-    "aria-pressed:text=page-ink/slate-100",
-    "border=page-waiting/orange-400",
-    "text=page-waiting-text/orange-300",
-  ],
-  "classes.ts › pageComposer.target": ["bg=page-pane/slate-900", "text=page-muted/slate-300"],
-  "classes.ts › pageComposer.targetAnswering": [
-    "bg=page-waiting-tint/orange-950",
-    "text=page-waiting-text/orange-300",
-  ],
-  "classes.ts › pageComposer.targetClear": ["text=page-quiet/slate-400"],
-  "classes.ts › pageDecisionText": ["text=page-decision/violet-400"],
-  "classes.ts › pageFailedText": ["text=page-failed/red-400"],
-  "classes.ts › pageField": [
-    "bg=page-paper/slate-950",
-    "border=page-hair/slate-700",
-    "focus:border=page-ink/slate-100",
-    "placeholder:text=page-quiet/slate-400",
-    "text=page-ink/slate-100",
-  ],
-  "classes.ts › pageFocusedRow": ["bg=page-pane/slate-900"],
-  "classes.ts › pageGuideBg": ["bg=page-guide/slate-800"],
-  "classes.ts › pageGuideLineBg": ["bg=page-line/slate-800"],
-  "classes.ts › pageHairBg": ["bg=page-hair/slate-700"],
-  "classes.ts › pageHairBorder": ["border=page-hair/slate-700"],
-  "classes.ts › pageHeaderControl": [
-    "bg=page-paper/slate-950",
-    "border=page-line/slate-800",
-    "focus-visible:ring=accent",
-    "text=page-muted/slate-300",
-  ],
-  "classes.ts › pageInkBg": ["bg=page-ink/slate-100"],
-  "classes.ts › pageInkBorder": ["border=page-ink/slate-100"],
-  "classes.ts › pageIssueBg": ["bg=page-issue/stone-300"],
-  "classes.ts › pageKindBullet.agent": ["bg=page-bullet/slate-500"],
-  "classes.ts › pageKindBullet.check": ["bg=page-check/indigo-400"],
-  "classes.ts › pageKindBullet.child": ["bg=page-child/pink-400"],
-  "classes.ts › pageKindBullet.context": ["bg=page-hair/slate-700"],
-  "classes.ts › pageKindBullet.decision": ["bg=page-decision/violet-400"],
-  "classes.ts › pageKindBullet.issue": ["bg=page-issue/stone-300"],
-  "classes.ts › pageKindBullet.person": ["bg=page-ink/slate-100"],
-  "classes.ts › pageKindBullet.question": ["bg=page-question/blue-400"],
-  "classes.ts › pageKindBullet.statement": ["bg=page-statement/teal-400"],
-  "classes.ts › pageKindBullet.step": ["bg=page-step/amber-400"],
-  "classes.ts › pageKindTag.agent": ["text=page-quiet/slate-400"],
-  "classes.ts › pageKindTag.check": ["text=page-check/indigo-400"],
-  "classes.ts › pageKindTag.child": ["text=pink-700/pink-400"],
-  "classes.ts › pageKindTag.context": ["text=page-quiet/slate-400"],
-  "classes.ts › pageKindTag.decision": ["text=page-decision/violet-400"],
-  "classes.ts › pageKindTag.issue": ["text=page-issue/stone-300"],
-  "classes.ts › pageKindTag.person": ["text=page-ink/slate-100"],
-  "classes.ts › pageKindTag.question": ["text=page-question/blue-400"],
-  "classes.ts › pageKindTag.statement": ["text=page-statement/teal-400"],
-  "classes.ts › pageKindTag.step": ["text=page-step/amber-400"],
-  "classes.ts › pageLabelChip": [
-    "bg=page-pane/slate-900",
-    "border=page-hair/slate-700",
-    "text=page-muted/slate-300",
-  ],
-  "classes.ts › pageMarkBg": ["bg=page-mark/slate-800"],
-  "classes.ts › pageMenu": ["bg=page-paper/slate-950", "border=page-hair/slate-700"],
-  "classes.ts › pageMenuItem": ["hover:bg=page-mark/slate-800", "text=page-ink/slate-100"],
-  "classes.ts › pagePaneBg": ["bg=page-pane/slate-900"],
-  "classes.ts › pagePaperBg": ["bg=page-paper/slate-950"],
-  "classes.ts › pagePathRing": ["outline=page-bullet/slate-500"],
-  "classes.ts › pagePathRingFolded": ["outline=page-bullet/slate-500"],
-  "classes.ts › pagePersonBg": ["bg=page-ink/slate-100"],
-  "classes.ts › pagePointRing": ["outline=page-quiet/slate-400"],
-  "classes.ts › pagePointRingFolded": ["outline=page-quiet/slate-400"],
-  "classes.ts › pageQuestionBg": ["bg=page-question/blue-400"],
-  "classes.ts › pageRowAct": ["hover:text=page-ink/slate-100"],
-  "classes.ts › pageRowActs": ["text=page-muted/slate-300"],
-  "classes.ts › pageRowBorder": ["border=page-line/slate-800"],
-  "classes.ts › pageRowHoverBg": ["hover:bg=page-mark/slate-800"],
-  "classes.ts › pageRowOption": [
-    "aria-pressed:bg=page-waiting-tint/orange-950",
-    "aria-pressed:text=page-ink/slate-100",
-    "hover:bg=page-waiting-tint/orange-950",
-  ],
-  "classes.ts › pageSegmentBg": ["bg=page-hair/slate-700"],
-  "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/blue-400"],
-  "classes.ts › pageSend": [
-    "bg=page-ink/slate-100",
-    "focus-visible:ring=accent",
-    "refused:bg=page-hair/slate-700",
-    "refused:text=page-muted/slate-300",
-    "text=page-paper/slate-950",
-  ],
-  "classes.ts › pageSendAnswer": [
-    "bg=page-waiting-text/orange-300",
-    "focus-visible:ring=accent",
-    "refused:bg=page-hair/slate-700",
-    "refused:text=page-muted/slate-300",
-    "text=page-paper/slate-950",
-  ],
-  "classes.ts › pageStateText.decision": ["text=page-decision/violet-400"],
-  "classes.ts › pageStateText.failed": ["text=page-failed/red-400"],
-  "classes.ts › pageStateText.notRun": ["text=page-not-run/gray-400"],
-  "classes.ts › pageStateText.passed": ["text=page-passed/green-400"],
-  "classes.ts › pageStateText.quiet": ["text=page-quiet/slate-400"],
-  "classes.ts › pageStateText.waiting": ["text=page-waiting-text/orange-300"],
-  "classes.ts › pageStatusDoneText": ["text=page-passed/green-400"],
-  "classes.ts › pageStatusIdleText": ["text=page-not-run/gray-400"],
-  "classes.ts › pageStatusProgressText": ["text=page-in-progress/blue-400"],
-  "classes.ts › pageWaitingBg": ["bg=page-waiting/orange-400"],
-  "classes.ts › pageWaitingChip": [
-    "bg=page-waiting-tint/orange-950",
-    "border=page-waiting/orange-400",
-    "text=page-waiting-text/orange-300",
-  ],
-  "classes.ts › pageWordsText": ["text=page-words/slate-200"],
   "classes.ts › progressBarFill": ["bg=accent"],
   "classes.ts › progressFill": ["bg=success"],
   "classes.ts › progressFillDone": ["bg=emerald-600/emerald-400"],
@@ -802,9 +563,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
 
 const THEME_PRELUDE = /^@theme(?:\s+static)?$/;
 
-/** The issue page's tokens, which `page-colours.test.ts` holds. */
-const PAGE_TOKEN = /^--color-(?:page-|icon-rail)/;
-
 const TOP_LEVEL_BLOCKS = topLevelBlocks(withoutComments(stylesCss));
 
 /** Each `--color-*` declaration of a top-level `@theme` or `@theme static` block, and of the
@@ -821,9 +579,7 @@ const swatchTokenProblems = swatchTokenProblemsIn(TOKEN_DECLARATIONS, [
 
 /** The block `styles.css` declares the class-role token `token`'s light value in. */
 function themeBlockOf(token: string): LightBlock {
-  return STATIC_THEME_TOKENS.has(token) || FEATURE_STATIC_THEME_TOKENS.has(token)
-    ? "@theme static"
-    : "@theme";
+  return NON_STATIC_FEATURE_TOKENS.has(token) ? "@theme" : "@theme static";
 }
 
 /** Read sheet aliases as well as Dispatch's direct Tailwind swatches in both schemes. */
@@ -862,13 +618,6 @@ const THEME_TINT_NAMES: ReadonlySet<string> = new Set<string>([
   ...classes.THEME_TINTS,
   ...classesFeature.FEATURE_TINTS,
 ]);
-
-const PAGE_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map(
-  Object.entries(classesFeature.PAGE_COLORS).map(([token, pair]) => [
-    token,
-    { dark: pair.dark.name, light: pair.light.name },
-  ])
-);
 
 // ------------------------------------------------------------------------------------------
 // Reading the colours of a class string.
@@ -914,7 +663,7 @@ describe("the colour tokens of the web app's classes", () => {
 
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
     expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(13);
-    expect(THEME_TOKENS).toHaveLength(28);
+    expect(THEME_TOKENS).toHaveLength(32);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;
@@ -987,13 +736,10 @@ describe("the colour tokens of the web app's classes", () => {
   test("every script-read, tint, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
     expect(
       [SCRIPT_READ_TOKENS, TINT_TOKENS, PROSE_TOKENS, RULE_TOKENS].map(({ length }) => length)
-    ).toEqual([25, 8, 12, 16]);
+    ).toEqual([25, 3, 12, 22]);
     const problems = [
-      ...SCRIPT_READ_TOKENS.flatMap(([token, light, dark]) =>
-        tokenProblems(token, "@theme static", light, dark)
-      ),
-      ...[...TINT_TOKENS, ...PROSE_TOKENS, ...RULE_TOKENS].flatMap(([token, light, dark]) =>
-        tokenProblems(token, "@theme", light, dark)
+      ...[...SCRIPT_READ_TOKENS, ...TINT_TOKENS, ...PROSE_TOKENS, ...RULE_TOKENS].flatMap(
+        ([token, light, dark]) => tokenProblems(token, "@theme static", light, dark)
       ),
     ];
     expect(problems).toEqual([]);
@@ -1004,7 +750,7 @@ describe("the colour tokens of the web app's classes", () => {
     expect(tokenProblems("root-canvas", "@theme static", "var(--color-bg)", undefined)).toEqual([]);
   });
 
-  test("no unmapped, duplicate, or extra non-page --color-* token exists in styles.css", () => {
+  test("no unmapped, duplicate, or extra --color-* token exists in styles.css", () => {
     const expected = new Map<string, { block: LightBlock; dark: boolean }>();
     for (const [token, pair] of Object.entries(classes.THEME_COLORS)) {
       expected.set(`--color-${token}`, {
@@ -1023,12 +769,11 @@ describe("the colour tokens of the web app's classes", () => {
       expected.set(`--color-${token}`, { block: "@theme static", dark: dark !== undefined });
     }
     for (const [token, , dark] of [...TINT_TOKENS, ...PROSE_TOKENS, ...RULE_TOKENS]) {
-      expected.set(`--color-${token}`, { block: "@theme", dark: dark !== undefined });
+      expected.set(`--color-${token}`, { block: "@theme static", dark: dark !== undefined });
     }
     const problems: string[] = [];
     const seen = new Map<string, number>();
     for (const { block, property: name, value } of TOKEN_DECLARATIONS) {
-      if (PAGE_TOKEN.test(name)) continue;
       const scheme = block === "dark :root" ? "dark" : "light";
       const key = `${name} (${scheme})`;
       seen.set(key, (seen.get(key) ?? 0) + 1);
@@ -1050,7 +795,7 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("each tint consumer draws its assigned tint token", () => {
-    expect(TINT_CONSUMERS).toHaveLength(14);
+    expect(TINT_CONSUMERS).toHaveLength(6);
     const problems: string[] = [];
     for (const [consumer, token, mark, exportClasses] of TINT_CONSUMERS) {
       const text =
@@ -1068,7 +813,7 @@ describe("the colour tokens of the web app's classes", () => {
 
   test("every colour export of classes.ts and shell-classes.ts resolves every colour utility and matches styles.css light and dark declarations", () => {
     const tables: ColourTables = {
-      page: PAGE_COLOR_NAMES,
+      page: new Map(),
       theme: THEME_COLOR_NAMES,
       tints: THEME_TINT_NAMES,
     };
@@ -1081,7 +826,7 @@ describe("the colour tokens of the web app's classes", () => {
       for (const token of reading.tokens) tokens.add(token);
       if (reading.unresolved.length > 0) {
         problems.push(
-          `${path}: ${reading.unresolved.join(", ")} name no THEME_COLORS, PAGE_COLORS or THEME_TINTS token`
+          `${path}: ${reading.unresolved.join(", ")} name no THEME_COLORS, FEATURE_COLORS or THEME_TINTS token`
         );
       }
       const base = BASE_COLOUR_ENTRIES[path]?.map((entry) =>
@@ -1106,7 +851,7 @@ describe("the colour tokens of the web app's classes", () => {
       const tint = TINT_TOKENS.find(([name]) => name === token);
       if (theme !== undefined) problems.push(...themeTokenProblems(theme));
       else if (tint !== undefined)
-        problems.push(...tokenProblems(token, "@theme", tint[1], tint[2]));
+        problems.push(...tokenProblems(token, "@theme static", tint[1], tint[2]));
       else problems.push(`${token}: a token a class reads that no class-role or tint row holds`);
     }
     expect(problems).toEqual([]);

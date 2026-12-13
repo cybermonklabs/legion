@@ -20,7 +20,6 @@ import { QueryError } from "../../components/QueryError";
 import { KindBullet } from "../../components/RowMarks";
 import type { PageWords } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { pageKindBullet } from "../../theme/classes";
 import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
@@ -367,7 +366,7 @@ export function DecisionCard({
     // The bullet hangs left of the heading, and everything under it stands at the heading's left
     // edge: an 18 px column, its 7 px dot centred on the first line.
     <div className="@container/decision-card flex gap-x-2" data-decision-card="">
-      <KindBullet colour={pageKindBullet.decision} mark="data-decision-bullet" />
+      <KindBullet colour="bg-text-muted" mark="data-decision-bullet" />
       <div className="min-w-0 flex-1 space-y-2">
         <CardHeader
           issue={issuePlace}

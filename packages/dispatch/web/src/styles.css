@@ -50,14 +50,9 @@
   --color-status-done: var(--color-sky-950);
   --color-status-ink: var(--color-sky-950);
 
-  --color-header-shadow: rgb(28 25 23 / 0.06); /* page-ink at 6% alpha */
-  --color-composer-shadow: rgb(28 25 23 / 0.07); /* page-ink at 7% alpha */
-  --color-margin-shadow: rgb(28 25 23 / 0.14); /* page-ink at 14% alpha */
-  --color-menu-shadow: rgb(28 25 23 / 0.18); /* page-ink at 18% alpha */
-  --color-details-scrim: rgb(28 25 23 / 0.25); /* page-ink at 25% alpha */
+  --color-details-scrim: rgb(28 25 23 / 0.25); /* fixed Details scrim at 25% alpha */
   --color-selection-bar-tint: rgb(255 255 255 / 0.12); /* pure-white at 12% alpha */
   --color-contents-shadow: rgb(0 0 0 / 0.2); /* pure-black at 20% alpha */
-  --color-sheet-shadow: rgb(15 23 42 / 0.08); /* slate-900-v3 at 8% alpha */
 
   /* Markdown uses the sheet interaction colour for links and Dispatch's prose greys.
      The link inherits the accent's scheme change; the dark root changes the other tokens. */
@@ -180,103 +175,12 @@
 @import "@legion/design/css/base.css";
 
 @theme {
-  /* The issue page's palette (dispatch://INFRA-1196), the approved prototype's own colours
-     (`theme/palette.ts`'s `PAGE_*` and `ICON_RAIL*`), each named for what it is on that page:
-     the paper, the ink and its two lighter greys, the rules, the left pane and its marked row,
-     and for each kind of node the colour of its bullet and tag and the tint behind it. Each
-     makes the utilities its name says (`bg-page-paper`, `text-page-question`), which
-     `theme/classes.ts` composes; the dark scheme below swaps the value behind each name, so no
-     component writes a `dark:` of its own for them. */
-  --color-page-paper: #ffffff; /* page-paper */
-  --color-page-ink: #1c1917; /* page-ink */
-  --color-page-words: #292524; /* page-words */
-  --color-page-muted: #57534e; /* page-muted */
-  --color-page-quiet: #78716c; /* page-quiet */
-  --color-page-line: #eceae7; /* page-line */
-  --color-page-hair: #ddd8cf; /* page-hair */
-  --color-page-pane: #fafaf9; /* page-pane */
-  --color-page-mark: #efedea; /* page-mark */
-  --color-page-guide: #e7e5e4; /* page-guide */
-  --color-page-bullet: #a8a29e; /* page-bullet */
-  --color-page-question: #2563eb; /* page-question */
-  --color-page-question-tint: #eff6ff; /* page-question-tint */
-  --color-page-person: #1c1917; /* page-ink */
-  --color-page-person-tint: #f6eedf; /* page-person-tint */
-  --color-page-decision: #7c3aed; /* page-decision */
-  --color-page-decision-tint: #f5f3ff; /* page-decision-tint */
-  --color-page-statement: #0f766e; /* page-statement */
-  --color-page-statement-tint: #f0fdfa; /* page-statement-tint */
-  --color-page-check: #4338ca; /* page-check */
-  --color-page-check-tint: #eef2ff; /* page-check-tint */
-  --color-page-step: #b45309; /* page-step */
-  --color-page-step-tint: #fffbeb; /* page-step-tint */
-  --color-page-child: #db2777; /* page-child */
-  --color-page-child-text: #c6005c; /* pink-700 */
-  --color-page-child-tint: #fdf2f8; /* page-child-tint */
-  --color-page-lens: #a21caf; /* page-lens */
-  --color-page-lens-tint: #fdf4ff; /* page-lens-tint */
-  --color-page-agent: #64748b; /* page-agent */
-  --color-page-issue: #44403c; /* page-issue */
-  --color-page-waiting: #ea580c; /* page-waiting */
-  --color-page-waiting-tint: #fff7ed; /* page-waiting-tint */
-  --color-page-waiting-text: #c2410c; /* page-waiting-text */
-  --color-page-passed: #15803d; /* page-passed */
-  --color-page-failed: #b91c1c; /* page-failed */
-  --color-page-not-run: #6b7280; /* page-not-run */
-  --color-page-in-progress: #1d4ed8; /* page-in-progress */
-
   /* The icon rail the issue page draws in place of the navigation column, dark in both
      schemes as the shell's own rail is. */
   --color-icon-rail: #0b1324; /* icon-rail */
   --color-icon-rail-text: #cbd5e1; /* icon-rail-text */
   --color-icon-rail-accent: #38bdf8; /* icon-rail-accent */
   --color-icon-rail-active: #1f2636; /* icon-rail-active */
-}
-
-/* The issue page's palette in the dark scheme: the app's own dark greys for the paper, the ink
-   and the rules, and for each kind a Tailwind shade of the same hue, light on the dark paper, its
-   tint the deepest shade of that hue. Each pairing clears the contrast `theme/classes.ts`
-   registers for it in both schemes (`palette.test.ts`). */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-page-paper: #020618; /* slate-950 */
-    --color-page-ink: #f1f5f9; /* slate-100 */
-    --color-page-words: #e2e8f0; /* slate-200 */
-    --color-page-muted: #cad5e2; /* slate-300 */
-    --color-page-quiet: #90a1b9; /* slate-400 */
-    --color-page-line: #1d293d; /* slate-800 */
-    --color-page-hair: #314158; /* slate-700 */
-    --color-page-pane: #0f172b; /* slate-900 */
-    --color-page-mark: #1d293d; /* slate-800 */
-    --color-page-guide: #1d293d; /* slate-800 */
-    --color-page-bullet: #62748e; /* slate-500 */
-    --color-page-question: #51a2ff; /* blue-400 */
-    --color-page-question-tint: #162456; /* blue-950 */
-    --color-page-person: #f1f5f9; /* slate-100 */
-    --color-page-person-tint: #292524; /* stone-800 */
-    --color-page-decision: #a684ff; /* violet-400 */
-    --color-page-decision-tint: #2f0d68; /* violet-950 */
-    --color-page-statement: #00d5be; /* teal-400 */
-    --color-page-statement-tint: #022f2e; /* teal-950 */
-    --color-page-check: #7c86ff; /* indigo-400 */
-    --color-page-check-tint: #1e1a4d; /* indigo-950 */
-    --color-page-step: #ffb900; /* amber-400 */
-    --color-page-step-tint: #461901; /* amber-950 */
-    --color-page-child: #fb64b6; /* pink-400 */
-    --color-page-child-text: #fb64b6; /* pink-400 */
-    --color-page-child-tint: #510424; /* pink-950 */
-    --color-page-lens: #ed6aff; /* fuchsia-400 */
-    --color-page-lens-tint: #4b004f; /* fuchsia-950 */
-    --color-page-agent: #90a1b9; /* slate-400 */
-    --color-page-issue: #d6d3d1; /* stone-300 */
-    --color-page-waiting: #ff8904; /* orange-400 */
-    --color-page-waiting-tint: #441306; /* orange-950 */
-    --color-page-waiting-text: #ffb86a; /* orange-300 */
-    --color-page-passed: #05df72; /* green-400 */
-    --color-page-failed: #ff6467; /* red-400 */
-    --color-page-not-run: #99a1af; /* gray-400 */
-    --color-page-in-progress: #51a2ff; /* blue-400 */
-  }
 }
 
 /* What a scroll brings into view on the new issue page stands below everything that stays at the
@@ -495,29 +399,30 @@ html:has([data-issue-page]) {
 }
 
 /* Below `xl` (1280 px at a 16 px default font) with a coarse pointer, the new issue page's fold
-   and inline controls in each row are exempt from the floor. A node's bullet is its fold
-   control, the prototype's 18 by 24 px `.bul`, and 24 by 24 px at 760 px and below
-   (`NODE_ROW_LAYOUT.foldControl`): nothing else in its row is a target beside it, so a 24 px
-   circle on it meets no other target
-   (WCAG 2.2's 2.5.8), and a 44 px box would push every row's words off their one left edge. A
-   row's `dispatch-inline-link` controls ("more", Reply, Copy reference, Keep open) and the
-   links in its words stand in a line of text, keep its line box and take the 6 px of padding
-   above, which reaches 24 px at 12 px. An open question's option is such a control too and
-   takes none of the floor, but it is no part of a line of text: it lays out its dot and its
-   words side by side on their first baseline (`pageRowOption`'s `flex items-baseline`), which
-   the floor's `inline-flex` and `center` above, in no layer, would outrank, so it is given them
-   back here. `[data-node-row]` and `[data-node-words]` are drawn only by the new page
-   (`NodeRow.tsx`, `CutWords.tsx`), so the rules take no `html:has()` scope: under one, each row
-   the page added recalculated the style of every button and link of the page. A
-   link's `[href]` keeps it above the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
-   which a link outside a `.prose` text matches, as the scope did. */
+   button keeps the shared coarse control floor (`--size-control-coarse`, 36 px) rather than the
+   44 px global floor so it stays inside `RowGrid`'s fold column without pushing every row's words
+   off their left edge. A row's `dispatch-inline-link` controls ("more", Reply, Copy reference,
+   Keep open) and the links in its words stand in a line of text, keep its line box and take the
+   padding above. An open question's option is such a control too and takes none of the floor, but
+   it is no part of a line of text: it lays out its dot and its words side by side on their first
+   baseline (`flex items-baseline`), which the floor's `inline-flex` and `center` above, in no
+   layer, would outrank, so it is given them back here. `[data-node-row]` and `[data-node-words]`
+   are drawn only by the new page (`NodeRow.tsx`, `CutWords.tsx`), so the rules take no
+   `html:has()` scope: under one, each row the page added recalculated the style of every button
+   and link of the page. A link's `[href]` keeps it above the floor's
+   `a:not(.prose a):not(.dispatch-inline-link)`, which a link outside a `.prose` text matches, as
+   the scope did. */
 @media (width < 80rem) and (any-pointer: coarse) {
-  [data-node-row] button:is([data-node-bullet], .dispatch-inline-link),
+  [data-node-row] button[data-node-bullet] {
+    min-width: var(--size-control-coarse);
+    min-height: var(--size-control-coarse);
+  }
+
+  [data-node-row] button.dispatch-inline-link,
   [data-node-words] a[data-row-reference][href] {
     min-width: 0;
     min-height: 0;
   }
-
   [data-node-row] button.dispatch-inline-link:not([data-pick-option]) {
     display: inline-block;
   }
@@ -550,13 +455,13 @@ html:has([data-issue-page]) {
 /* Each button of the new issue page's box, `[data-issue-composer]`, is at least WCAG 2.2's 24 px
    target (2.5.8) at every width, and this rule alone sets it: a kind's chip, the control that
    ends a target, Send, Stop trying, and a refusal's Retry and Discard draft,
-   which their own classes draw shorter (`pageComposerControl` only centres their words). Below
+   which their own classes draw shorter. Below
    `xl` (1280 px at a 16 px default font), where a pointer of the device is coarse, that 24 px
    replaces the 44 px floor on its buttons. Its line takes none of the floor: at rest it is one
    line, its form at most 40 px tall, its line 26 px, the height its own classes give it. There
    each button also takes back the display its own classes give it, which the floor's
    `inline-flex`, in no layer, would outrank: a kind's chip is hidden at 760 px and below until
-   the box holds the caret (`pageComposer.chip`). A menu or a dialog the box opens, and the
+   the box holds the caret. A menu or a dialog the box opens, and the
    reference picker's list, keep the floor, as every box's do. */
 html:has([data-issue-page])
   [data-issue-composer]
@@ -867,9 +772,8 @@ html:has([data-issue-page])
    `EditorBox`), while the document in it takes typing, its article (`ProofDocument.tsx`'s
    `.dispatch-doc`) marked `data-read-only="false"`. Under a pointer that hovers it draws the text
    cursor and the page's faint pane behind it - for a row, behind its card, where its focus is
-   drawn too - and while the editor in it holds the focus, a 1 px rule in the page's ink, the rule
-   the page's own boxes for words draw while they hold the caret (`theme/classes.ts`'s `pageField`
-   and `pageComposer`). Both colours are the palette's, so each follows the scheme. The rule is an
+   drawn too - and while the editor in it holds the focus, a 1 px accent rule.
+   Both colours use sheet roles and follow the scheme. The rule is an
    outline 1 px inside the box, not a border: it takes no room, so the box keeps the height the row
    holds it to and its words their width; no ancestor's overflow cuts it; and an outline is painted
    over the box's content, where an inset shadow is painted under it and a code block scrolled to
@@ -891,12 +795,12 @@ html:has([data-issue-page])
 
   [data-issue-page] [data-node-row][data-editable]:hover > [data-node-card],
   [data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):hover {
-    background-color: var(--color-page-pane);
+    background-color: var(--color-surface-hover);
   }
 }
 
 [data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):has(:focus) {
-  outline: 1px solid var(--color-page-ink);
+  outline: 1px solid var(--color-accent);
   outline-offset: -1px;
 }
 
@@ -1155,7 +1059,7 @@ html:has([data-issue-page])
 
 [data-node-words] .dispatch-markdown a {
   font-weight: inherit;
-  text-decoration-color: var(--color-page-bullet);
+  text-decoration-color: var(--color-border-strong);
   text-underline-offset: 3px;
 }
 
@@ -1165,7 +1069,7 @@ html:has([data-issue-page])
 [data-node-words] a[data-row-chip] {
   @apply type-meta;
   font-weight: 500;
-  color: var(--color-page-muted);
+  color: var(--color-text-muted);
   overflow-wrap: anywhere;
 }
 
@@ -1178,7 +1082,7 @@ html:has([data-issue-page])
   max-width: 100%;
   overflow: hidden;
   vertical-align: top;
-  border: 1px solid var(--color-page-line);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-control);
 }
 
@@ -1204,9 +1108,9 @@ html:has([data-issue-page])
   @apply type-meta;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: var(--color-page-muted);
+  color: var(--color-text-muted);
   background: var(--color-bg);
-  border-top: 1px solid var(--color-page-line);
+  border-top: 1px solid var(--color-border);
 }
 
 /* A node's ties stand at the end of its words, on their line (the prototype's `.trail` inside

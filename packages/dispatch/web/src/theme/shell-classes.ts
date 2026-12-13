@@ -1,9 +1,8 @@
 /**
  * Dispatch's product class strings: the shell's main and rail insets, the agent workspace's
- * drop highlight and status dots, the reconnecting notice's pill, the Inbox's needs-you count,
- * and the issue page's PAGE_* colour roles. Shared shell and control classes live in
- * `packages/design/src/theme/shell-classes.ts`. Dispatch's colour pairs and contrast
- * registrations live in `classes.ts`; importing only this module loads none.
+ * drop highlight and status dots, and the reconnecting notice's pill and Inbox needs-you count.
+ * Shared shell and control classes live in `packages/design/src/theme/shell-classes.ts`.
+ * Dispatch's colour pairs and contrast registrations live in `classes.ts`; importing only this module loads none.
  * Every class string remains a static literal for Tailwind's scanner.
  */
 
@@ -46,14 +45,3 @@ export const statusConnecting = {
 /** The Inbox count uses amber because it means the viewer, not merely any agent, must act. */
 export const railNeedsYouBadgeBg = "bg-rail-needs-you";
 export const railNeedsYouBadgeText = "text-rail";
-export const pageInkText = "text-page-ink";
-export const pageMutedText = "text-page-muted";
-export const pageQuietText = "text-page-quiet";
-export const pageLineBorder = "border-page-line";
-/** The header's one filled control, Approve, filled with the page's ink as the composer's Send
- *  is (the prototype's own palette: the issue page draws no application blue). */
-export const pageInkFill = "bg-page-ink text-page-paper";
-/** The children's progress as a row of segments, one per child (the prototype's `.segs`): done
- *  in the passed green, in progress in the in-progress blue, the rest in the hairline grey. The
- *  two counts beside it say the same in words, so the bar is decoration. */
-export const pageSegmentDoneBg = "bg-page-passed";

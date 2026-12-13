@@ -11,8 +11,6 @@ import { badgeBlocking, surfaceBg } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useContext, useState } from "react";
 import type { Ask, AskRead, AskResolution, AskUrgency } from "../../api/types";
 import { priorityValue } from "../../components/form-adapters";
-import { pageFailedText, pagePaperBg, pageStateText } from "../../theme/classes";
-import { pageQuietText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askUrgency } from "../inbox/ask-urgency";
 import { ReadingViewSlotsContext, StripMark } from "../inbox/reading-view-slots";
@@ -71,9 +69,9 @@ const URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
   med: badgeMed.text,
 };
 const PAGE_URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
-  blocking: pageFailedText,
-  high: pageStateText.waiting,
-  low: pageQuietText,
+  blocking: "text-danger",
+  high: "text-attention",
+  low: "text-text-muted",
   med: "text-accent",
 };
 
@@ -100,7 +98,7 @@ export function AskUrgencyNotch({
   const urgency = askUrgency(ask.urgency);
   const tone = tooltips
     ? `${surfaceBg} ${URGENCY_NOTCH_TEXT[urgency]}`
-    : `${pagePaperBg} ${PAGE_URGENCY_NOTCH_TEXT[urgency]}`;
+    : `bg-surface ${PAGE_URGENCY_NOTCH_TEXT[urgency]}`;
   const notch = (
     <span
       aria-hidden="true"

@@ -2,12 +2,9 @@ import { Button } from "@legion/design/components/Button";
 import { Row } from "@legion/design/components/Row";
 import { useTooltips } from "@legion/design/components/surface";
 import { Tooltip } from "@legion/design/components/Tooltip";
-import { textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useState } from "react";
 import type { Subscriber } from "../../api/types";
 import { usePageWords } from "../../components/tooltips";
-import { pageLabelChip } from "../../theme/classes";
-import { pageMutedText } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { Timestamp } from "../refs/Timestamp";
@@ -16,8 +13,8 @@ import { UnsubscribeDialog } from "./UnsubscribeDialog";
 /** A session's chip and its remove control inside `NoTooltips`, in the new issue page's colours,
  *  on `SessionChip`'s shapes: the page's label chip, and muted words that turn the failed red
  *  under the pointer, as `main`'s turn the danger red. */
-const PAGE_SESSION_CHIP = `flex items-center gap-2 rounded-full px-3 py-1 type-body ${pageLabelChip}`;
-const PAGE_SESSION_REMOVE = `font-medium ${pageMutedText} hover:text-danger disabled:cursor-not-allowed disabled:opacity-50`;
+const PAGE_SESSION_CHIP = "flex items-center gap-2 rounded-full border-border bg-surface px-3 py-1 type-body text-text-muted";
+const PAGE_SESSION_REMOVE = "font-medium text-text-muted hover:text-danger disabled:cursor-not-allowed disabled:opacity-50";
 
 export interface SubscribedAgentsProps {
   onUnsubscribe: (sessionId: string) => void;
@@ -67,7 +64,7 @@ export function SubscribedAgents({
   return (
     <section aria-label="Subscribed agents" className="mt-2">
       <h2
-        className={`type-body font-semibold ${page === null ? textSecondaryOnSurface : pageMutedText}`}
+        className="type-body font-semibold text-text-muted"
       >
         Subscribed agents
       </h2>

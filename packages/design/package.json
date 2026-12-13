@@ -100,6 +100,11 @@
       "bun": "./src/components/dialog-stack.ts",
       "default": "./src/components/dialog-stack.ts"
     },
+    "./components/panel-geometry": {
+      "types": "./src/components/panel-geometry.ts",
+      "bun": "./src/components/panel-geometry.ts",
+      "default": "./src/components/panel-geometry.ts"
+    },
     "./components/Button": {
       "types": "./src/components/Button.tsx",
       "bun": "./src/components/Button.tsx",
@@ -387,11 +392,6 @@
       "bun": "./src/components/Pill.tsx",
       "default": "./src/components/Pill.tsx"
     },
-    "./components/AnchoredPanel": {
-      "types": "./src/components/AnchoredPanel.tsx",
-      "bun": "./src/components/AnchoredPanel.tsx",
-      "default": "./src/components/AnchoredPanel.tsx"
-    },
     "./components/ControlRow": {
       "types": "./src/components/ControlRow.tsx",
       "bun": "./src/components/ControlRow.tsx",
@@ -496,11 +496,6 @@
       "types": "./src/shell/readers-place.ts",
       "bun": "./src/shell/readers-place.ts",
       "default": "./src/shell/readers-place.ts"
-    },
-    "./shell/useDialog": {
-      "types": "./src/shell/useDialog.ts",
-      "bun": "./src/shell/useDialog.ts",
-      "default": "./src/shell/useDialog.ts"
     },
     "./shell/ChordIndicator": {
       "types": "./src/shell/ChordIndicator.tsx",

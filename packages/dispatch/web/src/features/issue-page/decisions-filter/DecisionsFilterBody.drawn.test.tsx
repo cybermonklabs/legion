@@ -20,7 +20,6 @@ import type {
   IssueDecisions,
 } from "../../../api/types";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
-import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -1921,10 +1920,11 @@ test("an address that names a comment draws its row first and focuses it", async
   // kind, its author out of the reader's ink, its words, and no state.
   expect(row.getAttribute("data-node-context")).toBe("");
   expect(row.querySelector("[data-node-tag]")).toBeNull();
+  const byline = row.querySelector("[data-node-margin] [data-node-byline]");
   const author = row.querySelector("[data-node-margin] [data-node-author] [data-author-text]");
   expect(words(author)).toBe("alice");
-  // Out of the reader's ink: no class of the page's ink is on it.
-  expect(pageInkText.split(" ").filter((name) => author?.classList.contains(name))).toEqual([]);
+  expect(byline).toHaveClass("text-text-muted");
+  expect(author?.closest(".font-semibold")).toBeNull();
   expect(words(row.querySelector("[data-node-words]"))).toBe("The rail stays where it is.");
   expect(row.hasAttribute("data-node-state")).toBe(false);
   expect(row.querySelector('[data-row-part="status"] [data-node-state]')).toBeNull();

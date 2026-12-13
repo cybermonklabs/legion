@@ -25,6 +25,8 @@ export function Checkbox({
     <span className="inline-flex items-center gap-2 type-body text-text [@media(any-pointer:coarse)]:min-h-[var(--size-checkbox-touch-row)]">
       <BaseCheckbox.Root
         {...props}
+        render={<button />}
+        nativeButton
         id={controlId}
         aria-labelledby={[labelledBy, labelId].filter(Boolean).join(" ")}
         className={[CHECKBOX_BOX_CLASS, className].filter(Boolean).join(" ")}

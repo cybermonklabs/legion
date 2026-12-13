@@ -11,8 +11,6 @@ import {
 import { createContext, type ReactNode, useEffect, useRef, useState } from "react";
 import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
-import { pageHairBorder, pagePaperBg } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { DUE_DATE_REFUSAL_WORDS, type DueDateRefusalWords } from "./due-date-words";
 import { useDetailsRefusal } from "./HeaderDetails";
 import { useIssueDueDate } from "./useIssueDueDate";
@@ -71,10 +69,10 @@ const TEXT_PLACE = "inline-flex min-w-0 max-w-full";
  *  in the quiet grey every empty row of Details draws, which turns muted under the pointer, and
  *  the day in the ink. */
 const ON_PAGE = {
-  box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
-  clear: `${pageMutedText} hover:text-text`,
-  day: pageInkText,
-  none: `${pageQuietText} hover:text-text-muted`,
+  box: `border-border-strong bg-bg text-text ${focusBorder}`,
+  clear: "text-text-muted hover:text-text",
+  day: "text-text",
+  none: "text-text-muted hover:text-text-muted",
 } as const;
 
 /** The name the due date's box answers to on every page: the property it sets and the issue it
@@ -253,7 +251,7 @@ export function DueDateControl({
     page === null ||
     (document.hasFocus() && !(next instanceof Node && place.current?.contains(next) === true));
   const layout = DUE_DATE_LAYOUTS[page === null ? "today" : "page-details"];
-  const lineText = page === null ? textSecondaryOnSurface : pageInkText;
+  const lineText = page === null ? textSecondaryOnSurface : "text-text";
   const text = dueDate ?? page?.CONTROL_LABELS.none;
   const textMark = dueDate === null ? page?.pageChrome : page?.authorText;
   return (
@@ -282,7 +280,7 @@ export function DueDateControl({
         ref={place}
       >
         {showsText && disabled ? (
-          <span className={dueDate === null ? pageQuietText : ON_PAGE.day} {...textMark}>
+          <span className={dueDate === null ? "text-text-muted" : ON_PAGE.day} {...textMark}>
             {text}
           </span>
         ) : showsText ? (

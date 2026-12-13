@@ -27,8 +27,6 @@ import { projectsQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
 import { usePageWords } from "../../components/tooltips";
-import { pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import type { EVENT_FRESH } from "../refs/reference-target";
 import { NOT_OWNER_NAME } from "../settings/classes";
 import {
@@ -126,11 +124,11 @@ const CLEAR_EXPLAINS = "Clear it, and the issue inherits a repository again";
  *  controls do, and the repository's text as the box draws it: the issue's own in the ink, and an
  *  inherited one in the quiet grey of the placeholder. */
 const ON_PAGE = {
-  box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-text-muted ${focusBorder}`,
-  clear: `${pageMutedText} hover:text-text`,
-  inherited: pageQuietText,
-  none: `${pageQuietText} hover:text-text-muted`,
-  own: pageInkText,
+  box: `border-border-strong bg-bg text-text placeholder:text-text-muted ${focusBorder}`,
+  clear: "text-text-muted hover:text-text",
+  inherited: "text-text-muted",
+  none: "text-text-muted hover:text-text-muted",
+  own: "text-text",
 } as const;
 
 /** The name the repository control answers to, in its words on every page: the property it sets
@@ -565,7 +563,7 @@ function RepositoryBox({
     );
   // Inside `NoTooltips` the line is the ink in a row of Details (the prototype's `.frow .fv`) and
   // the muted grey elsewhere (its `#hdr-props`).
-  const lineText = page === null ? textSecondaryOnSurface : inDetails ? pageInkText : pageMutedText;
+  const lineText = page === null ? textSecondaryOnSurface : inDetails ? "text-text" : "text-text-muted";
   const restore = () => {
     setDraft(null);
     setRefused(false);
@@ -838,7 +836,7 @@ function RepositoryBox({
       )}
       {refused ? (
         <p
-          className={page === null ? dangerText : pageFailedText}
+          className={dangerText}
           role="alert"
           {...page?.pageChrome}
         >

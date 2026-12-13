@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Attribution } from "@legion/design/components/forms/Attribution";
 import { Time } from "@legion/design/components/forms/Time";
 import type { TimeValue } from "@legion/design/components/forms/types";
-import { type SurfaceLooks, SurfaceProvider } from "@legion/design/components/surface";
+import { TooltipsProvider } from "@legion/design/components/surface";
 import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
 import { render, screen } from "@testing-library/react";
@@ -11,45 +11,6 @@ const time: TimeValue = {
   relative: "2h ago",
   full: "11 December 2026, 09:30 UTC",
   dateTime: "2026-12-11T09:30:00Z",
-};
-
-const tooltipFreeLooks: SurfaceLooks = {
-  chip: {
-    colours: { resting: "", warning: "", neutral: "", blocking: "", high: "", low: "", med: "" },
-    pillShape: "",
-    composer: { shape: "", control: "" },
-  },
-  copyButton: { look: "", copied: "", failed: "" },
-  multiSelect: {
-    checkbox: "",
-    clear: "",
-    detail: "",
-    empty: "",
-    failure: "",
-    panel: "",
-    search: "",
-    trigger: "",
-    rowBorder: "",
-    rowText: "",
-    rowHover: "",
-    rowActive: "",
-  },
-  pill: { tones: { label: "", "selected-label": "", status: "" }, statusDot: "" },
-  refusableButton: { primary: "", secondary: "", "secondary-compact": "" },
-  searchBox: { field: "" },
-  splitButton: {
-    frame: "",
-    item: "",
-    key: "",
-    live: "",
-    liveFrame: "",
-    menu: "",
-    menuRule: "",
-    refusedAction: "",
-    refusedLive: "",
-    rule: "",
-    ruleRefused: "",
-  },
 };
 
 test("Time draws the supplied relative word as tabular native time with its machine date", () => {
@@ -121,9 +82,9 @@ test("a tooltip-free surface keeps full time keyboard-accessible without a popup
   onFakeClock(async () => {
     const user = userOnFakeClock();
     const view = render(
-      <SurfaceProvider looks={tooltipFreeLooks}>
+      <TooltipsProvider enabled={false}>
         <Time value={time} />
-      </SurfaceProvider>
+      </TooltipsProvider>
     );
     try {
       const trigger = view.container.querySelector("time");
@@ -148,9 +109,9 @@ test.each([true, false])(
   "a tooltip-free Time honors focusableWhenNoTooltips=%s and retains its full description",
   (focusable) => {
     const view = render(
-      <SurfaceProvider looks={tooltipFreeLooks}>
+      <TooltipsProvider enabled={false}>
         <Time value={time} focusableWhenNoTooltips={focusable} />
-      </SurfaceProvider>
+      </TooltipsProvider>
     );
     try {
       const trigger = view.container.querySelector("time");
@@ -168,9 +129,9 @@ test.each(["A caller's description", ""])(
   "a tooltip-free Time preserves the caller's explicit description %j",
   (description) => {
     const view = render(
-      <SurfaceProvider looks={tooltipFreeLooks}>
+      <TooltipsProvider enabled={false}>
         <Time value={time} aria-description={description} />
-      </SurfaceProvider>
+      </TooltipsProvider>
     );
     try {
       const instant = view.container.querySelector("time");
@@ -186,10 +147,10 @@ test.each([undefined, "The caller's description", ""])(
   "a tooltip-free Time gives a linked description precedence over %j",
   (description) => {
     const view = render(
-      <SurfaceProvider looks={tooltipFreeLooks}>
+      <TooltipsProvider enabled={false}>
         <span id="time-description">The caller's linked description</span>
         <Time value={time} aria-description={description} aria-describedby="time-description" />
-      </SurfaceProvider>
+      </TooltipsProvider>
     );
     try {
       const instant = view.container.querySelector("time");
@@ -253,9 +214,9 @@ test.each(["Deleted by", "Moved by", undefined])(
 
 test("Attribution keeps missing authors explicit on a tooltip-free surface", () => {
   const view = render(
-    <SurfaceProvider looks={tooltipFreeLooks}>
+    <TooltipsProvider enabled={false}>
       <Attribution person={{ kind: "unknown" }} time={time} />
-    </SurfaceProvider>
+    </TooltipsProvider>
   );
   try {
     expect(screen.getByText("Author unknown")).toBeVisible();

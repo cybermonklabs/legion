@@ -9,8 +9,6 @@ import {
 import { borderDefault, linkText } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import type { AskOptionWithTrees } from "../../api/types";
-import { pageHairBorder, pageInkBorder, pageMarkBg, pageRowHoverBg } from "../../theme/classes";
-import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import { type AskPalette, AskText, type TextReading } from "./ask-text";
@@ -18,16 +16,6 @@ import { type AskPalette, AskText, type TextReading } from "./ask-text";
 /** Each choice keeps its mark beside the complete label and description in one tap target. */
 const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-control border px-3 py-3 type-body";
 
-/**
- * The colours of an option's row by the palette its host hands (`AskPalette`), as
- * `issue-page/DecisionActions.tsx` keeps its own: `main`'s are the classes every surface of
- * today's pages draws, and the new issue page's take the role `main`'s colour has - a row's rule
- * is the hairline, a row under the pointer is on the mark grey (`pageRowHoverBg`), a chosen or a
- * recorded choice is the ink's rule on the mark grey where `main` draws its selected card, the
- * label and the recorded choice's tick are the ink and the description the muted grey. Each pair
- * is one `theme/classes.ts` registers for the page (the ink and the muted grey on the paper and
- * on the mark grey).
- */
 const TONES = {
   main: {
     choice: `${borderDefault} cursor-pointer ${cardHoverBorder}`,
@@ -39,13 +27,13 @@ const TONES = {
     tick: linkText,
   },
   page: {
-    choice: `${pageHairBorder} cursor-pointer ${pageRowHoverBg}`,
-    chosen: `${pageInkBorder} cursor-pointer ${pageMarkBg}`,
-    description: pageMutedText,
-    label: pageInkText,
-    record: pageHairBorder,
-    recorded: `${pageInkBorder} ${pageMarkBg}`,
-    tick: pageInkText,
+    choice: "border-border cursor-pointer hover:bg-surface-hover",
+    chosen: "border-border-strong cursor-pointer bg-surface-hover",
+    description: "text-text-muted",
+    label: "text-text",
+    record: "border-border",
+    recorded: "border-border-strong bg-surface-hover",
+    tick: "text-text",
   },
 } as const;
 

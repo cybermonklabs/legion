@@ -31,7 +31,7 @@ export function ThreadChoices({
   return (
     <div className="flex min-w-0 flex-wrap gap-2" data-thread-choices="">
       {CHOICE_ORDER.map((one) => (
-        <Chip key={one} onClick={() => onChoose(one)} pageShape="pill" selected={one === choice}>
+        <Chip key={one} onClick={() => onChoose(one)} selected={one === choice} wraps>
           <span {...pageChrome}>{THREADS_WORDS.choices[one]}</span>
         </Chip>
       ))}

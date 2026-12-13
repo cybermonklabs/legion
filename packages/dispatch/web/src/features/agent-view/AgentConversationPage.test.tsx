@@ -29,7 +29,8 @@ import {
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 import { thePageLeftItThere } from "@legion/design/shell/readers-place";
-import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "@legion/design/shell/useDialog";
+import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
+import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
 import { jump, onFakeClock, tick } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -5818,11 +5819,12 @@ test("a clearing frame leaves the ring's open panel open and saying so, the next
 
 /** A dialog with an element of its own, open while it is drawn, as the search bar is. */
 function OpenDialog(): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => undefined, open: true });
   return (
-    <div aria-label="Search" ref={dialog.containerRef} role="dialog">
-      <input aria-label="Search words" />
-    </div>
+    <Dialog open>
+      <DialogPopup aria-label="Search">
+        <input aria-label="Search words" />
+      </DialogPopup>
+    </Dialog>
   );
 }
 

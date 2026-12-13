@@ -19,7 +19,6 @@ import {
   whoAmIQuery,
 } from "../../../api/queries";
 import type { Artifact, ArtifactBlock, IssueDetails } from "../../../api/types";
-import { pageFocusedRow } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -1122,11 +1121,10 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
   const view = renderSlot(slotClient(), issueRead());
   try {
     const steps = () => view.getByRole("button", { name: PLAN_WORDS.steps });
-    const card = () => rowOf(view, "t2").querySelector("[data-node-card]")?.className;
     await showSteps(view);
     act(() => rowOf(view, "t2").focus());
     expect([steps().getAttribute("aria-pressed"), focusedRow()]).toEqual(["true", D("t2")]);
-    expect(card()).toContain(pageFocusedRow);
+    expect(rowOf(view, "t2")).toHaveAttribute("data-selected", "true");
     view.redraw(
       issueRead({ ...artifact(VERIFICATION_ARTIFACT, "verification-md"), role: "verification" })
     );
@@ -1136,7 +1134,7 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
       "the body drawn again over the same tasks is back on the chart"
     ).toBe("true");
     expect(focusedRow()).toBe(D("t2"));
-    expect(card()).toContain(pageFocusedRow);
+    expect(rowOf(view, "t2")).toHaveAttribute("data-selected", "true");
   } finally {
     view.unmount();
     blocks.mockRestore();

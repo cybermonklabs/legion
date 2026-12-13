@@ -1,7 +1,5 @@
-import { textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { usePageWords } from "../../components/tooltips";
-import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { ReferenceLink } from "../refs/ReferenceLink";
 import { buildDispatchReference } from "../refs/routes";
 
@@ -26,7 +24,7 @@ export function PrioritySource({
   const reference = buildDispatchReference({ key: from, kind: "issue" });
   return (
     <span
-      className={`${className} ${page === null ? textMutedOnSurface : pageQuietText}`}
+      className={`${className} text-text-muted`}
       {...page?.pageChrome}
     >
       {" · "}
@@ -36,7 +34,7 @@ export function PrioritySource({
       ) : (
         <span {...page.authorText}>
           <ReferenceLink
-            className={`dispatch-inline-link underline ${pageInkText} [overflow-wrap:anywhere]`}
+            className="dispatch-inline-link text-text underline [overflow-wrap:anywhere]"
             reference={reference}
           />
         </span>

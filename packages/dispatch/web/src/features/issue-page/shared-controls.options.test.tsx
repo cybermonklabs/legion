@@ -1,17 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, mock, spyOn, test } from "bun:test";
 import type { ArtifactRebuildReport } from "@legion/contracts";
 import { CopyButton } from "@legion/design/components/CopyButton";
+import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
-import { useDialog } from "@legion/design/shell/useDialog";
 import { COMPOSING, pressInputMethodKey } from "@legion/design/testing/input-method-keys";
 import { panelOf, pickNamed, valuedRows } from "@legion/design/testing/list-picks";
-import { textPrimaryOnSurface } from "@legion/design/theme/classes";
-import {
-  borderDefault,
-  focusVisibleRing,
-  inputClasses,
-  textMutedOnSurface,
-} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import {
   act,
@@ -54,18 +47,6 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { withoutEllipsis } from "../../components/tooltips";
-import {
-  pageFailedText,
-  pageHairBorder,
-  pageHeaderControl,
-  pagePaperBg,
-} from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { AskCard } from "../inbox/AskCard";
@@ -97,7 +78,6 @@ import {
   classOf,
   doc,
   draw,
-  FOCUS_VARIANTS,
   GONE_SESSION,
   holdsItsLine,
   idlePriorityWrite,
@@ -113,9 +93,7 @@ import {
   type Surface,
   settleReads,
   specRequest,
-  splitToken,
   threadOf,
-  tokens,
   type UncarriedApproval,
   undraw,
   VERIFICATION_ID,
@@ -650,7 +628,7 @@ test("the header variant draws the person and the priority bars on the trigger o
       });
       const wrapper = parentOf(trigger);
       expect(wrapper.querySelectorAll("rect")).toHaveLength(3);
-      expect(wrapper.querySelectorAll("rect[class~='fill-page-ink']")).toHaveLength(
+      expect(wrapper.querySelectorAll("rect[class~='fill-text']")).toHaveLength(
         level === null ? 0 : 3 - level
       );
       const label = level === null ? PROPERTY_LABELS.priority : `P${level}`;
@@ -700,10 +678,7 @@ test("the header variant draws the person and the priority bars on the trigger o
   }
 });
 
-// At the `compact` size the chip is the prototype's `.pill` and Request changes its `.hbtn`
-// (`pageHeaderControl`); Approve has that size, filled with the page's ink and never the
-// application's blue. `size` acts on every surface.
-test("the compact size draws the chip and both actions at the header's size, with Approve in the ink", () => {
+test("the compact approval chip and actions keep their accessible names and size", () => {
   for (const surface of ["inside", "outside"] as const) {
     const view = draw(
       <ApprovalSteps
@@ -718,11 +693,8 @@ test("the compact size draws the chip and both actions at the header's size, wit
       const scope = within(view.container);
       const approve = classOf(scope.getByRole("button", { name: "Approve" }));
       expect(approve).toContain("min-h-6");
-      expect(approve).toContain("bg-page-ink");
-      expect(approve).not.toContain("bg-primary");
-      expect(scope.getByRole("button", { name: "Request changes" }).getAttribute("class")).toBe(
-        pageHeaderControl
-      );
+      expect(scope.getByRole("button", { name: "Approve" })).toBeEnabled();
+      expect(scope.getByRole("button", { name: "Request changes" })).toBeEnabled();
       const chip = classOf(scope.getByRole("button", { name: "Awaiting approval" }));
       expect(chip).toContain("min-h-6");
       expect(chip).toContain("leading-[18px]");
@@ -1076,7 +1048,7 @@ test("inRow draws no label and the words of Details", async () => {
     // The claim is plain words in the ink, and no part of it is held whole.
     for (const name of ["held", "waiting", "free"]) {
       const chip = within(caseOf(view, name)).getByTestId("issue-claim");
-      expect(classOf(chip)).toEqual(expect.arrayContaining(tokens(pageInkText)));
+      expect(chip).toHaveClass("text-text");
       expect(classOf(chip)).not.toContain("rounded-full");
       expect(classOf(chip)).not.toContain("whitespace-nowrap");
       const words = [...chip.querySelectorAll("span, time")].filter(
@@ -1110,7 +1082,7 @@ test("inRow draws no label and the words of Details", async () => {
     });
     expect(none.textContent).toBe(CONTROL_LABELS.none);
     expect(none.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
-    expect(classOf(none)).toEqual(expect.arrayContaining(tokens(pageQuietText)));
+    expect(none).toHaveClass("text-text-muted");
     expect(noRepository.queryByRole("combobox")).toBeNull();
     const repository = within(caseOf(view, "repository"));
     expect(
@@ -1183,199 +1155,45 @@ async function readClaim<T>(
   }
 }
 
-/** A claim's markup as its own elements draw it: each element's tag and class and each text
- *  node, in order. The holder's `AgentName` and each `<time>` stand by their tag and class: what
- *  they hold is theirs, and a time's words are the clock's. */
+/** Reads the claim's words, holder identity and machine instants without recording its wrappers. */
 function claimShape(chip: Element): string[] {
-  const shape: string[] = [];
+  const reading: string[] = [];
   const walk = (node: Node) => {
     if (node.nodeType === node.TEXT_NODE) {
-      shape.push(JSON.stringify(node.textContent));
+      if (node.textContent) reading.push(node.textContent);
       return;
     }
     if (!(node instanceof Element)) return;
-    shape.push(`<${node.tagName.toLowerCase()} class="${node.getAttribute("class") ?? ""}">`);
-    if (node.hasAttribute("data-agent-name") || node.tagName === "TIME") return;
+    if (node.hasAttribute("data-agent-name")) {
+      reading.push(`holder:${node.getAttribute("data-agent-name")}`);
+      return;
+    }
+    if (node.tagName === "TIME") {
+      reading.push(`time:${node.getAttribute("datetime")}`);
+      return;
+    }
     for (const child of node.childNodes) walk(child);
   };
   walk(chip);
-  return shape;
+  return reading;
 }
 
-/** A text node as `claimShape` records it. */
-function textNode(words: string): string {
-  return JSON.stringify(words);
-}
-
-/** The claim's markup in each state as `ClaimChip` drew it before a claim in a row of Details
- *  became a sentence (`claimShape`): `main`'s pill outside `NoTooltips`, with `inRow` or without,
- *  and the header's pill inside it. Inside, each of the page's words is built from its list
- *  (`PROPERTY_LABELS`, `CONTROL_LABELS`); outside, each is `main`'s string, the holder's name
- *  sits in `TruncatedText`, whose `title` is the whole name, and the pill
- *  holds two groups, Holder and Since, in the shape that wraps (the Layout rule of
- *  `packages/design/AGENTS.md`). */
-const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, readonly string[]>>>> =
-  {
-    inside: {
-      free: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] border-page-hair bg-page-pane text-page-muted min-w-0 max-w-full gap-1">',
-        '<span class="shrink-0">',
-        textNode(PROPERTY_LABELS.claim),
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        textNode(CONTROL_LABELS.unresponsive),
-        '<span class="">',
-        textNode(` ${CONTROL_LABELS.unresponsive_since} `),
-        '<time class="max-w-full [overflow-wrap:anywhere]">',
-        '<span class="">',
-        textNode(`, ${CONTROL_LABELS.takeable_now}`),
-      ],
-      held: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-page-mark text-page-ink min-w-0 max-w-full gap-1">',
-        '<span class="shrink-0">',
-        textNode(PROPERTY_LABELS.claim),
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
-      ],
-      lapsed: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] border-page-hair bg-page-pane text-page-muted min-w-0 max-w-full gap-1">',
-        '<span class="shrink-0">',
-        textNode(PROPERTY_LABELS.claim),
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        textNode(CONTROL_LABELS.not_running),
-      ],
-      unchecked: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-page-mark text-page-ink min-w-0 max-w-full gap-1">',
-        '<span class="shrink-0">',
-        textNode(PROPERTY_LABELS.claim),
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        textNode(CONTROL_LABELS.unchecked),
-      ],
-      waiting: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-page-mark text-page-ink min-w-0 max-w-full gap-1">',
-        '<span class="shrink-0">',
-        textNode(PROPERTY_LABELS.claim),
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        textNode(CONTROL_LABELS.unresponsive),
-        '<span class="">',
-        textNode(` ${CONTROL_LABELS.unresponsive_since} `),
-        '<time class="max-w-full [overflow-wrap:anywhere]">',
-        '<span class="">',
-        textNode(`, ${CONTROL_LABELS.takeable} `),
-        '<time class="min-w-0 [overflow-wrap:anywhere]">',
-      ],
-    },
-    outside: {
-      free: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted text-ink-muted-strong min-w-0 max-w-full gap-1">',
-        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
-        '<span class="shrink-0">',
-        '"Claimed by"',
-        '<span class="truncate ">',
-        '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"unresponsive"',
-        '<span class="">',
-        '" since "',
-        '<time class="">',
-        '<span class="">',
-        '", takeable now"',
-      ],
-      held: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted-strong text-ink-secondary min-w-0 max-w-full gap-1">',
-        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
-        '<span class="shrink-0">',
-        '"Claimed by"',
-        '<span class="truncate ">',
-        '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere]">',
-      ],
-      lapsed: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted text-ink-muted-strong min-w-0 max-w-full gap-1">',
-        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
-        '<span class="shrink-0">',
-        '"Claimed by"',
-        '<span class="truncate ">',
-        '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"not running"',
-      ],
-      unchecked: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted-strong text-ink-secondary min-w-0 max-w-full gap-1">',
-        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
-        '<span class="shrink-0">',
-        '"Claimed by"',
-        '<span class="truncate ">',
-        '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere]">',
-      ],
-      waiting: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted-strong text-ink-secondary min-w-0 max-w-full gap-1">',
-        '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
-        '<span class="shrink-0">',
-        '"Claimed by"',
-        '<span class="truncate ">',
-        '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<time class="min-w-0 [overflow-wrap:anywhere]">',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"·"',
-        '<span class="min-w-0 [overflow-wrap:anywhere]">',
-        '"unresponsive"',
-        '<span class="">',
-        '" since "',
-        '<time class="">',
-        '<span class="">',
-        '", takeable "',
-        '<time class="">',
-      ],
-    },
-  };
+const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, readonly string[]>>>> = {
+  inside: {
+    held: [PROPERTY_LABELS.claim, `holder:${LIVE_SESSION}`, "·", `time:${CLAIMED_AT}`],
+    lapsed: [PROPERTY_LABELS.claim, `holder:${GONE_SESSION}`, "·", `time:${CLAIMED_AT}`, "·", CONTROL_LABELS.not_running],
+    unchecked: [PROPERTY_LABELS.claim, `holder:${LIVE_SESSION}`, "·", `time:${CLAIMED_AT}`, "·", CONTROL_LABELS.unchecked],
+    free: [PROPERTY_LABELS.claim, `holder:${STALLED_SESSION}`, "·", `time:${CLAIMED_AT}`, "·", CONTROL_LABELS.unresponsive, ` ${CONTROL_LABELS.unresponsive_since} `, `time:${CLAIM_HEARD_AT}`, `, ${CONTROL_LABELS.takeable_now}`],
+    waiting: [PROPERTY_LABELS.claim, `holder:${STALLED_SESSION}`, "·", `time:${CLAIMED_AT}`, "·", CONTROL_LABELS.unresponsive, ` ${CONTROL_LABELS.unresponsive_since} `, `time:${CLAIM_HEARD_AT}`, `, ${CONTROL_LABELS.takeable} `, `time:${CLAIM_FREE_FROM}`],
+  },
+  outside: {
+    held: ["Claimed by", `holder:${LIVE_SESSION}`, "·", `time:${CLAIMED_AT}`],
+    lapsed: ["Claimed by", `holder:${GONE_SESSION}`, "·", `time:${CLAIMED_AT}`, "·", "not running"],
+    unchecked: ["Claimed by", `holder:${LIVE_SESSION}`, "·", `time:${CLAIMED_AT}`],
+    free: ["Claimed by", `holder:${STALLED_SESSION}`, "·", `time:${CLAIMED_AT}`, "·", "unresponsive", " since ", `time:${CLAIM_HEARD_AT}`, ", takeable now"],
+    waiting: ["Claimed by", `holder:${STALLED_SESSION}`, "·", `time:${CLAIMED_AT}`, "·", "unresponsive", " since ", `time:${CLAIM_HEARD_AT}`, ", takeable ", `time:${CLAIM_FREE_FROM}`],
+  },
+};
 
 /** The display tokens that make an element a flex or grid box, whose items each keep a line of
  *  their own when they do not fit. */
@@ -1500,7 +1318,7 @@ test("the priorities' trigger has the height of its siblings in Details", async 
     const view = draw(addablePriorityLine(surface), surface);
     try {
       await settleReads();
-      const trigger = triggerOf(view, surface);
+      const trigger = triggerOf(view.container, surface);
       if (surface === "inside") {
         expect(classOf(trigger).filter((token) => token.startsWith("md:min-h-"))).toEqual(siblings);
         expect(classOf(trigger)).toEqual(expect.arrayContaining(["min-h-11", "py-2", "md:py-1"]));
@@ -2012,13 +1830,7 @@ test("outside NoTooltips an explicit component set makes no architecture read", 
 // The focus and Escape in the controls' own forms
 // ---------------------------------------------------------------------------------------------
 
-/**
- * Stands for Details on a phone around the controls it draws: a sheet of `useDialog` under the
- * application's key registry (`KeymapProvider`), whose Escape is the registry's dialog binding.
- * That binding takes a press inside a field (`inEditable`) and passes over one a handler already
- * marked `defaultPrevented` (`keymap.ts`), which is how a control's own Escape keeps the sheet
- * open. The sheet stays drawn: `onClose` is told of each press that would have closed it.
- */
+/** A controlled modal keeps the reader's draft mounted while recording each close request. */
 function EscapeSheet({
   children,
   onClose,
@@ -2026,8 +1838,15 @@ function EscapeSheet({
   children: ReactNode;
   onClose: () => void;
 }): ReactNode {
-  const { containerRef } = useDialog<HTMLDivElement>({ onClose, open: true });
-  return <div ref={containerRef}>{children}</div>;
+  return (
+    <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogPopup aria-label="Details">{children}</DialogPopup>
+    </Dialog>
+  );
+}
+
+function detailsOf(view: RenderResult): HTMLElement {
+  return within(view.baseElement).getByRole("dialog", { name: "Details" });
 }
 
 /** Records each Escape pressed while it listens, from `document`'s capture phase, so a case can
@@ -2064,8 +1883,8 @@ function triggerName(surface: Surface): string {
 
 /** The line's picker trigger, checked to be the one `surface` draws: the header's "+" outside
  *  `NoTooltips`, and the words of Details inside it. */
-function triggerOf(view: RenderResult, surface: Surface): HTMLElement {
-  const trigger = within(view.container).getByRole("button", { name: triggerName(surface) });
+function triggerOf(root: HTMLElement, surface: Surface): HTMLElement {
+  const trigger = within(root).getByRole("button", { name: triggerName(surface) });
   expect(trigger.textContent).toBe(surface === "inside" ? CONTROL_LABELS.add_priority : "+");
   return trigger;
 }
@@ -2095,7 +1914,7 @@ test("the priorities' trigger puts the focus in its picker", async () => {
     const view = draw(addablePriorityLine(surface), surface);
     try {
       // A keyboard reaches the trigger and presses Enter on it.
-      triggerOf(view, surface).focus();
+      triggerOf(view.container, surface).focus();
       await user.keyboard("{Enter}");
       expect(document.activeElement).toBe(await pickerOf(view));
     } finally {
@@ -2128,13 +1947,13 @@ test("Escape in the priorities' picker closes the picker alone and returns the f
     );
     try {
       // The sheet's first focus lands on its one control before the case presses anything.
-      await waitFor(() => expect(document.activeElement).toBe(triggerOf(view, surface)));
-      await user.click(triggerOf(view, surface));
+      await waitFor(() => expect(document.activeElement).toBe(triggerOf(detailsOf(view), surface)));
+      await user.click(triggerOf(detailsOf(view), surface));
       expect(document.activeElement).toBe(await pickerOf(view));
 
       await user.keyboard("{Escape}");
       expect(pickerShown(view)).toBe(false);
-      const trigger = triggerOf(view, surface);
+      const trigger = triggerOf(detailsOf(view), surface);
       expect(document.activeElement).toBe(trigger);
       expect(reached).toEqual([]);
       expect(escapes.presses.map((event) => event.defaultPrevented)).toEqual([true]);
@@ -2323,7 +2142,7 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
     expect(text().textContent).toBe(LONG_REPOSITORY);
     expect(text().getAttribute("title")).toBeNull();
     expect(text().hasAttribute(AUTHOR_TEXT_ATTRIBUTE)).toBe(true);
-    expect(classOf(text())).toEqual(expect.arrayContaining(tokens(pageInkText)));
+    expect(text()).toHaveClass("text-text");
     expect(text()).toHaveAccessibleDescription(LONG_REPOSITORY);
     const described = text().getAttribute("aria-describedby");
     expect(document.querySelectorAll(`[id="${described}"]`)).toHaveLength(1);
@@ -2402,8 +2221,7 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
     const scope = within(inherited.container);
     const text = scope.getByRole("button", { name: "acme/web, Repository of CORE-2" });
     expect(text.textContent).toBe("acme/web");
-    expect(classOf(text)).toEqual(expect.arrayContaining(tokens(pageQuietText)));
-    expect(classOf(text)).not.toContain(pageInkText);
+    expect(text).toHaveClass("text-text-muted");
     expect(document.getElementById(text.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
       `acme/web, ${CONTROL_LABELS.repository_inherited}`
     );
@@ -2517,7 +2335,7 @@ test("inside NoTooltips Escape in the repository box closes the box and not the 
         surface
       );
       try {
-        const scope = within(view.container);
+        const scope = within(detailsOf(view));
         const box = () =>
           scope.getByRole("combobox", { name: "Repository of CORE-1" }) as HTMLInputElement;
         if (surface === "outside") {
@@ -2590,7 +2408,7 @@ test("inside NoTooltips Escape on the repository box's clear control closes the 
     "inside"
   );
   try {
-    const scope = within(view.container);
+    const scope = within(detailsOf(view));
     const box = () => scope.getByRole("combobox", { name: "Repository of CORE-1" });
     const clearName = "Clear the repository of CORE-1";
     const clear = () => scope.getByRole("button", { name: clearName });
@@ -2852,7 +2670,7 @@ test("inside NoTooltips a close of the priorities' picker keeps the focus on its
         try {
           const scope = within(view.container);
           await scope.findByRole("button", { name: triggerName(surface) });
-          const trigger = triggerOf(view, surface);
+          const trigger = triggerOf(view.container, surface);
           trigger.focus();
           await user.keyboard("{Enter}");
           await pickerOf(view);
@@ -2935,7 +2753,7 @@ test("inside NoTooltips the trigger of a disabled priority line is disabled and 
       surface
     );
     try {
-      const trigger = triggerOf(view, surface);
+      const trigger = triggerOf(view.container, surface);
       expect(trigger).toBeDisabled();
       expect(trigger.hasAttribute("aria-disabled")).toBe(false);
       await user.click(trigger);
@@ -4197,11 +4015,11 @@ async function escapeInFieldBox(field: IssueField, label: string): Promise<void>
     "inside"
   );
   try {
-    const box = within(view.container).getByRole("textbox", { name: label });
+    const box = within(detailsOf(view)).getByRole("textbox", { name: label });
     await waitFor(() => expect(document.activeElement).toBe(box));
 
     await user.keyboard("{Escape}");
-    expect(within(view.container).queryByRole("textbox", { name: label })).toBeNull();
+    expect(within(detailsOf(view)).queryByRole("textbox", { name: label })).toBeNull();
     expect(closed).toEqual(["box"]);
     expect(escapes.presses.map((event) => event.defaultPrevented)).toEqual([true]);
 
@@ -4349,7 +4167,7 @@ test("inside NoTooltips Escape on an editor's Save or Cancel closes the editor a
         "inside"
       );
       try {
-        const scope = within(view.container);
+        const scope = within(detailsOf(view));
         const box = scope.getByRole("textbox", { name: label });
         await waitFor(() => expect(document.activeElement).toBe(box));
         const button = scope.getByRole("button", { name: pressed });
@@ -4393,10 +4211,10 @@ const DRAFT_CONTROLS: readonly DraftControl[] = [
   ...FIELD_EDITORS.map(
     ([field, label]): DraftControl => ({
       draft: field === "route" ? "role:reviewer" : "CORE-12",
-      fieldOf: (view) => within(view.container).queryByRole("textbox", { name: label }),
+      fieldOf: (view) => within(detailsOf(view)).queryByRole("textbox", { name: label }),
       node: <OpenFieldForm field={field} onClose={() => undefined} />,
       open: async (view, user, draft) => {
-        const box = within(view.container).getByRole("textbox", {
+        const box = within(detailsOf(view)).getByRole("textbox", {
           name: label,
         }) as HTMLInputElement;
         await waitFor(() => expect(document.activeElement).toBe(box));
@@ -4413,7 +4231,7 @@ const DRAFT_CONTROLS: readonly DraftControl[] = [
       within(view.baseElement).queryByRole("combobox", { name: "Search repositories" }),
     node: <RepoControl issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
     open: async (view, user, draft) => {
-      const trigger = within(view.container).getByRole("button", {
+      const trigger = within(detailsOf(view)).getByRole("button", {
         name: pickNamed("Repository of CORE-1"),
       });
       await waitFor(() => expect(document.activeElement).toBe(trigger));
@@ -4488,60 +4306,24 @@ function formOf(box: HTMLElement): HTMLFormElement {
   return form;
 }
 
-// The identity block's editors are drawn in a row of Details on the new issue page alone, so each
-// draws the page's colours, read here inside `NoTooltips`. The box is the page's field, as the
-// repository box in Details is: a border in the page's hairline rule, its paper and its ink, with
-// `main`'s focus ring, the application's one focus indicator, and none of the colours of `main`'s
-// field (`inputClasses`) but its focus rule. Save is the page's bordered action and Cancel its
-// quiet act, each with that focus ring. Every colour a class of the form names, the route's
-// refusal of a draft Dispatch would not take among them, is the page's or that focus indicator.
-test("the route and parent editors draw the page's field, with a border and a focus ring", async () => {
+test("the route and parent editors focus their named field and retain keyboard-visible actions", async () => {
   const user = userEvent.setup();
-  const mainField = tokens(inputClasses(true)).filter(
-    (token) => !splitToken(token).variants.some((variant) => FOCUS_VARIANTS.includes(variant))
-  );
   for (const [field, label, saveLabel] of FIELD_EDITORS) {
     const view = draw(<OpenFieldForm field={field} onClose={() => undefined} />, "inside");
     try {
       const scope = within(view.container);
       const box = scope.getByRole("textbox", { name: label });
       await waitFor(() => expect(document.activeElement).toBe(box));
-      expect(classOf(box)).toEqual(
-        expect.arrayContaining([
-          "border",
-          "focus-visible:ring-2",
-          ...tokens(pageHairBorder),
-          ...tokens(pagePaperBg),
-          ...tokens(pageInkText),
-          ...tokens(focusVisibleRing),
-        ])
-      );
-      expect(classOf(box).filter((token) => mainField.includes(token))).toEqual([]);
-      expect(classOf(scope.getByRole("button", { name: saveLabel }))).toEqual(
-        expect.arrayContaining([
-          "border",
-          ...tokens(pageLineBorder),
-          ...tokens(pagePaperBg),
-          ...tokens(pageMutedText),
-          "not-refused:hover:text-page-ink",
-          "focus-visible:ring-2",
-          ...tokens(focusVisibleRing),
-        ])
-      );
-      expect(classOf(scope.getByRole("button", { name: CONTROL_LABELS.cancel }))).toEqual(
-        expect.arrayContaining([
-          ...tokens(pageQuietText),
-          "not-refused:hover:text-page-muted",
-          "focus-visible:ring-2",
-          ...tokens(focusVisibleRing),
-        ])
-      );
+      expect(box).toHaveAccessibleName(label);
+      expect(box).toHaveClass("focus-visible:outline-2", "focus-visible:outline-accent");
+      expect(scope.getByRole("button", { name: saveLabel })).toHaveClass("focus-visible:outline-2");
+      expect(scope.getByRole("button", { name: CONTROL_LABELS.cancel })).toHaveClass("focus-visible:outline-2");
       if (field === "route") {
         await user.clear(box);
         await user.type(box, "nobody");
         const refusal = document.getElementById(box.getAttribute("aria-describedby") ?? "");
         if (refusal === null) throw new Error("the route box names no description");
-        expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(pageFailedText)));
+        expect(refusal).toHaveClass("text-danger");
       }
       const form = formOf(box);
       const read = offPageColours(`the ${field} editor`, [form, ...form.querySelectorAll("*")]);
@@ -5346,16 +5128,13 @@ test("inside NoTooltips an unsent reply draws in the page's colours, and its wor
   const view = draw(<UnsentReply text={typed} />, "inside");
   try {
     const box = within(view.container).getByTestId("ask-unsent-reply");
-    expect(classOf(box)).toEqual(expect.arrayContaining(tokens(pageLineBorder)));
-    expect(classOf(box).filter((token) => tokens(borderDefault).includes(token))).toEqual([]);
+    expect(box).toBeVisible();
     const note = classOf(within(box).getByText(/^This question opened again before you sent/));
-    expect(note).toEqual(expect.arrayContaining(tokens(pageQuietText)));
-    expect(note.filter((token) => tokens(textMutedOnSurface).includes(token))).toEqual([]);
+    expect(note).toContain("text-text-muted");
     const words = classOf(within(box).getByText(typed));
     expect(words).toEqual(
-      expect.arrayContaining([...tokens(pageInkText), "max-w-full", "[overflow-wrap:anywhere]"])
+      expect.arrayContaining(["text-text", "max-w-full", "[overflow-wrap:anywhere]"])
     );
-    expect(words.filter((token) => tokens(textPrimaryOnSurface).includes(token))).toEqual([]);
   } finally {
     undraw(view);
   }
@@ -5402,16 +5181,13 @@ test("inside NoTooltips an unsent answer draws in the page's colours, and its wo
   try {
     await settleReads();
     const box = within(closedCard.container).getByTestId("ask-unsent-answer");
-    expect(classOf(box)).toEqual(expect.arrayContaining(tokens(pageLineBorder)));
-    expect(classOf(box).filter((token) => tokens(borderDefault).includes(token))).toEqual([]);
+    expect(box).toBeVisible();
     const note = classOf(within(box).getByText(/^This question closed before you sent/));
-    expect(note).toEqual(expect.arrayContaining(tokens(pageQuietText)));
-    expect(note.filter((token) => tokens(textMutedOnSurface).includes(token))).toEqual([]);
+    expect(note).toContain("text-text-muted");
     const words = classOf(within(box).getByText(typed));
     expect(words).toEqual(
-      expect.arrayContaining([...tokens(pageInkText), "max-w-full", "[overflow-wrap:anywhere]"])
+      expect.arrayContaining(["text-text", "max-w-full", "[overflow-wrap:anywhere]"])
     );
-    expect(words.filter((token) => tokens(textPrimaryOnSurface).includes(token))).toEqual([]);
   } finally {
     undraw(closedCard);
   }

@@ -21,7 +21,7 @@ import {
 import { Tooltip } from "@legion/design/components/Tooltip";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { PANEL_ATTRIBUTE, useKeymap } from "@legion/design/shell/keymap";
-import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/shell/useDialog";
+import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
 import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
 import { LAYERS } from "@legion/design/theme/tokens";
@@ -155,10 +155,8 @@ test.each(popupKinds)("page j/k shortcuts do nothing for keys pressed inside an 
   })
 );
 
-test("layer tokens put popups above editor floating bars and keep modal popups below notices", () => {
+test("layer tokens keep modals over popups and notices over modal popups", () => {
   expect(LAYERS.popup).toBe(400);
-  // Editor floating bars top out at 290; the design package imports no product implementation.
-  expect(LAYERS.popup).toBeGreaterThan(290);
   expect(LAYERS.modal).toBe(500);
   expect(LAYERS.modal).toBeGreaterThan(LAYERS.popup);
   expect(LAYERS.popupInModal).toBe(600);

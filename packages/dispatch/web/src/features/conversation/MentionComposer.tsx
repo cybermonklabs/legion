@@ -455,9 +455,8 @@ function outlineDeafMessage(
 }
 
 /**
- * The composer as the issue page's one place to write, at the foot of its outline
- * (the prototype's `#composer`, whose look `theme/classes.ts`'s
- * `pageComposer` holds): one line, which Enter sends and Shift+Enter breaks, the kinds it writes
+ * The composer as the issue page's one place to write: one line, which Enter sends and
+ * Shift+Enter breaks, the kinds it writes
  * as chips before Send, and above the line the entry its target names, with the control that
  * ends the target. The host words every part of it, since the composer imports nothing of the
  * page's: its controls, what the composer itself says in answer to the reader's act - a
@@ -561,7 +560,7 @@ export interface OutlineLook {
 
 /** A press on a control of the issue page's box leaves the focus where it is, as a row's own
  *  controls do: on a phone the box's line takes its form from whether the box holds the focus
- *  (`pageComposer`'s `group-focus-within:`), so a press that moved the focus into the box would
+ *  (`group-focus-within:`), so a press that moved the focus into the box would
  *  lay the line out again under the pointer and its click would land on nothing. The keyboard
  *  still reaches each control, and a press inside a dialog a control opens - drawn elsewhere in
  *  the document, whose events React hands to the control's own parents - is the dialog's. */

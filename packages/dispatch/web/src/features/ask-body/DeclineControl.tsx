@@ -21,14 +21,6 @@ import type { Ask, AskRead } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
-import {
-  pageInkFill,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import type { AskPress } from "../inbox/ask-writes";
 import {
@@ -67,15 +59,15 @@ const TONES = {
     label: undefined,
   },
   page: {
-    cancel: `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
-    count: pageQuietText,
-    decline: `${pageInkFill} refused:cursor-not-allowed refused:bg-surface-hover refused:text-text-muted`,
-    dialog: `${pageHairBorder} ${pagePaperBg}`,
-    explained: pageMutedText,
-    failed: pageFailedText,
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
-    heading: pageInkText,
-    label: `block type-body font-medium ${pageMutedText}`,
+    cancel: "border-border bg-surface text-text-muted",
+    count: "text-text-muted",
+    decline: "bg-primary text-on-primary refused:cursor-not-allowed refused:bg-surface-hover refused:text-text-muted",
+    dialog: "border-border bg-surface",
+    explained: "text-text-muted",
+    failed: "text-danger",
+    field: `border-border-strong bg-bg text-text ${focusBorder}`,
+    heading: "text-text",
+    label: "block type-body font-medium text-text-muted",
   },
 } as const;
 

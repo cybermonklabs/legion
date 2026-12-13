@@ -9,8 +9,6 @@ import { linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Ask } from "../../api/types";
-import { pageWordsText } from "../../theme/classes";
-import { pageInkText, pageLineBorder } from "../../theme/shell-classes";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import type { AskPalette, TextMarks } from "./ask-text";
@@ -33,8 +31,8 @@ const TONES = {
     },
   },
   page: {
-    success: { link: pageInkText, quote: `${pageLineBorder} ${pageWordsText}` },
-    surface: { link: pageInkText, quote: `${pageLineBorder} ${pageWordsText}` },
+    success: { link: "text-text", quote: "border-border text-text" },
+    surface: { link: "text-text", quote: "border-border text-text" },
   },
 } as const;
 

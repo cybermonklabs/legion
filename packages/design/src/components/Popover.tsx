@@ -15,11 +15,11 @@ import {
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { hearPresses } from "../shell/hear-presses";
 import { PANEL_ATTRIBUTE } from "../shell/keymap";
+import { dialogOpenWithin } from "./dialog-stack";
 import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place";
-import { type OverlayFinalFocus, useOverlayFinalFocus, usePopupLayerClass } from "./overlay-layer";
-import { scrollToShow, shownSpan } from "./panel-geometry";
+import { type OverlayFinalFocus, registerOverlayReturn, useOverlayFinalFocus, usePopupLayerClass } from "./overlay-layer";
+import { type PanelDismissal, type PanelPlacement, placePanel, scrollToShow, shownSpan, uncoveredSpan } from "./panel-geometry";
 import {
-  awaitPanelElement,
   closeUnderDialogs,
   EnclosingPanel,
   type HoldPanel,
@@ -28,7 +28,8 @@ import {
 import { buttonClassName, POPUP_SURFACE_CLASS } from "./recipes";
 
 const PopoverFocusContext = createContext<OverlayFinalFocus>(() => true);
-const PopoverCloseContext = createContext<(outsideEvent?: PointerEvent | "dialog") => void>(
+const PopoverReturnContext = createContext<OverlayFinalFocus>(() => true);
+const PopoverCloseContext = createContext<(reason?: PointerEvent | PanelDismissal) => void>(
   () => {}
 );
 
@@ -44,8 +45,13 @@ interface PopoverOwner {
 /** The popover around a popup or a trigger; null outside a `Popover`. */
 const PopoverOwnerContext = createContext<PopoverOwner | null>(null);
 
-export type PopoverProps<Payload = unknown> = BasePopover.Root.Props<Payload> & {
+export type PopoverChangeEventDetails = BasePopover.Root.ChangeEventDetails & {
+  panelDismissal?: PanelDismissal;
+};
+
+export type PopoverProps<Payload = unknown> = Omit<BasePopover.Root.Props<Payload>, "onOpenChange"> & {
   restoreFocusTo?: () => HTMLElement | false | null | undefined;
+  onOpenChange?: (open: boolean, details: PopoverChangeEventDetails) => void;
 };
 
 export function Popover<Payload = unknown>({
@@ -62,6 +68,7 @@ export function Popover<Payload = unknown>({
   const actions = actionsRef ?? ownActionsRef;
   const outsideEventRef = useRef<PointerEvent | null>(null);
   const closedByDialogRef = useRef(false);
+  const dismissalRef = useRef<PanelDismissal | undefined>(undefined);
   const baseFinalFocus = useOverlayFinalFocus(open, restoreFocusTo);
   const finalFocus = useCallback<OverlayFinalFocus>(
     (closeType) => {
@@ -94,20 +101,18 @@ export function Popover<Payload = unknown>({
     }),
     [actions, enclosing, open]
   );
-  const closePopover = useCallback((outsideEvent?: PointerEvent | "dialog") => {
-    if (outsideEvent === "dialog") {
-      closedByDialogRef.current = true;
-      outsideEventRef.current = null;
-    } else {
-      closedByDialogRef.current = false;
-      outsideEventRef.current = outsideEvent ?? null;
-    }
+  const closePopover = useCallback((reason?: PointerEvent | PanelDismissal) => {
+    const dismissal = reason instanceof PointerEvent ? "press" : reason;
+    dismissalRef.current = dismissal;
+    closedByDialogRef.current = dismissal === "dialog";
+    outsideEventRef.current = reason instanceof PointerEvent ? reason : null;
     actions.current?.close();
   }, []);
   return (
     <PopoverOwnerContext.Provider value={owner}>
       <PopoverFocusContext.Provider value={finalFocus}>
         <PopoverCloseContext.Provider value={closePopover}>
+          <PopoverReturnContext.Provider value={baseFinalFocus}>
           <BasePopover.Root
             {...props}
             actionsRef={actions}
@@ -118,11 +123,20 @@ export function Popover<Payload = unknown>({
                 details.allowPropagation();
                 return;
               }
+              if (!next && (details.reason === "escape-key" || details.reason === "outside-press" || details.reason === "focus-out") && dialogOpenWithin([popup.current])) {
+                details.cancel();
+                details.allowPropagation();
+                return;
+              }
               const outsideEvent = !next ? outsideEventRef.current : null;
               outsideEventRef.current = null;
-              const reported: BasePopover.Root.ChangeEventDetails = outsideEvent
-                ? { ...details, reason: "outside-press", event: outsideEvent }
-                : details;
+              const panelDismissal = !next
+                ? dismissalRef.current ?? (details.reason === "escape-key" ? "escape" : details.reason === "outside-press" ? "press" : undefined)
+                : undefined;
+              dismissalRef.current = undefined;
+              const reported: PopoverChangeEventDetails = Object.assign(details,
+                outsideEvent ? { reason: "outside-press", event: outsideEvent, panelDismissal } as const : { panelDismissal }
+              );
               onOpenChange?.(next, reported);
               // Base UI dismisses the leaf first, even after focus has moved back to its
               // parent. A target-owned panel can decline that Escape; let the enclosing
@@ -137,6 +151,7 @@ export function Popover<Payload = unknown>({
               if (!reported.isCanceled && controlledOpen === undefined) setOpen(next);
             }}
           />
+          </PopoverReturnContext.Provider>
         </PopoverCloseContext.Provider>
       </PopoverFocusContext.Provider>
     </PopoverOwnerContext.Provider>
@@ -196,21 +211,11 @@ export type PopoverPopupProps = Omit<BasePopover.Popup.Props, "className" | "fin
     closeOnTabExit?: boolean;
     closeOnOutsidePointerDown?: boolean;
     scrollOnFocus?: boolean;
+    keepMounted?: boolean;
+    heightCapRem?: number;
   };
 
-/**
- * Define-style popovers opt out of initial focus without adding another focus manager.
- *
- * While its popover stands open the popup counts itself among the open panels, by the control
- * it hangs off, its `anchor` or else its trigger, and by the panels opened from inside it
- * (`countOpenPanel`): a focus in it is then a legacy dialog's own where that control is inside
- * the dialog, as a shared panel's is (`dialogOwnsFocus`), and so is a focus in a popup or a
- * shared panel opened from inside it (`EnclosingPanel`). Base UI keeps the popup's focus,
- * dismissal and Escape: a dialog that opens closes no popup through this count. Base UI mounts
- * the popup's element in the commits after the one that opens it, so until then the popup says
- * its element is still to mount (`awaitPanelElement`), and a dialog opened in that commit waits
- * for it (`hearOwnPanelsMount`).
- */
+/** Portalled panels retain their enclosing panel's ownership without another focus manager. */
 export function PopoverPopup({
   className,
   container,
@@ -220,6 +225,8 @@ export function PopoverPopup({
   closeOnOutsidePointerDown = false,
   scrollOnFocus = closeOnTabExit,
   initialFocus,
+  keepMounted = false,
+  heightCapRem,
   side,
   align,
   sideOffset = 4,
@@ -236,6 +243,7 @@ export function PopoverPopup({
   );
   const layer = contextLayer === "z-popup-modal" || anchorInModal ? "z-popup-modal" : "z-popup";
   const finalFocus = useContext(PopoverFocusContext);
+  const returnFocus = useContext(PopoverReturnContext);
   const close = useContext(PopoverCloseContext);
   const owner = useContext(PopoverOwnerContext);
   const enclosing = useContext(EnclosingPanel);
@@ -243,22 +251,23 @@ export function PopoverPopup({
   const anchorProp = useRef(anchor);
   anchorProp.current = anchor;
   const trigger = owner?.trigger;
+  const popupRef = owner?.popup;
   // The panels opened from inside this popup that stand open now, each counted by `hold`.
   const [inner] = useState(() => new Set<HTMLElement>());
   const [ownership] = useState<OpenPanel>(() => ({
     anchor: () => anchorNamed(anchorProp.current) ?? trigger?.current ?? null,
     inner,
   }));
-  const hold = useCallback<HoldPanel>(
-    (panel) => {
+  const hold = useMemo<HoldPanel>(
+    () => Object.assign((panel: HTMLElement) => {
       inner.add(panel);
       const release = enclosing?.(panel);
       return () => {
         inner.delete(panel);
         release?.();
       };
-    },
-    [enclosing, inner]
+    }, { element: () => popupRef?.current ?? null }),
+    [enclosing, inner, popupRef]
   );
   const [popupElement, setPopupElement] = useState<HTMLDivElement | null>(null);
   const open = owner?.open === true;
@@ -267,22 +276,65 @@ export function PopoverPopup({
   // the focus is, and a commit that closes it stops the count before such a dialog reads.
   useLayoutEffect(() => {
     if (!open) return;
-    if (popupElement === null || !popupElement.isConnected) return awaitPanelElement(ownership);
+    if (popupElement === null || !popupElement.isConnected) return;
+    const stopReturning = registerOverlayReturn(popupElement, returnFocus);
     const stopCounting = closeUnderDialogs(popupElement, ownership.anchor, inner, () =>
       close("dialog")
     );
     const release = enclosing?.(popupElement);
     return () => {
       stopCounting();
+      stopReturning();
       release?.();
     };
-  }, [close, enclosing, inner, open, ownership, popupElement]);
+  }, [close, enclosing, inner, open, ownership, popupElement, returnFocus]);
+  const [placement, setPlacement] = useState<PanelPlacement | null>(null);
+  const hasScrolled = useRef(false);
+  useLayoutEffect(() => {
+    if (!open || popupElement === null) {
+      hasScrolled.current = false;
+      return;
+    }
+    const place = () => {
+      if (!closeOnTabExit || typeof sideOffset !== "number") return;
+      const element = ownership.anchor();
+      if (!(element instanceof HTMLElement) || !element.isConnected) {
+        close("gone");
+        return;
+      }
+      const at = element.getBoundingClientRect();
+      if (at.width === 0 && at.height === 0 && popupElement.getBoundingClientRect().height > 0) {
+        close("gone");
+        return;
+      }
+      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const next = placePanel(element, popupElement, !hasScrolled.current, heightCapRem === undefined ? undefined : heightCapRem * rem, sideOffset);
+      hasScrolled.current = true;
+      setPlacement((previous) => previous !== null && previous.side === next.side && previous.maxHeight === next.maxHeight && previous.top === next.top ? previous : next);
+    };
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node) {
+        if (popupElement.contains(target)) return;
+        for (const panel of inner) if (panel.contains(target)) return;
+      }
+      hasScrolled.current = true;
+      place();
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  });
   const cleanupRef = useRef<(() => void) | null>(null);
   const focusedPopupsRef = useRef(new WeakSet<HTMLDivElement>());
   const attachPopup = (popup: HTMLDivElement | null) => {
     cleanupRef.current?.();
     cleanupRef.current = null;
-    if (!popup) return;
+    if (!popup || !open) return;
     if (!focusedPopupsRef.current.has(popup)) {
       focusedPopupsRef.current.add(popup);
       if (closeOnTabExit && !keepFocus && !popup.contains(document.activeElement)) {
@@ -322,18 +374,7 @@ export function PopoverPopup({
           bottom = Math.min(bottom, cut.bottom);
         }
         if (top > bottom) return;
-        let { top: shownTop, bottom: shownBottom } = shownSpan(popup);
-        for (const child of popup.children) {
-          if (child.contains(control)) continue;
-          const style = getComputedStyle(child);
-          if (style.position !== "sticky") continue;
-          const at = child.getBoundingClientRect();
-          if (style.top !== "" && style.top !== "auto") shownTop = Math.max(shownTop, at.bottom);
-          else if (style.bottom !== "" && style.bottom !== "auto") {
-            shownBottom = Math.min(shownBottom, at.top);
-          }
-        }
-        scrollToShow(popup, { top, bottom }, { top: shownTop, bottom: shownBottom });
+        scrollToShow(popup, { top, bottom }, uncoveredSpan(popup, control));
       };
       popup.addEventListener("focusin", showFocusedControl);
       cleanups.push(() => {
@@ -345,6 +386,8 @@ export function PopoverPopup({
       const onOutsidePointerDown = (event: PointerEvent) => {
         const target = event.target;
         if (!(target instanceof Node)) return;
+        if (dialogOpenWithin([popup, ...inner])) return;
+        for (const panel of inner) if (panel.contains(target)) return;
         if (popup.contains(target)) return;
         if (anchorNamed(anchor)?.contains(target) === true) return;
         if (trigger?.current?.contains(target)) return;
@@ -367,14 +410,14 @@ export function PopoverPopup({
     []
   );
   return (
-    <BasePopover.Portal container={container}>
+    <BasePopover.Portal container={container} keepMounted={keepMounted}>
       <BasePopover.Positioner
-        side={side}
+        side={placement?.side ?? side}
         align={align}
         sideOffset={sideOffset}
         alignOffset={alignOffset}
         collisionPadding={8}
-        collisionAvoidance={collisionAvoidance}
+        collisionAvoidance={placement ? { side: "none", align: "shift", fallbackAxisSide: "none" } : collisionAvoidance}
         anchor={anchor}
         className={layer}
       >
@@ -421,11 +464,15 @@ export function PopoverPopup({
             if (edge !== event.target && event.target !== event.currentTarget) return;
             event.preventDefault();
             event.stopPropagation();
-            close();
+            close("tab");
           }}
           initialFocus={keepFocus ? false : initialFocus}
           finalFocus={finalFocus}
           className={[POPUP_SURFACE_CLASS, layer, className].filter(Boolean).join(" ")}
+          style={placement ? (state) => ({
+            ...(typeof props.style === "function" ? props.style(state) : props.style),
+            maxHeight: placement.maxHeight ?? (heightCapRem === undefined ? undefined : `${heightCapRem}rem`),
+          }) : props.style}
         >
           <EnclosingPanel.Provider value={hold}>{children}</EnclosingPanel.Provider>
         </BasePopover.Popup>

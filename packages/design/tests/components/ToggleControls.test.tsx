@@ -30,10 +30,12 @@ test("the Checkbox label toggles the same target", async () => {
   const user = userEvent.setup();
   const view = render(<Checkbox label="Notify" />);
   try {
+    const byLabel = screen.getByLabelText("Notify");
+    expect(byLabel).toBe(screen.getByRole("checkbox", { name: "Notify" }));
     await user.click(screen.getByText("Notify"));
-    expect(screen.getByRole("checkbox", { name: "Notify" })).toBeChecked();
+    expect(byLabel).toBeChecked();
     await user.click(screen.getByText("Notify"));
-    expect(screen.getByRole("checkbox", { name: "Notify" })).not.toBeChecked();
+    expect(byLabel).not.toBeChecked();
   } finally {
     view.unmount();
   }
@@ -56,6 +58,7 @@ test.each([
     await user.tab();
     await user.keyboard(`{${key}}`);
     const selected = screen.getByRole("radio", { name: expected });
+    expect(screen.getByLabelText(expected)).toBe(selected);
     expect(selected).toHaveFocus();
     expect(selected).toBeChecked();
     expect(
@@ -86,8 +89,10 @@ test("the Switch label toggles the same target", async () => {
   const user = userEvent.setup();
   const view = render(<Switch label="Notifications" />);
   try {
+    const byLabel = screen.getByLabelText("Notifications");
+    expect(byLabel).toBe(screen.getByRole("switch", { name: "Notifications" }));
     await user.click(screen.getByText("Notifications"));
-    expect(screen.getByRole("switch", { name: "Notifications" })).toBeChecked();
+    expect(byLabel).toBeChecked();
   } finally {
     view.unmount();
   }

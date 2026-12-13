@@ -1,12 +1,5 @@
 import { COLOR_FAMILIES, isRawColorUtility } from "@legion/design/checks/raw-color-pattern";
-import {
-  focusBorder,
-  focusRing,
-  hasFocusVisibleRing,
-  THEME_COLORS,
-  THEME_TINTS,
-} from "@legion/design/theme/classes";
-import { focusVisibleRing } from "@legion/design/theme/shell-classes";
+import { THEME_COLORS, THEME_TINTS } from "@legion/design/theme/classes";
 import { act, type RenderResult } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -25,13 +18,7 @@ import type {
   PriorityRow,
 } from "../../api/types";
 import { PeoplePicker } from "../../components/PeoplePicker";
-import {
-  FEATURE_COLORS,
-  FEATURE_TINTS,
-  groupFocusVisibleRing,
-  PAGE_COLORS,
-  pageField,
-} from "../../theme/classes";
+import { FEATURE_COLORS, FEATURE_TINTS } from "../../theme/classes";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { DefinePopover } from "../inbox/DefinePopover";
@@ -111,25 +98,6 @@ export const FOCUS_VARIANTS: readonly string[] = [
   "has-focus-visible",
 ];
 
-/** The focus indicators kept inside `NoTooltips`, token by token: `main`'s focus indicator - a
- *  focus rule, a ring or an outline drawn under a focus variant - and the page's field rule
- *  (`pageField`, the ink while the field holds the caret). Any other colour of a focus indicator
- *  there is an offender. */
-const KEPT_FOCUS_TOKENS: ReadonlySet<string> = new Set(
-  [
-    focusBorder,
-    focusRing,
-    focusVisibleRing,
-    groupFocusVisibleRing,
-    hasFocusVisibleRing,
-    ...tokens(pageField).filter((token) => token.startsWith("focus:")),
-  ].flatMap(tokens)
-);
-
-/** The utilities that draw a focus indicator under a focus variant: a border, a ring or an
- *  outline. What else a focus variant draws - the page's mark behind a menu row the keyboard is on
- *  - is a colour of the page like any other. */
-const FOCUS_INDICATOR = /^(?:border(?:-[xytrblse])?|ring(?:-offset)?|outline)-/;
 
 /** The CSS system colours (CSS Color 4). Under forced colours the system draws every colour, so
  *  a `forced-colors:` utility whose value is one of these is no colour off the page's palette;
@@ -204,24 +172,7 @@ export function isDashboardColour(name: string): boolean {
   );
 }
 
-/**
- * The colour a utility names, or `undefined` for a utility that names none.
- *
- * The same property prefix carries colours and sizes alike (`text-page-ink` and `text-xs`,
- * `border-page-line` and `border-2`, `ring-page-ink` and `ring-2`), so a utility names a colour
- * by what follows its property, an opacity (`/40`) dropped: a shade of a palette family
- * (`sky-700`), one of the keyword colours `white`, `black` and `transparent`, an arbitrary colour
- * (`[#fff]`, `[rgb(…)]`, `[color:…]`, `[var(--color-…)]`), a token of the dashboard's palette by
- * its own name (a shared `THEME_COLORS` role, a Dispatch `FEATURE_COLORS` role, or a shared
- * `THEME_TINTS` or Dispatch `FEATURE_TINTS` tint such as `details-scrim`), which `PAGE_COLORS`
- * never holds, so the issue page drawing one fails, or a token of the page's palette by its own
- * name (`page-ink`, `icon-rail`), which `PAGE_COLORS` must then hold, so a misspelt page token is
- * a colour and fails. Anything else after the same prefixes names no colour: a size (`text-xs`,
- * `border-2`, `ring-2`, `border-l-4`), a style (`border-dashed`, `outline-none`, `text-left`,
- * `shadow-lg`), an arbitrary value that is no colour (`text-[10px]`), and `current` and
- * `inherit`, which paint the element's own text colour rather than name one; that text colour is
- * a token of its own, read here too.
- */
+/** Distinguishes colour roles and arbitrary colours from size and layout utilities. */
 export function colourOf(utility: string): string | undefined {
   const named = COLOUR_PROPERTY.exec(utility)?.[1];
   if (named === undefined) return undefined;
@@ -231,14 +182,10 @@ export function colourOf(utility: string): string | undefined {
   }
   if (/^\[(?:#|rgba?\(|hsla?\(|oklch\(|oklab\(|color:|var\(--color-)/.test(name)) return name;
   if (isDashboardColour(name)) return name;
-  return /^(?:page|icon-rail)(?:-[a-z]+)*$/.test(name) ? name : undefined;
+  return /^icon-rail(?:-[a-z]+)*$/.test(name) ? name : undefined;
 }
 
-/** What `elements` draw that is no colour of the page: each token the palette guard reads as
- *  raw, each colour `PAGE_COLORS` does not name, and each colour of a focus indicator that is
- *  neither `main`'s nor the page's field's (`KEPT_FOCUS_TOKENS`), which is kept whole; a system
- *  colour under forced colours (`forcedSystemColour`) is skipped. Each offender names the element
- *  it is on after `name`, what the elements are of. */
+/** Finds raw colours and unknown roles without imposing a second palette on mounted controls. */
 export function offPageColours(
   name: string,
   elements: readonly Element[]
@@ -250,15 +197,8 @@ export function offPageColours(
     const where = `${name}: <${element.tagName.toLowerCase()}${testId === null ? "" : ` data-testid="${testId}"`}>`;
     for (const token of classOf(element)) {
       const { utility, variants } = splitToken(token);
-      const focused = variants.some((variant) => FOCUS_VARIANTS.includes(variant));
-      if (focused && KEPT_FOCUS_TOKENS.has(token)) continue;
-      if (focused && FOCUS_INDICATOR.test(utility) && colourOf(utility) !== undefined) {
-        offenders.push(
-          `${where} ${token}: a focus indicator that is neither main's nor the page's`
-        );
-        continue;
-      }
       if (forcedSystemColour(variants, utility)) continue;
+      if (COLOUR_PROPERTY.exec(utility)?.[1] === "transparent") continue;
       if (isRawColorUtility(utility)) {
         offenders.push(`${where} ${token}: a raw colour`);
         continue;
@@ -266,7 +206,7 @@ export function offPageColours(
       const colour = colourOf(utility);
       if (colour === undefined) continue;
       colours += 1;
-      if (!Object.hasOwn(PAGE_COLORS, colour)) offenders.push(`${where} ${token}: no page colour`);
+      if (!isDashboardColour(colour)) offenders.push(`${where} ${token}: unknown colour token`);
     }
   }
   return { colours, offenders };

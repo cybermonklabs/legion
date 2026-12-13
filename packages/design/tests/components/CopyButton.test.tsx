@@ -1,6 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { CopyButton } from "@legion/design/components/CopyButton";
-import { type SurfaceLooks, SurfaceProvider } from "@legion/design/components/surface";
+import { TooltipsProvider } from "@legion/design/components/surface";
 import { COPY_FALLBACK_ATTRIBUTE } from "@legion/design/lib/clipboard";
 import { realClock } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
@@ -8,48 +8,9 @@ import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
-const SURFACE_LOOKS: SurfaceLooks = {
-  chip: {
-    colours: { resting: "", warning: "", neutral: "", blocking: "", high: "", low: "", med: "" },
-    pillShape: "",
-    composer: { shape: "", control: "" },
-  },
-  copyButton: { look: "", copied: "", failed: "" },
-  multiSelect: {
-    checkbox: "",
-    clear: "",
-    detail: "",
-    empty: "",
-    failure: "",
-    panel: "",
-    search: "",
-    trigger: "",
-    rowBorder: "",
-    rowText: "",
-    rowHover: "",
-    rowActive: "",
-  },
-  pill: { tones: { label: "", "selected-label": "", status: "" }, statusDot: "" },
-  refusableButton: { primary: "", secondary: "", "secondary-compact": "" },
-  searchBox: { field: "" },
-  splitButton: {
-    frame: "",
-    item: "",
-    key: "",
-    live: "",
-    liveFrame: "",
-    menu: "",
-    menuRule: "",
-    refusedAction: "",
-    refusedLive: "",
-    rule: "",
-    ruleRefused: "",
-  },
-};
-
 /** The tooltip-free host used by the incoming copy rows, without a product adapter. */
 function NoTooltips({ children }: { children: ReactNode }): ReactNode {
-  return <SurfaceProvider looks={SURFACE_LOOKS}>{children}</SurfaceProvider>;
+  return <TooltipsProvider enabled={false}>{children}</TooltipsProvider>;
 }
 
 function withClipboard(

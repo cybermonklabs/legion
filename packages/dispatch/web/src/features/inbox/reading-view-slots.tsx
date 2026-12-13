@@ -1,5 +1,5 @@
 import { EnclosingPanel, type HoldPanel } from "@legion/design/components/panel-nesting";
-import { createContext, type ReactNode, useContext } from "react";
+import { createContext, type ReactNode, useContext, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 
 /** Where a phone's reading view draws parts of the open item (`PhoneReadingView`): the item's
@@ -8,14 +8,30 @@ import { createPortal } from "react-dom";
 export interface ReadingViewSlots {
   /** Closes More, for a control of the head that moves the reader in the item under it. */
   readonly closeMenu: () => void;
-  /** Counts a panel a control of More opens as part of More (`usePanelDismiss`). */
-  readonly holdPanels: HoldPanel;
+  /** Counts portalled controls as part of More's foundation popup. */
+  readonly holdPanels: HoldPanel | null;
   readonly mark: HTMLElement | null;
   readonly menu: HTMLElement | null;
 }
 
 /** Set by a phone's reading view alone; null everywhere else. */
 export const ReadingViewSlotsContext = createContext<ReadingViewSlots | null>(null);
+
+/** The head is portalled from outside the popup's React subtree, so it needs the popup's hold. */
+export function ReadingViewMenuSlot({
+  onMount,
+}: {
+  onMount: (menu: HTMLDivElement | null, hold: HoldPanel) => void;
+}): ReactNode {
+  const hold = useContext(EnclosingPanel);
+  const menu = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (hold === null) return;
+    onMount(menu.current, hold);
+    return () => onMount(null, hold);
+  }, [hold, onMount]);
+  return <div ref={menu} />;
+}
 
 /**
  * One of the open item's marks, drawn in the phone reading view's strip, beside its title: a

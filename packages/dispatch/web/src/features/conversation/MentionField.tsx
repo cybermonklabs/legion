@@ -154,7 +154,7 @@ export function MentionField({
   readonly labelClassName?: string;
   readonly labelHidden?: boolean;
   /** The class the box takes in place of the field's own, where a host draws it as one line of a
-   *  look of its own: the issue page's box at the foot of its outline (`pageComposer.field`). The
+   *  look of its own: the issue page's box at the foot of its outline. The
    *  box then grows with what is typed, to `LOOK_LINE_MAX`, scrolls inside itself past that, and
    *  shrinks back as the draft empties; the label draws no box of its own (`contents`, unless the
    *  host dresses it), so the box is an item of the host's line; the list of mention targets is

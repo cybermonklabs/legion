@@ -244,7 +244,8 @@ test("foundation Tooltip exposes role and aria-describedby on hover and focus, c
     try {
       await page.setViewportSize(DESKTOP);
       await page.goto("/");
-      const inboxTime = page.locator("time").first();
+      // 1. Inbox: select a real <Timestamp> trigger (tabindex="0"), not an ask row's plain <time>.
+      const inboxTime = page.locator('time[tabindex="0"]').first();
       const timeWords = await expectTooltipOnHoverAndFocus(page, inboxTime, "Inbox Timestamp");
       expect(timeWords.length).toBeGreaterThan(0);
 
@@ -258,22 +259,26 @@ test("foundation Tooltip exposes role and aria-describedby on hover and focus, c
       const preview = page.locator("[data-markdown-preview]").first();
       await expectTooltipOnHoverAndFocus(page, preview, "Broadcasts MarkdownPreview");
 
-      // 4. Classic issue page (outside NoTooltips): PinButton / ConnectionDot / Timestamp tooltips.
+      // 4. Classic issue page (outside NoTooltips): PinButton and Timestamp tooltips.
       await page.goto(`/issues/${issue.key}/activity?issue_page=old`);
       const pinButton = page.getByRole("button", { name: /^Pin$/ }).first();
       await expectTooltipOnHoverAndFocus(page, pinButton, "Activity PinButton");
+      const activityTime = page.locator('time[tabindex="0"]').first();
+      await expectTooltipOnHoverAndFocus(page, activityTime, "Activity Timestamp");
 
       // 5. New issue page (inside NoTooltips): tooltips suppressed, facts reachable without tooltip.
       await gotoIssue(page, `/issues/${issue.key}/conversation?issue_page=new`);
       await expectOpeningLanded(page);
       const issueTime = page.locator("[data-issue-page] time").first();
-      if ((await issueTime.count()) > 0) {
-        await expectNoTooltipInsideIssuePage(page, issueTime, "IssuePage Timestamp");
-        const accessible = await issueTime.evaluate(
-          (el) => el.getAttribute("aria-label") || el.getAttribute("aria-description") || el.textContent || ""
-        );
-        expect(accessible.trim().length, "IssuePage Timestamp exposes readable text without tooltip").toBeGreaterThan(0);
-      }
+      await expect(issueTime, "IssuePage must render a timestamp inside [data-issue-page]").toBeVisible();
+      await expectNoTooltipInsideIssuePage(page, issueTime, "IssuePage Timestamp");
+      const accessible = await issueTime.evaluate(
+        (el) => el.getAttribute("aria-label") || el.getAttribute("aria-description") || el.textContent || ""
+      );
+      expect(
+        accessible.trim().length,
+        "IssuePage Timestamp exposes readable text without tooltip"
+      ).toBeGreaterThan(0);
     } finally {
       await page.close();
     }

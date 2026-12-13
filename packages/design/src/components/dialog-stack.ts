@@ -1,50 +1,54 @@
 import { tellPanelsDialogOpens } from "./panel-nesting";
 
-export const openDialogs = new Set<HTMLElement | null>();
+type DialogOwnership = {
+  parent?: () => HTMLElement | null;
+  panel?: () => HTMLElement | null;
+  returnTo?: (target: HTMLElement) => void;
+};
 
-function innermostOpenDialog(): HTMLElement | null | undefined {
-  let innermost: HTMLElement | null | undefined;
-  for (const container of openDialogs) {
-    const containerIsAncestorOfInnermost =
-      container !== null &&
-      innermost !== null &&
-      innermost !== undefined &&
-      container.contains(innermost);
-    if (innermost === undefined || !containerIsAncestorOfInnermost) {
-      innermost = container;
-    }
+const openDialogs = new Map<HTMLElement, DialogOwnership>();
+
+function isAncestor(outer: HTMLElement, inner: HTMLElement): boolean {
+  for (let current: HTMLElement | null | undefined = inner; current; current = openDialogs.get(current)?.parent?.()) {
+    if (current === outer || outer.contains(current)) return true;
+  }
+  return false;
+}
+
+function innermostOpenDialog(): HTMLElement | undefined {
+  let innermost: HTMLElement | undefined;
+  for (const container of openDialogs.keys()) {
+    if (innermost === undefined || !isAncestor(container, innermost)) innermost = container;
   }
   return innermost;
 }
 
-/** Whether a dialog is open. */
 export function dialogOpen(): boolean {
   return openDialogs.size > 0;
 }
 
-/** Records a foundation dialog in the open-dialog stack and notifies open panels. */
-export function registerOpenDialog(container: HTMLElement): () => void {
-  tellPanelsDialogOpens(container);
-  openDialogs.add(container);
+/** React ownership survives the library's portals; DOM containment alone does not. */
+export function registerOpenDialog(container: HTMLElement, ownership: DialogOwnership = {}): () => void {
+  const returnTo = tellPanelsDialogOpens(container, ownership.panel?.());
+  if (returnTo) ownership.returnTo?.(returnTo);
+  openDialogs.set(container, ownership);
   return () => {
     openDialogs.delete(container);
   };
 }
 
-/** Page adapters such as selection shortcuts act only in the foremost open dialog. */
 export function isInnermostDialog(container: HTMLElement | null): boolean {
   return container !== null && innermostOpenDialog() === container;
 }
 
-/** Marks an ancestor element that takes focus when a dialog's original opener unmounts. */
 export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
 
-/** Whether an open dialog stands inside one of `layers`. */
 export function dialogOpenWithin(layers: Iterable<Element | null>): boolean {
   for (const layer of layers) {
     if (layer === null) continue;
-    for (const container of openDialogs) {
-      if (container !== null && layer.contains(container)) return true;
+    for (const [container, ownership] of openDialogs) {
+      const origin = ownership.panel?.();
+      if (layer.contains(container) || (origin && layer.contains(origin))) return true;
     }
   }
   return false;

@@ -1,49 +1,10 @@
 import { expect, mock, test } from "bun:test";
-import { type SurfaceLooks, SurfaceProvider } from "@legion/design/components/surface";
+import { TooltipsProvider } from "@legion/design/components/surface";
 import { Tooltip } from "@legion/design/components/Tooltip";
 import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
-const looks: SurfaceLooks = {
-  chip: {
-    colours: { resting: "", warning: "", neutral: "", blocking: "", high: "", low: "", med: "" },
-    pillShape: "",
-    composer: { shape: "", control: "" },
-  },
-  copyButton: { look: "", copied: "", failed: "" },
-  multiSelect: {
-    checkbox: "",
-    clear: "",
-    detail: "",
-    empty: "",
-    failure: "",
-    panel: "",
-    search: "",
-    trigger: "",
-    rowBorder: "",
-    rowText: "",
-    rowHover: "",
-    rowActive: "",
-  },
-  pill: { tones: { label: "", "selected-label": "", status: "" }, statusDot: "" },
-  refusableButton: { primary: "", secondary: "", "secondary-compact": "" },
-  searchBox: { field: "" },
-  splitButton: {
-    frame: "",
-    item: "",
-    key: "",
-    live: "",
-    liveFrame: "",
-    menu: "",
-    menuRule: "",
-    refusedAction: "",
-    refusedLive: "",
-    rule: "",
-    ruleRefused: "",
-  },
-};
 
 function Trigger() {
   return (
@@ -62,7 +23,7 @@ function Trigger() {
 test("hover waits for the delay, then names the tooltip ID without losing an existing description", () =>
   onFakeClock(async () => {
     const user = userOnFakeClock();
-    const view = render(<Trigger />);
+    const view = render(<TooltipsProvider><Trigger /></TooltipsProvider>);
     try {
       const trigger = screen.getByRole("button", { name: "Time" });
       expect(trigger).toHaveAttribute("aria-describedby", "existing-description");
@@ -144,13 +105,13 @@ test("a tooltip-free surface adds no popup or description and preserves a focusa
     const user = userOnFakeClock();
     const press = mock();
     const view = render(
-      <SurfaceProvider looks={looks}>
+      <TooltipsProvider enabled={false}>
         <Tooltip content="Forbidden tooltip" delay={0}>
           <button type="button" onClick={press}>
             Time
           </button>
         </Tooltip>
-      </SurfaceProvider>
+      </TooltipsProvider>
     );
     try {
       const trigger = screen.getByRole("button", { name: "Time" });

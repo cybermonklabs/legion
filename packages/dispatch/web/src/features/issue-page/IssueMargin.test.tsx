@@ -1,6 +1,6 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts";
-import { useSurface, useTooltips } from "@legion/design/components/surface";
+import { useTooltips } from "@legion/design/components/surface";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "@legion/design/shell/keymap";
 import { realClock } from "@legion/design/testing/fake-clock";
@@ -49,8 +49,6 @@ import type {
   UserState,
 } from "../../api/types";
 import { usePageWords } from "../../components/tooltips";
-import { pageFailedText, pageHeaderControl } from "../../theme/classes";
-import { pageInkText } from "../../theme/shell-classes";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { COMPONENT_CHIP, componentsControlName } from "../issue/IssueComponentsLine";
@@ -3017,7 +3015,7 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
 
   try {
     const toggle = await screen.findByRole("button", { name: referencedByControlName(undefined) });
-    expect(toggle, "Referenced by's control is not in the page's ink").toHaveClass(pageInkText);
+    expect(toggle).toHaveClass("text-text");
     for (const token of linkText.split(" ")) {
       expect(toggle, "Referenced by's control is in the application's link blue").not.toHaveClass(
         token
@@ -5619,9 +5617,7 @@ test("a due date Dispatch refuses with DUE_DATE_INPUT is said in the page's word
     expect(alert.textContent, "the row does not say the page's sentence for the refusal").toBe(
       DUE_DATE_REFUSALS.input
     );
-    expect(alert, "the refusal is not in the page's colour for what failed").toHaveClass(
-      pageFailedText
-    );
+    expect(alert).toHaveClass("text-danger");
     expect(
       within(row).queryByRole("button", { name: CONTROL_LABELS.retry }),
       "the refusal offers a Retry Dispatch would refuse again"
@@ -5693,22 +5689,13 @@ test("a closed issue's due date row offers no box and no Retry", async () => {
   }
 });
 
-/** That `alert`, a failure said in `row` of Details, is Details' own line (`details-error.tsx`):
- *  in the page's colour for what failed, with nothing in the row in a colour that is not the
- *  page's (`offPageColours`), as the shared `QueryError`'s danger colour is not, and with the
- *  page's Retry. */
 function expectPageFailure(row: HTMLElement, alert: HTMLElement): void {
-  expect(alert, "the failure is not in the page's colour for what failed").toHaveClass(
-    pageFailedText
-  );
+  expect(alert).toHaveClass("text-danger");
   expect(
     offPageColours(PROPERTY_LABELS.repository, [row, ...row.querySelectorAll("*")]).offenders,
     "the row draws the failure in a colour that is not the page's"
   ).toEqual([]);
-  expect(
-    within(row).getByRole("button", { name: CONTROL_LABELS.retry }),
-    "Retry is not drawn as the page's control"
-  ).toHaveClass(pageHeaderControl);
+  expect(within(row).getByRole("button", { name: CONTROL_LABELS.retry })).toBeEnabled();
 }
 
 // A repository Dispatch refuses is said in the Repository row as Details says its own failures
@@ -6396,13 +6383,11 @@ test("the Details stage survives binding, unbinding, hiding, reopening and a col
 
 test("the neutral margin reads the registered page surface, words and author-text mark", () => {
   function SurfaceReading(): ReactNode {
-    const looks = useSurface();
     const words = usePageWords();
     const tooltips = useTooltips();
     return (
       <output
         aria-label="Margin surface"
-        data-looks={looks === DETAILS_REGISTRATION.looks}
         data-tooltips={tooltips}
         data-words={words === DETAILS_REGISTRATION.words}
       >
@@ -6420,7 +6405,6 @@ test("the neutral margin reads the registered page surface, words and author-tex
   );
   try {
     const reading = screen.getByLabelText("Margin surface");
-    expect(reading).toHaveAttribute("data-looks", "true");
     expect(reading).toHaveAttribute("data-words", "true");
     expect(reading).toHaveAttribute("data-tooltips", "false");
     expect(reading.parentElement).toHaveClass("contents");

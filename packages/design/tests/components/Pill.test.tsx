@@ -11,7 +11,7 @@ function WrappingPill({ wraps = true }: { wraps?: boolean }) {
   const { ref, wrapped } = usePillWrapped(wraps);
   return (
     <span
-      className={pillClassName("label", null, wraps, wrapped)}
+      className={pillClassName("label", wraps, wrapped)}
       data-testid="pill"
       ref={ref}
       style={{ lineHeight: "16px", paddingBottom: "4px", paddingTop: "4px" }}

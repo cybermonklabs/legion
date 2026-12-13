@@ -1,13 +1,5 @@
 import type { ArtifactApproval } from "../api/types";
-import {
-  approvalPill,
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
-  pageStatusDoneText,
-  pageWaitingChip,
-} from "../theme/classes";
-import { pageMutedText } from "../theme/shell-classes";
+import { approvalPill } from "../theme/classes";
 
 /** Whether `state` is one of `approvalPill`'s own keys, which are every approval state this
  *  build has an outline for. */
@@ -21,20 +13,6 @@ function isApprovalTone(state: string): state is keyof typeof approvalPill {
 function approvalTone(state: string): keyof typeof approvalPill {
   return isApprovalTone(state) ? state : "draft";
 }
-
-/** Each approval outline in the new issue page's colours, for a chip drawn inside `NoTooltips`:
- *  the prototype's `.pill`, a rule in the colour of its words on the page's paper. Approved is
- *  the passed green and changes requested the failed red; a request that waits, or an approval
- *  the document has moved past, is the page's waiting chip, its one warning; a draft keeps its
- *  dashed rule, in the hairline grey, with the muted words. The words say the state; the
- *  colour repeats it. */
-const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
-  approved: `border-page-passed ${pagePaperBg} ${pageStatusDoneText}`,
-  awaiting: pageWaitingChip,
-  changes_requested: `border-page-failed ${pagePaperBg} ${pageFailedText}`,
-  draft: `border-dashed ${pageHairBorder} ${pagePaperBg} ${pageMutedText}`,
-  stale: pageWaitingChip,
-};
 
 /** The approval pill's full class string, for hosts whose chip must stay an interactive
  * element (ApprovalChip's button opens the review history) while looking identical.
@@ -52,13 +30,11 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * `compact` is the new issue page header's: the prototype's `.pill`, 12 px type on an 18 px
  * line inside its rule, and 24 px tall at every width, the height of every other control on
  * that line: the chip is a button, and a 24 px target holds at every width (WCAG 2.5.8).
- * `default` is every other host's. `onPage` is a host's inside `NoTooltips`, which draws the
- * outline in that page's colours (`pageApprovalPill`). */
+ * `default` is every other host's. */
 export function approvalPillClassName(
   state: ArtifactApproval["state"],
-  size: "compact" | "default" = "default",
-  onPage = false
+  size: "compact" | "default" = "default"
 ): string {
   const height = size === "compact" ? "min-h-6 py-0 leading-[18px]" : "py-1";
-  return `inline-flex min-w-0 items-center rounded-full border px-2 ${height} text-center text-xs font-medium [overflow-wrap:anywhere] ${(onPage ? pageApprovalPill : approvalPill)[approvalTone(state)]}`;
+  return `inline-flex min-w-0 items-center rounded-full border px-2 ${height} text-center type-meta font-medium [overflow-wrap:anywhere] ${approvalPill[approvalTone(state)]}`;
 }

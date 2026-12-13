@@ -298,7 +298,7 @@ export const UI_RULES: readonly UiRule[] = [
     id: "control",
     name: "moved-control-marks",
     description:
-      "Hand-written search boxes, list filters, chips, choice menus or radiogroups, data-control marks, and direct AnchoredPanel imports are refused.",
+      "Hand-written search boxes, list filters, chips, choice menus or radiogroups, and data-control marks are refused.",
   },
   {
     id: "control",

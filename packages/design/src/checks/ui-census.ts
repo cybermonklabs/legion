@@ -977,11 +977,15 @@ function inspectClasses(
   record: RecordItem
 ): void {
   const declarations = new Map<string, ts.Expression>();
+  const functions = new Map<string, ts.ConciseBody>();
   const contexts: ts.Expression[] = [];
   const gather = (node: ts.Node): void => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       declarations.set(node.name.text, node.initializer);
       if (/class(?:es|Names?)?$/i.test(node.name.text)) contexts.push(node.initializer);
+    }
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      functions.set(node.name.text, node.body);
     }
     if (
       ts.isJsxAttribute(node) &&
@@ -1002,12 +1006,34 @@ function inspectClasses(
       if (problem) record("value", node, problem);
     }
   };
+  const inspectReturns = (body: ts.ConciseBody): void => {
+    if (seen.has(body)) return;
+    seen.add(body);
+    if (!ts.isBlock(body)) {
+      inspect(body);
+      return;
+    }
+    const walk = (stmt: ts.Node): void => {
+      if (stmt !== body && ts.isFunctionLike(stmt)) return;
+      if (ts.isReturnStatement(stmt) && stmt.expression) inspect(stmt.expression);
+      ts.forEachChild(stmt, walk);
+    };
+    walk(body);
+  };
   const inspect = (node: ts.Node): void => {
     if (seen.has(node)) return;
     seen.add(node);
     if (ts.isIdentifier(node)) {
       const value = declarations.get(node.text);
-      if (value) inspect(value);
+      if (value) {
+        if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) {
+          inspectReturns(value.body);
+        } else {
+          inspect(value);
+        }
+      }
+      const fnBody = functions.get(node.text);
+      if (fnBody) inspectReturns(fnBody);
     } else if (ts.isStringLiteralLike(node)) {
       checkText(node.text, node);
     } else if (ts.isTemplateExpression(node)) {
@@ -1211,23 +1237,6 @@ function inspectSource(
             record("value", prop, `literal inline style ${propertyName(prop.name)}`);
         }
       }
-    }
-    if (ts.isImportDeclaration(node)) {
-      const bindings = node.importClause?.namedBindings;
-      const importsPanel =
-        bindings &&
-        ts.isNamedImports(bindings) &&
-        bindings.elements.some(
-          (entry) =>
-            !entry.isTypeOnly && (entry.propertyName ?? entry.name).text === "AnchoredPanel"
-        );
-      if (
-        !node.importClause?.isTypeOnly &&
-        (importsPanel ||
-          (ts.isStringLiteral(node.moduleSpecifier) &&
-            /(?:^|\/)AnchoredPanel(?:\.js)?$/.test(node.moduleSpecifier.text)))
-      )
-        record("control", node, "direct AnchoredPanel import");
     }
     if (
       ((ts.isPropertyAccessExpression(node) && node.name.text === "control") ||

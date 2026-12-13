@@ -116,23 +116,31 @@ test("foundation header inventory matches census:ui and AskCard state transition
     spec: ":::requirement{#r1}\nCard headers hold their geometry across state changes.\n:::\n",
     title: "Header state geometry issue",
   });
-  await createAsk(issue.key, {
-    question: "Does the header hold still across pending, done, failed, and rewrite states?",
-    options: [
-      { description: "No shift past 1 px.", label: "Holds still" },
-      { description: "Needs adjustment.", label: "Shifted" },
-    ],
-  });
   await createComment(issue.key, { body: "Conversation turn for card header check." });
 
   const alice = await asUser(browser, "alice");
   try {
     for (const width of WIDTHS) {
+      const questionText = `Does the ${width}px header hold still across pending, failed, and done states?`;
+      await createAsk(issue.key, {
+        question: questionText,
+        options: [
+          { description: "No shift past 1 px.", label: "Holds still" },
+          { description: "Needs adjustment.", label: "Shifted" },
+        ],
+      });
+
       const page = await alice.newPage();
       try {
         await page.setViewportSize({ height: 900, width });
         let releaseWrite: () => void = () => {};
+        let failFirst = true;
         await page.route("**/asks/*/answer", async (route) => {
+          if (!failFirst) {
+            await route.continue();
+            return;
+          }
+          failFirst = false;
           await new Promise<void>((resolveWrite) => {
             releaseWrite = resolveWrite;
           });
@@ -144,14 +152,13 @@ test("foundation header inventory matches census:ui and AskCard state transition
         });
 
         await page.goto("/");
-        const question = page
-          .getByText("Does the header hold still across pending, done, failed, and rewrite states?")
-          .first();
+        const question = page.getByText(questionText).first();
         await expect(question).toBeVisible();
-        const option = page.getByRole("radio", { name: /Holds still/ }).first();
+        const card = question.locator("xpath=ancestor::article[1]");
+        const option = card.getByRole("radio", { name: /Holds still/ }).first();
         await expect(option).toBeVisible();
         await option.click();
-        const answerButton = page.getByRole("button", { name: /^Answer$/ }).first();
+        const answerButton = card.getByRole("button", { name: /^Answer$/ }).first();
         await expect(answerButton).toBeVisible();
 
         const beforeQuestion = await readBox(question, `${width}px idle question`);
@@ -165,9 +172,17 @@ test("foundation header inventory matches census:ui and AskCard state transition
         expectStableBox(beforeButton, pendingButton, `${width}px pending Answer button`);
 
         releaseWrite();
-        await expect(page.getByRole("alert").first()).toBeVisible();
+        await expect(card.getByRole("alert").first()).toBeVisible();
         const failedQuestion = await readBox(question, `${width}px failed question`);
         expectStableBox(beforeQuestion, failedQuestion, `${width}px failed question`);
+
+        // Retry succeeds -> done state keeps header question geometry within 1 px.
+        const retryButton = card.getByRole("button", { name: /^(?:Retry|Answer)$/ }).first();
+        await retryButton.click();
+        await expect(card.getByText(/Answered|Holds still/).first()).toBeVisible();
+        await expect(card.getByRole("alert")).toHaveCount(0);
+        const doneQuestion = await readBox(question, `${width}px done question`);
+        expectStableBox(beforeQuestion, doneQuestion, `${width}px done question`);
       } finally {
         await page.close();
       }

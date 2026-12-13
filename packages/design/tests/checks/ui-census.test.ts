@@ -1393,11 +1393,6 @@ describe("control marks moved from one-definition", () => {
     ["data-control attribute", '<div data-control="chip" />'],
     ["dataset property", "const control = element.dataset.control;"],
     ["dataset bracket", 'const control = element.dataset["control"];'],
-    ["AnchoredPanel import", 'import { AnchoredPanel } from "../../components/AnchoredPanel.js";'],
-    [
-      "aliased AnchoredPanel import",
-      'import { AnchoredPanel as Panel } from "@legion/design/components/AnchoredPanel";',
-    ],
   ])("%s is counted", (_name, source) => {
     const result = census({ "probe.tsx": source });
     expect(result.counts.control).toBeGreaterThan(0);
@@ -1450,5 +1445,27 @@ describe("CSS cascade keywords", () => {
       ].join("\n"),
     });
     expect(result.items).toEqual([]);
+  });
+});
+
+describe("local helper function class returns", () => {
+  test("arbitrary colour returned by a local function called in className is counted without flagging branch conditions", () => {
+    const result = census({
+      "tone.tsx": [
+        'function stateTone(state: string): string {',
+        '  if (state === "p-5") return "text-success";',
+        '  return state === "failed" ? "text-[#c10007]" : "text-text-muted";',
+        "}",
+        'export const Probe = ({ state }: { state: string }) => <span className={`size-3 ${stateTone(state)}`} />;',
+      ].join("\n"),
+    });
+    expect(result.items).toEqual([
+      {
+        rule: "value",
+        file: "tone.tsx",
+        line: 3,
+        what: "arbitrary value text-[#c10007]",
+      },
+    ]);
   });
 });

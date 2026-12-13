@@ -10,7 +10,7 @@ export function Dot(): ReactNode {
 }
 
 /** The bullet that hangs left of a row's first line: a sheet slot, with its space-2 dot in the
- *  colour of the row's kind (`theme/classes.ts`'s `pageKindBullet`), centred on that line,
+ *  supplied colour, centred on that line,
  *  which a screen reader does not read. `mark` is the attribute the row's bullet is found by. */
 export function KindBullet({
   colour,

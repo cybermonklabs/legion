@@ -1,6 +1,6 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
-import { useDialog } from "@legion/design/shell/useDialog";
+import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
 import { pressAsInputMethod } from "@legion/design/testing/input-method-keys";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -240,35 +240,26 @@ test("a press on the one control leaves the focus where it is, then opens its me
   }
 });
 
-/** A dialog over the row that `useDialog` holds open, opened by a press on its own control
- *  outside the menu, as the Outline control opens the Outline sheet. It names itself no
- *  `aria-modal`, so only `useDialog`'s registry says that it is open. */
+/** A modal opened outside the menu, as the Outline control opens the Outline sheet. */
 function DialogOverTheRow(): ReactNode {
   const [open, setOpen] = useState(false);
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
   return (
     <>
       <button onClick={() => setOpen(true)} type="button">
         Open over the row
       </button>
-      {open ? (
-        <div aria-label="Over the row" ref={dialog.containerRef} role="dialog">
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogPopup aria-label="Over the row">
           <p>Words of the dialog</p>
           <button type="button">in the dialog</button>
-        </div>
-      ) : null}
+        </DialogPopup>
+      </Dialog>
     </>
   );
 }
 
-// Escape closes the innermost layer. A dialog the reader opens while the menu is open is opened
-// by a press outside the menu, which closes the menu first, as a press outside every shared
-// panel does. The dialog then takes Escape wherever the focus is: on the dialog itself in its
-// first frame, or on the page after a press on the dialog's text. In the second case the key's
-// target is outside the dialog, and only whether a dialog is open tells the page's layers to
-// leave the key to it. That is `useDialog`'s registry's answer (`dialogOpen()`, decision 318),
-// the one that decides which dialog the key closes and that Details' drawer asks too, so a
-// dialog's markup does not change it. The menu, opened again, closes on the next Escape.
+// Opening the modal closes the menu first. Escape belongs to the modal both immediately after
+// opening and after a press on its prose; reopening the menu then gives Escape back to the menu.
 test("below 1280 px, a dialog opened over the menu closes the menu first, and Escape then closes the dialog alone, wherever the focus is", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
@@ -290,39 +281,27 @@ test("below 1280 px, a dialog opened over the menu closes the menu first, and Es
     );
     const dialog = () => screen.queryByRole("dialog", { name: "Over the row" });
 
-    // The dialog holds the focus itself until its control takes it a frame after it opens; with
-    // that frame held, the Escape lands on the dialog.
-    const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
-    try {
-      await user.click(opener);
-      expect(dialog(), "the press drew no dialog").not.toBeNull();
-      expect(viewMenu(), "the menu stayed open under the dialog").toBeNull();
-      expect(document.activeElement, "the dialog left the focus behind it as it opened").toBe(
-        dialog()
-      );
-      await user.keyboard("{Escape}");
-    } finally {
-      frames.mockRestore();
-    }
-    expect(dialog(), "Escape in the dialog's first frame left it open").toBeNull();
+    await user.click(opener);
+    expect(dialog(), "the press drew no dialog").not.toBeNull();
+    expect(viewMenu(), "the menu stayed open under the dialog").toBeNull();
+    expect(dialog()?.contains(document.activeElement), "the dialog left the focus behind it").toBe(true);
+    await user.keyboard("{Escape}");
+    expect(dialog(), "Escape immediately after opening left the dialog open").toBeNull();
     expect(viewMenu(), "that Escape opened the menu again").toBeNull();
 
-    // Once its frame has given the focus to its control, a press on the dialog's text puts the
-    // focus on the page, and the Escape's target is no part of the dialog.
+    // A press on prose must not give Escape back to the menu underneath.
     chooser.focus();
     await user.keyboard("{Enter}");
     expect(viewMenu(), "Enter did not open the menu again").not.toBeNull();
     await user.click(opener);
     expect(viewMenu(), "the menu stayed open under the dialog").toBeNull();
     await waitFor(() =>
-      expect(document.activeElement, "the dialog's frame gave its control no focus").toBe(
+      expect(document.activeElement, "the dialog gave its control no focus").toBe(
         screen.getByRole("button", { name: "in the dialog" })
       )
     );
     await user.click(screen.getByText("Words of the dialog"));
-    expect(document.activeElement, "a press on the dialog's text kept the focus off the page").toBe(
-      document.body
-    );
+    expect(dialog()?.contains(document.activeElement), "a prose press left the modal").toBe(true);
     await user.keyboard("{Escape}");
     expect(dialog(), "Escape with the focus on the page left the dialog open").toBeNull();
     expect(viewMenu(), "that Escape opened the menu again").toBeNull();

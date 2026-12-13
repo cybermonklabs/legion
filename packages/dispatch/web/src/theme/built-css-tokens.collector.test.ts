@@ -5,11 +5,8 @@ import * as classes from "@legion/design/theme/classes";
 import { designApp } from "../../scripts/design-app";
 import * as classesFeature from "./classes";
 
-test("collectClassTokens visits nested class records like pageComposer.chipOff.ask and skips CONTRAST_CHECKS, ColorPair, PAGE_COLORS, THEME_COLORS, and THEME_TINTS", async () => {
-  // What each skipped export would add, were it walked: a word of a check's description, a
-  // swatch's name (of `THEME_COLORS.canvas`, of `PAGE_COLORS` and of the `CANVAS` pair) and a
-  // tint's name.
-  expect(classesFeature.pageComposer.chipOff.ask.split(" ")).toContain("border-page-question");
+test("collectClassTokens visits nested chipTone records and skips contrast checks, ColorPair tables and tints", async () => {
+  expect(classes.chipTone.blocking.bg.split(" ")).toContain("bg-badge-danger-raised");
   expect(classes.CONTRAST_CHECKS.map(({ description }) => description)).toContain(
     "urgency:blocking badge"
   );
@@ -17,18 +14,18 @@ test("collectClassTokens visits nested class records like pageComposer.chipOff.a
     "white"
   );
   expect(classes.CANVAS.light.name).toBe("white");
-  expect(classesFeature.PAGE_COLORS["page-paper"].light.name).toBe("page-paper");
+  expect(classesFeature.FEATURE_COLORS["icon-rail"].light.name).toBe("icon-rail");
   expect([...classes.THEME_TINTS, ...classesFeature.FEATURE_TINTS]).toContain("details-scrim");
 
   const tokens = await collectClassTokens(designApp);
-  expect(tokens).toContain("border-page-question");
+  expect(tokens).toContain("bg-badge-danger-raised");
   expect(tokens).toContain("bg-details-scrim");
   for (const skipped of [
     "urgency:blocking",
     "badge",
     "white",
     "sheet-bg-dark",
-    "page-paper",
+    "icon-rail",
     "details-scrim",
   ]) {
     expect(tokens).not.toContain(skipped);

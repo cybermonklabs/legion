@@ -1,5 +1,5 @@
 import { beforeAll, expect, mock, spyOn, test } from "bun:test";
-import { type SurfaceLooks, SurfaceProvider } from "@legion/design/components/surface";
+import { TooltipsProvider } from "@legion/design/components/surface";
 import { precedes } from "@legion/design/testing/document-order";
 import { pickNamed } from "@legion/design/testing/list-picks";
 import { QueryClient } from "@tanstack/react-query";
@@ -188,45 +188,6 @@ const NO_TOOLTIPS: PageWords = {
   STATE_LINES: wordsByKey(),
   authorText: { "data-author-text": "" },
   pageChrome: { "data-page-chrome": "" },
-};
-
-const NEUTRAL_SURFACE_LOOKS: SurfaceLooks = {
-  chip: {
-    colours: { resting: "", warning: "", neutral: "", blocking: "", high: "", low: "", med: "" },
-    pillShape: "",
-    composer: { shape: "", control: "" },
-  },
-  copyButton: { look: "", copied: "", failed: "" },
-  multiSelect: {
-    checkbox: "",
-    clear: "",
-    detail: "",
-    empty: "",
-    failure: "",
-    panel: "",
-    search: "",
-    trigger: "",
-    rowBorder: "",
-    rowText: "",
-    rowHover: "",
-    rowActive: "",
-  },
-  pill: { tones: { label: "", "selected-label": "", status: "" }, statusDot: "" },
-  refusableButton: { primary: "", secondary: "", "secondary-compact": "" },
-  searchBox: { field: "" },
-  splitButton: {
-    frame: "",
-    item: "",
-    key: "",
-    live: "",
-    liveFrame: "",
-    menu: "",
-    menuRule: "",
-    refusedAction: "",
-    refusedLive: "",
-    rule: "",
-    ruleRefused: "",
-  },
 };
 
 test("the question is drawn whole, with its picture", async () => {
@@ -840,11 +801,11 @@ test("foundation times carry no native titles, including inside NoTooltips", asy
     outside.unmount();
   }
   const inside = draw(
-    <SurfaceProvider looks={NEUTRAL_SURFACE_LOOKS}>
+    <TooltipsProvider enabled={false}>
       <PageWordsProvider words={NO_TOOLTIPS}>
         <Body ask={approvalAsk()} />
       </PageWordsProvider>
-    </SurfaceProvider>
+    </TooltipsProvider>
   );
   try {
     const body = bodyOf(inside.container);
@@ -982,21 +943,21 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
   },
   {
     draw: (ask) => (
-      <SurfaceProvider looks={NEUTRAL_SURFACE_LOOKS}>
+      <TooltipsProvider enabled={false}>
         <PageWordsProvider words={NO_TOOLTIPS}>
           <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
         </PageWordsProvider>
-      </SurfaceProvider>
+      </TooltipsProvider>
     ),
     name: "a Dashboard thread item",
   },
   {
     draw: (ask) => (
-      <SurfaceProvider looks={NEUTRAL_SURFACE_LOOKS}>
+      <TooltipsProvider enabled={false}>
         <PageWordsProvider words={NO_TOOLTIPS}>
           <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
         </PageWordsProvider>
-      </SurfaceProvider>
+      </TooltipsProvider>
     ),
     name: "the outline page's thread record",
   },

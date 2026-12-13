@@ -6,10 +6,10 @@
 
 import { oklchToSrgb8 } from "@legion/design/theme/contrast";
 import { SHEET_COLORS } from "@legion/design/theme/tokens";
-
-export type SheetColorRole = keyof typeof SHEET_COLORS;
 import { expect, type Locator, type Page } from "@playwright/test";
 import { readBoxPixels } from "./issue-page-g";
+
+export type SheetColorRole = keyof typeof SHEET_COLORS;
 
 export type PaletteScheme = "light" | "dark";
 export type RgbTriple = readonly [number, number, number];
@@ -20,6 +20,12 @@ export const SHAPE_CONTRAST_MIN = 3.0;
 /** Canonical sRGB triple for a sheet colour role in the active scheme. */
 export function canonicalRoleRgb(role: SheetColorRole, scheme: PaletteScheme): RgbTriple {
   return oklchToSrgb8(SHEET_COLORS[role].pair[scheme].oklch);
+}
+
+export function canonicalPaletteRgb(scheme: PaletteScheme): readonly RgbTriple[] {
+  return (Object.keys(SHEET_COLORS) as SheetColorRole[]).map((role) =>
+    canonicalRoleRgb(role, scheme)
+  );
 }
 
 /** WCAG 2.1 contrast ratio between two opaque 8-bit sRGB colours. */
@@ -51,13 +57,25 @@ export interface SampledElementPaint {
   readonly background: RgbTriple;
   readonly borderTop: RgbTriple;
   readonly borderLeft: RgbTriple;
+  readonly textDecoration: RgbTriple;
+  readonly textDecorationLine: string;
+  readonly textUnderlineOffset: string;
   readonly borderWidthTop: number;
   readonly borderWidthLeft: number;
   readonly outline: RgbTriple;
   readonly outlineWidth: number;
+  readonly outlineStyle: string;
   readonly opacity: number;
   readonly hasBackgroundImage: boolean;
   readonly hasMaskImage: boolean;
+}
+
+export function assertSupportedPaint(
+  paint: Pick<SampledElementPaint, "hasBackgroundImage" | "hasMaskImage">,
+  label: string
+): void {
+  expect(paint.hasBackgroundImage, `${label}: unsupported background image`).toBe(false);
+  expect(paint.hasMaskImage, `${label}: unsupported mask image`).toBe(false);
 }
 
 /**
@@ -66,7 +84,7 @@ export interface SampledElementPaint {
  * element in the live browser. Throws on any unparseable CSS colour value.
  */
 export async function readElementPaint(element: Locator): Promise<SampledElementPaint> {
-  return element.evaluate((target) => {
+  const paint = await element.evaluate((target) => {
     type Rgba = readonly [number, number, number, number];
     const canvas = document.createElement("canvas");
     canvas.width = 1;
@@ -79,14 +97,8 @@ export async function readElementPaint(element: Locator): Promise<SampledElement
       if (trimmed === "" || trimmed === "none" || trimmed === "transparent") {
         return [0, 0, 0, 0];
       }
-      // Verify the browser accepts the colour string via CSS.supports / sentinel comparison.
-      ctx.clearRect(0, 0, 1, 1);
-      ctx.fillStyle = "rgba(1, 2, 3, 0.5)";
-      const sentinel = ctx.fillStyle;
+      if (!CSS.supports("color", trimmed)) throw new Error(`Unparseable CSS colour: ${raw}`);
       ctx.fillStyle = trimmed;
-      if (ctx.fillStyle === sentinel && !/rgba?\(\s*1\s*,\s*2\s*,\s*3/.test(trimmed)) {
-        throw new Error(`Unparseable CSS colour: ${raw}`);
-      }
       ctx.clearRect(0, 0, 1, 1);
       ctx.fillRect(0, 0, 1, 1);
       const [r = 0, g = 0, b = 0, a = 0] = ctx.getImageData(0, 0, 1, 1).data;
@@ -111,12 +123,25 @@ export async function readElementPaint(element: Locator): Promise<SampledElement
     // Collect stacking layers at the element's centre so fixed backdrops and portal layers are
     // composited underneath, then walk ancestor chain for per-group opacity compositing.
     const rect = target.getBoundingClientRect();
+    const targetStyle = getComputedStyle(target);
+    if (
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      ![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite) ||
+      targetStyle.display === "none" ||
+      targetStyle.visibility !== "visible"
+    ) {
+      throw new Error("the paint target is hidden or has no finite rendered box");
+    }
     const cx = rect.left + Math.max(1, rect.width / 2);
     const cy = rect.top + Math.max(1, rect.height / 2);
-    const hitStack =
-      rect.width > 0 && rect.height > 0 ? document.elementsFromPoint(cx, cy) : [];
+    const hitStack = document.elementsFromPoint(cx, cy);
     const targetIndex = hitStack.indexOf(target);
-    const belowStack = targetIndex >= 0 ? hitStack.slice(targetIndex + 1) : [];
+    const firstHit = hitStack[0];
+    if (targetIndex < 0 || firstHit === undefined || !target.contains(firstHit)) {
+      throw new Error("the paint target is covered or off screen");
+    }
+    const belowStack = hitStack.slice(targetIndex + 1);
 
     // Build ordered bottom-to-top paint chain: non-ancestor elements below, then ancestors down to target.
     const ancestors: Element[] = [];
@@ -125,6 +150,9 @@ export async function readElementPaint(element: Locator): Promise<SampledElement
     }
     const ancestorSet = new Set(ancestors);
     const nonAncestorsBelow = belowStack.filter((el) => !ancestorSet.has(el)).reverse();
+    const sampledStyles = [...nonAncestorsBelow, ...ancestors].map((el) =>
+      getComputedStyle(el)
+    );
 
     let backdrop: RgbTriple = rootBg;
     for (const el of nonAncestorsBelow) {
@@ -162,10 +190,14 @@ export async function readElementPaint(element: Locator): Promise<SampledElement
     const borderTop = compositeAt(0, backdrop, parseCssColor(style.borderTopColor));
     const borderLeft = compositeAt(0, backdrop, parseCssColor(style.borderLeftColor));
     const outline = compositeAt(0, backdrop, parseCssColor(style.outlineColor));
+    const textDecoration = compositeAt(0, backdrop, parseCssColor(style.textDecorationColor));
 
     let totalOpacity = 1;
     for (const el of ancestors) {
       totalOpacity *= Number.parseFloat(getComputedStyle(el).opacity);
+    }
+    if (!Number.isFinite(totalOpacity) || totalOpacity <= 0) {
+      throw new Error("the paint target has no visible opacity");
     }
 
     return {
@@ -173,15 +205,23 @@ export async function readElementPaint(element: Locator): Promise<SampledElement
       background,
       borderTop,
       borderLeft,
+      textDecoration,
+      textDecorationLine: style.textDecorationLine,
+      textUnderlineOffset: style.textUnderlineOffset,
       borderWidthTop: Number.parseFloat(style.borderTopWidth) || 0,
       borderWidthLeft: Number.parseFloat(style.borderLeftWidth) || 0,
       outline,
       outlineWidth: Number.parseFloat(style.outlineWidth) || 0,
+      outlineStyle: style.outlineStyle,
       opacity: totalOpacity,
-      hasBackgroundImage: style.backgroundImage !== "none",
-      hasMaskImage: style.maskImage !== "none" && style.maskImage !== "",
+      hasBackgroundImage: sampledStyles.some((look) => look.backgroundImage !== "none"),
+      hasMaskImage: sampledStyles.some(
+        (look) => look.maskImage !== "none" && look.maskImage !== ""
+      ),
     };
   });
+  assertSupportedPaint(paint, element.toString());
+  return paint;
 }
 
 export interface SampledSvgPaint {
@@ -200,7 +240,8 @@ export async function readSvgPaint(
   expected: RgbTriple,
   tolerance = 3
 ): Promise<SampledSvgPaint> {
-  const styles = await svg.evaluate((el) => {
+  const ground = await readElementPaint(svg);
+  const styles = await svg.evaluate((el, bg) => {
     type Rgba = readonly [number, number, number, number];
     const canvas = document.createElement("canvas");
     canvas.width = 1;
@@ -210,6 +251,7 @@ export async function readSvgPaint(
     const parse = (raw: string): Rgba => {
       const trimmed = raw.trim();
       if (trimmed === "" || trimmed === "none" || trimmed === "transparent") return [0, 0, 0, 0];
+      if (!CSS.supports("color", trimmed)) throw new Error(`Unparseable SVG colour: ${raw}`);
       ctx.clearRect(0, 0, 1, 1);
       ctx.fillStyle = trimmed;
       ctx.fillRect(0, 0, 1, 1);
@@ -224,22 +266,32 @@ export async function readSvgPaint(
         Math.round(fg[2] * a + bg[2] * (1 - a)),
       ];
     };
-    const probe = document.body.appendChild(document.createElement("div"));
-    probe.style.backgroundColor = "Canvas";
-    const c = parse(getComputedStyle(probe).backgroundColor);
-    probe.remove();
-    let bg: RgbTriple = [c[0], c[1], c[2]];
-    const chain: Element[] = [];
-    for (let at: Element | null = el; at !== null; at = at.parentElement) chain.push(at);
-    for (const node of chain.reverse()) {
-      const layer = parse(getComputedStyle(node).backgroundColor);
-      if (layer[3] > 0) bg = over(layer, bg);
+    const sampledStyles: CSSStyleDeclaration[] = [];
+    for (let at: Element | null = el; at !== null; at = at.parentElement) {
+      const look = getComputedStyle(at);
+      sampledStyles.push(look);
+      if (Number(look.opacity) !== 1) {
+        throw new Error("SVG group opacity requires a composited geometry reader");
+      }
     }
     const shapeColours: RgbTriple[] = [];
     for (const part of el.querySelectorAll("*")) {
       if (!(part instanceof SVGGeometryElement)) continue;
       const look = getComputedStyle(part);
       if (look.display === "none" || look.visibility !== "visible") continue;
+      for (let at: Element | null = part; at !== el; at = at?.parentElement ?? null) {
+        if (at === null) throw new Error("SVG shape is outside its sampled root");
+        const ancestorStyle = getComputedStyle(at);
+        sampledStyles.push(ancestorStyle);
+        if (
+          ancestorStyle.display === "none" ||
+          ancestorStyle.visibility !== "visible" ||
+          Number(ancestorStyle.opacity) !== 1
+        ) {
+          throw new Error("SVG shape has hidden or unsupported group opacity");
+        }
+      }
+      if (part.getTotalLength() <= 0) continue;
       if (look.stroke !== "none" && Number.parseFloat(look.strokeWidth) > 0) {
         const sc = parse(look.stroke);
         const so = Number.parseFloat(look.strokeOpacity);
@@ -251,18 +303,33 @@ export async function readSvgPaint(
         if (fc[3] * fo > 0) shapeColours.push(over([fc[0], fc[1], fc[2], fc[3] * fo], bg));
       }
     }
-    return { shapeColours, background: bg };
-  });
+    return {
+      shapeColours,
+      background: bg,
+      hasBackgroundImage: sampledStyles.some((look) => look.backgroundImage !== "none"),
+      hasMaskImage: sampledStyles.some(
+        (look) => look.maskImage !== "none" && look.maskImage !== ""
+      ),
+    };
+  }, ground.background);
+  assertSupportedPaint(styles, "SVG geometry and ancestors");
+  expect(styles.shapeColours.length, "SVG has no painted geometry").toBeGreaterThan(0);
+  for (const [index, colour] of styles.shapeColours.entries()) {
+    expect(
+      wcagContrast(colour, styles.background),
+      `SVG painted part ${index} contrast`
+    ).toBeGreaterThanOrEqual(SHAPE_CONTRAST_MIN);
+  }
 
   const box = await svg.boundingBox();
   expect(box, "SVG icon has no rendered box").not.toBeNull();
   let matchedPixelCount = 0;
   if (box && box.width > 0 && box.height > 0) {
     const read = await readBoxPixels(svg, {
-      x: Math.floor(box.x),
-      y: Math.floor(box.y),
-      width: Math.max(1, Math.ceil(box.width)),
-      height: Math.max(1, Math.ceil(box.height)),
+      x: Math.ceil(box.x),
+      y: Math.ceil(box.y),
+      width: Math.floor(box.x + box.width) - Math.ceil(box.x),
+      height: Math.floor(box.y + box.height) - Math.ceil(box.y),
     });
     const [bgR, bgG, bgB] = styles.background;
     const [exR, exG, exB] = expected;

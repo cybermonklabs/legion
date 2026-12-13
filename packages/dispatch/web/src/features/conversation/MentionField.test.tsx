@@ -20,7 +20,6 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import { pageComposer } from "../../theme/classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MentionField, type MentionFieldHandle } from "./MentionField";
 
@@ -384,7 +383,7 @@ function renderLookLine(body = "") {
         body={text}
         fieldRef={size}
         label="Comment"
-        look={pageComposer.field}
+        look="block min-w-0 flex-1 resize-none border-0 bg-bg type-body text-text outline-none placeholder:text-text-muted"
         onChange={() => undefined}
         writing={dispatchWritingBox("conversation-composer", "comment")}
       />

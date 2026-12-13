@@ -1,10 +1,8 @@
-import { textMutedOnSurface, textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, Ask } from "../../api/types";
 import { approvalPillClassName } from "../../components/approval-pill";
 import { type PageWords, usePageWords } from "../../components/tooltips";
-import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { APPROVAL_NOT_REQUESTED_LABEL, ApprovalChip, approvalVersion } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -77,7 +75,7 @@ function ApprovalVersionLink({
 }): ReactNode {
   return (
     <Link
-      className={`dispatch-inline-link type-meta underline ${pageInkText}`}
+      className="dispatch-inline-link type-meta text-text underline"
       data-approval-version={document.id}
       to={buildIssuePath({ key: issueKey, kind: "artifact", slug: document.slug, version })}
     >
@@ -115,7 +113,7 @@ function StepState({
   const { document } = entry;
   if (document?.approval === undefined || document.approval.state === "draft") {
     return (
-      <span className={approvalPillClassName("draft", size, page !== null)} {...page?.pageChrome}>
+      <span className={approvalPillClassName("draft", size)} {...page?.pageChrome}>
         {page?.CONTROL_LABELS.not_requested ?? APPROVAL_NOT_REQUESTED_LABEL}
       </span>
     );
@@ -198,7 +196,7 @@ function StepReason({ entry }: { entry: StepEntry }): ReactNode {
   return (
     <p
       // Inside `NoTooltips` the line is the new issue page's secondary words.
-      className={`min-w-0 type-meta [overflow-wrap:anywhere] ${page === null ? textSecondaryOnSurface : pageMutedText}`}
+      className="min-w-0 type-meta text-text-muted [overflow-wrap:anywhere]"
       data-approval-step-reason={entry.step}
       {...page?.pageChrome}
     >
@@ -312,7 +310,7 @@ export function ApprovalSteps({
             key={entry.step}
           >
             <span
-              className={`type-meta font-medium ${page === null ? textMutedOnSurface : pageMutedText}`}
+              className="type-meta font-medium text-text-muted"
             >
               {entry.label}
             </span>

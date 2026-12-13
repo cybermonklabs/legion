@@ -2,8 +2,6 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { LegionIssueResponse } from "../../api/types";
-import { pageHairBorder, pageInkBorder, pageRowHoverBg, pageStateText } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
 import { buildIssuePath } from "../refs/page-routes";
@@ -14,7 +12,7 @@ import { type RoundHandoff, roundCounts, type StepRounds } from "./round-counts"
  *  link wears it on the link and every other step on its `<li>`, so the two draw one pill. */
 function pillClasses(marked: boolean): string {
   return `inline-flex items-center gap-2 rounded-full border px-2 py-1 type-meta ${
-    marked ? `${pageInkBorder} font-semibold ${pageInkText}` : `${pageHairBorder} ${pageMutedText}`
+    marked ? "border-border-strong font-semibold text-text" : "border-border text-text-muted"
   }`;
 }
 
@@ -42,7 +40,7 @@ export function PhaseTrack({
   return (
     <section aria-label={DASHBOARD_WORDS.parts.phase} className="space-y-2">
       <h2
-        className={`type-meta font-semibold tracking-wide uppercase ${pageQuietText}`}
+        className="type-meta font-semibold tracking-wide text-text-muted uppercase"
         {...pageChrome}
       >
         {DASHBOARD_WORDS.parts.phase}
@@ -70,12 +68,12 @@ export function PhaseTrack({
             return (
               <li aria-current={marked ? "step" : undefined} className="flex" key={step}>
                 <Link
-                  className={`${pillClasses(marked)} ${pageRowHoverBg} hover:underline`}
+                  className={`${pillClasses(marked)} hover:bg-surface-hover hover:underline`}
                   to={buildIssuePath({ handoffId: round.latestId, key: issueKey, kind: "handoff" })}
                   {...pageChrome}
                 >
                   {PHASE_WORDS.steps[step]}{" "}
-                  <span className={`tabular-nums ${pageQuietText}`} {...authorText}>
+                  <span className="type-meta tabular-nums text-text-muted" {...authorText}>
                     {round.count}
                   </span>
                 </Link>
@@ -84,7 +82,7 @@ export function PhaseTrack({
           })}
         </ol>
         {track.words === undefined ? null : (
-          <p className={`type-body font-medium ${pageStateText.waiting}`} {...pageChrome}>
+          <p className="type-body font-medium text-attention" {...pageChrome}>
             {track.words}
           </p>
         )}

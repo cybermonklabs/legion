@@ -1,30 +1,33 @@
 import { expect, test } from "bun:test";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
-import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "@legion/design/shell/useDialog";
+import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
+import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
 
 /** The search palette's stand-in: a dialog drawn beside the page, outside every row. */
 function Palette({ onClose }: { onClose: () => void }) {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
-    <div aria-label="Search" ref={dialog.containerRef} role="dialog">
-      <button type="button">Search</button>
-    </div>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogPopup aria-label="Search">
+        <button type="button">Search</button>
+      </DialogPopup>
+    </Dialog>
   );
 }
 
 /** The navigation sheet's stand-in: a dialog whose Open search closes it and opens the palette in
  *  one handler, as the navigation sheet's Search and New issue do (`app.tsx`). */
 function Sheet({ onClose, onSearch }: { onClose: () => void; onSearch: () => void }) {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
-    <div aria-label="Sheet" ref={dialog.containerRef} role="dialog">
-      <button onClick={onSearch} type="button">
-        Open search
-      </button>
-    </div>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogPopup aria-label="Sheet">
+        <button onClick={onSearch} type="button">
+          Open search
+        </button>
+      </DialogPopup>
+    </Dialog>
   );
 }
 
@@ -124,9 +127,7 @@ test("with no marked ancestor the focus goes to the body, as before", async () =
   }
 });
 
-// The row's Menu opens the sheet, whose Open search closes it and opens the palette in one
-// handler: the sheet hands its target, the Menu, to the palette (`handOverFocus`). The Menu went
-// with the row's focus as the sheet opened, so the palette gives the focus to the Menu's row.
+// The replacement palette inherits the removed Menu's marked row, not the closed sheet's button.
 test("a dialog that the act's dialog hands its target to gives the focus to the act's row", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -159,3 +160,72 @@ test("a dialog that the act's dialog hands its target to gives the focus to the 
     view.unmount();
   }
 });
+
+for (const levels of [2, 3]) {
+  for (const veto of [false, true]) {
+    test(`a ${levels}-level modal chain ${veto ? "honors a false return veto instead of" : "returns to"} its removed opener's marked row`, async () => {
+      const user = userEvent.setup();
+      function PageWithPair() {
+        const [withinRow, setWithinRow] = useState(false);
+        const [outer, setOuter] = useState(false);
+        const [middle, setMiddle] = useState(false);
+        const [inner, setInner] = useState(false);
+        const innerDialog = (
+          <Dialog open={outer && inner} onOpenChange={setInner}>
+            <DialogPopup aria-label="Inner">
+              <button type="button">Inner control</button>
+            </DialogPopup>
+          </Dialog>
+        );
+        return (
+          <>
+            <div
+              {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
+              role="treeitem"
+              tabIndex={0}
+              onFocus={() => setWithinRow(true)}
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) setWithinRow(false);
+              }}
+            >
+              The row
+              {withinRow ? <button type="button" onClick={() => { setOuter(true); setMiddle(levels === 3); setInner(true); }}>Open chain</button> : null}
+            </div>
+            <Dialog open={outer} onOpenChange={setOuter} restoreFocusTo={veto ? () => false : undefined}>
+              <DialogPopup aria-label="Outer">
+                <button type="button">Outer control</button>
+                {levels === 3 ? (
+                  <Dialog open={outer && middle} onOpenChange={setMiddle}>
+                    <DialogPopup aria-label="Middle">
+                      <button type="button">Middle control</button>
+                      {innerDialog}
+                    </DialogPopup>
+                  </Dialog>
+                ) : innerDialog}
+              </DialogPopup>
+            </Dialog>
+          </>
+        );
+      }
+      const view = render(<KeymapProvider><PageWithPair /></KeymapProvider>);
+      try {
+        await user.tab();
+        await user.tab();
+        await user.keyboard("{Enter}");
+        expect(screen.queryByRole("button", { name: "Open chain" })).toBeNull();
+        expect(screen.getByRole("button", { name: "Inner control" })).toHaveFocus();
+        await user.keyboard("{Escape}");
+        expect(screen.getByRole("button", { name: levels === 3 ? "Middle control" : "Outer control" })).toHaveFocus();
+        if (levels === 3) {
+          await user.keyboard("{Escape}");
+          expect(screen.getByRole("button", { name: "Outer control" })).toHaveFocus();
+        }
+        await user.keyboard("{Escape}");
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(document.activeElement).toBe(veto ? document.body : screen.getByRole("treeitem"));
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+}

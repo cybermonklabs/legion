@@ -148,7 +148,6 @@ import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./li
 import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
 import { ROUTE_COMPONENTS } from "./route-table";
-import { pagePaperBg } from "./theme/classes";
 import {
   railNeedsYouBadgeBg,
   railNeedsYouBadgeText,
@@ -1232,7 +1231,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         <main
           className={
             issueFrame
-              ? `min-h-dvh min-w-0 flex-1 outline-none md:pl-[calc(var(--spacing)*14)] ${pagePaperBg}`
+              ? "min-h-dvh min-w-0 flex-1 bg-bg outline-none md:pl-[calc(var(--spacing)*14)]"
               : `min-w-0 flex-1 outline-none xl:order-2 ${mainInset} ${fillsViewport ? "flex min-h-0 flex-col" : ""} ${mainLayoutClass}`
           }
           data-shell-layout={issueFrame || fullWidth ? "full-width" : "standard"}

@@ -9,7 +9,6 @@ import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
 import { useSending } from "../../../hooks/useSending";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
 import { deliveryMode } from "../../conversation/delivery";
 import { DashboardAskBody } from "../../dashboard/DashboardAskBody";
@@ -303,13 +302,13 @@ export function OpenedRecord({
       ref={article}
     >
       <Row>
-        <h2 className={`type-body font-semibold ${pageInkText}`} {...pageChrome}>
+        <h2 className="type-body font-semibold text-text" {...pageChrome}>
           <KindWords text={threadRow(record, names)} />
         </h2>
       </Row>
       {record.onText && record.quote !== undefined ? (
         <blockquote
-          className={`border-l-2 pl-2 type-body ${pageQuietText}`}
+          className="border-l-2 pl-2 type-body text-text-muted"
           data-thread-quote=""
           {...authorText}
         >
@@ -321,7 +320,7 @@ export function OpenedRecord({
       {link === undefined ? null : (
         <p>
           <Link
-            className={`type-body ${ROW_LINK} ${pageMutedText}`}
+            className={`type-body ${ROW_LINK} text-text-muted`}
             data-thread-node-link=""
             to={link}
             {...pageChrome}

@@ -5,8 +5,6 @@ import { menuRule } from "@legion/design/theme/classes";
 import { borderDefault, card, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import type { Actor, Ask, AskRead } from "../../api/types";
-import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
-import { pageQuietText } from "../../theme/shell-classes";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { ASK_CARD_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
@@ -18,9 +16,9 @@ import { ASK_CARD_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
  * classes, for the reason the ask body's own table gives (`ON_PAGE` in `AskBody.tsx`).
  */
 const ON_PAGE = {
-  frame: `${pageHairBorder} ${pagePaperBg}`,
-  quiet: pageQuietText,
-  rule: pageHairBg,
+  frame: "border-border bg-surface",
+  quiet: "text-text-muted",
+  rule: "bg-border",
 } as const;
 
 /** The asker's whole label, as its name's tooltip and its popover's name say it: a block ask the
