@@ -132,11 +132,11 @@ func codeHoldsBlankLine(text string) bool {
 // ending, behind prefix, each writing of them in context. The caller (textblockInline) made the
 // first writing starting at from with each code span's text as it is, and r.codeBreaks holds its
 // line endings. Each line ending of its code is then decided against the markdown written
-// (codeLinesJoined). Where one is to be a space, the run is written again from the start
-// with those line endings spaces in its code's text, so it is read back (inlineWithEscapes) as the
-// text it writes, and the line endings left are decided again against that writing, until none is
-// to be a space (decide). A line ending is decided from the line after it, run on through the
-// line endings after it that are spaces, and the line above it as the writing holds it, so a
+// (codeLinesJoined). Where one is to be a space, the run is written again from the start with
+// those line endings spaces in its code's text, in the spellings its first writing kept for its
+// text (writeAsFirst), and the line endings left are decided again against that writing, until
+// none is to be a space (decide). A line ending is decided from the line after it, run on through
+// the line endings after it that are spaces, and the line above it as the writing holds it, so a
 // space decided later can leave one decided earlier needless: the line under that one changed the
 // paragraph only until the later space ran it on. So each line ending written as a space is then
 // tried as it is again, from the first, in a writing of the whole run that changes nothing else,
@@ -169,7 +169,7 @@ func (r *renderer) codeLinesWritten(nodes []*Node, prefix string, context inline
 	r.codeRuns++
 	r.codeWork.runs++
 	// The probe reads the containers and prefix alone, which no writing of the run changes.
-	run := &codeLineRun{r: r, nodes: nodes, written: nodes, prefix: prefix, context: context, from: from, probe: r.newCodeLineProbe(prefix)}
+	run := &codeLineRun{r: r, nodes: nodes, written: nodes, prefix: prefix, context: context, from: from, probe: r.newCodeLineProbe(prefix), first: r.runWriting}
 	run.breaks = slices.Clone(r.codeBreaks)
 	run.joined = make([]bool, len(run.breaks))
 	if !run.decide() {
@@ -188,8 +188,9 @@ func (r *renderer) codeLinesWritten(nodes []*Node, prefix string, context inline
 // codeLineRun is a run codeLinesWritten writes: its nodes as given, its prefix and the context
 // each writing of it is in, where its writing starts in the markdown (from), the probe its line
 // endings are judged with, each code line ending its first writing wrote (breaks), which of those
-// its writing now writes as spaces (joined), and the nodes that writing wrote (written). The
-// writing writes the others as line endings, in order, as r.codeBreaks records them.
+// its writing now writes as spaces (joined), the nodes that writing wrote (written), and how
+// inlineWithEscapes wrote the run first (first). The writing writes the others as line endings,
+// in order, as r.codeBreaks records them.
 type codeLineRun struct {
 	r       *renderer
 	nodes   []*Node
@@ -200,6 +201,7 @@ type codeLineRun struct {
 	probe   *codeLineProbe
 	breaks  []codeBreak
 	joined  []bool
+	first   runWriting
 }
 
 // decide writes the run again with each line ending codeLinesJoined finds changing the paragraph
@@ -297,12 +299,16 @@ func (run *codeLineRun) join(joins []bool) {
 }
 
 // write writes the run again from its start, with the line endings joined marks written as spaces
-// (withCodeLinesJoined), from its nodes as given. It reports false where the writing fails (r.err).
+// (withCodeLinesJoined), from its nodes as given, in the spellings its first writing kept
+// (writeAsFirst). It reports false where the writing fails (r.err).
 func (run *codeLineRun) write() bool {
 	r := run.r
 	run.written = withCodeLinesJoined(run.nodes, run.breaks, run.joined)
 	r.b.Truncate(run.from)
-	r.inlineWithEscapes(run.written, run.prefix, run.context)
+	run.writeAsFirst()
+	if r.err == nil && rewriteAsFirstCheck != nil {
+		run.checkAsFirst()
+	}
 	if r.err != nil {
 		return false
 	}
@@ -316,6 +322,69 @@ func (run *codeLineRun) write() bool {
 		panic("pmdoc: a writing of a run wrote other code line endings than it keeps")
 	}
 	return true
+}
+
+// writeAsFirst writes the run's current nodes in the spellings its first writing kept (first),
+// with no search (writeKept). A writing again changes only code text: each line ending it joins
+// becomes a space, which the code's fence and padding count as they count a line ending, which the
+// readers read inside the span, and beside which the run writes no delimiter run, address or `<`
+// of its text. So the run's needs (runNeeds) and the cuts of its segments stay the first writing's,
+// and each writing inlineWithEscapes' search makes of the nodes reads back as the same writing of
+// the first nodes did, so the search would keep the same spellings, with two exceptions:
+//   - A reader takes a container's prefix off a later code line that begins with it, which a join
+//     removes. inlineWithEscapes searched the first writing with every such line ending joined,
+//     and a writing that keeps one is never kept, since that line reads otherwise
+//     (codeLinesReadShort).
+//   - A CRLF joined to one space shortens the run, which can move the boundary of a group of its
+//     segments (segmentGroups). There the writing keeps the spellings the first writing's groups
+//     read back in, as a search again would not, but spends no read: a search's reads are not
+//     counted in the budgets, so a writing again that searched could cost the render far more
+//     than main's writing.
+func (run *codeLineRun) writeAsFirst() {
+	run.r.writeKept(run.written, run.prefix, run.context, run.first)
+}
+
+// rewriteAsFirstCheck, where a test sets it, is given each writing writeAsFirst makes, the writing
+// inlineWithEscapes' whole search makes of the same nodes, the prefix the run's later lines stand
+// behind, whether the search groups their segments as it grouped the first writing's, and whether
+// the writing keeps a line ending whose next line reads short (codeLinesReadShort). The two
+// writings must be equal where the groups are kept and no line reads short.
+var rewriteAsFirstCheck func(asFirst, searched, prefix string, groupsKept, readShort bool)
+
+// checkAsFirst gives rewriteAsFirstCheck the run's writing and the search's, and leaves the run's
+// writing as it was.
+func (run *codeLineRun) checkAsFirst() {
+	r := run.r
+	written, breaks := string(r.b.Bytes()[run.from:]), slices.Clone(r.codeBreaks)
+	groupsKept := run.first.groups == nil || slices.Equal(segmentGroups(run.written, runCutsOf(run.written)), run.first.groups)
+	readShort := codeLinesReadShort(r.b.Bytes(), breaks, run.prefix) != nil
+	r.b.Truncate(run.from)
+	r.inlineWithEscapes(run.written, run.prefix, run.context)
+	searched := string(r.b.Bytes()[run.from:])
+	r.b.Truncate(run.from)
+	r.b.WriteString(written)
+	r.codeBreaks = append(r.codeBreaks[:0], breaks...)
+	rewriteAsFirstCheck(written, searched, run.prefix, groupsKept, readShort)
+}
+
+// codeLinesReadShort reports, for each code line ending a writing wrote (breaks, in written),
+// whether a reader of the run's lines takes code text off the line after it: more than the prefix
+// Go wrote there (codeBreak.form), as from a quote's code line that begins with `>`, which Go
+// writes with no prefix. It is nil where it takes none off any.
+func codeLinesReadShort(written []byte, breaks []codeBreak, prefix string) []bool {
+	if prefix == "" {
+		return nil
+	}
+	var short []bool
+	for index, b := range breaks {
+		if linePrefixAt(written, b.at+b.width, prefix) > b.form {
+			if short == nil {
+				short = make([]bool, len(breaks))
+			}
+			short[index] = true
+		}
+	}
+	return short
 }
 
 // codeLinesJoined reports, for each code line ending the run's current writing writes as one

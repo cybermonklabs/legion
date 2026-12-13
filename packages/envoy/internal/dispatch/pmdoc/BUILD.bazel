@@ -157,6 +157,7 @@ go_test(
         "code_span_typed_container_test.go",
         "code_span_typed_depth_test.go",
         "code_span_wide_list_test.go",
+        "code_span_writing_again_test.go",
         "core_attrs_inventory_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",

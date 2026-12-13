@@ -133,6 +133,8 @@ type renderer struct {
 	openers, escapedOpeners []angleOpener
 	// segments records cuts and spellings while a run is searched or written by segments.
 	segments *runSegments
+	// runWriting is how the last inline run written was written (inlineWithEscapes).
+	runWriting runWriting
 	// markRuns records delimiter runs beside text for the first writing's flanking check.
 	markRuns []markRun
 	// footnoteLineAt is where the last footnote definition's first line begins in the markdown,

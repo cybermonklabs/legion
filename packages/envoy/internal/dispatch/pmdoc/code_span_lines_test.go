@@ -7,15 +7,19 @@ import (
 )
 
 // codeSpanLinesPath holds the code spans both writers are held to: each row's code value, and the
-// markdown each writer writes of the paragraph `a ` and that code in a place, with the code's text
-// both readers read that markdown as, or null where a blank line in the code ends the paragraph
-// before any reader reads the span. packages/proof-editor/tests/code-span-lines.test.ts reads the
-// same rows.
+// markdown each writer writes of the paragraph `a `, or the row's text, and that code in a place,
+// with a paragraph `next` after it where the row says so, with the code's text both readers read
+// that markdown as, or null where a blank line in the code ends the paragraph before any reader
+// reads the span. packages/proof-editor/tests/code-span-lines.test.ts reads the same rows.
 const codeSpanLinesPath = "testdata/code-span-lines.json"
 
 type codeSpanLineRow struct {
-	Name   string `json:"name"`
-	Value  string `json:"value"`
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	// Text is the paragraph's text before the code, `a ` where it is empty.
+	Text string `json:"text"`
+	// Next is whether a paragraph `next` follows the place's blocks.
+	Next   bool `json:"next"`
 	Writes []struct {
 		Place string `json:"place"`
 		// By is which writer writes Markdown: "go", "browser" or "both".
@@ -68,9 +72,10 @@ func TestCodeSpanLinesReadBackInTheirParagraph(t *testing.T) {
 		return &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Null[bool](), Spread: Some(false)}}, Children: blocks}
 	}
 	quote := func(p *Node) *Node { return &Node{Type: "blockquote", Children: []*Node{p}} }
-	orderedList := func(blocks ...*Node) *Node {
-		return doc(&Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{item(blocks...)}})
+	list := func(blocks ...*Node) *Node {
+		return &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{item(blocks...)}}
 	}
+	orderedList := func(blocks ...*Node) *Node { return doc(list(blocks...)) }
 	footnote := func(block *Node) *Node {
 		return doc(
 			paragraph(text("x"), &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("1")}}}),
@@ -86,6 +91,7 @@ func TestCodeSpanLinesReadBackInTheirParagraph(t *testing.T) {
 		// the marker's line as an empty paragraph and the quote.
 		"in a quote in an ordered list item":  func(p *Node) *Node { return orderedList(paragraph(), quote(p)) },
 		"in a quote in a footnote definition": func(p *Node) *Node { return footnote(quote(p)) },
+		"in an ordered list item in a quote":  func(p *Node) *Node { return doc(quote(list(p))) },
 	}
 
 	var read []string
@@ -109,9 +115,21 @@ func TestCodeSpanLinesReadBackInTheirParagraph(t *testing.T) {
 			if holding == nil {
 				t.Fatalf("%s: no place %q", row.Name, write.Place)
 			}
+			// placed is the row's paragraph with the code value in the place.
+			placed := func(value string) *Node {
+				words := row.Text
+				if words == "" {
+					words = "a "
+				}
+				tree := holding(paragraph(text(words), code(value)))
+				if row.Next {
+					tree.Children = append(tree.Children, paragraph(text("next")))
+				}
+				return tree
+			}
 			t.Run(write.Place+": "+row.Name+", "+write.By, func(t *testing.T) {
 				t.Parallel()
-				tree := holding(paragraph(text("a "), code(row.Value)))
+				tree := placed(row.Value)
 				if write.By != "browser" {
 					markdown, written, err := renderedTree(tree)
 					if err != nil {
@@ -121,7 +139,7 @@ func TestCodeSpanLinesReadBackInTheirParagraph(t *testing.T) {
 						t.Fatalf("Render() = %q, want %q", markdown, write.Markdown)
 					}
 					if write.Code != nil {
-						if want := holding(paragraph(text("a "), code(*write.Code))); !written.Equal(want) {
+						if want := placed(*write.Code); !written.Equal(want) {
 							got, _ := written.JSON()
 							t.Fatalf("%q is the render's tree %s, want the code %q", markdown, got, *write.Code)
 						}
@@ -133,7 +151,7 @@ func TestCodeSpanLinesReadBackInTheirParagraph(t *testing.T) {
 				if write.Code == nil {
 					return
 				}
-				want := holding(paragraph(text("a "), code(*write.Code)))
+				want := placed(*write.Code)
 				back, err := Parse(write.Markdown)
 				if err != nil {
 					t.Fatalf("Parse(%q) = %v", write.Markdown, err)
@@ -146,7 +164,7 @@ func TestCodeSpanLinesReadBackInTheirParagraph(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Go's write path refuses %q: %v", write.Markdown, err)
 				}
-				if lineFeeds := holding(paragraph(text("a "), code(LineFeeds(*write.Code)))); !stored.Equal(lineFeeds) {
+				if lineFeeds := placed(LineFeeds(*write.Code)); !stored.Equal(lineFeeds) {
 					got, _ := stored.JSON()
 					t.Fatalf("Go's write path reads %q as %s, want the code %q", write.Markdown, got, LineFeeds(*write.Code))
 				}

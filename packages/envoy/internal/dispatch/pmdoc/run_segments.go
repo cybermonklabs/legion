@@ -112,8 +112,9 @@ type runSegments struct {
 	prefix string
 	cuts   []runCut
 	// spellings, while the run is written by segments, is the spelling each segment is written in;
-	// nil while every segment is written in the run's one spelling.
-	spellings []runSpelling
+	// nil while every segment is written in the run's one spelling. written is the spellings of
+	// the last writing by segments (spellBySegment).
+	spellings, written []runSpelling
 	// from is where the writing being made begins in the renderer's markdown, at is where it wrote
 	// each cut's space there, and fused is whether it fused two delimiter runs in each segment.
 	from  int
@@ -182,22 +183,10 @@ func newRunSegments(nodes []*Node, prefix string) *runSegments {
 		prefix:       prefix,
 		cuts:         cuts,
 		fused:        make([]bool, len(cuts)+1),
-		groups:       []int{0},
+		groups:       segmentGroups(nodes, cuts),
 		readingOf:    map[segmentKey]int{},
 		segmentReads: map[segmentKey]int{},
 		segmentNodes: map[int][]*Node{},
-	}
-	// textBefore is how much text the nodes before each node hold.
-	textBefore := make([]int, len(nodes))
-	for index := 1; index < len(nodes); index++ {
-		textBefore[index] = textBefore[index-1] + len(nodes[index-1].Text)
-	}
-	groupFrom := 0
-	for index, cut := range cuts {
-		if at := textBefore[cut.node] + cut.offset; at-groupFrom >= segmentGroupBytes {
-			s.groups = append(s.groups, index+1)
-			groupFrom = at + 1
-		}
 	}
 	for group := range s.groups {
 		first, last := s.groupSegments(group)
@@ -206,6 +195,24 @@ func newRunSegments(nodes []*Node, prefix string) *runSegments {
 		s.groupSignatures = append(s.groupSignatures, inlineSignature(nodes))
 	}
 	return s
+}
+
+// segmentGroups is the first segment of each group of nodes cut at cuts (runSegments.groups).
+func segmentGroups(nodes []*Node, cuts []runCut) []int {
+	groups := []int{0}
+	// textBefore is how much text the nodes before each node hold.
+	textBefore := make([]int, len(nodes))
+	for index := 1; index < len(nodes); index++ {
+		textBefore[index] = textBefore[index-1] + len(nodes[index-1].Text)
+	}
+	groupFrom := 0
+	for index, cut := range cuts {
+		if at := textBefore[cut.node] + cut.offset; at-groupFrom >= segmentGroupBytes {
+			groups = append(groups, index+1)
+			groupFrom = at + 1
+		}
+	}
+	return groups
 }
 
 // readWhole reports whether the run's one group is the whole run, so that reading it back is
@@ -477,6 +484,7 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 	s.spellings = spellings
 	r.writeInlineRun(s.nodes, s.prefix, context, spellings[0])
 	s.spellings = nil
+	s.written = spellings
 	r.segments = nil
 	if r.err != nil {
 		return false

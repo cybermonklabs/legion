@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -24,10 +25,16 @@ func TestCodeSpanCostCounts(t *testing.T) {
 		budget /= 2
 	}
 	input := codeSpanCostInput(t, shape, place, os.Getenv("PMDOC_COST_CRLF") == "1", budget)
-	r := codeBudgetRender(t, input.tree)
+	written := codeBudgetRender
+	if strings.HasPrefix(shape, "readback-") {
+		// Go reads that text back as another tree, as main does, which codeBudgetRender refuses.
+		written = codeBudgetWork
+	}
+	r := written(t, input.tree)
 	work := r.codeWork
-	if shape == "paragraphs" && budget == 1<<20 && (work.limit.kind != "writings" || work.readUnits >= codeLineReadBudget) {
-		t.Fatalf("paragraphs must reach W first: %+v", work)
+	writingsFirst := shape == "paragraphs" || strings.HasPrefix(shape, "readback-") && (strings.HasSuffix(shape, "-writings") || strings.HasSuffix(shape, "-rewrites"))
+	if writingsFirst && budget == 1<<20 && (work.limit.kind != "writings" || work.readUnits >= codeLineReadBudget) {
+		t.Fatalf("%s must reach W first: %+v", shape, work)
 	}
 	if len(r.b.Bytes()) > budget {
 		t.Fatalf("%d bytes exceed %d", r.b.Len(), budget)

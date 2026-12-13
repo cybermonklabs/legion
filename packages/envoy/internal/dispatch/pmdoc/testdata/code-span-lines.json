@@ -430,6 +430,37 @@
       ]
     },
     {
+      "name": "text that needs escapes, then a code line a quote's marker leads",
+      "value": "b\n> a\nc",
+      "text": "~a~ *b* _c_ ",
+      "next": true,
+      "writes": [
+        { "place": "in a quote", "by": "go", "markdown": "> &#126;a&#126; \\*b\\* \\_c\\_ `b > a\nc`\n\nnext\n", "code": "b > a\nc" },
+        { "place": "in an ordered list item in a quote", "by": "go", "markdown": "> 1. &#126;a&#126; \\*b\\* \\_c\\_ `b > a\nc`\n\nnext\n", "code": "b > a\nc" }
+      ]
+    },
+    {
+      "name": "text that needs escapes, then a code line a quote's marker leads after a CRLF",
+      "value": "b\r\n> a\r\nc",
+      "text": "~a~ *b* _c_ ",
+      "next": true,
+      "writes": [
+        { "place": "at the top level", "by": "go", "markdown": "&#126;a&#126; \\*b\\* \\_c\\_ `b > a\r\nc`\n\nnext\n", "code": "b > a\r\nc" },
+        { "place": "in a quote", "by": "go", "markdown": "> &#126;a&#126; \\*b\\* \\_c\\_ `b > a\r\nc`\n\nnext\n", "code": "b > a\r\nc" },
+        { "place": "in an ordered list item in a quote", "by": "go", "markdown": "> 1. &#126;a&#126; \\*b\\* \\_c\\_ `b > a\r\nc`\n\nnext\n", "code": "b > a\r\nc" }
+      ]
+    },
+    {
+      "name": "text that needs escapes, then a CRLF that stays",
+      "value": "b\r\nc",
+      "text": "~a~ *b* _c_ ",
+      "next": true,
+      "writes": [
+        { "place": "at the top level", "by": "go", "markdown": "&#126;a&#126; \\*b\\* \\_c\\_ `b\r\nc`\n\nnext\n", "code": "b\r\nc" },
+        { "place": "in a quote", "by": "go", "markdown": "> &#126;a&#126; \\*b\\* \\_c\\_ `b\r\nc`\n\nnext\n", "code": "b\r\nc" }
+      ]
+    },
+    {
       "name": "a blank line before text",
       "value": "b\n\nc",
       "writes": [

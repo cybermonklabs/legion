@@ -873,14 +873,22 @@ func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error
 // parse context its caller may read after the parse (parseInlineWithDefinitions), counting the
 // elements it makes on budget, a caller write's, or none when budget is nil (a read-back). Its
 // source is the caller's markdown with its line endings and its U+0000 characters read as the
-// parser of a document's markdown reads them (LineFeeds, nulAsReplacement, parseUnstamped); a
-// read-back's markdown, which the renderer wrote, holds neither, so both leave it as it is. The
-// lines the parse recorded as opening a block of HTML for the browser editor's parser are dropped
-// before the tree is converted (dropHTMLFlowLines), since this markdown opens no block where it
-// lands.
+// parser of a document's markdown reads them where they enter (LineFeeds, nulAsReplacement,
+// parseUnstamped). A read-back's markdown is the renderer's, which can hold a code span's CR LF:
+// it is read as a document's markdown is read once stored, its CR LF kept and a lone carriage
+// return read as a line feed (loneCRsAsLineFeeds), so the code reads back as the text it was
+// written from. The lines the parse recorded as opening a block of HTML for the browser editor's
+// parser are dropped before the tree is converted (dropHTMLFlowLines), since this markdown opens
+// no block where it lands.
 func readInline(markdown string, inline parser.Parser, context parser.Context, budget *WriteBudget) (nodes []*Node, err error) {
 	defer recoverPanic(&nodes, &err, "reading inline markdown")
-	source := []byte(nulAsReplacement(LineFeeds(markdown)))
+	var source []byte
+	if budget != nil {
+		source = []byte(nulAsReplacement(LineFeeds(markdown)))
+	} else {
+		source = []byte(nulAsReplacement(markdown))
+		loneCRsAsLineFeeds(source)
+	}
 	var count *parseCount
 	if budget != nil {
 		context.Set(writeBudgetKey, budget)

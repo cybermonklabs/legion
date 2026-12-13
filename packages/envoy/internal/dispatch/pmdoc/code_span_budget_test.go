@@ -40,6 +40,22 @@ func codeBudgetDocument(t *testing.T, template, value string) *Node {
 
 func codeBudgetRender(t *testing.T, doc *Node) *renderer {
 	t.Helper()
+	r := codeBudgetWork(t, doc)
+	// These are the renderer's bytes, read with its read-back budget, not an upload's budget.
+	back, err := ParseRendering(r.b.String())
+	if err != nil {
+		t.Fatalf("reading %q: %v", r.b.String(), err)
+	}
+	if !back.Equal(r.writtenTree()) {
+		t.Fatalf("Go read %q as a different tree", r.b.String())
+	}
+	return r
+}
+
+// codeBudgetWork renders doc and holds its code work to the limits, for a document whose text Go
+// does not read back as written (codeSpanReadbackInput), which codeBudgetRender would refuse.
+func codeBudgetWork(t *testing.T, doc *Node) *renderer {
+	t.Helper()
 	r, err := render(doc, maxSpanCells)
 	if err != nil {
 		t.Fatal(err)
@@ -52,14 +68,6 @@ func codeBudgetRender(t *testing.T, doc *Node) *renderer {
 	}
 	if codeLineReadBytes == 1 && r.codeWork.readUnits != r.codeWork.reads+r.codeWork.bytes {
 		t.Fatalf("read units do not account for every call and byte: %+v", r.codeWork)
-	}
-	// These are the renderer's bytes, read with its read-back budget, not an upload's budget.
-	back, err := ParseRendering(r.b.String())
-	if err != nil {
-		t.Fatalf("reading %q: %v", r.b.String(), err)
-	}
-	if !back.Equal(r.writtenTree()) {
-		t.Fatalf("Go read %q as a different tree", r.b.String())
 	}
 	return r
 }
@@ -84,6 +92,7 @@ func TestCodeSpanBudgetZeroReadsTheExistingRowsBack(t *testing.T) {
 		"in a footnote definition":            "x[^1]\n\n[^1]: a `probe`\n\n    next\n\n    # after\n",
 		"in a quote in an ordered list item":  "1. > a `probe`\n\nnext\n\n# after\n",
 		"in a quote in a footnote definition": "x[^1]\n\n[^1]: > a `probe`\n\n    next\n\n    # after\n",
+		"in an ordered list item in a quote":  "> 1. a `probe`\n\nnext\n\n# after\n",
 	}
 	var markdowns []string
 	var trees []*Node

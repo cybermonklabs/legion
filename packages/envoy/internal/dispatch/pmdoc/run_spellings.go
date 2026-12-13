@@ -96,11 +96,33 @@ import (
 // the bold as text. The underscores are given up only where no writing with them reads back, so
 // a run that reads back with them keeps its bytes. Where nothing reads back, the first writing
 // is kept.
+//
+// It records how it wrote the run in r.runWriting, from which the run is written again with
+// a code line ending of it as a space (codeLineRun.write) without searching again.
+//
+// A reader of the run's lines takes the prefix off each (linePrefixAt), so a later code line Go
+// writes without that prefix but beginning with it, such as `> a` in a quote, reads back as other
+// code under every spelling, and the search would keep the first writing for want of one that
+// reads back. Such a line reads otherwise, so every writing of the run that is kept joins its line
+// ending (codeLinesJoined, codeLinesSafeJoined): the run is searched as written with those line
+// endings joined, and written in the spellings that search keeps (writeKept).
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(from))
+	r.runWriting = runWriting{}
 	if r.err != nil || needs == (runNeeds{}) {
+		return
+	}
+	if short := codeLinesReadShort(r.b.Bytes(), r.codeBreaks, prefix); short != nil {
+		joined := withCodeLinesJoined(nodes, r.codeBreaks, short)
+		r.b.Truncate(from)
+		r.inlineWithEscapes(joined, prefix, context)
+		if r.err != nil {
+			return
+		}
+		r.b.Truncate(from)
+		r.writeKept(nodes, prefix, context, r.runWriting)
 		return
 	}
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
@@ -119,6 +141,9 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	var segments *runSegments
 	if firstReads == 0 {
 		segments = newRunSegments(nodes, prefix)
+	}
+	if segments != nil {
+		r.runWriting.groups = segments.groups
 	}
 	// readsByBytes is how many of those readers, from the first, each writing read back so far
 	// reads back under, by the digest of its bytes.
@@ -152,6 +177,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 					count = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
 				}
 				if count == readBackReaderCount {
+					r.runWriting.spelling = spelling
 					return true
 				}
 				readsByBytes[digest] = count
@@ -163,6 +189,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 				if reads[index] >= under {
 					r.b.Truncate(from)
 					r.writeInlineRun(nodes, prefix, context, spelling)
+					r.runWriting.spelling = spelling
 					return true
 				}
 			}
@@ -174,6 +201,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
+		r.runWriting.segments = segments
 		return
 	}
 	if firstReads == 0 {
@@ -198,6 +226,32 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	r.b.Truncate(from)
 	r.b.WriteString(written)
 	r.codeBreaks = append(r.codeBreaks[:0], codeBreaks...)
+}
+
+// runWriting is how inlineWithEscapes wrote a run: where its search cut the run into segments
+// (runSegments), their groups; and the writing it kept, which is the run in spelling, by the
+// segments' written spellings where segments is set, and the first writing where neither is.
+type runWriting struct {
+	groups   []int
+	spelling runSpelling
+	segments *runSegments
+}
+
+// writeKept writes nodes, behind prefix in context, in the spellings kept records, with no search:
+// a run inlineWithEscapes wrote, or wrote with some of its code line endings joined, whose nodes
+// differ from those only in code text.
+func (r *renderer) writeKept(nodes []*Node, prefix string, context inlineContext, kept runWriting) {
+	spelling := kept.spelling
+	if kept.segments != nil {
+		r.segments = kept.segments
+		r.segments.spellings = kept.segments.written
+		spelling = kept.segments.written[0]
+	}
+	r.writeInlineRun(nodes, prefix, context, spelling)
+	if kept.segments != nil {
+		r.segments.spellings = nil
+		r.segments = nil
+	}
 }
 
 // starSpaces is spellings, a list built for one search, each with starredSpaces set.

@@ -247,6 +247,9 @@ func codeSpanCostInput(t *testing.T, shape, place string, crlf bool, budget int)
 		}
 		return codeSpanCostDocument{doc, count * 3, count * len("a\n- b"), budget, shape + "/top"}
 	}
+	if form, ok := strings.CutPrefix(shape, "readback-"); ok {
+		return codeSpanReadbackInput(t, form, budget)
+	}
 	template := codeSpanCostTemplate(place)
 	ending := "\n"
 	if crlf {
@@ -288,6 +291,138 @@ func codeSpanCostInput(t *testing.T, shape, place string, crlf bool, budget int)
 		}
 	}
 	return codeSpanCostDocument{doc, lines, len(value), budget, fmt.Sprintf("%s/%s/crlf=%v", shape, place, crlf)}
+}
+
+// codeSpanReadbackInput is a document whose text Go reads back when it writes it, so that each
+// writing of its run costs a search of the text's spellings: form is the text, `url` (`http://a.b
+// @c ` repeated), `bold` (pairs of bold `!` and italic `😀`), `tilde` (`~a~ *b* _c_ ` repeated,
+// only in a quote) or `plain` (`x pppppppppppp` repeated, which is read back for nothing, the
+// control), a hyphen, and the arrangement:
+//   - 200, 400 or 700 paragraphs, or the most that fit budget (budget), each of that text and a code
+//     span whose later lines are led by `# `, so that the read bound is reached in an early
+//     paragraph and the safe rule writes every later run again;
+//   - writings: short paragraphs, each of that text, a hard break and a code span whose second
+//     line opens a list item, so that each run is written again once and the writings reach W
+//     before the reads reach B;
+//   - paragraph: one paragraph of 560,000 bytes of that text and a code span of 60,000 line endings,
+//     alternate lines `# a` and `c`, whose first decision pass reaches B, so that the run is written
+//     once more by the safe rule (no bold form);
+//   - rewrites: one paragraph of 560,000 bytes of that text, a hard break, which keeps its line out
+//     of every read, and a code span of 60,000 line endings, 3,000 blocks of 19 lines `c`, led by a
+//     letter, which needs no read, and one line `# a`, so that the first decision pass reads the
+//     `#` lines alone and the run is written again whole, by the decision and the restore's
+//     tries, until W is spent (no bold form);
+//   - quote: the most paragraphs that fit budget in one quote, each of about 980 bytes of that text
+//     and a code span of 8 later lines `> a`, which a reader of the run reads without their `> `
+//     (codeLinesReadShort), so that no writing of the run as first written reads back (no bold
+//     form).
+//
+// Each document's markdown is counted from what Go writes of it: its text as it is, `~a~ *b* _c_ `
+// as `&#126;a&#126; \*b\* \_c\_ `, each code line ending, joined or not, in one byte, and two
+// bytes between paragraphs, three in a quote.
+func codeSpanReadbackInput(t *testing.T, form string, budget int) codeSpanCostDocument {
+	t.Helper()
+	kind, arrangement, ok := strings.Cut(form, "-")
+	if !ok {
+		t.Fatalf("readback shape %q has no arrangement", form)
+	}
+	text := func(bytes int) []*Node {
+		switch kind {
+		case "url":
+			return []*Node{{Type: "text", Text: strings.Repeat("http://a.b @c ", bytes/14)}}
+		case "bold":
+			var nodes []*Node
+			for range bytes / 11 {
+				nodes = append(nodes, &Node{Type: "text", Text: "!", Marks: []Mark{{Type: "strong"}}}, &Node{Type: "text", Text: "😀", Marks: []Mark{{Type: "emphasis"}}})
+			}
+			return nodes
+		case "tilde":
+			return []*Node{{Type: "text", Text: strings.Repeat("~a~ *b* _c_ ", bytes/12)}}
+		case "plain":
+			return []*Node{{Type: "text", Text: strings.Repeat("x pppppppppppp", bytes/14)}}
+		}
+		t.Fatalf("readback shape %q has no text %q", form, kind)
+		return nil
+	}
+	textBytes := func(units int) int {
+		switch kind {
+		case "bold":
+			return units * 11
+		case "tilde":
+			return units * 12
+		}
+		return units * 14
+	}
+	code := func(repeats int) *Node {
+		return &Node{Type: "text", Text: "b" + strings.Repeat("\n# a\nc", repeats), Marks: []Mark{{Type: "inlineCode"}}}
+	}
+	doc := &Node{Type: "doc"}
+	switch arrangement {
+	case "paragraph", "rewrites":
+		if kind == "bold" {
+			t.Fatalf("readback shape %q has no paragraph of bold text", form)
+		}
+		nodes, value := append(text(560000), &Node{Type: "text", Text: " "}), "b"+strings.Repeat("\n# a\nc", 30000)
+		if arrangement == "rewrites" {
+			nodes = append(text(560000), &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
+			value = "b" + strings.Repeat(strings.Repeat("\nc", 19)+"\n# a", 3000)
+		}
+		doc.Children = []*Node{{Type: "paragraph", Children: append(nodes, &Node{Type: "text", Text: value, Marks: []Mark{{Type: "inlineCode"}}})}}
+		return codeSpanCostDocument{doc, 60001, len(value), budget, "readback-" + form + "/top"}
+	case "quote":
+		if kind == "bold" {
+			t.Fatalf("readback shape %q has no quote of bold text", form)
+		}
+		units, written := 70, 14
+		if kind == "tilde" {
+			units, written = 81, 26
+		}
+		value := "b" + strings.Repeat("\n> a", 8)
+		each := len("> ") + units*written + len(" `") + len(value) + len("`") + len("\n>\n")
+		quote := &Node{Type: "blockquote"}
+		for range (budget + 1) / each {
+			quote.Children = append(quote.Children, &Node{Type: "paragraph", Children: append(text(textBytes(units)),
+				&Node{Type: "text", Text: " "}, &Node{Type: "text", Text: value, Marks: []Mark{{Type: "inlineCode"}}})})
+		}
+		doc.Children = []*Node{quote}
+		count := len(quote.Children)
+		return codeSpanCostDocument{doc, count * 9, count * len(value), budget, "readback-" + form + "/top"}
+	case "writings":
+		// 196 bytes of text a paragraph, as `paragraphs` pads its text, keep each run below one
+		// writing unit's bytes, so that about 5,000 paragraphs pass W.
+		units := 14
+		if kind == "bold" {
+			units = 18
+		}
+		each := textBytes(units) + len("\\\n`a\n- b`") + 2
+		count := (budget + 1) / each
+		for range count {
+			doc.Children = append(doc.Children, &Node{Type: "paragraph", Children: append(text(textBytes(units)),
+				&Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
+				&Node{Type: "text", Text: "a\n- b", Marks: []Mark{{Type: "inlineCode"}}})})
+		}
+		return codeSpanCostDocument{doc, count * 3, count * len("a\n- b"), budget, "readback-" + form + "/top"}
+	}
+	// Each arrangement's paragraphs, repeats of the text and repeats of the code's two lines: 200,
+	// 64 and 15; 400, 70 and 8; 700, 72 and 4; at the budget, the 400 paragraphs' paragraph.
+	counts := map[string][3]int{"200": {200, 64, 15}, "400": {400, 70, 8}, "700": {700, 72, 4}, "budget": {0, 70, 8}}
+	row, ok := counts[arrangement]
+	if !ok {
+		t.Fatalf("readback shape %q has no arrangement %q", form, arrangement)
+	}
+	units := row[1]
+	if kind == "bold" {
+		units += 10
+	}
+	each := textBytes(units) + len(" `b`") + 6*row[2] + 2
+	count := (budget + 1) / each
+	if row[0] > 0 {
+		count = min(count, row[0])
+	}
+	for range count {
+		doc.Children = append(doc.Children, &Node{Type: "paragraph", Children: append(text(textBytes(units)), &Node{Type: "text", Text: " "}, code(row[2]))})
+	}
+	return codeSpanCostDocument{doc, count * (2*row[2] + 1), count * (1 + 6*row[2]), budget, "readback-" + form + "/top"}
 }
 
 // TestCodeSpanCostSample is the fresh-process leaf used for both commits' measurements. The

@@ -500,25 +500,30 @@ func (s *rawHTMLScan) readLines() {
 }
 
 // blockLine is the line of written that starts at start: where it stops, after its line feed or
-// at the end of written, and where the next line's own content begins, past the prefix the
-// textblock's later lines are written behind, or past that prefix with its trailing spaces trimmed,
-// which the line a trailing line feed opens is written behind (writeInlineText). Both readers of a
-// run's lines take that prefix off this way, since the readers read the run without it
-// (readsBackUnder, rawHTMLScan).
+// at the end of written, and where the next line's own content begins, past the prefix a reader
+// takes off it (linePrefixAt).
 func blockLine(written []byte, start int, prefix string) (stop, next int) {
 	end := bytes.IndexByte(written[start:], '\n')
 	if end < 0 {
 		return len(written), len(written)
 	}
 	stop = start + end + 1
-	next = stop
-	if len(written)-next >= len(prefix) && string(written[next:next+len(prefix)]) == prefix {
-		next += len(prefix)
-	} else if markers := strings.TrimRight(prefix, " "); len(written)-next >= len(markers) &&
-		string(written[next:next+len(markers)]) == markers {
-		next += len(markers)
+	return stop, stop + linePrefixAt(written, stop, prefix)
+}
+
+// linePrefixAt is how many bytes of written, from at, the start of a later line of a textblock,
+// are the prefix the textblock's later lines are written behind, or that prefix with its trailing
+// spaces trimmed, which the line a trailing line feed opens is written behind (writeInlineText).
+// Both readers of a run's lines take that prefix off this way, since the readers read the run
+// without it (readsBackUnder, rawHTMLScan).
+func linePrefixAt(written []byte, at int, prefix string) int {
+	if len(written)-at >= len(prefix) && string(written[at:at+len(prefix)]) == prefix {
+		return len(prefix)
 	}
-	return stop, next
+	if markers := strings.TrimRight(prefix, " "); len(written)-at >= len(markers) && string(written[at:at+len(markers)]) == markers {
+		return len(markers)
+	}
+	return 0
 }
 
 // escapesOpener reports whether the text `<` at offset in node is the next of the openers the run's

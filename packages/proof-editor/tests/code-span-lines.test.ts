@@ -2,9 +2,9 @@
  * How the editor writes a code span's line endings, held to the rows Go's renderer is held to
  * (`packages/envoy/internal/dispatch/pmdoc/testdata/code-span-lines.json`, which Go's
  * `TestCodeSpanLinesReadBackInTheirParagraph` reads). Each row holds a code value, the markdown each
- * writer writes of the paragraph `a ` and that code in a place, and the code's text both readers
- * read that markdown as, or null where a blank line in the code ends the paragraph before any
- * reader reads the span. This writer writes a line ending as a space, a CRLF as one space, before a
+ * writer writes of the paragraph `a `, or the row's text, and that code in a place, with a paragraph
+ * `next` after it where the row says so, and the code's text both readers read that markdown as, or
+ * null where a blank line in the code ends the paragraph before any reader reads the span. This writer writes a line ending as a space, a CRLF as one space, before a
  * line one of its `atBreak` patterns matches, before the closing fence after a last line of spaces
  * and tabs, and before a line that opens a directive Go's reader refuses (the root patch of
  * `mdast-util-to-markdown@2.1.2`); Go's writer only where the line changes the paragraph. Here this
@@ -47,18 +47,18 @@ const doc = (...content: DocumentJSON[]): DocumentJSON => ({ type: "doc", conten
 
 const reference: DocumentJSON = { type: "footnote_reference", attrs: { label: "1" } };
 const quote = (block: DocumentJSON): DocumentJSON => ({ type: "blockquote", content: [block] });
-const orderedList = (...blocks: DocumentJSON[]): DocumentJSON =>
-  doc({
-    type: "ordered_list",
-    attrs: { order: 1, spread: false },
-    content: [
-      {
-        type: "list_item",
-        attrs: { label: "•", listType: "bullet", spread: false, checked: null },
-        content: blocks,
-      },
-    ],
-  });
+const list = (...blocks: DocumentJSON[]): DocumentJSON => ({
+  type: "ordered_list",
+  attrs: { order: 1, spread: false },
+  content: [
+    {
+      type: "list_item",
+      attrs: { label: "•", listType: "bullet", spread: false, checked: null },
+      content: blocks,
+    },
+  ],
+});
+const orderedList = (...blocks: DocumentJSON[]): DocumentJSON => doc(list(...blocks));
 const footnote = (block: DocumentJSON): DocumentJSON =>
   doc(paragraph(text("x"), reference), {
     type: "footnote_definition",
@@ -69,8 +69,8 @@ const footnoteTree = (block: string) =>
   `doc[paragraph["x", footnote_reference[]], footnote_definition[${block}]]`;
 
 /**
- * A place holds the paragraph `a ` and a code span (`holding`) and outlines the tree around the
- * paragraph's outline (`tree`).
+ * A place holds a row's paragraph (`holding`) and outlines the tree around the paragraph's outline
+ * (`tree`).
  */
 interface Place {
   readonly holding: (paragraph: DocumentJSON) => DocumentJSON;
@@ -95,6 +95,10 @@ const places: Record<string, Place> = {
     holding: (p) => footnote(quote(p)),
     tree: (p) => footnoteTree(`blockquote[${p}]`),
   },
+  "in an ordered list item in a quote": {
+    holding: (p) => doc(quote(list(p))),
+    tree: (p) => `doc[blockquote[ordered_list[list_item[${p}]]]]`,
+  },
 };
 
 interface Write {
@@ -108,6 +112,10 @@ interface Write {
 interface Row {
   readonly name: string;
   readonly value: string;
+  /** The paragraph's text before the code, `a ` where it is absent. */
+  readonly text?: string;
+  /** Whether a paragraph `next` follows the place's blocks. */
+  readonly next?: boolean;
   readonly writes: readonly Write[];
 }
 
@@ -127,19 +135,24 @@ const writers = {
 const proof = await createHeadlessProof({ blockSchema: serverBlockSchema });
 
 for (const row of rows) {
+  const words = row.text ?? "a ";
   for (const write of row.writes) {
     const place = places[write.place];
     test(`${write.place}: ${row.name}, ${writers[write.by]}`, () => {
       expect(place, `a place named ${write.place}`).toBeDefined();
       if (write.by !== "go") {
-        const tree = place.holding(paragraph(text("a "), code(row.value)));
+        const held = place.holding(paragraph(text(words), code(row.value)));
+        const tree = row.next
+          ? { ...held, content: [...(held.content ?? []), paragraph(text("next"))] }
+          : held;
         expect(proof.serializeMarkdown(documentFromJSON(proof.schema, tree))).toBe(write.markdown);
       }
       if (write.code === null) return;
       const read = proof.parseMarkdown(write.markdown);
-      expect(outline(read)).toBe(
-        place.tree(`paragraph["a ", ${JSON.stringify(write.code)}<inlineCode>]`)
+      const tree = place.tree(
+        `paragraph[${JSON.stringify(words)}, ${JSON.stringify(write.code)}<inlineCode>]`
       );
+      expect(outline(read)).toBe(row.next ? `${tree.slice(0, -1)}, paragraph["next"]]` : tree);
       if (write.again && write.by !== "go") {
         // What this editor reads back is written again as the same markdown.
         expect(proof.serializeMarkdown(read)).toBe(write.markdown);
