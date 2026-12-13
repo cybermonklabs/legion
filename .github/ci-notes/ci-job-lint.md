@@ -3,8 +3,6 @@
 The derivations and the history of `.github/workflows/ci-job-lint.yaml` and of the checks its steps run.
 Each `# why:` line that points into this file names the section below that holds the derivation or the record its rule rests on.
 A value's own arithmetic stays beside the value.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
-The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-harness-pool.
 
 ## Which steps run in the pool, and in which group
 
@@ -76,11 +74,18 @@ twin (`tools/quality/internal/tools/tsc_identity.go#tscSnapshot`).
 An order that held the report behind the Bazel steps would cover only the readers named today,
 and `.github/scripts/harness-pool.sh` holds no entry behind another.
 
+## Why tool-only Go manifests select no linter
+
+A changed `go-module` file (go.mod, go.sum, go.work or go.work.sum) selects the whole module for the quality report's Go linter.
+The exact go.mod and go.sum paths classified as `go-tool-module` select no linter: those modules hold no Go package and exist only to lock pinned tool dependency graphs.
+The report prints their class's reason; checksum-verifying acquisition and tool-graph mismatch checks verify the manifests' binding.
+A .go file added there keeps class `go` and must still belong to a package golangci-lint can read; the metadata exclusion never covers Go source.
+For the files golangci-lint selects, a side left with no package to lint while it holds changed files is FAILED, and so is one with a package or a dependency that go list cannot load, or one the linter cannot type-check.
+
 ## Why the boundary step ends before the quality report starts
 
 The boundary step, "Dispatch reaches Envoy through public packages", and the quality report share the compatible cache key `golangci-lint-<version>-<goversion>` under `$RUNNER_TEMP/quality-cache`, so the report finds the binary the step left and builds none (`tools/quality/internal/run/env.go#DefaultCache` and `tools/quality/internal/tools/golangci.go#golangciInstall`).
 A version-only directory, or one for another Go version, would not be reused.
-The [boundary check's note](ci.md#dispatch-reaches-envoy-through-public-packages) describes the atomic install and Go settings.
 
 Atomic installation prevents a partial binary: both installers rename a staging directory into place only after the build succeeds.
 If the two ran at once, either could still replace that directory before the other starts its binary, and golangci-lint does not allow concurrent runs without `--allow-parallel-runners`.

@@ -38,7 +38,7 @@ The checker reads the event term (`.github/scripts/check-image-trigger-paths.sh#
 The re-run term. `github.run_attempt == '1'` is the form rule 13 of check-workflow-files.sh gives a
 merge-group job (`.github/scripts/ci_workflow_rules.py#check_rerun_guard`).
 That attempt guard applies only to `merge_group`; a scheduled re-run still builds and probes while ci-ok requires the selected caller to succeed.
-A re-run attempt of a merge-group run skips the job, as it skips every job but `ci-ok` and `pr-title`: a group is tested once (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries).
+A re-run attempt of a merge-group run skips the job, as it skips every job but `ci-ok` and `pr-title`: a group is tested once.
 
 ci-ok's class.
 `.github/scripts/ci-ok-classes.jq` reads the job into `selected_by`, by its `worker_image` output, and into `merge_group_only`, because its `if:` holds `github.event_name == 'merge_group'`.
@@ -110,6 +110,74 @@ Its `:(exclude)` pathspecs exclude tools' test files, testdata and both helper p
 `release-push.sh` passes those pathspecs to `release-bump.sh`, which gives them to `git rev-list` and `git log` unchanged.
 `.github/scripts/check-image-trigger-paths.sh` reads the Dockerfile and context to check the image target's data and the release push paths.
 `.github/scripts/check-legion-release-paths.sh` reads the daemon binary's dependency closure and the module files of the root workspace, so it does not check the carry's source paths.
+
+## A dispatch that carries an audit request
+
+The dispatch input `audit` of `.github/workflows/ci.yaml` holds one JSON object, `{"mode": "none", "values": {}}`, whose mode is `none`, `daily` or `network`; an empty input reads as mode `none` with no values.
+A called workflow's `github` context is its caller's, so each job that reads the request reads `github.event.inputs.audit`, and `.github/workflows/ci.yaml` forwards it to no called workflow.
+`.github/actions/proof-values` refuses the job when the input is not one JSON object, holds a key but `mode` and `values`, names another mode, or names a value outside the five image proof values its step lists.
+It exports `SOURCE_DATE_EPOCH` and `DISPATCH_BUILD`: the request's value, else the checked-out commit's timestamp and full id.
+Each of the other three, `MERGE_WINDOW_IMAGE`, `ENVOY_SMOKE_IMAGE` and `ENVOY_SMOKE_HELD_PORT_IMAGE`, is set by the env line of the job that reads it, which reads the request's value first and keeps the run's own where the request names none.
+The mode starts no job: the dispatch selects as the same dispatch without the input does, and each proof-values step prints the mode in its summary beside the values.
+
+## The APT fixtures and native input capture
+
+`bash scripts/apt-lock.test.sh` preserves the native amd64 and arm64 URI parser cases, including escaped epochs and malformed-row refusals, and replays the real generator over captured package records.
+A `--print-uris` package row has a quoted URL, cache filename and byte count, with an optional checksum field.
+The resolver takes the required SHA256 from the authenticated index record for the exact package, version and architecture, never from that optional field.
+The generator replay compares its complete output with the production native locks, refuses a captured package record after its SHA256 field is removed, and checks that parser or installer failures publish no final lock.
+`bash scripts/apt-install-locked.test.sh` replays the actual installer: a baseline succeeds; changed SHA256, extra or missing package, missing lock and wrong-architecture lock controls fail before the install transaction.
+The installed-version mismatch is a post-install check: it must stop the helper after the transaction, before later package checks, and restore sources.
+Both harnesses use closed command stand-ins inside disposable, CPU- and memory-limited instances of the existing pinned Debian CI image, with read-only source mounts, bounded tmpfs, no network and container/anonymous-volume cleanup.
+The checksum boundary maps captured package hashes to hashes of small captured-text archive surrogates, then runs the real strict coreutils checker; a changed lock hash is not mapped and must fail that checker.
+Source restoration controls compare bytes, absent entries, regular files/directories, symlink targets (including dangling links), modes, ownership and timestamps on both exits; installer controls also check pre-existing or absent logs and auxiliary cache.
+Every stand-in refuses unrecorded arguments.
+These fixture replays do not prove signed-index resolution, native cross-execution or a built image; the native capture and later image proofs supply those observations.
+For a native capture in CI, set up the repository's pinned Docker builder, then run `go run ./tools/capture-sandbox-inputs "$GITHUB_WORKSPACE" <amd64|arm64> "$RUNNER_TEMP/<empty capture directory>"` from the checkout root.
+The command records the host observations and resolves both packages' APT requests recursively in platform-pinned containers with 2 CPU/2 GiB bounds, read-only source mounts and container/anonymous-volume cleanup.
+It retains canonical metadata, actual commands, raw stdout/stderr, command-prefixed fixtures and exit statuses, continues independent requests after a failure, and inspects the image actually loaded by a successful generation.
+`host/statuses` records capability observations, including absent optional tools; `capture.status` is nonzero when a request or evidence write fails, not merely when a host observation fails.
+This command is for native CI runners, not issue pods, and adds no permanent workflow.
+
+## The worker image's notices lock
+
+The worker image's notices stage reads 32 files from GitHub by release tag: the nineteen license and notice files it ships, agent-browser's vendored React DevTools `installHook.js`, whose license head it ships, and the twelve lockfiles and module files its sections link to.
+`packages/daemon/docker/notices.lock` binds each of those reads to a commit and to the SHA-256 of the file at that commit.
+It is a TSV file: a header line that names the columns `repo`, `tag`, `commit`, `path` and `sha256`, then one row for each read, sorted by repo, tag and path, with a newline after every line.
+`go run ./tools/notices-lock "$GITHUB_WORKSPACE" <codegraph node version file> <lock path>`, run from the checkout root, writes it.
+It reads the pins as the stage reads them, from `.omp-pin`, the `@colbymchenry/codegraph` dependency of `packages/daemon/docker/codegraph/package.json`, and the `ARG <name>=<value>` lines of worker.Dockerfile, and it spells each tag as the stage spells it.
+No pin file holds the version of the Node.js inside the CodeGraph bundle, whose LICENSE the stage reads: the second argument is a copy of the `/out/codegraph-node-version` that a build of worker.Dockerfile's plugin-deps stage writes, and the writer refuses to run without it rather than read the `node` on `PATH` or `ARG NODE_VERSION`, which is the image's other Node.js.
+It resolves each tag with `git ls-remote https://github.com/<repo>.git refs/tags/<tag> 'refs/tags/<tag>^{}'`, which reads no git configuration of the machine or the user, and takes the commit an annotated tag peels to; a ref listed with two objects, or a tag not listed, fails the run.
+It reads each file from `https://raw.githubusercontent.com/<repo>/<commit>/<path>` and hashes its bytes as they arrive, one read at a time and with no retry.
+It replaces the lock whole, and only after every pin, tag and read succeeded: a failure names its source and leaves the earlier lock as it was.
+Its Go tests resolve the captured `git ls-remote` answers in `tools/notices-lock/testdata/ls-remote`, each file headed by the command that printed it, and run the writer against local git repositories and a local HTTP server, with no network.
+
+## The tar-build image is published before the worker pins it
+
+`.github/docker/tar-build.Dockerfile` carries only the tar stage's Alpine 3.24.4 base and its existing apk package list.
+The worker keeps source compilation, builder setup and every tar assertion.
+The `tar-build-image` caller uses the same graph selection, event policy, permissions and ci-ok accounting as `pgvector-textsearch-image`.
+Its `tar_build_image` output comes from the plan's native `tar-build-image` entry in `.github/ci/configurations.json`, whose targets `//:tar_build_image` and `//.github/ci/jobs:tar-build-image_steps` hold the Dockerfile and its recipe context.
+Its one registered platform is `linux/amd64`, built on `ubuntu-24.04` through the existing image workflow.
+
+The browser-image, pgvector-textsearch-image and tar-build-image callers grant `contents: read` for checkout and `packages: write` for the build and publish jobs.
+The `prepare`, `build` and `publish` jobs need `actions: read` and `checks: write` for the ci-ok report step that ends each job.
+All image jobs call the same workflow to stay inside the reusable-workflow limit.
+Each call passes its own Dockerfile, context and job ID.
+The concurrency key includes the Dockerfile so one call cannot cancel another.
+
+The first publication had no `built:` row.
+`ci_images.build_outputs` emits an empty digest, so the shared workflow builds, publishes and reports the actual digest and tag.
+The next push recorded those observed values in `.github/ci-images.yaml`, and the worker's tar stage now starts from that digest, with no `apk add` of its own.
+No placeholder row or guessed digest is needed.
+
+The carrier shares `.github/docker` with the browser recipe.
+Adding or editing it changes the browser recipe hash too, so the subsequent pin update must record the browser digest that the same publishing workflow reports.
+All three prepared image-step targets declare both `//:github_docker` and `//:github_pgvector_textsearch`.
+The declared-read checker treats every Dockerfile filename literal in the shared `ci_images.py` registry as an input to each reader.
+This is a coarse declared-input boundary, not a combined recipe: `recipe_sha256` hashes the requested Dockerfile's own context, its path, registered platforms and the shared build workflow.
+Browser and tar-build share a recipe context; pgvector-textsearch hashes its separate context.
+The gate and image-policy harnesses already declare both context directories.
 
 ## Why the workflow has build-only and attest-only calls
 
