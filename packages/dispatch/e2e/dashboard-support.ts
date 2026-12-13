@@ -187,9 +187,10 @@ export function shellRoutesOf(shell: ApiRequests): ReadonlySet<string> {
 }
 
 /** The shell's own polls: the reads of no issue that `shell`, a page of the same view with no
- *  Dashboard, made as it loaded - the agents registry and the credential requests among them.
- *  They repeat on their own clock, on either page, at any time after: a window `shell` polled in
- *  is no window the other page polls in. A read of the issue is held to the windows a row reads. */
+ *  Dashboard, made as it loaded. The agents list and the credential requests are among them only
+ *  where their live view was refused, since the shell reads them over HTTP only then. They repeat
+ *  on their own clock, on either page, at any time after: a window `shell` polled in is no window
+ *  the other page polls in. A read of the issue is held to the windows a row reads. */
 export function shellPollsOf(shell: ApiRequests): ReadonlySet<string> {
   return new Set(shell.requests.filter((sent) => !sent.route.includes("/issues/")).map(routeOf));
 }

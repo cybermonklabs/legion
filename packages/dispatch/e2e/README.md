@@ -1276,17 +1276,18 @@ whole by the least scroll: to a row the table has not drawn, to a row at the pla
 and at 390 to a checkbox cut by the window's bottom edge.
 The rows the round-28 tester pinned, each measured in this engine: the
 rows that with the agent list refused the project List's header filters keep each count the
-list does not decide while a later poll of the list is out, and that the selection bar's
+list does not decide while a later answer of the agents view is held, and that the selection bar's
 return shows its landing whole by the least scroll: on the Inbox after Dismiss with the row
 marked last cut by 30%, after Dismiss with it cut by 70% and after Snooze with it cut by 70%,
 and at 390 on the List after Take out of epic with the rows marked last far below the view.
 The rows the round-29 tester pinned, each measured in this engine: the
 rows that with the agent list refilling from the start the project List still says the list is
-refilling while a poll is out five minutes on; that a `j` while the selection bar's landing is
-owed leaves the focus on a control of the Inbox list once the rows the bar took have gone; that
-after the Inbox bar's Snooze lands with the pointer travelling the list's box scrolls by
-nothing; that the project List's box keeps its frame after Take out of epic lands; and that with
-Take out of epic's writes held and both marks unticked the List keeps the focus on the list.
+refilling five minutes on while a later answer of the agents view is held; that a `j` while
+the selection bar's landing is owed leaves the focus on a control of the Inbox list once the rows
+the bar took have gone; that after the Inbox bar's Snooze lands with the pointer travelling the
+list's box scrolls by nothing; that the project List's box keeps its frame after Take out of epic
+lands; and that with Take out of epic's writes held and both marks unticked the List keeps the
+focus on the list.
 The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clear selection at
 390 with one row marked and another row's reading view open. Focus lands on the view's scroller.
 HTML drag and drop, which the engine dispatches to the element under the pointer by its own
@@ -1451,17 +1452,18 @@ whole by the least scroll: to a row the table has not drawn, to a row at the pla
 and at 390 to a checkbox cut by the window's bottom edge.
 The rows the round-28 tester pinned, each measured in this engine: the
 rows that with the agent list refused the project List's header filters keep each count the
-list does not decide while a later poll of the list is out, and that the selection bar's
+list does not decide while a later answer of the agents view is held, and that the selection bar's
 return shows its landing whole by the least scroll: on the Inbox after Dismiss with the row
 marked last cut by 30%, after Dismiss with it cut by 70% and after Snooze with it cut by 70%,
 and at 390 on the List after Take out of epic with the rows marked last far below the view.
 The rows the round-29 tester pinned, each measured in this engine: the
 rows that with the agent list refilling from the start the project List still says the list is
-refilling while a poll is out five minutes on; that a `j` while the selection bar's landing is
-owed leaves the focus on a control of the Inbox list once the rows the bar took have gone; that
-after the Inbox bar's Snooze lands with the pointer travelling the list's box scrolls by
-nothing; that the project List's box keeps its frame after Take out of epic lands; and that with
-Take out of epic's writes held and both marks unticked the List keeps the focus on the list.
+refilling five minutes on while a later answer of the agents view is held; that a `j` while
+the selection bar's landing is owed leaves the focus on a control of the Inbox list once the rows
+the bar took have gone; that after the Inbox bar's Snooze lands with the pointer travelling the
+list's box scrolls by nothing; that the project List's box keeps its frame after Take out of epic
+lands; and that with Take out of epic's writes held and both marks unticked the List keeps the
+focus on the list.
 The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clear selection at
 390 with one row marked and another row's reading view open. Focus lands on the view's scroller.
 HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the

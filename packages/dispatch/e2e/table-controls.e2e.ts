@@ -7356,7 +7356,7 @@ test("Take out of epic with the row now at the place of the row marked last cut 
 // and WebKit at 1440x900. The engine tags are selected as described in e2e/README.md,
 // "The Playwright configuration".
 // SLOW(>=2s): one project on the List, read with the agent list refused, and one later answer of the agents view held.
-test("with the agent list refused, the project List's header filters keep each count the list does not decide while a later poll of the list is out @firefox @webkit", async ({
+test("with the agent list refused, the project List's header filters keep each count the list does not decide while a later answer of the agents view is held @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -7580,7 +7580,7 @@ test.describe("with touch on, as on a phone", () => {
 // remain in Chromium, Firefox and WebKit at 1440x900. The engine tags are selected as described
 // in e2e/README.md, "The Playwright configuration".
 // SLOW(>=2s): one project on the List, its clock moved five minutes, and two later view answers held.
-test("with the agent list refilling from the start, the project List still says the list is refilling while a poll is out five minutes on, as it does in the first minute @firefox @webkit", async ({
+test("with the agent list refilling from the start, the project List still says the list is refilling five minutes on while a later answer of the agents view is held, as it does in the first minute @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);

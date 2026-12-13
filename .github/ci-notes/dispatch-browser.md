@@ -122,7 +122,6 @@ This is below the 14 minutes the component sections derive (5 + 7 + 2) and above
 The job sum counts the fetch, two downloads, retention, install, connections and combined browser step at their budgets.
 Those budgets give (2 + 2 + 2 + 3 + 4 + 2 + 12) min plus 280 + 120 + 2 + 43 s = 2,065 s.
 This is budget arithmetic from the recorded component measurements, not a measured job runtime.
-Actual Actions timing of the combined target is still required in the merge group.
 The 33-minute ceiling is 1,980 s, 85 s below that sum, so the job timeout can fire before the browser guard or uploads.
 The shard, alone, multiprocess and visual jobs do not fit.
 The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
