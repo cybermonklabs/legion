@@ -75,9 +75,9 @@ function answerReads() {
   );
 }
 
-/** One task after the loader could have flushed. Used only to assert that the loader sent nothing:
- *  that a pause or a hold kept a read back after its query is observed fetching, or that a window
- *  focus asked for no read. It is not a delay that decides when a fact must arrive. */
+/** One task after the loader could have flushed: a negative assertion that a pause, a hold or
+ *  a window focus sent nothing, or cleanup draining a closing loader before restoring its stub.
+ *  It is not a delay that decides when a fact must arrive. */
 async function afterLoaderTurn(): Promise<void> {
   await act(async () => {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -383,27 +383,32 @@ const BUSY = { code: "DATABASE_BUSY", error: "the database is busy" };
 
 /** Spies the page's reads of several records: each member is the body `bodies` gives its read,
  *  as its single read's route answers it, except the first read of `refused`, which that route
- *  refuses for a busy moment (a 503). A read `bodies` does not name fails the request. */
-function refuseFirstRead(refused: string, bodies: { readonly [read: string]: unknown }) {
+ *  refuses for a busy moment (a 503). A read `bodies` does not name fails the request.
+ *  Where `answered` is given, no answer goes before it resolves. */
+function refuseFirstRead(
+  refused: string,
+  bodies: { readonly [read: string]: unknown },
+  answered?: Promise<void>
+) {
   let refusing = true;
-  return spyOn(api, "getReferenceReads").mockImplementation(
-    async (reads) =>
-      ({
-        items: reads.map((read) => {
-          if (read === refused && refusing) {
-            refusing = false;
-            return { body: BUSY, read, status: 503 };
-          }
-          if (!Object.hasOwn(bodies, read)) {
-            throw new Error(`the page read ${read}, which this row does not answer`);
-          }
-          return { body: bodies[read], read, status: 200 };
-        }),
-        limit: reads.length,
-        offset: 0,
-        total: reads.length,
-      }) as never
-  );
+  return spyOn(api, "getReferenceReads").mockImplementation(async (reads) => {
+    if (answered !== undefined) await answered;
+    return {
+      items: reads.map((read) => {
+        if (read === refused && refusing) {
+          refusing = false;
+          return { body: BUSY, read, status: 503 };
+        }
+        if (!Object.hasOwn(bodies, read)) {
+          throw new Error(`the page read ${read}, which this row does not answer`);
+        }
+        return { body: bodies[read], read, status: 200 };
+      }),
+      limit: reads.length,
+      offset: 0,
+      total: reads.length,
+    } as never;
+  });
 }
 
 /** `ask` as its single read answers it (`GET /api/v1/asks/{id}`), with a reply of each of
@@ -657,6 +662,179 @@ const LATE_ISSUE_SUMMARY_READ = "/api/v1/issues/CORE-2/summary";
 function bareIssueSummary(key: string, title: string): IssueReferenceSummary {
   return { documents: [], key, project: "CORE", status: "in_progress", title };
 }
+
+// A pinned spec block needs its graph read for its words and its issue's summary for the spec's
+// slug. Both are known when the link mounts, so they share the page's opening request with the
+// margin's reads. A summary that fails is the only member read again on window focus.
+test("pinned spec block links share the page's opening reads and retry only a failed slug summary on focus", async () => {
+  await warmMarkdownRenderer();
+  const client = appClient();
+  const pins = [
+    {
+      current: "Ship it on Monday.",
+      id: "11111111-1111-4111-8111-111111111111",
+      key: "CORE-1",
+      pinned: "Ship it on Friday.",
+      slug: "design-md",
+      version: 2,
+    },
+    {
+      current: "Launch in spring.",
+      id: "22222222-2222-4222-8222-222222222222",
+      key: "CORE-2",
+      pinned: "Launch in winter.",
+      slug: "launch-plan",
+      version: 3,
+    },
+  ].map((pin) => {
+    const live = `dispatch://${pin.key}/spec#b-${pin.id}`;
+    const reference = `${live}@v${pin.version}`;
+    const summary: IssueReferenceSummary = {
+      ...bareIssueSummary(pin.key, `The work of ${pin.key}`),
+      documents: [
+        {
+          id: `spec-${pin.key}`,
+          kind: "doc",
+          latest_version: pin.version + 1,
+          name: pin.slug,
+          primary: true,
+          slug: pin.slug,
+        },
+      ],
+    };
+    const graph: GraphReferences = {
+      edges: [],
+      node: graphNode({
+        block_id: pin.id,
+        changed_version: pin.version + 1,
+        document: `dispatch://${pin.key}/spec`,
+        id: `${pin.key}/spec#${pin.id}`,
+        issue_key: pin.key,
+        kind: "block",
+        pin: { ref: reference, state: "changed", text: pin.pinned, version: pin.version },
+        project: "CORE",
+        ref: live,
+        text: pin.current,
+      }),
+    };
+    return {
+      ...pin,
+      graph,
+      graphRead: `/api/v1/references?${new URLSearchParams({ to: reference })}`,
+      reference,
+      summary,
+      summaryRead: issueSummaryRead(pin.key),
+    };
+  });
+  const marginId = "beside-pinned-specs";
+  const marginRead = `/api/v1/comments/${marginId}`;
+  const marginBody = { comment: { ...comment, body: "Beside the specs.", id: marginId }, replies: [] };
+  const bodies: { [read: string]: unknown } = { [marginRead]: marginBody };
+  for (const pin of pins) {
+    bodies[pin.graphRead] = pin.graph;
+    bodies[pin.summaryRead] = pin.summary;
+  }
+  const refused = issueSummaryRead("CORE-1");
+  const answered = Promise.withResolvers<void>();
+  const reads = refuseFirstRead(refused, bodies, answered.promise);
+  // The original, ungathered hook is answered too: its control fails on the direct call or the
+  // request's missing summaries, never on an unstubbed request reaching the network.
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
+    const pin = pins.find((candidate) => candidate.key === key);
+    if (pin === undefined) throw new Error(`this row has no summary for ${key}`);
+    return pin.summary;
+  });
+  const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference) => {
+    const pin = pins.find((candidate) => candidate.reference === reference);
+    if (pin === undefined) throw new Error(`this row has no block for ${reference}`);
+    return pin.graph;
+  });
+  const getComment = spyOn(api, "getComment").mockResolvedValue(marginBody);
+  const tree = (loading: boolean) => (
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/spec">
+        {loading ? <LoadingDocument /> : null}
+        <MarginReadTogether gathered>
+          <MarkdownBody markdown={`See ${pins.map((pin) => pin.reference).join(" and ")}.`} />
+          <Record id={marginId} />
+        </MarginReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  const view = render(tree(true));
+  const link = (reference: string) =>
+    view.container.querySelector(`a[data-dispatch-ref="${reference}"]`);
+  try {
+    await waitFor(() => {
+      for (const pin of pins) {
+        expect(client.getQueryState(["references", "to", pin.reference])?.fetchStatus).toBe(
+          "fetching"
+        );
+        expect(link(pin.reference)).not.toBeNull();
+      }
+      expect(client.getQueryState(["comment", marginId])?.fetchStatus).toBe("fetching");
+    });
+    await afterLoaderTurn();
+    expect(getIssueSummary).not.toHaveBeenCalled();
+    expect(reads).not.toHaveBeenCalled();
+    for (const pin of pins) {
+      expect(link(pin.reference)).toHaveAttribute("href", `/issues/${pin.key}/spec#b-${pin.id}`);
+    }
+    expect(view.getByLabelText(marginId)).toHaveTextContent("waiting");
+
+    view.rerender(tree(false));
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
+    const opening = [marginRead, ...pins.flatMap((pin) => [pin.graphRead, pin.summaryRead])];
+    expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([[...opening].sort()]);
+    expect(getIssueSummary).not.toHaveBeenCalled();
+    for (const pin of pins) {
+      expect(link(pin.reference)).toHaveAttribute("href", `/issues/${pin.key}/spec#b-${pin.id}`);
+    }
+
+    await act(async () => answered.resolve());
+    await waitFor(() => {
+      expect(client.getQueryState(["issue-summary", "CORE-1"])?.status).toBe("error");
+      for (const pin of pins) {
+        expect(link(pin.reference)?.textContent).toBe(pin.pinned);
+        expect(link(pin.reference)).toHaveAttribute(
+          "href",
+          pin.summaryRead === refused
+            ? `/issues/${pin.key}/spec#b-${pin.id}`
+            : `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}`
+        );
+      }
+      expect(view.getByLabelText(marginId)).toHaveTextContent("Beside the specs.");
+    });
+    expect(client.getQueryState(["issue-summary", "CORE-1"])?.error).toMatchObject({ status: 503 });
+    const sent = reads.mock.calls.length;
+    await focusPastStaleness(client);
+    await waitFor(() => {
+      for (const pin of pins) {
+        expect(link(pin.reference)?.textContent).toBe(pin.pinned);
+        expect(link(pin.reference)).toHaveAttribute(
+          "href",
+          `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}`
+        );
+      }
+    });
+    await afterLoaderTurn();
+    expect(reads.mock.calls.slice(sent)).toEqual([[[refused]]]);
+    expect(getIssueSummary).not.toHaveBeenCalled();
+    expect(getReferences).not.toHaveBeenCalled();
+    expect(getComment).not.toHaveBeenCalled();
+    expect(view.getByLabelText(marginId)).toHaveTextContent("Beside the specs.");
+  } finally {
+    view.unmount();
+    client.clear();
+    await act(async () => answered.resolve());
+    await afterLoaderTurn();
+    restoreWindowFocus();
+    reads.mockRestore();
+    getIssueSummary.mockRestore();
+    getReferences.mockRestore();
+    getComment.mockRestore();
+  }
+});
 
 /**
  * Draws a text that writes `#q2` on an issue page that gathers its reads, and keeps its question
