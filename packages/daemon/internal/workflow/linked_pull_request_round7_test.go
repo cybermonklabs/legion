@@ -14,7 +14,7 @@ import (
 // LEGION-209 starts its run with its own #43 open on legion/LEGION-209 and links it. A person sets
 // LEGION-209 done while #43 is open, which opens no check, and GitHub then merges #43 into main. A
 // person sets LEGION-209 back to todo: its work merged, so the todo starts one next change of it
-// rather than a new run (dispatch://INFRA-6369 R1; StartNextChange). The change's start clears the
+// rather than a new run (StartNextChange). The change's start clears the
 // generation before (record.Store.ClearChangeGeneration), which deletes the merged row, and the
 // read of the link that the clear queues records nothing of it and marks the link read. The daemon
 // then restarts, and the boot reads the link again and finds #43 merged, as GitHub shows it. A

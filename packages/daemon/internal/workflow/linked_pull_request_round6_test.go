@@ -66,7 +66,7 @@ func TestALinkedMergeOfAnEarlierRunOpensNoCheckWhenTheNextRunLeavesBeforeItsFirs
 // own #43 open on legion/LEGION-209 and links it. A person sets LEGION-209 done while #43 is open,
 // which opens no check, and GitHub then merges #43 into main. A person sets LEGION-209 back to
 // todo: its work merged, so the todo starts one next change of it rather than a new run
-// (dispatch://INFRA-6369 R1; StartNextChange). The change's start clears the generation before
+// (StartNextChange). The change's start clears the generation before
 // (record.Store.ClearChangeGeneration), which deletes the merged row, and the read of its link that
 // the clear queues records nothing of it (D3, v17). A person sets it done with no merge in the
 // change: no check opens, as on main, where the clear deleted the merge for good.

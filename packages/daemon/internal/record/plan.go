@@ -247,9 +247,9 @@ type ReturnCounts struct {
 // the plan holds several tasks (SetHeldStart), and the zero HeldStart for every other task.
 // StepWait and StepWaitSince are what the step at a running task's place waits for and since when,
 // StepWaitNone and nil where it waits for nothing (SetStepWait); a move and a stop of the task end
-// its wait. WaitedStart is what the start that found that step waiting for its agent kept for the
-// start after the wait (KeepWaitedStart), the zero WaitedStart where no start kept one and after
-// any later move or stop.
+// its wait. WaitedStart is what a step's start keeps for after an agent wait (KeepWaitedStart),
+// or the reason and re-admission a task waiting at no act keeps for its first start
+// (KeepStartAtNoAct), the zero WaitedStart where neither kept one and after any later move or stop.
 type PlanTask struct {
 	Issue       string
 	Generation  uint64
@@ -292,11 +292,13 @@ type PlanTask struct {
 // 20261204000200_step_wait); and StartTask is a task the start tells as written in place of one
 // composed, the task the return out of awaiting_children hands its start. Readmission is the
 // person's re-admission the start names (SuperviseRequest.Readmission, plan_tasks.start_readmission),
-// kept so the start after the wait names it too; it is also what the
-// first start of a task a person's todo on its held root left waiting at no act names, which the
-// task's row keeps until that start (SetStartReadmission, workflow's waitAtNoAct and startReady).
-// Each is empty, or false, or nil, where the start held none of it, and the zero WaitedStart is the
-// row of every task whose step waited for nothing since its last move.
+// kept so the start after the wait names it too.
+// StartReason and Readmission also keep the next first start of a task waiting at no act
+// (KeepStartAtNoAct, workflow's waitAtNoAct and startReady): a restart waiting for unfinished needs
+// keeps its reason and carried reports, and a person's todo on a held root keeps that re-admission.
+// That start reads both before moving the task clears them. Each field is empty, false or nil
+// where the start kept none of it, and the zero WaitedStart is the row of every task that kept no
+// start since its last move.
 type WaitedStart struct {
 	StepWaitFrom   phase.Phase
 	StartReport    string
