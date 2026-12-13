@@ -551,7 +551,10 @@ func (c Connection) String() string { return fmt.Sprintf("%d %q", c.CID, c.Name)
 
 // readConnections is the one listing the drain, Connections and the leak check read. It uses the
 // server's own Connz for an in-process server and the monitoring endpoint for a legacy server.
-func readConnections(s *server) ([]Connection, error) {
+// Scratch-only injection seam; the production listing algorithm remains below.
+var readConnections = realReadConnections
+
+func realReadConnections(s *server) ([]Connection, error) {
 	if s.inProcess != nil {
 		return inProcessConnections(s.inProcess)
 	}
