@@ -1,13 +1,16 @@
 import { expect, test } from "bun:test";
+import { Window } from "happy-dom";
 import {
   type AskReplySeen,
   askThreadOf,
   baseLayout,
+  DRAWN_THREAD_SCRIPT,
   drawnIsReply,
   judgeMove,
   type MoveRecord,
   type ThreadRowSeen,
   type ThreadView,
+  threadReadsOf,
   threadRowOf,
   VIEW_FLUSH_LISTENERS,
   VIEW_MOVES,
@@ -262,11 +265,11 @@ test("a move with no completed mark fails", () => {
 });
 
 test("a move missing what its thread is held to is no pass", () => {
-  expect(judgeMove(moveRecord("End", { askRead: null }))).toEqual(["no ask read"]);
+  expect(judgeMove(moveRecord("End", { askRead: null }))).toEqual(["no thread read"]);
   expect(judgeMove(moveRecord("End", { threadRow: null }))).toEqual(["no Inbox row"]);
   expect(
     judgeMove(moveRecord("End", { seedReplies: replies.slice(1).map(({ id }) => id) }))
-  ).toEqual(["ask read differs from the seed: 335 replies read where the seed holds 334"]);
+  ).toEqual(["thread read differs from the seed: 335 replies read where the seed holds 334"]);
   expect(judgeMove(moveRecord("End", { before: { ...held, draft: "" } }))).toEqual([
     "no draft in the reply box before the input",
     "frame 1 and 2 more: draft changed",
@@ -366,4 +369,213 @@ test("an ask's read gives each reply's display-tree words, and the reader's rows
     unread: true,
   });
   expect(threadRowOf(rows, "other")).toBeNull();
+});
+
+test("comment, issue-message and Agent reads keep their root and only their own replies", () => {
+  const root = { body: "Root words", created_at: "2026-01-02T00:00:00Z", id: "root" };
+  const reply = { body: "Reply words", created_at: "2026-01-02T00:00:01Z", id: "reply" };
+  const want = [
+    {
+      id: "root",
+      read: {
+        replies: [{ created_at: reply.created_at, id: "reply", words: "Reply words" }],
+        root: { created_at: root.created_at, id: "root", words: "Root words" },
+      },
+    },
+  ];
+  expect(
+    threadReadsOf("http://dispatch.test/api/v1/comments/root", { comment: root, replies: [reply] })
+  ).toEqual(want);
+  expect(
+    threadReadsOf("http://dispatch.test/api/v1/issues/CORE-1/messages/root", {
+      message: root,
+      replies: [reply],
+    })
+  ).toEqual(want);
+  expect(
+    threadReadsOf("http://dispatch.test/api/v1/agents/planner/messages?root=root", [
+      { message: root, replies: [reply] },
+    ])
+  ).toEqual(want);
+  expect(
+    threadReadsOf("http://dispatch.test/api/v1/issues/CORE-1/comments", [
+      { comment: root, replies: [reply] },
+    ])
+  ).toEqual([]);
+  expect(
+    threadReadsOf("http://dispatch.test/api/v1/agents/planner/messages?root=absent", [
+      { message: root, replies: [reply] },
+    ])
+  ).toEqual([]);
+});
+
+test("an Agent fold uses the row's unread reply IDs rather than a session timestamp", () => {
+  const seen = threadRowOf(
+    {
+      rows: [
+        {
+          kind: "agent",
+          read_through: null,
+          reply: { created_at: row.reply_at },
+          thread_id: "agent-root",
+          unread: true,
+          unread_reply_ids: ["ask-reply-3", "ask-reply-5"],
+        },
+      ],
+    },
+    "agent-root"
+  );
+  expect(seen).toEqual({
+    ...row,
+    read_through: null,
+    unread_reply_ids: ["ask-reply-3", "ask-reply-5"],
+  });
+  if (seen === null) throw new Error("the fixture has no Agent row");
+  expect(baseLayout(replies.slice(0, 5), seen)).toEqual({ folded: 2, shown: replies.slice(2, 5) });
+});
+
+for (const kind of ["issue-comment", "agent"] as const) {
+  for (const move of VIEW_MOVES) {
+    test(`${kind} ${move} uses the same mark, fold, movement and state judgement as the ask`, () => {
+      const root = { created_at: "2026-01-01T00:00:00Z", id: "root", words: "Root words" };
+      const record = moveRecord(move, {
+        ask: "root",
+        askRead: { replies, root },
+        kind,
+        readMarks:
+          move !== "End"
+            ? []
+            : kind === "agent"
+              ? [{ replyIds: ["ask-reply-1", "ask-reply-2"], session: "planner" }]
+              : [{ readThrough: row.reply_at, thread: "root" }],
+        seedReplies: ["root", ...replies.map(({ id }) => id)],
+        session: kind === "agent" ? "planner" : undefined,
+        threadRow:
+          kind === "agent"
+            ? { ...row, read_through: null, unread_reply_ids: ["ask-reply-1", "ask-reply-2"] }
+            : row,
+      });
+      const withRoot = (view: ThreadView | null) =>
+        view === null
+          ? null
+          : {
+              ...view,
+              drawn: view.drawn + 1,
+              replies: [
+                { id: "root", inView: false, index: 0, text: "Root words" },
+                ...view.replies.map((reply) => ({ ...reply, index: reply.index + 1 })),
+              ],
+            };
+      const complete = {
+        ...record,
+        atInput: withRoot(record.atInput),
+        atMark: withRoot(record.atMark),
+        frames: record.frames.map((frame) => ({ ...frame, thread: withRoot(frame.thread) })),
+        settledView: withRoot(record.settledView),
+      };
+      expect(judgeMove(complete)).toEqual([]);
+      const first = complete.frames[0];
+      if (first === undefined || complete.atInput === null)
+        throw new Error("the fixture has no input frame");
+      const broken = {
+        ...complete,
+        control: true,
+        dropped: [...VIEW_FLUSH_LISTENERS],
+        frames: [
+          {
+            ...first,
+            thread: {
+              ...complete.atInput,
+              standInsInView: 1,
+              tailInView: true,
+            },
+          },
+        ],
+      };
+      expect(judgeMove(broken)).toContain("frame 1: stand-in in view");
+    });
+  }
+}
+
+test("the serialized page reader sees comment and Agent roots, body words, normal folds and gaps", async () => {
+  const page = new Window();
+  try {
+    page.document.body.innerHTML = `
+      <main data-inbox-pane-scroller>
+        <section data-inbox-thread="root">
+          <article data-inbox-thread-turn="root"><p>Alice · yesterday</p><div>Root words</div></article>
+          <button aria-controls="older" aria-expanded="false">Show 2 earlier replies</button>
+          <div id="older" hidden>
+            <article data-inbox-thread-turn="folded"><p>Planner</p><div>Folded words</div></article>
+          </div>
+          <article data-inbox-thread-turn="reply"><p>Planner · New</p><div>Reply words</div></article>
+          <div data-inbox-open-later></div>
+        </section>
+      </main>`;
+    const place = page.document.querySelector("[data-inbox-open-later]");
+    if (place === null) throw new Error("the fixture has no stand-in");
+    for (const element of page.document.querySelectorAll("*")) {
+      Object.defineProperty(element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({
+          bottom:
+            element === place
+              ? 4_000
+              : element.matches('[data-inbox-thread-turn="reply"]')
+                ? 2_500
+                : 768,
+          height: 768,
+          left: 0,
+          right: 600,
+          top: element === place ? 2_500 : 0,
+          width: 600,
+        }),
+      });
+    }
+    new Function("window", "document", DRAWN_THREAD_SCRIPT)(page, page.document);
+    const installed: unknown = Reflect.get(page, "__drawnThread");
+    if (typeof installed !== "function") throw new Error("DRAWN_THREAD_SCRIPT installed no reader");
+    const read = (result: unknown, every: boolean): ThreadView =>
+      Reflect.apply(installed, page, [result, every]);
+    const result = page.document.querySelector("[data-inbox-thread]");
+    if (result === null) throw new Error("the fixture has no thread");
+    const view = read(result, true);
+    expect(view).toMatchObject({
+      drawn: 2,
+      folds: [{ count: 2, open: false }],
+      pendingInView: 0,
+      rawInView: 0,
+      replies: [
+        { id: "root", inView: true, index: 0, text: "Root words" },
+        { id: "reply", inView: true, index: 1, text: "Reply words" },
+      ],
+      standIns: 1,
+      standInsInView: 0,
+      tailInView: false,
+    });
+    result
+      .querySelector('[data-inbox-thread-turn="reply"] > div')
+      ?.setAttribute("data-markdown-pending", "");
+    result
+      .querySelector('[data-inbox-thread-turn="root"] > div')
+      ?.setAttribute("data-markdown-fallback", "");
+    Object.defineProperty(place, "getBoundingClientRect", {
+      value: () => ({
+        bottom: 1_000,
+        height: 500,
+        left: 0,
+        right: 600,
+        top: 500,
+        width: 600,
+      }),
+    });
+    expect(read(result, true)).toMatchObject({
+      pendingInView: 1,
+      rawInView: 1,
+      standInsInView: 1,
+      tailInView: true,
+    });
+  } finally {
+    await page.happyDOM.abort();
+  }
 });

@@ -1,9 +1,9 @@
-/** @stack real its claim is what a reader sees and holds while moving through an answered ask's
- *  335-reply thread at the page's own open mark, frame by frame, in the built web app against the
- *  real server, whose RUM mark only a two-process stack serves */
+/** @stack real its claim is what a reader sees and holds while moving through long Inbox
+ *  threads at the page's own open mark in the built web app against the real server, whose RUM
+ *  mark only a two-process stack serves */
 /*
- * An answered ask whose thread is as long as production's longest (335 replies), opened beside
- * the Inbox list at 1440 px, and moved at the page's own `dispatch.inbox.open` mark by each of End
+ * An answered ask of 335 replies, a comment thread of 85 replies and an Agent exchange of 92 turns,
+ * beside the Inbox list at 1440 px, moved at the page's own `dispatch.inbox.open` mark by End
  * and PageDown in the pane and one wheel turn over it, each from a fresh open in a context of its
  * own. A staged thread draws its first replies and the rest in the frames after; each move is made
  * while some are still undrawn, which the row requires (`judgeMove`).
@@ -11,7 +11,7 @@
  * The page's first script wraps the RUM SDK's `addAction`, as `inbox-open-press` does, and reads
  * the thread at the mark in that same task (`drawnThread`, `inbox-open-press-record.ts`). From the
  * mark it holds every animation-frame callback the page asks for, so no staged frame draws more
- * replies before the move; the driver then writes a draft into the ask's reply box, as its input
+ * replies before the move; the driver writes a draft into that thread's own composer, as its input
  * event does, puts the focus on the pane, and makes the move. A listener of the row's own, which
  * runs before any of the page's, reads the thread and lets the held frames go as the input reaches
  * the page, and the row reads the thread and what the reader holds at every frame after it until
@@ -32,10 +32,17 @@ import type { Browser, Response as PlaywrightResponse } from "@playwright/test";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { INBOX_OPEN_LATER_ATTRIBUTE } from "../web/src/lib/timing-contract";
 import { setLiveSessions } from "./agents";
-import { createComment, createIssue, createProject, getAsk, listMyReplies } from "./api";
+import {
+  createComment,
+  createIssue,
+  createProject,
+  getAsk,
+  getComment,
+  listAgentMessages,
+  listMyReplies,
+} from "./api";
 import {
   type AskThreadSeen,
-  askThreadOf,
   BOUND_MS,
   DRAWN_THREAD_SCRIPT,
   judgeMove,
@@ -43,6 +50,7 @@ import {
   type MoveRecord,
   type ThreadRowSeen,
   type ThreadView,
+  threadReadsOf,
   threadRowOf,
   VIEW_MOVES,
   type ViewFrame,
@@ -50,8 +58,10 @@ import {
   type ViewState,
 } from "./inbox-open-press-record";
 import {
+  agentRowId,
   asSession,
   replyRowId,
+  seedAgentThread,
   seedAskThread,
   seedCommentThread,
   THREAD_SESSION,
@@ -68,8 +78,6 @@ if (setting !== undefined && setting !== "on" && setting !== "no-view-flush") {
 const control = setting === "no-view-flush";
 
 const PROJECT = "MOVES";
-/** Production's longest answered ask's thread. */
-const REPLIES = 335;
 /** How long the page must have sent no read before the press. */
 const QUIET_MS = 1_500;
 /** How many frames the pane must stand still for, and the most frames a move is followed for. */
@@ -80,6 +88,7 @@ const DRAFT = "A reply the reader keeps while the thread moves.";
 /** What the page's first script keeps of a move (`instrument`). */
 interface MovesState {
   target: string | null;
+  composer: string;
   armed: boolean;
   press: number | null;
   mark: { at: number; context: Record<string, unknown> } | null;
@@ -109,9 +118,11 @@ declare global {
 /** The page's own record of a move, from its first script on. */
 function instrument({
   control,
+  composer,
   mostFrames,
   stillFrames,
 }: {
+  composer: string;
   control: boolean;
   mostFrames: number;
   stillFrames: number;
@@ -130,6 +141,7 @@ function instrument({
     atInput: null,
     atMark: null,
     before: null,
+    composer,
     done: false,
     dropped: [],
     focus: null,
@@ -140,8 +152,7 @@ function instrument({
     mark: null,
     press: null,
     readState: () => ({
-      draft:
-        target()?.querySelector<HTMLTextAreaElement>("[data-ask-thread] textarea")?.value ?? null,
+      draft: target()?.querySelector<HTMLTextAreaElement>(state.composer)?.value ?? null,
       focusKept: state.focus !== null && document.activeElement === state.focus,
       item: new URL(location.href).searchParams.get("item"),
       selection: String(getSelection() ?? ""),
@@ -255,10 +266,7 @@ function instrument({
   addListener.call(window, "wheel", moved, { capture: true, passive: true });
 
   if (!control) return;
-  // The negative control: the staging's view-input listeners, by how `useStagedReplies` adds them
-  // (`AskThread.tsx`): a press, a touch and a wheel on the thread's scroller and a key on the
-  // window, each cancellable and on the capture phase, which no other listener of the page is, and
-  // the scroll listener it adds on that scroller next.
+  // Only staging registers cancellable capture listeners on the scroller and window in this order.
   let afterKey = false;
   EventTarget.prototype.addEventListener = function (
     this: EventTarget,
@@ -312,84 +320,132 @@ function replyBody(number: number): string {
   ].join("\n\n");
 }
 
-interface LongAsk {
-  readonly ask: string;
+type MoveKind = NonNullable<MoveRecord["kind"]>;
+
+interface LongThread {
+  readonly kind: MoveKind;
+  readonly thread: string;
   readonly row: string;
   readonly drawn: string;
+  readonly composer: string;
   readonly decoy: string;
   readonly decoyDrawn: string;
-  /** The ask's reply IDs as the API read them once seeded, oldest first. */
   readonly replies: readonly string[];
 }
 
-/** Alice's answered ask with the session's 335 replies under it, and a small decoy thread on
- *  another issue that the Inbox opens at, so the press opens the ask rather than finding it open. */
-async function seedLongAsk(): Promise<LongAsk> {
+async function seedLongThread(kind: MoveKind): Promise<LongThread> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: PROJECT, name: "Inbox view moves" });
   const issue = await createIssue({
     assignee: "alice",
     force: true,
     project: PROJECT,
-    title: "An answered ask as long as production's longest",
+    title: `A long ${kind} thread`,
   });
-  const ask = await seedAskThread(issue.key, "Which way does the long thread go?", replyBody(1));
-  await tenAtATime(REPLIES - 1, (index) =>
-    createComment(issue.key, { ask_id: ask, body: replyBody(index + 2) }, asSession())
-  );
+  let thread: string;
+  let address: string;
+  let body: unknown;
+  let count: number;
+  if (kind === "answered-ask") {
+    thread = await seedAskThread(issue.key, "Which way does the long thread go?", replyBody(1));
+    await tenAtATime(334, (index) =>
+      createComment(issue.key, { ask_id: thread, body: replyBody(index + 2) }, asSession())
+    );
+    address = `/api/v1/asks/${thread}`;
+    body = await getAsk(thread);
+    count = 335;
+  } else if (kind === "issue-comment") {
+    thread = await seedCommentThread(issue.key, replyBody(0), replyBody(1));
+    await tenAtATime(84, (index) =>
+      createComment(issue.key, { body: replyBody(index + 2), reply_to: thread }, asSession())
+    );
+    address = `/api/v1/comments/${thread}`;
+    body = await getComment(thread);
+    count = 86;
+  } else {
+    thread = await seedAgentThread({
+      body: replyBody(0),
+      replies: Array.from({ length: 91 }, (_, index) => replyBody(index + 1)),
+    });
+    address = `/api/v1/agents/${encodeURIComponent(THREAD_SESSION.session_id)}/messages`;
+    body = await listAgentMessages(THREAD_SESSION.session_id);
+    count = 92;
+  }
+  const read = threadReadsOf(`http://seed.test${address}`, body).find(
+    ({ id }) => id === thread
+  )?.read;
+  if (read === undefined) throw new Error(`the seed read holds no ${kind} thread ${thread}`);
+  const replies = [
+    ...(read.root === undefined ? [] : [read.root.id]),
+    ...read.replies.map(({ id }) => id),
+  ];
+  if (replies.length !== count)
+    throw new Error(`${kind} holds ${replies.length} turns, expected ${count}`);
   const decoyIssue = await createIssue({ project: PROJECT, title: "A small decoy" });
   const decoy = await seedCommentThread(
     decoyIssue.key,
     "A small thread the Inbox opens at.",
     "The decoy's reply."
   );
-  const replies = ((await getAsk(ask)).replies ?? []).map(({ id }) => id);
-  if (replies.length !== REPLIES) {
-    throw new Error(`the ask holds ${replies.length} replies where the seed wrote ${REPLIES}`);
-  }
   await expect
     .poll(
       async () => {
-        const listed = (await listMyReplies({ kind: ["reply"], state: "inbox" })).rows ?? [];
-        return [ask, decoy].every((id) => listed.some((row) => row.thread_id === id));
+        const listed =
+          (await listMyReplies({ kind: ["reply", "agent"], state: "inbox" })).rows ?? [];
+        return [thread, decoy].every((id) => listed.some((row) => row.thread_id === id));
       },
-      { message: "alice's Inbox lists the ask and the decoy", timeout: 60_000 }
+      { message: "alice's Inbox lists the long thread and the decoy", timeout: 60_000 }
     )
     .toBe(true);
   return {
-    ask,
+    composer:
+      kind === "answered-ask"
+        ? "[data-ask-thread] textarea"
+        : kind === "agent"
+          ? "[data-inbox-agent-composer] textarea"
+          : "textarea",
     decoy: replyRowId(decoy),
     decoyDrawn: `#inbox-pane [data-inbox-thread="${decoy}"]`,
-    drawn: `#inbox-pane [data-inbox-thread="${ask}"]`,
+    drawn: `#inbox-pane [data-inbox-thread="${thread}"]`,
+    kind,
     replies,
-    row: replyRowId(ask),
+    row: kind === "agent" ? agentRowId(thread) : replyRowId(thread),
+    thread,
   };
 }
 
-/** Opens the long ask in a fresh context and makes `move` at its mark: its record. */
-async function moveAtMark(browser: Browser, seed: LongAsk, move: ViewMove): Promise<MoveRecord> {
+async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): Promise<MoveRecord> {
   const context = await browser.newContext({ viewport: LAYOUTS.desktop });
   await signIn(context, "alice");
   await context.addInitScript({ content: DRAWN_THREAD_SCRIPT });
   await context.addInitScript(instrument, {
     control,
+    composer: seed.composer,
     mostFrames: MOST_FRAMES,
     stillFrames: STILL_FRAMES,
   });
   const page = await context.newPage();
   const reads: Promise<void>[] = [];
-  const asks: AskThreadSeen[] = [];
+  const threads: { at: number; read: AskThreadSeen }[] = [];
   const rows: { at: number; row: ThreadRowSeen }[] = [];
   page.on("response", (response: PlaywrightResponse) => {
     if (response.request().method() !== "GET" || !response.ok()) return;
-    const path = new URL(response.url()).pathname;
+    const url = new URL(response.url());
+    const path = url.pathname;
     const at = Date.now();
-    if (path === `/api/v1/asks/${seed.ask}`) {
+    if (
+      path !== "/api/v1/me/replies" &&
+      /^\/api\/v1\/(?:asks\/|comments\/|agents\/[^/]+\/messages$|issues\/[^/]+\/messages\/)/.test(
+        path
+      )
+    ) {
       reads.push(
         response.json().then(
           (body: unknown) => {
-            const thread = askThreadOf(body);
-            if (thread !== null) asks.push(thread);
+            const timing = response.request().timing();
+            const read = threadReadsOf(url.href, body).find(({ id }) => id === seed.thread)?.read;
+            if (read !== undefined)
+              threads.push({ at: timing.startTime + timing.responseEnd, read });
           },
           () => undefined
         )
@@ -398,7 +454,7 @@ async function moveAtMark(browser: Browser, seed: LongAsk, move: ViewMove): Prom
       reads.push(
         response.json().then(
           (body: unknown) => {
-            const row = threadRowOf(body, seed.ask);
+            const row = threadRowOf(body, seed.thread);
             if (row !== null) rows.push({ at, row });
           },
           () => undefined
@@ -407,7 +463,7 @@ async function moveAtMark(browser: Browser, seed: LongAsk, move: ViewMove): Prom
     }
   });
   // The marks the page writes from the press on: the decoy it opened at is marked before.
-  const readMarks: { readThrough: string | null; thread: string }[] = [];
+  const readMarks: MoveRecord["readMarks"][number][] = [];
   let clickedAt = Number.POSITIVE_INFINITY;
   await page.route("**/api/v1/me/threads/*/read", async (route) => {
     const request = route.request();
@@ -417,6 +473,18 @@ async function moveAtMark(browser: Browser, seed: LongAsk, move: ViewMove): Prom
       readMarks.push({
         readThrough: typeof readThrough === "string" ? readThrough : null,
         thread: new URL(request.url()).pathname.split("/").at(-2) ?? "",
+      });
+    }
+    await route.fulfill({ status: 204 });
+  });
+  await page.route("**/api/v1/me/agents/*/state", async (route) => {
+    const request = route.request();
+    if (request.method() !== "PUT") return route.fallback();
+    if (Date.now() >= clickedAt) {
+      const body = request.postDataJSON() as { read_replies?: unknown };
+      readMarks.push({
+        replyIds: Array.isArray(body.read_replies) ? body.read_replies : [],
+        session: decodeURIComponent(new URL(request.url()).pathname.split("/").at(-2) ?? ""),
       });
     }
     await route.fulfill({ status: 204 });
@@ -451,18 +519,20 @@ async function moveAtMark(browser: Browser, seed: LongAsk, move: ViewMove): Prom
       // the staging's listener, and typing scrolls the box into view, either of which would draw
       // the rest of the thread before the move.
       await page.evaluate(
-        ({ drawn, draft }: { drawn: string; draft: string }) => {
-          const box = document
+        ({ drawn, draft, composer }: { drawn: string; draft: string; composer: string }) => {
+          const boxes = document
             .querySelector(drawn)
-            ?.querySelector<HTMLTextAreaElement>("[data-ask-thread] textarea");
-          if (box === null || box === undefined) return;
+            ?.querySelectorAll<HTMLTextAreaElement>(composer);
+          const box = boxes?.[0];
+          if (box === undefined || boxes?.length !== 1)
+            throw new Error("the thread has no unique composer");
           Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
             box,
             draft
           );
           box.dispatchEvent(new Event("input", { bubbles: true }));
         },
-        { draft: DRAFT, drawn: seed.drawn }
+        { composer: seed.composer, draft: DRAFT, drawn: seed.drawn }
       );
       // The held frames keep this layout until the input, so one read aims it.
       const aim = await page.evaluate(
@@ -470,12 +540,13 @@ async function moveAtMark(browser: Browser, seed: LongAsk, move: ViewMove): Prom
           const state = window.__moves;
           const result = document.querySelector(drawn);
           const scroller = result?.closest<HTMLElement>("[data-inbox-pane-scroller]") ?? null;
-          scroller?.focus({ preventScroll: true });
-          state.focus = document.activeElement;
+          if (scroller === null) throw new Error("the selected thread has no pane scroller");
+          scroller.focus({ preventScroll: true });
+          if (document.activeElement !== scroller) throw new Error("the pane did not take focus");
+          state.focus = scroller;
           state.before = state.readState();
           state.armedInput = true;
-          const box = scroller?.getBoundingClientRect();
-          if (box === undefined) return null;
+          const box = scroller.getBoundingClientRect();
           // One wheel turn that brings the first undrawn reply's place to the middle of the pane.
           const place = result?.querySelector(standIn)?.getBoundingClientRect();
           return {
@@ -499,23 +570,48 @@ async function moveAtMark(browser: Browser, seed: LongAsk, move: ViewMove): Prom
     }
     await Promise.all(reads);
     const threadRow = rows.filter((read) => read.at < clickedAt).at(-1)?.row ?? null;
-    // The base marks an unread row read once its thread has filled the pane for the dwell.
-    const deadline = Date.now() + DWELL_MS + 5_000;
-    while (marked && threadRow?.unread === true && readMarks.length === 0) {
-      if (Date.now() > deadline) break;
-      await pause(100);
-    }
+    // The sampler has finished or missed its bound; this read preserves either outcome unchanged.
     const seen = await page.evaluate(() => {
       const { atInput, atMark, before, dropped, frames, input, mark, settled, settledView } =
         window.__moves;
-      return { atInput, atMark, before, dropped, frames, input, mark, settled, settledView };
+      return {
+        atInput,
+        atMark,
+        before,
+        dropped,
+        frames,
+        input,
+        mark,
+        settled,
+        settledView,
+        timeOrigin: performance.timeOrigin,
+      };
     });
+    const newest = seed.replies.at(-1);
+    const owesMark =
+      seed.kind === "answered-ask" ||
+      seen.settledView?.replies.some((reply) => reply.id === newest && reply.inView) === true;
+    // Only the newest turn's dwell marks a comment or Agent thread, unlike the ask's whole card.
+    const deadline = Date.now() + DWELL_MS + 5_000;
+    while (marked && owesMark && threadRow?.unread === true && readMarks.length === 0) {
+      if (Date.now() > deadline) break;
+      await pause(100);
+    }
     await Promise.all(reads);
     return {
       ...seen,
-      ask: seed.ask,
-      askRead: asks.at(-1) ?? null,
+      ask: seed.thread,
+      askRead:
+        threads
+          .filter(
+            (read) =>
+              read.at <=
+              (seen.mark === null ? Number.POSITIVE_INFINITY : seen.timeOrigin + seen.mark.at)
+          )
+          .at(-1)?.read ?? null,
       control,
+      kind: seed.kind,
+      session: seed.kind === "agent" ? THREAD_SESSION.session_id : undefined,
       move,
       readMarks,
       seedReplies: seed.replies,
@@ -526,24 +622,26 @@ async function moveAtMark(browser: Browser, seed: LongAsk, move: ViewMove): Prom
   }
 }
 
-// SLOW(>=2s): it writes a 335-reply thread through the API, then opens it three times, following each move frame by frame until the pane stands still and waiting out the read mark's one-second dwell.
-test("a long answered ask moved by End, PageDown and a wheel at its open mark draws only its read's replies in place and keeps the reader's focus, row, draft and read mark", async ({
-  browser,
-}, testInfo) => {
-  test.skip(setting === undefined, "only a command that sets INBOX_ASK_MOVES runs this");
-  test.setTimeout(300_000);
-  const seed = await seedLongAsk();
-  const problems: Partial<Record<ViewMove, string[]>> = {};
-  for (const move of VIEW_MOVES) {
-    const record = await moveAtMark(browser, seed, move);
-    const path = testInfo.outputPath(`${move}.json`);
-    writeFileSync(path, JSON.stringify(record, null, 1));
-    await testInfo.attach(move, { contentType: "application/json", path });
-    problems[move] = judgeMove(record);
-  }
-  expect(problems, `each move's problems (judgeMove), control ${control}`).toEqual({
-    End: [],
-    PageDown: [],
-    wheel: [],
+for (const kind of ["answered-ask", "issue-comment", "agent"] as const) {
+  // SLOW(>=2s): each row seeds its long thread, then opens three fresh contexts and follows every movement frame through the newest turn's read dwell.
+  test(`a long ${kind} moved by End, PageDown and a wheel at its open mark draws only its read's replies in place and keeps the reader's focus, row, draft and read mark`, async ({
+    browser,
+  }, testInfo) => {
+    test.skip(setting === undefined, "only a command that sets INBOX_ASK_MOVES runs this");
+    test.setTimeout(300_000);
+    const seed = await seedLongThread(kind);
+    const problems: Partial<Record<ViewMove, string[]>> = {};
+    for (const move of VIEW_MOVES) {
+      const record = await moveAtMark(browser, seed, move);
+      const path = testInfo.outputPath(`${move}.json`);
+      writeFileSync(path, JSON.stringify(record, null, 1));
+      await testInfo.attach(move, { contentType: "application/json", path });
+      problems[move] = judgeMove(record);
+    }
+    expect(problems, `each move's problems (judgeMove), control ${control}`).toEqual({
+      End: [],
+      PageDown: [],
+      wheel: [],
+    });
   });
-});
+}

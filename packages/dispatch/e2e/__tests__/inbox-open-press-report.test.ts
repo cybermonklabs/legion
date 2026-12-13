@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type Judgement, judgeRun } from "../acceptance/inbox-open-press-report";
+import { compareJudgements, type Judgement, judgeRun } from "../acceptance/inbox-open-press-report";
 import {
   type AskReplySeen,
   BOUND_MS,
@@ -743,11 +743,11 @@ const NOT_READY: readonly (readonly [
     { view: drawnThread(335, { drawn: 336 }) },
     ["more replies drawn than the read shows: 336 of 335"],
   ],
-  ["no read of the ask", { askRead: null }, ["no ask read"]],
+  ["no read of the ask", { askRead: null }, ["no thread read"]],
   [
     "a read of the ask other than the seed's replies",
     { askRead: { replies: askReplies.slice(1) } },
-    ["ask read differs from the seed: 334 replies read where the seed holds 335"],
+    ["thread read differs from the seed: 334 replies read where the seed holds 335"],
   ],
   ["no read of the reader's row", { threadRow: null }, ["no Inbox row"]],
   [
@@ -787,4 +787,190 @@ test("an answered ask the seed read no replies of fails every native mark of it"
     { gate: "native", kind: "answered-ask", layout: "desktop", sequence: "first" },
     { gate: "native", kind: "answered-ask", layout: "desktop", sequence: "repeated" },
   ]);
+});
+
+const commentTurns = ["root-1", "reply-1", "reply-2"].map((id, index) => ({
+  created_at: `2026-01-02T00:00:0${index}Z`,
+  id,
+  words: `Turn ${index}: the ledger stays at its own place.`,
+}));
+
+function stagedComment(
+  changes: Partial<PressRecord> = {},
+  view = drawnThread(2, {}, commentTurns)
+) {
+  return open("desktop", "issue-comment", "first", 0, native(120), {
+    askRead: { replies: commentTurns.slice(1), root: commentTurns[0] },
+    atMark: {
+      at: 1_120,
+      folded: 0,
+      thread: view,
+      turns: ["root-1", "reply-1"],
+      visible: true,
+    },
+    threadRow: unreadRow,
+    ...changes,
+  });
+}
+
+test("a staged comment thread complete at the mark passes against its own read", () => {
+  const judgement = judge(replace(caseOf("desktop", "issue-comment"), stagedComment()));
+  expect(pressOf(judgement, "desktop", "issue-comment", "first", 0)).toMatchObject({
+    completeness: [],
+    native: "ready",
+    thread: { drawn: 2, folded: 0, read: 3 },
+  });
+  expect(judgement.verdict).toBe("pass");
+});
+
+for (const [what, view, changes, problem] of [
+  [
+    "wrong words",
+    drawnThread(
+      2,
+      {},
+      commentTurns.map((turn, index) =>
+        index === 1 ? { ...turn, words: "Another turn's entirely different words." } : turn
+      )
+    ),
+    {},
+    "wrong reply drawn",
+  ],
+  [
+    "wrong order",
+    drawnThread(2, {}, [
+      ...commentTurns.slice(1, 2),
+      ...commentTurns.slice(0, 1),
+      ...commentTurns.slice(2),
+    ]),
+    {},
+    "wrong reply drawn",
+  ],
+  [
+    "a stand-in in view",
+    drawnThread(2, { standInsInView: 1 }, commentTurns),
+    {},
+    "stand-in in view",
+  ],
+  ["no read", drawnThread(2, {}, commentTurns), { askRead: null }, "no thread read"],
+  ["no row", drawnThread(2, {}, commentTurns), { threadRow: null }, "no Inbox row"],
+  [
+    "no view",
+    drawnThread(2, {}, commentTurns),
+    { atMark: { at: 1_120, folded: 0, turns: ["root-1", "reply-1"], visible: true } },
+    "no thread view at the mark",
+  ],
+  [
+    "no new fields",
+    drawnThread(2, {}, commentTurns),
+    {
+      askRead: undefined,
+      threadRow: undefined,
+      atMark: { at: 1_120, folded: 0, turns: ["root-1", "reply-1"], visible: true },
+    },
+    "no thread read",
+  ],
+  [
+    "a stand-in beside all turns with no read",
+    drawnThread(3, { standIns: 1 }, commentTurns),
+    {
+      askRead: null,
+      atMark: {
+        at: 1_120,
+        folded: 0,
+        turns: ["root-1", "reply-1", "reply-2"],
+        visible: true,
+        thread: drawnThread(3, { standIns: 1 }, commentTurns),
+      },
+    },
+    "no thread read",
+  ],
+  [
+    "an observed stand-in but no new thread view",
+    drawnThread(3, {}, commentTurns),
+    {
+      askRead: undefined,
+      threadRow: undefined,
+      atMark: {
+        at: 1_120,
+        folded: 0,
+        standIns: 1,
+        turns: ["root-1", "reply-1", "reply-2"],
+        visible: true,
+      },
+    },
+    "no thread read",
+  ],
+] as const) {
+  test(`a staged comment thread with ${what} fails native completeness`, () => {
+    const judgement = judge(
+      replace(caseOf("desktop", "issue-comment"), stagedComment(changes, view))
+    );
+    const press = pressOf(judgement, "desktop", "issue-comment", "first", 0);
+    expect(press.native).toBe("mark before the complete result");
+    expect(press.completeness.some((line) => line.startsWith(problem))).toBe(true);
+    expect(judgement.exitCode).toBe(1);
+  });
+}
+
+test("a whole-drawn base-shaped comment record keeps its original strict turn and fold judgement", () => {
+  const opens = caseOf("desktop", "issue-comment").map(({ press, rum }) => {
+    if (press.mark === null) throw new Error("the fixture has no mark");
+    return {
+      press: {
+        ...press,
+        atMark: {
+          at: press.mark.at,
+          folded: 0,
+          turns: ["root-1", "reply-1", "reply-2"],
+          visible: true,
+        },
+      },
+      rum,
+    };
+  });
+  const judgement = judge(opens);
+  expect(pressOf(judgement, "desktop", "issue-comment", "first", 0)).toMatchObject({
+    completeness: [],
+    native: "ready",
+    thread: null,
+  });
+  expect(judgement.verdict).toBe("pass");
+  const missing = open("desktop", "issue-comment", "first", 0, native(120), {
+    atMark: { at: 1_120, folded: 0, turns: ["root-1", "reply-1"], visible: true },
+  });
+  expect(judge(replace(caseOf("desktop", "issue-comment"), missing)).exitCode).toBe(1);
+});
+
+test("stored-report comparison preserves every gate, attempt time and original failure", () => {
+  const base = judge(caseOf("desktop", "issue-comment"));
+  expect(compareJudgements(base, judge(caseOf("desktop", "issue-comment")))).toEqual([]);
+  expect(
+    compareJudgements(base, {
+      ...base,
+      presses: base.presses.map((press, index) => (index === 0 ? { ...press, ms: 121 } : press)),
+    })
+  ).toEqual(["presses"]);
+  expect(
+    compareJudgements(base, {
+      ...base,
+      failures: [
+        {
+          detail: "An original unexplained failure",
+          gate: "native",
+          kind: "issue-comment",
+          layout: "desktop",
+          sequence: "first",
+        },
+      ],
+    })
+  ).toEqual(["failures"]);
+});
+
+test("an open question's card does not need a selected conversation read", () => {
+  const entry = open("desktop", "retired-decision", "first", 0, native(120), {
+    atMark: { at: 1_120, folded: 0, thread: drawnThread(0, {}, []), turns: [], visible: true },
+    kind: "open-ask",
+  });
+  expect(judge([entry]).presses[0]?.native).toBe("ready");
 });

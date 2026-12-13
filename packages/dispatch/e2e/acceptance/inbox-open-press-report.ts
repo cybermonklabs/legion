@@ -15,9 +15,9 @@
  *   session, the page's context, with the SDK's `web_build`). A copy the receiver never took
  *   fails, and so does a completed open the page made no mark for.
  * - `native`: a measured mark is Chromium's element paint of the whole result: at the mark the
- *   result was visible and held every turn of its thread, drawn or behind its fold. An answered
- *   ask's thread is held, at the mark, to the context's own read of the ask, the reply IDs the
- *   seed read, and the base's fold for the reader's row of it as the driver last read that row
+ *   result was visible and held every turn of its thread, drawn or behind its fold. A staged
+ *   thread is held, at the mark, to its own complete GET, the seed's IDs, and the base's fold for
+ *   the reader's row as the driver last read it
  *   before the press (`expectedThread`, `threadViewProblems`): each reply drawn carries the read's
  *   ID and words at its place, the fold is the base's, every reply not drawn has a stand-in that
  *   is out of view and stands below the view, and no body in view waits on its Markdown or is
@@ -108,8 +108,7 @@ export interface PressJudgement {
   readonly ms: number | null;
   readonly boundClass: BoundClass | null;
   readonly native: Readiness | null;
-  /** An answered ask's native mark alone: where its thread at the mark departs from the read the
-   *  base draws it from, and how many replies the read held, the page drew and its fold held. */
+  /** Null counts mean evidence was absent, not that zero turns or pending bodies were observed. */
   readonly completeness: readonly string[];
   readonly thread: {
     readonly read: number;
@@ -279,36 +278,54 @@ function readinessOf(
     atMark?.visible === true &&
     completeness.length === 0 &&
     (thread === undefined ||
+      atMark.thread != null ||
       (atMark.turns.every((turn) => thread.includes(turn)) &&
         atMark.turns.length + atMark.folded === thread.length));
   return complete ? "ready" : "mark before the complete result";
 }
 
-/** An answered ask's thread at its native mark, held to the thread its read gives
- *  (`expectedThread`), with how many replies the read held, the page drew and its fold held. */
-function askThreadAtMark(
+/** Old base captures have strict turn/fold evidence but no thread view. Only their all-drawn
+ *  result can use it; an omitted turn or any observed stand-in requires read-based evidence. */
+function threadAtMark(
   press: PressRecord,
-  askThreads: RunInput["seed"]["askThreads"]
+  seed: RunInput["seed"]
 ): Pick<PressJudgement, "completeness" | "thread"> {
+  const members = seed.members[press.row.row];
+  const view = press.atMark?.thread;
+  if (
+    press.kind !== "answered-ask" &&
+    !COMMENT_KINDS[press.kind] &&
+    press.kind !== "issue-message" &&
+    press.kind !== "agent"
+  )
+    return { completeness: [], thread: null };
+  if (
+    press.kind !== "answered-ask" &&
+    members !== undefined &&
+    view == null &&
+    (press.atMark?.standIns === undefined || press.atMark.standIns === 0) &&
+    press.atMark?.turns.every((turn) => members.includes(turn)) &&
+    press.atMark.turns.length + press.atMark.folded === members.length
+  ) {
+    return { completeness: [], thread: null };
+  }
   const { expected, problems } = expectedThread(
     press.askRead,
     press.threadRow,
-    askThreads?.[press.row.row]
+    press.kind === "answered-ask" ? seed.askThreads?.[press.row.row] : members
   );
-  const view = press.atMark?.thread;
   const thread =
-    view === undefined || view === null
+    view == null || press.askRead == null
       ? null
       : {
           drawn: view.drawn,
           folded: view.folds[0]?.count ?? 0,
-          read: press.askRead?.replies.length ?? 0,
+          read: press.askRead.replies.length + (press.askRead.root === undefined ? 0 : 1),
         };
-  if (expected === undefined) return { completeness: problems, thread };
-  if (view === undefined || view === null) {
-    return { completeness: ["no thread view at the mark"], thread };
-  }
-  return { completeness: threadViewProblems(expected, view), thread };
+  const completeness = [...problems];
+  if (view == null) completeness.push("no thread view at the mark");
+  else if (expected !== undefined) completeness.push(...threadViewProblems(expected, view));
+  return { completeness, thread };
 }
 
 function membershipOf(
@@ -343,9 +360,7 @@ function judgePress(
   const boundClass = boundRun ? boundClassOf(press) : null;
   const driverError = press.landed !== press.row.row;
   const { completeness, thread } =
-    press.kind === "answered-ask" && markClass === "native"
-      ? askThreadAtMark(press, seed.askThreads)
-      : { completeness: [], thread: null };
+    markClass === "native" ? threadAtMark(press, seed) : { completeness: [], thread: null };
   return {
     boundClass,
     completeness,
@@ -1352,11 +1367,46 @@ function renderReport(
   ].join("\n");
 }
 
+export function compareJudgements(before: Judgement, after: Judgement): string[] {
+  return (["verdict", "exitCode", "failures", "coverage", "sequences", "presses"] as const).filter(
+    (key) =>
+      JSON.stringify(before[key], (_key, value) =>
+        value === Number.POSITIVE_INFINITY ? "over the bound" : value
+      ) !==
+      JSON.stringify(after[key], (_key, value) =>
+        value === Number.POSITIVE_INFINITY ? "over the bound" : value
+      )
+  );
+}
+
 if (import.meta.main) {
-  const [out, dist] = process.argv.slice(2);
-  if (out === undefined) throw new Error("usage: inbox-open-press-report.ts <out> [<dist>]");
+  const args = process.argv.slice(2);
+  const compare = args[0] === "--compare-stored";
+  const [out, dist] = compare ? args.slice(1) : args;
+  if (out === undefined)
+    throw new Error("usage: inbox-open-press-report.ts [--compare-stored] <out> [<dist>]");
   const stored = readRun(out);
   const judgement = judgeRun(stored);
+  if (compare) {
+    const before = readJson<Judgement>(join(out, "report.json"));
+    const changed = compareJudgements(before, judgement);
+    console.log(
+      JSON.stringify(
+        {
+          changed,
+          head: stored.head,
+          run: stored.run,
+          source: out,
+          final: judgement,
+          original: before,
+          unchanged: changed.length === 0,
+        },
+        (_key, value) => (value === Number.POSITIVE_INFINITY ? "over the bound" : value),
+        1
+      )
+    );
+    process.exit(changed.length === 0 ? 0 : 1);
+  }
   const access = accessLines(out);
   const used = new Set<AccessLine>();
   const lines = new Map(stored.presses.map((press) => [press, pressLines(press, access, used)]));

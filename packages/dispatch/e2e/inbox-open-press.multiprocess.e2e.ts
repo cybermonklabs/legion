@@ -59,7 +59,6 @@ import type {
 import { baseUrl, createArtifactComment, createComment, createMessage, getAsk } from "./api";
 import {
   type AskThreadSeen,
-  askThreadOf,
   BOUND_MS,
   type BoundEvidence,
   DRAWN_THREAD_SCRIPT,
@@ -80,6 +79,7 @@ import {
   type Sequence,
   type ThreadRowSeen,
   type ThreadView,
+  threadReadsOf,
   threadRowOf,
 } from "./inbox-open-press-record";
 import {
@@ -264,11 +264,15 @@ function instrument(measureJson: boolean): void {
       visible: results.some(visible),
     };
     if (!thread) return snapshot;
+    const standIns = results.reduce(
+      (sum, result) => sum + result.querySelectorAll("[data-inbox-open-later]").length,
+      0
+    );
     for (const result of results) {
       const drawn = window.__drawnThread(result, true);
-      if (drawn !== null) return { ...snapshot, thread: drawn };
+      if (drawn !== null) return { ...snapshot, standIns, thread: drawn };
     }
-    return { ...snapshot, thread: null };
+    return { ...snapshot, standIns, thread: null };
   };
   // The RUM SDK sets `window.DD_RUM` once it loads (`defineGlobal`); its `addAction` is the call
   // every mark of the page makes (`rumMark`, `lib/rum.ts`), on that same object.
@@ -446,17 +450,12 @@ interface Session {
     inputs: number;
   };
   rum: string | null;
-  /** The latest read of each ask the context made, by the ask's ID. */
-  readonly asks: Map<string, AskThreadSeen>;
-  /** Each read of the reader's row of each answered ask the context made, by the ask's ID, with
-   *  when its answer came (epoch milliseconds), on the clock `clickedAt` reads. */
+  readonly threads: Map<string, { readonly at: number; readonly read: AskThreadSeen }[]>;
   readonly rows: Map<string, { readonly at: number; readonly row: ThreadRowSeen }[]>;
 }
 
 /** The prefix of an answered ask's Inbox row id, before the ask's own ID. */
 const REPLY_ROW = replyRowId("");
-/** An ask's own read, `GET /api/v1/asks/{id}`. */
-const ASK_READ = /^\/api\/v1\/asks\/([^/]+)$/;
 
 async function openSession(
   browser: Browser,
@@ -470,7 +469,6 @@ async function openSession(
   await context.addInitScript(instrument, mode === "profile");
   const page = await context.newPage();
   const session: Session = {
-    asks: new Map(),
     context,
     from: { inputs: 0, longTasks: 0, marks: 0, resources: 0, responses: 0 },
     layout,
@@ -478,12 +476,15 @@ async function openSession(
     pending: [],
     responses: [],
     rows: new Map(
-      seed.rows["answered-ask"].map((row): [string, { at: number; row: ThreadRowSeen }[]] => [
-        row.row.slice(REPLY_ROW.length),
-        [],
-      ])
+      Object.values(seed.rows)
+        .flat()
+        .map((row): [string, { at: number; row: ThreadRowSeen }[]] => [
+          row.row.replace(/^(?:reply|agent):/, ""),
+          [],
+        ])
     ),
     rum: null,
+    threads: new Map(),
     userAgent,
   };
   page.on("response", (response: PlaywrightResponse) => {
@@ -499,23 +500,24 @@ async function openSession(
     session.responses.push(entry);
     if (request.method() !== "GET" || !response.ok()) return;
     const path = new URL(url).pathname;
-    if (COMMENT_READ.test(path)) {
+    const commentRead = COMMENT_READ.test(path);
+    if (
+      commentRead ||
+      /^\/api\/v1\/(?:asks\/[^/]+|issues\/[^/]+\/messages\/[^/]+|agents\/[^/]+\/messages)$/.test(
+        path
+      )
+    ) {
       session.pending.push(
         response.json().then(
           (body: unknown) => {
-            entry.commentIds = commentIdsOf(body);
-          },
-          () => undefined
-        )
-      );
-    }
-    const ask = ASK_READ.exec(path)?.[1];
-    if (ask !== undefined) {
-      session.pending.push(
-        response.json().then(
-          (body: unknown) => {
-            const thread = askThreadOf(body);
-            if (thread !== null) session.asks.set(ask, thread);
+            if (commentRead) entry.commentIds = commentIdsOf(body);
+            const timing = request.timing();
+            const at = timing.startTime + timing.responseEnd;
+            for (const { id, read } of threadReadsOf(url, body)) {
+              const reads = session.threads.get(id) ?? [];
+              reads.push({ at, read });
+              session.threads.set(id, reads);
+            }
           },
           () => undefined
         )
@@ -699,7 +701,15 @@ async function press(
     .catch(() => null);
   const state = await page.evaluate(() => {
     const { inputs, longTasks, marks, resources, jsonReads } = window.__press;
-    return { inputs, jsonReads, longTasks, marks, now: performance.now(), resources };
+    return {
+      inputs,
+      jsonReads,
+      longTasks,
+      marks,
+      now: performance.now(),
+      resources,
+      timeOrigin: performance.timeOrigin,
+    };
   });
   const mark = found === null ? undefined : state.marks[found.index];
   const overBound = mark === undefined || typeof mark.context.over_bound_ms === "number";
@@ -796,15 +806,16 @@ async function press(
       .at(-1)?.t ??
     null;
   const fresh = state.resources.slice(session.from.resources);
-  const ask = where.kind === "answered-ask" ? row.row.slice(REPLY_ROW.length) : undefined;
+  const threadId = row.row.replace(/^(?:reply|agent):/, "");
+  const readAt = mark === undefined ? Number.POSITIVE_INFINITY : state.timeOrigin + mark.at;
   const record: PressRecord = {
-    ...(ask === undefined
-      ? {}
-      : {
-          askRead: session.asks.get(ask) ?? null,
-          threadRow:
-            (session.rows.get(ask) ?? []).filter((read) => read.at < clickedAt).at(-1)?.row ?? null,
-        }),
+    askRead:
+      session.threads
+        .get(threadId)
+        ?.filter((read) => read.at <= readAt)
+        .at(-1)?.read ?? null,
+    threadRow:
+      (session.rows.get(threadId) ?? []).filter((read) => read.at < clickedAt).at(-1)?.row ?? null,
     ...where,
     atBound,
     atMark: mark?.atMark ?? null,
