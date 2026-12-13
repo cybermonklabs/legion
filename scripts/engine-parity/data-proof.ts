@@ -9,13 +9,14 @@ export const DATA_DISPATCH_CLASS = "data-dispatch-literal";
  *  case), both as the mark, both as HTML, or another reading. */
 export type DataProof = "pmdocHtmlEngineMark" | "bothMark" | "bothHtml" | "other";
 
-export const PROOF_KINDS = ["authored", "flagged", "approved", "comment"] as const;
+export const PROOF_KINDS = ["authored", "flagged", "approved", "comment", "suggestion"] as const;
 export type TagKind = (typeof PROOF_KINDS)[number] | "ask" | "dispatch-unknown";
 const MARKS: Record<string, TagKind> = {
   proofAuthored: "authored",
   proofFlagged: "flagged",
   proofApproved: "approved",
   proofComment: "comment",
+  proofSuggestion: "suggestion",
   dispatchAsk: "ask",
 };
 const PROOF_VALUES: Record<string, TagKind> = {
@@ -23,9 +24,11 @@ const PROOF_VALUES: Record<string, TagKind> = {
   flagged: "flagged",
   approved: "approved",
   comment: "comment",
+  suggestion: "suggestion",
 };
 const OPENING = /^<span\b[^>]*\bdata-(proof|dispatch)\s*=\s*["']?([A-Za-z-]*)/i;
 const WRITTEN = /<span\b[^>]*>/gi;
+const CLOSING = /^<\/span\s*>$/i;
 
 function tagKind(value: string): TagKind | undefined {
   const [, attribute, name] = OPENING.exec(value.trim()) ?? [];
@@ -39,30 +42,50 @@ function tagKind(value: string): TagKind | undefined {
 interface Kinds {
   html: Set<TagKind>;
   mark: Set<TagKind>;
+  /** Kinds an HTML opening of which has a `</span>` after it among its siblings. */
+  closed: Set<TagKind>;
+  /** Kinds an HTML opening of which has none: a span whose end the reader never meets, such as an
+   *  opening tag alone on its line before another block. */
+  unclosed: Set<TagKind>;
 }
 
-/** The kinds `tree` holds as inline HTML opening a tag and as the engine's mark. */
+/** The kinds `tree` holds as inline HTML opening a tag, as the engine's mark, and, for the HTML,
+ *  whether a closing tag follows the opening among its siblings. */
 function kindsOf(tree: JSONNode | undefined): Kinds {
-  const html = new Set<TagKind>();
-  const mark = new Set<TagKind>();
+  const kinds: Kinds = { html: new Set(), mark: new Set(), closed: new Set(), unclosed: new Set() };
   const walk = (node: JSONNode) => {
-    if (node.type === "html" && typeof node.attrs?.value === "string") {
-      const kind = tagKind(node.attrs.value);
-      if (kind) html.add(kind);
-    }
     for (const each of node.marks ?? []) {
       const kind = MARKS[each.type];
-      if (kind) mark.add(kind);
+      if (kind) kinds.mark.add(kind);
     }
-    for (const child of node.content ?? []) walk(child);
+    const children = node.content ?? [];
+    children.forEach((child, index) => {
+      if (child.type === "html" && typeof child.attrs?.value === "string") {
+        const kind = tagKind(child.attrs.value);
+        if (kind) {
+          kinds.html.add(kind);
+          const closes = children
+            .slice(index + 1)
+            .some(
+              (later) => later.type === "html" && CLOSING.test(String(later.attrs?.value).trim())
+            );
+          (closes ? kinds.closed : kinds.unclosed).add(kind);
+        }
+      }
+      walk(child);
+    });
   };
   if (tree) walk(tree);
-  return { html, mark };
+  return kinds;
 }
 
 export interface DataProofResult {
   reading: DataProof;
   kinds: TagKind[];
+  /** Whether main's tree holds an opening of the family with no closing tag after it, and one
+   *  with a closing tag; absent where main holds no HTML opening of the family. */
+  unclosed?: boolean;
+  closed?: boolean;
   /** Whether the head's writing of the text still spells a tag; undefined where it wrote none. */
   headKeepsTag?: boolean;
 }
@@ -90,9 +113,12 @@ function familyOf(
         : pmdocHtml.size > 0 && engineHtml.size > 0
           ? "bothHtml"
           : "other";
+  const unclosed = [...pmdoc.unclosed].some((kind) => family.includes(kind));
+  const closed = [...pmdoc.closed].some((kind) => family.includes(kind));
   return {
     reading,
     kinds,
+    ...(pmdocHtml.size > 0 ? { unclosed, closed } : {}),
     ...(headWriting === undefined
       ? {}
       : {

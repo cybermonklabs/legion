@@ -222,6 +222,7 @@ function textRecord(input: Input, markdown: string): Record<string, unknown> {
   const facts: Record<string, unknown> = {
     tasks:
       "doc" in parsed ? { value: tasksOf(parsed.doc) } : { unsupported: "the strict read refuses" },
+    display_exact: { value: "doc" in parsed },
     source_starts:
       "doc" in parsed && parsed.blocks
         ? {

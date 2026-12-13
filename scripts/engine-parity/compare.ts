@@ -40,6 +40,7 @@ import {
   closedRefusal,
   vocabularyOf,
 } from "./closed.ts";
+import { closingTagListItem } from "./closing-tag-item.ts";
 import { Counts, type Kind, type RecordResult } from "./counts.ts";
 import { tagClasses } from "./data-proof.ts";
 import { createParityEngine, type JSONNode, readBlockSchema } from "./engine.ts";
@@ -942,6 +943,7 @@ function treeClasses(
     tableRowLine: tableRowLine(markdown, pmdocTree, engineTree),
     ...tagClasses(pmdocTree, engineTree, headWriting),
     feffUnderscore: feffUnderscore(markdown, pmdocTree, engineTree),
+    closingTagItem: closingTagListItem(pmdocTree, engineTree),
   };
 }
 
