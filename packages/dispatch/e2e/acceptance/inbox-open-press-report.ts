@@ -1042,7 +1042,16 @@ function headLines({ head, run, seed }: StoredRun): string[] {
   return [
     `- Commit \`${head.commit}\`; runner class ${head.runnerClass ?? "not recorded"}, ${head.gvisor ? "under gVisor" : "not under gVisor"}, ${head.cpus} CPUs; image ${head.image === null ? "not recorded" : `\`${head.image}\``}.`,
     `- Chromium ${run.chromium}; Element Timing ${run.elementTiming ? "supported" : "not supported"}; viewports ${viewports}.`,
-    `- Seed ${seed.size}: the issue's comment list ${seed.commentListBytes} bytes (${seed.comments} filler comments); the project document's comment list ${seed.documentCommentListBytes} bytes; the issue's message list ${seed.messageListBytes} bytes (${seed.messages} messages); alice's agent messages ${seed.agentListBytes} bytes (${seed.agentConversations} conversations, ${seed.agentMessages} messages).`,
+    `- Seed ${seed.size}; each list as grown, against its target (wire: gzip with display trees; decoded; plain: neither):`,
+    ...Object.entries(seed.lists).map(
+      ([name, { size, target }]) =>
+        `  - ${name}: ${(Object.keys(size) as (keyof typeof size)[])
+          .map(
+            (unit) =>
+              `${unit} ${size[unit]}${target[unit] === undefined ? "" : ` (at least ${target[unit]})`}`
+          )
+          .join(", ")}`
+    ),
     `- Mode ${run.mode}; samples ${run.samples}; server processes ${run.processes}; Playwright workers ${run.workers}; from ${run.startedAt} to ${run.endedAt}.`,
   ];
 }

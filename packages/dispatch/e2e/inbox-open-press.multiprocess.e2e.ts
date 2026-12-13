@@ -724,9 +724,7 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
   const marks: ReaderMarks = await readerMarks();
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "seed.json"), JSON.stringify(seed, null, 1));
-  console.log(
-    `inbox-open-press seed (${seedSize}): the comment list ${seed.commentListBytes} bytes, the document's ${seed.documentCommentListBytes} bytes, the messages ${seed.messageListBytes} bytes, the agent conversations ${seed.agentListBytes} bytes`
-  );
+  console.log(`inbox-open-press seed (${seedSize}): ${JSON.stringify(seed.lists)}`);
   const probe = await browser.newPage();
   const elementTiming = await probe.evaluate(() =>
     PerformanceObserver.supportedEntryTypes.includes("element")

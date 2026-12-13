@@ -1,14 +1,18 @@
 /*
  * The rows `inbox-open-press.multiprocess.e2e.ts` presses: one Inbox for alice that holds a row of
- * each kind the Inbox opens, on owners as large as the largest that production answered for an
- * Inbox open.
+ * each kind the Inbox opens, on owners as large as the largest that production holds.
  *
- * The seed writes the issue's comments, and the project document's, through the API, a hundred at
- * a time, until each list the web app reads (with display trees) is as large as `SHAPES` names,
- * and the issue's messages and the session's conversations with alice the same way. The issue's
- * spec, the project document and a decision document are long documents of generated sections,
- * since an anchored thread and a decision block open inside their document; the second thread of
- * each document is anchored near its end.
+ * Each list a press reads grows, through the API, until it is at least as large as production's
+ * largest in each unit `SHAPES` names (`ListSize`): its bytes on the wire as the browser reads it,
+ * the same body decoded, the body read with neither display trees nor gzip, and the comments or
+ * messages and threads it holds. The issue's comment list and the project document's, the issue's
+ * message list, alice's read of her conversations with the session, and the thread of one
+ * answered ask grow so; one comment thread and one conversation of alice's are as long as
+ * production's longest. Every comment and message carries made-up words (`prose`), so that a list
+ * compresses on the wire about as people's text does, and its size on the wire follows its size
+ * decoded. The issue's spec, the project document and a decision document are long documents of
+ * generated sections, since an anchored thread and a decision block open inside their document;
+ * the second thread of each document is anchored near its end.
  *
  * The kinds, each with two rows so that a context can press a second row of the same owner:
  * - `issue-comment`: a comment thread on the issue's Conversation;
@@ -16,7 +20,7 @@
  * - `document-comment`: a comment thread anchored to text of a project document;
  * - `unanchored-document-comment`: a comment thread on a project document with no anchor, which
  *   the pane draws once it has resolved the document (`ThreadBody.tsx`);
- * - `answered-ask`: the thread of an ask alice answered, with the session's reply;
+ * - `answered-ask`: the thread of an ask alice answered, with the session's replies;
  * - `issue-message`: an issue message conversation alice started;
  * - `agent`: a one-off message alice sent the session, with its replies;
  * - `open-ask`: an open question asked of alice, in no document;
@@ -32,6 +36,8 @@
  * project.
  */
 
+import { request } from "node:http";
+import { gunzipSync } from "node:zlib";
 import type { BrowserContext } from "@playwright/test";
 
 import { setLiveSessions } from "./agents";
@@ -72,58 +78,74 @@ import { signIn } from "./users";
 
 const PROJECT = "PRESS";
 
-/** The bytes of production's largest comment list read for an Inbox open. */
-export const LARGEST_COMMENT_LIST_BYTES = 1_358_780;
+/** A list as one read answers it: `wire`, its body as it goes on the wire to the browser, gzip
+ *  with display trees (`Dispatch-Trees: 1`), the bytes production's request log counts for a
+ *  browser read; `decoded`, that body decompressed, the bytes the page parses; `plain`, the body
+ *  read with neither display trees nor gzip, the bytes the request log counted for a browser read
+ *  before display trees and counts for a client that takes neither; `items`, the comments or
+ *  messages it holds; and `roots`, the threads it holds. */
+export interface ListSize {
+  readonly wire: number;
+  readonly decoded: number;
+  readonly plain: number;
+  readonly items: number;
+  readonly roots: number;
+}
 
-/** What each size writes: the sections of each generated document (a heading, a paragraph and a
- *  three-item list each); the bytes each comment list grows to; the messages and bytes the
- *  issue's message list grows to, with filler threads of a session's root and a reply; and the
- *  session's earlier conversations with alice (each taken as a live turn, so none is a row), with
- *  the messages and bytes alice's read of the session's conversations grows to. Every byte count
- *  is of the body the web app reads, with display trees, after its transfer encoding. The
- *  production figures are the largest of production's own reads that the deployment's request log
- *  holds, by count and by bytes; the earlier conversations are more than the 50 that the
- *  conversations read keeps whatever their read state (`listAgentMessages`), so that one of
- *  alice's two threads is older than all of them and the read holds it only while it is unread. */
-const SHAPES: Readonly<
-  Record<
-    SeedSize,
-    {
-      readonly sections: number;
-      readonly commentListBytes: number;
-      readonly messageList: { readonly messages: number; readonly bytes: number };
-      readonly agents: {
-        readonly conversations: number;
-        readonly messages: number;
-        readonly bytes: number;
-      };
-    }
-  >
-> = {
+/** What one list grows to: in each unit it names, at least production's largest. */
+export type ListTarget = Partial<ListSize>;
+
+interface Shape {
+  /** The sections of each generated document: a heading, a paragraph and a three-item list. */
+  readonly sections: number;
+  /** The issue's comment list. */
+  readonly issueComments: ListTarget;
+  /** The project document's comment list: at least the Verification's size of a pressed list on
+   *  the wire, which is above every document list production's request log holds. */
+  readonly documentComments: ListTarget;
+  readonly messages: ListTarget;
+  /** Alice's read of her conversations with the session. */
+  readonly agents: ListTarget;
+  /** The session's earlier conversations with alice, each taken as a live turn, so none is a
+   *  row: more than the 50 that alice's read of them keeps whatever their read state
+   *  (`listAgentMessages`), so that one of her two threads is older than all of them and the read
+   *  holds it only while it is unread. */
+  readonly earlierConversations: number;
+  /** The second answered ask's thread, as `GET /api/v1/asks/{id}` answers it. */
+  readonly ask: ListTarget;
+  /** The session's replies in the second issue comment thread, and in alice's older
+   *  conversation with the session: production's longest of each. */
+  readonly longThread: number;
+  readonly longConversation: number;
+}
+
+const SHAPES: Readonly<Record<SeedSize, Shape>> = {
   production: {
-    agents: { bytes: 1_900_000, conversations: 55, messages: 385 },
-    commentListBytes: LARGEST_COMMENT_LIST_BYTES,
-    messageList: { bytes: 3_189_897, messages: 1_022 },
+    agents: { items: 385, plain: 329_033, roots: 47, wire: 291_381 },
+    ask: { decoded: 1_626_528, items: 335, wire: 284_686 },
+    documentComments: { wire: 1_358_780 },
+    earlierConversations: 55,
+    issueComments: { decoded: 46_619_145, items: 2_593, roots: 902, wire: 9_233_450 },
+    longConversation: 91,
+    longThread: 84,
+    messages: { decoded: 3_189_897, items: 1_022, plain: 1_473_161, wire: 633_116 },
     sections: 120,
   },
   small: {
-    agents: { bytes: 0, conversations: 2, messages: 0 },
-    commentListBytes: 0,
-    messageList: { bytes: 0, messages: 0 },
+    agents: {},
+    ask: {},
+    documentComments: {},
+    earlierConversations: 2,
+    issueComments: {},
+    longConversation: 2,
+    longThread: 1,
+    messages: {},
     sections: 12,
   },
 };
 
-/** Filler comments are written in batches of this many before the list is measured again. */
-const COMMENT_BATCH = 100;
-/** No seed writes more than this many filler comments. */
-const COMMENT_CAP = 3_000;
-/** Filler message threads are written in batches of this many before the list is measured again,
- *  and no seed writes more than the cap. */
-const MESSAGE_BATCH = 50;
-const MESSAGE_CAP = 2_000;
-/** No seed adds more rounds of follow-up replies to the session's earlier conversations. */
-const AGENT_REPLY_ROUNDS = 40;
+/** No list takes more rounds of filler than this to reach its target. */
+const ROUNDS = 60;
 
 export const PRESS_KINDS = [
   "issue-comment",
@@ -169,17 +191,13 @@ export interface PressSeed {
   /** For each row whose result is a thread (the decoy's included): the ID of every comment or
    *  message the thread holds, its root first, each as its result's `data-inbox-thread-turn`. */
   readonly members: Readonly<Record<string, readonly string[]>>;
-  /** Bytes of `GET /api/v1/issues/{key}/comments` with display trees, as the web app reads it. */
-  readonly commentListBytes: number;
-  readonly comments: number;
-  readonly documentCommentListBytes: number;
-  /** Bytes and messages of `GET /api/v1/issues/{key}/messages`, as the web app reads it. */
-  readonly messageListBytes: number;
-  readonly messages: number;
-  /** Bytes, conversations and messages of alice's `GET /api/v1/agents/{session}/messages`. */
-  readonly agentListBytes: number;
-  readonly agentConversations: number;
-  readonly agentMessages: number;
+  /** Each list the seed grew, as it measured it once grown, beside what it grew it to. */
+  readonly lists: Readonly<
+    Record<
+      "issueComments" | "documentComments" | "messages" | "agents" | "ask",
+      { readonly size: ListSize; readonly target: ListTarget }
+    >
+  >;
 }
 
 const SENTENCES = [
@@ -197,6 +215,29 @@ function nth<T>(list: readonly T[], index: number): T {
   const entry = list[index % list.length];
   if (entry === undefined) throw new Error("an empty list has no entry");
   return entry;
+}
+
+/** 4,096 made-up words of two or three syllables. */
+const WORDS = Array.from({ length: 4_096 }, (_, index) => {
+  const syllables = ["ba", "de", "ki", "lo", "mu", "na", "pe", "ri", "so", "tu", "va", "ze"];
+  const word = [index % 12, Math.floor(index / 12) % 12, Math.floor(index / 144) % 12]
+    .slice(0, index % 3 === 0 ? 2 : 3)
+    .map((at) => nth(syllables, at))
+    .join("");
+  return `${word}${Math.floor(index / 1_728) || ""}`;
+});
+
+/** `count` made-up words drawn from `WORDS` by a generator seeded with `seed`, so every run writes
+ *  the same text: text that compresses about as people's text does, where a few repeated sentences
+ *  compress many times further. */
+function prose(seed: number, count: number): string {
+  let state = (seed * 2_654_435_761) >>> 0 || 1;
+  const words: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    words.push(nth(WORDS, state >>> 20));
+  }
+  return words.join(" ");
 }
 
 /** The sentence a comment anchors to in section `section` of the document tagged `tag`. */
@@ -228,38 +269,133 @@ function longDocument(
   return `${blocks.join("\n\n")}\n`;
 }
 
-/** A comment body of about 1,000 characters: a paragraph, a list and a closing paragraph. */
-function commentBody(number: number): string {
-  const opening = `Note ${number}: ${nth(SENTENCES, number)} ${nth(SENTENCES, number + 1)} ${nth(SENTENCES, number + 2)}`;
+/** A comment or message body: an opening sentence, `paragraphs` paragraphs of about 1,100
+ *  characters of made-up words, a list and a closing sentence. */
+function commentBody(number: number, paragraphs = 2): string {
+  const opening = `Note ${number}: ${nth(SENTENCES, number)}`;
   const list = [
     `- \`go test ./internal/dispatch/api\` passes, with ${(number % 7) + 2} warnings.`,
     `- The page answers in ${100 + (number % 9) * 25} ms on the pod.`,
     `- The [run log](https://example.com/runs/${number}) names no new failure.`,
   ].join("\n");
-  const closing = `${nth(SENTENCES, number + 4)} ${nth(SENTENCES, number + 5)} ${nth(SENTENCES, number + 6)}`;
-  return `${opening}\n\n${list}\n\n${closing}\n`;
+  const text = Array.from({ length: paragraphs }, (_, at) => prose(number * 8 + at, 160));
+  return `${opening}\n\n${text.join("\n\n")}\n\n${list}\n\n${nth(SENTENCES, number + 4)}\n`;
 }
 
-/** One GET as alice with display trees, as the web app reads it: its bytes and its body. */
-async function answered(
+/** One GET of `path` as the cookie's person, with `headers`: its status, its body's bytes as they
+ *  came, and their encoding. */
+function get(
+  url: URL,
+  headers: Record<string, string>
+): Promise<{ status: number; bytes: Buffer; encoding: string | undefined }> {
+  const { promise, resolve, reject } = Promise.withResolvers<{
+    status: number;
+    bytes: Buffer;
+    encoding: string | undefined;
+  }>();
+  request(url, { headers }, (response) => {
+    const chunks: Buffer[] = [];
+    response.on("data", (chunk: Buffer) => chunks.push(chunk));
+    response.on("error", reject);
+    response.on("end", () =>
+      resolve({
+        bytes: Buffer.concat(chunks),
+        encoding: response.headers["content-encoding"],
+        status: response.statusCode ?? 0,
+      })
+    );
+  })
+    .on("error", reject)
+    .end();
+  return promise;
+}
+
+/** How a list counts what it holds. */
+type Counted = (body: unknown) => { items: number; roots: number };
+
+/** A flat comment list: each comment, and each that answers no comment and no ask. */
+const commentCount: Counted = (body) => {
+  const comments = body as { reply_to?: string | null; ask_id?: string | null }[];
+  return {
+    items: comments.length,
+    roots: comments.filter((comment) => !comment.reply_to && !comment.ask_id).length,
+  };
+};
+/** A message list, or alice's conversations: each root with its replies. */
+const threadCount: Counted = (body) => {
+  const threads = body as { replies?: unknown[] }[];
+  return {
+    items: threads.reduce((total, thread) => total + 1 + (thread.replies?.length ?? 0), 0),
+    roots: threads.length,
+  };
+};
+/** An ask's thread: its replies. */
+const askCount: Counted = (body) => ({
+  items: (body as { replies?: unknown[] }).replies?.length ?? 0,
+  roots: 1,
+});
+
+/** Reads `path` as the web app does and as a plain client does, and measures it (`ListSize`). */
+async function measure(
   path: string,
   cookie: string,
-  baseURL: string
-): Promise<{ bytes: number; body: unknown }> {
-  const response = await fetch(new URL(path, baseURL), {
-    headers: { Cookie: cookie, "Dispatch-Trees": "1" },
-  });
-  if (!response.ok) throw new Error(`GET ${path} answered ${response.status}`);
-  const bytes = await response.arrayBuffer();
-  return { body: JSON.parse(new TextDecoder().decode(bytes)), bytes: bytes.byteLength };
+  baseURL: string,
+  counted: Counted
+): Promise<{ size: ListSize; body: unknown }> {
+  const url = new URL(path, baseURL);
+  const [browser, plain] = await Promise.all([
+    get(url, { "Accept-Encoding": "gzip", Cookie: cookie, "Dispatch-Trees": "1" }),
+    get(url, { "Accept-Encoding": "identity", Cookie: cookie }),
+  ]);
+  if (browser.status !== 200 || plain.status !== 200) {
+    throw new Error(`GET ${path} answered ${browser.status} and ${plain.status}`);
+  }
+  const decoded = browser.encoding === "gzip" ? gunzipSync(browser.bytes) : browser.bytes;
+  const body: unknown = JSON.parse(decoded.toString("utf8"));
+  return {
+    body,
+    size: {
+      decoded: decoded.byteLength,
+      plain: plain.bytes.byteLength,
+      wire: browser.bytes.byteLength,
+      ...counted(body),
+    },
+  };
 }
 
-/** The messages of a message list or a conversations read: each root and each of its replies. */
-function messagesOf(body: unknown): number {
-  return (body as { replies?: unknown[] }[]).reduce(
-    (total, entry) => total + 1 + (entry.replies?.length ?? 0),
-    0
+/** The units in which `size` is under `target`. */
+function short(size: ListSize, target: ListTarget): string[] {
+  return (Object.keys(target) as (keyof ListSize)[]).filter(
+    (unit) => size[unit] < (target[unit] ?? 0)
   );
+}
+
+/** Writes `round` after round of filler until the list at `path` is at least `target` in each
+ *  unit it names, measuring it after each round (`prepare` runs before each measurement). */
+async function grow(
+  path: string,
+  cookie: string,
+  baseURL: string,
+  counted: Counted,
+  target: ListTarget,
+  round: (number: number) => Promise<unknown>,
+  prepare: (body: unknown) => Promise<unknown> = async () => undefined
+): Promise<{ size: ListSize; body: unknown }> {
+  const measured = async () => {
+    await prepare((await measure(path, cookie, baseURL, counted)).body);
+    return measure(path, cookie, baseURL, counted);
+  };
+  let list = await measured();
+  for (let number = 0; short(list.size, target).length > 0; number += 1) {
+    if (number >= ROUNDS) {
+      throw new Error(
+        `${number} rounds leave ${path} at ${JSON.stringify(list.size)}, under ${JSON.stringify(target)} in ${short(list.size, target).join(", ")}`
+      );
+    }
+    await round(number);
+    list = await measured();
+  }
+  return list;
 }
 
 /** Waits for alice's Inbox to list every row in `ids`: her questions from `GET /api/v1/inbox`, her
@@ -287,28 +423,28 @@ type CommentInput = {
   anchor?: { artifact: string; quote: string };
 };
 
-/** A comment thread alice wrote (her root, optionally anchored) with the session's reply: its two
- *  comment IDs, root first. */
+/** A comment thread alice wrote (her root, optionally anchored) with the session's `replies`, one
+ *  after another: every comment ID of it, root first. */
 async function aliceThread(
   write: (input: CommentInput, asAgent: boolean) => Promise<{ id: string }>,
   body: string,
-  reply: string,
+  replies: readonly string[],
   anchor?: { artifact: string; quote: string }
-): Promise<readonly [string, string]> {
+): Promise<string[]> {
   const root = await write({ body, ...(anchor === undefined ? {} : { anchor }) }, false);
-  const answer = await write({ body: reply, reply_to: root.id }, true);
-  return [root.id, answer.id];
+  const ids = [root.id];
+  for (const reply of replies) ids.push((await write({ body: reply, reply_to: root.id }, true)).id);
+  return ids;
 }
 
 /** The ID of every message of alice's conversation with the session that `root` starts, root
  *  first, as `GET /api/v1/agents/{session}/messages` answers it. */
 async function agentThreadMembers(root: string): Promise<string[]> {
   const conversations = (await listAgentMessages(THREAD_SESSION.session_id)) as unknown as {
-    message?: { id: string };
-    id?: string;
+    message: { id: string };
     replies?: { id: string }[];
   }[];
-  const found = conversations.find((entry) => (entry.message?.id ?? entry.id) === root);
+  const found = conversations.find((entry) => entry.message.id === root);
   if (found === undefined) throw new Error(`the session's conversations hold no root ${root}`);
   return [root, ...(found.replies ?? []).map((reply) => reply.id)];
 }
@@ -346,14 +482,17 @@ export async function seedInboxOpenPress(
   ];
 
   // Alice's own threads first, so the filler after them is newer, as a busy issue's is.
-  const issueThreads = await Promise.all(
-    [0, 1].map((index) =>
-      aliceThread(onIssue, commentBody(9_000 + index), `Reply ${index + 1} from the session.`)
-    )
-  );
+  const issueThreads = [
+    await aliceThread(onIssue, commentBody(9_000), ["Reply 1 from the session."]),
+    await aliceThread(
+      onIssue,
+      commentBody(9_001),
+      Array.from({ length: shape.longThread }, (_, index) => commentBody(60_000 + index))
+    ),
+  ];
   const specThreads = await Promise.all(
     anchoredSections(30).map((section) =>
-      aliceThread(onIssue, commentBody(9_100 + section), `Reply on part ${section + 1}.`, {
+      aliceThread(onIssue, commentBody(9_100 + section), [`Reply on part ${section + 1}.`], {
         artifact: "spec",
         quote: anchorText("spec", section),
       })
@@ -364,7 +503,18 @@ export async function seedInboxOpenPress(
       seedAskThread(key, `Which way does part ${index + 1} go?`, `Noted, part ${index + 1}.`)
     )
   );
-  const messageThreads: (readonly [string, string])[] = [];
+  const [, longAsk] = answeredAsks;
+  if (longAsk === undefined) throw new Error("the seed answered no second ask");
+  const ask = await grow(`/api/v1/asks/${longAsk}`, cookie, baseURL, askCount, shape.ask, (round) =>
+    tenAtATime(50, (index) =>
+      createComment(
+        key,
+        { ask_id: longAsk, body: commentBody(70_000 + round * 50 + index) },
+        asSession()
+      )
+    )
+  );
+  const messageThreads: string[][] = [];
   for (const index of [0, 1]) {
     const root = await createMessage(key, { body: commentBody(9_200 + index) });
     const reply = await createMessage(
@@ -374,39 +524,26 @@ export async function seedInboxOpenPress(
     );
     messageThreads.push([root.id, reply.id]);
   }
-  // The filler, until the list the web app reads holds as many messages and bytes as
-  // production's largest.
-  const messagePath = `/api/v1/issues/${encodeURIComponent(key)}/messages`;
-  let messageThreadsWritten = 0;
-  let messageList = await answered(messagePath, cookie, baseURL);
-  while (
-    messagesOf(messageList.body) < shape.messageList.messages ||
-    messageList.bytes < shape.messageList.bytes
-  ) {
-    if (messageThreadsWritten >= MESSAGE_CAP) {
-      throw new Error(
-        `${messageThreadsWritten} filler message threads answer ${messagesOf(messageList.body)} messages and ${messageList.bytes} bytes, under ${shape.messageList.messages} and ${shape.messageList.bytes}`
-      );
-    }
-    const start = messageThreadsWritten;
-    await tenAtATime(MESSAGE_BATCH, async (index) => {
-      const root = await createMessage(
-        key,
-        { body: commentBody(5_000 + start + index) },
-        asSession()
-      );
-      await createMessage(
-        key,
-        { body: commentBody(50_000 + start + index), in_reply_to: root.id },
-        asSession()
-      );
-    });
-    messageThreadsWritten += MESSAGE_BATCH;
-    messageList = await answered(messagePath, cookie, baseURL);
-  }
+  const messages = await grow(
+    `/api/v1/issues/${encodeURIComponent(key)}/messages`,
+    cookie,
+    baseURL,
+    threadCount,
+    shape.messages,
+    (round) =>
+      tenAtATime(100, async (index) => {
+        const number = round * 100 + index;
+        const root = await createMessage(key, { body: commentBody(5_000 + number) }, asSession());
+        await createMessage(
+          key,
+          { body: commentBody(50_000 + number), in_reply_to: root.id },
+          asSession()
+        );
+      })
+  );
   const openAsks = await Promise.all(
     [0, 1].map(async (index) => {
-      const ask = await createAsk(
+      const opened = await createAsk(
         key,
         {
           options: [{ label: "Ship" }, { label: "Hold" }],
@@ -414,37 +551,34 @@ export async function seedInboxOpenPress(
         },
         asSession()
       );
-      await createComment(key, { ask_id: ask.id, body: commentBody(9_300 + index) }, asSession());
-      return ask.id;
+      await createComment(
+        key,
+        { ask_id: opened.id, body: commentBody(9_300 + index) },
+        asSession()
+      );
+      return opened.id;
     })
   );
 
-  // The filler, until the list the web app reads is as large as production's largest.
-  const listPath = `/api/v1/issues/${encodeURIComponent(key)}/comments`;
-  let written = 0;
-  let commentListBytes = (await answered(listPath, cookie, baseURL)).bytes;
-  while (commentListBytes < shape.commentListBytes) {
-    if (written >= COMMENT_CAP) {
-      throw new Error(
-        `${written} filler comments answer ${commentListBytes} bytes, under ${shape.commentListBytes}`
-      );
-    }
-    const start = written;
-    await tenAtATime(COMMENT_BATCH, async (index) => {
-      const number = start + index;
-      // Two of every five are replies to the root written five before them.
-      const root = await createComment(key, { body: commentBody(number) }, asSession());
-      if (number % 5 < 2) {
-        await createComment(
-          key,
-          { body: commentBody(number + 10_000), reply_to: root.id },
-          asSession()
-        );
-      }
-    });
-    written += COMMENT_BATCH;
-    commentListBytes = (await answered(listPath, cookie, baseURL)).bytes;
-  }
+  // Two of every five filler roots take a reply. A filler comment is longer than a thread's, so
+  // that a list reaches production's largest in bytes near its count.
+  const commentRound =
+    (write: (input: CommentInput) => Promise<{ id: string }>, base: number) => (round: number) =>
+      tenAtATime(200, async (index) => {
+        const number = base + round * 200 + index;
+        const root = await write({ body: commentBody(number, 6) });
+        if (number % 5 < 2) {
+          await write({ body: commentBody(number + 500_000, 6), reply_to: root.id });
+        }
+      });
+  const issueComments = await grow(
+    `/api/v1/issues/${encodeURIComponent(key)}/comments`,
+    cookie,
+    baseURL,
+    commentCount,
+    shape.issueComments,
+    commentRound((input) => createComment(key, input, asSession()), 100_000)
+  );
 
   // A project document with anchored threads and threads on no anchor.
   const document = await createProjectDocument(PROJECT, {
@@ -457,7 +591,7 @@ export async function seedInboxOpenPress(
     createArtifactComment(documentId, input, asAgent ? asSession() : {});
   const documentThreads = await Promise.all(
     anchoredSections(40).map((section) =>
-      aliceThread(onDocument, commentBody(9_400 + section), `Runbook reply ${section + 1}.`, {
+      aliceThread(onDocument, commentBody(9_400 + section), [`Runbook reply ${section + 1}.`], {
         artifact: slug,
         quote: anchorText("runbook", section),
       })
@@ -465,89 +599,72 @@ export async function seedInboxOpenPress(
   );
   const unanchoredThreads = await Promise.all(
     [0, 1].map((index) =>
-      aliceThread(onDocument, commentBody(9_500 + index), `Runbook note reply ${index + 1}.`)
+      aliceThread(onDocument, commentBody(9_500 + index), [`Runbook note reply ${index + 1}.`])
     )
   );
-  // The document's filler, anchored across its sections, until its comment list is as large as
-  // the issue's.
-  const documentPath = `/api/v1/artifacts/${documentId}/comments`;
-  let documentWritten = 0;
-  let documentCommentListBytes = (await answered(documentPath, cookie, baseURL)).bytes;
-  while (documentCommentListBytes < shape.commentListBytes) {
-    if (documentWritten >= COMMENT_CAP) {
-      throw new Error(
-        `${documentWritten} document comments answer ${documentCommentListBytes} bytes, under ${shape.commentListBytes}`
-      );
-    }
-    const start = documentWritten;
-    await tenAtATime(COMMENT_BATCH, (index) =>
-      createArtifactComment(
+  // The document's filler, anchored across its sections.
+  let anchored = 0;
+  const documentComments = await grow(
+    `/api/v1/artifacts/${documentId}/comments`,
+    cookie,
+    baseURL,
+    commentCount,
+    shape.documentComments,
+    commentRound((input) => {
+      anchored += 1;
+      return createArtifactComment(
         documentId,
-        {
-          anchor: {
-            artifact: slug,
-            quote: anchorText("runbook", (start + index) % shape.sections),
-          },
-          body: commentBody(20_000 + start + index),
-        },
+        input.reply_to === undefined
+          ? {
+              ...input,
+              anchor: { artifact: slug, quote: anchorText("runbook", anchored % shape.sections) },
+            }
+          : input,
         asSession()
-      )
-    );
-    documentWritten += COMMENT_BATCH;
-    documentCommentListBytes = (await answered(documentPath, cookie, baseURL)).bytes;
-  }
+      );
+    }, 300_000)
+  );
 
-  // Alice's older thread with the session, then the session's earlier conversations, each moved
-  // after it and read by alice, until her read of them holds as many messages and bytes as
-  // production's largest, then her newer thread. Both of her threads stay unread.
-  const agentThread = (index: number) =>
+  // Alice's older conversation with the session, then the session's earlier conversations, each
+  // moved after it and read by alice, until her read of them is as large as production's largest,
+  // then her newer conversation. Both of hers stay unread.
+  const conversation = (index: number, replies: number) =>
     seedAgentThread({
       body: `Agent question ${index + 1}: ${nth(SENTENCES, index)}`,
-      replies: [commentBody(32_000 + index), commentBody(33_000 + index)],
+      replies: Array.from({ length: replies }, (_, reply) =>
+        commentBody(32_000 + index * 1_000 + reply)
+      ),
     });
-  const olderAgentThread = await agentThread(1);
-  const earlier = await tenAtATime(shape.agents.conversations, (index) =>
+  const olderConversation = await conversation(1, shape.longConversation);
+  const earlier = await tenAtATime(shape.earlierConversations, (index) =>
     seedAcceptedSend({ body: commentBody(30_000 + index), reply: commentBody(31_000 + index) })
   );
   const earlierRoots = new Set(earlier);
-  const agentPath = `/api/v1/agents/${encodeURIComponent(THREAD_SESSION.session_id)}/messages`;
-  const readEarlier = async () => {
-    const unread = (
-      (await answered(agentPath, cookie, baseURL)).body as {
-        message: { id: string };
-        replies?: { id: string }[];
-      }[]
-    )
-      .filter((conversation) => earlierRoots.has(conversation.message.id))
-      .flatMap((conversation) => (conversation.replies ?? []).map((reply) => reply.id));
-    if (unread.length > 0) {
-      await putAgentState(THREAD_SESSION.session_id, { read_replies: unread });
+  const agents = await grow(
+    `/api/v1/agents/${encodeURIComponent(THREAD_SESSION.session_id)}/messages`,
+    cookie,
+    baseURL,
+    threadCount,
+    shape.agents,
+    (round) =>
+      tenAtATime(earlier.length, (index) =>
+        replyToMessageDelivery(
+          nth(earlier, index),
+          { attempt: 1, body: commentBody(40_000 + round * 1_000 + index) },
+          sessionActor(),
+          { followUp: true }
+        )
+      ),
+    async (body) => {
+      const unread = (body as { message: { id: string }; replies?: { id: string }[] }[])
+        .filter((entry) => earlierRoots.has(entry.message.id))
+        .flatMap((entry) => (entry.replies ?? []).map((reply) => reply.id));
+      if (unread.length > 0) {
+        await putAgentState(THREAD_SESSION.session_id, { read_replies: unread });
+      }
     }
-    return answered(agentPath, cookie, baseURL);
-  };
-  let agentList = await readEarlier();
-  for (
-    let round = 0;
-    messagesOf(agentList.body) < shape.agents.messages || agentList.bytes < shape.agents.bytes;
-    round += 1
-  ) {
-    if (round >= AGENT_REPLY_ROUNDS) {
-      throw new Error(
-        `${round} rounds of replies answer ${messagesOf(agentList.body)} messages and ${agentList.bytes} bytes, under ${shape.agents.messages} and ${shape.agents.bytes}`
-      );
-    }
-    await tenAtATime(earlier.length, (index) =>
-      replyToMessageDelivery(
-        nth(earlier, index),
-        { attempt: 1, body: commentBody(40_000 + round * 1_000 + index) },
-        sessionActor(),
-        { followUp: true }
-      )
-    );
-    agentList = await readEarlier();
-  }
-  const agentThreads = [await agentThread(0), olderAgentThread];
-  agentList = await answered(agentPath, cookie, baseURL);
+  );
+  const conversations = [await conversation(0, 2), olderConversation];
 
   // The approval request of the spec, and a decision block in a long document of the issue.
   const approval = withOpenedAsk(
@@ -592,8 +709,10 @@ export async function seedInboxOpenPress(
   const decoy = await aliceThread(
     (input, asAgent) => createComment(decoyIssue.key, input, asAgent ? asSession() : {}),
     "A small thread the Inbox opens at.",
-    "The decoy's reply."
+    ["The decoy's reply."]
   );
+  const [decoyRoot] = decoy;
+  if (decoyRoot === undefined) throw new Error("the decoy has no root");
 
   const members: Record<string, readonly string[]> = {};
   /** The two rows of a kind, each drawn as `drawn` of its first ID; a thread's IDs are its
@@ -614,9 +733,9 @@ export async function seedInboxOpenPress(
     return [first, second];
   };
   const own = (id: string) => id;
-  const agentMembers = await Promise.all(agentThreads.map(agentThreadMembers));
+  const conversationMembers = await Promise.all(conversations.map(agentThreadMembers));
   const rows: Record<PressKind, readonly [PressRow, PressRow]> = {
-    agent: pair(agentMembers, agentRowId, threadDrawn, true),
+    agent: pair(conversationMembers, agentRowId, threadDrawn, true),
     // `seedAskThread` answers the ask's ID alone, so an ask's thread names no members.
     "answered-ask": pair(
       answeredAsks.map((id) => [id]),
@@ -643,24 +762,23 @@ export async function seedInboxOpenPress(
     "spec-comment": pair(specThreads, replyRowId, threadDrawn, true),
     "unanchored-document-comment": pair(unanchoredThreads, replyRowId, threadDrawn, true),
   };
-  members[replyRowId(decoy[0])] = decoy;
+  members[replyRowId(decoyRoot)] = decoy;
   await awaitRows([
-    replyRowId(decoy[0]),
-    ...Object.values(rows).flatMap((pair) => pair.map((entry) => entry.row)),
+    replyRowId(decoyRoot),
+    ...Object.values(rows).flatMap((entries) => entries.map((entry) => entry.row)),
   ]);
   return {
-    agentConversations: (agentList.body as unknown[]).length,
-    agentListBytes: agentList.bytes,
-    agentMessages: messagesOf(agentList.body),
-    commentListBytes,
-    comments: written,
-    decoy: { drawn: threadDrawn(decoy[0]), row: replyRowId(decoy[0]) },
-    documentCommentListBytes,
+    decoy: { drawn: threadDrawn(decoyRoot), row: replyRowId(decoyRoot) },
     documentId,
     issue: key,
+    lists: {
+      agents: { size: agents.size, target: shape.agents },
+      ask: { size: ask.size, target: shape.ask },
+      documentComments: { size: documentComments.size, target: shape.documentComments },
+      issueComments: { size: issueComments.size, target: shape.issueComments },
+      messages: { size: messages.size, target: shape.messages },
+    },
     members,
-    messageListBytes: messageList.bytes,
-    messages: messagesOf(messageList.body),
     rows,
     size,
   };
