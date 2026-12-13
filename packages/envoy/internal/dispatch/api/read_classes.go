@@ -267,9 +267,15 @@ const (
 const asOfRemovedDocumentAtACut = "A document made after the cut is 404 ARTIFACT_NOT_FOUND, and so is one that an earlier build removed, which kept no row of it; " +
 	"a document deleted at the cut is 410 ARTIFACT_DELETED, naming who deleted it and when, and one deleted after the cut, or restored by then, reads as it stood."
 
+// asOfDocumentRecordAtACut is what a read of a document's own events, comments or asks answers
+// at a cut: those reads answer a deleted document as a live one, so its mark gives no 410.
+const asOfDocumentRecordAtACut = "A document made after the cut is 404 ARTIFACT_NOT_FOUND, and so is one that an earlier build removed, which kept no row of it; " +
+	"a document deleted at the cut answers as a live one does."
+
 // asOfRemovedDocumentNotListed is what a list of documents answers at a cut for one deleted then,
 // or removed by an earlier build.
-const asOfRemovedDocumentNotListed = "A document deleted at the cut is not listed, and one deleted after the cut, or restored by then, is listed as it stood; " +
+const asOfRemovedDocumentNotListed = "A document deleted at the cut is not listed unless the list asks include_deleted=true, " +
+	"which lists it with its mark at the cut; one deleted after the cut, or restored by then, is listed as it stood; " +
 	"a document that an earlier build removed kept no row and is not listed."
 
 // asOfDocumentAtACut is what a read of one document answers at a cut.

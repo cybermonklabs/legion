@@ -8,7 +8,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/asks", Auth: authAny, Versions: onlyV2,
 		Read: answersAtACut(declaredRead("GET /api/v1/artifacts/{id}/asks"), "At a cut the route lists the document's asks that existed then, "+
-			"each at its newest state event at or before the cut, by state and paged by limit and offset as now. "+asOfRemovedDocumentAtACut,
+			"each at its newest state event at or before the cut, by state and paged by limit and offset as now. "+asOfDocumentRecordAtACut,
 			"include=mark", "include=thread", "state=resolved"),
 		Description: "List a project document's asks, oldest first, each as GET /api/v2/asks answers it. state=all " +
 			"(the default), open, answered or resolved. " + askRowText + " " + includedPageLimitText(v2AskList, artifactAsksV2Query{}) +
