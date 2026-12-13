@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -407,16 +409,25 @@ func precedingMarkUnread(t *testing.T, r *WindowReconcile, number int, facts ...
 func precedingChecksAnswer(t *testing.T, r *WindowReconcile, number int, head string) {
 	t.Helper()
 	ctx := t.Context()
-	view := cistore.SummaryOf(windowGreenRecord)
-	encoded, err := json.Marshal(view)
-	if err != nil {
-		t.Fatal(err)
-	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	precedingChecksAnswerIn(t, tx, number, head)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func precedingChecksAnswerIn(t *testing.T, tx pgx.Tx, number int, head string) {
+	t.Helper()
+	ctx := t.Context()
+	view := cistore.SummaryOf(windowGreenRecord)
+	encoded, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tag, err := tx.Exec(ctx, `
 		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
 		on conflict (repo, number, head_sha) do nothing`, "acme/widgets", number, head, encoded, view.FailedChecks())
@@ -439,9 +450,6 @@ func precedingChecksAnswer(t *testing.T, r *WindowReconcile, number int, head st
 		where repo = $1 and number = $2 and head_sha = $3`, "acme/widgets", number, head, encoded, view.FailedChecks()); err != nil {
 			t.Fatalf("the earlier build's answer of #%d's checks at %s: %v", number, head, err)
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -777,6 +785,69 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 			precedingChecksMark(t, r, 7, "head-7")
 			if ready := windowReadinessOf(t, r, 7); ready.Unread != "the checks of #7 at head-7" || ready.Cause != "" {
 				t.Errorf("readiness after the earlier build's mark again = %+v, want the checks unread with no earlier reason", ready)
+			}
+		})
+	}
+	// A settlement that answers head-7's checks during a CI record read that fails leaves no reason
+	// of that read, whichever commits first: committed before the read's reason write (the fence on
+	// that write), or still open across it and committed after (the checks triggers, deferred to
+	// the settlement's commit). The unread row is one the preceding release marked, so it holds no
+	// reason before the read. The open settlement runs the preceding release's statements in a
+	// transaction the row commits itself, so the order does not rest on timing.
+	for _, settle := range []struct {
+		name      string
+		unreadRow bool
+		open      bool
+	}{
+		{"inserts the head's checks row and commits before the reason write", false, false},
+		{"answers the head's unread checks row and commits before the reason write", true, false},
+		{"inserts the head's checks row and commits after the reason write", false, true},
+		{"answers the head's unread checks row and commits after the reason write", true, true},
+	} {
+		t.Run("a settlement during a CI record read that fails "+settle.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			ci := &windowTestCI{present: true}
+			r, _ := newWindowTestReconcile(t, ci)
+			readFails := errors.New("the CI record could not be read")
+			if settle.unreadRow {
+				if err := r.Pass(ctx); err != nil {
+					t.Fatalf("the pass that reads head-7's CI record: %v", err)
+				}
+				precedingChecksMark(t, r, 7, "head-7")
+			}
+			ci.set(cistore.State{}, false, readFails)
+			var open pgx.Tx
+			ci.during = func() {
+				if !settle.open {
+					recordGreenSettlement(t, ctx, r.pool, 7, "head-7")
+					return
+				}
+				tx, err := r.pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				open = tx
+				t.Cleanup(func() { rollbackOnItsOwnContext(context.Background(), tx) })
+				precedingChecksAnswerIn(t, tx, 7, "head-7")
+			}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatalf("the pass whose CI record read fails during the settlement: %v", err)
+			}
+			if settle.open {
+				if open == nil {
+					t.Fatal("the pass made no CI record read")
+				}
+				if err := open.Commit(ctx); err != nil {
+					t.Fatalf("commit the settlement: %v", err)
+				}
+			}
+			if cause := storedUnreadCause(t, r, 7, "checks@head-7"); cause != nil {
+				t.Errorf("a reason stands after the settlement answered head-7's checks: %q", *cause)
+			}
+			precedingChecksMark(t, r, 7, "head-7")
+			if ready := windowReadinessOf(t, r, 7); ready.Unread != "the checks of #7 at head-7" || ready.Cause != "" {
+				t.Errorf("readiness after the earlier build's mark = %+v, want the checks unread with no reason of the answered read", ready)
 			}
 		})
 	}

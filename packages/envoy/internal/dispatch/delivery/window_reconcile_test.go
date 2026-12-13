@@ -34,15 +34,23 @@ import (
 
 // windowTestCI is a fake of the listener's CI record: every head answers the same, state where a
 // test gives one, and otherwise windowGreenRecord, so a head the window reads from the record
-// alone has each check its repository requires passed there.
+// alone has each check its repository requires passed there. during, when set, runs as each read
+// arrives, before the fake answers it.
 type windowTestCI struct {
 	mu      sync.Mutex
 	state   cistore.State
 	present bool
 	err     error
+	during  func()
 }
 
 func (c *windowTestCI) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
+	c.mu.Lock()
+	during := c.during
+	c.mu.Unlock()
+	if during != nil {
+		during()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.state.Checks == nil {

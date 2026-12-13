@@ -15,11 +15,14 @@
 -- trigger finds none; for a settlement this release records, the trigger takes the head's reason
 -- out.
 --
--- The trigger runs after the row's write, in the transaction that holds the checks row locked, so
--- it locks the facts row after the checks row, the order a settlement's ask of an approval check
--- read takes too (commitWindowObservation). It moves no updated_at, as keepChecksFailure's write
--- does not, so it fences off no read. Its update changes a row only where the reason is there, so
--- only then does it wake the window (merge_window_notify).
+-- The triggers are constraint triggers deferred to the answer's commit, so they take out a reason
+-- that a failed read of this release stored while the answer's transaction was still open, which
+-- that read's fence on the checks row (keepChecksFailure) could not see. They run in the
+-- transaction that holds the checks row locked, so they lock the facts row after the checks row,
+-- the order a settlement's ask of an approval check read takes too (commitWindowObservation). They
+-- move no updated_at, as keepChecksFailure's write does not, so they fence off no read. Their
+-- update changes a row only where the reason is there, so only then does it wake the window
+-- (merge_window_notify).
 --
 -- Creating the triggers takes SHARE ROW EXCLUSIVE on pull_request_window_checks alone, which the
 -- runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds; no row is read or rewritten.
@@ -33,7 +36,9 @@ begin
 end;
 $$;
 
-create trigger pull_request_window_checks_cause_insert after insert on pull_request_window_checks
+create constraint trigger pull_request_window_checks_cause_insert after insert on pull_request_window_checks
+    deferrable initially deferred
     for each row when (not new.unread) execute function pull_request_window_checks_cause();
-create trigger pull_request_window_checks_cause_update after update of unread on pull_request_window_checks
+create constraint trigger pull_request_window_checks_cause_update after update of unread on pull_request_window_checks
+    deferrable initially deferred
     for each row when (old.unread and not new.unread) execute function pull_request_window_checks_cause();

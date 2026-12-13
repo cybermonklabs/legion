@@ -2084,7 +2084,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 	if err != nil || !present {
 		failure = new(windowStoredCause(cause))
 	}
-	if err := r.keepChecksFailure(ctx, repo, number, head, failure); err != nil {
+	if err := r.keepChecksFailure(ctx, repo, number, head, started, failure); err != nil {
 		return err
 	}
 	if err != nil || !present {
@@ -2102,14 +2102,18 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 
 // A missing record and a failed read need a reason even before a checks row exists.
 // Keep it only for this head, and avoid waking the evaluator for the same reason again.
-func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo, number int, head string, failure *string) error {
+// A checks row written since started answered the head after this read began, so the read's
+// failure stores no reason, as its unread mark does not land either.
+func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo, number int, head string, started time.Time, failure *string) error {
 	const next = `(coalesce(unread_causes, '{}'::jsonb)
 		- array(select k from jsonb_object_keys(coalesce(unread_causes, '{}'::jsonb)) k where starts_with(k, $4)))
 		|| case when $5::text is null then '{}'::jsonb else jsonb_build_object($3::text, $5::text) end`
 	_, err := r.pool.Exec(ctx, `
 		update pull_request_window_facts set unread_causes = `+next+`
-		where repo = $1 and number = $2 and coalesce(unread_causes, '{}'::jsonb) is distinct from `+next,
-		repo.full, number, windowChecksCauseKey(head), windowChecksCauseKey(""), failure)
+		where repo = $1 and number = $2 and coalesce(unread_causes, '{}'::jsonb) is distinct from `+next+`
+			and ($5::text is null or not exists (select from pull_request_window_checks c
+				where c.repo = $1 and c.number = $2 and c.head_sha = $6 and c.updated_at >= $7))`,
+		repo.full, number, windowChecksCauseKey(head), windowChecksCauseKey(""), failure, head, started)
 	return err
 }
 

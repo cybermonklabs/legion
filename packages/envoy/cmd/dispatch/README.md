@@ -5148,6 +5148,7 @@ Migration `20261212195151_pull_request_window_unread_causes` adds the nullable `
 This build edits a facts row's `unread` and its causes together: a mark puts in the answer it was given for each fact it adds, and an edit that clears a fact takes that fact's answer out, so no answer stands against another fact.
 The loader takes an answer only beside its fact's own mark.
 Under `checks@<head>` the column keeps the reason the last read of that head's CI record failed or found no record; a successful read takes it out.
+A failed read stores no reason where a checks row of that head was written after the read began, as its unread mark of that row is fenced the same way.
 The column has no default or check, so the migration reads and rewrites no rows.
 The runner bounds acquisition of the table lock, which lasts through commit.
 Older builds still name only the preceding columns.
@@ -5156,7 +5157,8 @@ It preserves reasons for unchanged facts and null causes, so an older build's an
 
 Migration `20261213070000_pull_request_window_checks_cause` removes a head's `checks@<head>` reason when either build answers that head's checks: a checks row is inserted with `unread = false`, or its `unread` changes from true to false.
 It clears no other head's reason and clears nothing when checks become unread.
-The trigger locks the facts row after the checks row and leaves the facts row's clock unchanged.
+Its triggers are deferred to the answer's commit, so they also remove a reason that a failed read stored while the answer's transaction was still open; the failed read's fence covers an answer that committed after the read began and before its reason write.
+The triggers lock the facts row after the checks row and leave the facts row's clock unchanged.
 This migration reads and rewrites no rows, and takes the checks table's trigger lock alone.
 
 Migration `20261206131500_pull_request_window_approval_history` adds nullable `approval_history` and `approval_history_at` columns.
