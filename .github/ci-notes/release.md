@@ -20,8 +20,8 @@ module it links, so it holds no write scope and no secret, uploads what it made 
 and ends in a tripwire (`release-push.sh no-credential`) that fails when a credential is reachable
 from it anyway. Each build job's names job, between it and publish, checks what that build hands
 publish for private names with the deployment's term list, which no build job holds: the changelog
-entries publish writes into the release's body, and claude_envoy_names the two plugins' packed
-builds too.
+entries publish writes into the release's body and, for each plugin, the packed tarball publish
+hands npm.
 A names job runs no dependency code, and publish runs a package's release only when its names job
 succeeded. The publish job holds the credentials and runs no dependency code: only
 release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed tarball) and the

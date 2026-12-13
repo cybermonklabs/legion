@@ -109,9 +109,9 @@
 # named directory or file instead, tracked or not (find -print0, which lists a dot directory's
 # files too), and runs no git, so its root need be no repository:
 # .github/actions/private-names-packed-plugin lays a packed Claude Code plugin's dist/ and legion/,
-# or a packed Codex plugin's whole package, out at their repository path below a directory of its
-# own for that package, names that directory PRIVATE_NAME_SCAN_ROOT and passes it
-# packages/claude-envoy, so each path is read from that root as the repository's own.
+# or a packed Codex or Oh My Pi plugin's whole package, out below a directory of its own for that
+# package, names that directory PRIVATE_NAME_SCAN_ROOT and passes the package's path. Claude and
+# Codex use packages/claude-envoy; the Pi plugins use packages/pi-envoy and packages/pi-legion.
 # docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # generated reference pages and copied media captions exist only after the build, and
 # check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
@@ -145,7 +145,8 @@
 # script and of check-pr-text.sh, in .github/workflows/private-names.yaml; over the built site
 # before it deploys, in docs-pages.yaml's site_names job; over the packed Claude Code plugin's
 # dist/ and legion/ through .github/actions/private-names-packed-plugin, in release.yaml's
-# claude_envoy_names job, and over the whole packed Codex plugin through it, in that job too; and
+# claude_envoy_names job, and over the whole packed Codex plugin through it, in that job too;
+# over the whole packed Pi plugins in pi_envoy_names and pi_legion_names; and
 # over each release's rendered changelog entries, the file its publish
 # job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
 # in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
