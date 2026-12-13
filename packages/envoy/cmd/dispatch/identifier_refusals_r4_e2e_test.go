@@ -294,6 +294,44 @@ func r4NativeListenerCall(t *testing.T, client *http.Client, method, targetURL, 
 	return doHTTPRequest(t, client, method, targetURL, "", hdr, payload)
 }
 
+func r4NativeObservedFromAnswer(method string, ans httpAnswer, te []string, win identifierTimeWindow, buildCommit string) identifierObservedAnswer {
+	return identifierObservedAnswer{
+		Method:           method,
+		Status:           ans.status,
+		Header:           ans.header,
+		TransferEncoding: te,
+		Body:             ans.body,
+		Window:           win,
+		BuildCommit:      buildCommit,
+	}
+}
+
+func r4NativeListenerCallObserved(t *testing.T, client *http.Client, method, targetURL, bearer string, body any) (httpAnswer, identifierObservedAnswer) {
+	t.Helper()
+	start := time.Now().UTC()
+	ans := r4NativeListenerCall(t, client, method, targetURL, bearer, body)
+	end := time.Now().UTC()
+	return ans, r4NativeObservedFromAnswer(method, ans, nil, identifierTimeWindow{Start: start, End: end}, "")
+}
+
+func r4NativeSendObserved(t *testing.T, s *identifierRoleStack, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer, []string) {
+	t.Helper()
+	ans, te, win, logs := s.sendBuiltWithTE(t, req)
+	return ans, r4NativeObservedFromAnswer(req.Method, ans, te, win, s.Health.Commit), logs
+}
+
+func r4NativeAssertCompareTriple(t *testing.T, caseID string, w *r4Observation, b, h r4Observation, wToBCfg, bToHCfg r4ComparisonConfig) {
+	t.Helper()
+	res := compareR4Triple(w, b, h, wToBCfg, bToHCfg)
+	logR4ComparisonSummary(t, caseID, res)
+	if !res.BToH.Equal {
+		t.Errorf("%s B-to-H complete comparison failed: %s", caseID, strings.Join(res.BToH.Differences, "; "))
+	}
+	if res.WToB != nil && !res.WToB.Equal {
+		t.Errorf("%s W-to-B complete comparison failed: %s", caseID, strings.Join(res.WToB.Differences, "; "))
+	}
+}
+
 func r4NativeRegisterSession(t *testing.T, stack *identifierRoleStack, sid string, overrides map[string]any) httpAnswer {
 	t.Helper()
 	body := map[string]any{
