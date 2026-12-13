@@ -15,6 +15,10 @@ on:
           of dispatch-ui compares the head's clone baseline with the head's own.
         type: string
         required: false
+      merge-bot-staging:
+        description: Test the merge bot's staged group from migration-base.
+        type: string
+        default: 'false'
       every-job:
         description: >-
           Selects nothing: every ordinary dispatch already requests the full eligible population.
@@ -148,6 +152,7 @@ jobs:
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
           FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
           MIGRATION_BASE: ${{ inputs.migration-base }}
+          BOT_STAGING: ${{ inputs.merge-bot-staging }}
         run: |
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
           if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
@@ -157,6 +162,10 @@ jobs:
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$FORMAL_MODELS_DEEP" = true ] && d=true || d=
           if [ -n "$d" ] && [[ $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* ]]; then
             echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$BOT_STAGING" = true ] && { [ -z "$MIGRATION_BASE" ] || [ -n "$t" ] || [ -n "$d" ]; }; then
+            echo "::error::merge-bot-staging requires migration-base and cannot run with two-builds-previous or formal-models-deep" >&2
             exit 1
           fi
           # The base step needs the commit main pointed at before the push a dispatch of main tests.
@@ -177,8 +186,13 @@ jobs:
         timeout-minutes: 3
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
+          BOT_STAGING: ${{ inputs.merge-bot-staging }}
         run: |
-          sha=$(.github/scripts/edited-migrations-base.sh)
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$BOT_STAGING" = true ]; then
+            sha=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
+          else
+            sha=$(.github/scripts/edited-migrations-base.sh)
+          fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Record the actual event identity
         id: event
@@ -203,10 +217,11 @@ jobs:
         timeout-minutes: 30
         env:
           BASE: ${{ steps.base.outputs.sha }}
+          BOT_STAGING: ${{ inputs.merge-bot-staging }}
         run: |
           set -euo pipefail
           mode='head'
-          if [ "$GITHUB_EVENT_NAME" = merge_group ] || { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; }; then
+          if [ "$GITHUB_EVENT_NAME" = merge_group ] || { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$GITHUB_REF" = refs/heads/main ] || [ "$BOT_STAGING" = true ]; }; }; then
             mode='merged-range'
           fi
           mkdir -p "$RUNNER_TEMP/configured-plan"
@@ -252,6 +267,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       changes-result: ${{ needs.changes.result }}
       go_notices: ${{ needs.changes.outputs.go_notices }}
+      merge-bot-staging: ${{ inputs.merge-bot-staging }}
 
   priority-conflicts:
     needs: changes
@@ -273,6 +289,8 @@ jobs:
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
+          BOT_STAGING: ${{ inputs.merge-bot-staging }}
+          MIGRATION_BASE: ${{ needs.changes.outputs.base }}
         run: .github/scripts/priority-conflicts.sh
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -308,6 +326,7 @@ jobs:
     uses: ./.github/workflows/ci-job-tool-fallback.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      merge-bot-staging: ${{ inputs.merge-bot-staging }}
 
   tool-fallback-arm:
     # ci-images fills the ghcr copies this proof installs from, so it runs first; !cancelled()
@@ -657,6 +676,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
       previous: ${{ inputs.two-builds-previous }}
+      merge-bot-staging: ${{ inputs.merge-bot-staging }}
 
   listener-server-change:
     needs: changes
@@ -750,7 +770,7 @@ jobs:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run
   worker-image:
     needs: changes
-    if: (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule') && needs.changes.outputs.worker_image == 'true'
+    if: (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true')) && needs.changes.outputs.worker_image == 'true'
     uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: read
@@ -835,8 +855,8 @@ jobs:
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
   private-names:
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
+    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true' && 'private-names (dispatch)' || 'private-names (not run)' }}
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -895,6 +915,7 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true') && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs:
       - changes
+      - private-names
       - lint
       - priority-conflicts
       - ci-images
@@ -990,6 +1011,7 @@ jobs:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          BOT_STAGING: ${{ inputs.merge-bot-staging }}
           SELECTED_BY: ${{ steps.classes.outputs.selected_by }}
           PULL_REQUEST_ONLY: ${{ steps.classes.outputs.pull_request_only }}
           PULL_REQUEST_ON_SCHEDULE: ${{ steps.classes.outputs.pull_request_on_schedule }}
@@ -1014,7 +1036,7 @@ jobs:
         run: .github/scripts/ci-ok-hold.sh
 
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')) && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')) && !(github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         timeout-minutes: 10
         env:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
