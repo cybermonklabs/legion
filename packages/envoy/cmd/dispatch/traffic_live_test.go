@@ -243,7 +243,8 @@ func (r *trafficRig) start(t *testing.T, spec trafficListener) *listenertest.Lis
 	if spec.broker {
 		env = append(env, "ENVOY_AGENT_SECRETS_URL="+r.broker.Server.URL, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+r.accountToken)
 	}
-	listener := listenertest.Start(t, listenertest.Options{
+	listenertest.Provision(t, r.server.AdminURL, nil)
+	listener := listenertest.StartAsIs(t, listenertest.Options{
 		Binary: r.binary, NATSURL: spec.url, MachineID: spec.machine, Token: trafficToken, Observe: true,
 		PublicURL: spec.broker, Holds: spec.holds, Env: append(env, spec.env...),
 	})

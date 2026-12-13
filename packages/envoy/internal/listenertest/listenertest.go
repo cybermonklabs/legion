@@ -136,12 +136,21 @@ type Listener struct {
 	token string
 }
 
-// Start starts a listener as options say, on a loopback port the test holds from that moment,
-// which the process inherits as ENVOY_LISTEN_FD and serves on, so no other program can take the
-// port before it serves; PORT names the same port, which the listener checks against the socket.
-// With Options.Observe it waits for the line that names the control server's address, and fails
-// the test when the listener exits first.
+// Start provisions the test's server with the buckets a listener copies (Provision), then starts
+// the listener (StartAsIs). Provision acts once per server, so a restart after a bucket was deleted
+// still finds it missing.
 func Start(t testing.TB, options Options) *Listener {
+	t.Helper()
+	Provision(t, options.NATSURL, options.Env)
+	return StartAsIs(t, options)
+}
+
+// StartAsIs starts a listener on the server as the test left it, without provisioning: a test of
+// a missing bucket, an unreachable server or a restricted listener grant provisions it itself
+// when needed. The listener inherits a loopback socket the test holds, so no other program can
+// take its port before it serves; PORT names that port, which the listener checks.
+// With Options.Observe it waits for the control server's address, failing if the listener exits.
+func StartAsIs(t testing.TB, options Options) *Listener {
 	t.Helper()
 	binary := options.Binary
 	if binary == "" {

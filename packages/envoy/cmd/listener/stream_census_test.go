@@ -904,7 +904,7 @@ func startGrantedServer(t *testing.T, grant natsgrant.Permissions) (*testnats.Se
 	for i, subject := range grant.Publish {
 		allowed[i] = strconv.Quote(subject)
 	}
-	return testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
+	server, uri := testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
 authorization {
   users = [
     { user: admin, password: admin },
@@ -912,6 +912,8 @@ authorization {
   ]
 }
 `, strings.Join(allowed, ", ")), []string{"-js"}, false)
+	provisionListenerServer(t, asUser(t, uri, "admin"), nil)
+	return server, uri
 }
 
 // censusRefusals is each publish server refused whose subject names the census durable or the
@@ -948,7 +950,7 @@ func TestAListenerWithoutTheConsumerCallsRunsNoCensus(t *testing.T) {
 	t.Run("a host's grant", func(t *testing.T) {
 		t.Parallel()
 		server, uri := startGrantedServer(t, natsgrant.Host(machineID))
-		listener := listenertest.Start(t, listenertest.Options{Binary: censusListenerBinary(t), NATSURL: asUser(t, uri, "listener"), MachineID: machineID, Token: listenerTestToken})
+		listener := listenertest.StartAsIs(t, listenertest.Options{Binary: censusListenerBinary(t), NATSURL: asUser(t, uri, "listener"), MachineID: machineID, Token: listenerTestToken})
 		t.Cleanup(func() {
 			if t.Failed() {
 				t.Logf("listener %s:\n%s", machineID, listener.Output.String())

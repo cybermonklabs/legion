@@ -532,7 +532,7 @@ func (r *apartRun) startListener(t *testing.T) *listenertest.Listener {
 			"ENVOY_VERDICT_APP_ID="+GitHubAppID,
 		)
 	}
-	listener := listenertest.Start(t, listenertest.Options{
+	listener := listenertest.StartAsIs(t, listenertest.Options{
 		Binary:    r.listenerBinary,
 		NATSURL:   r.stack.URLs(),
 		MachineID: r.machine,

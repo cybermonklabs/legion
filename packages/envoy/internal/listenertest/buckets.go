@@ -2,14 +2,18 @@
 package listenertest
 
 import (
+	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,4 +50,38 @@ func OpenSessionRegistry(t testing.TB, conn *natsgo.Conn, opts ...session.Sessio
 	}
 	t.Cleanup(opened.StopWatch)
 	return opened
+}
+
+// Provision creates the buckets a listener copies on the test's own server, at the replica count
+// in env, using its nkey seed when set. The fixture marker makes it act once per server, so a
+// restart after a bucket was deleted still finds it missing. Its connection closes before return.
+func Provision(t testing.TB, uri string, env []string) {
+	t.Helper()
+	replicas := 1
+	var seed string
+	for _, setting := range env {
+		name, value, _ := strings.Cut(setting, "=")
+		switch name {
+		case bus.ReplicasEnvVar:
+			n, err := bus.ParseNATSReplicas(value)
+			if err != nil {
+				t.Fatalf("%s: %v", setting, err)
+			}
+			replicas = n
+		case bus.NkeySeedEnvVar:
+			seed = value
+		}
+	}
+	if seed == "" {
+		bustest.ProvisionURL(t, uri, replicas)
+		return
+	}
+	conn, err := testnats.ConnectSeed(t, uri, seed)
+	if err != nil {
+		t.Fatalf("connect to %s with the listener's seed: %v", uri, err)
+	}
+	defer conn.Close()
+	if err := bustest.Provision(conn, replicas); err != nil {
+		t.Fatalf("provision the listener's NATS server %s with the buckets it copies: %v", uri, err)
+	}
 }

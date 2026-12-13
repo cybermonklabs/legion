@@ -400,7 +400,7 @@ func (r *rolePulseRig) start(t *testing.T, identity map[string]any) {
 	identity["nats_binary"] = rolePulseFile(stack.Binaries["nats-server"])
 	token := randomHex(t, 16)
 	stack.secrets = append(stack.secrets, token)
-	r.listener = listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: r.probe.urls, MachineID: machine, Token: token, Observe: true,
+	r.listener = listenertest.StartAsIs(t, listenertest.Options{Binary: binary, NATSURL: r.probe.urls, MachineID: machine, Token: token, Observe: true,
 		Env: []string{"NATS_NKEY_SEED_FILE=" + stack.SeedFiles["pulse-listener"], "ENVOY_NATS_REPLICAS=3", "ENVOY_INSTANCE_ID=" + machine,
 			"HOME=" + filepath.Join(dir, "home"), "TMPDIR=" + filepath.Join(dir, "tmp"), "GOMAXPROCS=" + stack.runtimeEnv["GOMAXPROCS"], "ENVOY_PROFILE_PORT=0"}})
 	testwait.Until(t, "the observation listener to become ready", func() (int, bool) {

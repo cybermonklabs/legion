@@ -526,6 +526,7 @@ func TestSchemaServesTheIntakeComponentWithItsSecrets(t *testing.T) {
 
 // aws:Dispatch requires only the image, the Envoy it talks to and nothing else; every value a
 // consumer feeds from another resource is an Input, and its object inputs carry their own tokens.
+// It runs no pre-deploy census, so no input configures one and no output reports one.
 func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
 	schema := servedSchema(t)
 	dispatch, ok := schema.Resources["envoy-infra:aws:Dispatch"]
@@ -544,6 +545,8 @@ func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
 	for _, output := range []string{"url", "executionRoleArn", "taskSecurityGroupId", "databaseCredentialsSecretArn", "backupBucket"} {
 		require.Equal(t, "string", dispatch.Properties[output].Type, output)
 	}
+	require.NotContains(t, dispatch.InputProperties, "censusReportOnly")
+	require.NotContains(t, dispatch.Properties, "censusReport")
 }
 
 // aws:SecretsBroker requires only its image; its way in, certificateArn or tailnet, is the

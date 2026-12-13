@@ -33,11 +33,17 @@ func TestTheKeeperRaisesABucketRegisteredAfterItsStart(t *testing.T) {
 	}
 	oneCopy := func(info *nats.StreamInfo) bool { return info.Config.Replicas == 1 }
 	heldFor(t, []*Client{client}, js, "KV_"+registered, "one copy before its registration", 3, oneCopy)
+	if client.tracksBucket(registered) || client.tracksBucket(unregistered) {
+		t.Fatal("an unregistered bucket is already covered by the grant refusal tracker")
+	}
 
 	client.KeepBucket(registered)
 	client.KeepBucket(registered)
 	if kept := client.keptBuckets(); !slices.Equal(kept, []string{listed, registered}) {
 		t.Fatalf("the keeper keeps %v, want WithKeptBuckets' bucket and the registered one, each once", kept)
+	}
+	if !client.tracksBucket(listed) || !client.tracksBucket(registered) || client.tracksBucket(unregistered) {
+		t.Fatal("grant refusal tracking must cover exactly the configured and dynamically registered buckets")
 	}
 	awaitKept(t, js, "KV_"+registered, "three copies once registered", func(info *nats.StreamInfo) bool { return info.Config.Replicas == 3 })
 	heldFor(t, []*Client{client}, js, "KV_"+unregistered, "one copy", 3, oneCopy)

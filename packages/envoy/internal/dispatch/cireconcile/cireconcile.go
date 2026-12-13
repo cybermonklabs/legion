@@ -222,11 +222,9 @@ type Reconciler struct {
 	// Reconciler.
 	VerifyLeases duty.Leases
 	// CIResults is the reader of CI-results runs a pass reads each run an event missed with
-	// (readCIResultsRuns), on GitHub, this Reconciler's own client. The pass lists the runs of a
-	// project's default repository under the name the repository has now, and asks which projects
-	// default to it, under the rename pairs the reader was built with (delivery.CIResults.Renames),
-	// the pairs it reads each run under. Nil reads no run, which is a test's Reconciler that is not
-	// about those runs.
+	// (readCIResultsRuns), on GitHub, this Reconciler's own client. The pass lists the runs of each
+	// project's default repository, and asks which projects default to it. Nil reads no run, which
+	// is a test's Reconciler that is not about those runs.
 	CIResults *delivery.CIResults
 	// Covered answers whether the intake processor covers repository, owner/name as GitHub names
 	// it, which a replica under DISPATCH_CI_LOOPS=intake learns from the processor's answers to

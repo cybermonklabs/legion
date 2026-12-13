@@ -16,9 +16,9 @@ import (
 // Each check observation a webhook delivery brings, through the listener's real webhook route and
 // CI record, counts once in envoy_ci_observations_total by what the record's rules decided: new for
 // a check run or a suite the record did not hold, transition for a held one whose state the record
-// took as new, and repeat for one the record holds already or holds a newer one of: a redelivery of
-// the same body, and an older run of a held check's name. Each value starts at 0, before any
-// delivery.
+// took as new, and repeat for one the record already holds or refuses. An older concluded run
+// under a newer skipped run is a transition when it becomes the retained concluded run, and its
+// redelivery is a repeat. Each value starts at 0, before any delivery.
 func TestEachCheckObservationIsCountedNewTransitionOrRepeat(t *testing.T) {
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -89,6 +89,10 @@ func TestEachCheckObservationIsCountedNewTransitionOrRepeat(t *testing.T) {
 		{"a first suite", firstSuite, "new"},
 		{"the same suite again", firstSuite, "repeat"},
 		{"the suite at a newer time and another conclusion", suite("failure", "2026-11-22T03:05:00Z"), "transition"},
+		{"a first skipped run of go-tests", run(13, "go-tests", "completed", "skipped", "2026-11-22T03:07:00Z"), "new"},
+		{"an older failed run under the skipped run", run(12, "go-tests", "completed", "failure", "2026-11-22T03:06:00Z"), "transition"},
+		{"the retained failed run again", run(12, "go-tests", "completed", "failure", "2026-11-22T03:06:00Z"), "repeat"},
+		{"a newer passed run replaces both", run(14, "go-tests", "completed", "success", "2026-11-22T03:08:00Z"), "transition"},
 	} {
 		before := counts()
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(step.delivery.body))
@@ -111,8 +115,8 @@ func TestEachCheckObservationIsCountedNewTransitionOrRepeat(t *testing.T) {
 			}
 		}
 	}
-	if got := counts(); got["new"] != "3" || got["transition"] != "2" || got["repeat"] != "3" || got["other"] != "0" {
-		t.Fatalf("after every delivery the observations read %v; want new 3, transition 2, repeat 3, other 0", got)
+	if got := counts(); got["new"] != "4" || got["transition"] != "4" || got["repeat"] != "4" || got["other"] != "0" {
+		t.Fatalf("after every delivery the observations read %v; want new 4, transition 4, repeat 4, other 0", got)
 	}
 }
 

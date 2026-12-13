@@ -37,6 +37,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/intake/stores"
@@ -406,7 +407,7 @@ func (s *Stack) startCluster(t testing.TB, o Options) {
 	}) {
 		t.Fatalf("NATS JetStream health did not answer:\n%s", s.serverLogs())
 	}
-	_, js := s.Provisioning(t)
+	provisioning, js := s.Provisioning(t)
 	if !testwait.Holds(waitBound(t, time.Minute), 200*time.Millisecond, func() bool { _, err := js.AccountInfo(); return err == nil }) {
 		t.Fatalf("JetStream account API did not become ready:\n%s", s.serverLogs())
 	}
@@ -442,6 +443,9 @@ func (s *Stack) startCluster(t testing.TB, o Options) {
 	}
 	if want := s.ciEventsDeclaration(); !ciStreamMatches(ciInfo.Config, want) {
 		t.Fatalf("provisioned CI stream differs from its declaration: copies %d max_bytes %d, want copies %d max_bytes %d and every other setting the declaration's", ciInfo.Config.Replicas, ciInfo.Config.MaxBytes, want.Replicas, want.MaxBytes)
+	}
+	if err := bustest.Provision(provisioning, 3); err != nil {
+		t.Fatalf("provision the shared listener's copied buckets: %v", err)
 	}
 	owner, err := bus.ConnectOwningStream(strings.Split(s.urls, ","), bus.WithReplicas(3), bus.WithRemoteNATSAuthorization(true), bus.WithEnvironment(func(name string) (string, bool) {
 		if name == "NATS_NKEY_SEED_FILE" {

@@ -43,6 +43,7 @@ go_test(
         "@rules_go//go/platform:aix": [
             ":reads",
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cistore",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
@@ -64,6 +65,7 @@ go_test(
         "@rules_go//go/platform:android": [
             ":reads",
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cistore",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
@@ -85,6 +87,7 @@ go_test(
         "@rules_go//go/platform:darwin": [
             ":reads",
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cistore",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
@@ -106,6 +109,7 @@ go_test(
         "@rules_go//go/platform:dragonfly": [
             ":reads",
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cistore",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
@@ -127,6 +131,7 @@ go_test(
         "@rules_go//go/platform:freebsd": [
             ":reads",
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cistore",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
@@ -148,6 +153,7 @@ go_test(
         "@rules_go//go/platform:illumos": [
             ":reads",
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cistore",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
@@ -169,6 +175,7 @@ go_test(
         "@rules_go//go/platform:ios": [
             ":reads",
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cistore",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
@@ -190,6 +197,7 @@ go_test(
         "@rules_go//go/platform:linux": [
             ":reads",
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cistore",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
@@ -211,6 +219,7 @@ go_test(
         "@rules_go//go/platform:netbsd": [
             ":reads",
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cistore",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
@@ -232,6 +241,7 @@ go_test(
         "@rules_go//go/platform:openbsd": [
             ":reads",
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cistore",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",
@@ -253,6 +263,7 @@ go_test(
         "@rules_go//go/platform:solaris": [
             ":reads",
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cistore",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/clock/clocktest",

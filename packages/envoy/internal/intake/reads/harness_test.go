@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -138,7 +139,7 @@ func newHarness(t *testing.T, options ...cistore.Option) *harness {
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
 	options = append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(h.ciClock),
 		cistore.WithVerify(true), cistore.WithSummaryObserver(h.summary)}, options...)
-	h.listener, err = cistore.Open(h.ctx, client.Conn, logging.New("listener"), options...)
+	h.listener, err = cistore.Open(h.ctx, bustest.Fixture(client.Conn), logging.New("listener"), options...)
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}
