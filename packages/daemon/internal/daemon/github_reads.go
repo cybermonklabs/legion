@@ -221,11 +221,14 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 // ReviewBase), taken from the same GET /pulls/{number} answer as the head, which must be the head
 // the record holds (pr.HeadSHA). A record whose head is no full commit ID, an answer for another
 // pull request, an answer that names no full base commit ID, and an answer GitHub would give again
-// are refusals the launch fails on. Two things are waits instead (supervise.ErrLaunchWaits), for
-// which the launch is tried again, charged nothing: GitHub's trouble (githubTrouble), and an answer
-// that names another head than the record's, since GitHub or the record has not caught up with a
-// push yet.
-func (w *workflowRuntime) readReviewBase(ctx context.Context, pr record.PullRequest) (string, error) {
+// are refusals the launch fails on. GitHub's trouble (githubTrouble) is a wait instead
+// (supervise.ErrLaunchWaits), for which the launch is tried again, charged nothing. An answer that
+// names another head than the record's is a wait for the issue's own pull request, since GitHub or
+// the record has not caught up with a push yet and intake records the push. For a pull request an
+// architect assigned (assigned), which nothing updates, it is a refusal the launch budget charges,
+// naming the head GitHub answers and telling the architect to assign it again, which the
+// architect's notice of the claim's failure carries: a wait for it would never end.
+func (w *workflowRuntime) readReviewBase(ctx context.Context, pr record.PullRequest, assigned bool) (string, error) {
 	if !reviewround.IsHead(pr.HeadSHA) {
 		return "", fmt.Errorf("pull request #%d records no full head commit ID, %q", pr.Number, pr.HeadSHA)
 	}
@@ -239,7 +242,11 @@ func (w *workflowRuntime) readReviewBase(ctx context.Context, pr record.PullRequ
 	if pull.Number != pr.Number {
 		return "", fmt.Errorf("GitHub answered pull request #%d for pull request #%d", pull.Number, pr.Number)
 	}
-	if pull.Head.SHA != pr.HeadSHA {
+	switch {
+	case pull.Head.SHA != pr.HeadSHA && assigned:
+		return "", fmt.Errorf("GitHub answers %s#%d at head %q, not at %s, the head its architect assigned this reviewer; nothing updates an assignment, "+
+			"so the reviewer does not launch: its architect assigns the head to review again (assign_review)", pr.Repo, pr.Number, pull.Head.SHA, pr.HeadSHA)
+	case pull.Head.SHA != pr.HeadSHA:
 		return "", fmt.Errorf("GitHub answers pull request #%d at head %q, and the record holds %s: %w", pr.Number, pull.Head.SHA, pr.HeadSHA, supervise.ErrLaunchWaits)
 	}
 	if !reviewround.IsHead(pull.Base.SHA) {

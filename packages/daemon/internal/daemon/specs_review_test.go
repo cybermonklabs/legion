@@ -198,9 +198,11 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 }
 
 // The base comes from the same answer as the head, and only where that answer names the recorded
-// head. An answer at another head, and GitHub's trouble, are waits the launch is tried again for,
-// charged nothing (supervise.ErrLaunchWaits); an answer with no full base, a refusal GitHub would
-// give again and a record whose head is no full commit ID are refusals.
+// head. GitHub's trouble is a wait the launch is tried again for, charged nothing
+// (supervise.ErrLaunchWaits), and so is an answer at another head for the issue's own pull request;
+// for an assignment, which nothing updates, an answer at another head is a refusal. An answer with
+// no full base, a refusal GitHub would give again and a record whose head is no full commit ID are
+// refusals.
 func TestReviewerUsesTheBaseFromTheMatchingPullRequest(t *testing.T) {
 	t.Parallel()
 	const head = "0123456789abcdef0123456789abcdef01234567"
@@ -208,11 +210,14 @@ func TestReviewerUsesTheBaseFromTheMatchingPullRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name, recorded, remoteHead, remoteBase, want string
 		status                                       int
-		waits                                        bool
+		assigned, waits                              bool
 	}{
 		{name: "matched", recorded: head, remoteHead: head, remoteBase: base, want: base},
+		{name: "matched, of an assignment", recorded: head, remoteHead: head, remoteBase: base, assigned: true, want: base},
 		{name: "moved", recorded: head, remoteHead: base, remoteBase: head, waits: true},
+		{name: "moved, of an assignment", recorded: head, remoteHead: base, remoteBase: head, assigned: true},
 		{name: "GitHub's outage", recorded: head, status: http.StatusBadGateway, waits: true},
+		{name: "GitHub's outage, of an assignment", recorded: head, status: http.StatusBadGateway, assigned: true, waits: true},
 		{name: "missing base", recorded: head, remoteHead: head},
 		{name: "GitHub's refusal", recorded: head, status: http.StatusNotFound},
 		{name: "a recorded head that is no commit ID", recorded: "code", remoteHead: "code", remoteBase: base},
@@ -232,7 +237,7 @@ func TestReviewerUsesTheBaseFromTheMatchingPullRequest(t *testing.T) {
 			t.Cleanup(github.Close)
 			w := readRuntime(nil, github.URL, quietLogger())
 			pr := record.PullRequest{Issue: "LEGION-1", Repo: "acme/widgets", Number: 42, HeadSHA: tc.recorded}
-			got, err := w.readReviewBase(t.Context(), pr)
+			got, err := w.readReviewBase(t.Context(), pr, tc.assigned)
 			if got != tc.want || (err != nil) != (tc.want == "") {
 				t.Fatalf("review base = %q, %v; want %q, refusal=%v", got, err, tc.want, tc.want == "")
 			}
@@ -321,8 +326,11 @@ func assignReview(issue string, number int, head string) recordWrite {
 // and head its tree's architect assigned it, else on the issue's own merged or closed pull request:
 // its head, read with no call to GitHub, fences delivery, and its launch reads the base from
 // GitHub's answer for that pull request at that head. With none, the launch is refused as before.
-// An assignment of another issue assigns nothing here. A head GitHub no longer answers is a wait,
-// never the head GitHub names. A next change's clear takes the assignment away.
+// An assignment of another issue assigns nothing here. A head GitHub no longer answers is never the
+// head GitHub names: for the issue's own pull request it is a wait, since intake records the push;
+// for an assignment, which nothing updates, it is a refusal the launch budget charges, naming the
+// head GitHub answers and telling the architect to assign it again. A next change's clear takes
+// the assignment away.
 func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 	t.Parallel()
 	own := func(state record.PullRequestState) recordWrite {
@@ -339,6 +347,13 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 	nextChange := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		return records.ClearChangeGeneration(ctx, tx, "CAPTURE-1", 1)
 	}
+	// The issue's own open pull request recorded at ownPushedOverHead, while GitHub answers ownHead:
+	// the record has not caught up with a push yet.
+	const ownPushedOverHead = "0b0e000000000000000000000000000000000002"
+	ownBehind := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets",
+			Number: ownPullRequest, Branch: "legion/CAPTURE-1", HeadSHA: ownPushedOverHead, Failing: []string{}, Generation: 1})
+	}
 	assigned := assignReview("CAPTURE-1", 42, assignedHead)
 	for _, tc := range []struct {
 		name       string
@@ -346,12 +361,15 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 		github     string
 		head, base string
 		waits      bool
+		refuses    []string
 	}{
 		{name: "control: no pull request and no assignment", github: assignedHead},
 		{name: "an assignment", writes: []recordWrite{assigned}, github: assignedHead, head: assignedHead, base: assignedBase},
 		{name: "an assignment of another issue", writes: []recordWrite{assignReview("CAPTURE-2", 42, assignedHead)}, github: assignedHead},
 		{name: "an assignment whose pull request GitHub answers at another head", writes: []recordWrite{assigned},
-			github: assignedMovedHead, head: assignedHead, waits: true},
+			github: assignedMovedHead, head: assignedHead, refuses: []string{assignedMovedHead, assignedHead, "assign_review"}},
+		{name: "the issue's own pull request GitHub answers at another head", writes: []recordWrite{ownBehind},
+			github: assignedHead, head: ownPushedOverHead, waits: true},
 		{name: "an assignment beside the issue's own open pull request", writes: []recordWrite{ownOpen, assigned},
 			github: assignedHead, head: ownHead, base: ownBase},
 		{name: "an assignment beside the issue's own merged pull request", writes: []recordWrite{ownMerged, assigned},
@@ -377,8 +395,17 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 					t.Fatalf("the reviewer's launch = %q..%q, %v; want a refusal that is no wait", base, head, err)
 				}
 			case tc.waits:
-				if !errors.Is(err, supervise.ErrLaunchWaits) || base != "" || head == assignedMovedHead {
-					t.Fatalf("the reviewer's launch = %q..%q, %v; want a wait, never at GitHub's head %s", base, head, err, assignedMovedHead)
+				if !errors.Is(err, supervise.ErrLaunchWaits) || base != "" || head != tc.head {
+					t.Fatalf("the reviewer's launch = %q..%q, %v; want a wait at the recorded head %s", base, head, err, tc.head)
+				}
+			case len(tc.refuses) > 0:
+				if err == nil || errors.Is(err, supervise.ErrLaunchWaits) || base != "" || head == assignedMovedHead {
+					t.Fatalf("the reviewer's launch = %q..%q, %v; want a refusal that is no wait, never at GitHub's head %s", base, head, err, assignedMovedHead)
+				}
+				for _, said := range tc.refuses {
+					if !strings.Contains(err.Error(), said) {
+						t.Errorf("the refusal %q does not say %q", err, said)
+					}
 				}
 			case err != nil || head != tc.head || base != tc.base:
 				t.Fatalf("the reviewer's launch = %q..%q, %v; want %s..%s", base, head, err, tc.base, tc.head)

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -28,14 +29,14 @@ const (
 	reassignedBase = "ba5e000000000000000000000000000000000043"
 )
 
-// assignedPullsGitHub answers acme/widgets' pull request 42 at assignedHead on assignedBase, and
-// 43 at reassignedHead on reassignedBase; every other request is a 404.
-func assignedPullsGitHub(t *testing.T) string {
+// assignedPullsGitHub answers acme/widgets' pull request 42 at head42 on assignedBase, and 43 at
+// reassignedHead on reassignedBase; every other request is a 404.
+func assignedPullsGitHub(t *testing.T, head42 string) string {
 	t.Helper()
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/42":
-			fmt.Fprintf(w, `{"number":42,"head":{"sha":%q},"base":{"sha":%q}}`, assignedHead, assignedBase)
+			fmt.Fprintf(w, `{"number":42,"head":{"sha":%q},"base":{"sha":%q}}`, head42, assignedBase)
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/43":
 			fmt.Fprintf(w, `{"number":43,"head":{"sha":%q},"base":{"sha":%q}}`, reassignedHead, reassignedBase)
 		default:
@@ -46,25 +47,34 @@ func assignedPullsGitHub(t *testing.T) string {
 	return github.URL
 }
 
-// A reviewer whose issue records no pull request of its own is refused at each launch until its
-// claim fails, as a reviewer an architect asked for a side review was. Once its tree's architect
-// records the assignment, the claim's retry launches it exactly once, at the assigned head over the
-// base GitHub answers for that pull request, and its round is sent to that process. A new
-// assignment replaces the old: the next round waits for a process started again at the new head.
-// The launch and every send read the daemon's own record (workflowRuntime.reviewCommits and
-// reviewHead over the store), not a stand-in of it.
-func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
-	t.Parallel()
+// preparedReview is one preparation of a reviewer's commits: the base and head it read.
+type preparedReview struct{ base, head string }
+
+// assignedReviewerRig is the reviewer of CAPTURE-1 under a supervisor whose launches and sends read
+// the daemon's own record over pool (workflowRuntime.reviewCommits and reviewHead over the store,
+// not a stand-in of it), on a fake runtime, with a launch budget of two failures.
+type assignedReviewerRig struct {
+	t        *testing.T
+	pool     *store.Pool
+	rt       *fake.Runtime
+	conn     *fake.Conn
+	token    claim.Token
+	machine  *supervise.Machine
+	mu       sync.Mutex
+	prepared []preparedReview
+}
+
+// newAssignedReviewerRig is an assignedReviewerRig whose GitHub is github, its reviewer's claim
+// queued.
+func newAssignedReviewerRig(t *testing.T, github string) *assignedReviewerRig {
+	t.Helper()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
-	pool := isolatedOutboxPool(t)
-	seedAssignedReview(t, pool)
-	w := readRuntime(pool, assignedPullsGitHub(t), quietLogger())
-	type prepared struct{ base, head string }
-	var mu sync.Mutex
-	var preparations []prepared
+	rig := &assignedReviewerRig{t: t, pool: isolatedOutboxPool(t)}
+	seedAssignedReview(t, rig.pool)
+	w := readRuntime(rig.pool, github, quietLogger())
 	builder := specs{
 		stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners,
 		repository: func(context.Context, string) (launchRepository, error) {
@@ -77,24 +87,19 @@ func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
 		reviewCommits:   w.reviewCommits,
 		prepareReview: func(_ context.Context, _ string, _ ghrepo.Repository, _, base, head string) error {
-			mu.Lock()
-			defer mu.Unlock()
-			preparations = append(preparations, prepared{base: base, head: head})
+			rig.mu.Lock()
+			defer rig.mu.Unlock()
+			rig.prepared = append(rig.prepared, preparedReview{base: base, head: head})
 			return nil
 		},
 		reviewGit: "/usr/bin/git",
 	}
-	prepares := func() []prepared {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(preparations)
-	}
-
 	ctx := context.Background()
-	rt, conns := fake.NewRuntime(), fake.NewConns()
+	rig.rt = fake.NewRuntime()
+	conns := fake.NewConns()
 	sup := newSupervisor(ctx, nil, "legion", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
-		Runtime: rt, Conns: conns, Store: &outboxClaimStore{}, Specs: builder, Clock: stillClock{}, Log: quietLogger(),
+		Runtime: rig.rt, Conns: conns, Store: &outboxClaimStore{}, Specs: builder, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
@@ -102,77 +107,128 @@ func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 		ReviewHead:     w.reviewHead,
 	}
 	t.Cleanup(sup.stop)
-	token, err := claim.NewToken("legion", "CAPTURE-1", claim.RoleReviewer)
-	if err != nil {
+	if rig.token, err = claim.NewToken("legion", "CAPTURE-1", claim.RoleReviewer); err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "CAPTURE-1",
-		Issue: "CAPTURE-1", Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
-	if err != nil {
+	if rig.machine, _, err = sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: "CAPTURE-1",
+		Issue: "CAPTURE-1", Role: claim.RoleReviewer, State: supervise.StateQueued}, ""); err != nil {
 		t.Fatalf("create the reviewer's claim: %v", err)
 	}
-	conn := fake.NewConn()
-	conns.Register(token, conn)
-	handle := func(events ...supervise.Event) {
-		t.Helper()
-		for _, ev := range events {
-			_ = machine.Handle(ctx, ev)
-		}
-		machine.Wait()
+	rig.conn = fake.NewConn()
+	conns.Register(rig.token, rig.conn)
+	return rig
+}
+
+// handle hands the reviewer's machine each of events and waits for its work to end.
+func (rig *assignedReviewerRig) handle(events ...supervise.Event) {
+	rig.t.Helper()
+	for _, ev := range events {
+		_ = rig.machine.Handle(context.Background(), ev)
 	}
-	ready := func() {
-		t.Helper()
-		generation := machine.Claim().Generation
-		handle(supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-reviewer",
-			SessionFile: "/sessions/reviewer.jsonl", PluginContract: api.DaemonAPIVersion()},
-			supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-reviewer"})
-	}
-	assign := func(number int, head string) {
-		t.Helper()
-		writeRecords(t, pool, assignReview("CAPTURE-1", number, head))
-	}
+	rig.machine.Wait()
+}
+
+// ready registers the reviewer's process at the claim's generation and reports it ready.
+func (rig *assignedReviewerRig) ready() {
+	rig.t.Helper()
+	generation := rig.machine.Claim().Generation
+	rig.handle(supervise.RequestRegister{Claim: rig.token, Generation: generation, Session: "ses-reviewer",
+		SessionFile: "/sessions/reviewer.jsonl", PluginContract: api.DaemonAPIVersion()},
+		supervise.RequestReady{Claim: rig.token, Generation: generation, Session: "ses-reviewer"})
+}
+
+// assign records the architect's assignment of acme/widgets' pull request number at head to the
+// reviewer of CAPTURE-1.
+func (rig *assignedReviewerRig) assign(number int, head string) {
+	rig.t.Helper()
+	writeRecords(rig.t, rig.pool, assignReview("CAPTURE-1", number, head))
+}
+
+// prepares is each preparation of the reviewer's commits so far.
+func (rig *assignedReviewerRig) prepares() []preparedReview {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	return slices.Clone(rig.prepared)
+}
+
+// A reviewer whose issue records no pull request of its own is refused at each launch until its
+// claim fails, as a reviewer an architect asked for a side review was. Once its tree's architect
+// records the assignment, the claim's retry launches it exactly once, at the assigned head over the
+// base GitHub answers for that pull request, and its round is sent to that process. A new
+// assignment replaces the old: the next round waits for a process started again at the new head.
+func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
+	t.Parallel()
+	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedHead))
 
 	// Before the architect records an assignment, every launch is refused and the claim fails.
-	handle(supervise.RequestSpawn{Claim: token})
-	if got := machine.Claim(); got.State != supervise.StateFailed || !strings.Contains(got.LastStartFailure, "no pull request is recorded for CAPTURE-1") {
+	rig.handle(supervise.RequestSpawn{Claim: rig.token})
+	if got := rig.machine.Claim(); got.State != supervise.StateFailed || !strings.Contains(got.LastStartFailure, "no pull request is recorded for CAPTURE-1") {
 		t.Fatalf("the reviewer with nothing to review is %s, last refused %q; want failed on the refusal of its launch", got.State, got.LastStartFailure)
 	}
-	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
+	if spawns := rig.rt.CallsOf("Spawn"); len(spawns) != 0 {
 		t.Fatalf("the reviewer with nothing to review was launched %d times, want none", len(spawns))
 	}
 
 	// The architect assigns pull request 42 at its head, and the failed claim is retried.
-	assign(42, assignedHead)
-	handle(supervise.RequestAskedRetry{Claim: token, By: supervise.SuspendedByController})
-	spawns := rt.CallsOf("Spawn")
+	rig.assign(42, assignedHead)
+	rig.handle(supervise.RequestAskedRetry{Claim: rig.token, By: supervise.SuspendedByController})
+	spawns := rig.rt.CallsOf("Spawn")
 	if len(spawns) != 1 || spawns[0].Spec.ReviewHead != assignedHead || spawns[0].Spec.ReviewBase != assignedBase {
 		t.Fatalf("the retried reviewer's launches = %+v, want exactly one, reviewing %s..%s", spawns, assignedBase, assignedHead)
 	}
-	if got := prepares(); !slices.Equal(got, []prepared{{base: assignedBase, head: assignedHead}}) {
+	if got := rig.prepares(); !slices.Equal(got, []preparedReview{{base: assignedBase, head: assignedHead}}) {
 		t.Fatalf("the reviewer's commits were prepared %+v, want once, %s..%s", got, assignedBase, assignedHead)
 	}
-	ready()
-	handle(supervise.RequestDeliver{Claim: token, Task: "review round one", Phase: phase.Reviewing, Generation: 1})
-	handle(supervise.StreamTurnStart{Claim: token}, supervise.StreamTurnEnd{Claim: token})
-	if sent := conn.Prompts(); len(sent) != 1 || !strings.Contains(sent[0].Message, "review round one") {
+	rig.ready()
+	rig.handle(supervise.RequestDeliver{Claim: rig.token, Task: "review round one", Phase: phase.Reviewing, Generation: 1})
+	rig.handle(supervise.StreamTurnStart{Claim: rig.token}, supervise.StreamTurnEnd{Claim: rig.token})
+	if sent := rig.conn.Prompts(); len(sent) != 1 || !strings.Contains(sent[0].Message, "review round one") {
 		t.Fatalf("the reviewer launched at the assigned head was sent %+v, want round one", sent)
 	}
 
 	// A new assignment replaces the old one: the next round waits for a process at its head.
-	assign(43, reassignedHead)
-	handle(supervise.RequestDeliver{Claim: token, Task: "review round two", Phase: phase.Reviewing, Generation: 1})
-	if sent := conn.Prompts(); len(sent) != 1 {
+	rig.assign(43, reassignedHead)
+	rig.handle(supervise.RequestDeliver{Claim: rig.token, Task: "review round two", Phase: phase.Reviewing, Generation: 1})
+	if sent := rig.conn.Prompts(); len(sent) != 1 {
 		t.Fatalf("round two reached the process launched at the first assignment's head: %+v", sent)
 	}
-	resumes := rt.CallsOf("Resume")
+	resumes := rig.rt.CallsOf("Resume")
 	if len(resumes) != 1 || resumes[0].Spec.ReviewHead != reassignedHead || resumes[0].Spec.ReviewBase != reassignedBase {
 		t.Fatalf("the reviewer was started again %+v, want once, reviewing %s..%s", resumes, reassignedBase, reassignedHead)
 	}
-	ready()
-	if sent := conn.Prompts(); len(sent) != 2 || !strings.Contains(sent[1].Message, "review round two") {
+	rig.ready()
+	if sent := rig.conn.Prompts(); len(sent) != 2 || !strings.Contains(sent[1].Message, "review round two") {
 		t.Fatalf("the reviewer was sent %+v, want round two once its process at the new head is ready", sent)
 	}
-	if spawns := rt.CallsOf("Spawn"); len(spawns) != 1 {
+	if spawns := rig.rt.CallsOf("Spawn"); len(spawns) != 1 {
 		t.Fatalf("the reviewer was launched anew %d times, want once in all", len(spawns))
+	}
+}
+
+// Nothing updates an assignment, so a pull request GitHub answers at another head than the
+// assigned one never catches up: each launch is refused and charged, and the claim fails once the
+// launch budget runs out, its failure naming the head GitHub answers and telling the architect to
+// assign it again (assign_review), which the architect's notice of the failure carries. Nothing is
+// launched, at either head. Waiting for the assignment to catch up, as a launch of the issue's own
+// pull request does, would leave the claim launching with no end.
+func TestAnAssignedReviewerWhosePullRequestMovedFailsOnItsLaunchBudget(t *testing.T) {
+	t.Parallel()
+	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedMovedHead))
+	rig.assign(42, assignedHead)
+	rig.handle(supervise.RequestSpawn{Claim: rig.token})
+	got := rig.machine.Claim()
+	if got.State != supervise.StateFailed {
+		t.Fatalf("the reviewer whose assigned pull request moved is %s, last refused %q; want failed once its launch budget ran out", got.State, got.LastStartFailure)
+	}
+	if got.FailureCause != supervise.CauseLaunchRefused || got.Budgets.LaunchFailures != 2 {
+		t.Errorf("the reviewer failed with cause %q after %d charged launches, want %q after 2", got.FailureCause, got.Budgets.LaunchFailures, supervise.CauseLaunchRefused)
+	}
+	for _, said := range []string{"launch failures ran out", assignedMovedHead, assignedHead, "assign_review"} {
+		if !strings.Contains(got.Failure, said) {
+			t.Errorf("the reviewer's failure %q does not say %q", got.Failure, said)
+		}
+	}
+	if spawns := rig.rt.CallsOf("Spawn"); len(spawns) != 0 {
+		t.Fatalf("the reviewer whose assigned pull request moved was launched %+v, want never", spawns)
 	}
 }

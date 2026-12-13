@@ -484,11 +484,10 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 // read in one read-only transaction at repeatable read, so its reads are of one snapshot of the
 // record. The assignment comes before a merged or closed row because an issue keeps that row until
 // a clear of its generation, while the assignment route refuses an issue whose own pull request is
-// open (api's reviewAssign). Both reviewHead and reviewCommits read it, so the head that fences
-// delivery is the head the launch reviews.
-func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string) (*record.PullRequest, error) {
-	var pr *record.PullRequest
-	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+// open (api's reviewAssign). It says whether the pull request is the assignment. Both reviewHead
+// and reviewCommits read it, so the head that fences delivery is the head the launch reviews.
+func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string) (pr *record.PullRequest, assigned bool, err error) {
+	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		own, err := w.records.PullRequest(ctx, tx, issue)
 		if err != nil {
 			return err
@@ -497,27 +496,27 @@ func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string) (*
 			pr = own
 			return nil
 		}
-		assigned, err := w.records.ReviewAssignmentOf(ctx, tx, issue)
+		assignment, err := w.records.ReviewAssignmentOf(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		if assigned != nil {
-			assignedPR := assigned.PullRequest()
-			pr = &assignedPR
+		if assignment != nil {
+			assignedPR := assignment.PullRequest()
+			pr, assigned = &assignedPR, true
 			return nil
 		}
 		pr = own
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read the pull request of %s: %w", issue, err)
+		return nil, false, fmt.Errorf("read the pull request of %s: %w", issue, err)
 	}
-	return pr, nil
+	return pr, assigned, nil
 }
 
 // reviewHead reads the local record to fence delivery. It does not call GitHub.
 func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string, error) {
-	pr, err := w.recordedReviewPR(ctx, issue)
+	pr, _, err := w.recordedReviewPR(ctx, issue)
 	if err != nil || pr == nil {
 		return "", err
 	}
@@ -525,14 +524,14 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string,
 }
 
 func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string) (head, base string, err error) {
-	pr, err := w.recordedReviewPR(ctx, issue)
+	pr, assigned, err := w.recordedReviewPR(ctx, issue)
 	if err != nil {
 		return "", "", err
 	}
 	if pr == nil {
 		return "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it", issue)
 	}
-	base, err = w.readReviewBase(ctx, *pr)
+	base, err = w.readReviewBase(ctx, *pr, assigned)
 	return pr.HeadSHA, base, err
 }
 
