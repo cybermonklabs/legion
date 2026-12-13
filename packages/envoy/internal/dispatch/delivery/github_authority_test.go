@@ -46,7 +46,7 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAuthorityGeneration(t, ctx, pool)
-	in := &Intake{pool: pool, events: events.NewBroker(), attributor: unrenamed(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
 	first := authorityTestEnvelope(t, "first", "privatized")
 	for index := range 2 {
 		first.EventID = fmt.Sprintf("new-listener-event-%d", index)
@@ -98,7 +98,7 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 	ackWaitPastTheRun(t)
 	client := intakeTestClient(t)
 	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), unrenamed())
+		loadedSettingsCache(t, ctx, pool), NewAttributor())
 	startIntake(t, in)
 	awaitBoundDurable(t, client)
 	before := deliveryConsumerInfo(t, client).Delivered.Consumer

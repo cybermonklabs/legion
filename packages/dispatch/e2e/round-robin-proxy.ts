@@ -22,7 +22,7 @@
  *    holds its own connections and rooms, or to the remaining process alone while the other is
  *    stopped. The answer is A's, or the first non-2xx of A's and B's.
  *  - A path containing `/_proxy/` is the proxy's own and never forwarded: `GET /_proxy/requests`
- *    lists every HTTP request forwarded (`[{path, method, upstream}]`, path with its query), `GET
+ *    lists every HTTP request forwarded (`[{id, path, method, upstream}]`, path with its query), `GET
  *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
  *    order they opened, `openedAt` in epoch milliseconds, `open` false once either side closed),
  *    `POST /_proxy/stopped/{a|b}` and `POST /_proxy/started/{a|b}` mark a process stopped or
@@ -34,11 +34,12 @@
  *    reads each HTTP answer an upstream gives whole before it answers with it, and records it:
  *    the upstream request no longer ends when its client leaves, so the record does not depend on
  *    the client reading the answer. `GET /_proxy/answers` lists them (`{answers, waiting}`:
- *    `answers` in the order the proxy finished reading them, each `{method, path, upstream,
- *    status, text, bytes}`, the body decoded from UTF-8 and its length in bytes, or `{method,
+ *    `answers` in the order the proxy finished reading them, each `{id, method, path, upstream,
+ *    status, text, bytes}`, the body decoded from UTF-8 and its length in bytes, or `{id, method,
  *    path, upstream, status, unread}` with why its body could not be read, `status` null where
- *    the upstream gave none; `waiting` the `{method, path, upstream}` of each request whose whole
- *    answer has not come yet), and refuses with 409 while no capture is armed. `POST
+ *    the upstream gave none; `waiting` the `{id, method, path, upstream}` of each request whose
+ *    whole answer has not come yet, `id` the one `/_proxy/requests` and the answer's
+ *    `responseAttributionHeader` give it), and refuses with 409 while no capture is armed. `POST
  *    /_proxy/answers/stop` disarms it and drops what it held. A request records into the capture
  *    armed when it was forwarded. While armed, an answer reaches its client only once the
  *    upstream has ended it, so an event stream does not stream, and an answer whose body broke
@@ -58,6 +59,7 @@ import {
   pagePinCookie,
   processPinCookie,
   processPinHeader,
+  responseAttributionHeader,
 } from "./harness-processes";
 import {
   forwardedHeaders,
@@ -71,6 +73,7 @@ import {
 
 /** One HTTP request the proxy forwarded, as `GET /_proxy/requests` lists it. */
 export interface ProxiedRequest {
+  readonly id: string;
   readonly path: string;
   readonly method: string;
   readonly upstream: DispatchProcess;
@@ -224,15 +227,40 @@ async function forward(
   body: ArrayBuffer | undefined
 ): Promise<Response> {
   const url = upstreamUrl(request, upstreams[upstream].origin, false);
-  const forwarded = { method: request.method, path: `${url.pathname}${url.search}`, upstream };
+  const forwarded = {
+    id: crypto.randomUUID(),
+    method: request.method,
+    path: `${url.pathname}${url.search}`,
+    upstream,
+  };
   requests.push(forwarded);
   if (capture !== undefined) return forwardWhole(request, forwarded, capture, url, headers, body);
   try {
-    return await relayHttp(request, url, headers, body);
+    const response = await relayHttp(request, url, headers, body);
+    return attributed(response, response.body, forwarded);
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
     return unreachable(upstream, "E2E_PROCESS_UNREACHABLE", `did not answer: ${why}`);
   }
+}
+
+/** `response` with `body` in place of its own, naming in `responseAttributionHeader` the request
+ *  log entry `forwarded` and the upstream that answered it. */
+function attributed(
+  response: Response,
+  body: BodyInit | null,
+  forwarded: ProxiedRequest
+): Response {
+  const headers = new Headers(response.headers);
+  headers.set(
+    responseAttributionHeader,
+    JSON.stringify({
+      id: forwarded.id,
+      origin: upstreams[forwarded.upstream].origin,
+      process: forwarded.upstream,
+    })
+  );
+  return new Response(body, { headers, status: response.status, statusText: response.statusText });
 }
 
 /** Forwards `request` as `forward` does, but reads the upstream's whole answer before answering
@@ -254,20 +282,15 @@ async function forwardWhole(
     status = response.status;
     if (response.body === null) {
       into.answers.push({ ...forwarded, bytes: 0, status, text: "" });
-      return response;
+      return attributed(response, null, forwarded);
     }
     // The client's copy is the upstream's body as relayHttp would hand it on, held until the
     // record's copy has been read to its end.
     const [relayed, recorded] = response.body.tee();
     const bytes = new Uint8Array(await new Response(recorded).arrayBuffer());
-    const answer = new Response(relayed, {
-      headers: response.headers,
-      status,
-      statusText: response.statusText,
-    });
     const text = new TextDecoder().decode(bytes);
     into.answers.push({ ...forwarded, bytes: bytes.byteLength, status, text });
-    return answer;
+    return attributed(response, relayed, forwarded);
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
     into.answers.push({ ...forwarded, status, unread: why });

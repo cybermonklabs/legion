@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -212,12 +211,6 @@ type snippetRig struct {
 // snippetTagHead, which holds no fix/main.go, beside the branch v1/fix at snippetSlashHead.
 func newSnippetRig(t *testing.T) *snippetRig {
 	t.Helper()
-	return newSnippetRigRenaming(t, refs.Renames{})
-}
-
-// newSnippetRigRenaming is newSnippetRig whose server is given renames, as a boot reads its pairs.
-func newSnippetRigRenaming(t *testing.T, renames refs.Renames) *snippetRig {
-	t.Helper()
 	github := &snippetGitHub{
 		branches: map[string]string{
 			snippetRepository + "@main":             snippetBranchHead,
@@ -249,7 +242,6 @@ func newSnippetRigRenaming(t *testing.T, renames refs.Renames) *snippetRig {
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.snippet", PEM: fixtureAppPEM(t)},
 		githubAPIBase: base,
-		renames:       renames,
 	})
 	return &snippetRig{handler: handler, database: database, deps: deps, served: served, github: github}
 }
@@ -376,45 +368,6 @@ func TestASnippetIsReadByAReaderOfAProjectWhoseIssueNamesItsRepository(t *testin
 	}
 	answer, _ = rig.snippet(t, "bob", snippetRepository, snippetCommit, "main.go", 3, 0)
 	requireLines(t, answer, snippetCommit, 3, 3)
-}
-
-// A project names its repository under an old name where its row was written before the rename
-// pair and the boot's pass has not rewritten it yet: here acme/gadgets, renamed to acme/widgets.
-// alice reads lines through VAULT's default repository and bob through an issue of the public
-// project OPEN, each stored under the old name, at a link to either name; bob reads none before
-// the issue names it, and GitHub is asked the new name alone.
-func TestASnippetIsReadByAReaderOfAProjectThatNamesItsRepositoryByAnOldName(t *testing.T) {
-	t.Parallel()
-	const oldName = "acme/gadgets"
-	rig := newSnippetRigRenaming(t, refs.NewRenames([]store.RepoRename{{From: oldName, To: snippetRepository}}))
-	rig.privateProjectNaming(t, "VAULT", oldName)
-	if created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "OPEN", "name": "Open"}, "alice"); created.Code != http.StatusCreated {
-		t.Fatalf("create project OPEN: %d %s", created.Code, created.Body.String())
-	}
-	for _, repository := range []string{snippetRepository, oldName} {
-		answer, _ := rig.snippet(t, "alice", repository, snippetCommit, "main.go", 1, 2)
-		requireLines(t, answer, snippetCommit, 1, 2)
-		answer, body := rig.snippet(t, "bob", repository, snippetCommit, "main.go", 1, 2)
-		requireNoSnippet(t, "bob's read of "+repository+" before an issue of OPEN names it", answer, body)
-	}
-
-	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "OPEN", "title": "Gadgets", "repo": snippetRepository, "force": true,
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create an issue naming %s: %d %s", snippetRepository, created.Code, created.Body.String())
-	}
-	issue := decodeBody[model.Issue](t, created)
-	seedExec(t, rig.database, "the issue's repository under its old name", `update issues set repo = $2 where key = $1`, issue.Key, oldName)
-	for _, repository := range []string{snippetRepository, oldName} {
-		answer, _ := rig.snippet(t, "bob", repository, snippetCommit, "main.go", 1, 2)
-		requireLines(t, answer, snippetCommit, 1, 2)
-	}
-	for _, request := range rig.github.since(0) {
-		if strings.Contains(request, oldName) {
-			t.Errorf("GitHub was asked %q, which names the old name", request)
-		}
-	}
 }
 
 // A link at a branch reads the file at the commit the branch names, in one GraphQL request that
