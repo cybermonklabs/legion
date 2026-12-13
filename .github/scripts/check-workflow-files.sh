@@ -4,8 +4,8 @@
 # A workflow file above GitHub's cap of 500 KB starts no run at all, and it fails silently: the run
 # appears with no jobs in it, no annotation and no error, so the change that crossed the cap reads
 # as a change that had nothing to do. So the limit held here is 64,000 bytes, far below the cap: a
-# workflow file is a list of jobs, and filter data, inline shell and prose belong in a file of their
-# own that a job reads, where a reviewer can read them too.
+# workflow file is a list of jobs: filter data and inline shell belong in a file of their own that a
+# job reads, and a comment stays short and beside its step.
 #
 # What it refuses, reporting every fault of every file in one run:
 #
@@ -24,8 +24,7 @@
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
 #      repository's workflow as one call. That limit keeps five below GitHub's cap for a surprise;
 #      a job split in two calls the file it was split from, and a new job calls the file of a job
-#      like it
-#      (.github/ci-notes/ci.md#the-reusable-workflow-call-limit-and-the-two-files-ciyaml-calls);
+#      like it;
 #   6. a job whose `env:`, or one of whose steps' `env:`, sets JOB_TIMEOUT_MINUTES to anything but
 #      the job's timeout-minutes (GitHub's default of 360 where the job sets none), and a step whose
 #      `env:` sets STEP_TIMEOUT_MINUTES to anything but that step's own timeout-minutes.
@@ -116,19 +115,25 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
-# Rules 12, 14 and 17 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each in
-# full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
+# Rules 12 to 14 and 17 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each
+# in full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
 # change touched. Rule 12 holds ci.yaml's trigger; rule 14 holds ci.yaml, where the tree holds one,
-# and every workflow its jobs call. The numbers 13, 15 and 16 are not used.
+# and every workflow its jobs call; rule 13 holds a ci.yaml with the router job `targets`.
+# The numbers 15 and 16 are not used.
 #  12. ci.yaml's push trigger when it is not exactly the branch filter automation/merge-bot/**:
 #      extra filters could suppress a staging run or start CI for another push;
+#  13. a ci.yaml with no job of the id of a check another workflow posts on a pull request's head
+#      (workflow_paths.MERGE_GROUP_CHECKS: private-names), which a merge group gets from no other
+#      run, and such a job named other than merge_group_check_name gives, with another `if:` than
+#      MERGE_GROUP_CHECK_JOB_IF, with needs, reading a secret, or needed by ci-ok;
 #  14. a cache family the fill workflow (ci-caches.yaml) saves under
 #      another key or other paths than its restores name, one no workflow but a fill workflow
 #      restores (a composite action's restore counts), a restore of a family no save writes, a
 #      fill's own restore of the wrong shape, a path under runner.temp, github.workspace or ~ of a
 #      family a bare job saves and a `container:` job restores, which the container sees
-#      elsewhere, and a save of the Bazel disk cache outside the fill workflows whose condition
-#      admits more than a pull request from this repository;
+#      elsewhere, and an actions/cache step of any workflow or local action that saves, restores
+#      or looks up the Bazel disk cache, by its key's family or its path, as written or as an
+#      input's default or a call's inputs make them;
 #  17. ci-caches.yaml's browser-binaries fill and dispatch-browser.yaml's binaries job running
 #      the texts of the table BINARIES_FILLS, in its directory, on the same Go;
 #  18. a job that runs ./.github/actions/dispatch-results running go test other than as a line of
@@ -883,7 +888,7 @@ for path in actions:
 if census.jobs:
     check_upload_action(problem)
 
-# Rules 12, 14 and 17 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
+# Rules 12 to 14 and 17 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
 # names the file it is about, as every refusal above does. Reuse the already-parsed workflow
 # documents only when every workflow parsed and constructed cleanly, with no refused keys.
 # check() also gets the workflow files rules 3 and 4 refused and the action files rule 11
@@ -938,7 +943,8 @@ print(
     f"rule 11 read none"
 )
 print(
-    f"{ROUTER} admits only the merge-bot staging push and its workflows restore only what a "
+    f"{ROUTER} admits only the merge-bot staging push, keeps a merge-group job for "
+    f"each check another workflow posts on a pull request, and its workflows restore only what a "
     f"fill saves under the same key and paths; ci-caches.yaml fills only what a workflow restores and "
     f"runs the browser-binaries fill's texts; " + "; ".join(rule_report)
     + "; and the results workflows hold rule 19"

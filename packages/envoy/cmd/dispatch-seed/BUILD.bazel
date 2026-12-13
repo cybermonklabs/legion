@@ -69,6 +69,7 @@ go_test(
         "refusal_test.go",
         "seed_shapes_test.go",
         "seed_test.go",
+        "seeded_times_test.go",
         "write_deliveries_lock_steps_test.go",
         "write_docs_lock_steps_test.go",
         "write_follower_lock_steps_test.go",
@@ -82,7 +83,10 @@ go_test(
     embed = [":dispatch-seed_lib"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    tags = [
+        "external",
+        "native-envoy-go",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dispatch/access",

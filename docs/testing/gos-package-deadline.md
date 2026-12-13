@@ -104,7 +104,7 @@ Envoy's other Go tests run as their Bazel targets, selected from the graph as th
 A package under `internal/dispatch/delivery` or `internal/dispatch/store` runs under the race detector alone: its targets set `race = "on"`, and the native plain partition leaves both trees out.
 `internal/cipher/natscallout` runs in a native plain leg, and its `natscallout_test` sets `race = "on"`.
 `bazel/test-inventory.sh`, which the `targets` job runs, checks that every test file is in a test target; it does not read the native assignments.
-`.github/ci-notes/ci.md`, "Why envoy's Go tests run in legs", describes the Envoy runner shapes.
+`.github/ci-notes/ci-job-targets.md#the-intermediate-job-layout`, "Why envoy's Go tests run in legs", describes the Envoy runner shapes.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
 CI runs its tests under the race detector, the plugin-pack and step-models parts apart: `daemon_test`, `daemon_group1_test` and `daemon_group2_test` set `race = "on"`, and the test job of their class runs each.

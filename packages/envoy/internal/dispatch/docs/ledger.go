@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -136,6 +137,15 @@ type Ledger struct {
 	// rooms holds, per document whose stored history this transaction has queued a write to, the
 	// state its queued writes leave it in (pendingRoom).
 	rooms map[string]*pendingRoom
+	// lockedRooms holds, per document whose advisory lock this transaction took to read the
+	// document's head before it queued any write of the document's history
+	// (headUnderDocumentLock), the append gate's read it made under that lock: the transaction's
+	// first append of the document takes the lock as held, and a derived append the read as its
+	// gate's, rather than sending either statement again (appendUpdatesTx). The read is nil once
+	// that append has taken it or a write to the document's history has been queued
+	// (recordPendingRoom), whose state the appends meet from then on (rooms). Both are the read
+	// phase's: the write phase drops them (runQueue).
+	lockedRooms map[string]*appendGateRead
 	// numbers is, per document this transaction has numbered a version of, the number it gave the
 	// last one (NextVersion), and latest that version as it will stand once written, which
 	// latestVersion answers for it; now is the transaction's start, read once (Now). latest is read
@@ -200,6 +210,31 @@ type Ledger struct {
 	// phase has run, so a later change of the same ask in this transaction is planned from it
 	// (asks.PlanSettleAfter) rather than from the tables.
 	settledAsks map[string]asks.Settled
+	// settleReads and partReads hold, per ask, the reads its first settle and the first plan of its
+	// parts would make, which the caller's read phase sent ahead of them with its own reads
+	// (QueueAskReads). Each is taken by the plan that uses it, and only by a plan that would read
+	// the tables: one that settledAsks or askParts answers takes none.
+	settleReads map[string]*asks.HeldAnswerRead
+	partReads   map[string]*refs.ItemIndexRead
+	// owners holds, per document whose artifacts row the caller's read phase read under the
+	// owner's lock beside an ask (RegisterArtifactOwner), that row's issue, project, slug and name,
+	// and whether it is its issue's spec, which documentOwner and lockArtifactOwner take rather
+	// than reading the row. lockedOwners holds, per document, what lockArtifactOwner answered once
+	// it took the document owner's lock and read the issue's state and the retirement beside it,
+	// which a later call answers from here with no statement (lockArtifactOwner says why that
+	// holds).
+	owners       map[string]artifactOwner
+	lockedOwners map[string]lockedOwner
+	// liveAhead and membersAhead are what the copies read of an answered or resolved block ask
+	// read ahead of the write of the ask's block that follows it (SettleCopiesOf,
+	// blockWriteReads): the live processes anotherBuildServes reads, and, per document, the
+	// room-sync members its flush reads (flushOtherRooms). Each is taken by the first read it
+	// stands in for.
+	//
+	// kept for one release: roll-window-attributes
+	// kept for one release: stored-ask-state
+	liveAhead    *[]processes.Process
+	membersAhead map[string]roomMembersRead
 }
 
 // logger is the logger of the service this ledger belongs to as that service holds it
@@ -352,6 +387,11 @@ func queueWrites(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 // errors.As. It seals the queue first.
 func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error) error {
 	l.sealed = true
+	l.lockedRooms = nil
+	l.settleReads = nil
+	l.partReads = nil
+	l.liveAhead = nil
+	l.membersAhead = nil
 	queue := l.queue
 	l.queue = nil
 	// The batch is built for ctx, so the write phase is made for the run of the command bar ctx
@@ -403,6 +443,16 @@ func (l *Ledger) Now(ctx context.Context) (time.Time, error) {
 		l.now = &now
 	}
 	return *l.now, nil
+}
+
+// SeedNow gives the ledger the transaction's now() where Now has not read it yet, for a caller
+// that read it with a statement of its own in the ledger's transaction (api's transitionAskTx
+// reads it with the ask's row). now() is the transaction's start, the same value in every
+// statement of it, so Now then answers that value and reads no statement of its own.
+func (l *Ledger) SeedNow(now time.Time) {
+	if l.now == nil {
+		l.now = &now
+	}
 }
 
 // transactionNow is tx's now(): through the ledger that queues tx's writes (Ledger.Now), which
@@ -653,6 +703,79 @@ func (l *Ledger) RegisterPendingArtifact(artifactID string, address refs.Documen
 	l.artifacts[artifactID] = address
 }
 
+// ArtifactOwnerRow is what a write to a document reads of its artifacts row before it takes the
+// owner's lock (lockArtifactOwner): its issue, nil for a project's own document, its project,
+// empty for none, its slug and name, and whether it is its issue's spec.
+type ArtifactOwnerRow struct {
+	IssueKey   *string
+	Project    string
+	Slug, Name string
+	Primary    bool
+}
+
+// RegisterArtifactOwner records row as the artifacts row of the document artifactID as a read of
+// the caller's read phase found it: the read of an ask whose block the document holds, made under
+// the ask's owner lock (api's readTransitionAsk). The transaction's first reads of the document's
+// owner then take it rather than reading the row again (documentOwner, lockArtifactOwner): a read
+// of the row later in the read phase finds what that read found, since this transaction's own
+// writes are queued, and the row read it stands in for takes no lock of the row either. It is read
+// only while the ledger queues the writes of the transaction that read it and before its write
+// phase has begun (queueFor).
+func (l *Ledger) RegisterArtifactOwner(artifactID string, row ArtifactOwnerRow) {
+	if l.owners == nil {
+		l.owners = make(map[string]artifactOwner, 1)
+	}
+	l.owners[artifactID] = artifactOwner{IssueKey: row.IssueKey, Project: row.Project, Slug: row.Slug, Name: row.Name, Primary: row.Primary}
+}
+
+// registeredOwner is the owner registered for artifactID (RegisterArtifactOwner), false where
+// none is.
+func (l *Ledger) registeredOwner(artifactID string) (artifactOwner, bool) {
+	if l == nil {
+		return artifactOwner{}, false
+	}
+	owner, registered := l.owners[artifactID]
+	return owner, registered
+}
+
+// lockedOwner is what lockArtifactOwner answered for a document once it held the document owner's
+// lock: the owner, its retirement read beside the lock among it, and whether the owner's issue is
+// open.
+type lockedOwner struct {
+	owner artifactOwner
+	open  bool
+}
+
+// heldOwner is what lockArtifactOwner answered for artifactID in this transaction (holdOwner),
+// false where it has not taken that document owner's lock yet.
+func (l *Ledger) heldOwner(artifactID string) (lockedOwner, bool) {
+	if l == nil {
+		return lockedOwner{}, false
+	}
+	held, locked := l.lockedOwners[artifactID]
+	return held, locked
+}
+
+// holdOwner records what lockArtifactOwner answered for artifactID under the owner's lock it
+// took, for a later call in the same transaction (heldOwner). It records nothing on a nil ledger.
+func (l *Ledger) holdOwner(artifactID string, owner artifactOwner, open bool) {
+	if l == nil {
+		return
+	}
+	if l.lockedOwners == nil {
+		l.lockedOwners = make(map[string]lockedOwner, 1)
+	}
+	l.lockedOwners[artifactID] = lockedOwner{owner: owner, open: open}
+}
+
+// forgetHeldOwner drops what holdOwner recorded for artifactID, for a write that changes what it
+// read and runs at once rather than in the write phase (retireDocument).
+func (l *Ledger) forgetHeldOwner(artifactID string) {
+	if l != nil {
+		delete(l.lockedOwners, artifactID)
+	}
+}
+
 // RegisterPendingIssue records key as an issues row this transaction creates and has not written
 // yet: its insert is queued with the transaction's other writes, while the text the same
 // transaction indexes - the spec it seeds for that issue - can name the issue being created, and
@@ -864,12 +987,13 @@ func recordPendingReview(ctx context.Context, tx pgx.Tx, artifactID string, revi
 // PlanSettle plans change on the ask askID for this transaction's write phase, as the one writer
 // of an ask's answer state plans it (asks.PlanSettle): from the last change of the same ask this
 // transaction has planned, where it has planned one (asks.PlanSettleAfter), and from the stored row
-// and node otherwise; and records the plan as the ask's latest, so a change after it is planned
-// from it in turn. The caller queues the plan where it makes the write (Queue, write,
-// asks.Settled.Queue). Every settle of a transaction that queues its writes is planned here - the
-// reopen restores an ask and then its follow answers it, a settlement retracts an ask whose block
-// then returns - so no change of an ask is planned from a row an earlier queued change has already
-// moved. It refuses a ledger no caller joined and a sealed one (ErrQueueSealed).
+// and node otherwise, as the caller's read phase read them ahead where it did (QueueAskReads); and
+// records the plan as the ask's latest, so a change after it is planned from it in turn. The
+// caller queues the plan where it makes the write (Queue, write, asks.Settled.Queue). Every settle
+// of a transaction that queues its writes is planned here - the reopen restores an ask and then
+// its follow answers it, a settlement retracts an ask whose block then returns - so no change of
+// an ask is planned from a row an earlier queued change has already moved. It refuses a ledger no
+// caller joined and a sealed one (ErrQueueSealed).
 func (l *Ledger) PlanSettle(ctx context.Context, askID string, change asks.Change) (asks.Settled, error) {
 	if l.writer == nil {
 		return asks.Settled{}, errUnjoined
@@ -881,6 +1005,9 @@ func (l *Ledger) PlanSettle(ctx context.Context, askID string, change asks.Chang
 	var err error
 	if earlier, planned := l.settledAsks[askID]; planned {
 		settled, err = asks.PlanSettleAfter(earlier, change)
+	} else if read, ahead := l.settleReads[askID]; ahead {
+		delete(l.settleReads, askID)
+		settled, err = read.PlanSettle(change)
 	} else {
 		settled, err = asks.PlanSettle(l.ReadContext(ctx), l.writer, askID, change)
 	}
@@ -902,6 +1029,40 @@ func planSettle(ctx context.Context, tx pgx.Tx, askID string, change asks.Change
 		return ledger.PlanSettle(ctx, askID, change)
 	}
 	return asks.PlanSettle(ctx, tx, askID, change)
+}
+
+// QueueAskReads queues in b the reads this transaction's first plans of the ask askID would make,
+// for a caller that sends them with the rest of its read phase in one round trip, under the owner
+// lock it holds already: what the ask's row and node hold of its answer state, which PlanSettle
+// plans its settle from (asks.QueueHeldAnswer), and its part index, which QueueAskParts plans its
+// parts against (refs.QueueWholeItemIndex). askID is the id as the ask's row spells it, the key
+// each plan of the ask uses. The caller sends b before it plans either.
+//
+// Each read is the one its plan would make there: nothing in the read phase writes, and every
+// other writer of the ask waits for that owner lock, so the tables answer the batch what they
+// would answer the plan. A plan takes its read once, and only where it would read the tables: a
+// settle or a parts plan of the ask this transaction already holds (settledAsks, askParts) still
+// wins, as it would over the tables. Once the write phase has begun no plan runs on this ledger
+// (ErrQueueSealed, queueFor), so a read left untaken is never used. It refuses a ledger no caller
+// joined and a sealed one (ErrQueueSealed).
+func (l *Ledger) QueueAskReads(b *pgx.Batch, askID string) error {
+	if l.writer == nil {
+		return errUnjoined
+	}
+	if l.sealed {
+		return ErrQueueSealed
+	}
+	held := asks.QueueHeldAnswer(b, askID)
+	parts, err := refs.QueueWholeItemIndex(b, refs.ItemAsk, askID)
+	if err != nil {
+		return err
+	}
+	if l.settleReads == nil {
+		l.settleReads = make(map[string]*asks.HeldAnswerRead, 1)
+		l.partReads = make(map[string]*refs.ItemIndexRead, 1)
+	}
+	l.settleReads[askID], l.partReads[askID] = held, parts
+	return nil
 }
 
 // PendingReview is the review of artifactID this transaction has queued and not yet written
@@ -1464,6 +1625,15 @@ func (l *Ledger) Discard() {
 	l.settledAsks = nil
 	l.seeds = nil
 	l.rooms = nil
+	l.lockedRooms = nil
+	// A write refused before its plans ran leaves its read phase's reads untaken
+	// (readTransitionAsk's), and the pooled context keeps them as it keeps the rest.
+	l.settleReads = nil
+	l.partReads = nil
+	l.owners = nil
+	l.lockedOwners = nil
+	l.liveAhead = nil
+	l.membersAhead = nil
 	l.events = nil
 	l.restored = nil
 	l.endRebuilds()

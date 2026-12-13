@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/testnatsstream",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
@@ -23,7 +24,12 @@ go_test(
     name = "natsd_test",
     srcs = ["main_test.go"],
     embed = [":natsd_lib"],
+    tags = ["native-envoy-go"],
     deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/testnatsstream",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],

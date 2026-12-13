@@ -29,6 +29,7 @@ go_test(
         "roles_test.go",
     ],
     embed = [":roles"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",

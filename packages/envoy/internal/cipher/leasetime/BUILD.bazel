@@ -11,4 +11,5 @@ go_test(
     name = "leasetime_test",
     srcs = ["leasetime_test.go"],
     embed = [":leasetime"],
+    tags = ["native-envoy-go"],
 )

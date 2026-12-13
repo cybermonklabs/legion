@@ -36,6 +36,7 @@ go_test(
         anchored(ALONE),
     ],  # keep
     embed = [":legionagents"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",

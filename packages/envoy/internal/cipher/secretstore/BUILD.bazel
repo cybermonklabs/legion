@@ -27,6 +27,7 @@ go_test(
         "print_test.go",
         "store_test.go",
     ],
+    tags = ["native-envoy-go"],
     deps = [
         ":secretstore",
         "//packages/envoy/cipheraddr",

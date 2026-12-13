@@ -30,5 +30,6 @@ go_library(
 go_test(
     name = "mergewindowtest_test",
     srcs = ["origin_test.go"],
+    tags = ["native-envoy-go"],
     deps = [":mergewindowtest"],
 )

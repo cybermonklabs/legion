@@ -270,6 +270,7 @@ go_test(
     embedsrcs = ["schema/editor-node-names.json"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
+        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],  # keep

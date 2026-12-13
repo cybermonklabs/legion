@@ -27,4 +27,5 @@ go_test(
     name = "refstest_test",
     srcs = ["frozen_backlink_count_test.go"],
     embed = [":refstest"],
+    tags = ["native-envoy-go"],
 )

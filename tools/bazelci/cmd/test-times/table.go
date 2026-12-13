@@ -19,7 +19,8 @@ import (
 	"strings"
 )
 
-// slowSeconds is the pull-request 90th percentile above which the first table holds a target.
+// slowSeconds is the pull-request 90th percentile above which a target is slow, in every table: it
+// runs in merge groups, not on pull requests.
 const slowSeconds = 600
 
 // minLintHeads is the fewest heads whose samples place a lint check target from the cut's own
@@ -32,6 +33,14 @@ type table struct {
 	Runs    tableRuns         `json:"runs"`
 	Targets map[string]*row   `json:"targets"`
 	Limits  map[string]*limit `json:"limits"`
+	// unheld names each hold the first table did not carry over to some of its targets, why, and
+	// those targets, by hold and why; the report prints it, and the table file does not hold it.
+	unheld map[string]*unheldHold
+}
+
+type unheldHold struct {
+	hold, why string
+	targets   []string
 }
 
 type tableRuns struct {
@@ -92,7 +101,7 @@ func runTable(args []string, stdout, stderr io.Writer, d deps) int {
 	flags.Var(&pr, "pr-runs", "pull-request runs of main's history, whose executed times place each target")
 	flags.Var(&lintPR, "lint-pr-runs", "the cut's own draft pull-request runs, three or more at distinct heads, whose times place lint's check targets")
 	flags.Var(&ordinary, "ordinary-runs", "the named-job dispatches at the candidate head with fresh: false, whose legs give the ordinary limits")
-	flags.Var(&pair, "pair-runs", "the scratch rehearsal's named-job dispatches, whose legs give the pair limits")
+	flags.Var(&pair, "pair-runs", "the named-job dispatches whose legs bound the scheduled pair; may be the same runs as --pack-runs")
 	base := flags.String("base", "", "the cut's start head")
 	artifacts := flags.String("artifacts", "", "the directory holding each run's run.json, jobs.json and bazel-bep-* artifacts under its id")
 	basePlan := flags.String("base-plan", "", "the configured-plan.json bazel-shards plan wrote at --base (written here when absent)")
@@ -172,12 +181,21 @@ func report(w io.Writer, t *table, path, prior string) {
 			held++
 		}
 	}
-	fmt.Fprintf(w, "test-times: %d targets (%d placed by pull-request samples, %d by their work before the cut), %d held off pull requests; wrote %s\n",
+	fmt.Fprintf(w, "test-times: %d targets (%d placed by pull-request samples, %d by their work before the cut), %d slow, in merge groups only; wrote %s\n",
 		len(t.Targets), placed["pull_request"], placed["pre-cut"], held, path)
 	if prior == "" {
-		fmt.Fprintln(w, "test-times: no previous table, so the holds are the evidence's: this is the first table")
+		fmt.Fprintln(w, "test-times: no previous table, so every slow row is the evidence's: this is the first table")
 	} else {
-		fmt.Fprintf(w, "test-times: kept every hold of %s with the evidence it was read from; started and ended none\n", prior)
+		fmt.Fprintf(w, "test-times: kept every slow row of %s with the evidence it was read from, and marked slow each row read above %d s on pull requests\n", prior, slowSeconds)
+	}
+	keys := make([]string, 0, len(t.unheld))
+	for key := range t.unheld {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		u := t.unheld[key]
+		fmt.Fprintf(w, "test-times: carried hold %s left unheld (%s): %s\n", u.hold, u.why, strings.Join(sortedUnique(u.targets), ", "))
 	}
 	for _, family := range families {
 		l := t.Limits[family]
@@ -201,6 +219,12 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 	for _, list := range lists {
 		for _, id := range list.ids {
 			if other, ok := named[id]; ok {
+				// An uncached pass of the whole population can also bound the scheduled pair's
+				// cached ordinary pass and uncached subset. The two measurements keep separate
+				// fields even where the same runs supply both.
+				if other == "--pack-runs" && list.name == "--pair-runs" {
+					continue
+				}
 				return nil, fmt.Errorf("run %s is in %s and in %s", id, other, list.name)
 			}
 			named[id] = list.name
@@ -210,8 +234,8 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 	if err != nil {
 		return nil, fmt.Errorf("--base %s: %w", o.base, err)
 	}
-	// The holds of the table this one follows. With none, this is the first table, whose holds come
-	// from the evidence; a later table keeps each hold and starts none.
+	// The slow rows of the table this one follows. With none, this is the first table. Each table
+	// marks slow a target read above 600 s on pull requests, and keeps each slow row it follows.
 	prev, err := readPrevious(o.previous)
 	if err != nil {
 		return nil, err
@@ -374,8 +398,9 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 		Runs:    tableRuns{Pack: nonNil(o.pack), PR: nonNil(o.pr), LintPR: nonNil(o.lintPR), Ordinary: nonNil(o.ordinary), Pair: nonNil(o.pair)},
 		Targets: map[string]*row{},
 		Limits:  map[string]*limit{},
+		unheld:  map[string]*unheldHold{},
 	}
-	var unowned, thin, unread, unreadHolds []string
+	var unowned, thin []string
 	for label, p := range pack {
 		owners := head.owners[label]
 		if works, ok := replaced[label]; ok {
@@ -401,9 +426,9 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 			Owners:     nonNil(owners),
 		}
 		if old := held[label]; old != nil {
-			// A held target runs on no pull request, so it gets no new sample, and no measurement may
-			// end its hold: the hold stays with the evidence read before it, until the pull request
-			// that makes the target fast takes the hold out of the table.
+			// A slow target runs on no pull request, so it gets no new sample: it stays slow with the
+			// evidence it was read from, and nothing expires it. Only the change that makes the
+			// target fast, with readings at or under 600 s, sets its slow to false in the table.
 			r.Placement, r.PRP90S, r.PRSamples, r.Owners, r.Slow = old.Placement, old.PRP90S, old.PRSamples, nonNil(old.Owners), true
 			r.PRRuns, r.PRHeads, r.PRProfiles, r.PRSince = nonNil(old.PRRuns), nonNil(old.PRHeads), nonNil(old.PRProfiles), old.PRSince
 			t.Targets[label] = r
@@ -441,7 +466,7 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 			r.PRRuns = sortedRuns(r.PRRuns)
 			r.PRHeads = sortedUnique(r.PRHeads)
 			r.PRProfiles = sortedUnique(r.PRProfiles)
-			r.Slow = first && p90 > slowSeconds
+			r.Slow = p90 > slowSeconds
 		} else {
 			if len(owners) == 0 {
 				unowned = append(unowned, label)
@@ -452,16 +477,29 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 				allHeld = allHeld && w.Held
 			}
 			if first && allHeld {
-				// Its work was held off pull requests before the cut. The hold carries over only on
-				// the pull-request p90 its holds were read at before the hold, above 600 s, which the
-				// row carries as it was read, with the runs it was read from.
-				pre, missing := preHoldReading(owners, readings)
-				if len(missing) > 0 {
-					unread = append(unread, label)
-					unreadHolds = append(unreadHolds, missing...)
-				} else {
+				// Its work was held off pull requests before the cut. R4 holds a test, not the job it
+				// came from, so the hold carries over only to a target whose own packing time is
+				// above 600 s, and only on the pull-request p90 its holds were read at before the
+				// hold, above 600 s, which the row carries as it was read, with the runs it was read
+				// from. Any other target runs on pull requests.
+				pre, left := carry(owners, readings)
+				if pre != nil {
 					r.PRP90S, r.PRRuns, r.PRSamples = pre.P90S, pre.Runs, pre.Samples
-					r.Slow = *pre.P90S > slowSeconds
+				}
+				if len(left) == 0 && r.PackS <= slowSeconds {
+					for _, w := range owners {
+						left[w.Hold] = fmt.Sprintf("the target's own pack_s is %d s or less", slowSeconds)
+					}
+				}
+				r.Slow = len(left) == 0
+				for hold, why := range left {
+					key := hold + "\x00" + why
+					u := t.unheld[key]
+					if u == nil {
+						u = &unheldHold{hold: hold, why: why}
+						t.unheld[key] = u
+					}
+					u.targets = append(u.targets, label)
 				}
 			}
 		}
@@ -472,9 +510,6 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 	}
 	if len(thin) > 0 {
 		return nil, fmt.Errorf("%s rest on the cut's own runs at fewer than %d heads, once the samples of jobs that neither succeeded nor failed, or that ran another definition than the table's head, are dropped", sample10(thin), minLintHeads)
-	}
-	if len(unread) > 0 {
-		return nil, fmt.Errorf("%s are held with placement pre-cut, and no reading before the hold, with the runs it was read from, is given for %s: --pre-hold-readings gives each hold its runs and samples, and its p90_s where the start head's %s carries no reading of it", sample10(unread), strings.Join(sortedUnique(unreadHolds), ", "), startHeadHeldBackPath)
 	}
 
 	ordinaryLongest, setup, err := legTimes(o.artifacts, o.ordinary)

@@ -3,17 +3,23 @@
 # programs over a fixture graph a fake `bazel query` answers (and, for impacted.sh, a fake
 # bazel-diff over a real git repository), so no Bazel runs here.
 #
-# select: each route's population (pull_request leaves out slow and merge-group-placement, which
-# every other route keeps; a merge-group fixture and a train fixture leave out merge-group-excluded;
-# pull-request, schedule and named test-x86_64 fixtures keep e2e_ask_card; the release fixture
-# selects exactly the release-comparison set), the refusals (a release-comparison test outside
-# x86_64, a browser test with no identity or two, a test the times table lacks), the bootstrap's
-# dealt partition and the table's packed one, each leg's flags and daily list, the time limits, and
-# the manifest and part files every leg validates.
-# slow: the tag held to the table's holds both ways, with and without the table; a hold without the
-# evidence it was read from before it refuses (a pull-request p90 above 600 s with its runs and its
-# samples, on a pre-cut hold as on a pull-request one), a row measured above 600 s that holds no
-# hold passes, and merge-group-placement needs no hold and refuses beside slow.
+# select: each route's population (a merge group or the train selects every required test, whatever
+# the change reaches; a change to a file a run of ci.yaml executes selects every test on
+# pull_request, and no other file widens what the graph reaches; every route leaves out
+# native-envoy-go and graph-audit; the scheduled full run places every other test but the inners in
+# exactly one class population; pull_request leaves out
+# slow and merge-group-placement, which every other route keeps; merge-group, train and manual
+# main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
+# fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
+# release-comparison test outside x86_64, a browser test with no identity or two, a test the times
+# table lacks), the bootstrap's dealt partition and the table's packed one, each leg's flags and
+# daily list, the time limits, and the manifest and part files every leg validates.
+# slow: the tag checked against the table's slow rows both ways, with and without the table; a slow
+# row without the evidence it was read from on pull requests refuses (a pull-request p90 above 600 s
+# with its runs and its samples, on a pre-cut row as on a pull-request one); a pull_request row read
+# above 600 s that is not slow refuses, while one read at 600 s or less, and a pre-cut row whose
+# owners' reading is above 600 s, need not be slow; and merge-group-placement needs no row and
+# refuses beside slow.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, and
 # the whole graph where the two commits name different Bazel versions.
 set -euo pipefail
@@ -122,6 +128,10 @@ GRAPH = {
     "//packages/dispatch:e2e_chromium_bus": {"kind": "sh_test",
                                             "tags": ["browser", "e2e-project:chromium-bus", "exclusive"],
                                             "data": [E2E_DATA]},
+    # A test whose tests a retained native leg job runs: no route selects it.
+    "//packages/envoy/internal/cistore:cistore_test": {"kind": "go_test", "tags": ["native-envoy-go"]},
+    # A graph audit, which .github/scripts/graph-checks.sh runs itself: no route selects it.
+    "//a:graph_audit_test": {"kind": "sh_test", "tags": ["graph-audit"]},
 }
 ARM = ["//.github/scripts:disk_watch_test", "//a:api_test", "//a:arm2_test", "//a:arm_test", "//b:wrapped_test"]
 X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous",
@@ -136,6 +146,58 @@ X86_PR = [label for label in X86 if label not in PLACED]
 SHA = "2222222222222222222222222222222222222222"
 
 
+def git(*args, cwd):
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AUTHOR_NAME": "T",
+           "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "T",
+           "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+# The fixture's CI files. A run of its ci.yaml executes the called workflow, the local action and
+# the script beside it, targets.py, ci-leg.sh and the script it runs beside it, and go_legs.py and
+# the module it imports. It executes none of the rest: a script named only in a comment or a
+# message, a test of a script, and another workflow with its own script.
+EXECUTED = [".github/workflows/ci.yaml", ".github/workflows/ci-job-leg.yaml", ".github/actions/setup/action.yml",
+            ".github/actions/setup/helper.sh", ".github/scripts/ci-targets/targets.py", ".github/scripts/ci-leg.sh",
+            ".github/scripts/leg-evidence.sh", ".github/scripts/go_legs.py", ".github/scripts/go_legs_groups.py"]
+EXECUTION_DATA = [".github/ci-images.yaml", ".github/ci-tools.yaml"]
+NOT_EXECUTED = [".github/scripts/commented.sh", ".github/scripts/messaged.sh", ".github/scripts/ci-leg.test.sh",
+                ".github/workflows/other.yaml", ".github/scripts/other.sh", "a/a_test.go"]
+CI_TREE = {
+    ".github/workflows/ci.yaml": textwrap.dedent("""\
+        # why: .github/scripts/commented.sh is named in this comment alone
+        jobs:
+          targets:
+            steps:
+              - uses: ./.github/actions/setup
+              - run: .github/scripts/ci-targets/targets.py select  # not .github/scripts/commented.sh
+          envoy:
+            uses: ./.github/workflows/ci-job-leg.yaml
+          test:
+            steps:
+              - run: bash .github/scripts/ci-leg.sh ordinary
+        """),
+    ".github/workflows/ci-job-leg.yaml": "jobs:\n  leg:\n    steps:\n      - run: python3 ../../.github/scripts/go_legs.py\n",
+    ".github/actions/setup/action.yml": "runs:\n  using: composite\n  steps:\n    - run: '\"${{ github.action_path }}/helper.sh\"'\n      shell: bash\n",
+    ".github/actions/setup/helper.sh": "#!/usr/bin/env bash\n",
+    ".github/scripts/ci-targets/targets.py": "#!/usr/bin/env python3\n",
+    ".github/scripts/ci-leg.sh": "#!/usr/bin/env bash\n# not .github/scripts/commented.sh\nhere=$(dirname \"$0\")\n\"$here/leg-evidence.sh\" \"$@\" ||\n"
+                                 "  echo \"::error::read .github/scripts/messaged.sh first\"\n",
+    ".github/scripts/leg-evidence.sh": "#!/usr/bin/env bash\n",
+    ".github/scripts/go_legs.py": '"""Not .github/scripts/messaged.sh."""\nimport go_legs_groups\n'
+                                  'raise SystemExit(f"{go_legs_groups} is .github/scripts/messaged.sh\'s")\n',
+    ".github/scripts/go_legs_groups.py": "GROUPS = []\n",
+    ".github/scripts/commented.sh": "#!/usr/bin/env bash\n",
+    ".github/scripts/messaged.sh": "#!/usr/bin/env bash\n",
+    ".github/scripts/ci-leg.test.sh": "#!/usr/bin/env bash\nbash .github/scripts/ci-leg.sh\n",
+    ".github/workflows/other.yaml": "jobs:\n  other:\n    steps:\n      - run: .github/scripts/other.sh\n",
+    ".github/scripts/other.sh": "#!/usr/bin/env bash\n",
+    "a/a_test.go": "package a\n",
+}
+CI_TREE.update({path: "{}\n" for path in EXECUTION_DATA})
+
+
 class Graph:
     made = []
 
@@ -147,7 +209,16 @@ class Graph:
         (self.root / ".github/ci").mkdir(parents=True)
         if table is not None:
             (self.root / ".github/ci/test-times.json").write_text(json.dumps(table))
+        for path, text in CI_TREE.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(text)
+        git("init", "-q", "-b", "main", cwd=self.root)
+        git("add", ".", cwd=self.root)
+        git("commit", "-q", "-m", "base", cwd=self.root)
+        self.base = git("rev-parse", "HEAD", cwd=self.root)
         self.graph_path = root / "graph.json"
+        self.execution = root / "execution.json"
+        self.execution.write_text(json.dumps({"Files": EXECUTED, "Data": EXECUTION_DATA, "Tools": []}))
         self.graph_path.write_text(json.dumps(GRAPH if graph is None else graph))
         self.log = root / "queries.log"
         self.bazel = root / "bazel"
@@ -155,6 +226,12 @@ class Graph:
         self.bazel.chmod(0o755)
         self.output = root / "github-output"
         self.out = root / "out"
+
+    def change(self, path):
+        """Commits a change to path as HEAD, the change's base staying the first commit."""
+        with open(self.root / path, "a") as handle:
+            handle.write("# changed\n")
+        git("commit", "-q", "-am", f"change {path}", cwd=self.root)
 
     def env(self, event="pull_request", ref="refs/pull/1/merge"):
         return {**os.environ, "BAZEL": str(self.bazel), "FAKE_GRAPH": str(self.graph_path), "FAKE_LOG": str(self.log),
@@ -168,10 +245,12 @@ class Graph:
         if impacted is not None:
             path = self.tmp / "impacted.txt"
             path.write_text("".join(f"{line}\n" for line in impacted))
-            args += ["--impacted", str(path)]
+            args += ["--impacted", str(path), "--base", self.base]
         return self.run(args, event=event, ref=ref)
 
     def run(self, args, **env):
+        if args[0] == "select":
+            args = [args[0], "--execution", str(self.execution), *args[1:]]
         result = subprocess.run([sys.executable, str(TARGETS), *args], cwd=self.root, env=self.env(**env),
                                 capture_output=True, text=True)
         self.stderr = result.stderr
@@ -240,6 +319,14 @@ class Routes(unittest.TestCase):
         self.assertIn("tests(//...)", whole.queries()[0])
         self.assertSelected(whole, ARM, X86_PR, BROWSER)
 
+    def test_manual_main_full_leaves_out_merge_group_excluded(self):
+        graph = Graph()
+        self.assertEqual(graph.select("full", event="workflow_dispatch", ref="refs/heads/main").returncode, 0,
+                         graph.stderr)
+        self.assertSelected(graph, ARM + ["//a:slow_test"],
+                            [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER)
+        self.assertEqual(graph.selection()["route"], "full")
+
     def test_merge_group_placement_is_left_out_of_pull_requests_alone(self):
         for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
                               ("group", {"impacted": EVERYTHING, "event": "merge_group",
@@ -253,6 +340,85 @@ class Routes(unittest.TestCase):
             want = {"pull_request": set(), "release": set(PLACED) - {
                 "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"}}.get(route, set(PLACED))
             self.assertEqual(placed, want, route)
+
+    def test_native_envoy_go_is_left_out_of_every_route(self):
+        native = "//packages/envoy/internal/cistore:cistore_test"
+        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
+                              ("group", {"impacted": EVERYTHING, "event": "merge_group",
+                                         "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
+                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
+                              ("named", {"job": "test-arm64", "event": "workflow_dispatch", "ref": "refs/heads/feature"})):
+            graph = Graph()
+            self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
+            self.assertNotIn(native, [label for job in ("test-arm64", "test-x86_64", "test-browser")
+                                      for label in graph.labels(job)], route)
+            if route != "named":
+                self.assertIn("//a:arm_test", graph.labels("test-arm64"), route)
+
+    def test_a_graph_audit_is_left_out_of_every_route(self):
+        audit = "//a:graph_audit_test"
+        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
+                              ("group", {"impacted": EVERYTHING, "event": "merge_group",
+                                         "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
+                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
+                              ("named", {"job": "test-arm64", "event": "workflow_dispatch", "ref": "refs/heads/feature"})):
+            graph = Graph()
+            self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
+            self.assertNotIn(audit, [label for job in ("test-arm64", "test-x86_64", "test-browser")
+                                     for label in graph.labels(job)], route)
+
+    def test_every_test_is_in_exactly_one_class_population(self):
+        # Every test that is neither ci-inner nor graph-audit is in exactly one class population,
+        # never two or none: the scheduled full run keeps every placement. A native-envoy-go test is
+        # the retained native legs' until those jobs move to Bazel, so it is in none either.
+        graph = Graph()
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
+        placed = [label for job in ("test-arm64", "test-x86_64", "test-browser") for label in graph.labels(job)]
+        left_out = {"ci-inner", "graph-audit", "native-envoy-go"}
+        tests = sorted(label for label, rule in GRAPH.items() if rule["kind"].endswith("_test")
+                       and not left_out & set(rule.get("tags", [])))
+        self.assertEqual(sorted(placed), tests)
+        self.assertEqual(len(placed), len(set(placed)))
+
+    def test_a_group_requests_every_required_test_the_change_does_not_reach(self):
+        # Root R6: a merge group and the train request every required test, and Bazel's test cache
+        # answers the ones the change did not touch. An impacted set that reaches one test narrows
+        # nothing, and the route needs none.
+        for event, ref in (("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"),
+                           ("workflow_dispatch", "refs/heads/force-march/train")):
+            for impacted in (["//a:arm_test"], None):
+                graph = Graph()
+                self.assertEqual(graph.select("group", impacted=impacted, event=event, ref=ref).returncode, 0, graph.stderr)
+                self.assertIn("tests(//...)", graph.queries()[0], (event, impacted))
+                self.assertSelected(graph, ARM + ["//a:slow_test"],
+                                    [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER)
+
+    def test_a_change_to_what_the_run_executes_selects_every_test(self):
+        # A change reaching only //a:arm_test through the graph selects every test the route can
+        # select when it touches a file a run of ci.yaml executes, on a pull request.
+        for path in [*EXECUTED, *EXECUTION_DATA]:
+            graph = Graph()
+            graph.change(path)
+            self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
+            self.assertIn("tests(//...)", graph.queries()[0], path)
+            self.assertIn(path, graph.stderr, path)
+            self.assertSelected(graph, ARM, X86_PR, BROWSER)
+        # Any other file reaches only the targets the graph says it reaches: a script named in a
+        # comment alone, a script's test, and another workflow with its own script.
+        for path in NOT_EXECUTED:
+            graph = Graph()
+            graph.change(path)
+            self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
+            self.assertSelected(graph, ["//a:arm_test"], [], [])
+            self.assertNotIn("every test is selected", graph.stderr, path)
+        # No change at all widens nothing either.
+        unchanged = Graph()
+        self.assertEqual(unchanged.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, unchanged.stderr)
+        self.assertSelected(unchanged, ["//a:arm_test"], [], [])
+        missing = Graph()
+        self.assertEqual(missing.run(["select", "--route", "pull_request", "--impacted", str(missing.tmp / "x"),
+                                      "--out", str(missing.out)]).returncode, 1)
+        self.assertIn("pass --impacted and --base", missing.stderr)
 
     def test_named_takes_the_whole_class_of_its_job(self):
         graph = Graph()
@@ -323,15 +489,15 @@ class Partition(unittest.TestCase):
                 self.assertEqual(part, graph.selection()["legs"][job][str(n)]["labels"])
         self.assertIn("dealt in turn", graph.stderr)
 
-    # The reading a pre-cut hold carries over on: its owners' holds' pull-request p90 before the hold,
-    # with the runs and the number of samples it was read from.
-    PRE_HOLD = {"pr_p90_s": 823, "pr_runs": ["46000000001", "46000000002"], "pr_samples": 3}
+    # The reading a slow pre-cut row carries: its work's owners' pull-request p90 from before the
+    # cut, with the runs and the number of samples it was read from.
+    PRE_CUT_READING = {"pr_p90_s": 823, "pr_runs": ["46000000001", "46000000002"], "pr_samples": 3}
 
     def table(self, **overrides):
         rows = {label: {"pack_s": 10, "placement": "pre-cut", "owners": [{"held": False}], "slow": False}
                 for label in EVERYTHING}
-        rows["//a:slow_test"].update(owners=[{"held": True}], slow=True, **self.PRE_HOLD)
-        rows["//x:x86_slow_test"].update(owners=[{"held": True}], slow=True, **self.PRE_HOLD)
+        rows["//a:slow_test"].update(owners=[{"held": True}], slow=True, **self.PRE_CUT_READING)
+        rows["//x:x86_slow_test"].update(owners=[{"held": True}], slow=True, **self.PRE_CUT_READING)
         rows.update(overrides)
         return {"targets": rows, "limits": {"test-arm64": {"ordinary_minutes": 40, "pair_minutes": 70, "setup_minutes": 10}}}
 
@@ -415,7 +581,8 @@ class Legs(unittest.TestCase):
 
 
 class Slow(unittest.TestCase):
-    NO_HOLD = "is tagged slow, and .github/ci/test-times.json records no hold for it"
+    NO_ROW = "is tagged slow, and .github/ci/test-times.json records no slow row for it"
+    MEASURED = {"pack_s": 1, "placement": "pull_request", "pr_runs": ["46000000007"], "pr_samples": 1}
 
     def slow(self, table=None, graph=None):
         result = Graph(graph, table=table)
@@ -433,87 +600,101 @@ class Slow(unittest.TestCase):
         self.assertEqual(self.slow(graph=plain)[0], 0)
         status, stderr = self.slow()
         self.assertEqual(status, 1)
-        self.assertIn("//a:slow_test " + self.NO_HOLD, stderr)
+        self.assertIn("//a:slow_test " + self.NO_ROW, stderr)
         self.assertIn("so no test may carry it", stderr)
 
-    def test_a_held_row_and_its_tag_pass(self):
-        # Two pre-cut holds, every owner of their work held, each read at 823 s before the hold.
+    def test_a_slow_row_and_its_tag_pass(self):
+        # Two pre-cut rows, every owner of their work kept off pull requests, each read at 823 s.
         status, stderr = self.slow(Partition().table())
         self.assertEqual(status, 0, stderr)
-        self.assertIn("2 tests carry the tag, one for each hold", stderr)
-        # A pull-request hold, read above 600 s from the runs it names.
-        held = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pull_request", "pr_p90_s": 601,
-                                                       "pr_runs": ["46000000007"], "pr_samples": 1, "slow": True}})
-        self.assertEqual(self.slow(held)[0], 0)
+        self.assertIn("2 tests carry the tag, one for each slow row", stderr)
+        # A pull_request row, read above 600 s from the runs it names.
+        slow = Partition().table(**{"//a:slow_test": {**self.MEASURED, "pr_p90_s": 601, "slow": True}})
+        self.assertEqual(self.slow(slow)[0], 0)
 
-    def test_a_pre_cut_hold_read_above_600_s_before_the_hold_passes(self):
-        held = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pre-cut", "owners": [{"held": True}],
+    def test_a_pre_cut_row_read_above_600_s_passes(self):
+        slow = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pre-cut", "owners": [{"held": True}],
                                                        "pr_p90_s": 601, "pr_runs": ["46000000007"], "pr_samples": 1,
                                                        "slow": True}})
-        status, stderr = self.slow(held)
+        status, stderr = self.slow(slow)
         self.assertEqual(status, 0, stderr)
 
-    def test_a_tag_without_a_hold_refuses(self):
-        # The evidence alone is no hold: the row's slow is the hold, and absent is false.
+    def test_a_tag_without_a_slow_row_refuses(self):
+        # The evidence alone does not make the row slow: absent is false.
         for row in ({"slow": False}, {}):
             table = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pre-cut",
                                                             "owners": [{"held": True}], **row}})
-            self.assertRefused(table, "//a:slow_test " + self.NO_HOLD)
+            self.assertRefused(table, "//a:slow_test " + self.NO_ROW)
 
-    def test_a_hold_without_its_tag_refuses(self):
-        table = Partition().table(**{"//a:arm_test": {"pack_s": 1, "placement": "pull_request", "pr_p90_s": 900,
-                                                       "pr_runs": ["46000000007"], "pr_samples": 1, "slow": True}})
-        self.assertRefused(table, ".github/ci/test-times.json holds //a:arm_test (its row's slow is true), and it lacks "
-                                  "the tag")
+    def test_a_slow_row_without_its_tag_refuses(self):
+        table = Partition().table(**{"//a:arm_test": {**self.MEASURED, "pr_p90_s": 900, "slow": True}})
+        self.assertRefused(table, ".github/ci/test-times.json's row //a:arm_test is slow, and the test lacks the tag")
 
-    def test_a_hold_without_its_evidence_refuses(self):
+    def test_a_slow_row_without_its_evidence_refuses(self):
         row = ".github/ci/test-times.json's row //a:slow_test "
-        unread = "and names no pr_p90_s, no pr_runs or no pr_samples it was read from before the hold"
+        unread = "and names no pr_p90_s, no pr_runs or no pr_samples it was read from on pull requests"
         pre_cut = {"placement": "pre-cut", "owners": [{"held": True}]}
         for fields, text in (
                 ({"placement": "pull_request", "pr_p90_s": 600, "pr_runs": ["7"], "pr_samples": 1},
-                 "is held, but its pull-request p90 before the hold, 600 s, is not above 600"),
+                 "is slow, but its pull-request p90, 600 s, is not above 600"),
                 ({"placement": "pull_request", "pr_runs": ["7"], "pr_samples": 1},
-                 "is held with placement pull_request, " + unread),
+                 "is slow with placement pull_request, " + unread),
                 ({"placement": "pull_request", "pr_p90_s": 900, "pr_runs": [], "pr_samples": 1},
-                 "is held with placement pull_request, " + unread),
+                 "is slow with placement pull_request, " + unread),
                 ({"placement": "pull_request", "pr_p90_s": 900, "pr_runs": ["7"]},
-                 "is held with placement pull_request, " + unread),
-                # A pre-cut hold carries the reading its holds were read at before the hold too.
-                (pre_cut, "is held with placement pre-cut, " + unread),
-                ({**pre_cut, "pr_runs": ["7"], "pr_samples": 1}, "is held with placement pre-cut, " + unread),
+                 "is slow with placement pull_request, " + unread),
+                # A slow pre-cut row carries its owners' reading from before the cut too.
+                (pre_cut, "is slow with placement pre-cut, " + unread),
+                ({**pre_cut, "pr_runs": ["7"], "pr_samples": 1}, "is slow with placement pre-cut, " + unread),
                 ({**pre_cut, "pr_p90_s": 600, "pr_runs": ["7"], "pr_samples": 1},
-                 "is held, but its pull-request p90 before the hold, 600 s, is not above 600"),
-                ({**pre_cut, "pr_p90_s": 601, "pr_samples": 1}, "is held with placement pre-cut, " + unread),
+                 "is slow, but its pull-request p90, 600 s, is not above 600"),
+                ({**pre_cut, "pr_p90_s": 601, "pr_samples": 1}, "is slow with placement pre-cut, " + unread),
                 ({**pre_cut, "pr_p90_s": 601, "pr_runs": ["7"], "pr_samples": 0},
-                 "is held with placement pre-cut, " + unread),
-                ({"placement": "pre-cut", "owners": [{"held": True}, {"held": False}], **Partition.PRE_HOLD},
-                 "is held with placement pre-cut, but not every owner of its work was held"),
-                ({"placement": "pre-cut", "owners": [], **Partition.PRE_HOLD},
-                 "is held with placement pre-cut, and names no owner"),
-                ({"placement": "later"}, "is held with placement 'later', neither pull_request nor pre-cut")):
+                 "is slow with placement pre-cut, " + unread),
+                ({"placement": "pre-cut", "owners": [{"held": True}, {"held": False}], **Partition.PRE_CUT_READING},
+                 "is slow with placement pre-cut, but not every owner of its work was kept off pull requests"),
+                ({"placement": "pre-cut", "owners": [], **Partition.PRE_CUT_READING},
+                 "is slow with placement pre-cut, and names no owner"),
+                ({"placement": "later"}, "is slow with placement 'later', neither pull_request nor pre-cut")):
             table = Partition().table(**{"//a:slow_test": {"pack_s": 1, "slow": True, **fields}})
             self.assertRefused(table, row + text)
         table = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pre-cut", "owners": [{"held": True}],
                                                         "slow": "yes"}})
         self.assertRefused(table, row + "says slow is 'yes', neither true nor false")
 
-    def test_a_row_measured_above_600_s_that_holds_no_hold_passes(self):
-        # Its test runs on pull requests: measurement starts no hold.
-        for hold in ({"slow": False}, {}):
-            table = Partition().table(**{"//a:arm_test": {"pack_s": 1, "placement": "pull_request", "pr_p90_s": 900,
-                                                           "pr_runs": ["46000000007"], **hold}})
-            status, stderr = self.slow(table)
-            self.assertEqual(status, 0, stderr)
+    def test_a_test_measured_above_600_s_on_pull_requests_must_be_slow(self):
+        # R4: a test whose pull-request p90 is above 600 s runs in the merge group. Its row refuses
+        # until it is slow, whenever the reading came, and the refusal names the reading.
+        for row in ({"slow": False}, {}):
+            table = Partition().table(**{"//a:arm_test": {**self.MEASURED, "pr_p90_s": 900, **row}})
+            self.assertRefused(table, ".github/ci/test-times.json's row //a:arm_test reads a pull-request p90 of 900 s, "
+                                      "above 600, and is not slow")
+        # The same row slow, with its tag, passes: a row may become slow at any time from its readings.
+        tagged = dict(GRAPH)
+        tagged["//a:arm_test"] = {"kind": "go_test", "tags": ["slow"]}
+        table = Partition().table(**{"//a:arm_test": {**self.MEASURED, "pr_p90_s": 900, "slow": True}})
+        status, stderr = self.slow(table, tagged)
+        self.assertEqual(status, 0, stderr)
 
-    def test_merge_group_placement_is_no_hold(self):
-        # The slow check needs no row of a placed test: it reads only the holds and the slow tags.
+    def test_a_row_read_at_600_s_or_less_and_a_pre_cut_reading_need_not_be_slow(self):
+        # A pull_request row read at 600 s runs on pull requests.
+        table = Partition().table(**{"//a:arm_test": {**self.MEASURED, "pr_p90_s": 600, "slow": False}})
+        status, stderr = self.slow(table)
+        self.assertEqual(status, 0, stderr)
+        # A pre-cut row's reading is its owners' before the cut, not the test's own on pull requests.
+        table = Partition().table(**{"//a:arm_test": {"pack_s": 1, "placement": "pre-cut", "owners": [{"held": True}],
+                                                       **Partition.PRE_CUT_READING, "slow": False}})
+        status, stderr = self.slow(table)
+        self.assertEqual(status, 0, stderr)
+
+    def test_merge_group_placement_needs_no_row(self):
+        # The slow check needs no row of a placed test: it reads only the slow rows and the slow tags.
         table = Partition().table()
         for label in PLACED:
             del table["targets"][label]
         status, stderr = self.slow(table)
         self.assertEqual(status, 0, stderr)
-        # A held test is not placed too.
+        # A slow test is not placed too.
         both = dict(GRAPH)
         both["//x:x86_slow_test"] = {"kind": "go_test", "tags": ["x86_64", "merge-group-placement", "slow"]}
         self.assertRefused(Partition().table(), "//x:x86_slow_test is tagged slow and merge-group-placement", both)

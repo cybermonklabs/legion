@@ -19,7 +19,8 @@
 # directory, packages/dispatch, which is where e2e/visual-run.sh is run from below.
 # Where RUNNER_TEMP reaches it (dispatch-browser.yaml's visual job passes it with --test_env), the
 # stack's run directory is made under $RUNNER_TEMP, whose worker logs that job uploads. A target
-# RUNNER_TEMP does not reach makes it under its own $TEST_TMPDIR and copies the stack's logs into
+# RUNNER_TEMP does not reach makes it under a short directory of its own under /tmp (the shard
+# suite says why) and copies the stack's logs into
 # $TEST_UNDECLARED_OUTPUTS_DIR/logs at its end, which the leg keeps with the target's log. Either
 # way Playwright writes under e2e/test-results/e2e_visual (--output, which e2e/visual-run.sh passes
 # on): a run empties its output directory when it starts, so a shared one would lose another
@@ -47,14 +48,21 @@ connections=$1
 if [ -n "${RUNNER_TEMP:-}" ]; then
   work=$RUNNER_TEMP
 else
-  work=${TEST_TMPDIR:?the suite writes under TEST_TMPDIR, which Bazel sets, unless RUNNER_TEMP reaches it}
+  # A short directory of the target's own under /tmp, not $TEST_TMPDIR: each stack's Postgres serves
+  # on a unix socket in the run directory, whose path holds at most 107 bytes
+  # (e2e/harness-postgres.ts's socketPathLimit), and $TEST_TMPDIR's path alone can pass that, as
+  # in a test job's container (172 bytes for the template's socket at e9e95219). A directory, not
+  # a link, since the harness resolves its paths; it goes when this script exits, after the
+  # stack's logs below are kept.
+  work=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
 fi
 export TMPDIR="$work"
+trap '[ -n "${RUNNER_TEMP:-}" ] || rm -rf -- "$work"' EXIT
 # e2e/harness-postgres.ts starts one pgvector image with pg_textsearch 1.5.1 preloaded per stack
 # (.github/ci-images.yaml's pgvector-textsearch row). The shard and alone jobs use PostgreSQL
 # from their own image (DISPATCH_E2E_PG_BIN). This job runs on the runner and only its Playwright
 # command is in a container.
-export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:84d480c333749d95832098653c6e03ee5f420dbe5cd48b79df3153fe9d7d1c2c
+export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
 # Read in the step above, outside this step's budget (e2e/harness-postgres.ts).
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # One stack, which e2e/visual-run.sh starts on the host and stops however it ends: the

@@ -24,6 +24,7 @@ go_test(
     embed = [":tests3"],
     # Its tests start SeaweedFS containers through testcontainers.
     tags = [
+        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],  # keep

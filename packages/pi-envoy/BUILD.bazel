@@ -67,8 +67,8 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: the release's pack (scripts/pack-check.sh): the tarball goes to the target's
-# undeclared outputs, from which the job uploads pi-envoy-pr.
+# The test-x86_64 leg retains //packages/pi-envoy:pack's tarball in its undeclared outputs.
+# Find the label in the run's bazel-bep-* ordinary/bep.json, then its test.outputs beside test.log.
 bun_script_test(
     name = "pack",
     command = [

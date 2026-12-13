@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tests for `priority-conflicts.sh`: the check `.github/workflows/ci.yaml#priority-conflicts` job
-# runs on every pull request and merge group, which fails a change that would land a conflict
-# with an approved or queued pull request labelled priority.
+# Tests for priority-conflicts.sh, run by targets' step "Check this change against every approved
+# or queued priority pull request". A failure fails targets, then ci-ok; the step's log names the
+# conflicts with approved or queued priority pull requests.
 #
 # Each case runs the script with a stand-in `gh` first on PATH, which answers its GraphQL read of
 # the priority pull requests with a fixture page in GraphQL's own shape (the page its `after`
@@ -20,7 +20,8 @@
 # answer back to the standard one after every run, so a case reads no other case's fixture.
 #
 # Run from anywhere: .github/scripts/priority-conflicts.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs //.github/scripts:priority_conflicts_test; find its label in ordinary/bep.json across
+# bazel-bep-* artifacts, then its retained test.log and test.xml.
 set -euo pipefail
 shopt -s inherit_errexit
 

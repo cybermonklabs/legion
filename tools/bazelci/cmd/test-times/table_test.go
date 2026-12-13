@@ -92,6 +92,8 @@ type fixture struct {
 	// files are the start head's files; trees are those of the other commits, by commit.
 	files map[string]string
 	trees map[string]map[string]string
+	// stdout is what the last table run printed there.
+	stdout string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -101,18 +103,7 @@ func newFixture(t *testing.T) *fixture {
 	for _, head := range append([]string{candidate, mainHead, mainHead2}, lintHeads...) {
 		f.trees[head] = map[string]string{workflowPath: currentCI, legPath: legScript}
 	}
-	// The start head's plan: lint's go-notices, daemon-go's legs 1 and 2 (leg 1 held by the
-	// policy), the always-run test job, the step-models-chain job its caller holds off pull
-	// requests, and envoy-go's alone unit, whose own job refuses pull requests.
-	f.writePlan([]planFixture{
-		{"lint", "go-notices", 1, ".github/workflows/ci-job-lint.yaml", "lint", nil, []string{"//:lint_check"}},
-		{"daemon-go", "legs", 1, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 1}, []string{"//d:one_test", "//d:shared_test"}},
-		{"daemon-go", "legs", 2, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 2}, []string{"//d:two_test", "//d:shared_test"}},
-		{"test", "test", 1, ".github/workflows/ci-job-test.yaml", "test", nil, []string{"//t:fast_test", "//t:sampled_test"}},
-		{"step-models-chain", "step-models-chain", 1, ".github/workflows/ci-job-plugin-pack.yaml", "plugin-pack", nil, []string{"//s:chain_test"}},
-		{"envoy-go", "alone", 1, ".github/workflows/ci-job-envoy-go.yaml", "envoy-go-alone", nil, []string{"//e:alone_test"}},
-		{"dispatch-two-builds", "basebuild", 1, ".github/workflows/ci-job-dispatch-two-builds.yaml", "dispatch-two-builds", nil, []string{"//p:old_test"}},
-	})
+	f.writePlan(standardPlan)
 	f.files[startHeadHeldBackPath] = `{"daemon-go": {"daemon-go-legs": [1, 3]}, "lint": {"lint": null}}`
 	f.files[workflowPath] = `
 jobs:
@@ -142,6 +133,19 @@ jobs:
 	f.files[".github/workflows/ci-job-envoy-go.yaml"] = "jobs:\n  envoy-go-alone:\n    if: (github.event_name == 'merge_group' || github.event_name == 'schedule')\n"
 	f.files[".github/workflows/ci-job-dispatch-two-builds.yaml"] = "jobs:\n  dispatch-two-builds:\n    runs-on: ubuntu-24.04\n"
 	return f
+}
+
+// standardPlan is the start head's plan: lint's go-notices, daemon-go's legs 1 and 2 (leg 1 held
+// by the policy), the always-run test job, the step-models-chain job its caller holds off pull
+// requests, and envoy-go's alone unit, whose own job refuses pull requests.
+var standardPlan = []planFixture{
+	{"lint", "go-notices", 1, ".github/workflows/ci-job-lint.yaml", "lint", nil, []string{"//:lint_check"}},
+	{"daemon-go", "legs", 1, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 1}, []string{"//d:one_test", "//d:shared_test"}},
+	{"daemon-go", "legs", 2, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 2}, []string{"//d:two_test", "//d:shared_test"}},
+	{"test", "test", 1, ".github/workflows/ci-job-test.yaml", "test", nil, []string{"//t:fast_test", "//t:sampled_test"}},
+	{"step-models-chain", "step-models-chain", 1, ".github/workflows/ci-job-plugin-pack.yaml", "plugin-pack", nil, []string{"//s:chain_test"}},
+	{"envoy-go", "alone", 1, ".github/workflows/ci-job-envoy-go.yaml", "envoy-go-alone", nil, []string{"//e:alone_test"}},
+	{"dispatch-two-builds", "basebuild", 1, ".github/workflows/ci-job-dispatch-two-builds.yaml", "dispatch-two-builds", nil, []string{"//p:old_test"}},
 }
 
 type planFixture struct {
@@ -271,12 +275,13 @@ func (f *fixture) deps() deps {
 }
 
 // table runs `test-times table` with the arguments, and returns the table it wrote, its status and
-// what it printed on stderr.
+// what it printed on stderr; what it printed on stdout is in f.stdout.
 func (f *fixture) table(args ...string) (*table, int, string) {
 	f.t.Helper()
 	out := filepath.Join(filepath.Dir(f.artifacts), "test-times.json")
 	var stdout, stderr bytes.Buffer
 	status := run(append([]string{"table", "--base", "start", "--artifacts", f.artifacts, "--root", f.root, "--out", out}, args...), &stdout, &stderr, f.deps())
+	f.stdout = stdout.String()
 	if status != 0 {
 		return nil, status, stderr.String()
 	}
@@ -299,7 +304,7 @@ func (f *fixture) standard() {
 			{label: "//:lint_check", seconds: 30},
 			{label: "//t:fast_test", seconds: 5},
 			{label: "//t:sampled_test", seconds: 50},
-			{label: "//e:alone_test", seconds: 400},
+			{label: "//e:alone_test", seconds: 640},
 			// Two shards, the first retried: 20 + 10 on shard 1 and 25 on shard 2.
 			{label: "//d:shared_test", shard: 1, attempt: 1, seconds: 20, status: "FAILED"},
 			{label: "//d:shared_test", shard: 1, attempt: 2, seconds: 10},
@@ -307,7 +312,7 @@ func (f *fixture) standard() {
 		},
 	})
 	f.run(101, "workflow_dispatch", candidate, map[string][]result{
-		"bazel-bep-test-x86_64-1": {{label: "//d:one_test", seconds: 700}, {label: "//s:chain_test", seconds: 90}},
+		"bazel-bep-test-x86_64-1": {{label: "//d:one_test", seconds: 700}, {label: "//s:chain_test", seconds: 690}},
 		"bazel-bep-test-x86_64-2": {{label: "//d:two_test", seconds: 60}, {label: "//p:new_test", seconds: 120}},
 	})
 	// Main's pull-request runs at two heads: sampled_test executed in both, fast_test served from
@@ -469,6 +474,7 @@ func TestTableFromRuns(t *testing.T) {
 	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//s:chain_test", "//t:sampled_test"}) {
 		t.Errorf("the first table holds %v", held)
 	}
+	unheldLines(t, f.stdout)
 
 	// Lint's check target takes the cut's own pull-request runs; no other target does.
 	lint := got.Targets["//:lint_check"]
@@ -497,11 +503,40 @@ func TestTableFromRuns(t *testing.T) {
 	}
 }
 
+func TestPackRunsCanAlsoBoundThePairLimit(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	f.jobs(100, map[string][2]int{"test-arm64 (1)": {30, 25}, "test-arm64 (2)": {20, 15}})
+	f.jobs(101, map[string][2]int{"test-x86_64 (1)": {40, 35}})
+	args := f.standardArgs()
+	for i, arg := range args {
+		if arg == "--pair-runs" {
+			args[i+1] = "100,101"
+		}
+	}
+	got, status, stderr := f.table(args...)
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if !reflect.DeepEqual(got.Runs.Pack, []string{"100", "101"}) || !reflect.DeepEqual(got.Runs.Pair, got.Runs.Pack) {
+		t.Errorf("runs %+v", got.Runs)
+	}
+	if arm := got.Limits["test-arm64"]; arm.PairMinutes == nil || *arm.PairMinutes != 45 ||
+		arm.OrdinaryMinutes == nil || *arm.OrdinaryMinutes != 35 {
+		t.Errorf("arm64 limits %s: want pair 45 from the pack runs and ordinary 35 from run 400", show(arm))
+	}
+	if x86 := got.Limits["test-x86_64"]; x86.PairMinutes == nil || *x86.PairMinutes != 60 {
+		t.Errorf("x86_64 limits %s: want pair 60 from the pack runs", show(x86))
+	}
+}
+
 func show(l *limit) string {
 	data, _ := json.Marshal(l)
 	return string(data)
 }
 
+// Without the cut's own runs a lint check target keeps its pre-cut placement and carries its hold's
+// reading; at 30 s of its own it is no test over 10 minutes, so it runs on pull requests.
 func TestLintTargetsStayPreCutWithoutTheirRuns(t *testing.T) {
 	f := newFixture(t)
 	f.standard()
@@ -512,10 +547,11 @@ func TestLintTargetsStayPreCutWithoutTheirRuns(t *testing.T) {
 		t.Fatalf("status %d: %s", status, stderr)
 	}
 	lint := got.Targets["//:lint_check"]
-	if lint.Placement != "pre-cut" || !lint.Slow || lint.Owners[0].Why != startHeadHeldBackPath+" holds lint's job lint" ||
+	if lint.Placement != "pre-cut" || lint.Slow || lint.Owners[0].Why != startHeadHeldBackPath+" holds lint's job lint" ||
 		lint.Owners[0].Hold != "lint/lint" || lint.PRP90S == nil || *lint.PRP90S != 1043 || !reflect.DeepEqual(lint.PRRuns, []string{"805"}) {
 		t.Errorf("lint_check %+v", *lint)
 	}
+	unheldLines(t, f.stdout, "test-times: carried hold lint/lint left unheld (the target's own pack_s is 600 s or less): //:lint_check")
 }
 
 // The start head's hold policy in the form that carries readings: each hold's p90 in seconds is
@@ -557,6 +593,16 @@ func TestAPreCutHoldTakesTheHoldPolicysReading(t *testing.T) {
 func TestAPreCutHoldCarriesItsOwnersLeastReading(t *testing.T) {
 	f := newFixture(t)
 	f.standard()
+	// shared_test packs above 600 s here, so the hold of its work carries over to it.
+	f.run(100, "workflow_dispatch", candidate, map[string][]result{
+		"bazel-bep-test-arm64-1": {
+			{label: "//:lint_check", seconds: 30},
+			{label: "//t:fast_test", seconds: 5},
+			{label: "//t:sampled_test", seconds: 50},
+			{label: "//e:alone_test", seconds: 640},
+			{label: "//d:shared_test", seconds: 650},
+		},
+	})
 	f.writePlan([]planFixture{
 		{"lint", "go-notices", 1, ".github/workflows/ci-job-lint.yaml", "lint", nil, []string{"//:lint_check"}},
 		{"daemon-go", "legs", 1, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 1}, []string{"//d:one_test", "//d:shared_test"}},
@@ -580,8 +626,44 @@ func TestAPreCutHoldCarriesItsOwnersLeastReading(t *testing.T) {
 	}
 }
 
+// R4 holds a test, not the job it came from: of two targets of one held job, the hold carries over
+// to the one whose own pack_s is above 600 s, and the other runs on pull requests, with the reading
+// it was read at in its row.
+func TestACarriedHoldMarksOnlyItsTargetsAbove600S(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	plan := slices.Clone(standardPlan)
+	for i, e := range plan {
+		if e.caller == "step-models-chain" {
+			plan[i].labels = []string{"//s:chain_test", "//s:chain_quick_test"}
+		}
+	}
+	f.writePlan(plan)
+	f.run(101, "workflow_dispatch", candidate, map[string][]result{
+		"bazel-bep-test-x86_64-1": {{label: "//d:one_test", seconds: 700}, {label: "//s:chain_test", seconds: 690}, {label: "//s:chain_quick_test", seconds: 30}},
+		"bazel-bep-test-x86_64-2": {{label: "//d:two_test", seconds: 60}, {label: "//p:new_test", seconds: 120}},
+	})
+	got, status, stderr := f.table(f.standardArgs()...)
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if chain := got.Targets["//s:chain_test"]; !chain.Slow || chain.PRP90S == nil || *chain.PRP90S != 674 {
+		t.Errorf("chain_test, at 690 s, %+v", *chain)
+	}
+	quick := got.Targets["//s:chain_quick_test"]
+	if quick.Slow || quick.Placement != "pre-cut" || quick.PRP90S == nil || *quick.PRP90S != 674 ||
+		!reflect.DeepEqual(quick.PRRuns, []string{"802"}) || len(quick.Owners) != 1 || !quick.Owners[0].Held ||
+		quick.Owners[0].Hold != "step-models-chain" {
+		t.Errorf("chain_quick_test, at 30 s, %+v", *quick)
+	}
+	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//s:chain_test", "//t:sampled_test"}) {
+		t.Errorf("the first table holds %v", held)
+	}
+	unheldLines(t, f.stdout, "test-times: carried hold step-models-chain left unheld (the target's own pack_s is 600 s or less): //s:chain_quick_test")
+}
+
 // R4 holds a test only on a p90 above 600 s: a target whose hold was read at 600 s is not held,
-// and its row carries the reading that decided it.
+// its row carries the reading that decided it, and the command names the hold it left unheld.
 func TestAPreCutHoldReadAt600SHoldsNothing(t *testing.T) {
 	f := newFixture(t)
 	f.standard()
@@ -597,6 +679,104 @@ func TestAPreCutHoldReadAt600SHoldsNothing(t *testing.T) {
 	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//t:sampled_test"}) {
 		t.Errorf("the first table holds %v", held)
 	}
+	unheldLines(t, f.stdout, "test-times: carried hold step-models-chain left unheld (read at 600 s on pull requests before the hold, not above 600 s): //s:chain_test")
+}
+
+// unheldLines checks that the command printed exactly these lines of the holds it left unheld.
+func unheldLines(t *testing.T, stdout string, want ...string) {
+	t.Helper()
+	var got []string
+	for line := range strings.Lines(stdout) {
+		if strings.Contains(line, "left unheld") {
+			got = append(got, strings.TrimSuffix(line, "\n"))
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("printed the unheld holds\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A carried hold with no reading before the hold, with the runs it was read from, is not carried
+// over: the table is written, the targets it held run on pull requests, and the command names the
+// hold, why, and those targets.
+func TestACarriedHoldWithNoReadingIsLeftUnheld(t *testing.T) {
+	const why = " left unheld (no pull-request reading before the hold, with the runs it was read from): "
+	for _, c := range []struct {
+		name  string
+		edit  func(f *fixture, args []string) []string
+		held  []string
+		lines []string
+	}{
+		{"no readings at all", func(f *fixture, args []string) []string {
+			return args[:len(args)-2] // no --pre-hold-readings
+		}, []string{"//t:sampled_test"}, []string{
+			"test-times: carried hold daemon-go/daemon-go-legs/1" + why + "//d:one_test",
+			"test-times: carried hold envoy-go/envoy-go-alone" + why + "//e:alone_test",
+			"test-times: carried hold step-models-chain" + why + "//s:chain_test",
+		}},
+		{"a hold the readings leave out", func(f *fixture, args []string) []string {
+			f.write(f.preHoldPath(), `{"daemon-go/daemon-go-legs/1": {"p90_s": 823, "runs": ["804"], "samples": 1}, "envoy-go/envoy-go-alone": {"p90_s": 757, "runs": ["803"], "samples": 1}}`)
+			return args
+		}, []string{"//d:one_test", "//e:alone_test", "//t:sampled_test"}, []string{
+			"test-times: carried hold step-models-chain" + why + "//s:chain_test",
+		}},
+		{"a hold policy's reading the readings give no runs", func(f *fixture, args []string) []string {
+			f.files[startHeadHeldBackPath] = `{"daemon-go": {"daemon-go-legs": {"1": 823, "3": 835}}, "lint": {"lint": null}}`
+			f.write(f.preHoldPath(), `{"step-models-chain": {"p90_s": 674, "runs": ["802"], "samples": 1}, "envoy-go/envoy-go-alone": {"p90_s": 757, "runs": ["803"], "samples": 1}}`)
+			return args
+		}, []string{"//e:alone_test", "//s:chain_test", "//t:sampled_test"}, []string{
+			"test-times: carried hold daemon-go/daemon-go-legs/1" + why + "//d:one_test",
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.standard()
+			got, status, stderr := f.table(c.edit(f, f.standardArgs())...)
+			if status != 0 {
+				t.Fatalf("status %d: %s", status, stderr)
+			}
+			if held := heldLabels(got); !reflect.DeepEqual(held, c.held) {
+				t.Errorf("the first table holds %v, want %v", held, c.held)
+			}
+			unheldLines(t, f.stdout, c.lines...)
+			for _, line := range c.lines {
+				label := line[strings.LastIndex(line, " ")+1:]
+				if r := got.Targets[label]; r.Slow || r.Placement != "pre-cut" || r.PRP90S != nil || len(r.PRRuns) != 0 || !r.Owners[0].Held {
+					t.Errorf("%s, whose held work had no reading: %+v", label, *r)
+				}
+			}
+		})
+	}
+}
+
+// The worker image's job ran in the merge group and the daily run alone, its caller's `if:`
+// refusing pull_request: R8's image job, a placement its target keeps through the tag
+// merge-group-placement, not a hold. So its owner was never held, and no hold is left unheld.
+func TestTheWorkerImageJobIsAPlacement(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	f.writePlan(append(slices.Clone(standardPlan),
+		planFixture{"worker-image", "worker-image", 1, ".github/workflows/worker-image.yaml", "build", nil, []string{"//packages/daemon:worker_image"}}))
+	f.files[workflowPath] += `  worker-image:
+    if: (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule') && needs.changes.outputs.worker_image == 'true'
+    uses: ./.github/workflows/worker-image.yaml
+`
+	f.files[".github/workflows/worker-image.yaml"] = "jobs:\n  build:\n    runs-on: ubuntu-24.04\n"
+	f.run(101, "workflow_dispatch", candidate, map[string][]result{
+		"bazel-bep-test-x86_64-1": {{label: "//d:one_test", seconds: 700}, {label: "//s:chain_test", seconds: 690}},
+		"bazel-bep-test-x86_64-2": {{label: "//d:two_test", seconds: 60}, {label: "//p:new_test", seconds: 120}, {label: "//packages/daemon:worker_image", seconds: 400}},
+	})
+	got, status, stderr := f.table(f.standardArgs()...)
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	image := got.Targets["//packages/daemon:worker_image"]
+	if image == nil || image.Placement != "pre-cut" || image.Slow || image.PRP90S != nil || len(image.Owners) != 1 ||
+		image.Owners[0].Caller != "worker-image" || image.Owners[0].Held || image.Owners[0].Hold != "" ||
+		!strings.Contains(image.Owners[0].Why, "merge-group-placement") {
+		t.Errorf("worker_image %+v", image)
+	}
+	unheldLines(t, f.stdout)
 }
 
 // later writes the first table as the previous one, with its edit, and main's later pull-request
@@ -620,10 +800,10 @@ func (f *fixture) later(t *testing.T, edit func(*table)) (*table, string) {
 	return first, string(data)
 }
 
-func TestLaterTableKeepsEachHoldAndStartsNone(t *testing.T) {
+func TestALaterTableKeepsEachSlowRowAndMarksEveryNewlySlowOne(t *testing.T) {
 	f := newFixture(t)
 	f.standard()
-	// The pull request that made chain_test fast took its hold out of the table.
+	// The pull request that made chain_test fast set its slow to false in the table.
 	first, previous := f.later(t, func(prev *table) { prev.Targets["//s:chain_test"].Slow = false })
 	path := filepath.Join(filepath.Dir(f.artifacts), "previous.json")
 	f.write(path, previous)
@@ -634,11 +814,14 @@ func TestLaterTableKeepsEachHoldAndStartsNone(t *testing.T) {
 	if !reflect.DeepEqual(got.Runs.PR, []string{"210"}) {
 		t.Errorf("pr runs %v, want this table's own", got.Runs.PR)
 	}
-	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//t:sampled_test"}) {
-		t.Errorf("the later table holds %v, want exactly the previous table's holds", held)
+	if slow := heldLabels(got); !reflect.DeepEqual(slow, []string{"//d:one_test", "//e:alone_test", "//s:chain_test", "//t:fast_test", "//t:sampled_test"}) {
+		t.Errorf("the later table's slow rows are %v, want the previous table's and each row its runs read above 600 s", slow)
+	}
+	if !strings.Contains(f.stdout, "marked slow each row read above 600 s on pull requests") {
+		t.Errorf("the report does not say a later table marks newly slow rows: %s", f.stdout)
 	}
 
-	// A hold stays with the evidence read before it, although the new runs hold no sample of it.
+	// A slow row stays with the evidence it was read from, although the new runs hold no sample of it.
 	sampled := got.Targets["//t:sampled_test"]
 	if !sampled.Slow || sampled.Placement != "pull_request" || sampled.PRP90S == nil || *sampled.PRP90S != 610 ||
 		sampled.PRSamples != 2 || !reflect.DeepEqual(sampled.PRRuns, []string{"200", "201"}) ||
@@ -647,22 +830,23 @@ func TestLaterTableKeepsEachHoldAndStartsNone(t *testing.T) {
 		sampled.PRSince != mainHead {
 		t.Errorf("sampled_test %+v", *sampled)
 	}
-	// A fast new sample ends no hold either: one_test keeps its pre-cut placement, the reading its
-	// hold was read at before the hold, and its owners.
+	// A fast new sample does not end a slow row either: one_test keeps its pre-cut placement, its
+	// owners' reading from before the cut, and its owners. Nothing expires a slow row.
 	one := got.Targets["//d:one_test"]
 	if !one.Slow || one.Placement != "pre-cut" || one.PRP90S == nil || *one.PRP90S != 823 || one.PRSamples != 3 ||
 		!reflect.DeepEqual(one.PRRuns, []string{"804", "801"}) || !reflect.DeepEqual(one.Owners, first.Targets["//d:one_test"].Owners) {
 		t.Errorf("one_test %+v", *one)
 	}
-	// A row never held is not held by a p90 above 600 s: fast_test runs on pull requests.
+	// A row first read above 600 s in a later table becomes slow from that reading: fast_test runs in
+	// merge groups from this table on, with the reading that placed it.
 	fast := got.Targets["//t:fast_test"]
-	if fast.Slow || fast.Placement != "pull_request" || fast.PRP90S == nil || *fast.PRP90S != 900 || !reflect.DeepEqual(fast.PRRuns, []string{"210"}) ||
+	if !fast.Slow || fast.Placement != "pull_request" || fast.PRP90S == nil || *fast.PRP90S != 900 || !reflect.DeepEqual(fast.PRRuns, []string{"210"}) ||
 		fast.PRSince != mainHead {
 		t.Errorf("fast_test %+v", *fast)
 	}
-	// A removed hold stays removed, whatever the new runs measure.
+	// A row made fast and then read above 600 s again is slow again, from the new reading.
 	chain := got.Targets["//s:chain_test"]
-	if chain.Slow || chain.Placement != "pull_request" || chain.PRP90S == nil || *chain.PRP90S != 800 {
+	if !chain.Slow || chain.Placement != "pull_request" || chain.PRP90S == nil || *chain.PRP90S != 800 {
 		t.Errorf("chain_test %+v", *chain)
 	}
 	// Packing is measured anew in every table.
@@ -680,8 +864,8 @@ func TestTheCheckoutsTableIsThePrevious(t *testing.T) {
 	if status != 0 {
 		t.Fatalf("status %d: %s", status, stderr)
 	}
-	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//s:chain_test", "//t:sampled_test"}) {
-		t.Errorf("the later table holds %v, want the checkout's table's holds", held)
+	if slow := heldLabels(got); !reflect.DeepEqual(slow, []string{"//d:one_test", "//e:alone_test", "//s:chain_test", "//t:fast_test", "//t:sampled_test"}) {
+		t.Errorf("the later table's slow rows are %v, want the checkout's table's and fast_test, read above 600 s", slow)
 	}
 	if sampled := got.Targets["//t:sampled_test"]; sampled.PRP90S == nil || *sampled.PRP90S != 610 {
 		t.Errorf("sampled_test %+v", *sampled)
@@ -843,18 +1027,6 @@ func TestTableRefuses(t *testing.T) {
 			f.concluded(301, map[string]string{"test-arm64 (1)": "cancelled"})
 			return args
 		}, "//:lint_check (2) rest on the cut's own runs at fewer than 3 heads"},
-		{"pre-cut holds with no readings", func(f *fixture, args []string) []string {
-			return args[:len(args)-2] // no --pre-hold-readings
-		}, "//d:one_test, //e:alone_test, //s:chain_test are held with placement pre-cut, and no reading before the hold, with the runs it was read from, is given for daemon-go/daemon-go-legs/1, envoy-go/envoy-go-alone, step-models-chain"},
-		{"a pre-cut hold the readings leave out", func(f *fixture, args []string) []string {
-			f.write(f.preHoldPath(), `{"daemon-go/daemon-go-legs/1": {"p90_s": 823, "runs": ["804"], "samples": 1}, "envoy-go/envoy-go-alone": {"p90_s": 757, "runs": ["803"], "samples": 1}}`)
-			return args
-		}, "//s:chain_test are held with placement pre-cut, and no reading before the hold, with the runs it was read from, is given for step-models-chain:"},
-		{"a hold policy's reading the readings give no runs", func(f *fixture, args []string) []string {
-			f.files[startHeadHeldBackPath] = `{"daemon-go": {"daemon-go-legs": {"1": 823, "3": 835}}, "lint": {"lint": null}}`
-			f.write(f.preHoldPath(), `{"step-models-chain": {"p90_s": 674, "runs": ["802"], "samples": 1}, "envoy-go/envoy-go-alone": {"p90_s": 757, "runs": ["803"], "samples": 1}}`)
-			return args
-		}, "//d:one_test are held with placement pre-cut, and no reading before the hold, with the runs it was read from, is given for daemon-go/daemon-go-legs/1:"},
 		{"a reading that disagrees with the hold policy's", func(f *fixture, args []string) []string {
 			f.files[startHeadHeldBackPath] = `{"daemon-go": {"daemon-go-legs": {"1": 824, "3": 835}}, "lint": {"lint": null}}`
 			return args

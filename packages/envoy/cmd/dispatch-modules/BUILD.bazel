@@ -58,6 +58,7 @@ go_test(
     # Its tests read the checkout (testcheckout), and run the host go (go list) and git over fixture
     # trees outside the runfiles, with the runner's module cache.
     tags = [
+        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],  # keep

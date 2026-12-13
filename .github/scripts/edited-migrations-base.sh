@@ -6,7 +6,7 @@
 # to base.txt: .github/scripts/ci-targets/impacted.sh hands it to bazel-diff as the base it compares
 # the head with, and the test legs give it to the tests that read history as LEGION_BASE_SHA
 # (.github/scripts/with-legion-base.sh;
-# .github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Each test leg runs it again,
+# .github/ci-notes/ci-job-targets.md#the-comparison-base). Each test leg runs it again,
 # with --require-ancestor, in `ci-leg.sh validate`, so its own checkout holds that same base.
 # On a merge group, .github/scripts/merge-group-entries.sh runs it to list the pull requests from
 # the base to the group's head for the two checks that read them: priority-conflicts.sh, which runs
@@ -24,7 +24,7 @@
 #     ahead of it too, so a group that passes has checked every entry it lands. With the queue's
 #     `HEADGREEN` grouping, the queue merges the entries ahead of a passing group whose own groups
 #     failed, and this is what makes that safe
-#     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Once the group ahead has
+#     (.github/ci-notes/ci-job-targets.md#the-comparison-base). Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
 #   * a push of a merge-bot staging ref (refs/heads/automation/merge-bot/): the merge base of
 #     HEAD with main. Its first parent is the previous member's squash, so it checks the last
@@ -42,8 +42,16 @@
 #   both hold and every commit above it is fetched with its parents, so no newer one can hide
 #   past the fetch, and exits 2 when the whole of both shares none, or when git merge-base fails
 #   rather than answers.
+#   * a run outside GitHub Actions (GITHUB_ACTIONS is not true) that names no event: no base.
+#     The script prints the no-base fact CI_COMPARISON_KIND=none in place of a sha; this is the
+#     one place that writes it, and ci-leg.sh exports it in place of LEGION_BASE_SHA. The checks
+#     that compare a change with its base (check-daemon-api-contract.sh, dispatch-modules-mode.sh,
+#     clone-gate.ts, pmdoc/gen's differential.sh and edited-migrations) then run their head-only
+#     rules. A run with a base writes no CI_COMPARISON_KIND, and a run of ci.yaml, which always
+#     names its event, never has none: in Actions a missing event fails.
 #
 # Its inputs, from the step's env and the runner's:
+#   GITHUB_ACTIONS     true in Actions, as the runner sets it.
 #   GITHUB_EVENT_NAME  the event, as Actions sets it.
 #   GITHUB_SHA         the commit the run checked out, as Actions sets it, which the script
 #                      fetches the history of.
@@ -54,8 +62,9 @@
 #   GITHUB_REF         workflow_dispatch and push: the ref the run was started on.
 #   MIGRATION_BASE     workflow_dispatch only: ci.yaml's migration-base input; may be empty.
 #
-# Stdout holds the base's sha and nothing else. Every message goes to stderr: the line that names
-# the base and why, a refusal as an ::error:: line, and git's own output. Any other command that
+# Stdout holds the base's sha, or the no-base fact CI_COMPARISON_KIND=none, and nothing else.
+# Every message goes to stderr: the line that names the base and why, a refusal as an ::error::
+# line, and git's own output. Any other command that
 # fails, a fetch among them, exits with that command's status, so the check fails closed.
 #
 # Every fetch goes through fetch-depth-if-shallow.sh: in CI's shallow checkout it fetches with
@@ -67,18 +76,23 @@
 # On a dispatch with migration-base, --require-ancestor requires that commit to be an
 # ancestor of the checked commit and exits 2 otherwise. It deepens the checked commit
 # until the registry's first-parent range has no shallow boundary.
-# ci.yaml's test job runs edited-migrations-base.test.sh.
+# A test leg of ci.yaml runs edited-migrations-base.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
-sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 case "$#:${1:-}" in
   0:|1:--require-ancestor) ;;
   *) echo "usage: edited-migrations-base.sh [--require-ancestor]" >&2; exit 2 ;;
 esac
+if [ -z "${GITHUB_EVENT_NAME:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
+  echo "edited-migrations base: none: this run is outside GitHub Actions and names no event, so it has no base (CI_COMPARISON_KIND=none)" >&2
+  echo "CI_COMPARISON_KIND=none"
+  exit 0
+fi
+event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
+sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 
 # Retry only while the predicate says more history could answer the question.
 deepen_until() {

@@ -5,8 +5,10 @@
 #   - a missing, malformed or incomplete manifest, a manifest of another run or another head, or
 #     of a later attempt, or with no attempt number, one with no entry for the leg or a malformed
 #     one, an entry that differs from the part file, a missing part file, a daily set outside the
-#     part, a missing or malformed change base, and a non-empty part whose ordinary run left no BEP
-#     each fail, naming the reason;
+#     part, a missing or malformed change base, the no-base fact CI_COMPARISON_KIND=none in a run of
+#     Actions, and a non-empty part whose ordinary run left no BEP each fail, naming the reason;
+#   - the no-base fact outside Actions: exported to Bazel in place of LEGION_BASE_SHA, which it
+#     unsets, with origin/main left as it is; and with a base, no CI_COMPARISON_KIND reaches Bazel;
 #   - a failed-only re-run: a leg of attempt 2 takes the selection targets wrote on attempt 1 of
 #     the same run and head, runs its part and passes, and an empty part of attempt 1's selection
 #     passes as a validated empty part;
@@ -82,8 +84,6 @@ cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-mig
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 printf 'images: {}\n' > "$root/.github/ci-images.yaml"
 printf 'tools: {}\n' > "$root/.github/ci-tools.yaml"
-runtime_id=$(cd "$root" && sha256sum -- .github/workflows/ci.yaml .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
-runtime_id=${runtime_id%% *}
 
 reader=
 if [ -n "${CI_LEG_TEST_BAZEL_CACHE:-}" ]; then
@@ -109,7 +109,7 @@ cat > "$work/verdicts/$flaky_uuid.json" <<'JSON'
 JSON
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
-# command the fuzz and property variables, LEGION_BASE_SHA and GITHUB_EVENT_NAME of its environment
+# command the fuzz and property variables, LEGION_BASE_SHA, GITHUB_EVENT_NAME and CI_COMPARISON_KIND of its environment
 # on one line, its two image variables on the next, and LEGION_ENVOY_STACK_BIN on a third, and
 # answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
@@ -145,9 +145,9 @@ case "$command" in
     for argument in "$@"; do
       case "$argument" in --build_event_json_file=*) bep=${argument#*=} ;; esac
     done
-    printf 'env LEGION_RUN_FUZZ_ITERS=%s LEGION_KEPT_PROPERTY_RUNS=%s LEGION_BASE_SHA=%s GITHUB_EVENT_NAME=%s\n' \
+    printf 'env LEGION_RUN_FUZZ_ITERS=%s LEGION_KEPT_PROPERTY_RUNS=%s LEGION_BASE_SHA=%s GITHUB_EVENT_NAME=%s CI_COMPARISON_KIND=%s\n' \
       "${LEGION_RUN_FUZZ_ITERS-unset}" "${LEGION_KEPT_PROPERTY_RUNS-unset}" "${LEGION_BASE_SHA-unset}" \
-      "${GITHUB_EVENT_NAME-unset}" >> "$STUB_LOG"
+      "${GITHUB_EVENT_NAME-unset}" "${CI_COMPARISON_KIND-unset}" >> "$STUB_LOG"
     printf 'images ENVOY_SMOKE_IMAGE=%s ENVOY_SMOKE_HELD_PORT_IMAGE=%s\n' \
       "${ENVOY_SMOKE_IMAGE-unset}" "${ENVOY_SMOKE_HELD_PORT_IMAGE-unset}" >> "$STUB_LOG"
     printf 'stack LEGION_ENVOY_STACK_BIN=%s\n' "${LEGION_ENVOY_STACK_BIN-unset}" >> "$STUB_LOG"
@@ -299,6 +299,7 @@ new_case() {
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
+  actions=true
 }
 
 # select_leg <job> <leg> <labels JSON> [<daily JSON>] [<jq edit of the manifest>]: the targets
@@ -325,7 +326,7 @@ leg() {
   out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_ENVOY_STACK_BIN RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" \
     CI_LEG_CHECK_RUN_ID="$check_run_id" STUB_REPLAY_EXIT="$stub_replay_exit" \
-    PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
+    GITHUB_ACTIONS="$actions" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
     STUB_FIRST_PARENT="$first_parent" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" \
     bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
@@ -509,6 +510,35 @@ printf 'main\n' > "$temp/ci-targets/base.txt"
 refused "a branch name for a commit" "malformed change base: $temp/ci-targets/base.txt holds \"main\", not one 40-hex commit id"
 : > "$temp/ci-targets/base.txt"
 refused "an empty base.txt" "malformed change base: $temp/ci-targets/base.txt holds \"\""
+printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"
+refused "the no-base fact in Actions" "$temp/ci-targets/base.txt holds the no-base fact CI_COMPARISON_KIND=none, and a run of ci.yaml always has its base"
+
+new_case "outside Actions, the no-base fact reaches Bazel in place of LEGION_BASE_SHA, and origin/main stays"
+actions=false
+select_leg test-arm64 1 '["//:pass_test"]'
+printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"
+leg validate test-arm64 1
+check "validate exits 0" "$(is "$status" 0)"
+check "says the run has no base" "$(contains "$out" "no change base (CI_COMPARISON_KIND=none), so origin/main stays as it is")"
+check "fetches no base and does not move origin/main" "$(is "$git_calls" "")"
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json" LEGION_BASE_SHA=$base_sha
+leg ordinary test-arm64 1
+unset LEGION_BASE_SHA
+check "Bazel's client environment holds the no-base fact and no LEGION_BASE_SHA, though the caller's had one" \
+  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=unset LEGION_KEPT_PROPERTY_RUNS=unset LEGION_BASE_SHA=unset GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=none")"
+
+new_case "with a base, Bazel's client environment holds no CI_COMPARISON_KIND, though the caller's had one"
+select_leg test-arm64 1 '["//:pass_test"]'
+export CI_COMPARISON_KIND=none
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-arm64 1
+unset CI_COMPARISON_KIND
+check "ordinary exits 0" "$(is "$status" 0)"
+check "the base reaches Bazel and the no-base fact does not" \
+  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=unset LEGION_KEPT_PROPERTY_RUNS=unset LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
 
 # ------------------------------------------------------------------------ the base in the checkout
 
@@ -568,10 +598,9 @@ check "runs runtime-inputs services over the job's services into the file" \
   "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --services-json {\"postgres\":{\"id\":\"c0ffee\"}} --images-json  --settings-json  --bazelrc $rc")"
 expected="test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 1)
 test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 2)
-test:ci --test_env=LEGION_TEST_RUNTIME_ID=$runtime_id
 test:ci --test_env=GOCACHE=/home/runner/.cache/go-build
 test:ci --test_env=LEGION_ID_ARCHIVE=v1:sha256:abc"
-check "holds the service identities, the runtime identity of ci.yaml, the fixed GOCACHE and the further line" "$(is "$(cat "$rc")" "$expected")"
+check "holds actual service identities, fixed GOCACHE and the further collector line" "$(is "$(cat "$rc")" "$expected")"
 check "is read-only" "$(is "$(stat -c %a "$rc")" 444)"
 sum=$(sha256sum < "$rc")
 check "records its SHA-256 in the leg's evidence" "$(is "$(cat "$temp/leg/runtime.bazelrc.sha256")" "${sum%% *}")"
@@ -583,9 +612,23 @@ new_case "a test-x86_64 leg's runtime.bazelrc has no GOCACHE line"
 select_leg test-x86_64 1 '["//:pass_test"]'
 leg service test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
-check "three lines, none of them GOCACHE" "$(is "$(wc -l < "$temp/runtime.bazelrc" | tr -d ' ') $(count "$(cat "$temp/runtime.bazelrc")" GOCACHE)" "3 0")"
+check "two service identity lines, none of them GOCACHE" "$(is "$(wc -l < "$temp/runtime.bazelrc" | tr -d ' ') $(count "$(cat "$temp/runtime.bazelrc")" GOCACHE)" "2 0")"
 check "a services JSON left unset is passed as empty, which runtime-inputs reads as no services" \
   "$(contains "$calls" "services --services-json  --images-json")"
+
+new_case "an unrelated caller comment changes no declared runtime input"
+select_leg test-x86_64 1 '["//:pass_test"]'
+leg service test-x86_64 1
+check "the initial service file is written" "$(is "$status" 0)"
+before_comment=$(cat "$temp/runtime.bazelrc")
+printf '# A caller comment changes no executable, service or test argument.\n' >> "$root/.github/workflows/ci.yaml"
+new_case "the same target and runtime after the caller comment"
+select_leg test-x86_64 1 '["//:pass_test"]'
+leg service test-x86_64 1
+check "the service file after the comment is written" "$(is "$status" 0)"
+check "the frozen runtime inputs are identical after an unrelated caller comment" \
+  "$(is "$(cat "$temp/runtime.bazelrc")" "$before_comment")"
+printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 
 # refused_line <what> <line> <the reason's text>: a further line the service step refuses.
 refused_line() {
@@ -616,7 +659,7 @@ check "records Bazel's exit status" "$(is "$(cat "$temp/leg/ordinary/status")" 0
 check "runs bazel test over the part with the frozen file and its BEP in the leg" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 check "Bazel's client environment holds the step's fuzz and property values, the change base and the event" \
-  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request")"
+  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
 leg evidence test-arm64 1 ordinary
 check "evidence exits 0" "$(is "$status" 0)"
 check "evidence writes the ordinary run's test-results.jsonl" "$(is "$(wc -l < "$temp/leg/ordinary/test-results.jsonl" | tr -d ' ')" 3)"
@@ -811,7 +854,7 @@ check "the fresh run reads the frozen file and no cached result, and writes its 
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci --nocache_test_results --noremote_accept_cached --noremote_upload_local_results --build_event_json_file=$temp/leg/fresh/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/leg/daily/set.txt")"
 check "one fresh run" "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/fresh/bep.json")" 1)"
 check "the fresh run's environment holds the step's empty fuzz and property values, the base and the event" \
-  "$(is "$(count "$calls" "env LEGION_RUN_FUZZ_ITERS= LEGION_KEPT_PROPERTY_RUNS= LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=schedule")" 2)"
+  "$(is "$(count "$calls" "env LEGION_RUN_FUZZ_ITERS= LEGION_KEPT_PROPERTY_RUNS= LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=schedule CI_COMPARISON_KIND=unset")" 2)"
 check "records the fresh run's status" "$(is "$(cat "$temp/leg/fresh/status")" 0)"
 check "keeps the fresh run's evidence" "$(is "$(wc -l < "$temp/leg/fresh/test-results.jsonl" | tr -d ' ')" 3)"
 check "one comparator call, a --target for each label of the set" \
@@ -968,7 +1011,7 @@ leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "says which test it starts it for" "$(has "$out" "  $pg_stat_test")"
 check "starts it as the envoy-go job did, waits for it, and reads back its two settings" \
-  "$(is "$docker_calls" "run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:84d480c333749d95832098653c6e03ee5f420dbe5cd48b79df3153fe9d7d1c2c -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
+  "$(is "$docker_calls" "run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
 exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1
 exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc show shared_preload_libraries
 exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc show pg_textsearch.compress_segments")"

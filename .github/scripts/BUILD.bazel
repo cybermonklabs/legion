@@ -814,6 +814,19 @@ harness_test(
     ],
 )
 
+# Job test-arm64: with-legion-base.sh over a scratch git repository: a base sets the variable the
+# command reads; the no-base fact runs the command with no variable set; the fact beside a base, a
+# CI_COMPARISON_KIND of another value, and no base at all each refuse.
+harness_test(
+    name = "with_legion_base_test",
+    src = "with-legion-base.test.sh",
+    data = [
+        "fetch-depth-if-shallow.sh",
+        "test-lib.sh",
+        "with-legion-base.sh",
+    ],
+)
+
 # Job test-arm64: the Dispatch lint's choice of check or check --exact (fixture git remotes; no
 # GitHub): dispatch-modules-mode.sh, which the boundary check (:dispatch_boundary) runs first,
 # fetches through fetch-depth-if-shallow.sh.
@@ -1023,9 +1036,8 @@ harness_test(
     ],
 )
 
-# Job test-arm64: cache-superseded.sh's commit-batch mode over shared per-platform repository caches
-# and per-job disk caches, and its build mode over the Dispatch builds' keys, using a stand-in gh on
-# PATH.
+# Job test-arm64: cache-superseded.sh's commit mode over shared per-platform repository caches,
+# and its build mode over the Dispatch builds' keys, using a stand-in gh on PATH.
 harness_test(
     name = "cache_superseded_test",
     src = "cache-superseded.test.sh",
@@ -1372,7 +1384,8 @@ bun_script_test(
 # shell file the change adds or edits with ShellCheck at error severity", each a target of its own.
 # Both compare the change with its base, LEGION_BASE_SHA, which with-legion-base.sh hands each,
 # after fetching the commit where the checkout lacks it (requires-network); with no
-# LEGION_BASE_SHA each fails, naming it.
+# LEGION_BASE_SHA each fails, naming it, but where the run carries the no-base fact
+# CI_COMPARISON_KIND=none, which the daemon API contract check reads for its head-only rules.
 harness_test(
     name = "check_daemon_api_contract",
     src = "with-legion-base.sh",
@@ -1386,7 +1399,10 @@ harness_test(
         "fetch-depth-if-shallow.sh",
         "//:tree",
     ],
-    env_inherit = ["LEGION_BASE_SHA"],
+    env_inherit = [
+        "CI_COMPARISON_KIND",
+        "LEGION_BASE_SHA",
+    ],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -1663,11 +1679,12 @@ harness_test(
     ],
 )
 
-# The targets job's selection: each route's population, the classes, the slow, merge-group-placement
-# and merge-group-excluded exclusions, the release population, the bootstrap's dealt partition and
+# The targets job's selection: each route's population, the classes, the slow, merge-group-placement,
+# merge-group-excluded, native-envoy-go and graph-audit exclusions, the release population, the bootstrap's dealt partition and
 # the times table's packed one, each leg's flags and time limit, the manifest and the browser rows
-# it writes, the slow tags held to the table's holds and each hold to its evidence, the placements
-# that need no hold, and bazel-diff's invocation, over a fixture graph a fake `bazel query` answers
+# it writes, the slow tags checked against the table's slow rows and each slow row to its evidence,
+# a pull_request row read above 600 s that is not slow, the placements that need no row, and
+# bazel-diff's invocation, over a fixture graph a fake `bazel query` answers
 # and a fake bazel-diff over a scratch git repository.
 harness_test(
     name = "ci_targets_test",
@@ -1675,6 +1692,32 @@ harness_test(
     data = [
         "ci-targets/impacted.sh",
         "ci-targets/targets.py",
+    ],
+)
+
+# Job test-arm64: graph-checks.sh, the one command of the graph checks, over stand-ins of the
+# programs it runs: their order, each ceiling, a failed and a stopped check, and the ExecutedByCI
+# file it hands the graph-input checker, given or asked of Bazel.
+harness_test(
+    name = "graph_checks_test",
+    src = "graph-checks.test.sh",
+    data = [
+        "graph-checks.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test-arm64: graph_inputs.py, the retained graph-input checker, over a scratch checkout and a
+# stand-in Bazel: an executed file no test reads, a directory file its reader does not hold, a pin,
+# bazel-diff's go.work answer, an ignored directory, the tree aggregates and a failed query.
+harness_test(
+    name = "graph_inputs_test",
+    src = "graph-inputs.test.sh",
+    data = [
+        "graph_inputs.py",
+        "test-lib.sh",
+        "//bazel:bazel_patterns.py",
+        "//bazel:tree_aggregates.py",
     ],
 )
 

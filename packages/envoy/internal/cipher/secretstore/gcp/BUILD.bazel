@@ -90,6 +90,7 @@ go_test(
         "//packages/envoy/internal/cipherclient:all_files",  # keep
     ],
     embed = [":gcp"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/policy",

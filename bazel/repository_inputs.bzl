@@ -5,11 +5,20 @@ REPOSITORY_INPUTS = {
         "//:.bun-version",
         "//:.github/ci-tools.yaml",
     ],
+    "bun_checkout": [
+        "//:.bun-version",
+        "//:.github/ci-tools.yaml",
+        "//:bun_install_inputs",
+        "//:package.json",
+        "//bazel/bun:finalize-cyclic-bins.mjs",
+        "//bazel/tools:bun-checkout.sh",
+    ],
     "bun_deps": [
         "//:.bun-version",
         "//:.github/ci-tools.yaml",
         "//:bun_install_inputs",
         "//:package.json",
+        "//bazel/bun:finalize-cyclic-bins.mjs",
     ],
     "com_github_pganalyze_pg_query_go_v6": [
         "//patches:pg_query_go-parser-headers.patch",
@@ -19,6 +28,9 @@ REPOSITORY_INPUTS = {
     ],
     "nats_server_linux_arm64": [
         "//:.github/ci-tools.yaml",
+    ],
+    "postgresql": [
+        "//bazel/deb:packages.lock.json",
     ],
 }
 

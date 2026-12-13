@@ -235,16 +235,25 @@ def strings(attributes: dict, name: str) -> list:
     return attributes.get(name, {}).get("stringListValue", [])
 
 
+def env_of(attributes: dict) -> dict:
+    """A rule's env, a string dict, as streamed_jsonproto prints it."""
+    return {entry.get("key"): entry.get("value", "") for entry in attributes.get("env", {}).get("stringDictValue", [])}
+
+
 def go_tests() -> dict:
     """Each Go test target CI runs, by its public label: label -> GoTest.
 
     A go_test not tagged ci-inner is itself. An sh_test whose data holds a ci-inner go_test is that
-    inner's public test: its args name the inner as $(rootpath <inner>), and the words after it are
-    what it passes the inner. Before it, `--tagged <tagged-tests> <tag> <package>`
-    (bazel/go/wrapper.sh) runs only the tag's tests, and `--test <name>`
-    (packages/envoy/scripts/dispatch-build-test.sh) only that test, as `-test.run ^<name>$` ahead of
-    the inner's own arguments. A public test whose args name its inner other than once is a
-    problem: what it passes the inner cannot be read."""
+    inner's public test, which names the inner once, in one of two forms. Its args name the inner as
+    $(rootpath <inner>), and the words after it are what it passes the inner. Before it,
+    `--tagged <tagged-tests> <tag> <package>` (bazel/go/wrapper.sh) runs only the tag's tests, and
+    `--test <name>` (packages/envoy/scripts/dispatch-build-test.sh) only that test, as
+    `-test.run ^<name>$` ahead of the inner's own arguments. Or a with_tools_test with nothing
+    between it and the inner (bazel/tools/defs.bzl) names the inner in its env, as
+    LEGION_WRAPPED_TEST=$(rlocationpath <inner>), and passes the inner every one of its args (after
+    deadline.sh's seconds and runner, where it has a deadline). A
+    public test that names its inner other than once is a problem: what it passes the inner cannot
+    be read."""
     tests, inners, wrappers = {}, {}, []
     for line in bazel_query('kind("(go|sh)_test rule", //packages/... + //tools/...)', "streamed_jsonproto"):
         rule = json.loads(line).get("rule") or {}
@@ -256,17 +265,29 @@ def go_tests() -> dict:
                           attributes.get("race", {}).get("stringValue") == "on", None)
             (inners if "ci-inner" in strings(attributes, "tags") else tests)[label] = test
         else:
-            wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data")))
-    for label, package, args, data in wrappers:
+            wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
+                             env_of(attributes).get("LEGION_WRAPPED_TEST", "")))
+    for label, package, args, data, wrapped in wrappers:
         held = [item for item in data if item in inners]
         if not held:
             continue
         named = [at for at, word in enumerate(args)
                  if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) in held]
-        if len(named) != 1:
-            problems.append(f"{label}: its data holds the inner test {', '.join(held)}, and its args name it "
-                            f"{'in no' if not named else 'in more than one'} $(rootpath ...), so what it passes "
-                            "the inner cannot be read: name the inner once, ahead of the inner's arguments")
+        in_env = (variable := LABEL_VARIABLE.fullmatch(wrapped)) and absolute(variable.group(1), package) in held
+        if len(named) + bool(in_env) != 1:
+            how = ("in no $(rootpath ...) and its env in no LEGION_WRAPPED_TEST" if not named and not in_env
+                   else "in more than one $(rootpath ...)" if len(named) > 1
+                   else "in a $(rootpath ...) and its env in LEGION_WRAPPED_TEST too")
+            problems.append(f"{label}: its data holds the inner test {', '.join(held)}, and its args name it {how}, "
+                            "so what it passes the inner cannot be read: name the inner once, ahead of the "
+                            "inner's arguments")
+            continue
+        if in_env:
+            # With a deadline, deadline.sh runs with-tools.sh: the seconds and its $(rootpath) come first.
+            if len(args) > 1 and args[0].isdigit() and LABEL_VARIABLE.fullmatch(args[1]):
+                args = args[2:]
+            inner = inners[absolute(LABEL_VARIABLE.fullmatch(wrapped).group(1), package)]
+            tests[label] = GoTest(inner.package, args, inner.race, None)
             continue
         at = named[0]
         inner = inners[absolute(LABEL_VARIABLE.fullmatch(args[at]).group(1), package)]

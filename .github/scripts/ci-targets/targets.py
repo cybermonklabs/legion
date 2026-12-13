@@ -4,20 +4,36 @@
 The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
 and .github/scripts/edited-migrations-base.sh its base. Two commands:
 
-select --route <route> [--job <job>] [--impacted <file>] --out <dir>
+select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
-     wrappers, which only their wrapper runs. The universe is the impacted targets
-     .github/scripts/ci-targets/impacted.sh wrote on the pull_request and group routes (all of
-     them, //..., where it wrote that pattern), and //... on every other route.
+     wrappers, which only their wrapper runs, and without the tests tagged graph-audit, the graph
+     audits that .github/scripts/graph-checks.sh runs itself, in one leg, on every route (the
+     repository-cache fill still fetches them). The universe is the impacted targets
+     .github/scripts/ci-targets/impacted.sh wrote on the pull_request route (all of them, //...,
+     where it wrote that pattern), and //... on every other route: group (a merge group or the
+     train) requests every required test, and Bazel's test cache answers the ones the change did
+     not touch (root R6), so bazel-diff serves pull requests alone.
+     The one widening rule: on the pull_request route, a change between --base and HEAD to a file a run
+     of ci.yaml executes selects //..., every test the run can select, and Bazel's test cache then
+     decides what executes. Those files are no input of any test, so the graph cannot reach the
+     tests from them. --execution is the JSON that `bazel run //tools/bazelci/cmd/ci-executed`
+     prints from repositoryinputs.ExecutedByCI: its Files and Data, plus the source and BUILD
+     files of the Bazel tools it runs (`deps(set(<Tools>))`). Another workflow, action or script
+     reaches only the targets that declare it.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64.
-  3. What the route leaves out or keeps: pull_request leaves out the tests tagged slow (held to the
-     merge group) and those tagged merge-group-placement (the work the two dispatch-two-builds jobs
-     ran in the merge group before the graph chose CI's work, a placement and no hold); group
-     leaves out the tests tagged merge-group-excluded; full keeps every test; release keeps only
-     the tests tagged release-comparison, which must all be x86_64, since the route starts
-     test-x86_64 alone; named keeps only the named job's class, slow and merge-group-placement
-     included (a retained native leg job selects nothing here).
+  3. What the route leaves out or keeps: every route leaves out the tests tagged native-envoy-go,
+     whose tests the retained native envoy-go-legs or envoy-go-race-docs job runs, so no test runs
+     twice in a run (the change that moves such a job's tests to Bazel takes the tag off with the
+     job); pull_request leaves out the tests tagged slow (placed in the merge group) and those tagged
+     merge-group-placement (a placement that rests on no reading: the work the two dispatch-two-builds jobs ran
+     in the merge group before the graph chose CI's work, and the worker image, the image job of
+     the suite whose tests need an image built at the head); group, and full when a
+     workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
+     the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
+     release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
+     keeps only the named job's class, slow and merge-group-placement included (a retained native
+     leg job selects nothing here).
   4. The partition of each class across its job's legs, which decides only where a test runs,
      never whether: with .github/ci/test-times.json, longest-processing-time packing over each
      test's pack_s, and a test the table holds no row for refuses the partition by name; without
@@ -39,16 +55,19 @@ select --route <route> [--job <job>] [--impacted <file>] --out <dir>
   leg's timeout-minutes.
 
 slow
-  Holds the tag slow to the holds the table records. A row's `slow` is its hold, true or false
-  (absent is false): a test tagged slow whose row holds no hold, and a held row whose test lacks
-  the tag, each refuse by name. A held row must carry the evidence it was read from before the
-  hold: a pr_p90_s above 600 seconds, the runs it was read from (pr_runs) and its number of
-  samples (pr_samples). Placement pull_request reads them from pull-request runs; placement
-  pre-cut also needs every owner held, and carries the reading of those holds before the hold. A
-  row measured above 600 seconds that holds no hold is accepted, and its test runs on pull
-  requests. The tag merge-group-placement is no hold: such a test needs no hold in the table, and
-  a test tagged both slow and merge-group-placement refuses. Without the table no test may carry
-  slow.
+  Checks the tag slow against the table's rows. A row's `slow` is true or false (absent is false): a test
+  tagged slow whose row is not slow, and a slow row whose test lacks the tag, each refuse by name.
+  A test measured above 600 seconds at its pull-request p90 runs in the merge group, not on pull
+  requests: a row of placement pull_request whose pr_p90_s is above 600 must be slow, and one that
+  is not refuses by name. A row may become slow at any time from those readings, and its slow names
+  no issue and does not expire. A slow row keeps the evidence it was read from while its test ran on
+  pull requests: a pr_p90_s above 600 seconds, the runs it was read from (pr_runs) and its number of
+  samples (pr_samples). Placement pull_request reads them from the test's own pull-request runs;
+  placement pre-cut, a test with no such run, also needs every owner of its work to have been kept
+  off pull requests before the cut (each owner's `held` is true), and carries those owners' reading
+  from before then. The tag merge-group-placement rests on no reading: such a test needs no slow
+  row, and a test tagged both slow and merge-group-placement refuses. Without the table no test may
+  carry slow.
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_EVENT_NAME and GITHUB_REF from the
@@ -59,6 +78,7 @@ import argparse
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -70,6 +90,11 @@ JOBS = {"test-arm64": ("arm64", 3), "test-x86_64": ("x86_64", 2), "test-browser"
 ROUTES = ("pull_request", "group", "full", "release", "named")
 # The retained native leg jobs a dispatch may name: they select no test of the graph.
 NATIVE_JOBS = ("envoy-go-legs", "envoy-go-race-docs")
+# The tag of the tests a retained native leg job runs: no route selects them.
+NATIVE_TAG = "native-envoy-go"
+# The tag of the graph audits that .github/scripts/graph-checks.sh runs itself, in one leg: no
+# route selects them, so no leg's part holds one.
+AUDIT_TAG = "graph-audit"
 TIMES = Path(".github/ci/test-times.json")
 # The tests that need unprivileged user namespaces, which the leg's preparation allows with
 # `sysctl kernel.apparmor_restrict_unprivileged_userns=0` before any test runs: the machine
@@ -89,7 +114,7 @@ DEFAULT_MINUTES = 360
 MAX_MINUTES = 360
 # A family's setup, before the table measures it: checkout, restores, installs and setup-bazel.
 DEFAULT_SETUP_MINUTES = 15
-# The pull-request 90th percentile, before the hold, above which a test may be held.
+# The pull-request 90th percentile above which a test is slow: it runs in the merge group, not on pull requests.
 SLOW_P90_SECONDS = 600
 # How many wrappers deep a test's data is followed for bun_checkout and playwright.
 DATA_DEPTH = 4
@@ -166,6 +191,42 @@ def read_impacted(path):
         if label is not None:
             labels.add(label)
     return sorted(labels)
+
+
+def execution_inputs(path):
+    """The shared Go closure's files/data and the source/build files of its Bazel-run tools."""
+    try:
+        execution = json.loads(Path(path).read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise Refusal(f"cannot read CI execution inputs from {path}: {error}") from error
+    if not isinstance(execution, dict) or any(
+            not isinstance(execution.get(field), list)
+            or not all(isinstance(item, str) for item in execution[field])
+            for field in ("Files", "Data", "Tools")) or not execution["Files"]:
+        raise Refusal(f"{path}: want Files, Data and Tools string lists, with nonempty Files")
+    paths = set(execution["Files"]) | set(execution["Data"])
+    if execution["Tools"]:
+        dependencies = f'deps({quoted_set(execution["Tools"])})'
+        expression = f'kind("source file", {dependencies}) + buildfiles({dependencies})'
+        result = subprocess.run([bazel(), "query", "--output=label", expression],
+                                capture_output=True, text=True)
+        if result.returncode != 0:
+            raise Refusal(f"cannot read CI tool dependencies: {one_line(result.stderr)}")
+        for item in result.stdout.splitlines():
+            label = main_repository_label(item)
+            if label is not None:
+                paths.add(label[2:].replace(":", "/", 1).lstrip("/"))
+    return paths
+
+
+def changed_files(base):
+    """The repository paths that differ between base and HEAD, deleted and renamed ones included."""
+    result = subprocess.run(["git", "diff", "--name-only", "--no-renames", base, "HEAD"],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        raise Refusal(f"git diff {base} HEAD failed, so whether the change touches what the run executes is "
+                      f"unknown: {one_line(result.stderr)}")
+    return set(result.stdout.split())
 
 
 def class_of(tags):
@@ -271,13 +332,21 @@ def select(args):
         raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
     if args.route == "named" and args.job not in (*JOBS, *NATIVE_JOBS):
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
-    if args.route in ("pull_request", "group"):
-        if not args.impacted:
-            raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted")
+    if args.route == "pull_request":
+        if not args.impacted or not args.base:
+            raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted and --base")
         universe = read_impacted(args.impacted)
+        widening = sorted(changed_files(args.base) & execution_inputs(args.execution))
+        if widening and universe is not None:
+            print(f"select: the change touches what a run of ci.yaml executes ({', '.join(widening[:10])}"
+                  f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so every test is selected",
+                  file=sys.stderr)
+            universe = None
     elif args.route == "named" and args.job in NATIVE_JOBS:
         universe = []
     else:
+        # group (a merge group or the train) requests every required test, as full does, and
+        # Bazel's test cache answers the ones the change did not touch: root R6.
         universe = None
     tests = population(universe)
     table = read_table()
@@ -287,9 +356,12 @@ def select(args):
     for label in sorted(tests):
         tags = tests[label]["tags"]
         klass = class_of(tags)
+        if NATIVE_TAG in tags or AUDIT_TAG in tags:
+            continue
         if args.route == "pull_request" and ("slow" in tags or "merge-group-placement" in tags):
             continue
-        if args.route == "group" and "merge-group-excluded" in tags:
+        manual_full = args.route == "full" and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        if (args.route == "group" or manual_full) and "merge-group-excluded" in tags:
             continue
         if args.route == "release":
             if "release-comparison" not in tags:
@@ -353,51 +425,61 @@ def select(args):
           file=sys.stderr)
 
 
-def row_held(label, row):
-    """The row's hold, its `slow`: a held row must carry the pull-request p90 it was read at before
-    the hold, above 600 seconds, with the runs it was read from and its number of samples, since a
-    held test runs on no pull request and so gets no later sample. A pre-cut row's reading is that of
-    the holds of its work before the cut, every owner of which must have been held."""
-    held = row.get("slow", False)
-    if not isinstance(held, bool):
-        raise Refusal(f"{TIMES}'s row {label} says slow is {held!r}, neither true nor false")
-    if not held:
-        return False
+def is_seconds(value):
+    return not isinstance(value, bool) and isinstance(value, (int, float))
+
+
+def row_slow(label, row):
+    """The row's `slow`. A row of placement pull_request read above 600 seconds must be slow, since
+    such a test runs in the merge group. A slow row must carry the pull-request p90 it was read at,
+    above 600 seconds, with the runs it was read from and its number of samples: a slow test runs on
+    no pull request and so gets no later sample, and the row keeps that evidence. A pre-cut row's
+    reading is that of its work's owners before the cut, every one of which must have been kept off
+    pull requests then."""
+    slow = row.get("slow", False)
+    if not isinstance(slow, bool):
+        raise Refusal(f"{TIMES}'s row {label} says slow is {slow!r}, neither true nor false")
     placement = row.get("placement")
+    p90, runs, samples = row.get("pr_p90_s"), row.get("pr_runs"), row.get("pr_samples")
+    if not slow:
+        if placement == "pull_request" and is_seconds(p90) and p90 > SLOW_P90_SECONDS:
+            raise Refusal(f"{TIMES}'s row {label} reads a pull-request p90 of {p90} s, above {SLOW_P90_SECONDS}, and "
+                          f"is not slow: a test measured above {SLOW_P90_SECONDS} s on pull-request runs runs in the "
+                          f"merge group, so its row's slow is true and the test carries the tag slow")
+        return False
     if placement == "pre-cut":
         owners = row.get("owners")
         if not isinstance(owners, list) or not owners:
-            raise Refusal(f"{TIMES}'s row {label} is held with placement pre-cut, and names no owner")
+            raise Refusal(f"{TIMES}'s row {label} is slow with placement pre-cut, and names no owner")
         if not all(isinstance(owner, dict) and owner.get("held") is True for owner in owners):
-            raise Refusal(f"{TIMES}'s row {label} is held with placement pre-cut, but not every owner of its work "
-                          f"was held")
+            raise Refusal(f"{TIMES}'s row {label} is slow with placement pre-cut, but not every owner of its work "
+                          f"was kept off pull requests before the cut")
     elif placement != "pull_request":
-        raise Refusal(f"{TIMES}'s row {label} is held with placement {placement!r}, neither pull_request nor pre-cut")
-    p90, runs, samples = row.get("pr_p90_s"), row.get("pr_runs"), row.get("pr_samples")
-    if (isinstance(p90, bool) or not isinstance(p90, (int, float)) or not isinstance(runs, list) or not runs
+        raise Refusal(f"{TIMES}'s row {label} is slow with placement {placement!r}, neither pull_request nor pre-cut")
+    if (not is_seconds(p90) or not isinstance(runs, list) or not runs
             or isinstance(samples, bool) or not isinstance(samples, int) or samples < 1):
-        raise Refusal(f"{TIMES}'s row {label} is held with placement {placement}, and names no pr_p90_s, no pr_runs or "
-                      f"no pr_samples it was read from before the hold")
+        raise Refusal(f"{TIMES}'s row {label} is slow with placement {placement}, and names no pr_p90_s, no pr_runs or "
+                      f"no pr_samples it was read from on pull requests")
     if p90 <= SLOW_P90_SECONDS:
-        raise Refusal(f"{TIMES}'s row {label} is held, but its pull-request p90 before the hold, {p90} s, is not "
+        raise Refusal(f"{TIMES}'s row {label} is slow, but its pull-request p90, {p90} s, is not "
                       f"above {SLOW_P90_SECONDS}")
     return True
 
 
 def check_slow(_args):
     table = read_table()
-    held = set() if table is None else {label for label, row in table["targets"].items() if row_held(label, row)}
+    slow = set() if table is None else {label for label, row in table["targets"].items() if row_slow(label, row)}
     rules = query_xml('attr(tags, "\\bslow\\b", tests(//...))')
     tagged = {label for label, rule in rules.items() if "slow" in rule["tags"]}
-    faults = [f"{label} is tagged slow and merge-group-placement: a placement is no hold, so it takes one of the two"
+    faults = [f"{label} is tagged slow and merge-group-placement: a test takes one of the two placements"
               for label in sorted(tagged) if "merge-group-placement" in rules[label]["tags"]]
-    faults += [f"{label} is tagged slow, and {TIMES} records no hold for it" +
+    faults += [f"{label} is tagged slow, and {TIMES} records no slow row for it" +
                ("" if table is not None else f" (there is no {TIMES}, so no test may carry it)")
-               for label in sorted(tagged - held)]
-    faults += [f"{TIMES} holds {label} (its row's slow is true), and it lacks the tag" for label in sorted(held - tagged)]
+               for label in sorted(tagged - slow)]
+    faults += [f"{TIMES}'s row {label} is slow, and the test lacks the tag" for label in sorted(slow - tagged)]
     if faults:
         raise Refusal("; ".join(faults))
-    print(f"slow: {len(tagged)} tests carry the tag, one for each hold {TIMES} records" if table is not None
+    print(f"slow: {len(tagged)} tests carry the tag, one for each slow row of {TIMES}" if table is not None
           else f"slow: no test carries the tag, and there is no {TIMES}", file=sys.stderr)
 
 
@@ -408,6 +490,8 @@ def main(argv):
     chooser.add_argument("--route", required=True)
     chooser.add_argument("--job", default="")
     chooser.add_argument("--impacted")
+    chooser.add_argument("--base", help="the change's base, on the pull_request route")
+    chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
     chooser.set_defaults(run=select)
     commands.add_parser("slow").set_defaults(run=check_slow)

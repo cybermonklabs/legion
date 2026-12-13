@@ -13,8 +13,12 @@
 #                          that takes none;
 #   base.txt               the change base targets computed, one commit id, which the script
 #                          exports as LEGION_BASE_SHA to every Bazel command, so the tests that
-#                          read history take it through env_inherit. GITHUB_EVENT_NAME, which
-#                          the runner sets in every step, reaches them the same way.
+#                          read history take it through env_inherit; or, from a run outside
+#                          GitHub Actions, edited-migrations-base.sh's no-base fact
+#                          CI_COMPARISON_KIND=none, which it exports in place of LEGION_BASE_SHA.
+#                          With a base it exports no CI_COMPARISON_KIND, and in Actions it refuses
+#                          the fact, since a run of ci.yaml always has its base. GITHUB_EVENT_NAME,
+#                          which the runner sets in every step, reaches the tests the same way.
 # What it writes: everything under $RUNNER_TEMP/leg/, which the job uploads whole, with hidden
 # files, as the artifact bazel-bep-<job>-<leg>, in place of the one an earlier attempt of the run
 # uploaded for the leg where a re-run runs the leg again; $RUNNER_TEMP/runtime.bazelrc, whose
@@ -32,7 +36,8 @@
 #             GITHUB_SHA), or of a later attempt (run_attempt above GITHUB_RUN_ATTEMPT); no entry
 #             for this job and leg, or a malformed one; no part file; an entry whose labels differ
 #             from the part file's lines; a daily set holding a label the part does not, or one
-#             twice; no base.txt, or one that is not one 40-hex commit id. A manifest of an earlier
+#             twice; no base.txt, or one that is neither one 40-hex commit id nor, outside
+#             Actions, the no-base fact. A manifest of an earlier
 #             attempt of this run and head is this leg's: a re-run of the run's failed jobs runs the
 #             failed legs again and not targets, so they read the ci-targets that targets uploaded
 #             on the attempt that ran it. Then, in every leg, it makes the checkout hold that base
@@ -105,10 +110,8 @@
 #             LEGION_SERVICE_SETTINGS from `runtime-inputs services` over CI_LEG_SERVICES_JSON
 #             (toJSON(job.services)), with prepare's pg-stat-statements container added where it
 #             started one, and the optional CI_LEG_SERVICE_IMAGES_JSON and
-#             CI_LEG_SERVICE_SETTINGS_JSON (services the job starts itself); LEGION_TEST_RUNTIME_ID,
-#             one SHA-256 over .github/workflows/ci.yaml, .github/ci-images.yaml and
-#             .github/ci-tools.yaml, as the bazel-test action computed it for its workflow; in a
-#             test-arm64 leg, GOCACHE at the one fixed path the go-daemon restore fills; then every
+#             CI_LEG_SERVICE_SETTINGS_JSON (services the job starts itself); in a test-arm64 leg,
+#             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
 #             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, which reach their targets from the
@@ -276,9 +279,20 @@ validate_selection() {
   [ -f "$base_file" ] || fail "no change base: $base_file is missing (the targets job's artifact ci-targets)"
   local base
   base=$(< "$base_file")
-  [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "malformed change base: $base_file holds \"$base\", not one 40-hex commit id"
+  if [ "$base" = CI_COMPARISON_KIND=none ]; then
+    [ "${GITHUB_ACTIONS:-}" != true ] ||
+      fail "$base_file holds the no-base fact CI_COMPARISON_KIND=none, and a run of ci.yaml always has its base: edited-migrations-base.sh writes the fact outside Actions alone"
+  else
+    [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "malformed change base: $base_file holds \"$base\", not one 40-hex commit id"
+  fi
   [ -n "${GITHUB_EVENT_NAME:-}" ] || fail "GITHUB_EVENT_NAME is unset or empty; the tests read it through env_inherit"
-  export LEGION_BASE_SHA=$base
+  if [ "$base" = CI_COMPARISON_KIND=none ]; then
+    unset LEGION_BASE_SHA
+    export CI_COMPARISON_KIND=none
+  else
+    unset CI_COMPARISON_KIND
+    export LEGION_BASE_SHA=$base
+  fi
 }
 
 # frozen_rc: fails unless runtime.bazelrc is the file the service step froze.
@@ -292,8 +306,13 @@ frozen_rc() {
   [ "$actual" = "$recorded" ] || fail "$rc changed since the service step froze it: its SHA-256 was $recorded and is $actual"
 }
 
-# point_origin_main: the checkout holds the change base, and origin/main names it.
+# point_origin_main: the checkout holds the change base, and origin/main names it. A run with no
+# base leaves origin/main as it is.
 point_origin_main() {
+  if [ -z "${LEGION_BASE_SHA:-}" ]; then
+    echo "ci-leg: $job leg $leg: no change base (CI_COMPARISON_KIND=none), so origin/main stays as it is"
+    return 0
+  fi
   local fetched
   fetched=$("$script_dir/edited-migrations-base.sh" --require-ancestor) ||
     fail "edited-migrations-base.sh --require-ancestor failed, so the checkout does not hold the change base $LEGION_BASE_SHA"
@@ -557,7 +576,7 @@ export_prepared() {
 # .github/ci-images.yaml with pg_stat_statements preloaded, as the envoy-go job started it; fails
 # unless it answers and holds the two settings asked for.
 start_pg_stat() {
-  docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:84d480c333749d95832098653c6e03ee5f420dbe5cd48b79df3153fe9d7d1c2c -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
+  docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
   local ready=false value
   for _ in $(seq 1 60); do
     if docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1; then
@@ -589,9 +608,11 @@ cmd_service() {
     --settings-json "${CI_LEG_SERVICE_SETTINGS_JSON:-}" \
     --bazelrc "$rc"
   [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
-  local runtime_id
-  runtime_id=$(sha256sum -- .github/workflows/ci.yaml .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
-  local lines=("test:ci --test_env=LEGION_TEST_RUNTIME_ID=${runtime_id%% *}")
+  # Runner bytes are keyed by runtime-inputs runner, service bytes/settings by the command above,
+  # and target data, tools, arguments and execution configuration by Bazel itself. Do not hash
+  # the caller: an unrelated workflow comment is not a runtime dependency. Uncovered host,
+  # browser-payload, Docker/kernel and test-owned service inputs keep their targets external.
+  local lines=()
   if [ "$job" = test-arm64 ]; then
     lines+=("test:ci --test_env=GOCACHE=/home/runner/.cache/go-build")
   fi
@@ -613,7 +634,9 @@ cmd_service() {
   local twice
   twice=$({ cat "$rc"; printf '%s\n' "${lines[@]}"; } | sed -n 's/^test:ci --test_env=\([^=]*\)=.*/\1/p' | sort | uniq -d | paste -sd ' ' -)
   [ -z "$twice" ] || fail "runtime.bazelrc would set $twice more than once"
-  printf '%s\n' "${lines[@]}" >> "$rc"
+  if [ "${#lines[@]}" -gt 0 ]; then
+    printf '%s\n' "${lines[@]}" >> "$rc"
+  fi
   chmod a-w "$rc"
   mkdir -p "$legdir"
   local sum

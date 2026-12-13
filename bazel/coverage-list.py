@@ -158,7 +158,7 @@ when any test is MISSING.
 Both lists read the checkout at --root (default: the root this script is in), which is the head the
 comparison is about. BAZEL names the Bazel command (default: bazel). Its harness is
 bazel/coverage-list.test.sh; how to run it on a scheduled run is in
-.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip.
+.github/ci-notes/ci-job-targets.md#reading-a-scheduled-runs-coverage.
 """
 
 import argparse
@@ -900,10 +900,11 @@ def from_run(directory, checkout):
 
 
 def query_rules(text):
-    """{label: {kind, srcs, data, args, tags, gotags, race}} of the rules a query names, from bazel
-    query --output=streamed_jsonproto read a line at a time (a line is a rule with all its
+    """{label: {kind, srcs, data, args, tags, gotags, race, wrapped}} of the rules a query names, from
+    bazel query --output=streamed_jsonproto read a line at a time (a line is a rule with all its
     attributes; the whole graph's output is tens of megabytes). race is a go_test's race attribute
-    (on, off or auto), and '' for a rule with none."""
+    (on, off or auto), and '' for a rule with none; wrapped is its env's LEGION_WRAPPED_TEST, which a
+    with_tools_test (bazel/tools/defs.bzl) names its wrapped test by, and '' for a rule with none."""
     lists = ("srcs", "data", "args", "tags", "gotags")
     rules = {}
     try:
@@ -913,9 +914,12 @@ def query_rules(text):
             if target.get("type") != "RULE" or not rule:
                 continue
             attributes = {a["name"]: a for a in rule.get("attribute", [])}
+            env = {entry.get("key"): entry.get("value", "")
+                   for entry in attributes.get("env", {}).get("stringDictValue", [])}
             rules[rule["name"]] = {"kind": rule.get("ruleClass"),
                                    **{k: attributes.get(k, {}).get("stringListValue", []) for k in lists},
-                                   "race": attributes.get("race", {}).get("stringValue", "")}
+                                   "race": attributes.get("race", {}).get("stringValue", ""),
+                                   "wrapped": env.get("LEGION_WRAPPED_TEST", "")}
     except bazel_patterns.QueryFailed as error:
         raise Failed(error.reason if isinstance(error.__cause__, OSError) else str(error)) from error
     return rules
@@ -983,11 +987,13 @@ def absolute(label, package):
 def runs_as(label, rule, rules):
     """(label, rule) of what a test target runs. A wrapper whose data holds an inner test (tagged
     ci-inner) that its args name as $(rootpath <inner>) runs that inner: a Go wrapper
-    (bazel/go/defs.bzl), a two-build scenario (packages/envoy/scripts/defs.bzl). A test whose src
-    is deadline.sh runs the src its args name after the seconds, with the args after it
-    (bazel/sh/defs.bzl, deadline_test). Any other test runs itself."""
+    (bazel/go/defs.bzl), a two-build scenario (packages/envoy/scripts/defs.bzl). So does a
+    with_tools_test with nothing between it and the inner (bazel/tools/defs.bzl), which names the
+    inner in its env as LEGION_WRAPPED_TEST=$(rlocationpath <inner>), with or without a deadline. A
+    test whose src is deadline.sh runs the src its args name after the seconds, with the args after
+    it (bazel/sh/defs.bzl, deadline_test). Any other test runs itself."""
     package = label[2:].partition(":")[0]
-    for word in rule["args"]:
+    for word in rule["args"] + [rule.get("wrapped", "")]:
         variable = LABEL_VARIABLE.fullmatch(word)
         inner = absolute(variable.group(1), package) if variable else None
         if inner in rule["data"] and INNER in rules.get(inner, {}).get("tags", []):

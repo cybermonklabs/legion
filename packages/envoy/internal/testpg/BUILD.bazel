@@ -19,6 +19,7 @@ go_test(
     embed = [":testpg"],
     # Its tests start Postgres containers through testcontainers (testpg.go).
     tags = [
+        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],  # keep

@@ -1,0 +1,11 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load(":contract.bzl", "wrapper_contract_tests")
+
+# One public label must activate tools, run its Go binary and check, and bound all of it with
+# the deadline. The parts also exercise inherited user env without inheriting the parent's tools.
+wrapper_contract_tests()
+
+sh_binary(
+    name = "check",
+    srcs = ["check.sh"],
+)
