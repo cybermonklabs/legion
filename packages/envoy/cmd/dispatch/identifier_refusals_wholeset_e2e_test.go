@@ -41,23 +41,28 @@ const (
 	famWholeSetLegacyGrpMem      = famWholeSetLegacyGrpMemLeft + "\r" + famWholeSetLegacyGrpMemRight
 	famWholeSetCleanGrpMem       = "ws-clean-member-remove"
 	famWholeSetKeptGrpMem        = "ws-kept-member-stay"
-
-	famWholeSetLegacyFollLeft  = "WSFOLLLEFT"
-	famWholeSetLegacyFollRight = "WSFOLLRIGHT"
-	famWholeSetLegacyFoll      = famWholeSetLegacyFollLeft + "\r" + famWholeSetLegacyFollRight
-	famWholeSetCleanFoll       = "ws-clean-follower-remove"
+	famWholeSetLegacyGrpMemCorr  = famWholeSetLegacyGrpMemLeft + "2\r" + famWholeSetLegacyGrpMemRight
+	famWholeSetCleanGrpMemCorr   = "ws-clean-member-remove-2"
+	famWholeSetKeptGrpMemCorr    = "ws-kept-member-stay-2"
+	famWholeSetLegacyFollLeft    = "WSFOLLLEFT"
+	famWholeSetLegacyFollRight   = "WSFOLLRIGHT"
+	famWholeSetLegacyFoll        = famWholeSetLegacyFollLeft + "\r" + famWholeSetLegacyFollRight
+	famWholeSetCleanFoll         = "ws-clean-follower-remove"
 )
 
 type famWholeSetSeedState struct {
-	seeded       bool
-	labelIssue   string
-	linkIssue    string
-	dismIssue    string
-	pinIssue     string
-	pinBulkIssue string
-	groupID      string
-	askID        string
-	commentID    string
+	seeded             bool
+	labelIssue         string
+	linkIssue          string
+	dismIssue          string
+	pinIssue           string
+	pinBulkIssue       string
+	groupID            string
+	groupCorrectedID   string
+	askID              string
+	askCorrectedID     string
+	commentID          string
+	commentCorrectedID string
 }
 
 var famWholeSetState = &famWholeSetSeedState{}
@@ -108,6 +113,9 @@ func famWholeSetSeedOnWarning(t *testing.T, w *identifierRoleStack) {
 	groupID := fieldRowCreateSessionGroup(t, w, "ws-legacy-group", []string{
 		famWholeSetLegacyGrpMem, famWholeSetCleanGrpMem, famWholeSetKeptGrpMem,
 	})
+	groupCorrectedID := fieldRowCreateSessionGroup(t, w, "ws-legacy-group-corrected", []string{
+		famWholeSetLegacyGrpMemCorr, famWholeSetCleanGrpMemCorr, famWholeSetKeptGrpMemCorr,
+	})
 
 	follIssue, _ := fieldRowCreateIssue(t, w, famWholeSetProject, "Whole-set follower legacy issue")
 	askID := fieldRowCreateAsk(t, w, follIssue, "Whole-set follower question?")
@@ -115,12 +123,22 @@ func famWholeSetSeedOnWarning(t *testing.T, w *identifierRoleStack) {
 		"/api/v1/asks/"+askID+"/followers/"+fieldRowPathEscape(famWholeSetLegacyFoll), nil, http.StatusNoContent)
 	famWholeSetMustStatus(t, w, credPersonCookie, http.MethodPut,
 		"/api/v1/asks/"+askID+"/followers/"+fieldRowPathEscape(famWholeSetCleanFoll), nil, http.StatusNoContent)
+	askCorrectedID := fieldRowCreateAsk(t, w, follIssue, "Whole-set follower corrected question?")
+	famWholeSetMustStatus(t, w, credPersonCookie, http.MethodPut,
+		"/api/v1/asks/"+askCorrectedID+"/followers/"+fieldRowPathEscape(famWholeSetLegacyFoll), nil, http.StatusNoContent)
+	famWholeSetMustStatus(t, w, credPersonCookie, http.MethodPut,
+		"/api/v1/asks/"+askCorrectedID+"/followers/"+fieldRowPathEscape(famWholeSetCleanFoll), nil, http.StatusNoContent)
 
 	commentID := fieldRowCreateComment(t, w, follIssue, "Whole-set thread root")
 	famWholeSetMustStatus(t, w, credPersonCookie, http.MethodPut,
 		"/api/v1/comments/"+commentID+"/followers/"+fieldRowPathEscape(famWholeSetLegacyFoll), nil, http.StatusNoContent)
 	famWholeSetMustStatus(t, w, credPersonCookie, http.MethodPut,
 		"/api/v1/comments/"+commentID+"/followers/"+fieldRowPathEscape(famWholeSetCleanFoll), nil, http.StatusNoContent)
+	commentCorrectedID := fieldRowCreateComment(t, w, follIssue, "Whole-set thread root corrected")
+	famWholeSetMustStatus(t, w, credPersonCookie, http.MethodPut,
+		"/api/v1/comments/"+commentCorrectedID+"/followers/"+fieldRowPathEscape(famWholeSetLegacyFoll), nil, http.StatusNoContent)
+	famWholeSetMustStatus(t, w, credPersonCookie, http.MethodPut,
+		"/api/v1/comments/"+commentCorrectedID+"/followers/"+fieldRowPathEscape(famWholeSetCleanFoll), nil, http.StatusNoContent)
 
 	famWholeSetMustStatus(t, w, credPersonalPerson, http.MethodPut, "/api/v1/settings/delivery",
 		fieldRowDeliverySettingsPayload("deploy_workflow_path", famWholeSetLegacyPath), http.StatusOK)
@@ -133,8 +151,11 @@ func famWholeSetSeedOnWarning(t *testing.T, w *identifierRoleStack) {
 	famWholeSetState.pinIssue = pinIssue
 	famWholeSetState.pinBulkIssue = pinBulkIssue
 	famWholeSetState.groupID = groupID
+	famWholeSetState.groupCorrectedID = groupCorrectedID
 	famWholeSetState.askID = askID
+	famWholeSetState.askCorrectedID = askCorrectedID
 	famWholeSetState.commentID = commentID
+	famWholeSetState.commentCorrectedID = commentCorrectedID
 	famWholeSetStateMu.Unlock()
 }
 
@@ -186,15 +207,29 @@ func famWholeSetSeedDirectSQL(t *testing.T, stack *identifierRoleStack) {
 		groupID, famWholeSetLegacyGrpMem); err != nil {
 		t.Fatal(err)
 	}
+	groupCorrectedID := fieldRowCreateSessionGroup(t, stack, "ws-legacy-group-corrected", []string{
+		famWholeSetCleanGrpMemCorr, famWholeSetKeptGrpMemCorr,
+	})
+	if _, err := stack.Pool.Exec(ctx,
+		`INSERT INTO delivery_session_group_members (group_id, session_id) VALUES ($1::uuid, $2)`,
+		groupCorrectedID, famWholeSetLegacyGrpMemCorr); err != nil {
+		t.Fatal(err)
+	}
 
 	follIssue, _ := fieldRowCreateIssue(t, stack, famWholeSetProject, "Whole-set follower legacy issue")
 	askID := fieldRowCreateAsk(t, stack, follIssue, "Whole-set follower question?")
 	fieldRowSeedFollowerSQL(t, stack, "ask", askID, famWholeSetLegacyFoll)
 	fieldRowSeedFollowerSQL(t, stack, "ask", askID, famWholeSetCleanFoll)
+	askCorrectedID := fieldRowCreateAsk(t, stack, follIssue, "Whole-set follower corrected question?")
+	fieldRowSeedFollowerSQL(t, stack, "ask", askCorrectedID, famWholeSetLegacyFoll)
+	fieldRowSeedFollowerSQL(t, stack, "ask", askCorrectedID, famWholeSetCleanFoll)
 
 	commentID := fieldRowCreateComment(t, stack, follIssue, "Whole-set thread root")
 	fieldRowSeedFollowerSQL(t, stack, "comment", commentID, famWholeSetLegacyFoll)
 	fieldRowSeedFollowerSQL(t, stack, "comment", commentID, famWholeSetCleanFoll)
+	commentCorrectedID := fieldRowCreateComment(t, stack, follIssue, "Whole-set thread root corrected")
+	fieldRowSeedFollowerSQL(t, stack, "comment", commentCorrectedID, famWholeSetLegacyFoll)
+	fieldRowSeedFollowerSQL(t, stack, "comment", commentCorrectedID, famWholeSetCleanFoll)
 
 	famWholeSetMustStatus(t, stack, credPersonalPerson, http.MethodPut, "/api/v1/settings/delivery",
 		fieldRowDeliverySettingsPayload("deploy_workflow_path", ".github/workflows/clean-seed.yml"), http.StatusOK)
@@ -210,8 +245,11 @@ func famWholeSetSeedDirectSQL(t *testing.T, stack *identifierRoleStack) {
 	famWholeSetState.pinIssue = pinIssue
 	famWholeSetState.pinBulkIssue = pinBulkIssue
 	famWholeSetState.groupID = groupID
+	famWholeSetState.groupCorrectedID = groupCorrectedID
 	famWholeSetState.askID = askID
+	famWholeSetState.askCorrectedID = askCorrectedID
 	famWholeSetState.commentID = commentID
+	famWholeSetState.commentCorrectedID = commentCorrectedID
 	famWholeSetStateMu.Unlock()
 }
 
@@ -606,8 +644,8 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 		t.Run("corrected-request-succeeds", func(t *testing.T) {
 			ans, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
 				Method:     http.MethodPatch,
-				Path:       "/api/v2/session-groups/" + st.groupID,
-				Body:       mustJSON(map[string]any{"remove": []string{famWholeSetCleanGrpMem}, "actor": actorObj}),
+				Path:       "/api/v2/session-groups/" + st.groupCorrectedID,
+				Body:       mustJSON(map[string]any{"remove": []string{famWholeSetCleanGrpMemCorr}, "actor": actorObj}),
 				Credential: credPersonalPerson,
 				UserAgent:  h.nextUserAgent("ws-group-corrected"),
 			})
@@ -617,12 +655,12 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 			var cleanCount, legacyCount int
 			if err := stack.Pool.QueryRow(context.Background(),
 				`SELECT COUNT(*) FROM delivery_session_group_members WHERE group_id = $1::uuid AND session_id = $2`,
-				st.groupID, famWholeSetCleanGrpMem).Scan(&cleanCount); err != nil || cleanCount != 0 {
+				st.groupCorrectedID, famWholeSetCleanGrpMemCorr).Scan(&cleanCount); err != nil || cleanCount != 0 {
 				t.Fatalf("clean member should be removed: count=%d err=%v", cleanCount, err)
 			}
 			if err := stack.Pool.QueryRow(context.Background(),
 				`SELECT COUNT(*) FROM delivery_session_group_members WHERE group_id = $1::uuid AND session_id = $2`,
-				st.groupID, famWholeSetLegacyGrpMem).Scan(&legacyCount); err != nil || legacyCount != 1 {
+				st.groupCorrectedID, famWholeSetLegacyGrpMemCorr).Scan(&legacyCount); err != nil || legacyCount != 1 {
 				t.Fatalf("legacy interior-CR group member must stay untouched: count=%d err=%v", legacyCount, err)
 			}
 		})
@@ -654,7 +692,7 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 		t.Run("corrected-request-succeeds", func(t *testing.T) {
 			ansAsk, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
 				Method:     http.MethodDelete,
-				Path:       "/api/v2/asks/" + st.askID + "/followers/" + fieldRowPathEscape(famWholeSetCleanFoll),
+				Path:       "/api/v2/asks/" + st.askCorrectedID + "/followers/" + fieldRowPathEscape(famWholeSetCleanFoll),
 				Credential: credPersonCookie,
 				UserAgent:  h.nextUserAgent("ws-unfollow-ask-clean"),
 			})
@@ -663,7 +701,7 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 			}
 			ansCom, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
 				Method:     http.MethodDelete,
-				Path:       "/api/v1/comments/" + st.commentID + "/followers/" + fieldRowPathEscape(famWholeSetCleanFoll),
+				Path:       "/api/v1/comments/" + st.commentCorrectedID + "/followers/" + fieldRowPathEscape(famWholeSetCleanFoll),
 				Credential: credPersonCookie,
 				UserAgent:  h.nextUserAgent("ws-unfollow-comment-clean"),
 			})
@@ -673,17 +711,17 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 			var cleanAsk, legacyAsk, legacyCom int
 			if err := stack.Pool.QueryRow(context.Background(),
 				`SELECT COUNT(*) FROM ask_followers WHERE ask_id = $1::uuid AND session_id = $2`,
-				st.askID, famWholeSetCleanFoll).Scan(&cleanAsk); err != nil || cleanAsk != 0 {
+				st.askCorrectedID, famWholeSetCleanFoll).Scan(&cleanAsk); err != nil || cleanAsk != 0 {
 				t.Fatalf("clean ask follower should be removed: count=%d err=%v", cleanAsk, err)
 			}
 			if err := stack.Pool.QueryRow(context.Background(),
 				`SELECT COUNT(*) FROM ask_followers WHERE ask_id = $1::uuid AND session_id = $2`,
-				st.askID, famWholeSetLegacyFoll).Scan(&legacyAsk); err != nil || legacyAsk != 1 {
+				st.askCorrectedID, famWholeSetLegacyFoll).Scan(&legacyAsk); err != nil || legacyAsk != 1 {
 				t.Fatalf("legacy ask follower must stay: count=%d err=%v", legacyAsk, err)
 			}
 			if err := stack.Pool.QueryRow(context.Background(),
 				`SELECT COUNT(*) FROM comment_thread_follows WHERE comment_id = $1::uuid AND session_id = $2 AND follows = true`,
-				st.commentID, famWholeSetLegacyFoll).Scan(&legacyCom); err != nil || legacyCom != 1 {
+				st.commentCorrectedID, famWholeSetLegacyFoll).Scan(&legacyCom); err != nil || legacyCom != 1 {
 				t.Fatalf("legacy comment follower must stay: count=%d err=%v", legacyCom, err)
 			}
 		})
