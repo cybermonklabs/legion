@@ -306,6 +306,9 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/me/marks/{kind}/{id}", class: noVersion, handler: "(*server).getMarkV2"},
 	{route: "GET /api/v2/me/signins", class: noVersion, handler: "(*server).listSignInsV2"},
 	{route: "GET /api/v2/me/threads", class: noVersion, handler: "(*server).listMyThreadsV2"},
+	// The merge bot's day records (Deps.MergeBot) and, for the shadow, GitHub's workflow runs.
+	{route: "GET /api/v2/merge-bot/groups", class: noVersion, handler: "(*server).getMergeBotGroups"},
+	{route: "GET /api/v2/merge-bot/shadow", class: noVersion, handler: "(*server).getMergeBotShadow"},
 	{route: "GET /api/v2/messages/{id}", class: noVersion, handler: "(*server).getMessageV2"},
 	{route: "GET /api/v2/messages/{id}/corrections", class: noVersion, handler: "(*server).listMessageCorrectionsV2"},
 	{route: "GET /api/v2/near-copy-checks/{id}", class: noVersion, handler: "(*server).getNearCopyCheckV2"},
