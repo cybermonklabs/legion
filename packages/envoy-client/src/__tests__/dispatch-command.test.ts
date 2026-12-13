@@ -393,6 +393,7 @@ describe("the dispatch command surface", () => {
         "artifact",
         "artifact-delete",
         "artifact-restore",
+        "artifact-rename",
         "ask",
         "claim",
         "comment",

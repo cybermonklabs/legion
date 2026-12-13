@@ -197,8 +197,8 @@ func LoadController(path, daemonURL string) (ControllerConfig, error) {
 		return ControllerConfig{}, err
 	}
 	if node, set := values["omp_launch_prefix"]; set {
-		// The controller runs under the operator's own environment, not a pane's isolated XDG
-		// home, so a `secrets` prefix is theirs to use (readLaunchPrefix refuses it for panes).
+		// The controller runs at the operator's own terminal, where a pane has none, so a
+		// `secrets` prefix is theirs to use (readLaunchPrefix refuses it for panes).
 		if cfg.OmpLaunchPrefix, err = readStrings(node, "omp_launch_prefix"); err != nil {
 			return ControllerConfig{}, err
 		}

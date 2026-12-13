@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_artifact_restore = dispatchToolEntry{
-	next: &tool_dispatch_read,
+	next: &tool_dispatch_artifact_rename,
 	tool: DispatchTool{
 		Name:        "dispatch_artifact_restore",
 		Description: "Restore a deleted document of an issue or of a project, on an open or a closed issue, and print it. It reads again with every version, comment, ask, review, check result and link it kept: the asks its delete withdrew open again on an open issue, and on a closed issue stay withdrawn until the issue reopens. It appends artifact.restored to the issue's history, or to a project document's own events. A restore of a live document changes nothing and prints the document. Name the deleted document by its artifact id, slug, or filename, as before its delete. While it is deleted, reads of events, comments, asks, reviews, check results and links answer as for a live document. Other reads and writes are refused 410 ARTIFACT_DELETED, naming who deleted it and when. dispatch artifact-delete deletes one, and refuses the issue's primary document and a document that plays a role 409 ARTIFACT_NOT_DELETABLE; a file or an image is refused 400 ARTIFACT_KIND_MISMATCH. Exactly one of issue and project is required. An issue is a native KEY or external owner/repo#n reference; a project is a project key such as CORE and addresses an unlinked project document named by artifact.",
