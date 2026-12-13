@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { MarkdownNode } from "@milkdown/kit/transformer";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
@@ -114,4 +115,22 @@ test("a strong run over many leaves beside U+0085 grows linearly with its leaf c
   );
   expect(repaired.type).toBe("paragraph");
   expect((repaired.children?.length ?? 0) > 0).toBe(true);
+});
+
+test("plain web addresses and their chains are written plain in time that grows linearly", () => {
+  const documents = new Map<string, ProseMirrorNode>();
+  // Each reads as plain text: an empty link splits what a literal autolink would read.
+  const written = parsedWithinCostBoundsAtThreeSizes(
+    "plain web addresses",
+    [500, 2_000, 8_000],
+    (count) => {
+      const markdown =
+        `x;${"ww[]()w.".repeat(count)}x.test\n\n` +
+        "a x;http[]()s://x.test b u[]()@y.test\n\n".repeat(count);
+      documents.set(String(count), engine.parseMarkdown(markdown));
+      return String(count);
+    },
+    (key) => engine.serializeMarkdown(documents.get(key) as ProseMirrorNode)
+  );
+  expect(engine.parseMarkdown(written).toJSON()).toEqual(documents.get("8000")?.toJSON());
 });

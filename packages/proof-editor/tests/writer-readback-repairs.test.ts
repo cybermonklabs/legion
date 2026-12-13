@@ -321,6 +321,55 @@ test("a bare dispatch address keeps its @ as written", () => {
   );
 });
 
+/** Whether `tree` holds a link mark anywhere. */
+function holdsLink(tree: DocumentJSON): boolean {
+  return (
+    (tree.marks ?? []).some((mark) => mark.type === "link") ||
+    (tree.content ?? []).some((child) => holdsLink(child))
+  );
+}
+
+// Each reads as plain text: an empty link splits the text a literal autolink would read, and the
+// document drops it. The writer must write that text so it reads back plain, and stably.
+const plainAddressRows: readonly (readonly [name: string, markdown: string])[] = [
+  ["a web address after a semicolon", "The quick fox x;http[]()s://x.test jumps\n"],
+  ["a www address", "a x;ww[]()w.x.test b\n"],
+  ["an email", "a x;user[]()@x.test b\n"],
+  ["an upper-case address", "a x;HTTP[]()S://X.TEST b\n"],
+  ["a mixed-case www address", "a x;Ww[]()W.x.test b\n"],
+  ["several addresses", "x;http[]()s://a.test y;ww[]()w.b.test z;u[]()@c.test\n"],
+  ["a www chain", "x;ww[]()w.ww[]()w.x.test\n"],
+  ["two addresses joined by a comma", "x;http[]()s://a.test,http[]()s://b.test\n"],
+  ["an email chain", "x;a[]()@b.test[]()@d.test\n"],
+  ["an address in emphasis", "x;*http[]()s://x.test*\n"],
+  ["an address in strong after plain text", "x;**a http[]()s://x.test**\n"],
+  ["an address split across a strong", "x;htt**p[]()s://x.test**\n"],
+  ["an address beside inline code", "`code`http[]()s://x.test\n"],
+  ["a literal empty link's characters before an address", "a \\[\\]\\(\\) http[]()s://x.test b\n"],
+  ["an address in a quote", "> a x;http[]()s://x.test b\n"],
+  ["an address in a list item", "- a x;http[]()s://x.test b\n"],
+  ["an address in a table cell", "| a |\n| - |\n| x;http[]()s://x.test |\n"],
+  ["an address in a heading", "## a x;http[]()s://x.test b\n"],
+];
+
+for (const [name, markdown] of plainAddressRows) {
+  test(`plain text holding ${name} reads back as plain text`, () => {
+    const tree = roundTrip(markdown);
+    expect(holdsLink(tree), `${JSON.stringify(markdown)} reads with a link`).toBe(false);
+  });
+}
+
+test("a link mark over an address stays a link beside a plain address", () => {
+  for (const markdown of [
+    "a [https://x.test](https://x.test) and x;http[]()s://y.test\n",
+    "a <https://x.test> and x;ww[]()w.y.test\n",
+    "mail [u@x.test](mailto:u@x.test) or x;v[]()@y.test\n",
+  ]) {
+    const tree = roundTrip(markdown);
+    expect(holdsLink(tree), `${JSON.stringify(markdown)} keeps its link`).toBe(true);
+  }
+});
+
 test("U+0085 marker repairs use the engine's proof-span reading", () => {
   for (const [marker, type] of [
     ["*", "emphasis"],
