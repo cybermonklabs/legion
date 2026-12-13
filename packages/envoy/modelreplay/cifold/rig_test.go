@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -179,7 +180,7 @@ func newRig(t *testing.T) *rig {
 			t.Logf("the Go side's last log lines:\n%s", strings.Join(lines[max(0, len(lines)-80):], "\n"))
 		}
 	})
-	r.conn = testnats.Connect(t, r.url)
+	r.conn = bustest.Connect(t, r.url)
 	legacy, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
