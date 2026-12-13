@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -969,4 +971,26 @@ func paragraphUpdate() []byte {
 		fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("paragraph"))
 	})
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
+}
+
+// The catch-up's read keeps one generic plan for its session (doc_catch_up_rows), made once for
+// every room and cursor, so that plan must read each table it touches through an index: one that
+// scanned doc_updates whole would read every document's history on each catch-up of any room.
+func TestTheCatchUpReadKeepsAGenericPlanThatReadsEachTableThroughAnIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	room := createIssueDocument(t, database, 1, "A paragraph.\n")
+	var body string
+	if err := database.Pool.QueryRow(ctx, `select prosrc from pg_proc where proname = 'doc_catch_up_rows'`).Scan(&body); err != nil {
+		t.Fatalf("read the catch-up's function: %v", err)
+	}
+	// The body names its two arguments; written as $1 and $2 it is the statement the function
+	// plans.
+	statement := regexp.MustCompile(`\bthrough\b`).ReplaceAllString(regexp.MustCompile(`\broom\b`).ReplaceAllString(body, "$$1"), "$$2")
+	plan := explaintest.ExplainAfter(t, ctx, database.Pool, []explaintest.Statement{{SQL: "set local enable_seqscan = off"}},
+		explaintest.Statement{SQL: statement, Args: []any{room, int64(0)}}, "force_generic_plan", "json")
+	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+		t.Errorf("the catch-up's generic plan reads %v, which no index condition keys:\n%s", unkeyed, plan)
+	}
 }
