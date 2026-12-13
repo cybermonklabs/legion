@@ -63,19 +63,11 @@ const (
 // $1 holds any guarded range in this statement's snapshot. The rows' guarded markers are not
 // joined here, as guardedCatchUpStatement joins them: that join's plan costs every catch-up that
 // runs it, and almost no document holds a guarded range, so readCatchUp reads the markers only
-// for a room whose snapshot reports one.
-const catchUpStatement = `
-	with bounds as (
-		select coalesce(min(version), 0) as low,
-		       coalesce((select ceiling from doc_checkpoints where artifact_id = $1), max(version), 0) as high
-		from doc_updates where artifact_id = $1
-	)
-	select bounds.low, bounds.high, stored.version, stored.update,
-	       exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1) as guarded
-	from bounds
-	left join doc_updates stored
-		on stored.artifact_id = $1 and stored.version > $2 and stored.version <= bounds.high
-	order by stored.version`
+// for a room whose snapshot reports one. The read is the function doc_catch_up_rows (migration
+// 20261213131500), which keeps one generic plan for the session: with the server's default
+// plan_cache_mode each connection decides on its own whether to plan the read again on every
+// call, and a planned call costs more than the read itself.
+const catchUpStatement = `select low, high, row_version, row_update, guarded from doc_catch_up_rows($1, $2)`
 
 // guardedCatchUpStatement is catchUpStatement for a room that holds a guarded range: the same
 // bounds and rows, read in one snapshot of its own, whose fifth column is, from that snapshot, the
