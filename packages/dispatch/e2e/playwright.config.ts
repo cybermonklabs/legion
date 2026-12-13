@@ -459,9 +459,9 @@ export default defineConfig({
   // Runs rows across stacks in parallel because every row resets its own database and fake
   // listeners unless it marks itself serial (e2e/README.md, "The Playwright configuration").
   fullyParallel: true,
-  // Defaults to one worker so local runs do not start half a workstation's cores of full Postgres
-  // and server stacks before the first row (e2e/README.md, "The Playwright configuration").
-  workers: 1,
+  // A recording run overlaps the deliberately held diagnostic pages with another isolated stack;
+  // ordinary local runs still start only one full Postgres and server stack by default.
+  workers: stub.recording ? 2 : 1,
   // Uses one retry on CI for flake-rate reporting and zero locally so failures stay visible, with
   // stricter projects overriding to `0` (e2e/README.md, "The Playwright configuration").
   retries: process.env.CI ? 1 : 0,

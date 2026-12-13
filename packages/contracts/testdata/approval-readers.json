@@ -387,6 +387,52 @@
       "later": []
     },
     {
+      "id": "G23",
+      "reads": "GET /api/v1/landing 200, the cold page read: landingResponse and landingPage hold the requested page's parts, and these parts hold the approval through shapes other entries already list. landingIssuePage holds the issue (IssueDetails, whose artifacts carry their approvals), its unread threads (MyRepliesResponse) and its primary and tab documents (landingIssueDocument, an artifactRead). landingInboxPage holds the Inbox's rows (InboxRow), its threads and dismissed threads (MyRepliesResponse) and landingInboxOpenedReads, which holds the opened row's issue and document. landingDocumentPage holds the project document (artifactRead). Each part is read through the loader of the route it stands in for and answered whole: each document's approval keeps its reason tree and every member its route answers, state, latest_version, version, seq, carries_version and documents among them, so none drops a member",
+      "anchors": [
+        ["envoy/internal/dispatch/api/route_api_v1_landing+get.go", "Response: landingResponse{}"],
+        ["envoy/internal/dispatch/api/landing.go", "type landingResponse struct {"],
+        ["envoy/internal/dispatch/api/landing.go", "type landingPage struct {"],
+        ["envoy/internal/dispatch/api/landing.go", "type landingIssuePage struct {"],
+        ["envoy/internal/dispatch/api/landing.go", "type landingIssueDocument struct {"],
+        ["envoy/internal/dispatch/api/landing.go", "type landingInboxPage struct {"],
+        ["envoy/internal/dispatch/api/landing.go", "type landingInboxOpenedReads struct {"],
+        ["envoy/internal/dispatch/api/landing.go", "type landingDocumentPage struct {"],
+        ["envoy/internal/dispatch/api/landing.go", "func (s *server) getLanding("],
+        ["envoy/internal/dispatch/api/landing.go", "func (s *server) landingDocumentPage("],
+        ["envoy/internal/dispatch/api/landing_issue.go", "func (s *server) landingIssuePage("],
+        [
+          "envoy/internal/dispatch/api/landing_issue.go",
+          "func (s *server) startLandingIssueDocument("
+        ],
+        ["envoy/internal/dispatch/api/landing_inbox.go", "func (s *server) landingInboxPage("],
+        [
+          "envoy/internal/dispatch/api/landing_inbox.go",
+          "func (s *server) landingInboxOpenedReads("
+        ],
+        [
+          "envoy/internal/dispatch/api/landing_inbox.go",
+          "func (s *server) landingInboxOpenedDocument("
+        ]
+      ],
+      "mode": "go typed",
+      "held": [
+        [
+          "envoy/internal/dispatch/api/landing_test.go",
+          "TestLandingAnswersWhatThePerResourceRoutesAnswer"
+        ],
+        [
+          "envoy/internal/dispatch/api/landing_test.go",
+          "TestLandingBoardInboxAndDocumentPagesAnswerWhatTheirRoutesAnswer"
+        ],
+        [
+          "envoy/internal/dispatch/api/landing_test.go",
+          "TestLandingInboxDismissedPageMatchesRepliesRoute"
+        ]
+      ],
+      "later": []
+    },
+    {
       "id": "D1",
       "reads": "HTTPClient.Approval, GET /api/v1/artifacts/{id} with no query and no added header",
       "anchors": [
@@ -615,8 +661,42 @@
     },
     {
       "id": "C8",
-      "reads": "the /api/v1 document's review, approval, wrapper and version schemas",
-      "anchors": [["contracts/schemas/dispatch-openapi.json", "\"ArtifactApprovalWithTrees\""]],
+      "reads": "the /api/v1 document's review, approval, wrapper and version schemas, among them the landing's: GET /api/v1/landing answers LandingResponse, whose LandingPage holds LandingIssuePage (IssueDetails, MyRepliesResponse and LandingIssueDocument), LandingInboxPage (InboxRow, MyRepliesResponse and LandingInboxOpenedReads) and LandingDocumentPage; LandingIssueDocument, LandingInboxOpenedReads and LandingDocumentPage each hold ArtifactWithTrees. G23 writes them and T13 reads them",
+      "anchors": [
+        ["contracts/schemas/dispatch-openapi.json", "\"ArtifactApprovalWithTrees\""],
+        [
+          "contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Flanding.json",
+          "#/components/schemas/LandingResponse"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi/components/schemas/LandingResponse.json",
+          "#/components/schemas/LandingPage"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi/components/schemas/LandingPage.json",
+          "#/components/schemas/LandingIssuePage"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi/components/schemas/LandingIssuePage.json",
+          "#/components/schemas/IssueDetails"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi/components/schemas/LandingIssueDocument.json",
+          "#/components/schemas/ArtifactWithTrees"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi/components/schemas/LandingInboxPage.json",
+          "#/components/schemas/InboxRow"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi/components/schemas/LandingInboxOpenedReads.json",
+          "#/components/schemas/ArtifactWithTrees"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi/components/schemas/LandingDocumentPage.json",
+          "#/components/schemas/ArtifactWithTrees"
+        ]
+      ],
       "mode": "json schema open",
       "held": [
         [
@@ -843,6 +923,40 @@
       "mode": "zod passthrough",
       "held": [],
       "later": ["baseline transport chain test with the real outbox"]
+    },
+    {
+      "id": "T13",
+      "reads": "the web app's landing read (getLanding, GET /api/v1/landing) and its seeds: readLanding seeds each part of the answer under the key of the route it stands in for, as the JSON came, with no contract parser, so it drops no member of an approval. seedIssuePage seeds the issue (IssueDetails) and its unread threads (MyRepliesResponse), and seedIssueDocument the primary and tab documents; seedInboxPage seeds the Inbox's rows (InboxRow), its threads and dismissed threads (MyRepliesResponse), and seedInboxOpenedReads the opened row's issue and document; seedDocumentPage seeds the project document under its address. seedDocument seeds each document whole under its id, so a page drawn from the landing reads the approval, its reason tree and carries_version that the document's own route answers",
+      "anchors": [
+        ["dispatch/web/src/api/client.ts", "getLanding(read: Query<\"/api/v1/landing\", \"get\">"],
+        ["dispatch/web/src/api/queries.ts", "export async function readLanding("],
+        ["dispatch/web/src/api/queries.ts", "function seedIssuePage("],
+        ["dispatch/web/src/api/queries.ts", "function seedIssueDocument("],
+        ["dispatch/web/src/api/queries.ts", "function seedInboxPage("],
+        ["dispatch/web/src/api/queries.ts", "function seedInboxOpenedReads("],
+        ["dispatch/web/src/api/queries.ts", "function seedDocumentPage("],
+        ["dispatch/web/src/api/queries.ts", "function seedDocument("]
+      ],
+      "mode": "ts json",
+      "held": [
+        [
+          "dispatch/web/src/__tests__/landing.test.ts",
+          "an issue landing seeds its page keys and leaves conditional shell reads unseeded"
+        ],
+        [
+          "dispatch/web/src/__tests__/landing.test.ts",
+          "a document landing seeds the document its page gates on and everything that names it"
+        ],
+        [
+          "dispatch/web/src/__tests__/landing.test.ts",
+          "an inbox landing seeds the threads the Inbox lists"
+        ],
+        [
+          "dispatch/web/src/__tests__/landing.test.ts",
+          "an inbox landing seeds what the reading column reads of the row it opens"
+        ]
+      ],
+      "later": []
     }
   ],
   "shape_parsers": [

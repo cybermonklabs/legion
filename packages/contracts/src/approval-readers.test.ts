@@ -284,14 +284,14 @@ function refused(
 }
 
 const ENTRIES = [
-  ...Array.from({ length: 22 }, (_, index) => `G${index + 1}`),
+  ...Array.from({ length: 23 }, (_, index) => `G${index + 1}`),
   ...Array.from({ length: 6 }, (_, index) => `D${index + 1}`),
   ...Array.from({ length: 10 }, (_, index) => `C${index + 1}`),
-  ...Array.from({ length: 12 }, (_, index) => `T${index + 1}`),
+  ...Array.from({ length: 13 }, (_, index) => `T${index + 1}`),
 ];
 
 describe("the approval reader inventory", () => {
-  test("names every reader once, G1 to G22, D1 to D6, C1 to C10 and T1 to T12", () => {
+  test("names every reader once, G1 to G23, D1 to D6, C1 to C10 and T1 to T13", () => {
     expect(READERS.map((reader) => reader.id)).toEqual(ENTRIES);
   });
 
@@ -438,6 +438,13 @@ describe("the inventory is complete", () => {
         "InboxRow",
         "IssueDetails",
         "IssueReferences",
+        "LandingDocumentPage",
+        "LandingInboxOpenedReads",
+        "LandingInboxPage",
+        "LandingIssueDocument",
+        "LandingIssuePage",
+        "LandingPage",
+        "LandingResponse",
         "MyRepliesResponse",
         "MyReplyRow",
         "OutgoingReference",
@@ -454,6 +461,7 @@ describe("the inventory is complete", () => {
         "GET /api/v1/issues/{key}/artifacts 200",
         "GET /api/v1/issues/{key}/artifacts/{slug} 200",
         "GET /api/v1/issues/{key}/references 200",
+        "GET /api/v1/landing 200",
         "GET /api/v1/me/replies 200",
         "GET /api/v1/projects/{key}/artifacts 200",
         "GET /api/v1/projects/{key}/artifacts/{slug} 200",

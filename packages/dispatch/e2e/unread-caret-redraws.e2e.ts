@@ -11,6 +11,7 @@ import {
   putDocumentRead,
 } from "./api";
 import { documentEditor, marginCard, markSpan, openSpec, placeCaret } from "./editor";
+import { issueLandingWithout } from "./landing";
 import { expect, type Locator, type Page, test } from "./test";
 import {
   type Carets,
@@ -186,6 +187,7 @@ for (const path of paths) {
       } else if (path === "reference title") {
         const reference = await createIssue({ project: "CORE", title: REFERENCE_TITLE });
         expect(reference.key, "the issue the reference paragraph names").toBe(REFERENCE_KEY);
+        await issueLandingWithout(page, "cited");
         // Only CORE-2's title/status summary is held. CORE-1's issue, document text and document
         // room still load; DocumentReferences resolves this other issue through issueSummaryQuery.
         answer = await holdAnswer(

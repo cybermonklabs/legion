@@ -1857,6 +1857,8 @@ costs a whole stack - a Postgres, a Go server and three to six fake listeners
 (e2e/harness-pool.ts) - so a 16-core workstation would otherwise start eight of them before
 its first row. CI names its own `--workers`, which `globalSetup` reads as `config.workers`
 and starts that many stacks for.
+Recording runs default to two workers, so renderer-diagnostic waits can overlap other rows without lengthening the recording job's bound.
+The `stub-layout` project's one-worker cap still prevents two layout rows from competing.
 
 `retries`:
 One retry on CI, none locally. A row that fails once and passes on the retry is reported

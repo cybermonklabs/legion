@@ -113,7 +113,7 @@ import {
   readingView,
   readingViewOf,
 } from "./inbox-pane";
-import { seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { holdReadMarks, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import {
   bandHeadings,
   bandLabel,
@@ -2772,6 +2772,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   const phone = isPhoneProject(testInfo);
   if (!phone) await page.setViewportSize({ height: 900, width: 1440 });
   const copied = await recordClipboard(page);
+  await holdReadMarks(page);
   const { rows } = await seedEveryField();
   const at = await lastActivity();
   const peek = drawer(page);
