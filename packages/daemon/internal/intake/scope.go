@@ -16,7 +16,15 @@ import (
 //
 //   - A pull request event (the ten types that name a pull request by its repository and number)
 //     takes the tree of that pull request's issue. A pull request that is not recorded raises
-//     LGT03 at the take, and the fact runs exclusive.
+//     LGT03 at the take, and the fact runs exclusive; an opened fact of one is the one that records
+//     it. A synchronize, a close and a dequeue of a pull request that is not recorded write nothing,
+//     so they take no tree (treelock.ForPullRequestIfRecorded): each handler reads the pull request
+//     in its transaction and, finding it recorded, ends the attempt (treelock.ErrConditionFailed),
+//     and the fact runs again exclusive.
+//   - A base push (decodePush's push to a branch that is no issue's and no linked head) writes
+//     only where an open recorded pull request is based on its branch, so it takes no tree and may
+//     read the open pull requests on that base (treelock.ForBase); finding one, its handler ends the
+//     attempt and the push runs again exclusive.
 //   - A push to an issue's branch (claim.BranchIssue) takes that issue's tree, or no tree where the
 //     issue is not recorded, since no recorded pull request is then on the branch and the push
 //     writes nothing.
@@ -32,7 +40,7 @@ import (
 //     runs exclusive, and so does a review that approves.
 //   - Every other fact runs exclusive: the admission passes and the facts whose own transaction
 //     runs one (the end of a root's boot catch-up, CatchUpApplied, among them, though it names its
-//     root), the rank read and its expiry, a base push, an adoption, the boot and the daemon's own
+//     root), the rank read and its expiry, an adoption, the boot and the daemon's own
 //     sweeps. The daemon package's TestNoTreeScopedFactTypeFallsBack applies one fact of each type
 //     and fails naming a type that falls back from the tree scope this function gives it.
 //
@@ -60,7 +68,7 @@ func typeScope(fact Fact) treelock.Scope {
 	case PullRequestOpened:
 		return pullRequestScope(f.Repo, f.Number)
 	case PullRequestSynchronized:
-		return pullRequestScope(f.Repo, f.Number)
+		return pullRequestIfRecorded(f.Repo, f.Number)
 	case PullRequestReview:
 		if strings.EqualFold(f.State, "approved") {
 			// The review App's approval moves its issue out of reviewing, and that move reads
@@ -82,9 +90,11 @@ func typeScope(fact Fact) treelock.Scope {
 		// merge (workflow's tellBaseMerged), reading them across the project.
 		return treelock.Exclusive()
 	case PullRequestClosed:
-		return pullRequestScope(f.Repo, f.Number)
+		return pullRequestIfRecorded(f.Repo, f.Number)
 	case PullRequestDequeued:
-		return pullRequestScope(f.Repo, f.Number)
+		return pullRequestIfRecorded(f.Repo, f.Number)
+	case BasePush:
+		return treelock.ForBase(f.Repo, f.Branch)
 	case Push:
 		if issue, ok := claim.BranchIssue(f.Branch); ok {
 			// A push to another project's issue branch writes nothing (workflow's ownPullRequests),
@@ -147,6 +157,10 @@ func typeScope(fact Fact) treelock.Scope {
 
 func pullRequestScope(repo string, number int) treelock.Scope {
 	return treelock.ForPullRequests(treelock.PullRequestRef{Repo: repo, Number: number})
+}
+
+func pullRequestIfRecorded(repo string, number int) treelock.Scope {
+	return treelock.ForPullRequestIfRecorded(treelock.PullRequestRef{Repo: repo, Number: number})
 }
 
 // ShowsLeave says whether the update shows its issue leaving R1's first condition, the condition

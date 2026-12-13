@@ -52,8 +52,11 @@ type Scope struct {
 	Kind                                  Kind
 	Issues, OptionalIssues, Trees, Claims []string
 	PullRequests                          []PullRequestRef
-	Heads                                 []HeadRef
-	Base                                  *BaseRef
+	// OptionalPullRequests are pull requests whose tree the scope takes where the record holds them,
+	// and no tree where it does not (ForPullRequestIfRecorded, recordedPullRequests).
+	OptionalPullRequests []PullRequestRef
+	Heads                []HeadRef
+	Base                 *BaseRef
 	// IssueKeys are issues whose own key, `issue/<key>`, the take holds beside the tree keys: the
 	// key of an issue that is not recorded, which a resting step's writers and readers of an
 	// unrecorded ancestor all hold (ProjectReadOfAncestors, the design_gates fence).
@@ -76,8 +79,8 @@ type Scope struct {
 // needsResolve is whether the scope names something other than tree roots, which a take reads
 // the issues, pull requests, heads or claims to resolve.
 func (s Scope) needsResolve() bool {
-	return len(s.Issues) != 0 || len(s.OptionalIssues) != 0 || len(s.PullRequests) != 0 || len(s.Claims) != 0 || len(s.Heads) != 0 ||
-		len(s.Sessions) != 0
+	return len(s.Issues) != 0 || len(s.OptionalIssues) != 0 || len(s.PullRequests) != 0 || len(s.OptionalPullRequests) != 0 ||
+		len(s.Claims) != 0 || len(s.Heads) != 0 || len(s.Sessions) != 0
 }
 
 // Exclusive is the scope of a write that crosses trees: the barrier exclusive.
@@ -344,6 +347,9 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 		}
 		projects = scope.Projects
 	} else {
+		if scope, err = recordedPullRequests(ctx, tx, scope); err != nil {
+			return err
+		}
 		repos, numbers, err := pullRequestArgs(scope.PullRequests)
 		if err != nil {
 			return err
@@ -436,6 +442,10 @@ func headArgs(heads []HeadRef) ([]string, []string) {
 }
 
 func resolve(ctx context.Context, tx pgx.Tx, scope Scope) ([]string, error) {
+	scope, err := recordedPullRequests(ctx, tx, scope)
+	if err != nil {
+		return nil, err
+	}
 	repos, numbers, err := pullRequestArgs(scope.PullRequests)
 	if err != nil {
 		return nil, err
@@ -510,8 +520,8 @@ func ProjectRead(ctx context.Context) error {
 }
 
 // ProjectReadOfBase guards the read of the open pull requests on base branch of repo: nil where
-// the held scope names that base (ForPullRequestHead's Base, the repository compared without
-// case), and ProjectRead otherwise. The read crosses trees, so the writes it leads to on a pull
+// the held scope names that base (ForPullRequestHead's or ForBase's Base, the repository compared
+// without case), and ProjectRead otherwise. The read crosses trees, so the writes it leads to on a pull
 // request of a tree the scope does not hold trip the write fence (LGT01), and the merge-state
 // read a shared fact owes for a pull request it moves onto that base or reopens on it is asked
 // in the same write (workflow's putPullRequest), so a pull request this read missed is read after
@@ -559,7 +569,7 @@ func AllowProjectRead(ctx context.Context, reason string) context.Context {
 }
 
 // Fallback names why the runner ran a write again under another scope: "fence", "placement",
-// "unrecorded", "needs exclusive", "aborted" or "deadlock".
+// "unrecorded", "needs exclusive", "aborted", "deadlock" or "condition" (ErrConditionFailed).
 type Fallback string
 
 // MaxAttempts is the most attempts the runner makes of one write.
@@ -576,13 +586,13 @@ var fallbacks = map[string]struct {
 }
 
 // Next is the scope of the attempt after one that failed with err: LGT02, 40P01 and 40001 keep the
-// scope while attempt < 2 and then move to Exclusive; LGT01, LGT03, 25P02 and ErrNeedsExclusive
-// move to Exclusive at once. LGT04, an exclusive operation's write to a tree of a project whose
-// barrier it does not hold, runs the operation again exclusive holding that project's barrier too
-// (the error's detail), once for each project, whatever the attempt. An Exclusive scope otherwise,
-// an AfterTake hook's error, any other error, or attempt >= MaxAttempts answers ok = false. The
-// exclusive scope Next answers keeps scope's Projects; the runner adds the projects the failed
-// attempt's take resolved.
+// scope while attempt < 2 and then move to Exclusive; LGT01, LGT03, 25P02, ErrNeedsExclusive and
+// ErrConditionFailed move to Exclusive at once. LGT04, an exclusive operation's write to a tree of
+// a project whose barrier it does not hold, runs the operation again exclusive holding that
+// project's barrier too (the error's detail), once for each project, whatever the attempt. An
+// Exclusive scope otherwise, an AfterTake hook's error, any other error, or attempt >= MaxAttempts
+// answers ok = false. The exclusive scope Next answers keeps scope's Projects; the runner adds the
+// projects the failed attempt's take resolved.
 func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	var hookErr afterTakeError
 	if errors.As(err, &hookErr) {
@@ -598,6 +608,9 @@ func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	}
 	if scope.Kind == KindExclusive || attempt >= MaxAttempts {
 		return Scope{}, "", false
+	}
+	if errors.Is(err, ErrConditionFailed) {
+		return ExclusiveOf(scope.Projects...), "condition", true
 	}
 	if errors.Is(err, ErrNeedsExclusive) {
 		return ExclusiveOf(scope.Projects...), "needs exclusive", true
