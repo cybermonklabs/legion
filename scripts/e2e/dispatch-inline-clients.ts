@@ -1,0 +1,788 @@
+// The matrix half of dispatch-inline-clients.sh: real `dispatch artifact --content` calls of four
+// client builds against each server the launcher starts, each call through a recording proxy, with
+// the stored effects read back from the server after it. The launcher starts one server at a time
+// on a database it has just emptied; each mode below runs against that server (INLINE_CLIENTS_URL).
+// Inputs, stored bytes and every route's answer stay in INLINE_CLIENTS_EVIDENCE_DIR; stdout holds
+// one JSON row per cell and the summary.
+
+import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+
+const predecessor = "6cece6d2631cdcae657df24b08c873a9acc6e08d";
+const comparison = "9e78cb990a2efe948a5a6f99921e11fcb0d1f243";
+const producer = "c77946ca9f96311f1aa8a8563257c6586ae4c682";
+const evidence = required("INLINE_CLIENTS_EVIDENCE_DIR");
+const head = required("INLINE_CLIENTS_HEAD");
+const servers = [
+  {
+    label: "serving-predecessor",
+    commit: predecessor,
+    binary: "INLINE_CLIENTS_PREDECESSOR_BIN",
+    provenance:
+      "the dispatch program production serves, as the producer change's owner reported it (since 2026-12-12T01:58:02Z); not observed by this run",
+  },
+  {
+    label: "comparison-main",
+    commit: comparison,
+    binary: "INLINE_CLIENTS_COMPARISON_BIN",
+    provenance: "main at the switch's base, a comparison build, not a deployed predecessor",
+  },
+  {
+    label: "unmerged-producer-candidate",
+    commit: producer,
+    binary: "INLINE_CLIENTS_CANDIDATE_BIN",
+    provenance: "the head of the unmerged pull request #9376, not a serving build",
+  },
+  {
+    label: "switch",
+    commit: head,
+    binary: "INLINE_CLIENTS_SWITCH_BIN",
+    provenance: "this checkout, an unreleased source build",
+  },
+];
+const control = {
+  label: "control-predecessor-as-switch",
+  commit: predecessor,
+  binary: "INLINE_CLIENTS_PREDECESSOR_BIN",
+  provenance: "negative control: the serving predecessor's binary again, on a fresh database",
+};
+const clients = [
+  {
+    label: "released-21.115.0",
+    build: "@sjawhar/pi-envoy@21.115.0",
+    argv: [required("INLINE_CLIENTS_RELEASED")],
+  },
+  {
+    label: "predecessor",
+    build: predecessor,
+    argv: [process.execPath, required("INLINE_CLIENTS_PREDECESSOR_CLI")],
+  },
+  {
+    label: "comparison-main",
+    build: comparison,
+    argv: [process.execPath, required("INLINE_CLIENTS_COMPARISON_CLI")],
+  },
+  { label: "switch", build: head, argv: [process.execPath, required("INLINE_CLIENTS_SWITCH_CLI")] },
+];
+// What each server's start gives it (start_server, lib/two-builds.sh), less its secrets.
+const profile: Record<string, string> = {
+  DISPATCH_IDENTITY: "cookie",
+  DISPATCH_DEV_SIGNIN: "1",
+  DISPATCH_INSECURE_COOKIE: "1",
+  DISPATCH_NATS_DISABLED: "1",
+  DISPATCH_LISTEN_HOST: "127.0.0.1",
+  DISPATCH_WEB_DIST: "an empty directory",
+  ENVOY_URL: "the fake Envoy listener",
+  DISPATCH_AGENT_TOKEN: "one shared agent bearer (withheld)",
+  DISPATCH_TEST_HOOKS: "unset",
+  database: "the public schema emptied before this server, migrated by it from nothing",
+};
+// Each seed goes through every server's own writer (the round trip a new document's upload makes),
+// and each distinct answer is an input whose provenance names every build that wrote those bytes.
+const seeds = [
+  {
+    id: "empty-attribute",
+    markdown: ':::callout{#note kind="note" title=""}\nBody.\n:::\n',
+    source: "the PR's spelling list: a typed block's empty attribute",
+  },
+  {
+    id: "escaped-caption",
+    markdown: "![x<y>&z_1.png](https://example.com/shot.png)\n",
+    source: "the PR's Behaviour differences: a picture caption holding HTML characters and `_`",
+  },
+  {
+    id: "mention",
+    markdown: "Ask [@session:abc](dispatch://agent/abc) about \\e.\n",
+    source: "the PR's Behaviour differences: a mention link and an escaped `e`",
+  },
+  {
+    id: "ask",
+    markdown:
+      ':::ask{#question urgency="med" multiple="false"}\nWhich path? Recommendation: First, since it is smaller.\n\n- First\n- Second\n:::\n',
+    source: "a constructed ask block with options, for the effects on asks and block ids",
+  },
+];
+// Constructed inputs whose outcome is the guard's or the server's own deliberate rule.
+const controls = [
+  {
+    id: "star-bullets",
+    markdown: "* alpha\n* beta\n",
+    source: "a browser writer's `*` bullets, where the server writes `-`",
+  },
+  {
+    id: "attribute-order",
+    markdown: ':::callout{title="Control" kind="note" #note}\nBody.\n:::\n',
+    source: "a typed block's attributes in another order than the server writes them",
+  },
+  { id: "missing-final-lf", markdown: "Inline body.", source: "a text with no final line feed" },
+  {
+    id: "invalid-ask",
+    markdown:
+      ':::ask{#question urgency="med" multiple="false"}\nWhich path?\n\n- First\n- Second\n\nParagraph after the options.\n:::\n',
+    source: "an ask whose paragraph after its options breaks its content rule",
+  },
+  {
+    id: "duplicate-id",
+    markdown:
+      ':::callout{#note kind="note" title="First"}\nFirst.\n:::\n\n:::callout{#note kind="note" title="Second"}\nSecond.\n:::\n',
+    source: "one block id on two blocks, which a new document refuses",
+  },
+];
+
+interface Wire {
+  method: string;
+  route: string;
+  request: string;
+  status: number;
+  response: string;
+}
+// The answers of the server's reads, held to the members this driver reads; every other member
+// passes through into the evidence.
+const approvalSchema = z
+  .object({ state: z.string(), latest_version: z.number(), version: z.number().nullish() })
+  .passthrough();
+const artifactSchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    versions: z.array(z.object({ number: z.number() }).passthrough()).optional(),
+    approval: approvalSchema.nullish(),
+  })
+  .passthrough();
+const askSchema = z
+  .object({
+    id: z.string(),
+    block_id: z.string().nullish(),
+    kind: z.string().optional(),
+    state: z.string(),
+  })
+  .passthrough();
+const textSchema = z
+  .object({
+    markdown: z.string(),
+    asks: z
+      .array(z.object({ block_id: z.string(), state: z.string().optional() }).passthrough())
+      .optional(),
+    blocks: z
+      .array(
+        z
+          .object({
+            id: z.string(),
+            type: z.string(),
+            from: z.number(),
+            to: z.number(),
+            attributes: z.array(z.unknown()).optional(),
+          })
+          .passthrough()
+      )
+      .optional(),
+  })
+  .passthrough();
+type StoredApproval = z.infer<typeof approvalSchema>;
+type StoredAsk = z.infer<typeof askSchema>;
+type TextAsk = NonNullable<z.infer<typeof textSchema>["asks"]>[number];
+interface RecordedBlock {
+  id: string;
+  type: string;
+  from: number;
+  to: number;
+  typed: boolean;
+  text: string;
+}
+interface Input {
+  id: string;
+  path: string;
+  sha256: string;
+  length: number;
+  provenance: { builds: string[]; source: string; seed?: string; responses?: string[] };
+}
+interface Cell {
+  input: string;
+  input_provenance: Input["provenance"];
+  input_sha256: string;
+  input_length: number;
+  client: string;
+  client_build: string;
+  server: string;
+  server_build: string;
+  effective_profile: Record<string, string>;
+  command: string[];
+  exit: number;
+  refusal: string | null;
+  routes: string[];
+  issue: string;
+  artifact: string | null;
+  stored_sha256: string | null;
+  stored_length: number;
+  stored_equals_input: boolean | null;
+  live_equals_stored: boolean | null;
+  asks: StoredAsk[];
+  text_asks: TextAsk[];
+  blocks: RecordedBlock[];
+  version: number | null;
+  approval: StoredApproval | null;
+  exit_disagrees_with_storage: boolean;
+  evidence: string;
+  class?: string;
+  compatibility?: string;
+}
+
+function required(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is required`);
+  return value;
+}
+function sha256(bytes: string | Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+function need(ok: unknown, why: string): asserts ok {
+  if (!ok) throw new Error(why);
+}
+async function readJSON<T>(path: string): Promise<T> {
+  return JSON.parse(await readFile(join(evidence, path), "utf8")) as T;
+}
+async function save(path: string, value: unknown): Promise<void> {
+  await writeFile(join(evidence, path), `${JSON.stringify(value, null, 2)}\n`);
+}
+const token = (await readFile(required("INLINE_CLIENTS_TOKEN_FILE"), "utf8")).trim();
+function withheld(text: string): string {
+  need(!text.includes(token), "an answer held the agent bearer, so it was not kept");
+  return text;
+}
+async function request(route: string, method = "GET", body?: unknown, headers: HeadersInit = {}) {
+  const answer = await fetch(required("INLINE_CLIENTS_URL") + route, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...headers,
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  return { status: answer.status, response: withheld(await answer.text()) };
+}
+async function get<T>(route: string, schema: z.ZodType<T>, headers?: HeadersInit): Promise<T> {
+  const answer = await request(route, "GET", undefined, headers);
+  need(answer.status === 200, `GET ${route} answered ${answer.status}: ${answer.response}`);
+  return schema.parse(JSON.parse(answer.response));
+}
+function serverNamed(label: string) {
+  const server = [...servers, control].find((row) => row.label === label);
+  need(server, `no server is labelled ${label}`);
+  return server;
+}
+
+async function builds(): Promise<void> {
+  await save("builds.json", {
+    servers: await Promise.all(
+      [...servers, control].map(async (server) => ({
+        ...server,
+        binary_sha256: sha256(await readFile(required(server.binary))),
+        effective_profile: profile,
+      }))
+    ),
+    clients: await Promise.all(
+      clients.map(async (client) => ({
+        ...client,
+        bundle_sha256: sha256(await readFile(client.argv.at(-1) ?? "")),
+      }))
+    ),
+    released_integrity: `sha512-${required("INLINE_CLIENTS_RELEASE_INTEGRITY")}`,
+    bun: Bun.version,
+  });
+}
+
+async function generate(label: string): Promise<void> {
+  const server = serverNamed(label);
+  await mkdir(join(evidence, "generators"), { recursive: true });
+  await save(`generators/${label}-healthz.json`, await request("/healthz"));
+  for (const seed of seeds) {
+    const route = "/api/v1/markdown/round-trip";
+    const body = { markdown: seed.markdown, new_document: true };
+    const answer = await request(route, "POST", body);
+    await save(`generators/${label}-${seed.id}.json`, {
+      server,
+      seed,
+      route: `POST ${route}`,
+      request: body,
+      answer,
+    });
+    console.log(JSON.stringify({ writer: label, seed: seed.id, status: answer.status }));
+  }
+}
+
+async function inputs(): Promise<void> {
+  await mkdir(join(evidence, "inputs"), { recursive: true });
+  const made: Input[] = [];
+  const keep = async (id: string, markdown: string, provenance: Input["provenance"]) => {
+    const path = `inputs/${id}.md`;
+    await writeFile(join(evidence, path), markdown);
+    made.push({
+      id,
+      path,
+      sha256: sha256(markdown),
+      length: Buffer.byteLength(markdown),
+      provenance,
+    });
+  };
+  for (const seed of seeds) {
+    const written = new Map<string, { builds: string[]; responses: string[] }>();
+    for (const server of servers) {
+      const response = `generators/${server.label}-${seed.id}.json`;
+      const record = await readJSON<{ answer: { status: number; response: string } }>(response);
+      if (record.answer.status !== 200) continue;
+      const { markdown } = z
+        .object({ markdown: z.string() })
+        .parse(JSON.parse(record.answer.response));
+      const entry = written.get(markdown) ?? { builds: [], responses: [] };
+      entry.builds.push(`${server.label} ${server.commit}`);
+      entry.responses.push(response);
+      written.set(markdown, entry);
+    }
+    need(
+      [...written.values()].some((entry) => entry.builds[0]?.startsWith("serving-predecessor ")),
+      `the serving predecessor's writer gave no bytes for ${seed.id}`
+    );
+    for (const [markdown, entry] of written) {
+      const id = `${seed.id}@${entry.builds[0]?.split(" ")[0]}`;
+      await keep(id, markdown, { ...entry, source: seed.source, seed: seed.markdown });
+    }
+  }
+  for (const row of controls) {
+    await keep(row.id, row.markdown, { builds: ["constructed"], source: row.source });
+  }
+  await save("inputs.json", made);
+}
+
+/** The artifacts and asks of ISSUE, by what a write changes of them. */
+async function storage(issue: string) {
+  // A Go handler answers an empty list as null where it never made the slice.
+  const artifacts =
+    (await get(`/api/v1/issues/${issue}/artifacts`, z.array(artifactSchema).nullable())) ?? [];
+  const asks =
+    (await get(`/api/v1/issues/${issue}/asks?state=all`, z.array(askSchema).nullable())) ?? [];
+  return {
+    artifacts: artifacts.map((row) => ({
+      id: row.id,
+      name: row.name,
+      versions: row.versions?.length,
+    })),
+    raw_asks: asks,
+    asks: asks.map((row) => ({
+      id: row.id,
+      block_id: row.block_id,
+      kind: row.kind,
+      state: row.state,
+    })),
+  };
+}
+
+async function runCell(
+  label: string,
+  client: (typeof clients)[number],
+  input: Input,
+  proxy: { url: string; wire: Wire[] }
+): Promise<Cell> {
+  const server = serverNamed(label);
+  const markdown = await readFile(join(evidence, input.path), "utf8");
+  const dir = `cells/${label}/${client.label}/${input.id}`;
+  await mkdir(join(evidence, dir), { recursive: true });
+  const created = await request("/api/v1/issues", "POST", {
+    project: "INLN",
+    title: `${label} ${client.label} ${input.id}`,
+    force: true,
+    actor: { kind: "session", id: "inline-client-proof" },
+  });
+  need(
+    created.status === 201,
+    `the cell's issue was refused: ${created.status} ${created.response}`
+  );
+  const { key: issue } = z.object({ key: z.string() }).parse(JSON.parse(created.response));
+  const before = await storage(issue);
+  proxy.wire.length = 0;
+  const command = [
+    ...client.argv,
+    "artifact",
+    "--issue",
+    issue,
+    "--name",
+    "probe.md",
+    "--content",
+    markdown,
+  ];
+  const home = join(required("INLINE_CLIENTS_PRIVATE"), dir);
+  await mkdir(home, { recursive: true });
+  const child = Bun.spawn(command, {
+    cwd: home,
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: home,
+      TMPDIR: home,
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+      DISPATCH_STATE_DIR: home,
+      DISPATCH_HOST: "omp",
+      DISPATCH_SESSION_ID: "inline-client-proof",
+      DISPATCH_URL: proxy.url,
+      DISPATCH_TOKEN: token,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const timer = setTimeout(() => child.kill("SIGKILL"), 120_000);
+  const [exit, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]).finally(() => clearTimeout(timer));
+  const wire = [...proxy.wire];
+  let after = await storage(issue);
+  const artifact = after.artifacts.find((row) => row.name === "probe.md");
+  let stored: string | null = null;
+  let live: z.infer<typeof textSchema> | null = null;
+  let metadata: z.infer<typeof artifactSchema> | null = null;
+  let storedVersion: number | null = null;
+  if (artifact) {
+    live = await get(`/api/v1/artifacts/${artifact.id}/text?blocks=true`, textSchema, {
+      "Dispatch-Asks": "1",
+    });
+    // An upload queues settlement after its transaction commits; that settlement indexes its
+    // ask blocks. Read the completed effect, not whichever side of that two-second timer won.
+    const askBlocks = (live.blocks ?? []).filter((block) => block.type === "ask");
+    const indexed = () =>
+      askBlocks.every((block) => after.asks.some((ask) => ask.block_id === block.id));
+    const until = Date.now() + 30_000;
+    while (!indexed() && Date.now() < until) {
+      await Bun.sleep(250);
+      after = await storage(issue);
+    }
+    live = await get(`/api/v1/artifacts/${artifact.id}/text?blocks=true`, textSchema, {
+      "Dispatch-Asks": "1",
+    });
+    metadata = await get(`/api/v1/artifacts/${artifact.id}`, artifactSchema);
+    const numbers = (metadata.versions ?? []).map((row) => row.number);
+    const version = numbers.length > 0 ? Math.max(...numbers) : null;
+    need(
+      version !== null && Number.isInteger(version),
+      `${dir}: the stored document lists no version`
+    );
+    const read = await request(
+      `/api/v1/artifacts/${artifact.id}/versions/${version}?download=true`
+    );
+    need(read.status === 200, `${dir}: the stored bytes answered ${read.status}: ${read.response}`);
+    stored = read.response;
+    storedVersion = version;
+    await writeFile(join(evidence, dir, "stored.md"), stored);
+  } else {
+    need(
+      JSON.stringify({ artifacts: before.artifacts, asks: before.asks }) ===
+        JSON.stringify({ artifacts: after.artifacts, asks: after.asks }),
+      `${dir}: a call that stored no document changed the issue's documents or asks`
+    );
+  }
+  const liveMarkdown = live?.markdown ?? "";
+  const row: Cell = {
+    input: input.id,
+    input_provenance: input.provenance,
+    input_sha256: input.sha256,
+    input_length: input.length,
+    client: client.label,
+    client_build: client.build,
+    server: label,
+    server_build: server.commit,
+    effective_profile: profile,
+    command,
+    exit,
+    refusal: exit === 0 ? null : withheld(stdout + stderr),
+    routes: wire.map((call) => `${call.method} ${call.route} ${call.status}`),
+    issue,
+    artifact: artifact?.id ?? null,
+    stored_sha256: stored === null ? null : sha256(stored),
+    stored_length: stored === null ? 0 : Buffer.byteLength(stored),
+    stored_equals_input: stored === null ? null : stored === markdown,
+    live_equals_stored: stored === null ? null : liveMarkdown === stored,
+    asks: after.raw_asks,
+    text_asks: live?.asks ?? [],
+    blocks: (live?.blocks ?? []).map((block) => ({
+      id: block.id,
+      type: block.type,
+      from: block.from,
+      to: block.to,
+      typed: Array.isArray(block.attributes),
+      text: Buffer.from(liveMarkdown).subarray(block.from, block.to).toString(),
+    })),
+    version: storedVersion,
+    approval: metadata?.approval ?? null,
+    exit_disagrees_with_storage: (exit === 0) !== Boolean(artifact),
+    evidence: dir,
+  };
+  await save(`${dir}/cell.json`, {
+    ...row,
+    stdout: withheld(stdout),
+    stderr: withheld(stderr),
+    wire,
+    before,
+    after,
+    metadata,
+    live,
+  });
+  return row;
+}
+
+async function cells(label: string): Promise<void> {
+  const all = await readJSON<Input[]>("inputs.json");
+  const rows = await Promise.all(
+    clients.map(async (client) => {
+      const wire: Wire[] = [];
+      const proxy = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(incoming) {
+          const url = new URL(incoming.url);
+          const route = url.pathname + url.search;
+          const body = ["GET", "HEAD"].includes(incoming.method)
+            ? undefined
+            : await incoming.text();
+          const headers = new Headers(incoming.headers);
+          headers.delete("host");
+          const answer = await fetch(required("INLINE_CLIENTS_URL") + route, {
+            method: incoming.method,
+            headers,
+            body,
+            redirect: "manual",
+            signal: AbortSignal.timeout(60_000),
+          });
+          const response = withheld(await answer.text());
+          wire.push({
+            method: incoming.method,
+            route,
+            request: body ?? "",
+            status: answer.status,
+            response,
+          });
+          const kept = new Headers(answer.headers);
+          kept.delete("content-length");
+          kept.delete("content-encoding");
+          return new Response(response, { status: answer.status, headers: kept });
+        },
+      });
+      try {
+        const done: Cell[] = [];
+        for (const input of all) {
+          done.push(await runCell(label, client, input, { url: proxy.url.origin, wire }));
+        }
+        return done;
+      } finally {
+        proxy.stop(true);
+      }
+    })
+  );
+  await save(`rows-${label}.json`, rows.flat());
+  console.log(JSON.stringify({ server: label, cells: rows.flat().length }));
+}
+
+/** What a call left in storage, by the parts two builds' writes can be compared on: a block id
+ *  the server mints for a block its text names none for is random, so only a typed block's id,
+ *  which its opening line writes, is compared; an ask's own id is the server's, so its block id
+ *  and state are. */
+function effects(row: Cell): string {
+  return JSON.stringify({
+    stored: row.stored_sha256,
+    version: row.version,
+    asks: row.asks.map((ask) => [ask.block_id, ask.kind, ask.state]).sort(),
+    text_asks: row.text_asks.map((ask) => [ask.block_id, ask.state]),
+    blocks: row.blocks.map((block) => [
+      block.type,
+      block.from,
+      block.to,
+      block.typed ? block.id : null,
+    ]),
+    approval:
+      row.approval === null
+        ? null
+        : [row.approval.state, row.approval.latest_version, row.approval.version],
+  });
+}
+function classify(row: Cell, baseline: Cell): string {
+  if (baseline.artifact === null) return row.artifact === null ? "class 1" : "class 3";
+  if (row.artifact === null) return "class 2";
+  return effects(row) === effects(baseline) ? "unchanged accepted" : "class 3";
+}
+function classified(rows: Cell[], baselines: Cell[]): Cell[] {
+  return rows.map((row) => {
+    const baseline = baselines.find(
+      (base) => base.input === row.input && base.client === row.client
+    );
+    need(baseline, `no serving-predecessor cell ran ${row.input} through ${row.client}`);
+    const kind = classify(row, baseline);
+    return {
+      ...row,
+      class: kind,
+      compatibility:
+        kind === "class 2"
+          ? "FAIL"
+          : kind === "class 3"
+            ? "changed; awaits the coordinated decision"
+            : "unchanged",
+    };
+  });
+}
+
+/** The comparison of FILE's rows with the serving predecessor's: exit 0 where it finds no class 2
+ *  or class 3 cell, 3 where the cells it finds are exactly EXPECTED (`<client> <input> <class>`),
+ *  and 1 for any other finding or a run that could not compare. */
+async function checkControl(file: string, expected: string[]): Promise<void> {
+  const all = await readJSON<Input[]>("inputs.json");
+  const baselines = await readJSON<Cell[]>("rows-serving-predecessor.json");
+  const rows = classified(await readJSON<Cell[]>(file), baselines);
+  need(rows.length === all.length * clients.length, `${file} ran ${rows.length} cells`);
+  const changed = rows
+    .filter((row) => row.class === "class 2" || row.class === "class 3")
+    .map((row) => `${row.client} ${row.input} ${row.class}`);
+  console.log(JSON.stringify({ control: file, cells: rows.length, changed, expected }));
+  if (changed.length === 0) return;
+  process.exitCode = JSON.stringify(changed) === JSON.stringify(expected) ? 3 : 1;
+}
+
+async function report(): Promise<void> {
+  const all = await readJSON<Input[]>("inputs.json");
+  const baselines = await readJSON<Cell[]>("rows-serving-predecessor.json");
+  const rows: Cell[] = [];
+  for (const server of servers) {
+    const read = await readJSON<Cell[]>(`rows-${server.label}.json`);
+    need(read.length === all.length * clients.length, `${server.label} ran ${read.length} cells`);
+    rows.push(...classified(read, baselines));
+  }
+  const base = (client: string, input: string) => {
+    const row = baselines.find((cell) => cell.client === client && cell.input === input);
+    need(row, `no serving-predecessor cell ran ${input} through ${client}`);
+    return row;
+  };
+  // The predecessor's own deliberate outcomes, through its own client: without them the matrix
+  // did not exercise the guard it is about.
+  const lf = base("predecessor", "missing-final-lf");
+  need(
+    lf.artifact !== null && lf.stored_length === lf.input_length + 1,
+    "the final-line-feed control was not stored with its one line feed added"
+  );
+  const lfBytes = await readFile(join(evidence, lf.evidence, "stored.md"), "utf8");
+  need(
+    lfBytes === `${await readFile(join(evidence, "inputs/missing-final-lf.md"), "utf8")}\n`,
+    "the final-line-feed control changed more than its final line feed"
+  );
+  const order = base("predecessor", "attribute-order");
+  need(
+    order.artifact !== null && order.stored_equals_input === false,
+    "the attribute-order control was not stored in the server's order"
+  );
+  for (const refused of ["star-bullets", "invalid-ask", "duplicate-id"]) {
+    need(
+      base("predecessor", refused).artifact === null,
+      `the predecessor stored ${refused}, which its guard or its server refuses`
+    );
+  }
+
+  // The broken-comparison control writes one altered stored digest beside the real self-pairing
+  // rows; the launcher requires check-control to find nothing in the real rows and exactly this
+  // cell, as class 3, in these.
+  const controlRows = await readJSON<Cell[]>(`rows-${control.label}.json`);
+  const altered = controlRows.map((row) =>
+    row.client === "predecessor" && row.input === "missing-final-lf"
+      ? { ...row, stored_sha256: sha256(`${row.stored_sha256}\n`) }
+      : row
+  );
+  await save("rows-control-altered-storage.json", altered);
+
+  await save("matrix.json", rows);
+  const lines = [
+    "| Input | Provenance | Client | Server | Exit | Class | Stored SHA-256 | Bytes | Equals input | Asks (block:state) | Block ids | Version | Approval | Compatibility |",
+    "|---|---|---|---|---:|---|---|---:|---|---|---|---:|---|---|",
+  ];
+  for (const row of rows) {
+    const asks = row.asks.map((ask) => `${ask.block_id}:${ask.state}`).join(", ") || "none";
+    const blocks = row.blocks.map((block) => block.id).join(", ") || "none";
+    const approval =
+      row.approval === null ? "none" : `${row.approval.state} v${row.approval.version ?? "-"}`;
+    lines.push(
+      `| ${row.input} | ${row.input_provenance.builds.join("; ")} | ${row.client} | ${row.server} | ${row.exit} | ${row.class} | ${row.stored_sha256 ?? "none"} | ${row.stored_length} | ${row.stored_equals_input ?? "n/a"} | ${asks} | ${blocks} | ${row.version ?? "none"} | ${approval} | ${row.compatibility} |`
+    );
+    console.log(
+      JSON.stringify({
+        input: row.input,
+        input_provenance: row.input_provenance.builds,
+        input_sha256: row.input_sha256,
+        client: `${row.client} ${row.client_build}`,
+        server: `${row.server} ${row.server_build}`,
+        command: [...row.command.slice(0, -1), `<bytes of inputs/${row.input}.md>`],
+        exit: row.exit,
+        refusal: row.refusal,
+        routes: row.routes,
+        stored_sha256: row.stored_sha256,
+        stored_length: row.stored_length,
+        stored_equals_input: row.stored_equals_input,
+        asks: row.asks,
+        blocks: row.blocks.map((block) => `${block.id} ${block.type} ${block.from}-${block.to}`),
+        version: row.version,
+        approval: row.approval,
+        exit_disagrees_with_storage: row.exit_disagrees_with_storage,
+        class: row.class,
+        compatibility: row.compatibility,
+      })
+    );
+  }
+  await writeFile(join(evidence, "matrix.md"), `${lines.join("\n")}\n`);
+  const differs = (row: Cell) => {
+    const baseline = base(row.client, row.input);
+    return (
+      (row.artifact === null) !== (baseline.artifact === null) || effects(row) !== effects(baseline)
+    );
+  };
+  await save(
+    "predecessor-rows-differences.json",
+    rows.filter(
+      (row) =>
+        (row.server === "comparison-main" || row.server === "unmerged-producer-candidate") &&
+        differs(row)
+    )
+  );
+  const class2 = rows.filter((row) => row.class === "class 2");
+  const class3 = rows.filter((row) => row.class === "class 3");
+  await save(
+    "boundaries.json",
+    [...class2, ...class3].map((row) => ({
+      cell: row,
+      input: all.find((input) => input.id === row.input),
+      baseline: base(row.client, row.input),
+    }))
+  );
+  console.log(
+    JSON.stringify({
+      collection: "complete",
+      cells: rows.length,
+      class1: rows.filter((row) => row.class === "class 1").length,
+      class2: class2.length,
+      class3: class3.length,
+      unchanged_accepted: rows.filter((row) => row.class === "unchanged accepted").length,
+      compatibility:
+        class2.length > 0
+          ? "FAIL"
+          : class3.length > 0
+            ? "changed; awaits the coordinated decision"
+            : "unchanged",
+    })
+  );
+}
+
+const [mode, label = "", ...rest] = process.argv.slice(2);
+if (mode === "builds") await builds();
+else if (mode === "generate") await generate(label);
+else if (mode === "inputs") await inputs();
+else if (mode === "cells") await cells(label);
+else if (mode === "report") await report();
+else if (mode === "check-control") await checkControl(label, rest);
+else
+  throw new Error(
+    "the mode is builds, generate <server>, inputs, cells <server>, report or check-control <file> [<expected cell>...]"
+  );

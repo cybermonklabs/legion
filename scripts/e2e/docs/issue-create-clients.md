@@ -52,7 +52,7 @@ The controls still rebuild the components their patch touches from a private sou
 
 ## Previous released CLI
 
-The script downloads the public `@sjawhar/pi-envoy@21.115.0` archive from `https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-21.115.0.tgz` unless `RELEASED_CLI_TGZ` supplies a local copy.
+The script fetches it through [`lib/released-cli.sh`](lib/released-cli.md), which downloads the public `@sjawhar/pi-envoy@21.115.0` archive from `https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-21.115.0.tgz` unless `RELEASED_CLI_TGZ` supplies a local copy.
 Before extraction, it verifies the SHA-512 integrity digest `sha512-iDbSXee8QG900/jx+Y40aPp9HnapRW9UbBJ4ueBUjZpjpg11muy//PwT1BmcLP8BjW2R7gMcjWP7cnhaxTa+ng==` and checks `package/package.json` for `@sjawhar/pi-envoy` at `21.115.0`.
 The driver runs the extracted `package/bin/dispatch`, which executes `package/dist/dispatch.js` and sends `User-Agent: dispatch/21.115.0 (@sjawhar/pi-envoy)`.
 Candidate Dispatch and broker binaries are unreleased source builds and are recorded by commit and binary SHA-256 rather than fabricated release versions.
