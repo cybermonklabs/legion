@@ -474,6 +474,13 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// MemoryKillReportWaiter joins a runtime's pending memory-kill report workers, including their loss
+// warnings, after the runtime is cancelled. The daemon calls it during cleanup even if Observe
+// never began. Runtimes without report workers need not implement it.
+type MemoryKillReportWaiter interface {
+	WaitMemoryKillReports()
+}
+
 // CallerPod is the pod of the project a request came from, as a runtime that runs pods reads it
 // (the Sandbox runtime's PodAt): its uid, and whose claims can name it. An issue pod names its
 // issue's exact key, read from the pod's own provisioning command, not from its issue label,
@@ -660,6 +667,58 @@ type IssuePodReplacer interface {
 type LaunchSessionNamer interface {
 	LaunchSession(loc Locator) (session string, named bool)
 }
+
+// PaneDataDirsNamer names the directories under which the claim token's own agent, running on
+// backend, keeps the data of its harness, where the deployment runs its agents as a Unix user of
+// their own: that user's HOME, the XDG_DATA_HOME its processes are given, and, for a Claude Code
+// claim, that claim's own Claude Code directory and no other claim's (tmux.Runtime.PaneDataDirs).
+// Each is an absolute path.
+//
+// It is what lets the supervisor refuse a registration whose session file stands under none of
+// them, and one that names no file at all (supervise's checkSessionNames,
+// claim.SessionFileOutsideThePanesData): the file a claim records is the path its own agent
+// registered, and under such a user that agent is that user, so a file anywhere else is one the
+// agent named and did not write. It answers nothing — no directory — for a deployment whose
+// agents run as the daemon's own user, where a claim may record a file anywhere that user keeps
+// its sessions and nothing is refused; a runtime that runs its agents as no user of their own
+// (the Sandbox runtime, whose agents run in pods) implements nothing here.
+type PaneDataDirsNamer interface {
+	PaneDataDirs(token claim.Token, backend Backend) []string
+}
+
+// PaneUserHelloChecker is a runtime that runs its agents as a Unix user of their own and can
+// hold a claim's shim out of the worker stream until it knows the claim's process runs as that
+// user: the tmux runtime under runtime.tmux.pane_user (tmux.Runtime.CheckPaneUserHello), whose
+// orphan reconciliation reads the user of each pane an earlier daemon left and replaces one that
+// runs as another user. CheckPaneUserHello answers nil for a claim whose hello may be accepted, and
+// otherwise why it waits; the daemon answers the hello with that error, which the worker stream
+// answers by closing the connection unacked, so the shim redials (stream.HelloResolver). A runtime
+// whose agents run as no user of their own implements nothing here.
+type PaneUserHelloChecker interface {
+	CheckPaneUserHello(token claim.Token) error
+}
+
+// LaunchConfirmer is a runtime that keeps, on a cluster object of its own, the record of what each
+// generation of the project controller was started with, the role profile among it, and marks
+// that record confirmed once the daemon has accepted the generation's ready (internal/daemon's
+// controllerKeeper.ready). The Sandbox runtime implements it over the controller's address record
+// (`legion.dev/addresses-controller`), which a deployment reads for the profile its running
+// controller came up on (docs/site/src/content/docs/legion/running-legion.md). A runtime that
+// keeps no such record (tmux) implements nothing here, and the daemon confirms the generation's
+// claim_launches row instead (store.Store.ConfirmLaunch).
+//
+// ConfirmLaunch confirms the record of loc's generation while it still names that generation:
+// a record a later generation wrote, or none, is left as it is and answered with
+// ErrLaunchRecordMovedOn, so a ready of an earlier generation never confirms a newer record. A
+// record already confirmed for loc's generation is confirmed, and nil.
+type LaunchConfirmer interface {
+	ConfirmLaunch(ctx context.Context, loc Locator) error
+}
+
+// ErrLaunchRecordMovedOn is a LaunchConfirmer's answer for a record that no longer names the
+// generation asked about, or that is gone: nothing is written, and nothing is wrong with the
+// daemon or the cluster.
+var ErrLaunchRecordMovedOn = errors.New("the launch record names another generation, or none")
 
 // IssueSuspender stops an issue's pod once authorize, called under the runtime's issue launch
 // lock, says the issue's durable close and its complete stored role population allow it (false
@@ -958,9 +1017,10 @@ func (e KeptPodUnrecorded) Unwrap() error { return e.Err }
 // import is acyclic, and a second copy of the report would be one more shape to keep in step for
 // no reader that needs it.
 //
-// An error, a store that did not answer among them, is returned to the session, which logs it
-// and drops the report: nothing acknowledges the frame, so the launcher does not send it again,
-// and the guard's kill line in the pod's own log is then the one record of the kill.
+// The runtime queues valid reports in receipt order per launcher, independently of its connection.
+// It logs each error and retries the same report with its authenticated identity, bounding every
+// attempt, until success, daemon shutdown or 24 hours from arrival. Shutdown and expiry log each
+// pending report as lost; nothing acknowledges the frame or persists the queue across a restart.
 type MemoryGuardKilled func(ctx context.Context, issue string, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error
 
 // ControllerMemoryGuardKilled is the daemon's reading of one process the controller pod's launcher
@@ -976,8 +1036,8 @@ type MemoryGuardKilled func(ctx context.Context, issue string, token claim.Token
 // there is no issue to name, and MemoryGuardKilled, whose note is told to a role of an issue, has
 // nothing to take it with.
 //
-// It takes the wire's own frame for the reason MemoryGuardKilled does, and an error is returned
-// to the session, which logs it and drops the report, as MemoryGuardKilled's is.
+// It takes the wire's own frame for the reason MemoryGuardKilled does, with the same ordered,
+// connection-independent retries and identified losses at shutdown or 24 hours from arrival.
 type ControllerMemoryGuardKilled func(ctx context.Context, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error
 
 // VolumeReported is the daemon's reading of one sweep of an issue pod's volume, as the cache
@@ -1063,10 +1123,12 @@ func (k Known) Validate() error {
 // names the transcript the same agent continues from. ResumeSessionID is set with it, to the
 // session id the claim recorded beside that file ("" for a claim that recorded none): the id the
 // Sandbox runtime resumes an Oh My Pi role by (`--resume <id>`) where its pod trades an exchange
-// identity (its launch's ompInputs). The tmux runtime, and a Sandbox launch whose pod trades
-// nothing, resume by the file and read no id. ResumeSession is the session id a `Resume`
-// continues when the claim records no file of it: it is set only by supervise's Machine.start, in
-// its branch that resumes a session by its id, and only when ResumeSessionFile (and so
+// identity (its launch's ompInputs). A Sandbox launch whose pod trades nothing resumes by the
+// file and reads no id; the tmux runtime resumes by the file and reads the id to hold a carry
+// under a pane user to the session the claim recorded (tmux's theDaemonsOwnPaneSession).
+// ResumeSession is the session id a `Resume` continues when the claim records no file of it: it
+// is set only by supervise's Machine.start, in its branch that resumes a session by its id, and
+// only when ResumeSessionFile (and so
 // ResumeSessionID) is empty; a Sandbox launch that trades resumes under that id too. ResumeByAgent
 // is read only with ResumeSession: the agent's own command resolves the id
 // (`--resume=<ResumeSession>`), and the runtime names no session and no file to the pod's
@@ -1164,6 +1226,28 @@ func (s SpawnSpec) OhMyPiModel() string {
 		return s.Model
 	}
 	return OhMyPiDefaultModel
+}
+
+// RoleProfileVariable records the catalog a launch runs. The daemon always supplies rebuilt.
+// Older launch specifications and stored rows can still name legacy.
+const RoleProfileVariable = "LEGION_ROLE_PROFILE"
+
+// LegacyRoleProfile is the profile of a launch told none: every launch of a release before
+// `role_profile` ran today's roles, so a record of such a launch that names no profile reads as
+// this one (the controller's address record, a claim_launches row), and a launch whose spec
+// carries none runs it (RoleProfile).
+const LegacyRoleProfile = "legacy"
+
+// RebuiltRoleProfile is the role catalog every new daemon launch runs.
+const RebuiltRoleProfile = "rebuilt"
+
+// RoleProfile is the catalog this launch records. The omitted value describes an old launch,
+// which ran legacy; the daemon's current spec builder explicitly records rebuilt.
+func (s SpawnSpec) RoleProfile() string {
+	if profile := s.Env[RoleProfileVariable]; profile != "" {
+		return profile
+	}
+	return LegacyRoleProfile
 }
 
 // Variant is one arm of one declared experiment a launch runs in (SpawnSpec.Variants): the
@@ -1306,17 +1390,20 @@ const (
 // PromptParts are the pieces of the agent's system prompt, in the one order the runtime
 // concatenates them into exactly one text (ComposePrompt), which the agent reads from the one
 // file its one `--append-system-prompt` names — one, because a second occurrence of the flag
-// replaces the first rather than adding to it: the role prompt files, the
-// sentence that tells the agent which claim it is, an owner's plan guidance, the operator's
-// deployment instructions, and the instructions of each variant the launch runs in.
-// PlanGuidancePath is the daemon's own copy of the deployment's plan guidance
-// (config.WritePlanGuidance) for an owner's launch, and "" for every other launch and for every
-// launch of a deployment that sets none. VariantInstructionsPaths are the daemon's own copies of
-// the variants' instructions files, one per variant that names one, in the order the project's
+// replaces the first rather than adding to it: the role prompt files, the repository's role
+// file, the sentence that tells the agent which claim it is, an owner's plan guidance, the
+// operator's deployment instructions, and the instructions of each variant the launch runs in.
+// RepositoryRole is the text of the repository's `.legion/roles/<role>.md` as the daemon read it
+// for the launch, "" for a launch that reads none or whose repository holds none (internal/daemon's
+// specs.repositoryRole). PlanGuidancePath is the daemon's own copy of the deployment's plan
+// guidance (config.WritePlanGuidance) for an owner's launch, and "" for every other launch and for
+// every launch of a deployment that sets none. VariantInstructionsPaths are the daemon's own copies
+// of the variants' instructions files, one per variant that names one, in the order the project's
 // file declares the experiments (SpawnSpec.Variants); empty for every launch whose variants name
 // none and for every launch in no experiment, whose prompt ends at the deployment's own.
 type PromptParts struct {
 	RolePromptPaths            []string
+	RepositoryRole             string
 	Addressing                 string
 	PlanGuidancePath           string
 	DeploymentInstructionsPath string
@@ -1344,11 +1431,14 @@ const (
 	// daemon's configuration (the worker stream it dials, the daemon's API, NATS, Envoy, Dispatch,
 	// the secrets broker) moved since this one was launched, as each does when the daemon restarts
 	// with its key changed (the worker stream's: `advertise_host`, `bind` when no `advertise_host` is
-	// set, `worker_stream_port`). Only the Sandbox runtime reports it, since a pod's argv and
-	// environment are fixed at its launch. The detail names each address that moved. The
-	// supervisor's response is its own (supervise's repoint). Distinct from a "stale" event (Handle's
-	// own fence vocabulary, an observation of an incarnation the claim no longer holds): this one
-	// names the claim's current, live incarnation.
+	// set, `worker_stream_port`). The Sandbox runtime reports it, since a pod's argv and environment
+	// are fixed at its launch; for the project controller it also reports the role profile it was
+	// launched on (RoleProfileVariable), which its address record names, and under tmux, which keeps
+	// no address record, the daemon's controller keeper reports that one from the controller's
+	// claim_launches row (internal/daemon's controllerKeeper). The detail names each address that
+	// moved. The supervisor's response is its own (supervise's repoint, and AfterTurn). Distinct from
+	// a "stale" event (Handle's own fence vocabulary, an observation of an incarnation the claim no
+	// longer holds): this one names the claim's current, live incarnation.
 	StaleAddress ObservationKind = "stale_address"
 )
 
@@ -1459,6 +1549,14 @@ type Observation struct {
 	// charging nothing, rather than count a death. It is a field rather than a shape of Detail,
 	// which is prose for an operator and nothing else.
 	Displaced bool
+	// AfterTurn is a StaleAddress whose every moved address leaves the process working: the role
+	// profile it was launched on alone (RoleProfileVariable), which changes the prompt, the start
+	// message and the inbound filter of the controller's next launch and reaches nothing the
+	// process calls. The supervisor relaunches such a process once no turn of it runs, where it
+	// relaunches one at any other stale address at once, mid-turn (supervise's judge, repoint): an
+	// address the process can no longer reach would only fail the turn it is in. It is false on
+	// every other observation.
+	AfterTurn bool
 	// OutOfMemory is a Gone whose pod's one container — the container every role of the issue runs
 	// in — the kubelet ended for running out of memory. The end was the pod's, not the role's work:
 	// the turn it cut off was stopped by the pod running out of memory, whatever that turn was

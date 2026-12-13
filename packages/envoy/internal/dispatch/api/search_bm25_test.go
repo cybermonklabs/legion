@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -322,10 +323,12 @@ func TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo(t *testing.T) 
 // whether or not its own text holds the number as a word: its vector holds the key whole
 // ('rcond-1'), not the number. The answer's total counts it, as every hit the page holds is counted
 // (searchBM25Totals), for a keyword search and a meaning search alike. A total that counted the
-// vector's matches alone answered total 0 beside the one hit.
+// vector's matches alone answered total 0 beside the one hit. The server has an embedder: without
+// one, the search that does not ask for keywords only falls back to the keyword statement and the
+// test would not reach the meaning statement, so it requires that answer not to be marked degraded.
 func TestSearchCountsAnIssueTheQueryNamesByKeyAlone(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
 	issue := createInteractionIssue(t, handler, "RCOND", "Condition survey", "Readings of the old pump house.")
 	number := strings.TrimPrefix(issue.Key, "RCOND-")
 	for _, mode := range []string{"true", "false"} {
@@ -334,6 +337,10 @@ func TestSearchCountsAnIssueTheQueryNamesByKeyAlone(t *testing.T) {
 		if !found || body.Total < len(body.Results) || body.Total < 1 {
 			t.Fatalf("keywords_only=%s: q=%s answered %d results (the issue %s among them: %t), total %d, reachable %d; want the issue, and a total that counts every result",
 				mode, number, len(body.Results), issue.Key, found, body.Total, body.Reachable)
+		}
+		if body.Degraded != "" {
+			t.Fatalf("keywords_only=%s: q=%s answered degraded %q; want the %s statement, not its fallback", mode, number, body.Degraded,
+				map[string]string{"true": "keyword", "false": "meaning"}[mode])
 		}
 	}
 }
@@ -444,14 +451,18 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 }
 
 // Each query the review of the conditions found refusing what it matches finds, through the route,
-// the comment its own websearch_to_tsquery matches, and a negated phrase keeps out the comment that
-// holds it.
+// the comment its own websearch_to_tsquery matches, and keeps out each comment that tsquery does
+// not match: one that holds a word or a phrase the query excludes, or that holds only part of a
+// quoted phrase. Each refused comment holds a word the query ranks by, so the bm25 read takes it as
+// a candidate, which the test checks first by a search of those words alone: only the query's
+// conditions keep it out. A refused comment that holds none of those words is kept out whatever
+// the conditions do.
 func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "ROPS", "Operator survey", "")
 	comments := map[string]string{}
-	for _, body := range []string{"signal lost overnight", "signal segmentation fault report", "the fat rat sleeps", "spec review notes", "how to deploy the relay", "the university archive", "the agreed university spec", "the release is cut", "the beta release slipped", "the database restarted", "the node.js runtime", "pin 1.5.1 everywhere", "edit search.go first", "search_items fill finished", "the search ran", "a well-known fact", "well enough"} {
+	for _, body := range []string{"signal lost overnight", "signal segmentation fault report", "the fat rat sleeps", "spec review notes", "how to deploy the relay", "the university archive", "the agreed university spec", "the agreed archive plan", "the release is cut", "the beta release slipped", "the database restarted", "the node.js runtime", "pin 1.5.1 everywhere", "edit search.go first", "search_items fill finished", "the search ran", "a well-known fact", "well enough"} {
 		comments[body] = searchComment(t, handler, issue.Key, "alice", body)
 	}
 	cases := []struct {
@@ -464,7 +475,7 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 		{`spec -the`, []string{"spec review notes"}, nil},
 		{`"how to" deploy`, []string{"how to deploy the relay"}, nil},
 		{`university -spec`, []string{"the university archive"}, []string{"the agreed university spec"}},
-		{`agreed -archive`, []string{"the agreed university spec"}, []string{"the university archive"}},
+		{`agreed -archive`, []string{"the agreed university spec"}, []string{"the agreed archive plan"}},
 		{`release -beta`, []string{"the release is cut"}, []string{"the beta release slipped"}},
 		{`database or postgres`, []string{"the database restarted"}, nil},
 		{`node.js or deno`, []string{"the node.js runtime"}, nil},
@@ -475,21 +486,46 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 		{`"search_items"`, []string{"search_items fill finished"}, []string{"the search ran"}},
 		{`"well-known"`, []string{"a well-known fact"}, []string{"well enough"}},
 	}
-	for _, c := range cases {
-		for _, body := range c.want {
-			var matches bool
-			if err := database.Pool.QueryRow(t.Context(), "select search @@ websearch_to_tsquery('english', $2) from comments where id = $1::uuid", comments[body], c.q).Scan(&matches); err != nil {
-				t.Fatal(err)
-			}
-			if !matches {
-				t.Fatalf("websearch_to_tsquery(%q) does not match %q, so the case decides nothing", c.q, body)
-			}
+	matches := func(q, body string) bool {
+		t.Helper()
+		var matches bool
+		if err := database.Pool.QueryRow(t.Context(), "select search @@ websearch_to_tsquery('english', $2) from comments where id = $1::uuid", comments[body], q).Scan(&matches); err != nil {
+			t.Fatal(err)
 		}
-		answer := searchResponse(t, handler, url.Values{"q": {c.q}, "kind": {"comment"}, "keywords_only": {"true"}}.Encode())
+		return matches
+	}
+	answered := func(q string) []string {
+		t.Helper()
+		answer := searchResponse(t, handler, url.Values{"q": {q}, "kind": {"comment"}, "keywords_only": {"true"}}.Encode())
 		ids := make([]string, 0, len(answer.Results))
 		for _, result := range answer.Results {
 			ids = append(ids, result.ID)
 		}
+		return ids
+	}
+	for _, c := range cases {
+		for _, body := range c.want {
+			if !matches(c.q, body) {
+				t.Fatalf("websearch_to_tsquery(%q) does not match %q, so the case decides nothing", c.q, body)
+			}
+		}
+		if len(c.refused) > 0 {
+			engine, err := readSearchEngine(t.Context(), database.Pool, c.q)
+			if err != nil {
+				t.Fatalf("read %q: %v", c.q, err)
+			}
+			candidates := answered(engine.ranked)
+			for _, body := range c.refused {
+				if matches(c.q, body) {
+					t.Fatalf("websearch_to_tsquery(%q) matches %q, so its refusal decides nothing", c.q, body)
+				}
+				if !slices.Contains(candidates, comments[body]) {
+					t.Fatalf("q=%q, the words %q ranks by, answered %v without the comment %q, so no condition of that query is what keeps it out",
+						engine.ranked, c.q, candidates, body)
+				}
+			}
+		}
+		ids := answered(c.q)
 		for _, body := range c.want {
 			if !slices.Contains(ids, comments[body]) {
 				t.Errorf("q=%q answered %v; want the comment %q, which the query's own tsquery matches", c.q, ids, body)
@@ -497,7 +533,7 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 		}
 		for _, body := range c.refused {
 			if slices.Contains(ids, comments[body]) {
-				t.Errorf("q=%q answered the comment %q, which holds the phrase the query negates", c.q, body)
+				t.Errorf("q=%q answered the comment %q, which the query's own tsquery does not match", c.q, body)
 			}
 		}
 	}
@@ -623,10 +659,13 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 
 	snapshot := createInteractionIssue(t, handler, "RSNAP", "sentineltoken survey", "")
 	drainSearchItems(t, ctx, database)
-	tx, err := server.beginKeywordScan(ctx, time.Minute)
+	tx, err := server.beginSearchRead(ctx, searchKeywordScan, time.Minute, true)
 	if err != nil {
 		t.Fatalf("begin the search's transaction: %v", err)
 	}
+	// Rolled back however the test ends: a transaction a failed check leaves open holds its
+	// connection, and the pool's close waits for it until the binary's deadline.
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	body := answer(t, tx, snapshot.Key)
 	_ = tx.Rollback(context.Background())
 	if len(body.Results) != 1 || body.Results[0].ID != snapshot.Key || body.Results[0].Owner.Status != "triage" || body.Total != 1 {
@@ -638,6 +677,10 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	control, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the control's transaction: %v", err)
+	}
+	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := control.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		t.Fatalf("set the control's BM25 plan settings: %v", err)
 	}
 	body = answer(t, control, committed.Key)
 	_ = control.Rollback(context.Background())
@@ -686,7 +729,7 @@ func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := readBM25(ctx, tx, parameters, SearchStatementBound)
+	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
@@ -781,7 +824,7 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 // bm25ReadOf is the bm25 read a search of parameters runs before its statement, as readBM25
 // chooses it among the set's four forms.
 func bm25ReadOf(parameters searchParameters) string {
-	statements := parameters.kinds.statements()
+	statements := parameters.statements()
 	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
 	case several && until:
 		return statements.bm25ReadSeveralUntil
@@ -802,7 +845,7 @@ func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, para
 
 // explainBM25Read is the plan of read, the text of a bm25 read for parameters, under explain
 // (`explain (format json) `, or with analyze and buffers), sent as readBM25 sends its read: under
-// searchBM25ReadPlanSettings, which it rolls back after the read (searchBM25ReadPlanReset), and
+// searchBM25ReadPlanSettings, restored after the read by searchBM25ReadPlanReset, and
 // over pgx's simple protocol with its values written into its text (searchBM25ReadArguments), so
 // the plan is the one a search's read takes. It is read under settings as well, set before the
 // read's own, in a transaction of its own, after search_items_queue is drained (drainSearchItems).
@@ -825,7 +868,7 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 		}
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine)...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine, parameters.statements().bm25ReadNames)...).Scan(&raw); err != nil {
 		t.Fatalf("explain the bm25 read for %q: %v", parameters.text, err)
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
@@ -834,12 +877,21 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 	return explaintest.OnePlan(t, raw)
 }
 
+// readBM25ForTest prepares a bare test transaction as the search transaction is prepared.
+func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		return searchBM25Read{}, err
+	}
+	return readBM25(ctx, tx, parameters, bound)
+}
+
 // searchItemsPlanNode is what the bm25 plan assertions read of one plan node: the relation it
-// reads, the index it reads it through and under which condition, and the ordering an ordered
-// index scan carries.
+// reads and the name the statement gives it, the index it reads it through and under which
+// condition, and the ordering an ordered index scan carries.
 type searchItemsPlanNode struct {
 	NodeType  string                `json:"Node Type"`
 	Relation  string                `json:"Relation Name"`
+	Alias     string                `json:"Alias"`
 	Index     string                `json:"Index Name"`
 	IndexCond string                `json:"Index Cond"`
 	OrderBy   string                `json:"Order By"`
@@ -918,13 +970,14 @@ func throughSearchItemsSearch(bitmap searchItemsPlanNode) bool {
 // read takes (searchBM25ReadSQL): for each kind of kinds, the candidate kinds the search reads, an
 // index scan of that kind's index for the body list and, for a kind with a name, one of that kind's
 // name index for the title list, each carrying the ordering it answers its matches in, which is the
-// ranked top-k scan the read is a statement of its own for. Where the search asks for a kind with a
-// name, the title list's other reads are held too: the Boolean scans of the name index over every
+// ranked top-k scan the read is a statement of its own for. Where the search asks for a kind with
+// a name, the title list's other reads are held too: the Boolean scans of the name index over every
 // kind that find the few names holding every word (searchBM25EveryWordNames), each through its
-// index condition, and the one read of those rows by ctid (searchBM25FewTitlesScan). There is no
-// other read of the table: the newest items a query of conditions alone reads are no read of a
-// query with words, and the index over every kind's text lends its statistics to the read's order
-// and is scanned by none.
+// index condition, and the one read of those rows by ctid (searchBM25FewTitlesScan). Beside them
+// is one read of a candidate's text by its ctid (aliased candidate_text), which the candidate's
+// score is computed from. There is no other read of the table: the index over every kind's text
+// lends its statistics to the read's order and is scanned by none, and the newest items a query of
+// conditions alone reads are no read of a query with words.
 func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMessage, kinds searchKinds) {
 	t.Helper()
 	var want []string
@@ -941,18 +994,20 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 	}
 	slices.Sort(want)
 	var got []string
-	everyWord, byCtid := 0, 0
+	everyWord, byCtid, texts := 0, 0, 0
 	for _, read := range searchItemsReads(t, plan) {
 		switch {
 		case read.NodeType == "Index Scan" && strings.Contains(read.OrderBy, "<@>"):
 			got = append(got, read.Index)
 		case named && read.NodeType == "Index Scan" && read.Index == searchBM25NameIndex && strings.Contains(read.IndexCond, "@@"):
 			everyWord++
+		case read.NodeType == "Tid Scan" && read.Alias == "candidate_text":
+			texts++
 		case named && read.NodeType == "Tid Scan":
 			byCtid++
 		default:
 			t.Errorf("%s's bm25 read reads search_items by a %s of %q under %q ordered by %q, want an Index Scan ordered by its BM25 score, "+
-				"or for the title list a Boolean scan of %s or a read by ctid:\n%s",
+				"for the title list a Boolean scan of %s or a read by ctid, or a read of a candidate's text by ctid:\n%s",
 				name, read.NodeType, read.Index, read.IndexCond, read.OrderBy, searchBM25NameIndex, explaintest.Outline(t, plan))
 		}
 	}
@@ -964,6 +1019,10 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 	if named && (everyWord == 0 || byCtid != 1) {
 		t.Errorf("%s's bm25 read holds %d Boolean scans of %s and %d reads by ctid, want the title list's few names read through "+
 			"at least one such scan and read once by ctid:\n%s", name, everyWord, searchBM25NameIndex, byCtid, explaintest.Outline(t, plan))
+	}
+	if texts != 1 {
+		t.Errorf("%s's bm25 read holds %d reads of a candidate's text by ctid, want one, which its score is computed from:\n%s",
+			name, texts, explaintest.Outline(t, plan))
 	}
 }
 
@@ -1007,5 +1066,70 @@ func requirePresentSearchReads(t testing.TB, ctx context.Context, database *stor
 		parameters.kinds.candidateKinds()) // searchNoKind reads every kind's candidates
 	if requireSearchItemsReadThroughTheCount(t, name, plan) == 0 {
 		t.Errorf("%s reads search_items nowhere, so its count reads no match:\n%s", name, explaintest.Outline(t, plan))
+	}
+}
+
+// Every read uses each argument it binds for every kinds set and build-order prefix.
+// Controls add a placeholder or argument, or leave a placeholder unused.
+func TestBM25ReadArgumentsMatchEveryBuildStep(t *testing.T) {
+	t.Parallel()
+	placeholder := regexp.MustCompile(`\$([0-9]+)`)
+	matches := func(sql string, count int) bool {
+		maximum := 0
+		used := make(map[int]struct{})
+		for _, match := range placeholder.FindAllStringSubmatch(sql, -1) {
+			number, err := strconv.Atoi(match[1])
+			if err != nil || number == 0 {
+				return false
+			}
+			used[number] = struct{}{}
+			maximum = max(maximum, number)
+		}
+		return len(used) == count && maximum == count
+	}
+	if !matches("select $1", 1) || matches("select $1, $2", 1) || matches("select $1", 2) || matches("select $2", 2) {
+		t.Fatal("placeholder count control failed")
+	}
+	indexes := store.SearchIndexes()
+	missing := store.SearchIndexSet(1<<len(indexes) - 1)
+	checked := 0
+	for step := 0; step <= len(indexes); step++ {
+		for kinds := searchKinds(0); kinds <= searchNoKind; kinds++ {
+			statements := kinds.statementsAround(missing)
+			for _, variant := range []struct {
+				name    string
+				several bool
+				until   bool
+			}{
+				{"one", false, false},
+				{"several", true, false},
+				{"until", false, true},
+				{"several-until", true, true},
+			} {
+				parameters := searchParameters{kinds: kinds, missingIndexes: missing, viewer: everyProjectViewer}
+				if variant.several {
+					parameters.projects = []string{"ONE", "TWO"}
+				}
+				if variant.until {
+					until := time.Unix(1, 0)
+					parameters.until = &until
+				}
+				read := bm25ReadOf(parameters)
+				if read == "" {
+					continue
+				}
+				arguments := searchBM25ReadArguments(parameters, searchEngine{ranked: "orrery"}, statements.bm25ReadNames)
+				if !matches(read, len(arguments)-1) {
+					t.Fatalf("step %d kinds %d %s: %d bound arguments do not match SQL placeholders", step, kinds, variant.name, len(arguments)-1)
+				}
+				checked++
+			}
+		}
+		if step < len(indexes) {
+			missing &^= store.SearchIndexSet(1) << step
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no BM25 reads were checked")
 	}
 }

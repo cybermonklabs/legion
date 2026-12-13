@@ -66,7 +66,7 @@ export const DISPATCH_KEY_PATTERN = /^([A-Z][A-Z0-9]*)-([0-9]+)$/;
 const DISPATCH_ROLE_PART = /^([a-z][a-z0-9]*)-([0-9]+)-(.+)$/;
 /** The role grammar of Dispatch's step record, which each of Legion's six matches; the Go daemon's
  * `claim.IsRole` reads the same. */
-const STEP_ROLE = /^[a-z][a-z0-9-]{0,31}$/;
+export const STEP_ROLE_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 
 export function isLegionRole(role: string): role is LegionRole {
   return LEGION_ROLES.some((candidate) => candidate === role);
@@ -93,7 +93,7 @@ const POD_NAMES: readonly string[] = [
  * the name the Go daemon reserves for a task's sub-owner, whose `claim.IsRole` refuses that name
  * besides the controller's and `POD_NAMES`, so the daemon builds no token of it. */
 export function isStepRole(role: string): boolean {
-  return role !== "controller" && !POD_NAMES.includes(role) && STEP_ROLE.test(role);
+  return role !== "controller" && !POD_NAMES.includes(role) && STEP_ROLE_PATTERN.test(role);
 }
 
 export function isLegionProjectToken(project: string): boolean {

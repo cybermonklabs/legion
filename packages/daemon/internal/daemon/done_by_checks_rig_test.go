@@ -97,6 +97,13 @@ type doneByChecksOptions struct {
 	// Dispatch's (scratchDispatch.base), such as a proxy's in front of it; nil is the scratch
 	// Dispatch's own address.
 	dispatchURL func(scratch string) string
+	// githubURL optionally routes the existing GitHub stand-in beside another repository's.
+	// Both Dispatch and the daemon use this address.
+	githubURL func(primary string) string
+	// seedStagedDocuments seeds initial documents with DISPATCH_TEST_CREATE_STAGED=1, then
+	// restarts the scratch Dispatch without it so all daemon reads and writes run on the
+	// real staged schema.
+	seedStagedDocuments bool
 	// beforeBoot, when set, seeds a state left by an earlier daemon after the rig's usual
 	// issue and GitHub setup. It runs before any daemon can process the operation under test.
 	beforeBoot func(*doneByChecksRig, []madeIssue)
@@ -160,12 +167,20 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 		t.Fatal(err)
 	}
 	standIn := newDoneByChecksGitHub(t)
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: standIn.url})
+	githubURL := standIn.url
+	if options.githubURL != nil {
+		githubURL = options.githubURL(githubURL)
+	}
+	var dispatchEnv []string
+	if options.seedStagedDocuments {
+		dispatchEnv = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
+	}
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: githubURL, env: dispatchEnv})
 	// stepRecordsRig's boot points the daemon at its github's url, which is the rig's own stand-in
 	// here. That stand-in holds the pull requests, and the rig merges each itself (mergeOf), so the
 	// stepRecordsGitHub holds none.
 	r := &doneByChecksRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: scratch,
-		github: &stepRecordsGitHub{t: t, url: standIn.url}, claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)},
+		github: &stepRecordsGitHub{t: t, url: githubURL}, claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)},
 		standIn: standIn}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
@@ -190,6 +205,13 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	made := make([]madeIssue, len(options.issues))
 	for place, issue := range options.issues {
 		made[place] = r.makeIssue(issue)
+	}
+	if options.seedStagedDocuments {
+		r.dispatch.stop()
+		r.dispatch.env = slices.DeleteFunc(r.dispatch.env, func(entry string) bool {
+			return entry == "DISPATCH_TEST_HOOKS=1" || entry == "DISPATCH_TEST_CREATE_STAGED=1"
+		})
+		r.dispatch.start()
 	}
 	if made[0].Key != doneByChecksIssue {
 		t.Fatalf("Dispatch made the project's first issue %q, want %s", made[0].Key, doneByChecksIssue)
@@ -1478,6 +1500,7 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/commits", g.pullCommits)
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/reviews", g.reviews)
 	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
+	routes.HandleFunc("GET "+repo+"/git/trees/{sha}", g.tree)
 	handle := routes.ServeHTTP
 	if options.checkRunsAndTimeline {
 		routes.HandleFunc("GET "+repo+"/commits/{sha}/check-runs", g.checkRuns)
@@ -1729,6 +1752,20 @@ func (g *doneByChecksGitHub) setCheckRun(head, name string, passed bool) {
 		"output":       map[string]any{"title": nil, "summary": nil},
 		"app":          map[string]any{"slug": "github-actions"},
 	}}
+}
+
+// tree is GET /repos/{repo}/git/trees/{sha}: an empty tree for a commit the stand-in holds, so a
+// read of the controller's repository skills there finds none, or GitHub's 404 for any other sha.
+func (g *doneByChecksGitHub) tree(w http.ResponseWriter, r *http.Request) {
+	sha := r.PathValue("sha")
+	g.mu.Lock()
+	_, held := g.parents[sha]
+	g.mu.Unlock()
+	if !held {
+		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+		return
+	}
+	g.write(w, http.StatusOK, map[string]any{"sha": sha, "tree": []any{}, "truncated": false})
 }
 
 func (g *doneByChecksGitHub) checkRuns(w http.ResponseWriter, r *http.Request) {

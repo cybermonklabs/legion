@@ -59,6 +59,10 @@ type WebhookListenerArgs struct {
 	VpcId           pulumi.StringInput   `pulumi:"vpcId,optional"`
 	SubnetIds       []pulumi.StringInput `pulumi:"subnetIds,optional"`
 	SecurityGroupId pulumi.StringInput   `pulumi:"securityGroupId,optional"` // the listener task's group; unset: <N>-sg
+	// Sources for a made task group; its VPC CIDR is admitted for a made network or when requested.
+	Clients            []TaskClientArgs `pulumi:"clients,optional"`
+	IngressCidrBlocks  []string         `pulumi:"ingressCidrBlocks,optional"`
+	IngressFromVpcCidr bool             `pulumi:"ingressFromVpcCidr,optional"`
 	// The load balancer's target group, built by the consumer: required while webhooks lists one,
 	// since a webhook needs a public way in.
 	TargetGroupArn pulumi.StringInput `pulumi:"targetGroupArn,optional"`
@@ -75,6 +79,8 @@ type WebhookListenerArgs struct {
 	Memory           string `pulumi:"memory,optional"`
 	// The service's Fargate platform version, set only when given: unset, Fargate runs LATEST.
 	PlatformVersion string `pulumi:"platformVersion,optional"`
+	// EcsExec enables ECS Exec and its task-role policy.
+	EcsExec bool `pulumi:"ecsExec,optional"`
 
 	// The listener's remaining environment.
 	ListenHost     string  `pulumi:"listenHost,optional"`     // ENVOY_LISTEN_HOST; unset: 0.0.0.0
@@ -180,9 +186,14 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	var groupRules []pulumi.Resource
 	if args.SecurityGroupId != nil {
 		taskGroup = args.SecurityGroupId.ToStringOutput()
-	} else if taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The listener task of "+name, network.vpcId,
-		network.cidrOf(ctx, invoke), []int{rendering.ListenerPort}, tags, child); err != nil {
-		return nil, err
+	} else {
+		taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The listener task of "+name, network.vpcId, taskIngress{
+			ports: []int{rendering.ListenerPort}, vpcCidr: network.ingressVpcCidr(ctx, invoke, args.IngressFromVpcCidr),
+			cidrBlocks: args.IngressCidrBlocks, clients: args.Clients,
+		}, tags, child)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	logGroup, err := newLogGroup(ctx, name+"-log-group", s.logGroupName, s.logRetentionDays, tags, child)
@@ -273,8 +284,6 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		}
 	}
 
-	// The task role the component makes only opens ECS Exec's channels: the listener calls no AWS
-	// API.
 	var taskRole pulumi.StringOutput
 	if args.TaskRoleArn != nil {
 		taskRole = args.TaskRoleArn.ToStringOutput()
@@ -283,11 +292,14 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		if err != nil {
 			return nil, err
 		}
-		exec, err := newInlinePolicy(ctx, name+"-task-ecs-exec", role.Name, pulumi.String(ecsExecPolicy), child)
-		if err != nil {
-			return nil, err
+		taskRole, policies = role.Arn, append(policies, waits...)
+		if args.EcsExec {
+			exec, err := newInlinePolicy(ctx, name+"-task-ecs-exec", role.Name, pulumi.String(ecsExecPolicy), child)
+			if err != nil {
+				return nil, err
+			}
+			policies = append(policies, exec)
 		}
-		taskRole, policies = role.Arn, append(append(policies, waits...), exec)
 	}
 
 	region := resolveRegion(ctx, args.Region, invoke)
@@ -354,7 +366,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 			Rollback: pulumi.Bool(true),
 		},
 		WaitForSteadyState:   pulumi.Bool(true),
-		EnableExecuteCommand: pulumi.Bool(true),
+		EnableExecuteCommand: pulumi.Bool(args.EcsExec),
 		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
 			Subnets:        pulumi.StringArray(network.subnets),
 			SecurityGroups: pulumi.StringArray{taskGroup},
@@ -363,6 +375,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		ServiceRegistries: ecs.ServiceServiceRegistriesArgs{RegistryArn: cloudMap.Arn},
 		Tags:              tags,
 	}
+	disableExec(serviceArgs, args.EcsExec)
 	if args.TargetGroupArn != nil {
 		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(120)
 		serviceArgs.LoadBalancers = ecs.ServiceLoadBalancerArray{
@@ -448,7 +461,9 @@ type listenerSettings struct {
 }
 
 // resolve refuses what validate refuses and returns the settings NewWebhookListener builds from,
-// each name left out derived from name.
+// each name left out derived from name. It also refuses a name whose default log group,
+// /ecs/<name>, is longer than rendering.MaxListenerLogGroupName, the bound validate holds a given
+// logGroupName to.
 func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) {
 	if err := args.validate(); err != nil {
 		return listenerSettings{}, err
@@ -459,11 +474,16 @@ func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) 
 	if err := checkCloudMapNames(name, args.CloudMapServiceName != "", args.CloudMapNamespaceId == nil); err != nil {
 		return listenerSettings{}, err
 	}
+	defaultLogGroup := "/ecs/" + name
+	if args.LogGroupName == "" && len(defaultLogGroup) > rendering.MaxListenerLogGroupName {
+		return listenerSettings{}, core.InputErrorf("logGroupName", "the log group /ecs/<name> the component's name gives is %d characters, over the %d-character bound each alarm's description fits CloudWatch's %d with: set logGroupName, or shorten the component's name from %d characters to %d",
+			len(defaultLogGroup), rendering.MaxListenerLogGroupName, rendering.MaxAlarmDescription, len(name), rendering.MaxListenerLogGroupName-len("/ecs/"))
+	}
 	return listenerSettings{
 		cloudMapServiceName: cmp.Or(args.CloudMapServiceName, name),
 		cloudMapLogicalName: cmp.Or(args.CloudMapServiceLogicalName, name+"-cloudmap"),
 		family:              cmp.Or(args.Family, name),
-		logGroupName:        cmp.Or(args.LogGroupName, "/ecs/"+name),
+		logGroupName:        cmp.Or(args.LogGroupName, defaultLogGroup),
 		cpu:                 cmp.Or(args.Cpu, "256"),
 		memory:              cmp.Or(args.Memory, "512"),
 		metricNamespace:     cmp.Or(args.MetricNamespace, "Envoy/"+name),
@@ -472,8 +492,9 @@ func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) 
 }
 
 // validate refuses the inputs NewWebhookListener cannot build a working listener from, each a
-// core.InputError naming its input: a plain input holding a seed (seededPlainInput), an omitted
-// webhooks, then each webhook's secret ARN against webhooks, then the environment's plain inputs
+// core.InputError naming its input: a plain input holding a seed (seededPlainInput), a
+// logGroupName longer than rendering.MaxListenerLogGroupName, an omitted webhooks, then each
+// webhook's secret ARN against webhooks, then the environment's plain inputs
 // (rendering.ListenerEnv.Check), the sender limit among them, then a log group name that would
 // make an alarm's description longer than CloudWatch takes (rendering.CheckListenerLogGroup), then
 // a listed webhook without a target group, the network, the token, the execution role, the
@@ -481,6 +502,11 @@ func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) 
 func (args *WebhookListenerArgs) validate() error {
 	if err := seededPlainInput(*args); err != nil {
 		return err
+	}
+	if n := len(args.LogGroupName); n > rendering.MaxListenerLogGroupName {
+		return core.InputErrorf("logGroupName", "logGroupName is %d characters, over the %d-character bound: each alarm's description "+
+			"names the log group, and CloudWatch takes at most %d characters for one",
+			n, rendering.MaxListenerLogGroupName, rendering.MaxAlarmDescription)
 	}
 	// ListenerEnv.Check reads a nil list as [], which `render webhook-listener-env` relies on for no
 	// --webhook. Which webhooks a listener serves is a choice of what it does, not of what it runs
@@ -512,6 +538,9 @@ func (args *WebhookListenerArgs) validate() error {
 	}
 	if len(args.SubnetIds) == 0 && args.SecurityGroupId != nil {
 		return core.InputErrorf("subnetIds", "subnetIds names no subnet: the service has nowhere to place its task in the network securityGroupId is in")
+	}
+	if err := validateTaskIngress(len(args.SubnetIds), args.SecurityGroupId, args.Clients, args.IngressCidrBlocks, args.IngressFromVpcCidr); err != nil {
+		return err
 	}
 	// A target group takes targets in its own VPC alone, which the consumer made before the
 	// component could make one.

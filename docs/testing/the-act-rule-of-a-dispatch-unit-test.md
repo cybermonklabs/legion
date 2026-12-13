@@ -12,8 +12,8 @@ Each `web/src/` path in this section is under `packages/dispatch`.
 - A row that dispatches a DOM event itself (`window.dispatchEvent(new Event("scroll"))`, say) dispatches it inside `act` when a listener of a rendered component sets React state from it, even a state the event leaves as it was.
   React drops a set of the same value without scheduling it only while the component has no update left from an earlier render;
   when an update of that component lands just before the event, the set is scheduled outside `act` and the act rule fails the row.
-  Under a lane's load that is rare, and the file alone does not show it:
-  `web/src/features/conversation/ConversationTab.test.tsx`'s row "a scroll event measures the reader position in O(1) rect reads" failed 1 run in 20 that way.
+  Under a lane's load that is rare, and the file alone does not show it.
+  `useFollowLatest`'s scroll listener (`web/src/features/conversation/use-follow-latest.ts`) sets the follow state at every scroll of the page, even when the state does not change, so `web/src/features/conversation/use-follow-latest.test.tsx` dispatches each of its scroll events inside `act`.
 
 - A row whose tree can still hold a real timer when its body ends, such as the 150 ms debounce of a composer's draft pills (`useSettled`), ends its body by unmounting inside `act`:
   `cleanup()` in a `finally` around the body, as `web/src/features/delivery/DeliveryPage.test.tsx` and `web/src/features/inbox/ThreadBody.test.tsx` wrap their rows.

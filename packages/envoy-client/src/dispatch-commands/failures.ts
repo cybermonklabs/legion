@@ -10,6 +10,7 @@ import {
 import type { Owner } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { optionalNumber, optionalString } from "./context";
+import { withWriteRecipients } from "./results";
 
 /**
  * A Dispatch refusal carrying its own code in the message the host shows: the code
@@ -146,7 +147,7 @@ export function parentStatusConflictLines(
 }
 
 const CHILD_FLAGS =
-  "dispatch issue-update --status takes --unlink-children, which removes its open children from it, or, with a status other than done, --include-children, which moves the open issues under the issue with it. A person signed in at a browser closes them with it on the issue's page.";
+  "dispatch issue-update --status takes --unlink-children, which removes its open children from it, or --include-children, which moves the open issues under the issue with it.";
 
 const PARENT_FLAG =
   "dispatch issue-update --status takes --include-parent, which moves each issue above the issue that is not in work to in_progress.";
@@ -345,6 +346,7 @@ export function writeMayHaveLanded(error: unknown): boolean {
 export interface ClosingNote {
   readonly id: string;
   readonly ref: string;
+  readonly answer?: unknown;
 }
 
 /** What a call whose closing reason landed says when its close then failed with `error`: where the
@@ -356,9 +358,13 @@ export function closeAccount(error: unknown, closingNote: ClosingNote): string {
     error instanceof DispatchGatewayError && error.transient
       ? ""
       : "fix what refused the close, then ";
-  return writeMayHaveLanded(error)
+  const uncertain = writeMayHaveLanded(error);
+  const account = uncertain
     ? `${posted}, and the close may or may not have taken effect. Read the issue's status before retrying: done means it closed; otherwise retry with a reason that points at message ${closingNote.id}, since retrying this call posts its reason again`
     : `${posted} but the issue did not close. Retrying this call posts its reason again, so ${fix}retry with a reason that points at message ${closingNote.id}`;
+  return withWriteRecipients({ text: account, details: {} }, closingNote.answer, {
+    additional: uncertain ? [undefined] : [],
+  }).text;
 }
 
 /**

@@ -16,6 +16,15 @@ feed keep the issue, Inbox, documents, and sidebar current.
 The issue outline keeps held content when a source refresh fails.
 A source read that fails before its first answer shows its own Retry.
 
+The Inbox keeps a row under the reader's focus or pointer when another read removes it from the list.
+This includes a priority change that puts the row outside the current filter.
+The row stays in its previous group until the reader moves away.
+A hand-on is made with Hand this question to, in the card's More actions menu.
+A successful Assign to me or hand-on removes the row only if it leaves the reader's list.
+A change the reader makes to the list's own filters, section, agent or view removes the row at once only if the new list excludes it, as typing in the search box does.
+These rules do not depend on whether another row shares the group.
+While a reading view hides the list, a pointer left over the old list row does not keep that row or view open.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
@@ -39,6 +48,14 @@ A decision whose text changed is drawn with its new text.
 
 A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
 Its accessible name does not wait for the remaining document blocks to finish building.
+
+An agent conversation's empty message box keeps a one-row height at every width.
+Its ordinary hint starts with the delivery mode, including while a phone's keyboard hides the footer.
+A pending session switch keeps its waiting hint instead.
+The session name and optional shell/command hints may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
+A nonempty draft still grows to fit multiple lines.
+With a phone keyboard open, the field takes a full-width row and its existing actions wrap below it.
+This uses an additional controls row instead of cutting off the delivery mode.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.

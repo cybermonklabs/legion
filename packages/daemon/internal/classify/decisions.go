@@ -1071,7 +1071,11 @@ func boundedPushes(pushes []record.ClassifiedPush, head string) ([]record.Classi
 // run's own conclusion, and a name with no run anywhere keeps what the lists say of it
 // (concludedBy over EffectiveOutcome). So a check re-run and passed is no longer failing however
 // the older run ended, and one that failed on the head whose settlement arrived last is failing
-// even when the settlement applied after it reported nothing of that name.
+// even when the settlement applied after it reported nothing of that name. A name whose newest run
+// GitHub concluded skipped is decided by that run's Verdict, the newest run of the name the head's
+// settlements reported that was not skipped (mergeAttemptSets), or, with none, by the lists as they
+// stood (EffectiveOutcome); the fence keeps the skipped run and the merge gate reads it green
+// (GreenContexts).
 //
 // The listener's generation and snapshot number the settlements of one head's own record, so they
 // are taken only from a settlement of the head the fence stands at (SettlementFor, which moves
@@ -1125,7 +1129,10 @@ func LateLifecycle(observed, applied time.Time) bool {
 }
 
 // RepeatedClose reports whether a close at observed repeats the close already applied to pr: pr is
-// recorded closed and the close's clock is not after the recorded one, or the close has none. A
+// recorded closed and observed is not after the recorded clock, or the close has none. observed is
+// the close's own moment: a read's closed_at, or a webhook's updated_at, which carries no closed_at.
+// A read's updated_at can move after the close (when the branch is deleted), so a read that looked
+// the record up open before a webhook or another read applied the same close still repeats it. A
 // later close is a second one, whose reopen between the two has not been delivered yet. Unlike
 // LateLifecycle, an equal clock is the same event here: a second close in the same second as the
 // first goes unreported only when the reopen between them was never observed.

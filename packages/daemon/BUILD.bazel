@@ -62,6 +62,7 @@ step_test(
         "//packages/pi-envoy:tree",
         "//packages/pi-legion:context_tree",
         "//packages/pi-shared:tree",
+        "//scripts:bundled-dependencies.ts",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:daemon-contract.sh",
         "//scripts:go-third-party-notices.sh",
@@ -86,6 +87,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -186,6 +188,7 @@ exports_files(
 # keep
 exports_files(
     [
+        "docker/githooks/prepush-check",
         "docker/jj",
     ],
     visibility = [
@@ -259,6 +262,7 @@ filegroup(
         ":all_files",
         "//packages/daemon/cmd/legion:all_files",
         "//packages/daemon/internal/admit:all_files",
+        "//packages/daemon/internal/alertline:all_files",
         "//packages/daemon/internal/api:all_files",
         "//packages/daemon/internal/apifixture:all_files",
         "//packages/daemon/internal/appauth:all_files",
@@ -309,6 +313,8 @@ filegroup(
         "//packages/daemon/internal/ompdirs:all_files",
         "//packages/daemon/internal/omplaunch:all_files",
         "//packages/daemon/internal/ompsessions:all_files",
+        "//packages/daemon/internal/paneuser:all_files",
+        "//packages/daemon/internal/paneuser/paneusertest:all_files",
         "//packages/daemon/internal/pause:all_files",
         "//packages/daemon/internal/phase:all_files",
         "//packages/daemon/internal/plan:all_files",
@@ -379,6 +385,7 @@ filegroup(
         "//packages/daemon/internal/wakepace:all_files",
         "//packages/daemon/internal/workflow:all_files",
         "//packages/daemon/internal/workspace:all_files",
+        "//packages/daemon/internal/xdgstate:all_files",
         "//packages/daemon/internal/yamlerr:all_files",
     ],
     visibility = ["//visibility:public"],
@@ -394,6 +401,7 @@ filegroup(
         ":context_files",
         "//packages/daemon/cmd/legion:context_files",
         "//packages/daemon/internal/admit:context_files",
+        "//packages/daemon/internal/alertline:context_files",
         "//packages/daemon/internal/api:context_files",
         "//packages/daemon/internal/apifixture:context_files",
         "//packages/daemon/internal/appauth:context_files",
@@ -444,6 +452,8 @@ filegroup(
         "//packages/daemon/internal/ompdirs:context_files",
         "//packages/daemon/internal/omplaunch:context_files",
         "//packages/daemon/internal/ompsessions:context_files",
+        "//packages/daemon/internal/paneuser:context_files",
+        "//packages/daemon/internal/paneuser/paneusertest:context_files",
         "//packages/daemon/internal/pause:context_files",
         "//packages/daemon/internal/phase:context_files",
         "//packages/daemon/internal/plan:context_files",
@@ -514,6 +524,7 @@ filegroup(
         "//packages/daemon/internal/wakepace:context_files",
         "//packages/daemon/internal/workflow:context_files",
         "//packages/daemon/internal/workspace:context_files",
+        "//packages/daemon/internal/xdgstate:context_files",
         "//packages/daemon/internal/yamlerr:context_files",
     ],
     visibility = ["//visibility:public"],
@@ -599,4 +610,11 @@ go_srcs(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workflow",
     ],
+)
+
+# The guides' layout target reads this package's architecture.
+# keep
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//:__pkg__"],
 )

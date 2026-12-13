@@ -16,10 +16,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint` refuses an unclassified path in the merge group and the daily run.
   In the merge group it also refuses a ShellCheck error in a shell file the change adds or edits.
   A pull request skips this job and has no `quality-report` check.
-  `.github/ci-notes/ci.md` describes the lint checks.
 
 - A pull request labelled `priority` merges first: the `priority-conflicts` check fails any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue.
-  When it names one, wait for that pull request to merge, then merge `main` and resolve the conflict.
+  When it names one, wait for that pull request to merge.
+  Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and resolve it.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.

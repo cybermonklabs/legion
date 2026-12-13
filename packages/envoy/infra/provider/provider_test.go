@@ -82,7 +82,7 @@ func TestSchemaTypes(t *testing.T) {
 	s := servedSchema(t)
 	require.ElementsMatch(t, []string{
 		"envoy-infra:host:Watchdog", "envoy-infra:host:Adopt",
-		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
+		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:aws:TaskClient", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization",
 		"envoy-infra:gcp:TailnetIdentity",
@@ -99,6 +99,12 @@ func TestSchemaTypes(t *testing.T) {
 	callout := s.Types["envoy-infra:nats:AuthCallout"]
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, slices.Collect(maps.Keys(callout.Properties)))
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, callout.Required)
+	client := s.Types["envoy-infra:aws:TaskClient"]
+	require.ElementsMatch(t, []string{"key", "securityGroupId"}, slices.Collect(maps.Keys(client.Properties)))
+	require.ElementsMatch(t, []string{"key", "securityGroupId"}, client.Required)
+	for _, component := range []string{"envoy-infra:aws:NatsService", "envoy-infra:aws:WebhookListener"} {
+		require.Equal(t, "#/types/envoy-infra:aws:TaskClient", s.Resources[component].InputProperties["clients"].Items.Ref)
+	}
 }
 
 func TestSchemaServesTheListenerComponentWithASecretSeed(t *testing.T) {
@@ -485,6 +491,7 @@ func TestSchemaServesTheWebhookListenerComponentWithNoSecretInput(t *testing.T) 
 
 // aws:Dispatch requires only the image, the Envoy it talks to and nothing else; every value a
 // consumer feeds from another resource is an Input, and its object inputs carry their own tokens.
+// It runs no pre-deploy census, so no input configures one and no output reports one.
 func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
 	schema := servedSchema(t)
 	dispatch, ok := schema.Resources["envoy-infra:aws:Dispatch"]
@@ -503,6 +510,8 @@ func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
 	for _, output := range []string{"url", "executionRoleArn", "taskSecurityGroupId", "databaseCredentialsSecretArn", "backupBucket"} {
 		require.Equal(t, "string", dispatch.Properties[output].Type, output)
 	}
+	require.NotContains(t, dispatch.InputProperties, "censusReportOnly")
+	require.NotContains(t, dispatch.Properties, "censusReport")
 }
 
 // aws:SecretsBroker requires only its image; its way in, certificateArn or tailnet, is the

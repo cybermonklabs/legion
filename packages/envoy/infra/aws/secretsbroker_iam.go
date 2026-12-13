@@ -29,8 +29,7 @@ const (
 	brokerDatabaseMasterDefault = "agent_secrets"
 )
 
-// brokerIDs are the account and region the broker runs in and the administrators' patterns, which
-// every policy the component writes reads.
+// brokerIDs holds the account, region and administrator patterns used by broker and Dispatch policies.
 type brokerIDs struct {
 	account, region string
 	admins          []string
@@ -155,17 +154,21 @@ func everyone() core.Object { return core.Object{{Key: "AWS", Value: "*"}} }
 // keyPolicy is a key's policy: the administrators hold kms:*, then grants, then the metadata reads,
 // then a Deny of every use and change to everyone who is neither an administrator nor a grantee.
 func (b *brokerBuild) keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees []string) string {
+	return keyPolicy(id, policyID, grants, grantees, b.args.MetadataReaders, b.s.metadataSid)
+}
+
+func keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees, metadataReaders []string, metadataSid string) string {
 	root := core.Object{{Key: "AWS", Value: "arn:aws:iam::" + id.account + ":root"}}
 	statements := []core.Object{{
 		{Key: "Sid", Value: "AgentSecretsAdministrators"}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: root},
 		{Key: "Action", Value: "kms:*"}, {Key: "Resource", Value: "*"}, {Key: "Condition", Value: arnCondition("ArnLike", id.admins)},
 	}}
 	statements = append(statements, grants...)
-	if len(b.args.MetadataReaders) > 0 {
+	if len(metadataReaders) > 0 {
 		statements = append(statements, core.Object{
-			{Key: "Sid", Value: b.s.metadataSid}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: root},
+			{Key: "Sid", Value: metadataSid}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: root},
 			{Key: "Action", Value: []string{"kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags"}},
-			{Key: "Resource", Value: "*"}, {Key: "Condition", Value: arnCondition("ArnLike", b.args.MetadataReaders)},
+			{Key: "Resource", Value: "*"}, {Key: "Condition", Value: arnCondition("ArnLike", metadataReaders)},
 		})
 	}
 	statements = append(statements, core.Object{
@@ -175,6 +178,30 @@ func (b *brokerBuild) keyPolicy(id brokerIDs, policyID string, grants []core.Obj
 	})
 	return core.PyJSON(core.Object{{Key: "Version", Value: "2012-10-17"}, {Key: "Id", Value: policyID}, {Key: "Statement", Value: statements}},
 		core.PyJSONOptions{EnsureASCII: true})
+}
+
+// managedSecretGrants are the grants every key of an RDS-managed master secret carries beside its
+// readers: Secrets Manager uses the key for itself, and RDS rotates the secret under it.
+func managedSecretGrants(id brokerIDs) []core.Object {
+	inAccount := func() core.Object {
+		return core.Object{{Key: "kms:CallerAccount", Value: id.account}, {Key: "kms:ViaService", Value: "secretsmanager." + id.region + ".amazonaws.com"}}
+	}
+	return []core.Object{
+		{
+			{Key: "Sid", Value: "SecretsManagerServiceUse"}, {Key: "Effect", Value: "Allow"},
+			{Key: "Principal", Value: core.Object{{Key: "Service", Value: "secretsmanager.amazonaws.com"}}},
+			{Key: "Action", Value: []string{"kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey", "kms:CreateGrant"}},
+			{Key: "Resource", Value: "*"}, {Key: "Condition", Value: core.Object{{Key: "StringEquals", Value: inAccount()}}},
+		},
+		{
+			{Key: "Sid", Value: "RdsManagedSecretRotation"}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: everyone()},
+			{Key: "Action", Value: []string{"kms:Decrypt", "kms:GenerateDataKey*"}}, {Key: "Resource", Value: "*"},
+			{Key: "Condition", Value: append(core.Object{
+				{Key: "StringEquals", Value: inAccount()},
+				{Key: "StringLike", Value: core.Object{{Key: "kms:EncryptionContext:SecretARN", Value: "arn:aws:secretsmanager:" + id.region + ":" + id.account + ":secret:rds!cluster-*"}}},
+			}, arnCondition("ArnLike", id.rdsRotation())...)},
+		},
+	}
 }
 
 // agentSecretsKeyPolicy is the agent secrets' key: the broker's task role and the bootstrap's
@@ -192,20 +219,10 @@ func (b *brokerBuild) agentSecretsKeyPolicy(id brokerIDs) string {
 			{Key: "Action", Value: action}, {Key: "Resource", Value: "*"}, {Key: "Condition", Value: condition}}
 	}
 	rds := id.rdsRotation()
-	grants := []core.Object{
+	grants := append([]core.Object{
 		allowAll("BrokerDecryptViaSecretsManager", []string{"kms:Decrypt", "kms:DescribeKey"},
 			append(core.Object{{Key: "StringEquals", Value: inAccount()}}, arnCondition("ArnLike", readers)...)),
-		{
-			{Key: "Sid", Value: "SecretsManagerServiceUse"}, {Key: "Effect", Value: "Allow"},
-			{Key: "Principal", Value: core.Object{{Key: "Service", Value: "secretsmanager.amazonaws.com"}}},
-			{Key: "Action", Value: []string{"kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey", "kms:CreateGrant"}},
-			{Key: "Resource", Value: "*"}, {Key: "Condition", Value: core.Object{{Key: "StringEquals", Value: inAccount()}}},
-		},
-		allowAll("RdsManagedSecretRotation", []string{"kms:Decrypt", "kms:GenerateDataKey*"}, append(core.Object{
-			{Key: "StringEquals", Value: inAccount()},
-			{Key: "StringLike", Value: core.Object{{Key: "kms:EncryptionContext:SecretARN", Value: "arn:aws:secretsmanager:" + id.region + ":" + id.account + ":secret:rds!cluster-*"}}},
-		}, arnCondition("ArnLike", rds)...)),
-	}
+	}, managedSecretGrants(id)...)
 	users := b.args.KeyUserRoleArns
 	if len(users) > 0 {
 		tag := core.Field{Key: "aws:PrincipalTag/" + b.s.accessTag.Key, Value: b.s.accessTag.Value}
@@ -248,6 +265,10 @@ var rdsRotationActions = []string{
 // execution role reads it, only administrators change it, and RDS keeps its routine writes.
 func (b *brokerBuild) masterSecretPolicy(id brokerIDs) string {
 	readers := b.patterns(id, brokerBootstrapRole)
+	return masterSecretPolicy(id, readers, everyone())
+}
+
+func masterSecretPolicy(id brokerIDs, readers []string, readPrincipal core.Object) string {
 	deny := func(sid string, action any, allowed []string) core.Object {
 		return core.Object{
 			{Key: "Sid", Value: sid}, {Key: "Effect", Value: "Deny"}, {Key: "Principal", Value: everyone()},
@@ -263,7 +284,7 @@ func (b *brokerBuild) masterSecretPolicy(id brokerIDs) string {
 	}
 	return policyDocument(
 		core.Object{
-			{Key: "Sid", Value: "BrokerReads"}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: everyone()},
+			{Key: "Sid", Value: "BrokerReads"}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: readPrincipal},
 			{Key: "Action", Value: "secretsmanager:GetSecretValue"}, {Key: "Resource", Value: "*"}, {Key: "Condition", Value: arnCondition("ArnLike", readers)},
 		},
 		deny("DenyValueToEveryoneElse", "secretsmanager:GetSecretValue", readers),

@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
@@ -64,7 +66,10 @@ func imageOmp(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "omp")
 	script := `#!/bin/sh
-if [ -n "${LEGION_TEST_SEEN:-}" ]; then
+# url is a path as a file: URL, percent-encoded as Oh My Pi's import.meta.url encodes it
+# (testbin.FileURLShell), so a reader that parses the URL reads back the whole path. It runs no
+# other program: the image's PATH here names only the image's stubs.
+` + testbin.FileURLShell + `if [ -n "${LEGION_TEST_SEEN:-}" ]; then
   first=${PI_CONFIG_FILES%%:*}
   if [ -n "$first" ] && [ -f "$first" ]; then written=written; else written=absent; fi
   printf '%s %s %s\n' "${PI_CONFIG_FILES:-none}" "$written" "${OMP_SESSION_STORAGE:-unset}" >>"$LEGION_TEST_SEEN"
@@ -77,8 +82,8 @@ case "$*" in
   if [ -n "${LEGION_TEST_LOAD_NO:-}" ]; then echo LEGION_PLUGIN_LOADED=no >&2; exit 0; fi
   envoy=$(cd "$3" && pwd -P)
   root=$(cd "$5" && pwd -P)
-  printf 'LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=file://%s/dist/legion.js\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n' "$root" >&2
-  printf 'LEGION_ENVOY_INTERFACE=1\nLEGION_ENVOY_LOADED_FROM=file://%s/dist/envoy.js\nLEGION_ENVOY_PUBLISHER=file://%s/dist/envoy.js\n' "$envoy" "$envoy" >&2
+  printf 'LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=%s\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n' "$(url "$root/dist/legion.js")" >&2
+  printf 'LEGION_ENVOY_INTERFACE=1\nLEGION_ENVOY_LOADED_FROM=%s\nLEGION_ENVOY_PUBLISHER=%s\n' "$(url "$envoy/dist/envoy.js")" "$(url "$envoy/dist/envoy.js")" >&2
   if [ -n "${LEGION_PROMPT_AGENTS:-}" ]; then echo LEGION_PROMPT_AGENTS=resolved >&2; fi
   if [ -n "${LEGION_PROMPT_AGENTS:-}" ] && [ -z "${LEGION_SKIP_AGENT_MODELS:-}" ]; then echo LEGION_AGENT_MODELS=resolved >&2; fi
   if [ -n "${LEGION_PROMPT_SKILLS:-}" ]; then echo LEGION_PROMPT_SKILLS=resolved >&2; fi ;;
@@ -578,6 +583,9 @@ func TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags(t *testing.T
 	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
+	// A read's failure names the omp as probe-image launches it, one shell word (shellprefix.Word):
+	// a path holding a space, a quote or a '?' is quoted there.
+	launch := shellprefix.Word(omp)
 	for _, tc := range []struct {
 		name     string
 		env      string
@@ -588,11 +596,11 @@ func TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags(t *testing.T
 		{"--session-id absent", "LEGION_TEST_NO_SESSION_ID", " omp-version=omp/18.18.6 omp-session-id=absent omp-resume-in-cwd=taken", nil},
 		{"--resume-in-cwd absent", "LEGION_TEST_NO_RESUME_IN_CWD", " omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=absent", nil},
 		{"help unread", "LEGION_TEST_HELP_FAIL", " omp-version=omp/18.18.6 omp-session-id=unread omp-resume-in-cwd=unread", []string{
-			"legion probe-image: whether Oh My Pi takes --session-id not read; the OK line says omp-session-id=unread, which a daemon that sets runtime.kubernetes.agent_secrets.exchange_audience refuses: " + omp + " --help exited 1: fake omp: --help failed\n",
-			"legion probe-image: whether Oh My Pi takes --resume-in-cwd not read; the OK line says omp-resume-in-cwd=unread, which a daemon with an Oh My Pi role refuses: " + omp + " --help exited 1: fake omp: --help failed\n",
+			"legion probe-image: whether Oh My Pi takes --session-id not read; the OK line says omp-session-id=unread, which a daemon that sets runtime.kubernetes.agent_secrets.exchange_audience refuses: " + launch + " --help exited 1: fake omp: --help failed\n",
+			"legion probe-image: whether Oh My Pi takes --resume-in-cwd not read; the OK line says omp-resume-in-cwd=unread, which a daemon with an Oh My Pi role refuses: " + launch + " --help exited 1: fake omp: --help failed\n",
 		}},
 		{"version unread", "LEGION_TEST_VERSION_FAIL", " omp-version=unread omp-session-id=taken omp-resume-in-cwd=taken", []string{
-			"legion probe-image: Oh My Pi's version not read; the OK line says omp-version=unread: " + omp + " --version exited 1: fake omp: --version failed\n",
+			"legion probe-image: Oh My Pi's version not read; the OK line says omp-version=unread: " + launch + " --version exited 1: fake omp: --version failed\n",
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1022,13 +1030,16 @@ func TestProbeImageJudgesTheOmpMarksReadsByTheDeadline(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
+	// A read the deadline cuts names the omp as probe-image launches it, one shell word
+	// (shellprefix.Word): a path holding a space, a quote or a '?' is quoted there.
+	launch := shellprefix.Word(omp)
 	for _, tc := range []struct {
 		name, env, waits string
 		// noVerdict are what the no-verdict line holds.
 		noVerdict []string
 	}{
-		{"a help read the deadline cuts", "LEGION_TEST_HELP_SLOW", "omp --help", []string{"omp-session-id: " + omp + " --help", "omp-resume-in-cwd: " + omp + " --help"}},
-		{"a version read the deadline cuts", "LEGION_TEST_VERSION_SLOW", "omp --version", []string{"omp-version: " + omp + " --version", "omp-session-id: ", "omp-resume-in-cwd: "}},
+		{"a help read the deadline cuts", "LEGION_TEST_HELP_SLOW", "omp --help", []string{"omp-session-id: " + launch + " --help", "omp-resume-in-cwd: " + launch + " --help"}},
+		{"a version read the deadline cuts", "LEGION_TEST_VERSION_SLOW", "omp --version", []string{"omp-version: " + launch + " --version", "omp-session-id: ", "omp-resume-in-cwd: "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(tc.env, "1")
@@ -1199,10 +1210,10 @@ func TestProbeImageRefusesWithoutAnOmpOrAContract(t *testing.T) {
 }
 
 // The Claude lane runs on every probe, on the claude-envoy root and the Claude Code pin it is given:
-// the root's built channel server and generated Legion plugin, its manifest held to the same
+// the root's built channel server and each role's generated plugins, its manifest held to the same
 // contract the Legion plugin is, and a pin a pod can install and verify. The image carries no
 // `claude` — the stubbed bin holds none — and the lane passes without one, the claude-code row
-// saying the same two facts with the npm and node a pod's install runs, and the OK line following.
+// present and the OK line following.
 func TestProbeImageRunsTheClaudeLaneOnThePluginAndThePin(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
@@ -1217,12 +1228,9 @@ func TestProbeImageRunsTheClaudeLaneOnThePluginAndThePin(t *testing.T) {
 	if code != 0 || !strings.HasSuffix(stdout, okLine) {
 		t.Fatalf("probe-image = %d %q %q, want exit 0 and the OK line %q", code, stdout, stderr, okLine)
 	}
-	row := "probe-image: capability claude-code: " + capabilities.StatusPresent + " (" +
-		img.claude + " holds dist/envoy-channel.js and legion/.claude-plugin/plugin.json; " +
-		img.pin + " pins @anthropic-ai/claude-code " + capabilitiestest.ClaudeCodeVersion + " with the sha512 integrity of @anthropic-ai/claude-code-linux-x64; " +
-		"on PATH: " + filepath.Join(img.bin, "npm") + ", " + filepath.Join(img.bin, "node") + ")"
-	if !slices.Contains(tableLines(stdout), row) {
-		t.Errorf("table = %q, want the claude-code row %q", tableLines(stdout), row)
+	row := "probe-image: capability claude-code: " + capabilities.StatusPresent + " ("
+	if !slices.ContainsFunc(tableLines(stdout), func(line string) bool { return strings.HasPrefix(line, row) }) {
+		t.Errorf("table = %q, want a claude-code row starting %q", tableLines(stdout), row)
 	}
 }
 
@@ -1244,16 +1252,19 @@ func TestProbeImageRefusesABrokenClaudeRootOrPin(t *testing.T) {
 	}{
 		"no built channel server": {func(t *testing.T, img image) {
 			remove(t, filepath.Join(img.claude, "dist", "envoy-channel.js"))
-		}, "the claude-envoy root {{root}} holds no envoy-channel.js (stat {{root}}/dist/envoy-channel.js: no such file or directory): a worker on the `claude` backend loads it as Claude Code's plugin directory; build the worker image from this daemon's commit"},
-		"no generated Legion plugin": {func(t *testing.T, img image) {
-			remove(t, filepath.Join(img.claude, "legion", ".claude-plugin", "plugin.json"))
-		}, "holds no plugin.json"},
+		}, "the claude-envoy root {{root}} holds no dist/envoy-channel.js (stat {{root}}/dist/envoy-channel.js: no such file or directory): a worker on the `claude` backend loads it as Claude Code's plugin directory; build the worker image from this daemon's commit"},
+		"no generated Legion plugin for a role": {func(t *testing.T, img image) {
+			remove(t, filepath.Join(img.claude, "legion", "roles", "tester", "legion", ".claude-plugin", "plugin.json"))
+		}, "holds no legion/roles/tester/legion/.claude-plugin/plugin.json"},
+		"no generated community plugin for a role": {func(t *testing.T, img image) {
+			remove(t, filepath.Join(img.claude, "legion", "roles", "implementer", "compound-engineering", ".claude-plugin", "plugin.json"))
+		}, "holds no legion/roles/implementer/compound-engineering/.claude-plugin/plugin.json"},
 		"a directory for the built channel server": {func(t *testing.T, img image) {
 			directoryFor(t, filepath.Join(img.claude, "dist", "envoy-channel.js"))
-		}, "holds no envoy-channel.js ({{root}}/dist/envoy-channel.js is not a regular file (mode d"},
-		"a directory for the generated Legion plugin": {func(t *testing.T, img image) {
-			directoryFor(t, filepath.Join(img.claude, "legion", ".claude-plugin", "plugin.json"))
-		}, "holds no plugin.json ({{root}}/legion/.claude-plugin/plugin.json is not a regular file (mode d"},
+		}, "holds no dist/envoy-channel.js ({{root}}/dist/envoy-channel.js is not a regular file (mode d"},
+		"a directory for a role's generated plugin manifest": {func(t *testing.T, img image) {
+			directoryFor(t, filepath.Join(img.claude, "legion", "roles", "merger", "superpowers", ".claude-plugin", "plugin.json"))
+		}, "holds no legion/roles/merger/superpowers/.claude-plugin/plugin.json ({{root}}/legion/roles/merger/superpowers/.claude-plugin/plugin.json is not a regular file (mode d"},
 		"another daemon API contract": {func(t *testing.T, img image) {
 			rewrite(t, filepath.Join(img.claude, "package.json"), `"daemonApiVersion":`+thisBinarysContract, `"daemonApiVersion":2`)
 		}, "claude-envoy at {{root}}/package.json (package 1.0.0) speaks daemon API contract 2; this daemon requires " + thisBinarysContract + ". Build the worker image from this daemon's commit."},

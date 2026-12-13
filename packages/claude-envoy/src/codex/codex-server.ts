@@ -131,7 +131,7 @@ import { createCodexUserTurnRouter } from "./codex-user-turns"
  */
 
 const CODEX_INSTRUCTIONS =
-  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `dispatch` skill teaches its commands). Dispatch asks stay on Dispatch."
+  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `using-dispatch` skill teaches its commands). Dispatch asks stay on Dispatch."
 
 /** How often the session record is looked at while the server waits for it, and after. */
 const RECORD_POLL_MS = 250
@@ -288,6 +288,7 @@ const JOB_RESULT_REASON =
  * table to every subcommand `dispatch.js --help` lists.
  */
 export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand>> = {
+  "accept-suggestion": SESSION_COMMAND,
   answer: SESSION_COMMAND,
   answers: SESSION_COMMAND,
   api: {
@@ -300,6 +301,9 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "architecture-source": SESSION_COMMAND,
   "architecture-sync": SESSION_COMMAND,
   artifact: SESSION_COMMAND,
+  "artifact-delete": SESSION_COMMAND,
+  "artifact-rename": SESSION_COMMAND,
+  "artifact-restore": SESSION_COMMAND,
   ask: SESSION_COMMAND,
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
@@ -317,6 +321,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "edit-message": SESSION_COMMAND,
   finding: SESSION_COMMAND,
   follow: SESSION_COMMAND,
+  followers: SESSION_COMMAND,
   "handoff-read": SESSION_COMMAND,
   "handoff-write": SESSION_COMMAND,
   inbox: SESSION_COMMAND,
@@ -333,6 +338,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
     signIn:
       "replaces the machine's shared device sign-in at the secrets broker for every session on this host",
   },
+  "merge-bot-shadow": SESSION_COMMAND,
   message: SESSION_COMMAND,
   "open-asks": SESSION_COMMAND,
   "plan-approve": SESSION_COMMAND,
@@ -350,7 +356,9 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
     signIn: null,
   },
   read: SESSION_COMMAND,
+  "reject-suggestion": SESSION_COMMAND,
   related: SESSION_COMMAND,
+  "reopen-comment": SESSION_COMMAND,
   "request-approval": SESSION_COMMAND,
   "resolve-ask": SESSION_COMMAND,
   "resolve-comment": SESSION_COMMAND,
@@ -1278,6 +1286,7 @@ function startCodexThreadRuntime(
      *  state and waiting lines, the live view, and the transcript followed. The Envoy session code
      *  follows the hand-off file the hook wrote beside the record on its own. */
     let moveTo: (next: CodexSessionRecord) => void = () => undefined
+    let moving: Promise<void> = Promise.resolve()
     // Watched from now, so a `/new` while the session starts is seen, and read once at once, so an
     // end marked between the bind's own read and this watch is seen too.
     if (legacy !== undefined)
@@ -1350,22 +1359,66 @@ function startCodexThreadRuntime(
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
     await takes.restore(bound.session_id)
+    let following: string | undefined
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
+      synchronize: async () => {
+        const timer = new AbortController()
+        const signal = AbortSignal.any([stopping.signal, timer.signal])
+        const read = async (): Promise<() => boolean> => {
+          for (;;) {
+            const move = moving
+            await move
+            signal.throwIfAborted()
+            if (following !== record.session_id) {
+              moveTo(record)
+              continue
+            }
+            const current = follower
+            const target = record
+            const bindingCurrent = (): boolean =>
+              move === moving &&
+              current === follower &&
+              target === record &&
+              following === target.session_id
+            await current?.read(signal)
+            if (legacy === undefined) await requireActive()
+            signal.throwIfAborted()
+            // A /new may stop the old read while restoring the next session's takes. Classify
+            // only after that move and a fresh read of its follower, under the same bound.
+            if (bindingCurrent()) return bindingCurrent
+          }
+        }
+        try {
+          const bindingCurrent = await Promise.race([
+            read(),
+            delay(TRANSCRIPT_CATCH_UP_MS, undefined, { signal }),
+          ])
+          if (bindingCurrent === undefined) {
+            throw new Error("the Codex transcript is still being read")
+          }
+          return bindingCurrent
+        } finally {
+          timer.abort()
+        }
+      },
       queue: async (item) => {
-        if (legacy === undefined) await requireActive()
         const target = record
+        if (legacy === undefined) await requireActive()
         const transcript =
           target.transcript_path ?? (await findTranscript(target.codex_home, target.session_id))
-        if (
-          follower === undefined &&
-          transcript !== null &&
-          record.session_id === target.session_id
-        ) {
+        if (target !== record) {
+          throw new Error(
+            "the Codex session changed while preparing its queue; the message is sent again",
+          )
+        }
+        if (follower === undefined && transcript !== null) {
           follow(transcript, target.session_id)
         }
         await takes.queue(command(), target.session_id, item, transcript, (text, messageId) =>
-          stream?.expect(text, messageId),
+          record === target && following === target.session_id
+            ? stream?.expect(text, messageId)
+            : undefined,
         )
       },
       sessionId: runningSession,
@@ -1373,31 +1426,7 @@ function startCodexThreadRuntime(
       warn,
     })
     delivery = codexDelivery
-    const deliver = async (item: Parameters<typeof codexDelivery.deliver>[0]): Promise<void> => {
-      if (legacy === undefined) {
-        // A new owner may register a thread that is already in a turn. Classify its first
-        // delivery after replaying that turn, without delaying its registration.
-        if (follower !== undefined && !follower.caughtUp) {
-          const readiness = Promise.withResolvers<boolean>()
-          const cancel = follower.onCaughtUp(() => readiness.resolve(true))
-          const timer = new AbortController()
-          try {
-            const caughtUp = await Promise.race([
-              readiness.promise,
-              delay(TRANSCRIPT_CATCH_UP_MS, false, {
-                signal: AbortSignal.any([stopping.signal, timer.signal]),
-              }),
-            ])
-            if (!caughtUp) throw new Error("the Codex transcript is still being read")
-          } finally {
-            cancel()
-            timer.abort()
-          }
-        }
-        await requireActive()
-      }
-      await codexDelivery.deliver(item)
-    }
+    const deliver = codexDelivery.deliver
     // An end the watcher saw before the delivery existed.
     if (recordEnded) codexDelivery.sessionEnded()
 
@@ -1406,6 +1435,7 @@ function startCodexThreadRuntime(
     const follow = (path: string | null, thread: string): void => {
       follower?.stop()
       follower = undefined
+      following = thread
       if (path === null) return
       follower = followTranscript(
         path,
@@ -1424,15 +1454,15 @@ function startCodexThreadRuntime(
     }
 
     moveTo = (next) => {
-      void takes
-        .restore(next.session_id)
-        .then(() => {
-          if (stopping.signal.aborted || record.session_id !== next.session_id) return
-          stream?.rebind(next.session_id)
-          follow(next.transcript_path, next.session_id)
-          void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
-        })
-        .catch((error: unknown) => warn(`could not restore queued takes — ${messageFor(error)}`))
+      moving = takes.restore(next.session_id).then(() => {
+        if (stopping.signal.aborted || record.session_id !== next.session_id) return
+        stream?.rebind(next.session_id)
+        follow(next.transcript_path, next.session_id)
+        void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
+      })
+      void moving.catch((error: unknown) =>
+        warn(`could not restore queued takes — ${messageFor(error)}`),
+      )
     }
 
     await requireActive()
@@ -1577,11 +1607,11 @@ function startCodexThreadRuntime(
       await requireActive()
     }
     runtime = { client, clientInstanceID, identity: id, session }
-    if (follower === undefined) follow(bound.transcript_path, bound.session_id)
+    if (following === undefined) follow(bound.transcript_path, bound.session_id)
 
     ready = true
     // A `/new` the record watcher saw while the session was starting.
-    if (record.session_id !== bound.session_id) moveTo(record)
+    if (record.session_id !== following) moveTo(record)
     await stopped.promise
   }
   const done = run()

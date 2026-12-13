@@ -463,6 +463,7 @@ describe("the inventory is complete", () => {
         "POST /api/v1/artifacts/{id}/approval-requests 201",
         "POST /api/v1/artifacts/{id}/edits 200",
         "POST /api/v1/artifacts/{id}/plan-reviews 201",
+        "POST /api/v1/artifacts/{id}/restores 200",
         "POST /api/v1/artifacts/{id}/reviews 201",
         "POST /api/v1/artifacts/{id}/versions 201",
         "POST /api/v1/artifacts/{id}/versions/{number}/reviews 201",
@@ -477,6 +478,7 @@ describe("the inventory is complete", () => {
     expect(answering(V2, V2_SHAPES)).toEqual({
       wrappers: [
         "ApprovalRequestV2",
+        "Artifact",
         "ArtifactReferenceV2",
         "ArtifactUploadV2",
         "ArtifactUploadV2WithDocumentWriteAdvice",
@@ -508,6 +510,7 @@ describe("the inventory is complete", () => {
         "POST /api/v2/artifacts/{id}/approval-requests 201",
         "POST /api/v2/artifacts/{id}/edits 200",
         "POST /api/v2/artifacts/{id}/plan-reviews 201",
+        "POST /api/v2/artifacts/{id}/restores 200",
         "POST /api/v2/artifacts/{id}/reviews 201",
         "POST /api/v2/artifacts/{id}/versions 201",
         "POST /api/v2/issues/{key}/artifacts 201",
@@ -532,6 +535,13 @@ const REVIEW_MEMBERS = [
   "created_at",
   "content_sha256",
   "content_sha256_source",
+] as const satisfies readonly (keyof contract.ArtifactReview)[];
+
+/** The members of the review a review route answers: the review's own and, since a review is a
+ *  write, who the write reached (`write_recipients`), which a read of the review leaves out. */
+const REVIEW_ANSWER_MEMBERS = [
+  ...REVIEW_MEMBERS,
+  "write_recipients",
 ] as const satisfies readonly (keyof contract.ArtifactReview)[];
 
 /** The 201 answer each review route declares: the review and nothing else. */
@@ -560,7 +570,7 @@ function reviewRouteProblems(documents: Record<keyof typeof DOCUMENT_FILES, unkn
   for (const version of ["v1", "v2"] as const) {
     const review = valueAt(documents[version], ["components", "schemas", "ArtifactReview"]);
     const members = Object.keys((valueAt(review, ["properties"]) ?? {}) as Json).sort();
-    if (!isDeepStrictEqual(members, [...REVIEW_MEMBERS].sort())) {
+    if (!isDeepStrictEqual(members, [...REVIEW_ANSWER_MEMBERS].sort())) {
       problems.push(`${version} ArtifactReview: members ${members.join(", ")}`);
     }
     const closed = valueAt(review, ["additionalProperties"]);
@@ -617,8 +627,9 @@ describe("the review routes' answers, as the route table generates them (G15)", 
     (properties as Json).carried_from_version = { type: "integer" };
     const opened = valueAt(added, ["components", "schemas", "ArtifactReview"]) as Json;
     Reflect.deleteProperty(opened, "additionalProperties");
+    const members = [...REVIEW_ANSWER_MEMBERS, "carried_from_version"].sort().join(", ");
     expect(reviewRouteProblems({ v1: V1, v2: added })).toEqual([
-      `v2 ArtifactReview: members ${[...REVIEW_MEMBERS, "carried_from_version"].sort().join(", ")}`,
+      `v2 ArtifactReview: members ${members}`,
       "v2 ArtifactReview: additionalProperties undefined",
     ]);
   });
@@ -839,10 +850,12 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
       "mime",
       "sha256",
       "token",
+      // A new version is a write, so its answer names who the write reached.
+      "write_recipients",
     ] as const satisfies readonly (keyof contract.Version)[];
     for (const [document, name, list] of [
-      [V1, "ArtifactReview", REVIEW_MEMBERS],
-      [V2, "ArtifactReview", REVIEW_MEMBERS],
+      [V1, "ArtifactReview", REVIEW_ANSWER_MEMBERS],
+      [V2, "ArtifactReview", REVIEW_ANSWER_MEMBERS],
       [V1, "ArtifactReviewRead", reviewRead],
       [V2, "ArtifactReviewRead", reviewRead],
       [V1, "ArtifactApproval", approval],

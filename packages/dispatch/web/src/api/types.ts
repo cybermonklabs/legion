@@ -4,6 +4,7 @@ export type {
   ActorOrigin,
   Agent,
   AgentLiveView,
+  AgentStateRow,
   AgentToken,
   Anchor,
   AnchorInput,
@@ -281,6 +282,7 @@ export type {
   SearchResult,
   SearchResultKind,
   SearchResultsPage,
+  SessionAskCount,
   StateResponse,
   StatusChangeAnswer,
   StatusChangeEntry,
@@ -302,8 +304,13 @@ export type {
   UserIssueState,
   UserState,
   Version,
+  WithWriteRecipients,
   WorkUnderNoPriority,
+  WriteRecipient,
+  WriteRecipientAttempt,
+  WriteRecipients,
   WriteSuggestion,
+  WriteValue,
 } from "@legion/contracts";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
