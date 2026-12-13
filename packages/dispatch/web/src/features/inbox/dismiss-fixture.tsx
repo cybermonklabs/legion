@@ -35,12 +35,11 @@ export function seedInbox(
   restores.push(spyOn(api, "getCredentialPending").mockResolvedValue({ pending: [] }));
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(threadsRead(rows)));
   restores.push(spyOn(api, "getMyAgentState").mockResolvedValue({}));
-  // The reading column reads the issue behind the thread row it is on, with that issue's
-  // comments and subscribers: answered here, since no test of these files asserts them.
+  // The reading column reads the issue behind the thread row it is on, and that issue's
+  // subscribers: answered here, since no test of these files asserts them.
   restores.push(
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails)
   );
-  restores.push(spyOn(api, "listComments").mockResolvedValue([]));
   restores.push(spyOn(api, "getIssueSubscribers").mockResolvedValue([]));
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(inboxQuery().queryKey, [...asks]);
