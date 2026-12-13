@@ -255,6 +255,37 @@ test("an ask whose first read failed reads a new body when an event refreshes it
   }
 });
 
+// A margin card's thread can hold what the Inbox answered (`useAskThreadRead`'s `initialThread`)
+// rather than a read of its own; an event's refresh treats that seed as it treats a read.
+test("an ask whose first read failed reads a new body when an event refreshes it before its seeded thread", async () => {
+  const held = holdingEach();
+  const { client, path, target, thread } = gatheredAskReads(held);
+  const failure = new Error("the ask's first read failed");
+  const seed: AskBody = { read: path, request: 0 };
+  let unsubscribe: () => void = () => undefined;
+  try {
+    expect<AskBody>(await client.ensureQueryData({ ...thread, initialData: seed })).toBe(seed);
+    await expect(
+      client.fetchQuery({ ...target, queryFn: () => Promise.reject(failure) })
+    ).rejects.toBe(failure);
+    unsubscribe = new QueryObserver(client, { ...target, retryOnMount: false }).subscribe(
+      () => undefined
+    );
+    refreshQueries(client, [
+      { queryKey: ["ask", "shared"] },
+      { queryKey: ["ask-thread", "shared"] },
+    ]);
+    await until("the ask's refetch is sent", () => held.sent.length === 1);
+    held.release();
+    await until("the ask holds an answer", () => client.getQueryData(target.queryKey));
+    expect(client.getQueryData<AskBody>(target.queryKey)).toEqual({ read: path, request: 1 });
+  } finally {
+    unsubscribe();
+    held.release();
+    client.clear();
+  }
+});
+
 test("an ask whose first read failed reads again when it is asked again, with no event", async () => {
   const held = holdingEach();
   const { client, path, target, thread } = gatheredAskReads(held);
@@ -283,6 +314,8 @@ test("an ask whose first read failed reads again when it is asked again, with no
 test("an ask's retry after its first attempt failed reads again rather than take its thread's answer", async () => {
   const sent: string[][] = [];
   const busy = { code: "DATABASE_BUSY", error: "the database is busy" };
+  // The fake clock goes in before the loader opens, so its flush timer is the clock's to move.
+  jest.useFakeTimers();
   const { client, path, target, thread } = gatheredAskReads({
     readSeveral: (reads) => {
       sent.push([...reads]);
@@ -298,10 +331,10 @@ test("an ask's retry after its first attempt failed reads again rather than take
     },
     sent,
   });
-  jest.useFakeTimers();
   try {
     const answer = client.fetchQuery({ ...target, retry: 1, retryDelay: 1_000 });
     await jump(0);
+    expect(sent).toHaveLength(1);
     expect(client.getQueryState(target.queryKey)?.fetchFailureCount).toBe(1);
     const threadAnswer = client.fetchQuery(thread);
     await jump(0);
