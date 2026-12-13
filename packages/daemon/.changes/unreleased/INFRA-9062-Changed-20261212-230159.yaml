@@ -23,6 +23,8 @@ body: |-
   At its start the daemon logs each held catch-up row it restores, with `row`, `issue` and
   `heldFrom`, before `legion daemon started`. A catch-up's `supervise: wake ran` line names its
   `row` too, so the log distinguishes inherited catch-ups from wakes the restart caused.
+  With the pacing off, an inherited catch-up released at startup is logged as unpaced, without
+  queue or wait fields.
 time: 2026-12-12T23:01:59Z
 custom:
   Issue: INFRA-9062

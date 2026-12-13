@@ -2689,9 +2689,9 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // openSupervision), the rate and the burst alone. The queue is the pacer's second, which every
 // catch-up waits in (catchUpPacing, dispatch://INFRA-5682 R2), and the turns are the ones its
 // let-out recorded on the notice (record.Notice.PacedTurns), which a re-held copy keeps. A
-// catch-up carries no message, so the line never says it came late for one. A test that builds
-// the runner by hand over a supervisor with no pace reads the pacing off, which is that line's
-// own reading of it.
+// catch-up carries no message, so the line never says it came late for one. With no pacer, a
+// catch-up left held by an earlier daemon is made due at once; its line is unpaced and names
+// no queue or wait, as a machine's wake that no pacing could hold does.
 //
 // A catch-up that waited in the queue names what a machine's paced launch names of its wait
 // (supervise.WakeWait): the due time its join was given, the wakes that
@@ -2701,14 +2701,19 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	architect, _ := claim.NewToken(r.project, row.Issue, claim.RoleArchitect)
 	pace := r.supervisor.deps.WakePace
+	paced := pace.Pacer != nil
 	var waitedFor time.Duration
-	if notice.PacedTurns > 0 {
-		waitedFor = notice.PacedAt.Sub(notice.PacedFrom)
+	var let wakepace.Let
+	var wait supervise.WakeWait
+	if paced {
+		if notice.PacedTurns > 0 {
+			waitedFor = notice.PacedAt.Sub(notice.PacedFrom)
+		}
+		let = wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns, Late: notice.PacedLate}
+		wait = supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()}
 	}
 	fields := append([]any{"claim", string(architect), "row", cmp.Or(notice.ResendOf, row.ID)},
-		supervise.WakeRanFields(supervise.WakeCatchUp, true, waitedFor,
-			wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns, Late: notice.PacedLate}, "", false, pace.Rate, pace.Burst,
-			supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()})...)
+		supervise.WakeRanFields(supervise.WakeCatchUp, paced, waitedFor, let, "", false, pace.Rate, pace.Burst, wait)...)
 	r.log.Info(supervise.WakeRanMessage, fields...)
 }
 

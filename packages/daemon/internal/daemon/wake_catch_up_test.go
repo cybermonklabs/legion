@@ -556,6 +556,36 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	}
 }
 
+func TestARestoredCatchUpWithNoPacerIsLoggedAsUnpaced(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
+	clock := &waveClock{now: wakeOrigin}
+	var logged bytes.Buffer
+	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
+		notices: &holderPublisher{}, supervisor: sup, project: "legion", now: clock.Now}
+	id := pacedCatchUp(t, pool, records, "LEGION-1", 1, clock.Now().Add(-time.Minute), record.CatchUpHeldAt)
+	pacing := &catchUpPacing{ctx: t.Context(), pool: pool, now: clock.Now, log: quietLogger()}
+	if err := pacing.restore(t.Context(), records, "LEGION"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatalf("run the restored catch-up with pacing off: %v", err)
+	}
+	lines := wakeLines(t, logged.String())
+	if len(lines) != 1 || lines[0]["row"] != float64(id) || lines[0]["paced"] != false || lines[0]["waited"] != false || lines[0]["rate"] != float64(0) {
+		t.Fatalf("the restored unpaced catch-up's wake lines are %v", lines)
+	}
+	for _, key := range []string{"queue", "turnsWaited", "letOutAt", "dueAtJoin", "waitedFor"} {
+		if _, present := lines[0][key]; present {
+			t.Errorf("an unpaced catch-up names %s: %v", key, lines[0])
+		}
+	}
+}
+
 // A catch-up the burst let straight out waited nothing, and its line says so. The engine writes
 // the row held, and the row joins the pacing in the hook of the fact's commit, some time later on
 // the same clock (workflow's claimReady, catchUpPacing.hold); the pacer lets it out at that join.
