@@ -34,13 +34,13 @@ import (
 // The base was then moved to main's commit 588af9ce, and main's statements of the present did not
 // move with it: each of the 32 sets' four statements and each statement of the related-item check
 // that main builds at 588af9ce is byte for byte the text it built at 497581c7, so the mainAt4975
-// texts are main's at 588af9ce as well and keep their names. By 588af9ce main had added a search at
-// a past time (#4639), whose two statements run at a cut in place of search's own:
-// searchAsOfQuery and searchAsOfMeaningQuery. They are frozen here too, at 588af9ce, with the
-// prefix mainAt588a (mainAt588aAsOfStatement), and this change keeps them as main wrote them. A
-// search at a past time now leaves the document and comment meaning arms out: its meaning
-// statement is held to main's less exactly those two arms
-// (mainAt588aAsOfMeaningWithoutDocumentAndCommentArms), and a search whose kinds are documents,
+// texts are main's at 588af9ce as well and keep their names. A search at a past time runs
+// statements of its own: searchAsOfQuery, searchAsOfMeaningQuery and searchAsOfMeaningScopedQuery.
+// They are frozen here at main's commit 5b6049e0, with the prefix mainAt5b60 (mainAt5b60AsOfText,
+// mainAt5b60AsOfStatement), after main made their document keyword arms leave out a document its
+// delete marked at the cut. A search at a past time now leaves the document and comment meaning
+// arms out: its meaning statements are held to main's less exactly those two arms
+// (mainAt5b60AsOfMeaningWithoutDocumentAndCommentArms), and a search whose kinds are documents,
 // comments or both runs the keyword statement, which is held to main's keyword statement.
 //
 // Every piece is written out, including the ones the package builds in Go: refs' visibility
@@ -48,15 +48,17 @@ import (
 // store.CanonicalUUID's and store.CastableUUID's casts, askBlockNodeSQL, searchWindowLimit's
 // `limit 1000`, searchFusedSQL's weights and searchQOpener's parameter numbers. Nothing here
 // calls the package's builders, since an oracle built from them would move with the change it
-// is the oracle of. A piece several statements share is one constant, written once, and each
-// statement is the concatenation of its pieces in the order the package's builders join them,
-// so every statement is still a constant whose every byte is in this file.
+// is the oracle of. A piece several statements share is one constant, written once. Each
+// statement of the present is the concatenation of its pieces in the order the package's builders
+// join them, and each statement at a cut is composed from its pieces for a set of kinds and a
+// project scope as main's builders compose it (mainAt5b60AsOfText), so every byte of every
+// statement is in this file.
 //
 // The one piece that is not main's text is the headline's columns (mainHeadlineColumns), since
 // the columns a hit carries grew and headlineOptions ($5) no longer holds the sentinels.
 //
 // These are not the main* oracles of document_search_oracle_test.go, which are the release
-// before document_search and keep their names; the mainAt4975 and mainAt588a prefixes say whose
+// before document_search and keep their names; the mainAt4975 and mainAt5b60 prefixes say whose
 // these are. They are frozen: they never follow an edit to the package's statements, since that
 // edit is what they exist to be compared with.
 //
@@ -66,9 +68,9 @@ import (
 // statements read over that corpus less the document and comment windows of the items its keyword
 // statement does not keep, whose meaning this build's statements of the present read from their own
 // windows alone (searchOwnWindowLegs).
-// TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds search's two statements at a cut
-// to main's at 588af9ce, less its document and comment meaning arms, over a corpus written through
-// the routes, so a cut has events to read.
+// TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds search's three statements at a cut
+// to main's at 5b6049e0, less their document and comment meaning arms, over a corpus written
+// through the routes, so a cut has events to read.
 
 // mainHeadlineColumns is main's headline and the text it is cut from, with main's sentinels,
 // U+E000 and U+E001, written into the options before headlineOptions ($5), which no longer holds
@@ -1219,92 +1221,145 @@ func mainAt4975RelatedMeaningExcluding(arms string) string {
 	return mainAt4975RelatedMeaningOpener + strings.ReplaceAll(arms, "$18", "$15") + tail
 }
 
-// The pieces of main's statements at a cut, as main built them at commit 588af9ce: searchAsOfQuery
-// and searchAsOfMeaningQuery, each for a search that ranks each post kind first (ranksFirst true,
-// searchParameters.ranksFirstAtACut) and for one that reads each post kind's matches whole, over
-// every kind. They are written out as the statements above are: every byte is in this file, refs'
-// visibility predicate opens with mainAt4975VisibilityHead, which main renders the same at
-// 588af9ce, and nothing here calls the package's builders. Each piece is one member of the WITH
-// list, or a part of kinds (its issue and document arms, its post arms, the meaning arms' union
-// and its visibility tail), named by the statements that share it: Keyword or Meaning for one of
-// the two statements, RanksFirst or ReadWhole for one reading of the posts, and neither for a piece
-// both share. Two values a statement takes are written as markers: the cut's literal as
-// mainAt588aCutMarker, and the acting credential's parameter, $15 in the keyword statement and $18
-// in the meaning one, as mainAt588aSeenMarker (mainAt588aAsOfStatement).
+// These literals are main's searchAsOfQuery, searchAsOfMeaningQuery and
+// searchAsOfMeaningScopedQuery at 5b6049e02aef45a6a51c4aaeb1081e69270e9868, rendered by main's
+// builders and written out here so that no builder of this package can move the answers this
+// file expects. They hold main's artifact_deletions tests in the document keyword arms, its
+// keyword relation over narrowed versions, its visibility and project access tests and both of
+// its meaning walks. Each marker stands for what main writes per statement: the cut, the acting
+// credential's parameter, the kinds a set leaves out of text_matched, and a meaning walk's
+// project scope.
 const (
-	mainAt588aAsOfOpenerKeyword = `
-with q as (select
-         case when $9 = '' then websearch_to_tsquery('english', $1)
-              when $10 = '' then websearch_to_tsquery('english', $9)
-              else websearch_to_tsquery('english', $9) && websearch_to_tsquery('english', $10)
-         end as tsq,
-         $4::text as term, $11::text[] as own_keys,
-         $12::text as status_filter, $13::text as author_filter, $14::timestamptz as updated_since),
+	mainAt5b60AsOfVisibilityAuthor = `coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ({seen}::jsonb -> 'author')->>'kind', 'id', case when ({seen}::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(({seen}::jsonb -> 'author')->>'id') else ({seen}::jsonb -> 'author')->>'id' end), false)`
+	mainAt5b60AsOfHiddenAuthor = `coalesce(case
+		when coalesce(item_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'owner') else item_node.made_by->>'owner' end)
+		when item_node.made_by->>'kind' = 'user' and coalesce(item_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'id', '') <> ''
+		     and (coalesce(item_node.made_by->>'kind', '') <> 'session' or item_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
+		when coalesce(item_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ({seen}::jsonb -> 'author')->>'kind', 'id', case when ({seen}::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(({seen}::jsonb -> 'author')->>'id') else ({seen}::jsonb -> 'author')->>'id' end), false)`
+	mainAt5b60AsOfOpenerKeyword = `
+with q as (select websearch_to_tsquery('english', $1) as tsq,
+         $4::text as term, $9::text[] as own_keys,
+         $10::text as status_filter, $11::text as author_filter, $12::timestamptz as updated_since,
+         $14::jsonb as viewer),
 `
-	mainAt588aAsOfTextVersions = `text_versions as not materialized (select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
-        v.spec_artifact_id, v.spec_version, v.search,
+	mainAt5b60AsOfOpenerMeaning = `
+with q as not materialized (select websearch_to_tsquery('english', $1) as tsq,
+         $4::text as term, $12::text[] as own_keys,
+         $13::text as status_filter, $14::text as author_filter, $15::timestamptz as updated_since,
+         $17::jsonb as viewer),
+`
+	mainAt5b60AsOfTextVersions = `text_versions as not materialized (select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
+        v.spec_artifact_id, v.spec_version,
+        case when v.kind = 'issue'
+                  and (select s.spec_vector from public.search_text_versions_spec s
+                        where s.id = v.id and s.event_seq = v.event_seq
+                          and s.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1)) = 'version'
+             then coalesce(ts_filter(v.search, '{a}') || setweight((select a.search from public.artifact_versions a
+                                            where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version), 'C'), v.search)
+             else v.search
+        end as search,
         case v.kind
           when 'comment' then (select c.deleted_at from public.comments c
                                 where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
           when 'message' then (select m.deleted_at from public.messages m
                                 where m.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
-        end as deleted_at
+        end as deleted_at,
+        v.search as match_search
    from public.search_text_versions v
   where v.started_at <= '{cut}'::timestamptz
     and not exists (select from public.search_text_versions l
                      where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
                        and l.started_at <= '{cut}'::timestamptz)),
 `
-	mainAt588aAsOfTextMatchedRanksFirst = `text_matched as materialized (select v.kind, v.id, v.project_key, ts_rank_cd(v.search, q.tsq, 32) as r from text_versions v, q where v.search @@ q.tsq),
+	mainAt5b60AsOfTextMatchedRanksFirst = `text_matched as materialized (
+  select v.kind, v.id, v.project_key, ts_rank_cd(v.search, q.tsq, 32) as r
+    from (select v.kind, v.id, v.project_key, v.search from text_versions v, q
+           where (select querytree(q.tsq) from q) <> 'T' and v.match_search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery{kinds}
+          offset 0) v, q
+   where v.search @@ q.tsq
+  union all
+  select v.kind, v.id, v.project_key, ts_rank_cd(v.search, q.tsq, 32) as r
+    from (select v.kind, v.id, v.project_key, v.search from text_versions v, q
+           where (select querytree(q.tsq) from q) = 'T'{kinds}
+          offset 0) v, q
+   where v.search @@ q.tsq
+),
 `
-	mainAt588aAsOfTextStandingRanksFirst = `text_standing as materialized (
+	mainAt5b60AsOfTextMatchedReadWhole = `text_matched as materialized (
+  select v.kind, v.id, ts_rank_cd(v.search, q.tsq, 32) as r
+    from (select v.kind, v.id, v.search from text_versions v, q
+           where (select querytree(q.tsq) from q) <> 'T' and v.match_search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery{kinds}
+          offset 0) v, q
+   where v.search @@ q.tsq
+  union all
+  select v.kind, v.id, ts_rank_cd(v.search, q.tsq, 32) as r
+    from (select v.kind, v.id, v.search from text_versions v, q
+           where (select querytree(q.tsq) from q) = 'T'{kinds}
+          offset 0) v, q
+   where v.search @@ q.tsq
+),
+`
+	mainAt5b60AsOfPostsRanksFirst = `text_standing as materialized (
   select v.kind, v.id, v.r
     from text_matched v
-   where v.kind = 'comment' and ($2 = '' or v.project_key = $2) and (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end) is not null
+   where v.kind = 'comment' and ($2 = '' or v.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null)
+     and (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end) is not null
      and not exists (select from public.comments d where d.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end) and d.deleted_at is not null)
   union all
   select v.kind, v.id, v.r
     from text_matched v
-   where v.kind = 'ask' and ($2 = '' or v.project_key = $2) and (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end) is not null
+   where v.kind = 'ask' and ($2 = '' or v.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null)
+     and (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end) is not null
   union all
   select v.kind, v.id, v.r
     from text_matched v
-   where v.kind = 'message' and ($2 = '' or v.project_key = $2) and (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end) is not null
+   where v.kind = 'message' and ($2 = '' or v.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null)
+     and (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end) is not null
      and not exists (select from public.messages d where d.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end) and d.deleted_at is not null)
 ),
-`
-	mainAt588aAsOfTextBoundsRanksFirst = `text_bounds as materialized (
+text_bounds as materialized (
   select 'comment' as kind, (
            select min(top.r) from (
              select s.r from (select w.id, w.r from text_standing w where w.kind = 'comment' order by w.r desc offset 0) s
-              where /* visibility predicate: comment */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ({seen}::jsonb)->>'kind', 'id', case when ({seen}::jsonb)->>'kind' = 'person' then user_threads_login(({seen}::jsonb)->>'id') else ({seen}::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = s.id), true)
+              where /* visibility predicate: comment */(coalesce((select visible_node.visibility <> 'author' or ` + mainAt5b60AsOfVisibilityAuthor + `
+		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = s.id), true) and true)
               order by s.r desc limit $7) top) as r
   union all
   select 'ask' as kind, (
            select min(top.r) from (
              select s.r from (select w.id, w.r from text_standing w where w.kind = 'ask' order by w.r desc offset 0) s
-              where /* visibility predicate: ask */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ({seen}::jsonb)->>'kind', 'id', case when ({seen}::jsonb)->>'kind' = 'person' then user_threads_login(({seen}::jsonb)->>'id') else ({seen}::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = s.id), true)
+              where /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or ` + mainAt5b60AsOfVisibilityAuthor + `
+		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = s.id), true) and true)
               order by s.r desc limit $7) top) as r
   union all
   select 'message' as kind, (
            select min(top.r) from (
              select s.r from (select w.id, w.r from text_standing w where w.kind = 'message' order by w.r desc offset 0) s
-              where /* visibility predicate: message */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ({seen}::jsonb)->>'kind', 'id', case when ({seen}::jsonb)->>'kind' = 'person' then user_threads_login(({seen}::jsonb)->>'id') else ({seen}::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = s.id), true)
+              where /* visibility predicate: message */(coalesce((select visible_node.visibility <> 'author' or ` + mainAt5b60AsOfVisibilityAuthor + `
+		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = s.id), true) and true)
               order by s.r desc limit $7) top) as r
 ),
-`
-	mainAt588aAsOfTextCandidatesRanksFirst = `text_candidates as materialized (
+text_candidates as materialized (
   select w.kind, w.id::uuid as id, w.r
     from text_standing w join text_bounds b on b.kind = w.kind and w.r >= b.r
 ),
-`
-	mainAt588aAsOfTextPostsRanksFirst = `text_posts as materialized (
+text_posts as materialized (
   select w.kind, c.id, c.issue_key, c.artifact_id, c.created_at, w.r
     from text_candidates w
     join public.comments c on c.id = w.id
@@ -1321,20 +1376,34 @@ with q as (select
    where w.kind = 'message'
 ),
 `
-	mainAt588aAsOfTextIssues = `text_issues as materialized (
+	mainAt5b60AsOfPostsReadWhole = `text_posts as materialized (
+  select 'comment' as kind, c.id, c.issue_key, c.artifact_id, c.author, c.created_at, v.r
+    from text_matched v join public.comments c on c.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end)
+   where v.kind = 'comment' and c.deleted_at is null
+  union all
+  select 'ask', k.id, k.issue_key, k.artifact_id, k.author, k.created_at, v.r
+    from text_matched v join public.asks k on k.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end)
+   where v.kind = 'ask'
+  union all
+  select 'message', m.id, m.issue_key, null::uuid, m.author, m.created_at, v.r
+    from text_matched v join public.messages m on m.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end)
+   where v.kind = 'message' and m.deleted_at is null
+),
+`
+	mainAt5b60AsOfTextIssues = `text_issues as materialized (
   select i.key, i.project_key, i.title, i.status, i.updated_at
     from issues i
    where i.key in (select p.issue_key from text_posts p)
 ),
 `
-	mainAt588aAsOfKindsHead = `kinds as (select * from (
+	mainAt5b60AsOfKeywordIssue = `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, v.r as r
     from text_matched v join issues i on i.key = v.id, q
-   where v.kind = 'issue' and not (i.key = any(q.own_keys)) and ($2 = '' or i.project_key = $2)
+   where v.kind = 'issue' and not (i.key = any(q.own_keys)) and ($2 = '' or i.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (i.project_key)), false), false) is not null)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or i.updated_at >= q.updated_since)
@@ -1344,11 +1413,11 @@ with q as (select
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          true, ts_rank_cd(v.search, q.tsq, 32)
     from q, unnest(q.own_keys) as named(key), issues i, text_versions v
-   where i.key = named.key and v.kind = 'issue' and v.id = i.key and ($2 = '' or i.project_key = $2)
+   where i.key = named.key and v.kind = 'issue' and v.id = i.key and ($2 = '' or i.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (i.project_key)), false), false) is not null)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
-     and (q.updated_since is null or i.updated_at >= q.updated_since)
-  union all
+     and (q.updated_since is null or i.updated_at >= q.updated_since)`
+	mainAt5b60AsOfKeywordDocument = `
   select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
@@ -1358,7 +1427,8 @@ with q as (select
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and v.search @@ q.tsq and ($2 = '' or p.key = $2) and v.created_at <= '{cut}'::timestamptz
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and v.search @@ q.tsq and ($2 = '' or p.key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (p.key)), false), false) is not null) and v.created_at <= '{cut}'::timestamptz
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or v.created_at >= q.updated_since)
@@ -1375,13 +1445,13 @@ with q as (select
                          order by n.number desc limit 1) v
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and d.created_at > '{cut}'::timestamptz and v.search @@ q.tsq and ($2 = '' or p.key = $2)
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and d.created_at > '{cut}'::timestamptz and v.search @@ q.tsq and ($2 = '' or p.key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (p.key)), false), false) is not null)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
-     and (q.updated_since is null or v.created_at >= q.updated_since)
-  union all
-`
-	mainAt588aAsOfPostArmsRanksFirst = `  select 'comment' as kind, 'keyword', c.issue_key, c.artifact_id, null::uuid, c.id::text, null::text,
+     and (q.updated_since is null or v.created_at >= q.updated_since)`
+	mainAt5b60AsOfKeywordCommentRanksFirst = `
+  select 'comment' as kind, 'keyword', c.issue_key, c.artifact_id, null::uuid, c.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, c.created_at),
@@ -1389,66 +1459,652 @@ with q as (select
     from text_posts c
     left join text_issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key
-   where c.kind = 'comment'
-  union all
+    left join projects p on p.key = a.project_key where c.kind = 'comment'`
+	mainAt5b60AsOfKeywordAskRanksFirst = `
   select 'ask' as kind, 'keyword', k.issue_key, null::uuid, null::uuid, k.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, coalesce(i.updated_at, k.created_at),
          false, k.r
     from text_posts k
-    left join text_issues i on i.key = k.issue_key
-   where k.kind = 'ask'
-  union all
+    left join text_issues i on i.key = k.issue_key where k.kind = 'ask'`
+	mainAt5b60AsOfKeywordMessageRanksFirst = `
   select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          false, m.r
-    from text_posts m join text_issues i on i.key = m.issue_key
-   where m.kind = 'message'
-  union all
-  select w.kind, 'keyword', null::text, null::uuid, null::uuid, w.id, null::text,
+    from text_posts m join text_issues i on i.key = m.issue_key where m.kind = 'message'`
+	mainAt5b60AsOfKeywordCommentReadWhole = `
+  select 'comment' as kind, 'keyword', c.issue_key, c.artifact_id, null::uuid, c.id::text, null::text,
+         null::text, null::text[],
+         i.title, i.status, p.key, a.slug, a.name,
+         coalesce(i.updated_at, c.created_at),
+         false, c.r
+    from text_posts c
+    left join text_issues i on i.key = c.issue_key
+    left join artifacts a on a.id = c.artifact_id
+    left join projects p on p.key = a.project_key, q
+   where c.kind = 'comment' and ($2 = '' or coalesce(i.project_key, p.key) = $2) and /* access test */ (nullif(/* project access: OwnedRowClause */ coalesce((case when (coalesce(i.project_key, p.key)) is not null then /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (coalesce(i.project_key, p.key))), false)
+		else /* project access: PartyClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false)
+		or ((('person:' || ((select q.viewer from q)::jsonb->>'person')) = any((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[])
+				or ('session:' || ((select q.viewer from q)::jsonb->>'session')) = any((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[])
+				or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and (not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) or coalesce(cardinality((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]), 0) > 0))
+				or (not coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and coalesce(cardinality((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]), 0) > 0 and not exists (
+					select 1 from unnest((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]) party
+					where party not like 'session:%'
+					offset 0)))
+			and not exists (
+				select 1 from unnest((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]) party
+				where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
+		or session_clause_visible((substr(party, 9)), (select q.viewer from q)::jsonb,
+			case when coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) then exists (
+				select 1 from session_projects_filled
+				offset 0)
+			else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
+		or session_content_visible((substr(party, 9)), (select q.viewer from q)::jsonb)), false))
+				offset 0))), false) end), false), false) is not null)
+     and (q.status_filter = '' or i.status = q.status_filter)
+     and (q.author_filter = '' or c.author->>'id' = q.author_filter)
+     and (case when q.updated_since is null or c.created_at >= q.updated_since then true
+               else coalesce((select x.edited_at from comments x where x.id = c.id), c.created_at) >= q.updated_since end)`
+	mainAt5b60AsOfKeywordAskReadWhole = `
+  select 'ask' as kind, 'keyword', k.issue_key, null::uuid, null::uuid, k.id::text, null::text,
+         null::text, null::text[],
+         i.title, i.status, null::text, null::text, null::text, coalesce(i.updated_at, k.created_at),
+         false, k.r
+    from text_posts k
+    left join text_issues i on i.key = k.issue_key, q
+   where k.kind = 'ask' and ($2 = '' or coalesce(i.project_key, (
+           select p.key from artifacts a join projects p on p.key = a.project_key
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))) = $2) and /* access test */ (nullif((case when (k.issue_key is not null or (
+           select p.key from artifacts a join projects p on p.key = a.project_key
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id))) is not null) then /* access test */ (nullif((case when (select /* project access: EveryProjectClause */ coalesce(not exists (select from public.projects every_project where not /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (every_project.key)), false)), false)) then true else /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (coalesce(i.project_key, (
+           select p.key from artifacts a join projects p on p.key = a.project_key
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))))), false), false) is not null) end), false) is not null) else /* project access: OwnedRowClause */ coalesce((case when (null::text) is not null then /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (null::text)), false)
+		else /* project access: PartyClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false)
+		or ((('person:' || ((select q.viewer from q)::jsonb->>'person')) = any((case when ((
+           select a.session_id from artifacts a
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))) is not null then array['session:' || ((
+           select a.session_id from artifacts a
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id))))] end)::text[])
+				or ('session:' || ((select q.viewer from q)::jsonb->>'session')) = any((case when ((
+           select a.session_id from artifacts a
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))) is not null then array['session:' || ((
+           select a.session_id from artifacts a
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id))))] end)::text[])
+				or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and (not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) or coalesce(cardinality((case when ((
+           select a.session_id from artifacts a
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))) is not null then array['session:' || ((
+           select a.session_id from artifacts a
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id))))] end)::text[]), 0) > 0))
+				or (not coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and coalesce(cardinality((case when ((
+           select a.session_id from artifacts a
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))) is not null then array['session:' || ((
+           select a.session_id from artifacts a
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id))))] end)::text[]), 0) > 0 and not exists (
+					select 1 from unnest((case when ((
+           select a.session_id from artifacts a
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))) is not null then array['session:' || ((
+           select a.session_id from artifacts a
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id))))] end)::text[]) party
+					where party not like 'session:%'
+					offset 0)))
+			and not exists (
+				select 1 from unnest((case when ((
+           select a.session_id from artifacts a
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))) is not null then array['session:' || ((
+           select a.session_id from artifacts a
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id))))] end)::text[]) party
+				where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
+		or session_clause_visible((substr(party, 9)), (select q.viewer from q)::jsonb,
+			case when coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) then exists (
+				select 1 from session_projects_filled
+				offset 0)
+			else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
+		or session_content_visible((substr(party, 9)), (select q.viewer from q)::jsonb)), false))
+				offset 0))), false) end), false) end), false) is not null)
+     and (q.status_filter = '' or i.status = q.status_filter)
+     and (q.author_filter = '' or k.author->>'id' = q.author_filter)
+     and (case when q.updated_since is null or k.created_at >= q.updated_since then true
+               else coalesce((select x.edited_at from asks x where x.id = k.id), k.created_at) >= q.updated_since end)`
+	mainAt5b60AsOfKeywordMessageReadWhole = `
+  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
+         null::text, null::text[],
+         i.title, i.status, null::text, null::text, null::text, i.updated_at,
+         false, m.r
+    from text_posts m join text_issues i on i.key = m.issue_key, q
+   where m.kind = 'message' and ($2 = '' or i.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (i.project_key)), false), false) is not null)
+     and (q.status_filter = '' or i.status = q.status_filter)
+     and (q.author_filter = '' or m.author->>'id' = q.author_filter)
+     and (case when q.updated_since is null or m.created_at >= q.updated_since then true
+               else coalesce((select x.edited_at from messages x where x.id = m.id), m.created_at) >= q.updated_since end)`
+	mainAt5b60AsOfBoundedTail = `  select w.kind, 'keyword', null::text, null::uuid, null::uuid, w.id, null::text,
          null::text, null::text[],
          null::text, null::text, null::text, null::text, null::text, null::timestamptz,
          false, w.r
     from text_standing w join text_bounds b on b.kind = w.kind
-   where w.r < b.r
+   where w.r < b.r`
+	mainAt5b60AsOfMeaningProjects = `meaning_projects as materialized (select p.key from projects p),
 `
-	mainAt588aAsOfTail = `) arms where /* visibility predicate: every kind */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ({seen}::jsonb)->>'kind', 'id', case when ({seen}::jsonb)->>'kind' = 'person' then user_threads_login(({seen}::jsonb)->>'id') else ({seen}::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = case arms.kind when 'document' then 'artifact' else arms.kind end and visible_node.id = case case arms.kind when 'document' then 'artifact' else arms.kind end when 'artifact' then (select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = arms.id::text) else arms.id::text end), true)
+	mainAt5b60AsOfKeywordColumns = `
+) keyword_arms(kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id, covers,
+                issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r)`
+	mainAt5b60AsOfMeaningIssue = `meaning_issue_candidates as (
+  select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
+         (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
+    from (
+      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
+        from (
+          select e.id as window_id, e.covers, e.id as item, e.distance,
+                 case when e.id not in (
+                   select item_node.id from graph_nodes item_node
+                    where item_node.kind = 'issue' and /* visibility predicate: issue */item_node.visibility <> 'project'
+                      and not /* visibility predicate: issue */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true)) then (select jsonb_build_object('title', i.title, 'status', i.status, 'updated_at', i.updated_at)
+                from (
+                  with issue_row as materialized (
+                    select i.key, i.title, i.status, i.updated_at, present_issue.title as present_title
+                      from public.issues present_issue
+                cross join lateral (select (present_issue.updated_at <= '{cut}'::timestamptz) as unchanged offset 0) i_unchanged
+                cross join lateral (
+                  select present_issue.key, present_issue.project_key, present_issue.title, present_issue.status, present_issue.created_by, present_issue.updated_at where i_unchanged.unchanged
+                  union all
+                  select x.key, x.project_key, x.title, x.status, x.created_by, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
+                ) i, q
+                     where present_issue.key = e.id and ($2 = '' or i.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (i.project_key)), false), false) is not null)
+     and (q.status_filter = '' or i.status = q.status_filter)
+     and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
+     and (q.updated_since is null or i.updated_at >= q.updated_since)
+                  )
+                  select * from issue_row
+                ) i
+                join lateral (
+                  select n.body, n.spec_artifact_id, n.spec_version from public.search_text_versions n
+                   where n.kind = 'issue' and n.id = i.key and n.started_at <= '{cut}'::timestamptz
+                   order by n.event_seq desc limit 1
+                ) v on v.body = i.present_title
+                left join public.artifacts present_spec on present_spec.issue_key = i.key and present_spec.is_primary
+               where v.spec_artifact_id is not distinct from present_spec.id
+                 and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)
+                   limit 1) end as kept
+            from (
+              select x.id, x.covers, x.embedding <=> $9::vector as distance
+                from embeddings x
+               where x.kind = 'issue' and x.embedding is not null and x.model = $11 and x.embedded_at <= '{cut}'::timestamptz{walk}
+               order by x.embedding <=> $9::vector
+              offset 0
+            ) e
+          offset 0
+        ) tested
+       where tested.kept is not null
+       limit $7
+    ) w
+),
+meaning_issue as (
+  select 'issue' as kind, 'meaning' as list, issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, id, null::text as block_id,
+         null::text as window_id, null::text[] as covers,
+         issue_title, issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, updated_at,
+         false as own, 1 - distance as r
+    from meaning_issue_candidates where 1 - distance >= $10
 ),
 `
-	mainAt588aAsOfRankedKeyword = `ranked as (
+	mainAt5b60AsOfMeaningDocument = `meaning_document_candidates as (
+  with meaning_document_walk as materialized (
+    select w.window_id, w.covers, w.item, w.distance, w.kept
+      from (
+      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
+        from (
+          select e.id as window_id, e.covers, (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end) as item, e.distance,
+                 case when (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end) not in (
+                   select hidden_document.id from public.artifacts hidden_document
+                     join graph_nodes item_node on item_node.id = hidden_document.ref_key
+                    where item_node.kind = 'artifact' and /* visibility predicate: artifact */item_node.visibility <> 'project'
+                      and not /* visibility predicate: artifact */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true)) then (select jsonb_build_object('issue_key', a.issue_key, 'owner_project', a.owner_project, 'owner_slug', a.slug, 'owner_name', a.name,
+                   'created_at', v.created_at)
+                from (
+                  with document_row as materialized (
+                    select a.id, a.issue_key, a.slug, a.name, p.key as owner_project
+                      from artifacts a
+                      left join artifact_deletions ad on ad.artifact_id = a.id
+                      join meaning_projects p on p.key = a.project_key, q
+                     where a.id = (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end) and a.kind = 'doc' and ad.deleted_at is null
+                       and a.ref_key not in (
+                   select item_node.id from graph_nodes item_node
+                    where item_node.kind = 'artifact' and /* visibility predicate: artifact */item_node.visibility <> 'project'
+                      and not /* visibility predicate: artifact */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true)) and ($2 = '' or p.key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (p.key)), false), false) is not null)
+     and (q.status_filter = '' or (select (case when (present_issue.updated_at <= '{cut}'::timestamptz) then present_issue.status
+                   else (select x.status from issues x where x.key = present_issue.key) end) from public.issues present_issue where present_issue.key = a.issue_key) = q.status_filter)
+     and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
+                  )
+                  select * from document_row
+                ) a
+                join lateral (select v.number, v.created_at from public.artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true, q
+               where v.created_at <= '{cut}'::timestamptz
+     and (q.updated_since is null or v.created_at >= q.updated_since)
+                   limit 1) end as kept
+            from (
+              select x.id, x.covers, x.embedding <=> $9::vector as distance
+                from embeddings x
+               where x.kind = 'document_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '{cut}'::timestamptz{walk}
+               order by x.embedding <=> $9::vector
+              offset 0
+            ) e
+          offset 0
+        ) tested
+       where tested.kept is not null
+       limit 1000
+    ) w
+  ),
+  meaning_document_issues as materialized (
+    select i.key, i.title, i.status, i.updated_at
+      from (
+        select present_issue.*
+          from (select distinct w.kept->>'issue_key' as key from meaning_document_walk w) keys
+          join public.issues present_issue on present_issue.key = keys.key
+        offset 0
+      ) present_issue
+                cross join lateral (select (present_issue.updated_at <= '{cut}'::timestamptz) as unchanged offset 0) i_unchanged
+                cross join lateral (
+                  select present_issue.key, present_issue.title, present_issue.status, present_issue.updated_at where i_unchanged.unchanged
+                  union all
+                  select x.key, x.title, x.status, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
+                ) i
+  )
+  select w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers,
+         w.kept->>'owner_project' as owner_project, w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name, i.title as issue_title, i.status as issue_status,
+         coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance
+    from meaning_document_walk w
+    left join meaning_document_issues i on i.key = w.kept->>'issue_key'
+),
+meaning_document as (
+  select distinct on (meaning_document_candidates.id) 'document' as kind, 'meaning' as list, issue_key, case when issue_key is null then id else null::uuid end, id, id::text, null::text,
+         window_id, covers,
+         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
+         false, 1 - distance as r
+    from meaning_document_candidates where 1 - distance >= $10
+   order by meaning_document_candidates.id, r desc, window_id
+),
+`
+	mainAt5b60AsOfMeaningComment = `meaning_comment_candidates as (
+  with meaning_comment_walk as materialized (
+    select w.window_id, w.covers, w.item, w.distance, w.kept
+      from (
+      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
+        from (
+          select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, e.distance,
+                 case when (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)::text not in (
+                   select item_node.id from graph_nodes item_node
+                    where item_node.kind = 'comment' and /* visibility predicate: comment */item_node.visibility <> 'project'
+                      and not /* visibility predicate: comment */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true)) then (select jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'owner_project', c.owner_project,
+                   'owner_slug', c.owner_slug, 'owner_name', c.owner_name, 'created_at', c.created_at)
+                from (
+                  with comment_row as materialized (
+                    select c.id, c.body, c.issue_key, c.artifact_id, c.anchor, c.created_at
+                      from public.comments c
+                      cross join lateral (select coalesce(bool_or(r.type in ('comment.created', 'comment.answered') and r.created_at <= '{cut}'::timestamptz), false) as created,
+                         coalesce(bool_and(r.created_at <= '{cut}'::timestamptz) and bool_or(r.type in ('comment.created', 'comment.answered')), false) as unchanged
+                    from (select e.id, e.type, e.created_at, e.payload, e.actor from public.events e
+			where e.payload->>'id' = c.id::text and e.type in ('comment.created', 'comment.answered', 'comment.edited', 'comment.deleted', 'comment.resolved', 'comment.reopened', 'comment.anchor_refreshed', 'suggestion.accepted', 'suggestion.rejected')
+			offset 0) r) s, q
+                     where c.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) and c.deleted_at is null and s.created
+     and (q.author_filter = '' or c.author->>'id' = q.author_filter)
+     and (case when q.updated_since is null or c.created_at >= q.updated_since then true
+               else coalesce((case when s.unchanged then c.edited_at else (select x.edited_at from comments x where x.id = c.id) end), c.created_at) >= q.updated_since end)
+                  ),
+                  comment_owner as materialized (
+                    select c.*,
+                           p.key as owner_project, a.slug as owner_slug, a.name as owner_name
+                      from comment_row c
+                      left join lateral (
+                        select present_issue.key, present_issue.project_key, present_issue.status, present_issue.updated_at
+                          from public.issues present_issue
+                         where present_issue.key = c.issue_key and ($2 <> '' or (select q.status_filter from q) <> '' or not (select /* project access: EveryProjectClause */ coalesce(not exists (select from public.projects every_project where not /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (every_project.key)), false)), false)))
+                        offset 0
+                      ) present_issue on true
+                      left join artifacts a on a.id = c.artifact_id
+                      left join meaning_projects p on p.key = a.project_key, q
+                     where true and ($2 = '' or coalesce(present_issue.project_key, p.key) = $2) and /* access test */ (nullif((case when (c.issue_key is not null or p.key is not null) then /* access test */ (nullif((case when (select /* project access: EveryProjectClause */ coalesce(not exists (select from public.projects every_project where not /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (every_project.key)), false)), false)) then true else /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (coalesce(present_issue.project_key, p.key))), false), false) is not null) end), false) is not null) else /* project access: OwnedRowClause */ coalesce((case when (null::text) is not null then /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (null::text)), false)
+		else /* project access: PartyClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false)
+		or ((('person:' || ((select q.viewer from q)::jsonb->>'person')) = any((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[])
+				or ('session:' || ((select q.viewer from q)::jsonb->>'session')) = any((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[])
+				or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and (not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) or coalesce(cardinality((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]), 0) > 0))
+				or (not coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and coalesce(cardinality((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]), 0) > 0 and not exists (
+					select 1 from unnest((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]) party
+					where party not like 'session:%'
+					offset 0)))
+			and not exists (
+				select 1 from unnest((case when (a.session_id) is not null then array['session:' || (a.session_id)] end)::text[]) party
+				where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
+		or session_clause_visible((substr(party, 9)), (select q.viewer from q)::jsonb,
+			case when coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) then exists (
+				select 1 from session_projects_filled
+				offset 0)
+			else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
+		or session_content_visible((substr(party, 9)), (select q.viewer from q)::jsonb)), false))
+				offset 0))), false) end), false) end), false) is not null)
+     and (q.status_filter = '' or (case when (present_issue.updated_at <= '{cut}'::timestamptz) then present_issue.status
+                   else (select x.status from issues x where x.key = present_issue.key) end) = q.status_filter)
+                  )
+                  select * from comment_owner
+                ) c
+                join lateral (
+                  select n.body, n.project_key from public.search_text_versions n
+                   where n.kind = 'comment' and n.id = c.id::text and n.started_at <= '{cut}'::timestamptz
+                   order by n.event_seq desc limit 1
+                ) v on v.body = c.body
+                   limit 1) end as kept
+            from (
+              select x.id, x.covers, x.embedding <=> $9::vector as distance
+                from embeddings x
+               where x.kind = 'comment_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '{cut}'::timestamptz{walk}
+               order by x.embedding <=> $9::vector
+              offset 0
+            ) e
+          offset 0
+        ) tested
+       where tested.kept is not null
+       limit 1000
+    ) w
+  ),
+  meaning_comment_issues as materialized (
+    select i.key, i.title, i.status, i.updated_at
+      from (
+        select present_issue.*
+          from (select distinct w.kept->>'issue_key' as key from meaning_comment_walk w) keys
+          join public.issues present_issue on present_issue.key = keys.key
+        offset 0
+      ) present_issue
+                cross join lateral (select (present_issue.updated_at <= '{cut}'::timestamptz) as unchanged offset 0) i_unchanged
+                cross join lateral (
+                  select present_issue.key, present_issue.title, present_issue.status, present_issue.updated_at where i_unchanged.unchanged
+                  union all
+                  select x.key, x.title, x.status, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
+                ) i
+  )
+  select w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
+         w.kept->'anchor' as anchor, w.item as id, w.window_id, w.covers, w.kept->>'owner_project' as owner_project,
+         w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name, i.title as issue_title, i.status as issue_status,
+         coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance
+    from meaning_comment_walk w
+    left join meaning_comment_issues i on i.key = w.kept->>'issue_key'
+),
+meaning_comment as (
+  select distinct on (meaning_comment_candidates.id) 'comment' as kind, 'meaning' as list, issue_key, artifact_id, coalesce(artifact_id, (anchor->>'artifact_id')::uuid), id::text, null::text,
+         window_id, covers,
+         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
+         false, 1 - distance as r
+    from meaning_comment_candidates where 1 - distance >= $10
+   order by meaning_comment_candidates.id, r desc, window_id
+),
+`
+	mainAt5b60AsOfMeaningAsk = `meaning_ask_candidates as (
+  with meaning_ask_walk as materialized (
+    select w.window_id, w.covers, w.item, w.distance, w.kept
+      from (
+      with item_tests as materialized (
+        select jsonb_object_agg(k.id::text, jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)) as kept
+                from public.asks k
+                join lateral (
+                  select n.body, n.project_key from public.search_text_versions n
+                   where n.kind = 'ask' and n.id = k.id::text and n.started_at <= '{cut}'::timestamptz
+                   order by n.event_seq desc limit 1
+                ) v
+                  on v.body = k.question || ' ' || ask_search_suffix(k.options, k.answer), q
+               where k.id::text not in (
+                   select item_node.id from graph_nodes item_node
+                    where item_node.kind = 'ask' and /* visibility predicate: ask */item_node.visibility <> 'project'
+                      and not /* visibility predicate: ask */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true)) and {ask project} and /* access test */ (nullif((case when (v.project_key is not null) then /* access test */ (nullif((case when (select /* project access: EveryProjectClause */ coalesce(not exists (select from public.projects every_project where not /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (every_project.key)), false)), false)) then true else /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null) end), false) is not null) else /* project access: OwnedRowClause */ coalesce((case when (null::text) is not null then /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (null::text)), false)
+		else /* project access: PartyClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false)
+		or ((('person:' || ((select q.viewer from q)::jsonb->>'person')) = any((case when ((select owned_document.session_id from public.artifacts owned_document
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))) is not null then array['session:' || ((select owned_document.session_id from public.artifacts owned_document
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id)))] end)::text[])
+				or ('session:' || ((select q.viewer from q)::jsonb->>'session')) = any((case when ((select owned_document.session_id from public.artifacts owned_document
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))) is not null then array['session:' || ((select owned_document.session_id from public.artifacts owned_document
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id)))] end)::text[])
+				or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and (not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) or coalesce(cardinality((case when ((select owned_document.session_id from public.artifacts owned_document
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))) is not null then array['session:' || ((select owned_document.session_id from public.artifacts owned_document
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id)))] end)::text[]), 0) > 0))
+				or (not coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and coalesce(cardinality((case when ((select owned_document.session_id from public.artifacts owned_document
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))) is not null then array['session:' || ((select owned_document.session_id from public.artifacts owned_document
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id)))] end)::text[]), 0) > 0 and not exists (
+					select 1 from unnest((case when ((select owned_document.session_id from public.artifacts owned_document
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))) is not null then array['session:' || ((select owned_document.session_id from public.artifacts owned_document
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id)))] end)::text[]) party
+					where party not like 'session:%'
+					offset 0)))
+			and not exists (
+				select 1 from unnest((case when ((select owned_document.session_id from public.artifacts owned_document
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))) is not null then array['session:' || ((select owned_document.session_id from public.artifacts owned_document
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id)))] end)::text[]) party
+				where party like 'session:%' and not (/* project access: SessionClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
+		or session_clause_visible((substr(party, 9)), (select q.viewer from q)::jsonb,
+			case when coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false) then exists (
+				select 1 from session_projects_filled
+				offset 0)
+			else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or (substr(party, 9)) = (select q.viewer from q)::jsonb->>'session'
+		or (coalesce(((select q.viewer from q)::jsonb->>'open')::boolean, false) and not coalesce(((select q.viewer from q)::jsonb->>'private')::boolean, false))
+		or session_content_visible((substr(party, 9)), (select q.viewer from q)::jsonb)), false))
+				offset 0))), false) end), false) end), false) is not null)
+     and (q.author_filter = '' or k.author->>'id' = q.author_filter)
+      )
+      select w.window_id, w.covers, w.item, w.distance, w.kept
+        from (
+      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
+        from (
+          select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, e.distance,
+                 case when true then (select entry.kept
+                  from (select (select t.kept from item_tests t) -> ((case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end))::text as kept offset 0) entry, q
+                 where case when entry.kept is null then false else (case when (entry.kept->>'issue_key') is null or $2 = '' then true
+                       when (exists (select 1 from events state_event
+                            where state_event.issue_key = (entry.kept->>'issue_key') and state_event.type in ('issue.created', 'issue.updated', 'issue.closed'))
+                    or exists (select 1 from public.issues present_issue
+                                where present_issue.key = (entry.kept->>'issue_key') and (present_issue.updated_at <= '{cut}'::timestamptz))) then {ask issue project}
+                       else (select (
+           select p.key from artifacts a join projects p on p.key = a.project_key
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id))) = $2 from public.asks k where k.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end))
+                  end)
+     and (q.status_filter = '' or (select (case when (present_issue.updated_at <= '{cut}'::timestamptz) then present_issue.status
+                   else (select x.status from issues x where x.key = present_issue.key) end) from public.issues present_issue where present_issue.key = (entry.kept->>'issue_key')) = q.status_filter)
+     and (case when q.updated_since is null or (entry.kept->>'created_at')::timestamptz >= q.updated_since then true
+               else coalesce((select x.edited_at from asks x where x.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)), (entry.kept->>'created_at')::timestamptz) >= q.updated_since end) end
+                   limit 1) end as kept
+            from (
+              select x.id, x.covers, x.embedding <=> $9::vector as distance
+                from embeddings x
+               where x.kind = 'ask_part' and x.embedding is not null and x.model = $11 and x.embedded_at <= '{cut}'::timestamptz{walk} and (case when split_part(split_part(x.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(x.id, '#', 1), '/', 2))::uuid end)::text not in (
+                   select item_node.id from graph_nodes item_node
+                    where item_node.kind = 'ask' and /* visibility predicate: ask */item_node.visibility <> 'project'
+                      and not /* visibility predicate: ask */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true))
+               order by x.embedding <=> $9::vector
+              offset 0
+            ) e
+          offset 0
+        ) tested
+       where tested.kept is not null
+       limit 1000
+    ) w
+    ) w
+  ),
+  meaning_ask_issues as materialized (
+    select i.key, i.title, i.status, i.updated_at
+      from (
+        select present_issue.*
+          from (select distinct w.kept->>'issue_key' as key from meaning_ask_walk w) keys
+          join public.issues present_issue on present_issue.key = keys.key
+        offset 0
+      ) present_issue
+                cross join lateral (select (present_issue.updated_at <= '{cut}'::timestamptz) as unchanged offset 0) i_unchanged
+                cross join lateral (
+                  select present_issue.key, present_issue.title, present_issue.status, present_issue.updated_at where i_unchanged.unchanged
+                  union all
+                  select x.key, x.title, x.status, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
+                ) i
+  )
+  select w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
+         null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
+         null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.title as issue_title, i.status as issue_status,
+         coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance
+    from meaning_ask_walk w
+    left join meaning_ask_issues i on i.key = w.kept->>'issue_key'
+),
+meaning_ask as (
+  select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
+         coalesce(artifact_id, block_artifact_id, (case when pg_input_is_valid(anchor->>'artifact_id', 'uuid') then (anchor->>'artifact_id')::uuid end)), id::text, block_id,
+         window_id, covers,
+         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
+         false, 1 - distance as r
+    from meaning_ask_candidates where 1 - distance >= $10
+   order by meaning_ask_candidates.id, r desc, window_id
+),
+`
+	mainAt5b60AsOfMeaningMessage = `meaning_message_candidates as (
+  with meaning_message_walk as materialized (
+    select w.window_id, w.covers, w.item, w.distance, w.kept
+      from (
+      with item_tests as materialized (
+        select jsonb_object_agg(m.id::text, jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)) as kept
+                from public.messages m
+                join lateral (
+                  select n.body, n.project_key from public.search_text_versions n
+                   where n.kind = 'message' and n.id = m.id::text and n.started_at <= '{cut}'::timestamptz
+                   order by n.event_seq desc limit 1
+                ) v on v.body = m.body, q
+               where m.deleted_at is null and m.created_at <= '{cut}'::timestamptz
+                 and m.id::text not in (
+                   select item_node.id from graph_nodes item_node
+                    where item_node.kind = 'message' and /* visibility predicate: message */item_node.visibility <> 'project'
+                      and not /* visibility predicate: message */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true)) and {message project} and /* access test */ (nullif((case when (select /* project access: EveryProjectClause */ coalesce(not exists (select from public.projects every_project where not /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (every_project.key)), false)), false)) then true else /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null) end), false) is not null)
+     and (q.author_filter = '' or m.author->>'id' = q.author_filter)
+      )
+      select w.window_id, w.covers, w.item, w.distance, w.kept
+        from (
+      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
+        from (
+          select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, e.distance,
+                 case when true then (select entry.kept
+                  from (select (select t.kept from item_tests t) -> ((case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end))::text as kept offset 0) entry, q
+                 where case when entry.kept is null then false else (exists (select 1 from events state_event
+                            where state_event.issue_key = (entry.kept->>'issue_key') and state_event.type in ('issue.created', 'issue.updated', 'issue.closed'))
+                    or exists (select 1 from public.issues present_issue
+                                where present_issue.key = (entry.kept->>'issue_key') and (present_issue.updated_at <= '{cut}'::timestamptz)))
+     and (q.status_filter = '' or (select (case when (present_issue.updated_at <= '{cut}'::timestamptz) then present_issue.status
+                   else (select x.status from issues x where x.key = present_issue.key) end) from public.issues present_issue where present_issue.key = (entry.kept->>'issue_key')) = q.status_filter)
+     and (case when q.updated_since is null or (entry.kept->>'created_at')::timestamptz >= q.updated_since then true
+               else coalesce((select x.edited_at from messages x where x.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)), (entry.kept->>'created_at')::timestamptz) >= q.updated_since end) end
+                   limit 1) end as kept
+            from (
+              select x.id, x.covers, x.embedding <=> $9::vector as distance
+                from embeddings x
+               where x.kind = 'message_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '{cut}'::timestamptz{walk} and (case when split_part(split_part(x.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(x.id, '#', 1), '/', 2))::uuid end)::text not in (
+                   select item_node.id from graph_nodes item_node
+                    where item_node.kind = 'message' and /* visibility predicate: message */item_node.visibility <> 'project'
+                      and not /* visibility predicate: message */((item_node.visibility <> 'author' or ` + mainAt5b60AsOfHiddenAuthor + `) and true))
+               order by x.embedding <=> $9::vector
+              offset 0
+            ) e
+          offset 0
+        ) tested
+       where tested.kept is not null
+       limit 1000
+    ) w
+    ) w
+  ),
+  meaning_message_issues as materialized (
+    select i.key, i.title, i.status, i.updated_at
+      from (
+        select present_issue.*
+          from (select distinct w.kept->>'issue_key' as key from meaning_message_walk w) keys
+          join public.issues present_issue on present_issue.key = keys.key
+        offset 0
+      ) present_issue
+                cross join lateral (select (present_issue.updated_at <= '{cut}'::timestamptz) as unchanged offset 0) i_unchanged
+                cross join lateral (
+                  select present_issue.key, present_issue.title, present_issue.status, present_issue.updated_at where i_unchanged.unchanged
+                  union all
+                  select x.key, x.title, x.status, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
+                ) i
+  )
+  select w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status,
+         coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance
+    from meaning_message_walk w
+    left join meaning_message_issues i on i.key = w.kept->>'issue_key'
+),
+meaning_message as (
+  select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
+         window_id, covers,
+         issue_title, issue_status, null::text, null::text, null::text, updated_at,
+         false, 1 - distance as r
+    from meaning_message_candidates where 1 - distance >= $10
+   order by meaning_message_candidates.id, r desc, window_id
+),
+`
+	mainAt5b60AsOfAskEveryProject = `($2 = '' or coalesce((select present_issue.project_key from public.issues present_issue where present_issue.key = k.issue_key), (
+           select p.key from artifacts a join projects p on p.key = a.project_key
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))) = $2
+                   or case when k.issue_key is not null then (select present_block.project_key from public.artifacts present_block where present_block.id = k.block_artifact_id) = $2 end)`
+	mainAt5b60AsOfAskOneProject = `($2 = '' or k.issue_key in (select present_issue.key from public.issues present_issue where present_issue.project_key = $2)
+                   or case when k.issue_key is null then (
+           select p.key from artifacts a join projects p on p.key = a.project_key
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id))) = $2 end)`
+	mainAt5b60AsOfAskIssueEveryProject = `(select present_issue.project_key from public.issues present_issue where present_issue.key = (entry.kept->>'issue_key')) = $2`
+	mainAt5b60AsOfMessageEveryProject  = `($2 = '' or (select present_issue.project_key from public.issues present_issue where present_issue.key = m.issue_key) = $2)`
+	mainAt5b60AsOfMessageOneProject    = `($2 = '' or m.issue_key in (select present_issue.key from public.issues present_issue where present_issue.project_key = $2))`
+	mainAt5b60AsOfKindsTail            = `
+) arms where /* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ({seen}::jsonb - 'author'::text), false) else ` + mainAt5b60AsOfVisibilityAuthor + ` end)
+		from graph_nodes visible_node where visible_node.kind = (case case arms.kind when 'document' then 'artifact' else arms.kind end when 'lens_block' then 'block' else case arms.kind when 'document' then 'artifact' else arms.kind end end) and visible_node.id = case case arms.kind when 'document' then 'artifact' else arms.kind end when 'artifact' then (select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = arms.id::text) else arms.id::text end), true))
+),
+`
+	mainAt5b60AsOfRankedKeyword = `ranked as (
   select *, row_number() over (partition by kind order by own desc, r desc, updated_at desc, id) as pos,
          count(*) over (partition by kind) as matches
     from kinds
 ),
 `
-	mainAt588aAsOfLegs = `legs as (
-  select * from ranked where pos <= $7
+	mainAt5b60AsOfRankedMeaning = `ranked as (
+  select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
+    from kinds
 ),
 `
-	mainAt588aAsOfFused = `fused as (
+	mainAt5b60AsOfLegsAndFused = `legs as (
+  select * from ranked where pos <= $7
+),
+fused as (
   select kind, id, bool_or(own) as own_lead,
          sum(case list when 'keyword' then 1 * r else 0.4 * r end) / ($8 + 1)
            + case when bool_or(own) then 1 else 0 end as score
     from legs group by kind, id
 ),
 `
-	mainAt588aAsOfTotalsKeyword = `totals as (
+	mainAt5b60AsOfTotalsKeyword = `totals as (
   select (select coalesce(sum(matches), 0) from (select max(matches) as matches from legs group by kind) each_kind) as total,
-         (select count(*) from fused) as reachable
+         (select count(*) from fused) as reachable,
+         false as capped
 ),
 `
-	mainAt588aAsOfRankedPageKeyword = `ranked_page as (
+	mainAt5b60AsOfTotalsMeaning = `legs_unique as (
+  select distinct on (kind, id) kind, issue_key, owner_artifact_id, artifact_id, id, block_id, covers,
+         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at
+    from legs
+   order by kind, id, (window_id is null), r desc
+),
+totals as (
+  select (select count(*) from (select distinct kind, id from kinds) u) as total,
+         (select count(*) from fused) as reachable,
+         false as capped
+),
+`
+	mainAt5b60AsOfPage = `ranked_page as (
   select l.*, f.score, f.own_lead
-    from legs l join fused f using (kind, id)
+    from {page legs} l join fused f using (kind, id)
    order by f.score desc, case when f.own_lead then l.id end, l.updated_at desc, l.id
    limit $3 offset $6
 ),
-`
-	mainAt588aAsOfPage = `page as (
+page as (
   select r.kind, r.issue_key,
          case r.kind when 'ask' then shown_ask.owner_artifact_id else r.owner_artifact_id end as owner_artifact_id,
          case r.kind when 'ask' then shown_ask.artifact_id when 'comment' then shown_comment.artifact_id else r.artifact_id end as artifact_id,
@@ -1481,14 +2137,37 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       ` + mainHeadlineColumns + `
+       ts_headline('english', src.text, q.tsq,
+         'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
+       src.text, sel.start_sel, sel.stop_sel, sel.is_free, t.capped
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
-  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut,
-  -- and every other kind's version in the keyword table, which its arm matched.
+  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
+  -- ask's text from the asks shadow, as the present reads it, and every other kind's version in
+  -- the keyword table, which its arm matched.
   left join lateral (
     select case r.kind
       when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
+      when 'ask' then (select k.question || ' ' || ask_search_suffix(k.options, case when k.node_kind is null then k.answer when (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answer_state' and t.to_kind = 'value'
+			order by t.kind, t.seq desc) f where f.asserted offset 0) = 'answered' then jsonb_build_object(
+			'user', (select f.to_id from (select distinct on (t.to_kind, t.to_id) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answered_by' and t.to_kind <> 'value'
+			order by t.to_kind, t.to_id, t.seq desc) f where f.asserted limit 1 offset 0),
+			'selected', coalesce(((select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'selected' and t.to_kind = 'value'
+			order by t.kind, t.seq desc) f where f.asserted offset 0))::jsonb, '[]'::jsonb),
+			'text', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answer' and t.to_kind = 'value'
+			order by t.kind, t.seq desc) f where f.asserted offset 0),
+			'at', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answered_at' and t.to_kind = 'value'
+			order by t.kind, t.seq desc) f where f.asserted offset 0)) end) from asks k where k.id = r.id::uuid)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
   ) txt on true
@@ -1501,6 +2180,16 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
              then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
              else left(txt.text, 4000) end) as text
   ) src on true
+  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
+  left join lateral (
+    select p.start_sel, p.stop_sel,
+           coalesce(strpos(src.text, p.start_sel) = 0 and strpos(src.text, p.stop_sel) = 0, false) as is_free
+      from (values (1, U&'\E000', U&'\E001'), (2, U&'\E002', U&'\E003'), (3, U&'\E004', U&'\E005'),
+                   (4, U&'\E006', U&'\E007'), (5, U&'\E008', U&'\E009'), (6, U&'\E00A', U&'\E00B'),
+                   (7, U&'\E00C', U&'\E00D'), (8, U&'\E00E', U&'\E00F')) as p(ord, start_sel, stop_sel)
+     order by is_free desc, p.ord
+     limit 1
+  ) sel on true
   -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
@@ -1525,454 +2214,142 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
                                  where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
       ) block
-     where /* visibility predicate: every kind */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ({seen}::jsonb)->>'kind', 'id', case when ({seen}::jsonb)->>'kind' = 'person' then user_threads_login(({seen}::jsonb)->>'id') else ({seen}::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = case r.kind when 'document' then 'block' else r.kind || '_block' end and visible_node.id = case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id), true)
+     where /* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ({seen}::jsonb - 'author'::text), false) else ` + mainAt5b60AsOfVisibilityAuthor + ` end)
+		from graph_nodes visible_node where visible_node.kind = (case case r.kind when 'document' then 'block' else r.kind || '_block' end when 'lens_block' then 'block' else case r.kind when 'document' then 'block' else r.kind || '_block' end end) and visible_node.id = case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id), true))
      order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
 `
-	mainAt588aAsOfTextMatchedReadWhole = `text_matched as materialized (select v.kind, v.id, ts_rank_cd(v.search, q.tsq, 32) as r from text_versions v, q where v.search @@ q.tsq),
-`
-	mainAt588aAsOfTextPostsReadWhole = `text_posts as materialized (
-  select 'comment' as kind, c.id, c.issue_key, c.artifact_id, c.author, c.created_at, v.r
-    from text_matched v join public.comments c on c.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end)
-   where v.kind = 'comment' and c.deleted_at is null
-  union all
-  select 'ask', k.id, k.issue_key, k.artifact_id, k.author, k.created_at, v.r
-    from text_matched v join public.asks k on k.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end)
-   where v.kind = 'ask'
-  union all
-  select 'message', m.id, m.issue_key, null::uuid, m.author, m.created_at, v.r
-    from text_matched v join public.messages m on m.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end)
-   where v.kind = 'message' and m.deleted_at is null
-),
-`
-	mainAt588aAsOfPostArmsReadWhole = `  select 'comment' as kind, 'keyword', c.issue_key, c.artifact_id, null::uuid, c.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, p.key, a.slug, a.name,
-         coalesce(i.updated_at, c.created_at),
-         false, c.r
-    from text_posts c
-    left join text_issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key, q
-   where c.kind = 'comment' and ($2 = '' or coalesce(i.project_key, p.key) = $2)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or c.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce((select x.edited_at from comments x where x.id = c.id), c.created_at) >= q.updated_since)
-  union all
-  select 'ask' as kind, 'keyword', k.issue_key, null::uuid, null::uuid, k.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, coalesce(i.updated_at, k.created_at),
-         false, k.r
-    from text_posts k
-    left join text_issues i on i.key = k.issue_key, q
-   where k.kind = 'ask' and ($2 = '' or coalesce(i.project_key, (
-           select p.key from artifacts a join projects p on p.key = a.project_key
-            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))) = $2)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or k.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce((select x.edited_at from asks x where x.id = k.id), k.created_at) >= q.updated_since)
-  union all
-  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, m.r
-    from text_posts m join text_issues i on i.key = m.issue_key, q
-   where m.kind = 'message' and ($2 = '' or i.project_key = $2)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or m.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce((select x.edited_at from messages x where x.id = m.id), m.created_at) >= q.updated_since)
-`
-	mainAt588aAsOfOpenerMeaning = `
-with q as (select
-         case when $12 = '' then websearch_to_tsquery('english', $1)
-              when $13 = '' then websearch_to_tsquery('english', $12)
-              else websearch_to_tsquery('english', $12) && websearch_to_tsquery('english', $13)
-         end as tsq,
-         $4::text as term, $14::text[] as own_keys,
-         $15::text as status_filter, $16::text as author_filter, $17::timestamptz as updated_since),
-`
-	mainAt588aAsOfMeaningIssueCandidates = `meaning_issue_candidates as (
-  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at, w.r
-    from (
-      select e.id as window_id, e.covers, e.id as item, 1 - e.distance as r
-        from (
-          select x.id, x.covers, x.embedding <=> $9::vector as distance
-            from embeddings x
-           where x.kind = 'issue' and x.embedding is not null and x.model = $11 and x.embedded_at <= '{cut}'::timestamptz
-           order by x.embedding <=> $9::vector
-          offset 0
-        ) e
-       where (select true
-                from issues i
-                join text_versions v on v.kind = 'issue' and v.id = i.key
-                join public.issues present_issue on present_issue.key = i.key
-                left join public.artifacts present_spec on present_spec.issue_key = present_issue.key and present_spec.is_primary, q
-               where i.key = e.id
-                 and v.body = present_issue.title and v.spec_artifact_id is not distinct from present_spec.id
-                 and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)
-                 and /* visibility predicate: issue */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ({seen}::jsonb)->>'kind', 'id', case when ({seen}::jsonb)->>'kind' = 'person' then user_threads_login(({seen}::jsonb)->>'id') else ({seen}::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'issue' and visible_node.id = i.key), true) and ($2 = '' or i.project_key = $2)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
-     and (q.updated_since is null or i.updated_at >= q.updated_since)
-               limit 1)
-       limit $7
-    ) w
-    join issues i on i.key = w.item
-),
-`
-	mainAt588aAsOfMeaningIssue = `meaning_issue as (
-  select 'issue' as kind, 'meaning' as list, issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, id, null::text as block_id,
-         null::text as window_id, null::text[] as covers,
-         issue_title, issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, updated_at,
-         false as own, r
-    from meaning_issue_candidates where r >= $10
-),
-`
-	mainAt588aAsOfMeaningDocumentCandidates = `meaning_document_candidates as (
-  select a.issue_key, a.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, v.created_at) as updated_at, w.r
-    from (
-      select e.id as window_id, e.covers, (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end) as item, 1 - e.distance as r
-        from (
-          select x.id, x.covers, x.embedding <=> $9::vector as distance
-            from embeddings x
-           where x.kind = 'document_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '{cut}'::timestamptz
-           order by x.embedding <=> $9::vector
-          offset 0
-        ) e
-       where (select true
-                from artifacts a
-                left join issues i on i.key = a.issue_key
-                join projects p on p.key = a.project_key
-                join lateral (select v.number, v.created_at from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true, q
-               where a.id = (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end) and a.kind = 'doc'
-                 and v.number = (select max(n.number) from public.artifact_versions n where n.artifact_id = a.id)
-                 and /* visibility predicate: artifact */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ({seen}::jsonb)->>'kind', 'id', case when ({seen}::jsonb)->>'kind' = 'person' then user_threads_login(({seen}::jsonb)->>'id') else ({seen}::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'artifact' and visible_node.id = a.ref_key), true) and ($2 = '' or p.key = $2)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
-     and (q.updated_since is null or v.created_at >= q.updated_since)
-               limit 1)
-       limit 1000
-    ) w
-    join artifacts a on a.id = w.item
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key
-    join lateral (select v.created_at from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true
-),
-`
-	mainAt588aAsOfMeaningDocument = `meaning_document as (
-  select distinct on (meaning_document_candidates.id) 'document' as kind, 'meaning' as list, issue_key, case when issue_key is null then id else null::uuid end, id, id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_document_candidates where r >= $10
-   order by meaning_document_candidates.id, r desc, window_id
-),
-`
-	mainAt588aAsOfMeaningCommentCandidates = `meaning_comment_candidates as (
-  select c.issue_key, c.artifact_id, c.anchor, c.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, c.created_at) as updated_at, w.r
-    from (
-      select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, 1 - e.distance as r
-        from (
-          select x.id, x.covers, x.embedding <=> $9::vector as distance
-            from embeddings x
-           where x.kind = 'comment_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '{cut}'::timestamptz
-           order by x.embedding <=> $9::vector
-          offset 0
-        ) e
-       where (select true
-                from comments c
-                join text_versions v on v.kind = 'comment' and v.id = c.id::text
-                join public.comments present_comment on present_comment.id = c.id
-                left join issues i on i.key = c.issue_key
-                left join artifacts a on a.id = c.artifact_id
-                left join projects p on p.key = a.project_key, q
-               where c.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-                 and v.deleted_at is null and v.body = present_comment.body
-                 and /* visibility predicate: comment */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ({seen}::jsonb)->>'kind', 'id', case when ({seen}::jsonb)->>'kind' = 'person' then user_threads_login(({seen}::jsonb)->>'id') else ({seen}::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = c.id::text), true) and ($2 = '' or coalesce(i.project_key, p.key) = $2)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or c.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(c.edited_at, c.created_at) >= q.updated_since)
-               limit 1)
-       limit 1000
-    ) w
-    join comments c on c.id = w.item
-    left join issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key
-),
-`
-	mainAt588aAsOfMeaningComment = `meaning_comment as (
-  select distinct on (meaning_comment_candidates.id) 'comment' as kind, 'meaning' as list, issue_key, artifact_id, coalesce(artifact_id, (anchor->>'artifact_id')::uuid), id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_comment_candidates where r >= $10
-   order by meaning_comment_candidates.id, r desc, window_id
-),
-`
-	mainAt588aAsOfMeaningAskCandidates = `meaning_ask_candidates as (
-  select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end as block_id, w.window_id, w.covers,
-         i.title as issue_title, i.status as issue_status,
-         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at, w.r
-    from (
-      select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, 1 - e.distance as r
-        from (
-          select x.id, x.covers, x.embedding <=> $9::vector as distance
-            from embeddings x
-           where x.kind = 'ask_part' and x.embedding is not null and x.model = $11 and x.embedded_at <= '{cut}'::timestamptz
-           order by x.embedding <=> $9::vector
-          offset 0
-        ) e
-       where (select true
-                from asks k
-                join text_versions v on v.kind = 'ask' and v.id = k.id::text
-                join public.asks present_ask on present_ask.id = k.id
-                left join issues i on i.key = k.issue_key
-                left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-                left join projects p on p.key = a.project_key, q
-               where k.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-                 and v.body = present_ask.question || ' ' || ask_search_suffix(present_ask.options, present_ask.answer)
-                 and /* visibility predicate: ask */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ({seen}::jsonb)->>'kind', 'id', case when ({seen}::jsonb)->>'kind' = 'person' then user_threads_login(({seen}::jsonb)->>'id') else ({seen}::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = k.id::text), true) and ($2 = '' or coalesce(i.project_key, p.key) = $2)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or k.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(k.edited_at, k.created_at) >= q.updated_since)
-               limit 1)
-       limit 1000
-    ) w
-    join asks k on k.id = w.item
-    left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-    left join projects p on p.key = a.project_key
-),
-`
-	mainAt588aAsOfMeaningAsk = `meaning_ask as (
-  select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
-         coalesce(artifact_id, block_artifact_id, (case when pg_input_is_valid(anchor->>'artifact_id', 'uuid') then (anchor->>'artifact_id')::uuid end)), id::text, block_id,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_ask_candidates where r >= $10
-   order by meaning_ask_candidates.id, r desc, window_id
-),
-`
-	mainAt588aAsOfMeaningMessageCandidates = `meaning_message_candidates as (
-  select m.issue_key, m.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, i.updated_at, w.r
-    from (
-      select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, 1 - e.distance as r
-        from (
-          select x.id, x.covers, x.embedding <=> $9::vector as distance
-            from embeddings x
-           where x.kind = 'message_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '{cut}'::timestamptz
-           order by x.embedding <=> $9::vector
-          offset 0
-        ) e
-       where (select true
-                from messages m
-                join text_versions v on v.kind = 'message' and v.id = m.id::text
-                join public.messages present_message on present_message.id = m.id
-                join issues i on i.key = m.issue_key, q
-               where m.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-                 and v.deleted_at is null and v.body = present_message.body
-                 and /* visibility predicate: message */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ({seen}::jsonb)->>'kind', 'id', case when ({seen}::jsonb)->>'kind' = 'person' then user_threads_login(({seen}::jsonb)->>'id') else ({seen}::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = m.id::text), true) and ($2 = '' or i.project_key = $2)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or m.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)
-               limit 1)
-       limit 1000
-    ) w
-    join messages m on m.id = w.item
-    join issues i on i.key = m.issue_key
-),
-`
-	mainAt588aAsOfMeaningMessage = `meaning_message as (
-  select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, null::text, null::text, null::text, updated_at,
-         false, r
-    from meaning_message_candidates where r >= $10
-   order by meaning_message_candidates.id, r desc, window_id
-),
-`
-	mainAt588aAsOfMeaningUnion = `  union all select * from meaning_issue
-  union all select * from meaning_document
-  union all select * from meaning_comment
-  union all select * from meaning_ask
-  union all select * from meaning_message
-`
-	mainAt588aAsOfRankedMeaning = `ranked as (
-  select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
-    from kinds
-),
-`
-	mainAt588aAsOfLegsUniqueMeaning = `legs_unique as (
-  select distinct on (kind, id) kind, issue_key, owner_artifact_id, artifact_id, id, block_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at
-    from legs
-   order by kind, id, (window_id is null), r desc
-),
-`
-	mainAt588aAsOfTotalsMeaning = `totals as (
-  select (select count(*) from (select distinct kind, id from kinds) u) as total,
-         (select count(*) from fused) as reachable
-),
-`
-	mainAt588aAsOfRankedPageMeaning = `ranked_page as (
-  select l.*, f.score, f.own_lead
-    from legs_unique l join fused f using (kind, id)
-   order by f.score desc, case when f.own_lead then l.id end, l.updated_at desc, l.id
-   limit $3 offset $6
-),
-`
 )
 
-// mainAt588aAsOfKeywordRanksFirst, mainAt588aAsOfKeywordReadWhole, mainAt588aAsOfMeaningRanksFirst
-// and mainAt588aAsOfMeaningReadWhole are main's searchAsOfQuery and searchAsOfMeaningQuery at
-// 588af9ce for a search that ranks each post kind first and for one that reads them whole, over
-// every kind, each the concatenation of its pieces in the order main's builders join them, with
-// the cut and the acting credential's parameter still written as markers.
 const (
-	mainAt588aAsOfKeywordRanksFirst = mainAt588aAsOfOpenerKeyword +
-		mainAt588aAsOfTextVersions +
-		mainAt588aAsOfTextMatchedRanksFirst +
-		mainAt588aAsOfTextStandingRanksFirst +
-		mainAt588aAsOfTextBoundsRanksFirst +
-		mainAt588aAsOfTextCandidatesRanksFirst +
-		mainAt588aAsOfTextPostsRanksFirst +
-		mainAt588aAsOfTextIssues +
-		mainAt588aAsOfKindsHead +
-		mainAt588aAsOfPostArmsRanksFirst +
-		mainAt588aAsOfTail +
-		mainAt588aAsOfRankedKeyword +
-		mainAt588aAsOfLegs +
-		mainAt588aAsOfFused +
-		mainAt588aAsOfTotalsKeyword +
-		mainAt588aAsOfRankedPageKeyword +
-		mainAt588aAsOfPage
-	mainAt588aAsOfKeywordReadWhole = mainAt588aAsOfOpenerKeyword +
-		mainAt588aAsOfTextVersions +
-		mainAt588aAsOfTextMatchedReadWhole +
-		mainAt588aAsOfTextPostsReadWhole +
-		mainAt588aAsOfTextIssues +
-		mainAt588aAsOfKindsHead +
-		mainAt588aAsOfPostArmsReadWhole +
-		mainAt588aAsOfTail +
-		mainAt588aAsOfRankedKeyword +
-		mainAt588aAsOfLegs +
-		mainAt588aAsOfFused +
-		mainAt588aAsOfTotalsKeyword +
-		mainAt588aAsOfRankedPageKeyword +
-		mainAt588aAsOfPage
-	mainAt588aAsOfMeaningRanksFirst = mainAt588aAsOfOpenerMeaning +
-		mainAt588aAsOfTextVersions +
-		mainAt588aAsOfTextMatchedRanksFirst +
-		mainAt588aAsOfTextStandingRanksFirst +
-		mainAt588aAsOfTextBoundsRanksFirst +
-		mainAt588aAsOfTextCandidatesRanksFirst +
-		mainAt588aAsOfTextPostsRanksFirst +
-		mainAt588aAsOfTextIssues +
-		mainAt588aAsOfMeaningIssueCandidates +
-		mainAt588aAsOfMeaningIssue +
-		mainAt588aAsOfMeaningDocumentCandidates +
-		mainAt588aAsOfMeaningDocument +
-		mainAt588aAsOfMeaningCommentCandidates +
-		mainAt588aAsOfMeaningComment +
-		mainAt588aAsOfMeaningAskCandidates +
-		mainAt588aAsOfMeaningAsk +
-		mainAt588aAsOfMeaningMessageCandidates +
-		mainAt588aAsOfMeaningMessage +
-		mainAt588aAsOfKindsHead +
-		mainAt588aAsOfPostArmsRanksFirst +
-		mainAt588aAsOfMeaningUnion +
-		mainAt588aAsOfTail +
-		mainAt588aAsOfRankedMeaning +
-		mainAt588aAsOfLegs +
-		mainAt588aAsOfFused +
-		mainAt588aAsOfLegsUniqueMeaning +
-		mainAt588aAsOfTotalsMeaning +
-		mainAt588aAsOfRankedPageMeaning +
-		mainAt588aAsOfPage
-	mainAt588aAsOfMeaningReadWhole = mainAt588aAsOfOpenerMeaning +
-		mainAt588aAsOfTextVersions +
-		mainAt588aAsOfTextMatchedReadWhole +
-		mainAt588aAsOfTextPostsReadWhole +
-		mainAt588aAsOfTextIssues +
-		mainAt588aAsOfMeaningIssueCandidates +
-		mainAt588aAsOfMeaningIssue +
-		mainAt588aAsOfMeaningDocumentCandidates +
-		mainAt588aAsOfMeaningDocument +
-		mainAt588aAsOfMeaningCommentCandidates +
-		mainAt588aAsOfMeaningComment +
-		mainAt588aAsOfMeaningAskCandidates +
-		mainAt588aAsOfMeaningAsk +
-		mainAt588aAsOfMeaningMessageCandidates +
-		mainAt588aAsOfMeaningMessage +
-		mainAt588aAsOfKindsHead +
-		mainAt588aAsOfPostArmsReadWhole +
-		mainAt588aAsOfMeaningUnion +
-		mainAt588aAsOfTail +
-		mainAt588aAsOfRankedMeaning +
-		mainAt588aAsOfLegs +
-		mainAt588aAsOfFused +
-		mainAt588aAsOfLegsUniqueMeaning +
-		mainAt588aAsOfTotalsMeaning +
-		mainAt588aAsOfRankedPageMeaning +
-		mainAt588aAsOfPage
+	mainAt5b60CutMarker     = "'{cut}'"
+	mainAt5b60SeenMarker    = "{seen}"
+	mainAt5b60AsOfEveryKind = 1<<len(mainAt4975KindNames) - 1
+	mainAt5b60AsOfPostKinds = 1<<2 | 1<<3 | 1<<4
 )
 
-// mainAt588aCutMarker and mainAt588aSeenMarker are where the frozen statements at a cut write the
-// two values a statement takes (mainAt588aAsOfStatement): the cut, as the quoted time of its
-// timestamptz literal, and the parameter the acting credential is bound at.
-const (
-	mainAt588aCutMarker  = "'{cut}'"
-	mainAt588aSeenMarker = "{seen}"
-)
-
-// mainAt588aAsOfStatement is main's text at 588af9ce of one of its statements at a cut: base, one
-// of the four mainAt588aAsOf statements, with the cut written at each mainAt588aCutMarker as main
-// writes a cut's literal (its time in UTC to the microsecond, with six fractional digits), the
-// acting credential's parameter at each mainAt588aSeenMarker ($18 for a meaning statement, $15
-// for a keyword one, searchQuery's and searchQueryMeaning's own numbers at 588af9ce), and the
-// kinds the set leaves out where main writes them at the present too (mainAt4975Statement).
-func mainAt588aAsOfStatement(base string, meaning bool, cut time.Time, set uint8) string {
-	if !strings.Contains(base, mainAt588aCutMarker) || !strings.Contains(base, mainAt588aSeenMarker) {
-		panic("mainAt588aAsOfStatement: the statement holds no cut or no credential to write")
+func mainAt5b60AsOfScope(arm string, scoped bool) string {
+	walk, ask, askIssue, message := "", mainAt5b60AsOfAskEveryProject, mainAt5b60AsOfAskIssueEveryProject, mainAt5b60AsOfMessageEveryProject
+	if scoped {
+		walk, ask, askIssue, message = " and x.project_key = $2", mainAt5b60AsOfAskOneProject, "true", mainAt5b60AsOfMessageOneProject
 	}
-	seen := "$15"
-	if meaning {
-		seen = "$18"
-	}
-	written := strings.ReplaceAll(base, mainAt588aCutMarker, "'"+cut.UTC().Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z07:00")+"'")
-	return mainAt4975Statement(strings.ReplaceAll(written, mainAt588aSeenMarker, seen), set)
+	return strings.NewReplacer("{walk}", walk, "{ask project}", ask, "{ask issue project}", askIssue, "{message project}", message).Replace(arm)
 }
 
-// Excluding document/comment kinds at the outer union would also remove their keyword hits.
-// Removing only these frozen meaning CTEs and union members preserves those hits and keeps the
-// approved historical oracle independent of the production builders.
-func mainAt588aAsOfMeaningWithoutDocumentAndCommentArms(base string) string {
-	for _, arms := range []string{
-		mainAt588aAsOfMeaningDocumentCandidates + mainAt588aAsOfMeaningDocument + mainAt588aAsOfMeaningCommentCandidates + mainAt588aAsOfMeaningComment,
-		"  union all select * from meaning_document\n  union all select * from meaning_comment\n",
-	} {
-		if count := strings.Count(base, arms); count != 1 {
-			panic(fmt.Sprintf("mainAt588aAsOfMeaningWithoutDocumentAndCommentArms: the statement holds the document and comment arms' %q %d times; want once", arms[:min(len(arms), 40)], count))
+func mainAt5b60AsOfKeywordLegs(ranksFirst bool, set uint8) string {
+	arms := [...]string{mainAt5b60AsOfKeywordIssue, mainAt5b60AsOfKeywordDocument,
+		mainAt5b60AsOfKeywordCommentReadWhole, mainAt5b60AsOfKeywordAskReadWhole, mainAt5b60AsOfKeywordMessageReadWhole}
+	if ranksFirst {
+		arms[2], arms[3], arms[4] = mainAt5b60AsOfKeywordCommentRanksFirst, mainAt5b60AsOfKeywordAskRanksFirst, mainAt5b60AsOfKeywordMessageRanksFirst
+	}
+	var selected []string
+	for bit, arm := range arms {
+		if set&(1<<bit) == 0 {
+			selected = append(selected, arm)
 		}
-		base = strings.Replace(base, arms, "", 1)
+	}
+	text := strings.Join(selected, "\n  union all")
+	if set&1 != 0 {
+		text = "select * from (" + text + mainAt5b60AsOfKeywordColumns
+	}
+	if ranksFirst && set&mainAt5b60AsOfPostKinds != mainAt5b60AsOfPostKinds {
+		text = "select * from (" + text + ") kept\n  union all\n" + mainAt5b60AsOfBoundedTail
+	}
+	return text
+}
+
+// mainAt5b60AsOfText is main's text of one statement at a cut for the kinds set leaves out, with
+// the cut and the credential still markers. Main builds a set's statement from the arms the set
+// ranks and narrows text_matched by kind, so the set is composed here rather than filtered after
+// the union: an outer filter would still run the arms the set leaves out and would not give
+// main's bounded keyword tail.
+func mainAt5b60AsOfText(meaning, ranksFirst, scoped bool, set uint8) string {
+	if set > mainAt5b60AsOfEveryKind {
+		panic(fmt.Sprintf("mainAt5b60AsOfText: set %d has a bit past the five kinds", set))
+	}
+	var left []string
+	for bit, kind := range mainAt4975KindNames {
+		if set&(1<<bit) != 0 {
+			left = append(left, "'"+kind+"'")
+		}
+	}
+	only := ""
+	if len(left) > 0 {
+		only = " and not (v.kind in (" + strings.Join(left, ", ") + "))"
+	}
+	matched, posts := mainAt5b60AsOfTextMatchedReadWhole, mainAt5b60AsOfPostsReadWhole
+	if ranksFirst {
+		matched, posts = mainAt5b60AsOfTextMatchedRanksFirst, mainAt5b60AsOfPostsRanksFirst
+	}
+	versions := mainAt5b60AsOfTextVersions + strings.ReplaceAll(matched, "{kinds}", only) + posts + mainAt5b60AsOfTextIssues
+	candidates := set
+	if candidates == mainAt5b60AsOfEveryKind {
+		candidates = 0
+	}
+	keyword := mainAt5b60AsOfKeywordLegs(ranksFirst, candidates)
+	if !meaning {
+		return mainAt5b60AsOfOpenerKeyword + versions + "kinds as (select * from (" + keyword + mainAt5b60AsOfKindsTail +
+			mainAt5b60AsOfRankedKeyword + mainAt5b60AsOfLegsAndFused + mainAt5b60AsOfTotalsKeyword +
+			strings.Replace(mainAt5b60AsOfPage, "{page legs}", "legs", 1)
+	}
+	arms := [...]string{mainAt5b60AsOfMeaningIssue, mainAt5b60AsOfMeaningDocument, mainAt5b60AsOfMeaningComment, mainAt5b60AsOfMeaningAsk, mainAt5b60AsOfMeaningMessage}
+	var body, union strings.Builder
+	for bit, arm := range arms {
+		if candidates&(1<<bit) == 0 {
+			body.WriteString(mainAt5b60AsOfScope(arm, scoped))
+			union.WriteString("\n  union all select * from meaning_" + mainAt4975KindNames[bit])
+		}
+	}
+	return mainAt5b60AsOfOpenerMeaning + versions + mainAt5b60AsOfMeaningProjects + body.String() +
+		"kinds as (select * from (" + keyword + union.String() + mainAt5b60AsOfKindsTail +
+		mainAt5b60AsOfRankedMeaning + mainAt5b60AsOfLegsAndFused + mainAt5b60AsOfTotalsMeaning +
+		strings.Replace(mainAt5b60AsOfPage, "{page legs}", "legs_unique", 1)
+}
+
+// mainAt5b60AsOfStatement is base, a text of mainAt5b60AsOfText, as main writes it for cut and
+// set: the cut in UTC to the microsecond, the credential at $13 in the keyword statement and at
+// $16 in a meaning one, and the kinds set leaves out between mainAt4975KindsFilter and the
+// visibility predicate, where main's searchKindsCTE writes them at 5b6049e0 as at 497581c7.
+func mainAt5b60AsOfStatement(base string, meaning bool, cut time.Time, set uint8) string {
+	if !strings.Contains(base, mainAt5b60CutMarker) || !strings.Contains(base, mainAt5b60SeenMarker) {
+		panic("mainAt5b60AsOfStatement: the statement holds no cut or no credential to write")
+	}
+	seen := "$13"
+	if meaning {
+		seen = "$16"
+	}
+	written := strings.ReplaceAll(base, mainAt5b60CutMarker, "'"+cut.UTC().Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z07:00")+"'")
+	return mainAt4975Statement(strings.ReplaceAll(written, mainAt5b60SeenMarker, seen), set)
+}
+
+// Leaving a kind out of the outer union would also leave out its keyword hits, so only the two
+// frozen meaning CTEs and their union entries are removed, before ranking and fusion. Each must
+// be present exactly where main's text for set ranks its kind.
+func mainAt5b60AsOfMeaningWithoutDocumentAndCommentArms(base string, scoped bool, set uint8) string {
+	candidates := set
+	if candidates == mainAt5b60AsOfEveryKind {
+		candidates = 0
+	}
+	for _, removed := range []struct {
+		mask uint8
+		kind string
+		arm  string
+	}{
+		{1 << 1, "document", mainAt5b60AsOfMeaningDocument},
+		{1 << 2, "comment", mainAt5b60AsOfMeaningComment},
+	} {
+		want := 1
+		if candidates&removed.mask != 0 {
+			want = 0
+		}
+		for _, text := range []string{mainAt5b60AsOfScope(removed.arm, scoped), "\n  union all select * from meaning_" + removed.kind} {
+			if count := strings.Count(base, text); count != want {
+				panic(fmt.Sprintf("mainAt5b60AsOfMeaningWithoutDocumentAndCommentArms: the %s arm's %q occurs %d times; want %d", removed.kind, text[:min(len(text), 40)], count, want))
+			}
+			base = strings.Replace(base, text, "", want)
+		}
 	}
 	return base
 }
@@ -2481,42 +2858,44 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 // three statements at a cut, searchAsOfQuery, searchAsOfMeaningQuery and
 // searchAsOfMeaningScopedQuery, built for a search that ranks each post kind first and for one
 // that reads them whole, answers the rows, the order, the total and the reachable of main's
-// statement at 588af9ce (mainAt588aAsOfStatement), for each set of kinds a filter row names, over
-// the same arguments, at the same cut and under the settings the route runs them under
-// (searchScanSettings over searchKeywordScan or searchMeaningScan), the 15-second bound among them,
-// each sent in an Exec of its own as beginSearchScan sends them at a cut. Main had one meaning
-// statement at a cut, so both meaning statements answer as it does less exactly its document and
-// comment meaning arms (mainAt588aAsOfMeaningWithoutDocumentAndCommentArms), which a search at a
-// past time leaves out, with every keyword leg kept; the scoped one runs only for the filter rows
-// that name the project, since with $2 empty its walks keep no window and no search naming no
-// project runs it (meaningStatementAtACut). A search whose kinds are documents, comments or both
-// runs no meaning statement at a cut (runSearch), so for those filter rows only searchAsOfQuery
-// runs, held to main's keyword statement.
+// statement of the same shape at 5b6049e0 (mainAt5b60AsOfText, mainAt5b60AsOfStatement), for each
+// set of kinds a filter row names, over the same arguments, at the same cut and under the settings
+// the route runs them under (searchScanSettings over searchKeywordScan or searchMeaningScan), the
+// 15-second bound among them, each sent in an Exec of its own as beginSearchScan sends them at a
+// cut. Each meaning statement answers as main's of the same project scope does less exactly its
+// document and comment meaning arms (mainAt5b60AsOfMeaningWithoutDocumentAndCommentArms), which a
+// search at a past time leaves out, with every keyword leg kept; the scoped one runs only for the
+// filter rows that name the project, since with $2 empty its walks keep no window and no search
+// naming no project runs it (meaningStatementAtACut). A search whose kinds are documents, comments
+// or both runs no meaning statement at a cut (runSearch), so for those filter rows only
+// searchAsOfQuery runs, held to main's keyword statement.
 //
 // The corpus is written through the routes, so each item has the events the keyword table and
 // the shadows read at a cut: an issue whose title and spec hold the word, with a second version of
-// its spec before the cut, two comments, a message and an ask that hold it, and a window of each
-// comment and of the message embedded before the cut. After the cut one comment is edited to drop
-// the word and another is written with it, the spec gets a third version, and the keyword table is
+// its spec before the cut, two comments, a message and an ask that hold it, a window of each
+// comment and of the message embedded before the cut, and two documents that hold it, one deleted
+// before the cut. After the cut one comment is edited to drop the word and another is written
+// with it, the other document is deleted, the spec gets a third version, and the keyword table is
 // filled past the cut. A statement that ranks first serves only a search that narrows by no
 // status, author or time, so it runs with no filter, with a project and with each kinds row; one
 // that reads whole runs with every filter row. Each runs for two pages: the first of the default
 // limit, and two rows from the second. The unfiltered first page of each must hold the comment
-// edited after the cut, by the word it held then, and not the comment written after the cut, so
-// each pair compared is of statements that read the cut.
+// edited after the cut, by the word it held then, and not the comment written after the cut, and
+// must hold the document deleted after the cut and not the one deleted before it, so each pair
+// compared is of statements that read the cut, the deletion mark at the cut among it.
 //
 // The window of the comment that stays as it was is above searchMeaningFloor and was embedded
 // before the cut, so main's comment arm ranks that comment by meaning. On the unfiltered first page
 // of each meaning statement, main's statement with both arms must answer otherwise than the
 // oracle: a head that still ranked a comment by meaning at a cut would fail the comparison.
 //
-// It runs in two phases, since main's statements match and rank on the vector each row of
-// public.search_text_versions stores, which the keyword fill's background pass narrows. First the
-// table is filled with no sweep, every row whole, as main's fill writes it, and main's answer is
-// read for every statement, filter and page. Then one whole sweep of the pass runs
-// (textversions.SweepToEnd), which must narrow at least one issue row, the issue's version at the
-// cut among them, since the spec's third version replaced it; and this build's answer for each
-// statement, filter and page on the table under the rule must be main's.
+// It runs in two phases, so that this build's answer on the table after the keyword fill's
+// background pass narrows it is held to main's answer on the table as the fill wrote it. First the
+// table is filled with no sweep, every row whole, and main's answer is read for every statement,
+// filter and page. Then one whole sweep of the pass runs (textversions.SweepToEnd), which must
+// narrow at least one issue row, the issue's version at the cut among them, since the spec's third
+// version replaced it; and this build's answer for each statement, filter and page on the table
+// under the rule must be main's.
 func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	const word, project = "wombat", "ORACUT"
@@ -2527,6 +2906,9 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	edited := w.comment(t, "Two wombat burrows by the fence.")
 	message := w.message(t, "The wombat survey starts at dawn.")
 	createIssueAsk(t, w.handler, w.issue, "Count the wombat burrows again?")
+	goneBefore := uploadSearchDocument(t, w.handler, w.issue, "wombat-tally.md", "# Wombat tally\n\nThe wombat tally of the first survey.\n")
+	goneAfter := uploadSearchDocument(t, w.handler, w.issue, "wombat-notes.md", "# Wombat notes\n\nThe wombat notes of the second survey.\n")
+	removedDocument(t, w.handler, goneBefore.ID)
 	w.embedPost(t, "comment", kept, angledVector(0.9, 2))
 	w.embedPost(t, "comment", edited, angledVector(0.85, 3))
 	w.embedPost(t, "message", message, angledVector(0.8, 4))
@@ -2534,6 +2916,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/comments/"+edited, "Two burrows by the fence.")
+	removedDocument(t, w.handler, goneAfter.ID)
 	late := w.comment(t, "A late wombat sighting.")
 	agentEdit(t, w.handler, w.spec, 3, map[string]string{"op": "insert", "after": "end", "markdown": "A second count is planned for the spring.\n"})
 	processAllPending(t, w.database, w.embedder)
@@ -2548,14 +2931,13 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	statements := []struct {
 		name                        string
 		meaning, ranksFirst, scoped bool
-		main                        string
 	}{
-		{"searchAsOfQuery ranking first", false, true, false, mainAt588aAsOfKeywordRanksFirst},
-		{"searchAsOfQuery reading whole", false, false, false, mainAt588aAsOfKeywordReadWhole},
-		{"searchAsOfMeaningQuery ranking first", true, true, false, mainAt588aAsOfMeaningRanksFirst},
-		{"searchAsOfMeaningQuery reading whole", true, false, false, mainAt588aAsOfMeaningReadWhole},
-		{"searchAsOfMeaningScopedQuery ranking first", true, true, true, mainAt588aAsOfMeaningRanksFirst},
-		{"searchAsOfMeaningScopedQuery reading whole", true, false, true, mainAt588aAsOfMeaningReadWhole},
+		{"searchAsOfQuery ranking first", false, true, false},
+		{"searchAsOfQuery reading whole", false, false, false},
+		{"searchAsOfMeaningQuery ranking first", true, true, false},
+		{"searchAsOfMeaningQuery reading whole", true, false, false},
+		{"searchAsOfMeaningScopedQuery ranking first", true, true, true},
+		{"searchAsOfMeaningScopedQuery reading whole", true, false, true},
 	}
 	since := cut.Time().Add(-time.Hour)
 	type cutFilter struct {
@@ -2597,10 +2979,6 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	var cases []cutCase
 	for _, statement := range statements {
-		base := statement.main
-		if statement.meaning {
-			base = mainAt588aAsOfMeaningWithoutDocumentAndCommentArms(base)
-		}
 		for _, filter := range filters {
 			if statement.ranksFirst && filter.filtered || statement.meaning && filter.wordsAlone {
 				continue
@@ -2623,15 +3001,18 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				if statement.scoped {
 					live = searchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.kinds)
 				}
-				main := mainAt588aAsOfStatement(base, statement.meaning, cut.Time(), uint8(parameters.kinds))
-				// main's statements at 588a open q with the broadened run's two values, as main's
-				// at 497581c7 do, before the four this build's opener binds (mainAt4975Arguments).
-				mainArguments := mainAt4975Arguments(arguments, statement.meaning)
-				mainAnswer := readStatementAnswer(t, ctx, w.database, main, mainArguments, settings)
+				set := uint8(parameters.kinds)
+				text := mainAt5b60AsOfText(statement.meaning, statement.ranksFirst, statement.scoped, set)
+				base := text
+				if statement.meaning {
+					base = mainAt5b60AsOfMeaningWithoutDocumentAndCommentArms(text, statement.scoped, set)
+				}
+				// main's statements at 5b6049e0 number their parameters as this build's do, so both
+				// sides bind the same arguments.
+				mainAnswer := readStatementAnswer(t, ctx, w.database, mainAt5b60AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
 				unfiltered := filter.narrow == nil && page.offset == 0
 				if statement.meaning && unfiltered {
-					both := readStatementAnswer(t, ctx, w.database,
-						mainAt588aAsOfStatement(statement.main, true, cut.Time(), uint8(parameters.kinds)), mainArguments, settings)
+					both := readStatementAnswer(t, ctx, w.database, mainAt5b60AsOfStatement(text, true, cut.Time(), set), arguments, settings)
 					if slices.Equal(both.rows, mainAnswer.rows) {
 						t.Fatalf("%s, unfiltered first page: main's statement with its document and comment arms answers as the oracle without them, so the comparison could not find a head that still ranked a comment by meaning at a cut:\n%s",
 							statement.name, strings.Join(mainAnswer.rows, "\n"))
@@ -2673,15 +3054,17 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got := readStatementAnswer(t, ctx, w.database, c.live, c.arguments, c.settings)
-			// This build's page carries total_capped last (searchPageAndTailReading), which main's
-			// text predates, so the rows are compared without it.
-			if !slices.Equal(got.uncapped, c.main.rows) {
+			if !slices.Equal(got.rows, c.main.rows) {
 				t.Fatalf("this build's statement at the cut, on the table under the rule, answered\n%s\nwant main's on the table the fill wrote\n%s",
-					strings.Join(got.uncapped, "\n"), strings.Join(c.main.rows, "\n"))
+					strings.Join(got.rows, "\n"), strings.Join(c.main.rows, "\n"))
 			}
 			if c.unfiltered && (!slices.Contains(got.items, "comment/"+edited) || slices.Contains(got.items, "comment/"+late)) {
 				t.Fatalf("the unfiltered first page at the cut holds %v, want the comment %s edited after the cut and not "+
 					"the comment %s written after it", got.items, edited, late)
+			}
+			if c.unfiltered && (!slices.Contains(got.items, "document/"+goneAfter.ID) || slices.Contains(got.items, "document/"+goneBefore.ID)) {
+				t.Fatalf("the unfiltered first page at the cut holds %v, want the document %s deleted after the cut and not "+
+					"the document %s deleted before it", got.items, goneAfter.ID, goneBefore.ID)
 			}
 		})
 	}
