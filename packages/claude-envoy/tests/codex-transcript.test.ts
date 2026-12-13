@@ -110,9 +110,7 @@ describe("followTranscript", () => {
       await Bun.sleep(60)
       expect(lines).toEqual([])
       writeFileSync(path, '{"a":1}\n{"b":')
-      const caughtUp = Promise.withResolvers<void>()
-      follower.onCaughtUp(caughtUp.resolve)
-      await caughtUp.promise
+      await follower.read()
       await Bun.sleep(60)
       expect(lines).toEqual(['{"a":1}'])
       appendFileSync(path, '2}\n{"c":3}\n')
@@ -128,60 +126,55 @@ describe("followTranscript", () => {
     writeFileSync(path, '{"a":1}\n')
     const lines: string[] = []
     const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
-    const caughtUp = Promise.withResolvers<void>()
-    follower.onCaughtUp(caughtUp.resolve)
-    await caughtUp.promise
+    await follower.read()
     follower.stop()
     appendFileSync(path, '{"b":2}\n')
-    await Bun.sleep(80)
+    await follower.read()
     expect(lines).toEqual(['{"a":1}'])
   })
 
-  test("cancels readiness observers without affecting a later read or other observers", async () => {
-    const path = join(directory, "cancelled-readiness.jsonl")
-    const events: string[] = []
-    const follower = followTranscript(path, (line) => events.push(line), { pollMs: 20 })
+  test("cancels a requested read without affecting later reads", async () => {
+    const path = join(directory, "cancelled-read.jsonl")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
     try {
-      const cancel = follower.onCaughtUp(() => events.push("cancelled"))
-      follower.onCaughtUp(() => events.push("ready"))
-      cancel()
-      cancel()
-      expect(follower.caughtUp).toBe(false)
-      expect(events).toEqual([])
+      const cancellation = new AbortController()
+      const failure = follower.read(cancellation.signal).then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      const read = follower.read()
+      const reason = new Error("cancel this read")
+      cancellation.abort(reason)
+      expect(await failure).toBe(reason)
+      expect(lines).toEqual([])
 
       writeFileSync(path, "first\nsecond\n")
-      const caughtUp = Promise.withResolvers<void>()
-      follower.onCaughtUp(caughtUp.resolve)
-      await caughtUp.promise
-      expect(events).toEqual(["first", "second", "ready"])
-      expect(follower.caughtUp).toBe(true)
+      await read
+      expect(lines).toEqual(["first", "second"])
 
-      const cancelReady = follower.onCaughtUp(() => events.push("already ready"))
-      expect(events).toEqual(["first", "second", "ready", "already ready"])
-      cancelReady()
-      follower.stop()
-      expect(events).toEqual(["first", "second", "ready", "already ready"])
+      appendFileSync(path, "third\n")
+      await follower.read()
+      expect(lines).toEqual(["first", "second", "third"])
     } finally {
       follower.stop()
     }
   })
 
-  test("releases pending readiness observers once when stopped before the file exists", () => {
-    const events: string[] = []
-    const follower = followTranscript(join(directory, "stopped-before-readiness.jsonl"), (line) =>
-      events.push(line),
+  test("releases pending reads when stopped before the file exists", async () => {
+    const lines: string[] = []
+    const follower = followTranscript(join(directory, "stopped-before-read.jsonl"), (line) =>
+      lines.push(line),
     )
-    const cancel = follower.onCaughtUp(() => events.push("cancelled"))
-    follower.onCaughtUp(() => events.push("stopped"))
-    cancel()
+    const first = follower.read()
+    const second = follower.read()
     follower.stop()
     follower.stop()
-    expect(events).toEqual(["stopped"])
-    follower.onCaughtUp(() => events.push("already stopped"))
-    expect(events).toEqual(["stopped", "already stopped"])
+    await Promise.all([first, second, follower.read()])
+    expect(lines).toEqual([])
   })
 
-  test("stopping during replay releases readiness observers and skips the remaining lines", async () => {
+  test("stopping during replay releases pending reads and skips the remaining lines", async () => {
     const path = join(directory, "stopped-during-read.jsonl")
     writeFileSync(path, "first\nsecond\n")
     const lines: string[] = []
@@ -190,9 +183,7 @@ describe("followTranscript", () => {
       follower.stop()
     })
     try {
-      const caughtUp = Promise.withResolvers<void>()
-      follower.onCaughtUp(caughtUp.resolve)
-      await caughtUp.promise
+      await follower.read()
       expect(lines).toEqual(["first"])
     } finally {
       follower.stop()
