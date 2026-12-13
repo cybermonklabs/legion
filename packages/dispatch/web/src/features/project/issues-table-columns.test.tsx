@@ -466,7 +466,7 @@ test("Worker state and Why it waits sort in their values' order and read their w
   expect(cellsOf("CORE-2")).toEqual(["Between turns", "Ready to start", ""]);
   // After A blocker, the keys of the issues that block it.
   expect(cellsOf("CORE-1")).toEqual(["Idle", "A blockerCORE-4", ""]);
-  expect(cellsOf("CORE-3")).toEqual(["", "Capacity to go on", ""]);
+  expect(cellsOf("CORE-3")).toEqual(["", "Legion capacity", ""]);
   const blocker = document.querySelector(`[${ISSUE_ROW_ATTRIBUTE}="CORE-1"]`);
   expect(within(blocker as HTMLElement).getByRole("link", { name: "CORE-4" })).toHaveAttribute(
     "href",

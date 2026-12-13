@@ -69,6 +69,11 @@ export function exactTimeLabel(at: Date): string {
   return at.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
 }
 
+/** Absolute values never become stale, so they need no relative-time tick. */
+export function AbsoluteTime({ at }: { at: string }): ReactNode {
+  return <time dateTime={at}>{new Date(at).toLocaleString()}</time>;
+}
+
 /** The containers a `<Timestamp>` can draw its short form under (`TimestampProps.shortUnder`),
  *  each with the classes that show one form and take the other out of the page - `hidden` is
  *  `display: none`, so a screen reader reads the drawn form alone. Written whole, since Tailwind

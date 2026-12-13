@@ -140,7 +140,7 @@ export function ProjectPage(): ReactNode {
   return (
     <section>
       <header className="flex flex-wrap items-center gap-2 md:min-h-12">
-        <div className="flex min-w-0 max-w-full items-center gap-2">
+        <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
             title={project.name}

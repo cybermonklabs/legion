@@ -333,7 +333,9 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
               const stopped = error instanceof Error && error.cause instanceof SendStoppedError;
               const unmoved = stopped ? remaining.slice(1) : remaining;
               const why = error instanceof Error ? error.message : String(error);
-              return unmoved.length === 0 ? why : `Did not move up: ${unmoved.join(", ")}. ${why}`;
+              return unmoved.length === 0
+                ? why
+                : `Did not move earlier: ${unmoved.join(", ")}. ${why}`;
             });
             return ran ? { kind: "done", moved: queued } : MOVE_STOPPED;
           }
@@ -458,7 +460,7 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
     interrupted,
     interruptedDescription:
       interrupted &&
-      `Start next: ${interrupted.keys.join(", ")} may still need to move up, in that order.`,
+      `Start next: ${interrupted.keys.join(", ")} may still need to move earlier, in that order.`,
     confirming,
     cancelConfirming: () => setConfirming(undefined),
     confirmed: () => {

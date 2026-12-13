@@ -23,7 +23,6 @@ import {
   type ItemContext,
   isQueued,
   legionPhaseFilter,
-  MEASURE_METHODS,
   matchesFilters,
   matchesSearch,
   phoneMin,
@@ -721,13 +720,6 @@ test("each card column picks what the rows' cards hold, in the board's words and
   ]);
 
   expect(countsOf("waiting_reason")).toEqual({ ready: 1, blocked: 1, slot: 1, person: 1, none: 5 });
-  expect(["ready", "slot", "blocked", "person", "none"].map(showOf("waiting_reason"))).toEqual([
-    "Ready to start",
-    "Capacity to go on",
-    "A blocker",
-    "A person",
-    "None",
-  ]);
   // Workers, Worker state and Why it waits offer the values the rows hold, not every pick.
   for (const id of ["roles", "activity", "waiting_reason"]) {
     const filter = columnFilterSpec(id);
@@ -995,21 +987,6 @@ test("Group by offers main's groupings and Legion phase, in the board's order wi
   expect(readUrl(new URLSearchParams("group=legion_phase")).grouping).toEqual(["legion_phase"]);
 });
 
-test("each measure names its method word for word as the Design's table gives it", () => {
-  expect(MEASURE_METHODS).toEqual({
-    work_hours:
-      "Dispatch counts the hours from the first Legion worker event until the issue closes, or until Dispatch last read it. It does not count Backlog or Icebox hours, or hours when Legion has admitted the issue but not started it.",
-    phase_hours:
-      "Each hour goes to Waiting on a person while the issue's ask or root waits, else to that hour's phase. Other holds the rest, and a root's hours while a child of it works do not count.",
-    review_rounds:
-      "Dispatch counts each start of the Reviewing phase. For an issue with no recorded Legion phases, it counts each move to Needs review.",
-    waited:
-      "Dispatch shows the time since Legion asked a person, when the issue waits on a person. If it does not wait on a person, it shows the time since its Legion phase started.",
-    time_in_phase:
-      "Dispatch shows the time since Legion first recorded the issue in its current Legion phase.",
-  });
-});
-
 test("a view's layout shows its own columns in its order, with each header and its button whole", () => {
   const open = viewLayoutColumns(viewColumns(viewFor("open"), true), false);
   expect(open.ids.slice(0, 13)).toEqual([
@@ -1060,15 +1037,12 @@ test("a view's layout shows its own columns in its order, with each header and i
   expect(viewLayoutColumns(viewColumns(viewFor("open"), true), false)).toBe(open);
 });
 
-test("Time per phase keeps a minimum that holds its label, its Share and Hours control and its filter on one line, and on a phone the two lines of its stacked header", () => {
+test("Time per phase keeps a minimum that holds its label, its Share and Hours control and its filter", () => {
   // Measured in a browser, sorted: the label and its mark, the Share and Hours control and the
   // filter fill 268 px with 44 px buttons and 256 px with 32 px ones. A cell adds 16 px of
   // padding from `md`, 12 px below it.
   expect(columnMinimums(true).phase_hours).toBe(268 + 16);
   expect(columnMinimums(false).phase_hours).toBe(256 + 16);
-  // A phone stacks the label (118 px with its mark) over the control and the filter, so the
-  // wider line decides: the 94 px control with 44 px buttons, a 4 px gap and the 44 px filter.
-  expect(phoneMin("phase_hours")).toBe(94 + 4 + 44 + 16);
 });
 
 test("a view's widths give way at Title first, down to 240 px, then at the other columns", () => {

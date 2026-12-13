@@ -81,8 +81,7 @@ export function workerPicks(roles: readonly string[] | null | undefined): readon
   return roles === null || roles === undefined || roles.length === 0 ? [NONE_PICK] : roles;
 }
 
-/** Why it waits' picks (`f.waiting_reason=ready`): the board's `waiting.reason` values, in
- *  their order (Ready to start, Capacity to go on, A blocker, A person), and None. */
+/** Saved views keep the board's waiting.reason value, not its displayed label. */
 export const WAITING_REASON_PICKS = ["ready", "slot", "blocked", "person", NONE_PICK] as const;
 
 /** The pick of why a card waits, None where it does not. A reason this build does not know is

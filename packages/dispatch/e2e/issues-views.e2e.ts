@@ -714,7 +714,7 @@ test("a view saved from Open with status=triage draws as a tab after Done and li
       .toEqual(triage.map((issue) => issue.key).sort());
     await page.getByRole("button", { exact: true, name: "Save view" }).click();
     const panel = page.getByRole("dialog", { name: "Save view" });
-    await panel.getByLabel("Name of the view").fill("Triage");
+    await panel.getByLabel("Name").fill("Triage");
     await panel.getByRole("button", { exact: true, name: "Save" }).click();
     await expect.poll(() => tabTitles(page)).toEqual(["Open", "Done", "Triage"]);
     await expect(page.getByRole("tab", { name: /^Triage/ })).toHaveAccessibleName(
@@ -935,7 +935,7 @@ test("a saved view keeps its filter, sort, grouping, columns and layout through 
     await page.goto(`/projects/${ACME}/issues?status=triage&layout=table`);
     await page.getByRole("button", { exact: true, name: "Save view" }).click();
     const panel = page.getByRole("dialog", { name: "Save view" });
-    const name = panel.getByLabel("Name of the view");
+    const name = panel.getByLabel("Name");
     await name.fill("Test");
     await panel.getByRole("button", { exact: true, name: "Save" }).click();
     await expect(panel.getByRole("alert")).toHaveText(
@@ -1243,14 +1243,43 @@ test("no choice of a filter, the Columns menu, the display menus, the selection 
         }
       }
       const menu = await columnsMenu(page);
+      const menuNames = menu.map((entry) => entry.name);
+      expect(menuNames.slice(0, 12), `${where}: Legion columns precede issue columns`).toEqual([
+        "Queue",
+        "Legion phase",
+        "Closed",
+        "Workers",
+        "Worker state",
+        "Time waiting",
+        "Why it waits",
+        "Time in Legion phase",
+        "Work time",
+        "Review rounds",
+        "Legion tree",
+        "Time per phase",
+      ]);
+      expect(menuNames.slice(12).sort(), `${where}: every issue column is available`).toEqual(
+        [
+          "Priority",
+          "Key",
+          "Title",
+          "Status",
+          "Created by",
+          "Open asks",
+          "Assignee",
+          "Labels",
+          "Claimed by",
+          "Created",
+          "Updated",
+        ].sort()
+      );
       for (const entry of menu) {
         expect(entry.name, where).not.toMatch(/epic/i);
         expect(entry.line, `${where}: the line under ${entry.name}`).toBe(
           METHODS[entry.name] ?? null
         );
       }
-      for (const measured of Object.keys(METHODS))
-        expect(menu.map((entry) => entry.name)).toContain(measured);
+      for (const measured of Object.keys(METHODS)) expect(menuNames).toContain(measured);
       // The display menu of each layout: in the bar's line, or - in the List's bar below 640 px -
       // among More's items (`openDisplayMenu`).
       for (const layout of ["table", "board"]) {
@@ -2260,37 +2289,49 @@ test("one Escape closes a measure header's tooltip shown while a filter's panel 
   }
 });
 
-/** The lines the Created by cell of each creator of `ids` draws (`readDrawnLines`), by the
- *  creator's session id: the cell that holds the creator's name, its lines parted by the name's
- *  line height, and a line the cell's clamp cuts away no line of it (`clip`). A creator whose
- *  cell the table does not draw now is left out. */
-function createdByLines(
+/** What the Created by cell of each creator of `ids` shows, by the creator's session id: the lines
+ *  it draws (`readDrawnLines`), parted by the name's line height, a line the cell's clamp cuts
+ *  away no line of it (`clip`); and the `title` a pointer resting on the name is shown, the
+ *  nearest one around the name inside the cell. A creator whose cell the table does not draw now
+ *  is left out. */
+async function createdByCells(
   table: Locator,
   ids: readonly string[]
-): Promise<Record<string, DrawnLines>> {
-  return table.evaluate(readDrawnLines, {
-    around: "td",
-    boxes: Object.fromEntries(ids.map((id) => [id, `tbody [data-agent-name="${id}"]`])),
-    clip: true,
-  });
+): Promise<Record<string, DrawnLines & { readonly title: string | null }>> {
+  const boxes = Object.fromEntries(ids.map((id) => [id, `tbody [data-agent-name="${id}"]`]));
+  const drawn = await table.evaluate(readDrawnLines, { around: "td", boxes, clip: true });
+  const titles = await table.evaluate(
+    (root, names: Record<string, string>) =>
+      Object.fromEntries(
+        Object.entries(names).map(([id, name]) => [
+          id,
+          root.querySelector(name)?.closest("td [title]")?.getAttribute("title") ?? null,
+        ])
+      ),
+    boxes
+  );
+  return Object.fromEntries(
+    Object.entries(drawn).map(([id, lines]) => [id, { ...lines, title: titles[id] ?? null }])
+  );
 }
 
 // A Legion session's title parts its words with a "·" of its own ("Legion planner · INFRA-455"), and the
 // key after it names the issue its creator worked on. The Issues tab's Created by cell draws each
-// "·" on the line of the word before it, and clamps a name that holds one at three lines rather
-// than two, so the key is drawn whole where the dot ends the second line. At 1440 by 900, 25
-// creators' titles each put their "·" one letter further along than the last, from inside the
-// cell's first line to past its end, so one of them ends that line just where only the " ·"
-// overflows it. The 25th's word and dot still stand on one line (160 px of the clamp's 164 in a
-// builds Job), so each title takes three lines at most: "Legion", the word and the dot, then the
-// key. A longer word and its dot fit on no line, and the cell then breaks the word anywhere, before
-// its dot too. The sweep's letters (s, t, r, i, c, l, y) are each narrower than a space and a "·"
-// side by side in Arial, Liberation Sans and DejaVu Sans, so no step jumps past that place. Read
-// off the characters each cell draws inside its clamp: no line starts with "·", every cell draws
-// the whole key, some cell takes three lines and none more, and the first line of some cell holds
-// a "·" and of another holds none, so the sweep crosses the first line's end.
+// "·" on the line of the word before it and holds two lines at most, so where the dot ends the
+// second line the key falls on a third line that the clamp cuts, and the cell keeps the whole name
+// in its `title` attribute. At 1440 by 900, 25 creators' titles each put their "·" one letter
+// further along than the last, from inside the cell's first line to past its end, so one of them
+// ends that line just where only the " ·" overflows it. The 25th's word and dot still stand on one
+// line (160 px of the clamp's 164 in a builds Job); a longer word and its dot fit on no line, and
+// the cell then breaks the word anywhere, before its dot too. The sweep's letters (s, t, r, i, c,
+// l, y) are each narrower than a space and a "·" side by side in Arial, Liberation Sans and DejaVu
+// Sans, so no step jumps past that place. Read off the characters each cell draws inside its
+// clamp: no line starts with "·", no cell takes more than two lines, the first line of some cell
+// holds a "·" and of another holds none, so the sweep crosses the first line's end, and some cell
+// cuts the key. Then read the `title` attribute over each name: it holds the creator's whole
+// title, the key included.
 // SLOW(>=2s): 25 issues written by 25 sessions, and the table read a part at a time as it scrolls.
-test('a Created by cell at 1440 draws its creator\'s key whole, and no line of it starts with the "·" of the title', async ({
+test('a Created by cell at 1440 holds two lines at most and its creator\'s whole name in its title, and no line of it starts with the "·" of the name', async ({
   browser,
 }) => {
   await createProject({ key: PLAIN, name: "Plain" });
@@ -2327,13 +2368,11 @@ test('a Created by cell at 1440 draws its creator\'s key whole, and no line of i
     // or the box can scroll no further.
     const ids = creators.map((creator) => creator.id);
     const scroller = page.getByTestId("issues-table-scroll");
-    const cells: Record<string, DrawnLines> = {};
+    const cells: Record<string, DrawnLines & { readonly title: string | null }> = {};
     for (let pass = 1; pass <= 20 && ids.some((id) => cells[id] === undefined); pass++) {
       Object.assign(
         cells,
-        await settledValue(`the Created by cells' lines, pass ${pass}`, () =>
-          createdByLines(table, ids)
-        )
+        await settledValue(`the Created by cells, pass ${pass}`, () => createdByCells(table, ids))
       );
       // A box that scrolls no further ends the reading on this one instant's answer, which is
       // safe: a creator left unread fails the first assertion below, so a stop that came too
@@ -2346,22 +2385,18 @@ test('a Created by cell at 1440 draws its creator\'s key whole, and no line of i
       if (!moved) break;
     }
     const read = creators.map(({ id, title }) => ({
-      title,
-      ...(cells[id] ?? { lines: [], width: 0 }),
+      name: title,
+      ...(cells[id] ?? { lines: [], title: null, width: 0 }),
     }));
     const wide = `${[...new Set(read.map((one) => one.width))].join(", ")} px wide`;
-    const drawn = (one: (typeof read)[number]) => `${one.title}: ${one.lines.join(" | ")}`;
+    const drawn = (one: (typeof read)[number]) => `${one.name}: ${one.lines.join(" | ")}`;
     soft(
-      read.filter((one) => one.lines.length === 0).map((one) => one.title),
+      read.filter((one) => one.lines.length === 0).map((one) => one.name),
       "each creator's Created by cell draws its name"
     ).toEqual([]);
     soft(
-      read.filter((one) => one.lines.length === 3).length,
-      `a Created by cell ${wide} takes three lines`
-    ).toBeGreaterThan(0);
-    soft(
-      read.filter((one) => one.lines.length > 3).map(drawn),
-      `no Created by cell ${wide} takes more than three lines`
+      read.filter((one) => one.lines.length > 2).map(drawn),
+      `no Created by cell ${wide} takes more than two lines`
     ).toEqual([]);
     soft(
       read.some((one) => one.lines[0]?.includes("·") === true) &&
@@ -2373,8 +2408,15 @@ test('a Created by cell at 1440 draws its creator\'s key whole, and no line of i
       `no line of a Created by cell ${wide} starts with "·"`
     ).toEqual([]);
     soft(
-      read.filter((one) => !one.lines.join("").includes("INFRA-455")).map(drawn),
-      `each Created by cell ${wide} draws the whole key INFRA-455`
+      read.filter((one) => one.lines.length > 0 && !one.lines.join("").includes("INFRA-455"))
+        .length,
+      `a Created by cell ${wide} cuts the key INFRA-455 at its second line`
+    ).toBeGreaterThan(0);
+    soft(
+      read
+        .filter((one) => one.title?.includes(one.name) !== true)
+        .map((one) => `${one.name}: ${one.title}`),
+      `each Created by cell ${wide} keeps its creator's whole name, the key included, in its title`
     ).toEqual([]);
   } finally {
     await context.close();

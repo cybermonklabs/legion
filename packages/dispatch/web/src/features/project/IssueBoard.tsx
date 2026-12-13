@@ -475,8 +475,9 @@ const BoardColumnView = memo(function BoardColumnView({
       ref={setNodeRef}
       tabIndex={-1}
     >
+      {/* Phase columns follow the demo. Status columns retain the existing Board geometry. */}
       <header
-        className={`min-h-[52px] rounded-xl border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
+        className={`${by === "status" ? "min-h-[52px]" : "min-h-[44px]"} rounded-xl border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-header"
       >
         <div

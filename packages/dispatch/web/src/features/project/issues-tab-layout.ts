@@ -53,8 +53,7 @@ export function useTabTableLayout(
 ): { readonly columnsLayout: LayoutColumns; readonly layout: TableLayoutModel } {
   const update = useAddressUpdate();
   const { params } = address;
-  // Below 1280 px every button is a 44 px touch target, and each column's minimum holds its
-  // header with that filter button, and its sort mark too while the view is sorted by it.
+  // Coarse-pointer controls below 1280 px can remain 44 px even when md styles select 32 px.
   const touch = useMediaQuery(COMPACT_VIEWPORT_QUERY);
   // `cols=` for this load, read again only when the address moves.
   const cols = useMemo(() => readCols(params), [params]);

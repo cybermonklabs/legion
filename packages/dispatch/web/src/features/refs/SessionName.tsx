@@ -226,7 +226,7 @@ function AgentStateMark({
 
 /** The dot a session's title parts its words with ("Legion architect · INFRA-3320"), and that
  *  Dispatch's own words part a name from what follows it with ("Claimed by <holder> · since"). */
-export const MIDDLE_DOT = "·";
+const MIDDLE_DOT = "·";
 
 /** Each run of whitespace before a `MIDDLE_DOT`, the place no line of drawn text breaks at. */
 const BEFORE_MIDDLE_DOT = new RegExp(String.raw`\s+(?=${MIDDLE_DOT})`, "g");

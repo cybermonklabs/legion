@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  On the Issues tab a Created by cell holds at most two lines again, also for a session name
+  with a "·", and keeps the creator's whole name in its `title`. The (i) hint's Last read shows
+  the date and the time of the last read, with seconds, in the reader's locale, not how long ago
+  the read was.
+  The Columns menu lists Legion columns first, and the Save view and hint panels keep the
+  designed spacing.
+  Save view uses the demo's Name label, and the project header keeps the base's title-width
+  limit.
+  Legion-phase Board headings match the demo's size. Status headings keep their existing size.
+  The Why it waits filter and cells name the admission-capacity reason Legion capacity.
+  Start next notices say whether issues moved earlier in the queue.
+  On the Issues tab, phones keep Title's header on one line and Time per phase's designed
+  touch targets. Embedded priority tables keep their existing header layout.
+  Time per phase uses its phone width without clipping controls in compact tablet-sized boxes.
+time: 2026-12-12T23:18:27Z
+custom:
+  Issue: issues-tab-created-by-last-read

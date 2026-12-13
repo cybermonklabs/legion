@@ -125,7 +125,7 @@ const WORKER_STATE_WORDS: readonly (readonly [string, string])[] = [
 /** The words of each `waiting.reason`, in Why it waits' order. */
 const WAITING_WORDS: readonly (readonly [string, string])[] = [
   ["ready", "Ready to start"],
-  ["slot", "Capacity to go on"],
+  ["slot", "Legion capacity"],
   ["blocked", "A blocker"],
   ["person", "A person"],
 ];
@@ -1865,7 +1865,7 @@ test("every column but Select opens a filter, each offering its picks in order w
     const rows = await readRows(table);
     expect(rows[keys.QB ?? ""]?.["Why it waits"]?.text).toBe(`A blocker${keys.W1}`);
     expect(rows[keys.QB ?? ""]?.["Why it waits"]?.links).toEqual([keys.W1]);
-    expect(rows[keys.S1 ?? ""]?.["Why it waits"]?.text).toBe("Capacity to go on");
+    expect(rows[keys.S1 ?? ""]?.["Why it waits"]?.text).toBe("Legion capacity");
   } finally {
     await context.close();
     await daemon.close();

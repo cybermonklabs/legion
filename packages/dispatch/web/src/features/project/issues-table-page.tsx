@@ -22,7 +22,13 @@ import { useIssueFilters } from "./issue-filters";
 import { countStatuses, statusSegments } from "./issues-table-bar";
 import { type OwnNarrowings, viewChips } from "./issues-table-chips";
 import { AllInContext } from "./issues-table-columns";
-import { COLUMNS, ISSUE_ROWS_WAIT, type Item, UNCLAIMED_FACET } from "./issues-table-model";
+import {
+  COLUMNS,
+  ISSUE_ROWS_WAIT,
+  type Item,
+  isBoardFedColumn,
+  UNCLAIMED_FACET,
+} from "./issues-table-model";
 
 /** The type of a status segment, with its name or with its count alone. */
 const SEGMENT_TYPE = "text-xs font-medium whitespace-nowrap";
@@ -242,13 +248,20 @@ export function IssueTableToolbar({
     claim?.setFilterValue(next.length === 0 ? undefined : next);
   };
   const viewed = viewChips({ columns: table.getAllLeafColumns(), flags, narrowings, own });
+  const columns = table.getAllLeafColumns();
+  const menuRank = (id: string) =>
+    isBoardFedColumn(id) || id === "queue" || id === "closed" ? 0 : 1;
+  const menuColumns =
+    controls === undefined
+      ? columns
+      : columns.slice().sort((left, right) => menuRank(left.id) - menuRank(right.id));
   return (
     <>
       <ControlRow
         actions={controls?.actions}
         chips={[...(selection === undefined ? [] : [selection]), ...viewed]}
         clear={onClear}
-        columns={{ columns: table.getAllLeafColumns() }}
+        columns={{ columns: menuColumns }}
         display={{
           label: "Group by",
           onOpenChange: (open) => setOpenPanel(open ? "view" : undefined),

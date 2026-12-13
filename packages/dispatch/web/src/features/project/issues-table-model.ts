@@ -313,7 +313,7 @@ export const workerStateWords = wordsOf({
 /** Why it waits' words for each `waiting.reason`. */
 export const waitingReasonWords = wordsOf({
   ready: "Ready to start",
-  slot: "Capacity to go on",
+  slot: "Legion capacity",
   blocked: "A blocker",
   person: "A person",
   [NONE_PICK]: NONE_WORD,
@@ -697,12 +697,7 @@ export const COLUMNS: readonly ColumnSpec[] = [
     id: "phase_hours",
     size: 284,
     min: 284,
-    // On a phone its header stacks its name over its Share and Hours control and its filter
-    // (`STACKED_HEADERS` in `issues-table-frame.tsx`), so it holds the wider of those two lines:
-    // not the label with its sort mark (118 px) but the control (94 px with 44 px buttons), a 4
-    // px gap and the 44 px filter button, with the cell's 16 px of padding from `md` (12 px below
-    // it).
-    compactMin: 158,
+    compactMin: 156,
     boardFed: true,
     facts: true,
     // Its minimum holds, on one line, its label with its sort mark (118 px drawn), the Share and

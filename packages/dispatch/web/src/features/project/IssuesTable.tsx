@@ -70,6 +70,7 @@ import {
 
 /** What the Issues tab is called, for a reader who cannot see where it sits. */
 const NAME = "Project issues";
+const STACKED_HEADERS: readonly string[] = ["phase_hours"];
 
 /** What an answer the server gave no words for is called in an alert. */
 const NO_ANSWER = "Dispatch did not answer.";
@@ -578,6 +579,7 @@ function IssuesTabView({
         readStates={readStates}
         rowActions
         state={state}
+        stackColumns={STACKED_HEADERS}
         strip={bar}
       />
     </>

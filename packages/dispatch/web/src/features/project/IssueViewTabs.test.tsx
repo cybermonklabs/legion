@@ -223,7 +223,7 @@ test("Save view opens its panel from the bar, and checks a name before it saves"
   const trigger = screen.getByRole("button", { name: "Save view" });
   expect(trigger).toHaveAttribute("data-control", "view-panel");
   await user.click(trigger);
-  const box = screen.getByRole("textbox", { name: "Name of the view" });
+  const box = screen.getByRole("textbox", { name: "Name" });
   await user.type(box, "Open");
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(screen.getByRole("alert").textContent).toBe(
@@ -236,7 +236,7 @@ test("Save view opens its panel from the bar, and checks a name before it saves"
   expect(screen.getByRole("alert").textContent).toBe("A saved view has the name Mine. Replace it?");
   await user.click(screen.getByRole("button", { name: "Replace" }));
   expect(onSave).toHaveBeenCalledWith("mine");
-  expect(screen.queryByRole("textbox", { name: "Name of the view" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
 });
 
 // The layout switch and a Board toggle are the project header's pressed buttons, as `main` draws
@@ -313,14 +313,18 @@ test("the layout controls stand in the header, with the Board's toggles while it
   expect(within(banner).getByRole("button", { name: "Lanes" })).toBeDefined();
 });
 
-/** The board's header after a good read five minutes ago: 3 issues run of a cap of 4, 2 trees. */
+/** When the header's last good read was, from local parts, so no row depends on the machine's
+ *  time zone, and with seconds, which the hint draws. */
+const READ_AT = new Date(2026, 10, 14, 0, 35, 5);
+
+/** The board's header after a good read at `READ_AT`: 3 issues run of a cap of 4, 2 trees. */
 function header(overrides: Partial<LegionBoardHeader> = {}): LegionBoardHeader {
   return {
     facts_cursor_age_seconds: 12,
     facts_updated_at: null,
     p0_holders: null,
     queue_length: 5,
-    read_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+    read_at: READ_AT.toISOString(),
     read_error: null,
     read_ok: true,
     slot_cap: 4,
@@ -359,16 +363,18 @@ function DaemonHint({
 }
 
 // R1, R2: the (i) hint gives the capacity in use of its cap, the trees and the last read, and no
-// other text: no queue length, and no word "slot".
+// other text: no queue length, and no word "slot". Last read is the instant itself, its date and
+// its time to the second in the reader's locale ("11/14/2026, 12:35:05 AM" in en-US), not how
+// long ago it was.
 test("the (i) hint gives Capacity of the cap, Trees and Last read, and no other text", async () => {
   render(<DaemonHint header={header()} reading={false} />);
   const panel = await openHint();
   expect(hintLines(panel)).toEqual([
     ["Capacity", "3 of 4"],
     ["Trees", "2"],
-    ["Last read", "5 minutes ago"],
+    ["Last read", READ_AT.toLocaleString()],
   ]);
-  expect(panel.textContent).toBe("Capacity3 of 4Trees2Last read5 minutes ago");
+  expect(panel.textContent).toBe(`Capacity3 of 4Trees2Last read${READ_AT.toLocaleString()}`);
   expect(document.body.innerHTML).not.toMatch(/slot/i);
 });
 
@@ -381,7 +387,7 @@ test("after a good read with no cap the hint gives Capacity alone, and Trees 0",
   expect(hintLines(panel)).toEqual([
     ["Capacity", "4"],
     ["Trees", "0"],
-    ["Last read", "5 minutes ago"],
+    ["Last read", READ_AT.toLocaleString()],
   ]);
   expect(document.body.innerHTML).not.toMatch(/slot/i);
 });

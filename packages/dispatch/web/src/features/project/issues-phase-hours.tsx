@@ -123,7 +123,7 @@ export function PhaseHoursCell({
       <button
         {...tooltip.props}
         aria-label={`Time per phase, ${hoursText(total)}`}
-        className={`flex w-full min-w-0 cursor-default items-center gap-2 rounded-sm outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+        className={`flex min-h-11 w-full min-w-0 cursor-default items-center gap-2 rounded-sm outline-none focus-visible:ring-2 xl:min-h-0 ${focusVisibleRing}`}
         data-phase-hours
         onClick={tooltip.show}
         ref={anchorRef}
@@ -184,7 +184,7 @@ export function PhaseHoursModeControl({
       {MODES.map((option) => (
         <button
           aria-pressed={mode === option.value}
-          className={`min-h-6 rounded px-1 text-[10px] font-medium ${
+          className={`min-h-11 min-w-11 rounded px-1 text-[10px] font-medium xl:min-h-6 xl:min-w-0 ${
             mode === option.value
               ? `${surfaceMutedStrongBg} ${textSecondaryOnCanvas}`
               : `${textMutedOnCanvas} ${surfaceMutedHoverBg}`

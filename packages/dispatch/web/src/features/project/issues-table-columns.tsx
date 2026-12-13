@@ -39,7 +39,6 @@ import { PriorityChip } from "../priorities/PriorityChip";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
-import { MIDDLE_DOT } from "../refs/SessionName";
 import { Timestamp } from "../refs/Timestamp";
 import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
 import { ROLE_PICKS, WAITING_REASON_PICKS, WORKER_STATE_PICKS } from "./issues-filter-picks";
@@ -284,27 +283,14 @@ function pageLongest(table: Table<Item>): number {
   return longest;
 }
 
-/** Who created the issue `item`, by its row's label of the creator (`Item.author`). Where its
- *  table clamps (`clamp`), the cell takes two lines at most, and three for a session whose name
- *  holds a "·" (`MIDDLE_DOT`, "Legion architect · INFRA-3320"): the key after the dot names the
- *  issue its creator worked on, and the name draws each "·" on the line of the word before it
- *  (`noBreakBeforeMiddleDot`), so a name whose dot ends the second line puts that key on a third
- *  line, which a clamp at two would cut with no tooltip to give it back. A person, a session whose
- *  name has no "·" and the unknown creator keep two. A server of the release before the one that
- *  added `created_by` sends none, so the cell asks `createdBy`: an absent creator reads as the
- *  unknown one rather than reaching `AgentName` as undefined, which would throw and take the
- *  whole table with it. Without it, `IssuesTable.test.tsx`'s "a row a server sends without
- *  created_by or created_at renders, with no author and no time" fails in `AgentName`. */
+/** Older servers omit created_by; keep those rows usable rather than passing undefined to
+ *  AgentName. The full label remains recoverable when the cell's two-line clamp cuts it. */
 function Author({ clamp, item }: { clamp: boolean; item: Item }): ReactNode {
   const actor = createdBy(item.issue);
   if (actor === null) return <span className={textSecondaryOnCanvas}>Unknown</span>;
   if (!clamp) return <AgentName actor={actor} />;
-  // Whole class names, which Tailwind reads as written. The row's label spells the name the cell
-  // draws (`buildItems`, `AgentText.label`), all but the no-break space drawn before each "·".
-  const lines =
-    actor.kind === "session" && item.author.includes(MIDDLE_DOT) ? "line-clamp-3" : "line-clamp-2";
   return (
-    <span className={`${lines} break-words`}>
+    <span className="line-clamp-2 break-words" title={item.author}>
       <AgentName actor={actor} />
     </span>
   );
@@ -519,9 +505,6 @@ const renderings = ({
   author: {
     header: "Created by",
     accessorFn: (item) => item.author,
-    // A session's long name ends on its second line, as the title does, so the row stays as
-    // tall as its title; one whose name holds a "·" ends on its third, so the key after the dot
-    // is drawn whole (`Author`).
     cell: ({ row }) => <Author clamp item={row.original} />,
   },
   labels: {

@@ -47,6 +47,7 @@ const SCOPED_LAYOUT_KEY = "priority-work";
 /** A listing table leaves out no tree: `exclude_tree` is a narrowing of the Issues tab alone. */
 const NO_TREES: readonly string[] = [];
 const NO_CHIPS: readonly FilterChip[] = [];
+const STACKED_HEADERS: readonly string[] = ["title"];
 
 /**
  * The issue table a priority page draws over a listing of the issues that advance a priority,
@@ -254,6 +255,7 @@ export function ListingTable({
         }
         rowActions={rowActions}
         state={state}
+        stackColumns={STACKED_HEADERS}
         strip={
           loaded && !loadingRest ? (
             <IssueTableStatus

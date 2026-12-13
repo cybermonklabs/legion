@@ -15,7 +15,7 @@ import {
   surfaceMutedBg,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { Timestamp } from "../refs/Timestamp";
+import { AbsoluteTime } from "../refs/Timestamp";
 import type { BoardToggles } from "./issues-tab-board";
 import type { ActiveView, BuiltInView, SavedView, ViewLayout, ViewNameCheck } from "./issues-views";
 
@@ -43,7 +43,7 @@ export function viewTabButtonId(view: ActiveView): string {
   return tabButtonId(VIEW_TABS, viewTabId(view));
 }
 
-const panelButton = `inline-flex min-h-11 shrink-0 items-center rounded-md border px-2 text-xs font-medium md:min-h-8 ${borderDefault} ${surfaceMutedHoverBg} ${textSecondaryOnCanvas} ${focusVisibleRing}`;
+const panelButton = `inline-flex min-h-11 shrink-0 items-center rounded-md border px-1 text-xs font-medium whitespace-nowrap md:min-h-8 md:px-1.5 ${borderDefault} ${surfaceMutedHoverBg} ${textSecondaryOnCanvas} ${focusVisibleRing}`;
 
 /** A failed read the alert line names: its whole error, and the way to read it again. */
 export interface ReadFailure {
@@ -239,19 +239,19 @@ function SaveViewForm({
       }}
     >
       <label className={`flex flex-col gap-1 text-xs ${textSecondaryOnCanvas}`} htmlFor={inputId}>
-        Name of the view
+        Name
+        <input
+          // biome-ignore lint/a11y/noAutofocus: the panel opens to type a name
+          autoFocus
+          className={`min-h-11 rounded-md border px-2 py-1 text-sm md:min-h-0 ${borderDefault} ${surfaceBg}`}
+          id={inputId}
+          onChange={(event) => {
+            setName(event.target.value);
+            setAnswer(undefined);
+          }}
+          value={name}
+        />
       </label>
-      <input
-        // biome-ignore lint/a11y/noAutofocus: the panel opens to type a name
-        autoFocus
-        className={`min-h-11 rounded-md border px-2 text-sm md:min-h-8 ${borderDefault} ${surfaceBg}`}
-        id={inputId}
-        onChange={(event) => {
-          setName(event.target.value);
-          setAnswer(undefined);
-        }}
-        value={name}
-      />
       {answer?.kind === "problem" ? (
         <p className={`text-xs ${dangerText}`} role="alert">
           {answer.problem}
@@ -329,18 +329,18 @@ function DaemonFacts({
       ) : header.read_at === null ? (
         <p>Dispatch has not read the daemon yet.</p>
       ) : (
-        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
           <dt className={textMutedOnCanvas}>Capacity</dt>
-          <dd className="tabular-nums">
+          <dd>
             {header.slot_cap === null
               ? header.slots_in_use
               : `${header.slots_in_use} of ${header.slot_cap}`}
           </dd>
           <dt className={textMutedOnCanvas}>Trees</dt>
-          <dd className="tabular-nums">{header.trees}</dd>
+          <dd>{header.trees}</dd>
           <dt className={textMutedOnCanvas}>Last read</dt>
           <dd>
-            <Timestamp at={header.read_at} />
+            <AbsoluteTime at={header.read_at} />
           </dd>
         </dl>
       )}
@@ -352,9 +352,9 @@ function DaemonFacts({
  * The (i) hint, the control bar's hint slot in a project with a Legion daemon, after Save view:
  * what the board's header says of the daemon, and no other text. Capacity is the issues the
  * daemon runs of its cap ("3 of 4"), or the issues alone where the header names no cap; Trees is
- * its tree count; Last read is when Dispatch last read the daemon. Before any read, the panel
- * says only that. Its trigger and its panel are named "Legion daemon". The hook keeps whether
- * its panel is open.
+ * its tree count; Last read is the date and the time Dispatch last read the daemon. Before any
+ * read, the panel says only that. Its trigger and its panel are named "Legion daemon". The hook
+ * keeps whether its panel is open.
  */
 export function useDaemonHint(
   /** The board's header, once the board has answered. */

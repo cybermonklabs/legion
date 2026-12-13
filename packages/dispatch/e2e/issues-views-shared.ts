@@ -520,7 +520,7 @@ export async function columnCount(page: Page, id: string): Promise<number> {
 export async function saveView(page: Page, name: string): Promise<void> {
   await (await barAction(page, "Save view")).click();
   const panel = page.getByRole("dialog", { name: "Save view" });
-  await panel.getByLabel("Name of the view").fill(name);
+  await panel.getByLabel("Name").fill(name);
   await panel.getByRole("button", { exact: true, name: "Save" }).click();
   await expect(panel).toHaveCount(0);
   await expect(page.getByRole("tab", { name: new RegExp(`^${name}(?:,|$)`) })).toBeVisible();

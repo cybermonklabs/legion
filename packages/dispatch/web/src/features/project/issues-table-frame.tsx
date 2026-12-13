@@ -59,11 +59,6 @@ const ISSUE_TABLE_PAGER: PagerOptions = {
   totals: false,
 };
 
-/** The headers that stack in a box under 640 px (`DataTable`'s `stackColumns`): Title's sort over
- *  its filter, and Time per phase's name over its Share and Hours switch and its filter, which
- *  side by side pass a phone's window. A table another page draws has no Time per phase. */
-const STACKED_HEADERS: readonly string[] = ["title", "phase_hours"];
-
 /** What the table says when it lists no row, unless the page words it itself (`empty`). */
 const NO_MATCH = "No issues match these filters.";
 
@@ -182,6 +177,7 @@ export function IssueTableFrame({
   readStates,
   rowActions,
   state,
+  stackColumns,
   strip,
   waits,
 }: {
@@ -210,6 +206,8 @@ export function IssueTableFrame({
    *  and keeps the width for them (`ROW_ACTIONS_WIDTH`): not where its listing holds no issue
    *  in Legion's queue or its layout leaves them out. The selection's bar keeps Start next. */
   rowActions: boolean;
+  /** The Issues tab and embedded tables have different phone header layouts. */
+  stackColumns: readonly string[];
   state: IssueTableState;
   strip: ReactNode;
   /** Why sorting, filtering and pagination cannot answer over the whole listing yet. */
@@ -425,7 +423,7 @@ export function IssueTableFrame({
               )}
               scrollTestId="issues-table-scroll"
               size="compact"
-              stackColumns={STACKED_HEADERS}
+              stackColumns={stackColumns}
               trailingWidth={rowActions ? ROW_ACTIONS_WIDTH : 0}
               waits={waits}
             />
