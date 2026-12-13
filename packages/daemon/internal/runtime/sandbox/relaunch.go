@@ -1003,8 +1003,12 @@ func (r *Runtime) dispatchCredential(l *launch, pod *corev1.Pod) error {
 	if r.dispatchAwaitsPodRound(trades) {
 		return r.awaitingPodRound(l, pod, "dispatch_token_transition_file is not set")
 	}
-	if r.dispatch.Broker && !trades {
+	switch {
+	case trades || !r.dispatchBrokered(l.spec.Role):
+	case r.dispatch.Broker:
 		l.secrets[dispatchTokenKey] = r.dispatch.Transition
+	default:
+		l.secrets[dispatchTokenKey] = r.dispatch.Bearer
 	}
 	return nil
 }

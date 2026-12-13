@@ -468,8 +468,10 @@ check "  no traceback" "$(is "$(contains "$out" Traceback)" false)"
 # The kind proofs that read the worker image of their own head (lib/kind-sandbox.sh's
 # kind_sandbox_worker_image, which names the image by HEAD's commit): each dispatch of one must
 # have its run build that image first, so each row carries head_worker_image true. The last case
-# below holds this list to what scripts/e2e/ calls.
-head_image_rows="automatic-upgrade-kind.sh cache-remake-kind.sh issue-pod-start-kind.sh issue-pod-start-small-kind.sh role-profile-kind.sh shared-clone-kind.sh shared-review-kind.sh"
+# below holds the rows that carry it to what scripts/e2e/ calls.
+head_image_rows=$(python3 -c 'import json, pathlib, sys
+rows = json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]
+print(" ".join(sorted(row["script"] for row in rows if row.get("head_worker_image") is True)))' "$script_dir/../e2e-scripts.json")
 hosted_scripts=$(python3 -c 'import json, pathlib, sys
 rows = json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]
 print(" ".join(sorted(row["script"] for row in rows if not row.get("dispatch_only", False))))' "$script_dir/../e2e-scripts.json")
@@ -514,13 +516,6 @@ for name in $every_hosted_script; do
   check "  and writes head_worker_image=$head" "$(is "$head_worker_image" "$head")"
 done
 
-echo "case: every kind proof that reads its own head's worker image carries head_worker_image ($head_image_rows)"
-for name in $head_image_rows; do
-  carried=$(python3 -c 'import json, pathlib, sys
-rows = {row["script"]: row for row in json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]}
-print(json.dumps(rows.get(sys.argv[2], {}).get("head_worker_image")))' "$script_dir/../e2e-scripts.json" "$name")
-  check "the hosted row $name carries head_worker_image true" "$(is "$carried" true)"
-done
 # Each scripts/e2e/*.sh that calls kind_sandbox_worker_image outside a comment, or that execs such
 # a script (issue-pod-start-small-kind.sh execs issue-pod-start-kind.sh --small), in name order.
 readers=$(python3 - "$script_dir/../../scripts/e2e" <<'PY'
@@ -549,7 +544,7 @@ for name in $readers; do
     *" $name "*) listed=true ;;
     *) listed=false ;;
   esac
-  check "scripts/e2e/$name reads its own head's worker image and is one of them (if not, add it to the list and give its row head_worker_image true)" \
+  check "scripts/e2e/$name reads its own head's worker image and its row carries head_worker_image true" \
     "$listed"
 done
 check "and the scan of scripts/e2e/ finds each of them, so it reads what they call" "$(is "$readers" "$head_image_rows")"

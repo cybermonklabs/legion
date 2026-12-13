@@ -246,6 +246,9 @@ type Options struct {
 	// that identity has neither, and waits for the pod's update round (relaunch's
 	// listenerCredential).
 	ListenerBroker bool
+	// ControllerOnlyExchange is the effective controller-only setting, false beside the global
+	// Dispatch broker. Issue pods still need the shared Dispatch and Envoy bearers.
+	ControllerOnlyExchange bool
 	// NATSURLs are ENVOY_NATS_URL, comma-joined; none leaves it unset.
 	NATSURLs []string
 	Tools    Tools
@@ -633,9 +636,9 @@ type DispatchTokens struct {
 // AgentSecrets is the secrets broker the runtime enrolls every pod with: the URL the
 // pod's `agent-secrets` client calls, and the audience and lifetime of the projected token each
 // pod carries for it. Nil enrolls none, and no pod carries the token, the key volume, the
-// variables, or the shim flags. ExchangeAudience, when set, is the audience of a second projected
-// token every enrolled pod carries, the identity the broker's exchange trades for a broker token
-// (runtime.kubernetes.agent_secrets.exchange_audience); empty, no pod carries one.
+// variables, or the shim flags. ExchangeAudience is the audience of a second projected token
+// every enrolled pod carries, or only the controller's pod under ControllerOnlyExchange.
+// Empty, no pod carries an exchange identity.
 type AgentSecrets struct {
 	URL, Audience    string
 	TokenExpiry      time.Duration

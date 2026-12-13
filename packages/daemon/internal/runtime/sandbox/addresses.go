@@ -491,11 +491,11 @@ func sameTokenProjection(held, want *corev1.ServiceAccountTokenProjection) bool 
 // enrollment's is (movedEnrollment). It compares the three fields the token file depends on, as
 // movedEnrollment does. A runtime that names no exchange audience, or enrolls no pod, lacks
 // nothing: a pod that still carries a token is no pod to replace for a generation told of none.
-func (r *Runtime) movedExchangeIdentity(pod *corev1.Pod) (movedAddress, bool) {
-	broker := r.agentSecrets
-	if broker == nil || broker.ExchangeAudience == "" {
+func (r *Runtime) movedExchangeIdentity(pod *corev1.Pod, role claim.Role) (movedAddress, bool) {
+	if !r.exchangeIn(podKindFor(role)) {
 		return movedAddress{}, false
 	}
+	broker := r.agentSecrets
 	want := exchangeTokenProjection(broker)
 	held := heldExchangeToken(pod.Spec, want)
 	if sameTokenProjection(held, want) {
@@ -632,7 +632,7 @@ func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) [
 	if enrollment, ok := r.movedEnrollment(pod, role, lacked); ok {
 		facets = append(facets, driftedFacet{runtime.DriftEnrollment, enrollment})
 	}
-	if exchange, ok := r.movedExchangeIdentity(pod); ok {
+	if exchange, ok := r.movedExchangeIdentity(pod, role); ok {
 		kind := runtime.DriftExchangeIdentityServed
 		if !lacked && r.awaitsPodRound(r.tradesIn(&pod.Spec, role)) {
 			kind = runtime.DriftExchangeIdentity

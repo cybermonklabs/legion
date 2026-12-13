@@ -1036,6 +1036,28 @@ func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) 
 	return nil
 }
 
+func resolveControllerOnlyExchange(file fileConfig, cfg *Config) error {
+	if file.ControllerOnlyExchange == nil || !*file.ControllerOnlyExchange {
+		return nil
+	}
+	switch k := file.Kubernetes; {
+	case k == nil:
+		return errors.New("controller_only_exchange is not used when runtime is tmux: a tmux daemon launches no controller pod to carry the exchange identity; remove controller_only_exchange")
+	case k.Pod.ControllerServiceAccount == "":
+		return errors.New("controller_only_exchange needs runtime.kubernetes.pod.controller_service_account: the broker tells the controller's trade from an issue pod's by the ServiceAccount each pod runs as, and without that key the controller's pod runs as the issue pods' own")
+	case k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience == "":
+		return errors.New("controller_only_exchange needs runtime.kubernetes.agent_secrets.exchange_audience: the setting gives that audience's projected token to the controller's pod alone and names no audience of its own")
+	}
+	cfg.ControllerOnlyExchange = true
+	return nil
+}
+
+// The global broker already gives every role its own credential, so the controller-only
+// setting changes nothing beside it.
+func (c Config) ExchangeControllerOnly() bool {
+	return c.ControllerOnlyExchange && !c.DispatchTokenBroker
+}
+
 func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	if file.DispatchURL != nil {
 		url, err := dispatchBase(*file.DispatchURL, "dispatch_url")

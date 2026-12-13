@@ -1,0 +1,7 @@
+--- a/packages/daemon/internal/runtime/sandbox/manifest.go
++++ b/packages/daemon/internal/runtime/sandbox/manifest.go
+@@ -465,3 +465,3 @@
+ 	_, controller := kind.(controllerPod)
+-	return controller || !r.controllerOnlyExchange
++	return controller || r.controllerOnlyExchange || !r.controllerOnlyExchange
+ }

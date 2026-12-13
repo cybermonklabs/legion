@@ -113,7 +113,7 @@ func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) 
 	pod := sandbox.Pod(cfg.Runtime.Kubernetes.Pod)
 	roles := cfg.IssueRoles()
 	if err := sandbox.CheckPod(pod, roles, providerSecretKeys(cfg.ProviderKeys), workerImageTools, names, providersSecrets(cfg, lookup),
-		cfg.Runtime.Kubernetes.SessionStore, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker)); err != nil {
+		cfg.Runtime.Kubernetes.SessionStore, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker, cfg.ExchangeControllerOnly())); err != nil {
 		return nil, err
 	}
 	return sandbox.PodVolumeWarnings(pod, roles), nil

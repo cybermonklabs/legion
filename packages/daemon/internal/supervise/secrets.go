@@ -115,14 +115,16 @@ type Registrar interface {
 // read and arm the same clock, and Bound is the longest one write may take.
 type PodSession struct {
 	PodUID, Session, Thumbprint string
-	Generation                  uint64
-	Binding                     bool
-	Taken                       func()
-	Latest                      func() uint64
-	Token                       func(ctx context.Context) (string, error)
-	After                       func(d time.Duration, f func()) (stop func() bool)
-	Now                         func() time.Time
-	Bound                       time.Duration
+	// The registrar must distinguish controller sessions without deriving a role from a session id.
+	Role       claim.Role
+	Generation uint64
+	Binding    bool
+	Taken      func()
+	Latest     func() uint64
+	Token      func(ctx context.Context) (string, error)
+	After      func(d time.Duration, f func()) (stop func() bool)
+	Now        func() time.Time
+	Bound      time.Duration
 }
 
 // podRegistration is the registration a machine keeps written: the process incarnation and the
@@ -417,7 +419,7 @@ func (m *Machine) ensureRegistered(ctx context.Context) error {
 	}
 	// The renewal belongs to the machine, not the request that brought the session in.
 	stop, err := m.deps.Registrar.KeepPodSession(m.ctx, PodSession{
-		PodUID: loc.Sandbox.PodUID, Session: session, Thumbprint: thumbprint, Generation: loc.Sandbox.Generation, Bound: m.deps.Timeouts.RPC,
+		PodUID: loc.Sandbox.PodUID, Session: session, Thumbprint: thumbprint, Role: m.claim.Role, Generation: loc.Sandbox.Generation, Bound: m.deps.Timeouts.RPC,
 		Binding: binding, Taken: taken, Now: m.deps.Clock.Now,
 		Latest: m.latestGeneration(loc.Sandbox.Generation),
 		Token:  m.podToken(m.identity.PodToken),

@@ -422,7 +422,8 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Sandbox:    sandboxConfig(k.Sandbox),
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
-		Dispatch: credential,
+		Dispatch:               credential,
+		ControllerOnlyExchange: cfg.ExchangeControllerOnly(),
 		// With no envoy_token_file, a role's listener credential is its pod's exchange identity,
 		// and a launch into a kept pod built before it waits for the pod's round.
 		ListenerBroker: cfg.ListenerPresentsBrokerToken(),
@@ -560,7 +561,7 @@ func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, s
 	}
 	client := &cipher.Client{URL: k.AgentSecrets.URL, HTTP: secretsBrokerClient(), TokenFile: k.AgentSecrets.TokenFile, Log: log}
 	go func() { _ = client.Start(context.Background()) }()
-	return brokerEnroller{client: client}, newRegistrar(*k.AgentSecrets, client), client
+	return brokerEnroller{client: client}, newRegistrar(*k.AgentSecrets, cfg.ExchangeControllerOnly(), client), client
 }
 
 // secretsBrokerClient is the HTTP client of the daemon's agent-secrets login (newSecretsLogin):

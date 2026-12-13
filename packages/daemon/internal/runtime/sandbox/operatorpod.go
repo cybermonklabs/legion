@@ -56,37 +56,38 @@ type setter struct {
 // exchange audience (NoExchange); the exchange identity, where it names one
 // (runtime.kubernetes.agent_secrets.exchange_audience), whose variables (exchangeOwned), volume
 // and mount path are then Legion's (ExchangeIdentity); or that identity and, under
-// dispatch_token_broker, DISPATCH_TOKEN_BROKER (brokerOwned) beside it (ExchangeAndBroker). The
-// broker without the audience is none of them: configure and the configuration's loader refuse
-// it, since no pod would carry an identity to trade.
+// dispatch_token_broker, DISPATCH_TOKEN_BROKER (brokerOwned) beside it (ExchangeAndBroker).
+// ControllerExchange reserves the same names because operator pod settings reach the
+// controller's pod too. The loader refuses a broker without an exchange audience.
 type PodExchange int
 
 const (
 	NoExchange PodExchange = iota
 	ExchangeIdentity
 	ExchangeAndBroker
+	ControllerExchange
 )
 
-// ExchangeOf is the PodExchange of a deployment that names exchangeAudience ("" for none) and sets
-// dispatch_token_broker where broker is true. A broker beside no audience is NoExchange, which is
-// what a pod carrying no identity to trade reserves.
-func ExchangeOf(exchangeAudience string, broker bool) PodExchange {
+// ExchangeOf gives the global broker precedence over controller-only exchange.
+func ExchangeOf(exchangeAudience string, broker, controllerOnly bool) PodExchange {
 	switch {
 	case exchangeAudience == "":
 		return NoExchange
 	case broker:
 		return ExchangeAndBroker
+	case controllerOnly:
+		return ControllerExchange
 	}
 	return ExchangeIdentity
 }
 
 // exchangeOf is ExchangeOf over the agent-secrets block agentSecrets, nil where the deployment
 // names none.
-func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
+func exchangeOf(agentSecrets *AgentSecrets, broker, controllerOnly bool) PodExchange {
 	if agentSecrets == nil {
 		return NoExchange
 	}
-	return ExchangeOf(agentSecrets.ExchangeAudience, broker)
+	return ExchangeOf(agentSecrets.ExchangeAudience, broker, controllerOnly)
 }
 
 // podVariables maps every variable a worker's Oh My Pi finds set before the shim exports a
@@ -161,13 +162,21 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 		add(name, "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built", false)
 	}
 	if exchange != NoExchange {
+		who := "Legion's runtime sets in every enrolled pod under runtime.kubernetes.agent_secrets.exchange_audience"
+		if exchange == ControllerExchange {
+			who = "Legion's runtime sets in the daemon-launched controller's pod under controller_only_exchange"
+		}
 		for _, name := range slices.Sorted(maps.Keys(exchangeOwned)) {
-			add(name, "Legion's runtime sets in every enrolled pod under runtime.kubernetes.agent_secrets.exchange_audience", false)
+			add(name, who, false)
 		}
 	}
-	if exchange == ExchangeAndBroker {
+	if exchange == ExchangeAndBroker || exchange == ControllerExchange {
+		who := "Legion's runtime sets in every pod that carries an exchange identity under dispatch_token_broker"
+		if exchange == ControllerExchange {
+			who = "Legion's runtime sets in the daemon-launched controller's pod under controller_only_exchange"
+		}
 		for _, name := range slices.Sorted(maps.Keys(brokerOwned)) {
-			add(name, "Legion's runtime sets in every pod that carries an exchange identity under dispatch_token_broker", false)
+			add(name, who, false)
 		}
 	}
 	for _, name := range ImageEnv {

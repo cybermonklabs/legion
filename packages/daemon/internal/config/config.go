@@ -236,6 +236,9 @@ type Config struct {
 	// takes it, and only beside DispatchURL and runtime.kubernetes.agent_secrets.exchange_audience.
 	// The loader reads no environment, so it decides nothing about that trade: boot makes it.
 	DispatchTokenBroker bool
+	// ControllerOnlyExchange leaves issue pods and the daemon on their existing credentials.
+	// ExchangeControllerOnly resolves its interaction with the global broker setting.
+	ControllerOnlyExchange bool
 	// DispatchTokenTransitionFile is `dispatch_token_transition_file`, a path like
 	// DispatchTokenFile and "" when the file names none: the file holding the shared Dispatch
 	// token a launch into a pod built before DispatchTokenBroker was on gets. The daemon never
@@ -548,6 +551,7 @@ type fileConfig struct {
 	// DispatchTokenTransitionFile `dispatch_token_transition_file`.
 	DispatchTokenBroker         *bool
 	DispatchTokenTransitionFile *string
+	ControllerOnlyExchange      *bool
 	Projects                    map[string]Project
 	Gates                       *Gates
 	GitHubApps                  *GitHubApps
@@ -1647,6 +1651,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		cfg.AdvertiseHost = *file.AdvertiseHost
 	}
 	if err := resolveDispatchTokenBroker(file, configDir, &cfg); err != nil {
+		return Config{}, err
+	}
+	if err := resolveControllerOnlyExchange(file, &cfg); err != nil {
 		return Config{}, err
 	}
 

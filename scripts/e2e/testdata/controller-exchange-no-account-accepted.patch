@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/config/stage3.go
++++ b/packages/daemon/internal/config/stage3.go
+@@ -1044,7 +1044,5 @@
+ 	case k == nil:
+ 		return errors.New("controller_only_exchange is not used when runtime is tmux: a tmux daemon launches no controller pod to carry the exchange identity; remove controller_only_exchange")
+-	case k.Pod.ControllerServiceAccount == "":
+-		return errors.New("controller_only_exchange needs runtime.kubernetes.pod.controller_service_account: the broker tells the controller's trade from an issue pod's by the ServiceAccount each pod runs as, and without that key the controller's pod runs as the issue pods' own")
+ 	case k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience == "":
+ 		return errors.New("controller_only_exchange needs runtime.kubernetes.agent_secrets.exchange_audience: the setting gives that audience's projected token to the controller's pod alone and names no audience of its own")
+ 	}
