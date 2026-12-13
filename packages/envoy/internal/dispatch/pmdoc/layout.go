@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // Layout is what a whole write (RenderWithLayout) records of the top level of the Markdown the
@@ -252,17 +253,20 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 // through it, and keeps none of them. offsets is what RenderWithLayout or Splice answered with
 // markdown and l; a caller that keeps no block offsets passes nil and drops the offsets answered.
 //
-// The serializer writes a block from the block alone, except in two ways: the blank lines and
-// markers between two blocks are its join of the pair, and a list takes the other marker of its
-// kind after a list the marker of which it would repeat (mdast-util-to-markdown's bulletLastUsed),
+// The serializer writes a block from the block alone, except in three ways: the blank lines and
+// markers between two blocks are its join of the pair; a list takes the other marker of its kind
+// after a list the marker of which it would repeat (mdast-util-to-markdown's bulletLastUsed),
 // which carries into the next block's containers too and past a block written as nothing, and
-// which every other block resets. So each change is written in a window of the new document: the
-// block before it, and back past every list or block written as nothing before that to another
-// block or the document's start; the changed blocks; and the block after it, and past each block
-// written as nothing the block after that. Each kept block the window holds must write its old
-// bytes, which also holds every marker after the window to its old one; then the window's text
-// from its first block to its last, and the old text around it, are what a whole write writes.
-// Splice answers ok false unless every guard holds:
+// which every other block resets; and a U+FEFF of a block's text that would be the writing's first
+// character is written as `&#xFEFF;`, since the parser drops a U+FEFF a whole text starts with. So
+// each change is written in a window of the new document: the block before it, and back past every
+// list or block written as nothing before that to another block or the document's start; the
+// changed blocks; and the block after it, and past each block written as nothing the block after
+// that. Each kept block the window holds must write its old bytes, which also holds every marker
+// after the window to its old one, and declines a kept block whose text starts with U+FEFF moved
+// into the first place or out of it, or standing first in a window past the document's start; then
+// the window's text from its first block to its last, and the old text around it, are what a whole
+// write writes. Splice answers ok false unless every guard holds:
 //   - l is incremental, markdown is as long as l says, and offsets, in order, each lie inside one
 //     old top-level block;
 //   - every run is of an edit BlockRun names and of at least one block, and the runs take each of
@@ -432,7 +436,10 @@ func (l *Layout) ownedOffsets(offsets []BlockOffset) (owned [][]BlockOffset, ok 
 
 // widen gives each window its context - the block before it, back past each list or block written
 // as nothing to another block or the start, and the block after it, past each block written as
-// nothing to the block after that - and merges the windows that then overlap or touch.
+// nothing to the block after that - and merges the windows that then overlap or touch. A window
+// past the document's start never opens with a kept block whose writing starts with U+FEFF: the
+// serializer would write that character as `&#xFEFF;` at the window's first byte, so the window
+// takes the block before it too.
 func (s *splicer) widen(windows []spliceWindow) ([]spliceWindow, bool) {
 	merged := windows[:0]
 	for _, w := range windows {
@@ -444,7 +451,7 @@ func (s *splicer) widen(windows []spliceWindow) ([]spliceWindow, bool) {
 			if !ok {
 				return nil, false
 			}
-			if !carries {
+			if !carries && !s.opensWithAMark(w.from) {
 				break
 			}
 			w.from--
@@ -469,6 +476,13 @@ func (s *splicer) widen(windows []spliceWindow) ([]spliceWindow, bool) {
 		merged = append(merged, w)
 	}
 	return merged, true
+}
+
+// opensWithAMark reports whether the new block at index is a kept block whose old writing starts
+// with U+FEFF.
+func (s *splicer) opensWithAMark(index int) bool {
+	old := s.oldAt[index]
+	return old >= 0 && strings.HasPrefix(s.markdown[s.l.start(old):s.l.ends[old]], plain.ByteOrderMark)
 }
 
 // carriesMarker reports whether the new block at index hands a list marker on to the block after

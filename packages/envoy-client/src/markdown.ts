@@ -84,19 +84,29 @@ export interface MarkdownReading {
 
 /**
  * `markdown` read by the one engine, a front matter it opens with read as front matter only where
- * `frontMatter` is set. The engine drops a leading U+FEFF before it counts offsets, so `source`
- * does not hold one. A read that takes no front matter reads the text after a line ending, which
- * opens no block, so a `---` line the text opens with reads as it reads anywhere after a
- * document's start, as the server reads such a text (pmdoc's readMarkdown); `source` then holds
- * that line ending.
+ * `frontMatter` is set. For a whole text (`wholeText`), the engine drops one leading U+FEFF before
+ * it counts offsets, so `source` drops that one mark while `input` keeps it and a second mark
+ * stays text; for a piece (`wholeText` false), a leading U+FEFF is read behind a line feed so it
+ * stays the first line's character. A read that takes no front matter reads a leading `---` behind
+ * a line ending too, so it reads as it reads anywhere after a document's start, as the server
+ * reads such a text (pmdoc's readMarkdown); `source` then holds that line ending.
  */
-export function readMarkdown(markdown: string, frontMatter = true): MarkdownReading {
-  let source = markdown.startsWith("\ufeff") ? markdown.slice(1) : markdown;
-  if (!frontMatter && /^---[ \t]*(?:\r?\n|\r|$)/.test(source)) source = `\n${source}`;
+export function readMarkdown(
+  markdown: string,
+  frontMatter = true,
+  wholeText = true
+): MarkdownReading {
+  const marked = markdown.startsWith("\ufeff");
+  let input = marked && !wholeText ? `\n${markdown}` : markdown;
+  let source = marked && wholeText ? markdown.slice(1) : input;
+  if (!frontMatter && /^---[ \t]*(?:\r?\n|\r|$)/.test(source)) {
+    input = `\n${source}`;
+    source = input;
+  }
   // `parseSyntax` answers mdast's root, whose node types this package does not depend on; a
   // reader here walks it by the fields `MarkdownNode` names.
   const root = documentEngine.parseSyntax(
-    source,
+    input,
     "space",
     "refuse",
     "none"
@@ -188,14 +198,19 @@ export interface QuestionBlock {
 /**
  * Each question block of `markdown` in document order (`askBlockNodes` of the engine, the one
  * reader of which node is a question block), a front matter it opens with read as front matter
- * where `frontMatter` is set. A block's `text` is its source from its first child to its last,
- * the label its opening line writes left out, each later line past the containers around the block
- * (the marker of each block quote around it, `quotePrefixes`, then as many columns of its
- * indentation as the opening line stands past them), trimmed as Go's `strings.TrimSpace` trims,
- * as the server trims a question (parseAskBlock).
+ * where `frontMatter` is set, and one leading U+FEFF dropped only for a whole text (`wholeText`).
+ * A block's `text` is its source from its first child to its last, the label its opening line
+ * writes left out, each later line past the containers around the block (the marker of each block
+ * quote around it, `quotePrefixes`, then as many columns of its indentation as the opening line
+ * stands past them), trimmed as Go's `strings.TrimSpace` trims, as the server trims a question
+ * (parseAskBlock).
  */
-export function questionBlocks(markdown: string, frontMatter = true): QuestionBlock[] {
-  const reading = readMarkdown(markdown, frontMatter);
+export function questionBlocks(
+  markdown: string,
+  frontMatter = true,
+  wholeText = true
+): QuestionBlock[] {
+  const reading = readMarkdown(markdown, frontMatter, wholeText);
   const prefixes = reading.root.data?.quotePrefixes ?? [];
   const quotesAround = new Map<MarkdownNode, number>();
   walk(reading.root, (node, quotes) => {

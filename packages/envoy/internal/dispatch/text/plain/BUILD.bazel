@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "bytes.go",
         "component.go",
+        "mark.go",
         "storable.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text/plain",

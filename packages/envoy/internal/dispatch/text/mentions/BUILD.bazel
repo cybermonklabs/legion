@@ -9,7 +9,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text/mentions",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/text"],
+    deps = [
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/plain",
+    ],
 )
 
 go_test(
@@ -31,5 +34,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/mdengine",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/plain",
     ],
 )

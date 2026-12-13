@@ -1,8 +1,10 @@
+import { goTrimSpace } from "@legion/contracts/go-blank";
+
 import type { DecisionEntry, DisplayTree } from "../../api/types";
 import { storedReading } from "../decision-card/stored-reading";
 import { loadedEngine } from "../refs/engine-state";
 import type { MarkdownEngine } from "../refs/markdown-engine";
-import { syntaxRoot } from "../refs/syntax-tree";
+import { leadingMarkLength, pieceMarkdown, type TextExtent, textSyntax } from "../refs/syntax-tree";
 import { readTextReferences } from "../refs/text-references";
 
 /** The words a node holds, its children's included: what `pmdoc.FindQuote` matches a quote
@@ -76,17 +78,18 @@ function isPlainTitleBlock(node: DisplayTree): boolean {
   return holdsNoReference(wordsOf(node));
 }
 
-/** Whether the markdown block `markdown` names the decision `name` and holds only plain text that
- *  a card's title shows in full, as the one parser (`engine`) reads it: one paragraph that is a
- *  plain title block (`isPlainTitleBlock`) whose words are `name`, as the server's reading of
- *  the same text hides it. Used only in the fallback with no server reading, so a formatted or
- *  reference-bearing first block stays in the body there too. */
+/** Whether the markdown block `markdown`, a piece of the decision's text, names the decision
+ *  `name` and holds only plain text that a card's title shows in full, as the one parser
+ *  (`engine`) reads the piece (`pieceMarkdown`): one paragraph that is a plain title block
+ *  (`isPlainTitleBlock`) whose words, trimmed as Go trims them (`goTrimSpace`), are `name`, as
+ *  the server's reading of the same text hides it. Used only in the fallback with no server
+ *  reading, so a formatted or reference-bearing first block stays in the body there too. */
 function namesDecision(engine: MarkdownEngine, markdown: string, name: string): boolean {
-  const reading = engine.read(markdown)?.toJSON() as DisplayTree | undefined;
+  const reading = engine.read(pieceMarkdown(markdown))?.toJSON() as DisplayTree | undefined;
   const blocks = reading?.content;
   if (!Array.isArray(blocks) || blocks.length !== 1) return false;
   const block = (blocks as DisplayTree[])[0];
-  return block !== undefined && isPlainTitleBlock(block) && wordsOf(block).trim() === name;
+  return block !== undefined && isPlainTitleBlock(block) && goTrimSpace(wordsOf(block)) === name;
 }
 
 /** Whether `text` holds no reference that a body links (`readTextReferences`). */
@@ -102,16 +105,19 @@ function holdsNoReference(text: string): boolean {
  *  the plain heading shows all of that block. In the server's reading of the text, its top-level
  *  blocks (`text` as nodes), that is the naming block (`nameBlock`) where `isPlainTitleBlock`
  *  holds, as a converted section's plain first paragraph is. Where the answer carried no reading,
- *  `text` is the markdown, and its blocks are the top-level blocks the one parser (`engine`)
- *  reads, each its own lines: a heading is left out, and the first block is left out where its
- *  reading is a plain title block whose words are `name` (`namesDecision`), as the server's
- *  reading hides it. A directive fence, or a block with a link, mark, image or reference stays
- *  in the body. Until the engine has loaded the markdown is one block, and its callers draw
- *  again once it loads. */
+ *  `text` is the markdown, with the extent the decision's text has (`extent`), and its blocks are
+ *  the top-level blocks the one parser reads (`textSyntax`), each its own lines trimmed as Go's
+ *  `strings.TrimSpace` trims them (`goTrimSpace`): a whole text is read past the one byte order
+ *  mark it may start with, so every block is a piece of the text, whose leading U+FEFF is its
+ *  first character, and a view reads each as a piece. A heading is left out, and the first block
+ *  is left out where its reading is a plain title block whose words are `name` (`namesDecision`),
+ *  as the server's reading hides it. A directive fence, or a block with a link, mark, image or
+ *  reference stays in the body. Until the engine has loaded the markdown is one block, and its
+ *  callers draw again once it loads. */
 export function blocksBelowHeading(
   text: string,
   name: string | undefined,
-  engine?: MarkdownEngine
+  extent: TextExtent
 ): string[];
 export function blocksBelowHeading(
   text: readonly DisplayTree[],
@@ -120,16 +126,24 @@ export function blocksBelowHeading(
 export function blocksBelowHeading(
   text: string | readonly DisplayTree[],
   name: string | undefined,
-  engine: MarkdownEngine | undefined = loadedEngine()
+  extent: TextExtent = {}
 ): string[] | DisplayTree[] {
   if (typeof text === "string") {
-    const tree = engine?.syntax(text);
-    if (engine === undefined || tree === undefined) return text.trim() === "" ? [] : [text.trim()];
-    const blocks = (syntaxRoot(tree).children ?? []).flatMap((node) => {
+    const engine = loadedEngine();
+    const syntax = engine === undefined ? undefined : textSyntax(engine, text, extent);
+    if (engine === undefined || syntax === undefined) {
+      const whole = goTrimSpace(
+        text.slice(extent.wholeText === true ? leadingMarkLength(text) : 0)
+      );
+      return whole === "" ? [] : [whole];
+    }
+    const blocks = (syntax.root.children ?? []).flatMap((node) => {
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
       if (start === undefined || end === undefined) return [];
-      return [{ heading: node.type === "heading", source: text.slice(start, end).trim() }];
+      return [
+        { heading: node.type === "heading", source: goTrimSpace(syntax.source.slice(start, end)) },
+      ];
     });
     const first = blocks[0];
     const named =
@@ -147,21 +161,31 @@ export function blocksBelowHeading(
 }
 
 /** A decision's reading: the tree the server read its text into, or, for an answer that carried
- *  none, the one engine's reading of its text (`storedReading`), which reads as the text's own
- *  characters until the engine has loaded. */
-function readingOf(tree: DisplayTree | undefined, text: string): DisplayTree {
-  return tree ?? storedReading(text);
+ *  none, the one engine's reading of its text (`storedReading`) with the text's extent: a whole
+ *  text as it stands, past the byte order mark it may start with, and a piece spelled as one
+ *  (`pieceMarkdown`), which keeps a U+FEFF it starts with as its first character. It reads as the
+ *  text's own characters until the engine has loaded. */
+function readingOf(
+  tree: DisplayTree | undefined,
+  text: string,
+  { wholeText = false }: TextExtent
+): DisplayTree {
+  return tree ?? storedReading(wholeText ? text : pieceMarkdown(text));
 }
 
 /** A decision's name as the server's read of a decision names it (`decisionread`'s Heading): the
  *  words of the first block of its own content that holds any (`nameBlock`), so a heading is
- *  named by its words and never by the `#` that marks it one. Read from the tree the server read
- *  the text into, or for an answer that carried no reading, from the one engine's (`readingOf`). */
+ *  named by its words and never by the `#` that marks it one, trimmed as Go trims them
+ *  (`goTrimSpace`), so a leading U+FEFF stays for a read of the name's references to judge. Read
+ *  from the tree the server read the text into, or for an answer that carried no reading, from
+ *  the one engine's (`readingOf`). An ask is named by its question instead (`decisionHeading`), so
+ *  the words named here are a decision block's own content, a piece of its document, of which no
+ *  byte order mark is dropped. */
 export function decisionName(tree: DisplayTree | undefined, text: string): string {
-  const content = ownTree(readingOf(tree, text))?.content;
+  const content = ownTree(readingOf(tree, text, {}))?.content;
   if (!Array.isArray(content)) return "";
   const block = nameBlock(content as DisplayTree[]);
-  return block === undefined ? "" : wordsOf(block).trim();
+  return block === undefined ? "" : goTrimSpace(wordsOf(block));
 }
 
 /** The word that opens a paragraph a decision's words give as its doubt, which a view draws
@@ -186,10 +210,15 @@ export function isUnsureBlock(node: DisplayTree): boolean {
 }
 
 /** Whether a decision's own words hold their `Unsure:` paragraph: a top-level block of their
- *  reading that is one, the server's reading or for an answer that carried none the one
- *  engine's (`readingOf`). */
-export function holdsUnsureParagraph(tree: DisplayTree | undefined, text: string): boolean {
-  const content = ownTree(readingOf(tree, text))?.content;
+ *  reading that is one, the server's reading or for an answer that carried none the one engine's
+ *  with the extent the words have (`readingOf`), so this agrees with the block the Decisions tab
+ *  marks unsure. */
+export function holdsUnsureParagraph(
+  tree: DisplayTree | undefined,
+  text: string,
+  extent: TextExtent
+): boolean {
+  const content = ownTree(readingOf(tree, text, extent))?.content;
   return Array.isArray(content) && (content as DisplayTree[]).some(isUnsureBlock);
 }
 

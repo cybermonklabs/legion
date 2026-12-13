@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // This file is the document service's reading of Markdown through the editor's engine (engine.go):
@@ -57,6 +58,10 @@ type readOptions struct {
 	// measure asks the engine what the markdown's elements weigh (engineReading.elements),
 	// against no limit, where budget counts none.
 	measure bool
+	// leading says whether markdown is a whole text, whose leading U+FEFF the engine drops as a
+	// byte order mark, or a piece of one, whose leading U+FEFF is its first character
+	// (leadingMark).
+	leading leadingMark
 }
 
 // engineReading is one read of markdown: the tree, each block's span in markdown and, where the
@@ -195,13 +200,19 @@ func readEngineSource(markdown string, options readOptions, placeholder byte) (e
 	if policy == (mdengine.ReadPolicy{}) {
 		policy = serverRead
 	}
-	// The engine reads a closed front-matter block opening the markdown as front matter. A read
-	// that takes none reads the markdown after a line ending, which opens no block, so the block's
-	// lines read as they read anywhere after a document's start; every place the engine answers is
-	// moved back over it.
+	// The engine reads a closed front-matter block opening the markdown as front matter, and drops
+	// one U+FEFF the markdown starts with as a byte order mark. A piece of a text whose first
+	// character is U+FEFF, and a read that takes no front matter, read the markdown after a line
+	// ending, which opens no block, so the mark stands at no text's first byte and is read as the
+	// character it is, and a front-matter block's lines read as they read anywhere after a
+	// document's start; every place the engine answers is moved back over it.
 	source, inserted := markdown, -1
-	if (!options.frontmatter || policy.Inline) && opensFrontMatter(markdown) {
-		inserted = len(markdown) - len(strings.TrimPrefix(markdown, "\ufeff"))
+	switch {
+	case options.leading == keepLeadingMark && strings.HasPrefix(markdown, plain.ByteOrderMark):
+		inserted = 0
+		source = "\n" + markdown
+	case (!options.frontmatter || policy.Inline) && opensFrontMatter(markdown):
+		_, inserted = plain.WithoutLeadingMark(markdown)
 		source = markdown[:inserted] + "\n" + markdown[inserted:]
 	}
 	// A write that counts elements has the engine weigh the syntax tree against what its budget
@@ -383,24 +394,12 @@ func namedRefusal(err error, markdown string, firstLine int) error {
 
 // unshift moves every place of result back over the line ending a read took at inserted.
 func unshift(result *mdengine.ReadResult, inserted int) {
-	back := func(offset int) int {
+	result.MovePlaces(func(offset int) int {
 		if offset > inserted {
 			return offset - 1
 		}
 		return offset
-	}
-	for index := range result.Blocks {
-		result.Blocks[index].From = back(result.Blocks[index].From)
-		result.Blocks[index].To = back(result.Blocks[index].To)
-	}
-	if result.Syntax != nil {
-		walkSyntax(result.Syntax, func(node *mdengine.SyntaxNode) bool {
-			if node.From >= 0 {
-				node.From, node.To = back(node.From), back(node.To)
-			}
-			return true
-		})
-	}
+	})
 }
 
 // decodeEngineTree is the engine's tree as this package's, its marks in the schema's order, held
@@ -638,10 +637,17 @@ func lineOf(markdown string, offset int) int {
 	return line
 }
 
-// sourceLineStart is where the line holding markdown's byte at offset starts.
+// sourceLineStart is where the line holding markdown's byte at offset starts: on the first line,
+// past the byte order mark markdown may start with, which a whole text's read drops
+// (text.WithoutLeadingMark).
 func sourceLineStart(markdown string, offset int) int {
-	for offset > 0 && markdown[offset-1] != '\n' && markdown[offset-1] != '\r' {
-		offset--
+	start := offset
+	for start > 0 && markdown[start-1] != '\n' && markdown[start-1] != '\r' {
+		start--
 	}
-	return offset
+	if start == 0 {
+		_, mark := plain.WithoutLeadingMark(markdown)
+		start = min(mark, offset)
+	}
+	return start
 }

@@ -71,11 +71,7 @@ function afterTheCloser(
 ): number {
   if (value[at] === ">") return at + 1;
   if (value[at] === "-" && value[at + 1] === ">") return at + 2;
-  for (
-    let dashes = indexOf(DASHES, at);
-    dashes >= 0;
-    dashes = indexOf(DASHES, dashes + 1)
-  ) {
+  for (let dashes = indexOf(DASHES, at); dashes >= 0; dashes = indexOf(DASHES, dashes + 1)) {
     if (value[dashes + 2] === ">") return dashes + 3;
     if (value[dashes + 2] === "!" && value[dashes + 3] === ">") return dashes + 4;
   }

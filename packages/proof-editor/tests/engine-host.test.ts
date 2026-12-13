@@ -652,3 +652,37 @@ test("syntax source facts after an astral character use UTF-8 byte offsets", asy
   );
   expect(escaped.syntax?.data).toEqual({ escapes: [5] });
 });
+
+// The parse drops the one U+FEFF a text starts with before it counts its places (micromark's
+// preprocess), so each place the host answers is moved past that mark into the text's own UTF-8
+// bytes: a block and a syntax node behind one mark cut the text where they stand, as they do in
+// the same text without it. A second mark is the first line's text, which the first block holds.
+// A host that answered the parse's places as they come cuts one character short, which these rows
+// refuse: `# Head` would be cut as the mark and `# Hea`.
+test("a read behind one or two byte order marks places its blocks and syntax in the text's own bytes", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  for (const [marks, first] of [
+    ["", "# Head"],
+    ["\ufeff", "# Head"],
+    ["\ufeff\ufeff", "\ufeff# Head"],
+  ] as const) {
+    const markdown = `${marks}# Head\n\n[a](b) é\n`;
+    const row = JSON.stringify(marks);
+    const answer = answered(
+      host.call({ op: "read", markdown, policy: strict, syntax: true }),
+      "doc"
+    );
+    expect(cut(markdown, spanAt(answer.blocks, [0])), row).toBe(first);
+    expect(cut(markdown, spanAt(answer.blocks, [1])), row).toBe("[a](b) é");
+    const link = answer.syntax?.children?.[1]?.children?.[0];
+    const destination = (
+      link?.data as { resource?: { destination: { start: number; end: number } } } | undefined
+    )?.resource?.destination;
+    expect(link && cut(markdown, { path: [], from: link.from, to: link.to }), row).toBe("[a](b)");
+    expect(
+      destination && cut(markdown, { path: [], from: destination.start, to: destination.end }),
+      row
+    ).toBe("b");
+  }
+});

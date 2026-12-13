@@ -37,6 +37,12 @@ const (
 // leaf directive, a text directive and a Pandoc fenced div are paragraph text. A read the engine
 // cannot answer is the text's literal characters (literalDocument). No block id is minted: a block
 // carries the id its markdown names and no other (readForDisplay says why).
+//
+// A U+FEFF the text starts with, a byte order mark, is dropped before anything else is read, as
+// the browser's reader drops it (micromark's preprocess) and Parse does, so a text that starts
+// with it is shown exactly as the same text without it: front matter behind it is front matter,
+// and its first line opens the block it would open at the text's start; a second U+FEFF after it
+// is text.
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
 	return readForDisplay(markdown, mode, false).doc
 }

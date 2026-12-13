@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // Syntax is what this package reads of a body's syntax: its code contexts and its links, each at
@@ -139,7 +140,10 @@ func WriteDocument(doc json.RawMessage) (string, error) {
 // A code block, fenced or indented, runs over whole lines: from the start of the line its first
 // byte stands on, containers' markers included, to past the line ending of its last line, since
 // nothing of those lines is anything but the block's or its containers'. A code span runs from
-// its opening backticks through its closing ones, as the parser places it.
+// its opening backticks through its closing ones, as the parser places it. body is read as a
+// whole text from its start: the byte order mark it may start with is dropped before its first
+// line is read (plain.WithoutLeadingMark), as the browser's reader drops it, so a block opened on
+// the line behind the mark starts past the mark, which is no code.
 func ReadSyntax(body string) (Syntax, error) {
 	tree, err := SyntaxTree(body)
 	if err != nil {
@@ -228,14 +232,16 @@ func (s Syntax) AddressEnd(start int) (int, bool) {
 	return 0, false
 }
 
-// lineStartOf is the start of the line offset stands on: past the last line ending before it.
+// lineStartOf is the start of the line offset stands on: past the last line ending before it, or,
+// on the first line, past the byte order mark body may start with, which the parse dropped.
 func lineStartOf(body string, offset int) int {
 	for at := offset; at > 0; at-- {
 		if body[at-1] == '\n' || body[at-1] == '\r' {
 			return at
 		}
 	}
-	return 0
+	_, mark := plain.WithoutLeadingMark(body)
+	return min(mark, offset)
 }
 
 // lineEndOf is past the line ending of the line offset ends, where one follows it at once, and

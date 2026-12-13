@@ -176,7 +176,10 @@ func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDoc
 // parse refuses for its shape - nested past the parse's bounds, or tables whose short rows would
 // take more padding cells than one write may add - measures as markdown past the element limit.
 // Markdown the strict reader refuses for its schema is weighed as the browser draws it
-// (drawnRead), as a document stored before the rule that refuses it.
+// (drawnRead), as a document stored before the rule that refuses it. A byte order mark the
+// markdown starts with is dropped before the front matter and the blocks are read, as the
+// upload's parse drops it, so the elements are those of the markdown without it; Bytes counts the
+// markdown as given, the mark included.
 func MeasureDocument(markdown string) DocumentSize {
 	size := DocumentSize{Bytes: len(markdown)}
 	budget := &WriteBudget{limit: maxTablePaddingCells, scope: "this write"}

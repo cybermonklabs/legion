@@ -368,15 +368,15 @@ func (s *server) readMyAgentRows(
 			return nil, 0, fmt.Errorf("decode my agent reply author: %w", err)
 		}
 		row.Ref = "/agents/" + session + "/live"
-		subjectLine, err := refs.FirstLine(subject, s.deps.Origins)
+		subjectLine, subjectPiece, err := refs.FirstLine(subject, s.deps.Origins)
 		if err != nil {
 			return nil, 0, fmt.Errorf("cut my agent thread's subject: %w", err)
 		}
-		replyLine, err := refs.FirstLine(body, s.deps.Origins)
+		replyLine, _, err := refs.FirstLine(body, s.deps.Origins)
 		if err != nil {
 			return nil, 0, fmt.Errorf("cut my agent reply's first line: %w", err)
 		}
-		row.Subject, row.Reply.FirstLine = subjectLine, replyLine
+		row.Subject, row.SubjectPiece, row.Reply.FirstLine = subjectLine, subjectPiece, replyLine
 		row.Unread = row.UnreadCount > 0
 		row.Session = &model.MyReplySession{ID: session}
 		read = append(read, row)

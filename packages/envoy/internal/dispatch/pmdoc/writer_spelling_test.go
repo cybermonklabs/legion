@@ -42,7 +42,7 @@ func TestTheWriterSpellsEveryTreeItReadsAsTheEngine(t *testing.T) {
 		// specs named under them, used to assert of a document written through the API, moved
 		// here when those rows were deleted (INFRA-1404): the fixture table cannot carry them,
 		// since fixtures.json's rendered_by_milkdown is the engine's own re-serialization and
-		// render_test.go compares it only through plain(), which strips a character reference
+		// render_test.go compares it only through withoutSpelling(), which strips a character reference
 		// and a backslash alike. Each want below was measured here, and carries what its browser
 		// row asserted of the stored document: the whole of it, or the strings that row named.
 		// From strikethrough.e2e.ts: a tilde run strikes only beside a run of its own length,

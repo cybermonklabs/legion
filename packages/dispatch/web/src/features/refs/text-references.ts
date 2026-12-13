@@ -13,7 +13,7 @@ import {
   referenceRouteFromHref,
 } from "./routes";
 import { storeAddressReference } from "./store-address";
-import { syntaxRoot, walkSyntax } from "./syntax-tree";
+import { leadingMarkLength, type TextExtent, textSyntax, walkSyntax } from "./syntax-tree";
 import { type ReferenceTargetKind, referenceTargetKind, routeInBound } from "./target-id";
 
 /**
@@ -175,51 +175,69 @@ export function uniquePrefixMatch(ids: Iterable<string>, prefix: string): string
   return found;
 }
 
-/** The last text whose destinations `linkDestinations` read, and what it read: the readings of
- *  one text - a body's first pass and its pass with every fact (`useTextReferences`) - parse it
- *  once. */
+/** The last text whose destinations `linkDestinations` read, read as a whole text or a piece, and
+ *  what it read: the readings of one text - a body's first pass and its pass with every fact
+ *  (`useTextReferences`) - parse it once. */
 let lastDestinations:
-  | { readonly text: string; readonly destinations: readonly TextRange[] }
+  | {
+      readonly text: string;
+      readonly wholeText: boolean;
+      readonly destinations: readonly TextRange[];
+    }
   | undefined;
 
 /**
- * Where each inline link's or picture's destination stands in `text`, Markdown source, as the one
- * parser read it (`SyntaxFacts.resource`), in UTF-16 offsets into `text`, which the engine counts
- * past a leading U+FEFF. A destination that ends inside a reference span ends at its link's `)`,
- * and a span's reference, read with no destination, is trimmed of every `)` it ends with that
- * opens nowhere (`trimReference`): so where no span's reference holds a `)`, every destination
- * ends past it or at what the trim drops, each span reads the same whatever the destinations, and
- * the text is not parsed. None before the engine has loaded, or for a text the parser refuses.
+ * Where each inline link's or picture's destination stands in `text`, Markdown source read as a
+ * whole text or a piece as `extent` says (`textSyntax`), as the one parser read it
+ * (`SyntaxFacts.resource`), in UTF-16 offsets into `text`. A destination that ends inside a
+ * reference span ends at its link's `)`, and a span's reference, read with no destination, is
+ * trimmed of every `)` it ends with that opens nowhere (`trimReference`): so where no span's
+ * reference holds a `)`, every destination ends past it or at what the trim drops, each span reads
+ * the same whatever the destinations, and the text is not parsed. None before the engine has
+ * loaded, or for a text the parser refuses.
  */
-function linkDestinations(text: string, spans: readonly ReferenceSpan[]): readonly TextRange[] {
+function linkDestinations(
+  text: string,
+  spans: readonly ReferenceSpan[],
+  { wholeText = false }: TextExtent
+): readonly TextRange[] {
   if (!spans.some((span) => span.value.includes(")"))) return [];
-  if (lastDestinations?.text === text) return lastDestinations.destinations;
-  const tree = loadedEngine()?.syntax(text);
-  if (tree === undefined) return [];
-  const shift = text.startsWith("\ufeff") ? 1 : 0;
+  if (lastDestinations?.text === text && lastDestinations.wholeText === wholeText) {
+    return lastDestinations.destinations;
+  }
+  const engine = loadedEngine();
+  const syntax = engine === undefined ? undefined : textSyntax(engine, text, { wholeText });
+  if (syntax === undefined) return [];
   const destinations: TextRange[] = [];
-  walkSyntax(syntaxRoot(tree), (node) => {
+  walkSyntax(syntax.root, (node) => {
     const destination = node.data?.resource?.destination;
     if (destination !== undefined) {
-      destinations.push({ end: destination.end + shift, start: destination.start + shift });
+      destinations.push({
+        end: destination.end + syntax.shift,
+        start: destination.start + syntax.shift,
+      });
     }
     return true;
   });
-  lastDestinations = { destinations, text };
+  lastDestinations = { destinations, text, wholeText };
   return destinations;
 }
 
 /**
- * Every reference span of `text`, Markdown source, that starts with `prefix` (`referenceSpans`),
- * an inline link's or a picture's address ended where the one parser read its destination to end
- * (`linkDestinations`): `[@Bob](dispatch://agent/abc)hello` names the session `abc`, as the server
- * reads it. Before the engine has loaded no destination is read, so such an address reads on to
- * the word written straight after it (`abc)hello`), where a reader that draws again once the
- * engine loads reads it anew.
+ * Every reference span of `text`, Markdown source read as `extent` says, that starts with
+ * `prefix` (`referenceSpans`), an inline link's or a picture's address ended where the one parser
+ * read its destination to end (`linkDestinations`): `[@Bob](dispatch://agent/abc)hello` names the
+ * session `abc`, as the server reads it. Before the engine has loaded no destination is read, so
+ * such an address reads on to the word written straight after it (`abc)hello`), where a reader
+ * that draws again once the engine loads reads it anew.
  */
-export function markdownReferenceSpans(text: string, prefix = ""): ReferenceSpan[] {
+export function markdownReferenceSpans(
+  text: string,
+  prefix = "",
+  extent: TextExtent = {}
+): ReferenceSpan[] {
   const spans = referenceSpans(text, prefix);
-  const destinations = linkDestinations(text, spans);
+  const destinations = linkDestinations(text, spans, extent);
   return destinations.length === 0 ? spans : referenceSpans(text, prefix, destinations);
 }
 
@@ -281,10 +299,16 @@ function endsWithWhitespaceReference(prefix: string): boolean {
   return value <= 0x10ffff && referenceSpace.test(String.fromCodePoint(value));
 }
 
-/** Whether a bare key or `#id` may start at `at`: the start of the text, whitespace, a numeric
- *  character reference to whitespace, or one of the marks a mention may open against. */
-function isMentionStart(text: string, at: number): boolean {
-  if (at === 0) {
+/** Whether a bare key or `#id` may start at `at`: `start`, where the text is read from,
+ *  whitespace, a numeric character reference to whitespace, or one of the marks a mention may
+ *  open against. A whole text (`TextExtent.wholeText`) that starts with a byte order mark is read
+ *  from past it, as a reader of the whole text drops the mark and as the server's `mentionStart`
+ *  reads it, so a candidate right after the mark stands at the start; a second mark is text, and
+ *  no candidate starts after it. A piece is read from 0, and a U+FEFF it starts with is its first
+ *  character, after which no candidate starts either. Positions are still offsets into `text` as
+ *  given. */
+function isMentionStart(text: string, at: number, start: number): boolean {
+  if (at === 0 || at === start) {
     return true;
   }
   const before = characterBefore(text, at);
@@ -350,14 +374,21 @@ interface BareCandidate {
   readonly id?: string;
 }
 
-/** The keys and `#id`s written bare between `from` and `to`, in order. A candidate starts in the
- *  gap and is read to its own end, which the server reads the same way: a run that reaches into
- *  the span after the gap is read whole and then names nothing. */
-function bareCandidates(text: string, from: number, to: number, found: BareCandidate[]): void {
+/** The keys and `#id`s written bare between `from` and `to`, in order, in a text read from
+ *  `start` (`isMentionStart`). A candidate starts in the gap and is read to its own end, which the
+ *  server reads the same way: a run that reaches into the span after the gap is read whole and
+ *  then names nothing. */
+function bareCandidates(
+  text: string,
+  start: number,
+  from: number,
+  to: number,
+  found: BareCandidate[]
+): void {
   for (let at = from; at < to; at += 1) {
     const character = text.charAt(at);
     const isKeyStart = character >= "A" && character <= "Z";
-    if ((character !== "#" && !isKeyStart) || !isMentionStart(text, at)) {
+    if ((character !== "#" && !isKeyStart) || !isMentionStart(text, at, start)) {
       continue;
     }
     if (character === "#") {
@@ -609,8 +640,17 @@ function readAddress(
  * whether a code context holds it (`TextReference.inCode`). The text's code contexts are read from
  * the engine's syntax tree (`codeRanges`) the first time a reference of the text is asked that, and
  * once for all of them: no reading that asks no reference that fact parses the text.
+ *
+ * `extent` says whether `text` is a whole stored text (`TextExtent.wholeText`): one is read past
+ * the one byte order mark it may start with, as the server reads it, so a bare candidate right
+ * after the mark stands at the start and a line behind it opens the code it opens at the start.
+ * A piece, the default, keeps a U+FEFF it starts with as its first character.
  */
-export function readTextReferences(text: string, facts: TextReferenceFacts = {}): TextReading {
+export function readTextReferences(
+  text: string,
+  facts: TextReferenceFacts = {},
+  { wholeText = false }: TextExtent = {}
+): TextReading {
   const origins = facts.origins ?? dispatchOrigins();
   const issues = facts.issues === undefined ? undefined : new Set(facts.issues);
   const references: TextReference[] = [];
@@ -632,18 +672,20 @@ export function readTextReferences(text: string, facts: TextReferenceFacts = {})
     if (code === undefined) {
       const engine = loadedEngine();
       if (engine === undefined) return false;
-      code = codeRanges(text, engine);
+      code = codeRanges(text, { wholeText }, engine);
     }
     return isInCode(code, offset);
   };
+  // Where the text is read from: past the byte order mark a whole text starts with.
+  const start = wholeText ? leadingMarkLength(text) : 0;
 
   const spans =
     facts.destinations === undefined
-      ? markdownReferenceSpans(text)
+      ? markdownReferenceSpans(text, "", { wholeText })
       : referenceSpans(text, "", facts.destinations);
   let from = 0;
   for (const span of spans) {
-    bareCandidates(text, from, span.start, bare);
+    bareCandidates(text, start, from, span.start, bare);
     from = span.end;
     const address = readAddress(span.value, origins, items);
     if (address === undefined) {
@@ -677,7 +719,7 @@ export function readTextReferences(text: string, facts: TextReferenceFacts = {})
       unresolved: address.unresolved,
     });
   }
-  bareCandidates(text, from, text.length, bare);
+  bareCandidates(text, start, from, text.length, bare);
 
   for (const candidate of bare) {
     const written = text.slice(candidate.start, candidate.end);
@@ -737,7 +779,8 @@ export function readTextReferences(text: string, facts: TextReferenceFacts = {})
  * A document editor reports the distinct words its own reader found rather than one text, and
  * each is resolved here under exactly the rules a body's text is: a candidate neither starts
  * nor ends against what another one holds, so no joining character has to stand for the
- * boundary. Each reference's `start` and `end` are its own candidate's.
+ * boundary. Each reference's `start` and `end` are its own candidate's. A candidate is a piece of
+ * a block, so a U+FEFF it starts with is its first character (`TextExtent`).
  */
 export function readTextCandidates(
   candidates: readonly string[],

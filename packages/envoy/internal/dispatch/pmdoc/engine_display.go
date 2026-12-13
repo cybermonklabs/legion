@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // typedBlocksLive is the engine's live reading of typed blocks: a refused directive and a typed
@@ -52,7 +53,9 @@ type displayRead struct {
 // stored before that held for a message or a comment keeps the carriage returns it was sent with,
 // and the literal text of a read the engine cannot answer must end its lines where the parse does.
 // Every U+0000 is read as U+FFFD (nulAsReplacement), as CommonMark requires of a reader, so no
-// fallback carries a character PostgreSQL's text and jsonb cannot hold.
+// fallback carries a character PostgreSQL's text and jsonb cannot hold. The engine's parser drops
+// the one U+FEFF the text may start with, as the browser's does, and places every node in the text
+// as given, the mark included; the literal text of a read it cannot answer drops that mark too.
 //
 // The engine mints no id: a display tree is drawn, never edited, so a block carries only the id
 // its Markdown names, and a second read of the text gives the same tree, which the kept encoding
@@ -61,9 +64,10 @@ type displayRead struct {
 // characters, since a reader shown no tree is shown nothing; a failure that is no verdict on the
 // text is logged.
 func readForDisplay(markdown string, mode DisplayMode, syntax bool) (read displayRead) {
-	text := nulAsReplacement(LineFeeds(markdown))
+	source := nulAsReplacement(LineFeeds(markdown))
 	literal := func() displayRead {
-		return displayRead{text: text, doc: displayModeSteps(literalDocument(text), mode)}
+		unmarked, _ := plain.WithoutLeadingMark(source)
+		return displayRead{text: source, doc: displayModeSteps(literalDocument(unmarked), mode)}
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -71,7 +75,7 @@ func readForDisplay(markdown string, mode DisplayMode, syntax bool) (read displa
 			read = literal()
 		}
 	}()
-	doc, tree, err := displayEngineRead(text, displayPolicy(mode), syntax)
+	doc, tree, err := displayEngineRead(source, displayPolicy(mode), syntax)
 	if err != nil {
 		var refusal *mdengine.Refusal
 		if !errors.As(err, &refusal) && !errors.Is(err, ErrSchema) && !errors.Is(err, ErrTooManyElements) {
@@ -79,7 +83,7 @@ func readForDisplay(markdown string, mode DisplayMode, syntax bool) (read displa
 		}
 		return literal()
 	}
-	return displayRead{text: text, doc: displayModeSteps(doc, mode), syntax: tree}
+	return displayRead{text: source, doc: displayModeSteps(doc, mode), syntax: tree}
 }
 
 // displayEngineRead reads text, which holds line feeds alone and no U+0000, through the engine
@@ -132,12 +136,14 @@ func syntaxPlaces(root *mdengine.SyntaxNode, text string) displayPlaces {
 // of the body from where the parser places it to where the next one starts, so the blank lines
 // after a block are its own, the first opening where the body does. A node with no place, and a
 // link reference definition, which the syntax tree holds no node for, are left to the block
-// before them.
+// before them. Front matter opens right past the byte order mark text may start with, which the
+// parser drops.
 func syntaxBlocks(root *mdengine.SyntaxNode, text string) []textRange {
 	children := root.Children
 	body := 0
 	var blocks []textRange
-	if len(children) > 0 && children[0].Type == "yaml" && children[0].From == 0 && children[0].To >= 0 {
+	_, mark := plain.WithoutLeadingMark(text)
+	if len(children) > 0 && children[0].Type == "yaml" && children[0].From == mark && children[0].To >= 0 {
 		body = min(snippetLineEnd(text, children[0].To)+1, len(text))
 		blocks = append(blocks, textRange{0, body})
 		children = children[1:]

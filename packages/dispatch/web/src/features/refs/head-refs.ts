@@ -6,7 +6,7 @@ import { loadedEngine } from "./engine-state";
 import type { MarkdownEngine } from "./markdown-engine";
 import { type InlineLink, inlineLinks } from "./party-references";
 import { buildDispatchReference, referenceRouteFromHref } from "./routes";
-import { syntaxRoot, walkSyntax } from "./syntax-tree";
+import { leadingMarkLength, textSyntax, walkSyntax } from "./syntax-tree";
 import { readTextReferences } from "./text-references";
 
 /** One reference a text writes, as a cut reads it (the server's `cutReference`): where a reader
@@ -90,6 +90,14 @@ const LONGEST_WHOLE_REFERENCE = 1024;
  * A code span is the parser's reading of the whole text, so one that closes past that window
  * crosses every cut after its start.
  *
+ * `text` is a whole text read from its start, as the server's cut reads it: a byte order mark it
+ * starts with is dropped before its links, its code and its bare candidates are read
+ * (`inlineLinks`, `codeSpans`, and `readTextReferences` with `TextExtent.wholeText`), as the
+ * browser's reader drops it, so the cut keeps whole what that reader draws. Each text those read
+ * here is a window of `text` from its start, so it is read as a whole text too. The head is still
+ * a cut of `text`, the mark included, and a head of the mark alone is a head of nothing, which the
+ * cut by length stands in for as it does at the start of a text without the mark.
+ *
  * Every link and code span is the engine's answer, so the engine is loaded where a head is cut
  * (`useRefPicker`'s composer warms it at focus); until it has loaded, a head reads no link and
  * no span, and moves back over the references alone.
@@ -118,22 +126,33 @@ export function headRefs(
   }
   if (!over) return text;
   const windowed = text.slice(0, windowEnd);
+  const floor = leadingMarkLength(text);
   const spans = codeSpans(text);
-  return `${headOf(windowed, windowEnd < text.length, cut, ellipsis, origins, spans)}${ellipsis}`;
+  return `${headOf(windowed, windowEnd < text.length, cut, floor, ellipsis, origins, spans)}${ellipsis}`;
 }
 
-/** Every code span of `text`, from the loaded engine's syntax tree: none where no engine has
- *  loaded or the parser refuses the text. */
+/** Every code span of `text`, from the loaded engine's syntax tree, with each offset into `text`
+ *  as given past the byte order mark a whole text may start with: none where no engine has loaded
+ *  or the parser refuses the text. */
 function codeSpans(text: string): CodeSpan[] {
-  const tree = loadedEngine()?.syntax(text);
-  if (tree === undefined) return [];
+  const engine = loadedEngine();
+  const syntax = engine === undefined ? undefined : textSyntax(engine, text, { wholeText: true });
+  if (syntax === undefined) return [];
+  const { root, shift } = syntax;
   const spans: CodeSpan[] = [];
-  walkSyntax(syntaxRoot(tree), (node) => {
+  walkSyntax(root, (node) => {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     const facts = node.data?.codeSpan;
     if (node.type === "inlineCode" && start !== undefined && end !== undefined && facts) {
-      spans.push({ end, openerEnd: facts.openerEnd, source: text.slice(start, end), start });
+      const shiftedStart = start + shift;
+      const shiftedEnd = end + shift;
+      spans.push({
+        end: shiftedEnd,
+        openerEnd: facts.openerEnd + shift,
+        source: text.slice(shiftedStart, shiftedEnd),
+        start: shiftedStart,
+      });
     }
     return node.type !== "code" && node.type !== "inlineCode";
   });
@@ -141,13 +160,15 @@ function codeSpans(text: string): CodeSpan[] {
 }
 
 /** The head of `windowed`, the text's first characters, cut at `cut` (`headRefs`), without its
- *  ellipsis: `windowed` up to where the walk back ends (`headEnd`), or, where that leaves nothing,
- *  the cut by length with what it leaves open closed (`closeCut`). `textSpans` are the code spans
- *  of the whole text. */
+ *  ellipsis: `windowed` up to where the walk back ends (`headEnd`), or, where that leaves nothing
+ *  past `floor`, the cut by length with what it leaves open closed (`closeCut`). `floor` is where
+ *  the head's text starts, past the byte order mark `text` may start with. `textSpans` are the
+ *  code spans of the whole text. */
 function headOf(
   windowed: string,
   truncated: boolean,
   cut: number,
+  floor: number,
   ellipsis: string,
   origins: readonly string[],
   textSpans: readonly CodeSpan[]
@@ -157,7 +178,7 @@ function headOf(
   );
   const spans = textSpans.filter((span) => span.start < windowed.length);
   const end = headEnd(windowed, written, spans, cut, ellipsis, origins);
-  return end > 0 ? windowed.slice(0, end) : closeCut(windowed, written, spans, cut);
+  return end > floor ? windowed.slice(0, end) : closeCut(windowed, written, spans, cut);
 }
 
 /** Where the head of `windowed` cut at `cut` ends (`headRefs`): `cut` moved back past every
@@ -352,7 +373,8 @@ function referenceExtents(text: string, origins: readonly string[]): Extent[] {
       add(span.start, span.start + span.value.length, buildDispatchReference(route));
     }
   }
-  for (const reference of readTextReferences(text, { destinations, origins }).references) {
+  for (const reference of readTextReferences(text, { destinations, origins }, { wholeText: true })
+    .references) {
     if (reference.form === "key") {
       add(reference.start, reference.end, `dispatch://${reference.text}`);
     }

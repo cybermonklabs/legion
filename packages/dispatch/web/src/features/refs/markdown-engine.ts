@@ -35,6 +35,7 @@ import {
   referenceRouteFromHref,
   shortForm,
 } from "./routes";
+import type { TextExtent } from "./syntax-tree";
 import { readTextReferences, type TextReference, type TextReferenceForm } from "./text-references";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
@@ -728,13 +729,16 @@ function candidateTarget(
 }
 
 /** The references `markdown` cites, each by its `dispatch://` reference (`candidateTarget`), read
- *  by the one reader with the question map a caller holds: what `ReferenceNaming.cited` is. */
+ *  by the one reader with the question map a caller holds: what `ReferenceNaming.cited` is.
+ *  `extent` says whether `markdown` is a whole stored text, read past the byte order mark it may
+ *  start with (`TextExtent.wholeText`). */
 export function citedReferences(
   markdown: string,
-  questions: Readonly<Record<string, string>> | undefined
+  questions: Readonly<Record<string, string>> | undefined,
+  extent: TextExtent = {}
 ): ReadonlySet<string> {
   const cited = new Set<string>();
-  const reading = readTextReferences(markdown, { questions });
+  const reading = readTextReferences(markdown, { questions }, extent);
   for (const found of reading.references) {
     const target = candidateTarget(found, undefined);
     if (target !== undefined) {

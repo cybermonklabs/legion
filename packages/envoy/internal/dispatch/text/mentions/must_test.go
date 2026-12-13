@@ -16,6 +16,16 @@ func mustHeadRefs(t testing.TB, value string, limit int, ellipsis string, origin
 	return head
 }
 
+// mustHeadRefsOfPiece is HeadRefsOfPiece, failing t where the engine reads or writes nothing.
+func mustHeadRefsOfPiece(t testing.TB, piece string, limit int, ellipsis string, origins text.Origins) string {
+	t.Helper()
+	head, err := HeadRefsOfPiece(piece, limit, ellipsis, origins)
+	if err != nil {
+		t.Fatalf("HeadRefsOfPiece(%.80q, %d): %v", piece, limit, err)
+	}
+	return head
+}
+
 // mustExtract is text.Extract, failing t where the engine reads no syntax tree.
 func mustExtract(t testing.TB, body string, origins text.Origins) []text.Ref {
 	t.Helper()

@@ -833,9 +833,11 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// trees. The Inbox draws that line through the one renderer every body is drawn with
 	// (web/src/features/inbox/ThreadTitle.tsx), so the reading goes out beside it and no browser
 	// parses it. A subject is read in the mode of the text it was cut from (texttrees.ModeOfKind),
-	// an Agent row's being an agent's comment. A subject is the thread root's first line cut by
-	// refs.FirstLine, which no writer stores a tree of, so each is read where it stands
-	// (shapeBuilt), neither asked of the table nor stored in it.
+	// an Agent row's being an agent's comment, and by the rule it was cut by (SubjectPiece): as the
+	// whole text it starts where it starts the root's text, and as a piece of it otherwise
+	// (firstLineIn). A subject is the thread root's first line cut by refs.FirstLine, which no
+	// writer stores a tree of, so each is read where it stands (shapeBuilt), neither asked of the
+	// table nor stored in it.
 	shapeBuilt(read.trees, func(reader *displayTreeReader) {
 		for index := range response.Rows {
 			row := &response.Rows[index]
@@ -843,7 +845,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			if kind == myReplyKindAgent {
 				kind = "comment"
 			}
-			reader.textIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject)
+			reader.firstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
 		}
 	})
 	return response, nil
@@ -959,11 +961,11 @@ func (s *server) readMyReplyRows(
 		row.Project = &projectKey
 		row.ReadThrough = &readThrough
 		row.Version = &version
-		subjectLine, err := refs.FirstLine(subject, s.deps.Origins)
+		subjectLine, subjectPiece, err := refs.FirstLine(subject, s.deps.Origins)
 		if err != nil {
 			return nil, fmt.Errorf("cut my reply's subject: %w", err)
 		}
-		row.Subject = subjectLine
+		row.Subject, row.SubjectPiece = subjectLine, subjectPiece
 		if replyID != nil {
 			row.Reply.ID = *replyID
 		}
@@ -985,7 +987,7 @@ func (s *server) readMyReplyRows(
 			}
 			row.Anchor = &value
 		}
-		replyLine, err := refs.FirstLine(body, s.deps.Origins)
+		replyLine, _, err := refs.FirstLine(body, s.deps.Origins)
 		if err != nil {
 			return nil, fmt.Errorf("cut my reply's first line: %w", err)
 		}
@@ -1051,7 +1053,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []displaymodel.MyReply
 		if ask.Answer.Text != nil && *ask.Answer.Text != "" {
 			line = append(line, *ask.Answer.Text)
 		}
-		answerLine, err := refs.FirstLine(strings.Join(line, " - "), origins)
+		answerLine, _, err := refs.FirstLine(strings.Join(line, " - "), origins)
 		if err != nil {
 			return fmt.Errorf("cut the answer of my reply: %w", err)
 		}

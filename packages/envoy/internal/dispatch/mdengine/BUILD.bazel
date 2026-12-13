@@ -49,6 +49,7 @@ go_library(
 go_test(
     name = "mdengine_test",
     srcs = [
+        "byte_order_mark_test.go",
         "engine_nocgo_test.go",
         "engine_test.go",
         "inline_source_test.go",

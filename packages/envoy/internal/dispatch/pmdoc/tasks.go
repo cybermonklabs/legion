@@ -14,9 +14,10 @@ type TaskProgress struct {
 // CountTasksMarkdown is CountTasks of a stored rendering read as markdown alone: the task items of
 // the engine's strict read, spending a read-back's budget, which counts no elements. A document
 // the strict reader refuses still has its checkboxes read, from the tree of what the browser draws
-// (drawnRead), whose lists are the strict read's. Front matter is read as Parse reads it; a task
-// item emptied of its text is skipped as CountTasks skips it. What is still an error is a read that
-// fails for another reason than a refusal of the markdown.
+// (drawnRead), whose lists are the strict read's. Front matter is read as Parse reads it, and so is
+// a byte order mark the markdown starts with, dropped before the first line, so the two agree on
+// every document both can read; a task item emptied of its text is skipped as CountTasks skips it.
+// What is still an error is a read that fails for another reason than a refusal of the markdown.
 func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 	reading, err := readOrDrawn(LineFeeds(markdown), readOptions{frontmatter: true, budget: readBackBudget(), at: fromStart})
 	if err != nil {

@@ -991,8 +991,10 @@ func markdownQuoteMatches(text flattenedText, quote string) []quoteMatch {
 // renderedMarkdownQuote is quote read as markdown, when its text and inline markup differ from
 // quote's own. The editor's reader reads it as a stored rendering is read, minting no id: a quote
 // is matched by its text and inline markup alone. A quote that reader refuses reads as no markdown.
+// A quote is a piece of the text it is found in, so a U+FEFF it starts with is text
+// (PieceMarkdown).
 func renderedMarkdownQuote(quote string) (flattenedText, bool) {
-	parsed, _, err := engineRead(quote, mdengine.ReadPolicy{SoftBreaks: mdengine.SoftBreaksSpace, RawHTML: mdengine.RawHTMLRefuse, TypedBlocks: mdengine.TypedBlocksStrict}, false)
+	parsed, _, err := engineRead(PieceMarkdown(quote), mdengine.ReadPolicy{SoftBreaks: mdengine.SoftBreaksSpace, RawHTML: mdengine.RawHTMLRefuse, TypedBlocks: mdengine.TypedBlocksStrict}, false)
 	if err != nil {
 		return flattenedText{}, false
 	}
