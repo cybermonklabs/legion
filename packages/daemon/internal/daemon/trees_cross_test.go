@@ -285,9 +285,10 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 	})
 
 	// moved-issue: a fact of X that arrives while the adoption holds the exclusive barrier waits
-	// on the barrier, reads X's tree after the adoption commits, takes tree B's key alone and
-	// writes there, with no fallback. LGT02 cannot arise here: legion_take_trees takes the barrier
-	// before it resolves the scope, so the scope is read once the adoption has committed.
+	// on the barrier, reads X's tree again after the adoption commits, takes tree B's key alone and
+	// writes there. legion_take_trees resolves the scope before the barriers, to know their
+	// projects, and again after the keys, so the late fact's first take ends with LGT02 and its
+	// second, the same scope resolved again, holds tree B's key: the record of takes holds that one.
 	t.Run("moved-issue", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		w := copyRuntime(t, pool, &copyBoard{}, 2)
@@ -310,6 +311,9 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		}
 		if err := receive(t, "the late fact of X", late); err != nil {
 			t.Fatalf("the late fact of X: %v", err)
+		}
+		if got := fallbacks(); slices.ContainsFunc(got, func(line string) bool { return strings.HasPrefix(line, "intake.ChildAdoption ") }) {
+			t.Fatalf("the adoption fell back %v: its first attempt let the barrier go before it committed, so the late fact ran first", got)
 		}
 		if got := takes.of("late"); !slices.Equal(got, []string{"trees [" + tree + "]"}) {
 			t.Fatalf("the late fact of X took %v, want tree %s's key alone: it read X's tree before the adoption committed; fallbacks %v",
@@ -350,10 +354,13 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := st.OpenTreeLifecycle(t.Context(), token, "TEST-1", treelifecycle.AuthorityWorkflow); err != nil {
+			// The claim's tree is of the pool's project, as a daemon's claims are of its own: an
+			// exclusive write holds its own project's barrier alone (spec R2).
+			root := testpg.Project + "-1"
+			if _, err := st.OpenTreeLifecycle(t.Context(), token, root, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatal(err)
 			}
-			started := supervise.Claim{Token: claim.Token("legion-" + token + "-test-1-implementer"), Project: token, Tree: "TEST-1", Issue: "TEST-1",
+			started := supervise.Claim{Token: claim.Token("legion-" + token + "-" + strings.ToLower(root) + "-implementer"), Project: token, Tree: root, Issue: root,
 				Role: claim.RoleImplementer, State: supervise.StateQueued}
 			first, second := "admit", "pause"
 			if pauseFirst {

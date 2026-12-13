@@ -157,6 +157,8 @@ func guardRuntime(t *testing.T, pool *store.Pool) *workflowRuntime {
 	}
 	cfg := config.Config{Project: "CAPTURE", DispatchURL: dispatchBoard(t, board), AdmissionCap: 2,
 		Projects: map[string]config.Project{"CAPTURE": {}}}
+	// As copyRuntime: the pool takes its daemon's own project's barrier, as the boot gives it.
+	st.Pool().UseProject(cfg.Project)
 	tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
 	w, err := openWorkflow(ctx, cfg, st, "project-id", dispatch.BearerTransport(workflowDispatchToken, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
 		appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil)
