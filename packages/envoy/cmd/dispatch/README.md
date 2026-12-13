@@ -65,8 +65,9 @@ Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` p
 
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
 A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `issue-create`, each only if requested and approved, possibly none.
-Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0` or `issue-create`; either can be requested without `person`.
+Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`; it may also hold `issue-create`, and may request either without `person`.
 A Legion daemon's own token holds `legion-status` alone (below).
+A project controller's own token, whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, holds `issue-create` alone; with `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
 Every other broker token holds no OAuth scope except the limited tokens described below.
 
 On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
@@ -138,7 +139,8 @@ Dispatch sign-ins and personal tokens can receive `issue-create` with `DISPATCH_
 That setting controls enforcement, not grants, and is off by default.
 With it on, issue creation requires `person` or `issue-create` within existing project access; with it off, existing create behavior remains.
 Neither scope bypasses P0 or parent rules.
-No other broker-issued token, and no shared token or service-account token, holds `p0` or `issue-create`.
+Apart from Dispatch sign-ins and marked controller tokens, no broker-issued token holds `issue-create`; only a Dispatch sign-in's may hold `p0`.
+No shared token or service-account token holds either.
 Personal tokens cannot combine `read` with `approve`, `p0` or `issue-create`; both token API versions refuse those combinations with `400 TOKEN_SCOPES_INPUT` before storage.
 
 A read-only token is any token that holds `read`, and it may only read.
