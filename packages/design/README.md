@@ -316,10 +316,12 @@ packages/design/consumer/dispatch-faults.sh
 
 7. A static server for the consumer's build, and Chromium in the light and the dark scheme at 360, 900, 1280, 1440 and 1920 px.
    In each scheme and at each width, the page loads the font, drives every control family, and runs the layout instrument.
+   It saves a screenshot and a trace of each run in `DESIGN_EVIDENCE_DIR`, else in `consumer/dist/evidence`.
 
 With `--faults`, it then plants each fault of `consumer/faults.ts` in a scratch copy of the checkout under `TMPDIR`, and requires the check that the fault names to exit nonzero with that check's diagnostic on stderr.
 A passing check writes its readings to stdout, so a diagnostic matches only failure output.
 Its last line names each step and each refused fault.
+Where `DESIGN_EVIDENCE_DIR` is set, a fault's captures go under its `faults/<fault name>`, so they never replace the clean run's; otherwise they stay in the scratch copy, which the driver deletes.
 
 `dispatch-faults.sh` plants each Dispatch fault in a fresh clone of the checkout: a changed visual baseline, five copies in Dispatch's source, a raw colour in a shared control, a `fireEvent` import in a package test, and a removed package export and an incompatible prop at a Dispatch caller.
 For each fault it requires a nonzero exit and a diagnostic that names the planted file or symbol.

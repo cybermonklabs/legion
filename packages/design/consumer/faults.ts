@@ -378,14 +378,20 @@ export const consumerFaults: readonly Fault[] = [
 
 export async function runFaults() {
   if (!process.env.TMPDIR) throw new Error("TMPDIR is required for isolated consumer faults");
+  const evidence = process.env.DESIGN_EVIDENCE_DIR;
   for (const fault of consumerFaults) {
     const temporary = mkdtempSync(join(process.env.TMPDIR, "consumer-fault-"));
     const root = join(temporary, "checkout");
+    // A browser check saves its page even when it fails, under the names the clean run used.
+    const env = evidence
+      ? { ...process.env, DESIGN_EVIDENCE_DIR: join(evidence, "faults", fault.name) }
+      : process.env;
     const run: Run = (args, cwd = root) => {
       console.log(`FAULT COMMAND (${cwd}): ${args.join(" ")}`);
       const result = spawnSync(args[0], args.slice(1), {
         cwd,
         encoding: "utf8",
+        env,
         maxBuffer: 64 * 1024 * 1024,
       });
       process.stdout.write(result.stdout ?? "");
@@ -417,6 +423,7 @@ export async function runFaults() {
       const result = spawnSync(args[0], args.slice(1), {
         cwd,
         encoding: "utf8",
+        env,
         maxBuffer: 64 * 1024 * 1024,
       });
       const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
