@@ -1456,7 +1456,7 @@ Any other `42501` is a privilege `dispatch_app` lacks, a broken deployment rathe
 A write's project check answers a target the caller does not see as a target that resolves to nothing, and `409 FOREIGN_CHILD_OPEN` and `409 PARENT_STATUS_CONFLICT` list only the keys the caller sees.
 `SeesEveryProject()` selects the unchanged fast path for an open viewer while no project is private, or for an explicit full-system viewer.
 Once any project is private, every HTTP viewer uses the restricted projection, including owners and people listed on every private project.
-For a reader that does not see every project, each Legion board, issue or observation read collects its named issue keys and wait targets into one `hiddenReferences` batch.
+For a reader that does not see every project, each Legion board, issue or observation read collects its named issue keys into one `hiddenReferences` batch, and the issue and observation reads add their wait targets; a board card shows no wait target.
 Cards, facts, admission lists, observation subjects, places and counts use that same visible population; a missing key is hidden too.
 On the current board, a tree chain ends before its first hidden ancestor: no tree root, tree depth or unstarted-child count crosses that boundary.
 On every restricted read, waiting reasons use the newest filtered line, and the header counts visible holders and trees; `queue_length` remains the number of Queue cards.

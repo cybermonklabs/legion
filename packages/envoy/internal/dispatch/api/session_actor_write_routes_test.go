@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -107,10 +108,10 @@ func actorWriteAnswerProbes() map[string]actorWriteAnswerProbe {
 	both(http.MethodPost, "/issues/{key}/results", "201", actorWriteResult)
 	add(http.MethodPost, "/api/v1/issues/{key}/status-change", "200", actorWriteStatus)
 	both(http.MethodPost, "/issues/{key}/status-writes", "200", actorWriteMarkedStatus)
-	add(http.MethodPost, "/api/v1/issues/{key}/status-change", "403", actorWriteStatusScopeConflict)
+	add(http.MethodPost, "/api/v1/issues/{key}/status-change", "403", actorWriteStatusDependencyFailure)
 	add(http.MethodPost, "/api/v1/issues/{key}/status-change", "409", actorWriteStatusRuleConflict)
 	add(http.MethodPatch, "/api/v2/issues/{key}", "400", actorWriteStatusDependencyFailure)
-	add(http.MethodPatch, "/api/v2/issues/{key}", "403", actorWriteStatusScopeConflict)
+	add(http.MethodPatch, "/api/v2/issues/{key}", "403", actorWriteStatusDependencyFailure)
 	add(http.MethodPatch, "/api/v2/issues/{key}", "404", actorWriteStatusDependencyFailure)
 	add(http.MethodPatch, "/api/v2/issues/{key}", "409", actorWriteStatusRuleConflict)
 	add(http.MethodPatch, "/api/v2/issues/{key}", "500", actorWriteStatusDependencyFailure)
@@ -905,6 +906,8 @@ func actorWriteStatusDependencyFailure(t *testing.T, w *actorAnswerWorld, login 
 	switch site.status {
 	case "400":
 		failure.cause = &docs.ErrInvalidAskBlock{Reason: errors.New("the later issue's ask block cannot be written")}
+	case "403":
+		failure.cause = errorf(apicode.ProjectScope, "the later issue's document write is outside the credential's project")
 	case "404":
 		failure.cause = pgx.ErrNoRows
 	case "500":
@@ -920,30 +923,6 @@ func actorWriteStatusDependencyFailure(t *testing.T, w *actorAnswerWorld, login 
 	if !failure.reached.Load() {
 		t.Fatal("the later real status step never reached its document dependency")
 	}
-	actorWriteRequireStoredIssue(t, w, parent.Key, "in_progress")
-	actorWriteRequireStoredIssue(t, w, child.Key, model.IssueStatusTriage)
-	actorWriteRequirePartialIssue(t, response, parent.Key)
-	return response
-}
-
-func actorWriteStatusScopeConflict(t *testing.T, w *actorAnswerWorld, login string, site sessionActorSite) *httptest.ResponseRecorder {
-	parent := actorWriteNewIssue(t, w, "")
-	child := actorWriteNewIssue(t, w, parent.Key)
-	token := w.readerToken(t, login, "write-status-"+uuid.NewString(), []string{})
-	originalHook, originalScope := w.served.statusChangeAfterStep, w.served.deps.LegionStatusScope
-	w.served.deps.LegionStatusScope = true
-	defer func() {
-		w.served.statusChangeAfterStep, w.served.deps.LegionStatusScope = originalHook, originalScope
-	}()
-	w.served.statusChangeAfterStep = func(_ context.Context, step int) {
-		if step == 0 {
-			actorWriteRequireStoredIssue(t, w, parent.Key, "in_progress")
-			w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"labels_add": []string{"legion"}}, http.StatusOK)
-		}
-	}
-	response := wantStatus(t, login+"'s later status-scope refusal", w.bearer(t, token.Token, site.method, actorWritePath(t, site, map[string]string{"key": parent.Key}), map[string]any{
-		"status": "in_progress", "include_children": true, "actor": claimActorBody(sightSeen, sightSeenTitle),
-	}), http.StatusForbidden)
 	actorWriteRequireStoredIssue(t, w, parent.Key, "in_progress")
 	actorWriteRequireStoredIssue(t, w, child.Key, model.IssueStatusTriage)
 	actorWriteRequirePartialIssue(t, response, parent.Key)

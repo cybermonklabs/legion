@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"sort"
@@ -110,25 +111,93 @@ func exactTopics(topics []string, base string) []string {
 
 // listIssueSubscribers answers GET /api/v1/issues/{key}/subscribers: any credential that reads the
 // issue's project, an agent's that holds no person scope among them; an issue of a project the
-// caller does not read answers 404 NOT_FOUND, as one that does not exist (readsProjectOf).
+// caller does not read answers 404 ISSUE_NOT_FOUND, as one that does not exist (requireSeenIssue).
 func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.readsProjectOf(w, r, s.projectOfIssue, errorf(apicode.NotFound, "no issue %s", key)) {
+	if !s.requireSeenIssue(w, r, key) {
 		return
 	}
 	s.writeSubscribers(w, r, issueSubscriberBase(key))
 }
 
 func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
-		return
-	}
-	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	artifact, ok := s.seenDocument(w, r)
+	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
 	s.writeSubscribers(w, r, documentSubscriberBase(artifact.Project, artifact.Slug))
+}
+
+// requireSeenIssue holds a subscriber route of the issue key to the projects its caller may read
+// (requireSeenProject), the issue's project read first, and answers whether the route may go on.
+// An issue no row holds and an issue of a project the caller does not see are one answer, 404
+// ISSUE_NOT_FOUND, written here. Both versions of the issue's list and of its removal call it
+// first for every caller, a person among them, before any other refusal and before the listener
+// is asked.
+func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key string) bool {
+	if _, _, err := s.optionalActor(r); err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return false
+	}
+	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, key)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read the issue's project: %w", err))
+		return false
+	}
+	return s.requireSeenProject(w, r, project, errorf(apicode.IssueNotFound, "no issue %s", key))
+}
+
+// seenDocument is the artifact the path's {id} names, held to the projects its caller may read
+// (requireSeenProject) before anything else is answered of it, and ok is false once it has written
+// the refusal: an artifact that does not exist, or of a project the caller does not see, is 404
+// ARTIFACT_NOT_FOUND, so a caller cannot tell a document of a project it does not see from nothing,
+// and no later refusal names that document's issue to it. A file of an agent's conversation
+// belongs to no project, so nothing holds it here. Both versions of the document's list and of its
+// removal call it first for every caller, a person among them; each refuses an artifact that is
+// no project document only after it (requireProjectDocument), before the listener is asked.
+func (s *server) seenDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
+	if _, _, err := s.optionalActor(r); err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return model.Artifact{}, false
+	}
+	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Artifact{}, false
+	}
+	if artifact.Project != "" &&
+		!s.requireSeenProject(w, r, artifact.Project, errorf(apicode.ArtifactNotFound, "artifact not found")) {
+		return model.Artifact{}, false
+	}
+	return artifact, true
+}
+
+// requireProjectDocument answers whether artifact is a project document, and where it is not writes
+// its refusal (refuseNoProjectDocument).
+func (s *server) requireProjectDocument(w http.ResponseWriter, r *http.Request, artifact model.Artifact) bool {
+	if err := refuseNoProjectDocument(r, artifact); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
+// requireSeenProject answers whether the request's caller sees project, and where it does not
+// writes missing, the answer of an object that does not exist, so a caller cannot tell a project
+// it does not see from nothing. An empty project is an object no row holds. What the caller sees
+// is the viewer withViewer resolved for it (resolveViewer, store.ViewerFrom), tested as every
+// reader of a viewer tests it: a browser sees what its person sees, and an agent credential what
+// its person sees and its list covers, so the shared token, which names nobody and lists nothing,
+// sees the public projects. A subscriber list belongs to its issue's or its document's project,
+// and reads the listener's answer without reading the row, so it holds the caller here before
+// the listener is asked; so does every removal of a subscription, a person's among them, whose
+// events the request role may append only on an issue or a document its viewer sees.
+func (s *server) requireSeenProject(w http.ResponseWriter, r *http.Request, project string, missing error) bool {
+	if viewer, _ := store.ViewerFrom(r.Context()); project != "" && viewer.SeesProject(project) {
+		return true
+	}
+	s.writeHandlerError(w, r, missing)
+	return false
 }
 
 func (s *server) writeSubscribers(w http.ResponseWriter, r *http.Request, base string) {
@@ -231,26 +300,106 @@ func hiddenSubscriberSessions(ctx context.Context, q queryer, interests []listen
 	return hiddenDeliverySessions(ctx, q, ids)
 }
 
+// unsubscribeIssueSession answers DELETE /api/v1/issues/{key}/subscribers/{session_id}: the issue
+// held to the projects its caller may read first (requireSeenIssue), then the writer the removal
+// takes (subscriptionRemoverV1). The caller is resolved once, for each step.
 func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	r = s.withResolvedCaller(r)
+	key := r.PathValue("key")
+	if !s.requireSeenIssue(w, r, key) {
+		return
+	}
+	actor, ok := s.subscriptionRemoverV1(w, r)
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
 	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBase(key))
 }
 
+// unsubscribeArtifactSession answers DELETE /api/v1/artifacts/{id}/subscribers/{session_id}: the
+// artifact first, held to the projects its caller may read (seenDocument), then the writer the
+// removal takes (subscriptionRemoverV1), then the refusal of an artifact that is no project
+// document. The caller is resolved once, for all three.
 func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	r = s.withResolvedCaller(r)
+	artifact, ok := s.seenDocument(w, r)
 	if !ok {
 		return
 	}
-	artifact, own, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	actor, ok := s.subscriptionRemoverV1(w, r)
+	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	s.unsubscribeSession(w, r, actor, own, documentSubscriberBase(artifact.Project, artifact.Slug))
+	s.unsubscribeSession(w, r, actor, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+}
+
+// unsubscribeOfAnotherSessionRefusal is subscriptionRemover's refusal of a credential that holds
+// no person scope removing a session other than the one it acts as, which the /api/v2 subscriber
+// DELETE rows declare.
+var unsubscribeOfAnotherSessionRefusal = apicode.Refusal{
+	Condition: apicode.UnsubscribeOfAnotherSession, Code: apicode.OAuthScopeRequired,
+}
+
+// subscriptionRemover is whom the removal of the subscription of the session the path names is
+// recorded as, for the subscriber DELETEs of an issue and of a project document on both versions,
+// and ok is false once it has written the refusal. Each DELETE asks it after the object check it
+// makes, which holds the object to the projects the caller sees (requireSeenIssue, seenDocument)
+// whoever the caller is. named is the actor of the request's optional body actorInput, which each
+// version reads its own way (subscriptionRemoverV1, v2Body). It is the writer askFollowerActor
+// resolves for an ask's follower, with another refusal.
+// A person at a browser removes any session's subscription, recorded as themselves (actingPerson),
+// whatever named says. The session every other credential acts as - the one a broker-issued token
+// proved, else the one named names (bearerSessionActor) - removes its own subscription, recorded
+// as that session, with no scope: the act is its own and no person's. Removing another session's
+// is the person's act: a credential holding the person scope makes it as its person
+// (actingPerson), the agent beside them the one named names (actSessionFromBody), and every other
+// credential is refused 403 OAUTH_SCOPE_REQUIRED naming the person scope. A credential that holds
+// no person scope and names no session, or names one other than the session it proved, is told
+// that first, as bearerSessionActor answers it (400 ACTOR_KIND, 403 ACTOR_SESSION_MISMATCH).
+func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, bool) {
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return model.Actor{}, false
+	}
+	if human {
+		return s.actingPerson(w, r)
+	}
+	sessionID := r.PathValue("session_id")
+	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
+	switch {
+	case sessionErr == nil && asTheSession.ID == sessionID:
+		return asTheSession, true
+	case caller.Credential.Holds(model.ScopePerson):
+		// actingPerson cannot refuse the scope here, which the caller has just been read to
+		// hold; it still refuses a `session` parameter naming a session other than the one a
+		// broker-issued token proved.
+		acting, ok := s.actingPerson(w, r)
+		if !ok {
+			return model.Actor{}, false
+		}
+		return actSessionFromBody(w, r, acting, named)
+	case sessionErr != nil:
+		s.writeHandlerError(w, r, sessionErr)
+		return model.Actor{}, false
+	default:
+		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
+			"a session may remove only its own subscription; removing session %s's needs the %s scope",
+			sessionID, model.ScopePerson))
+		return model.Actor{}, false
+	}
+}
+
+// subscriptionRemoverV1 is subscriptionRemover for the /api/v1 subscriber DELETEs, which read
+// their optional body actorInput here (decodeOptionalJSON) after the caller's resolution and,
+// where the route makes one, the object check (subscriptionRemover names each). A person at a
+// browser's body is not read: subscriptionRemover records them as themselves whatever it names.
+func (s *server) subscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	var input actorInput
+	if _, human, err := s.optionalActor(r); err == nil && !human && !s.decodeOptionalJSON(w, r, &input) {
+		return model.Actor{}, false
+	}
+	return s.subscriptionRemover(w, r, input.Actor)
 }
 
 // subscriptionRemovedPayload is the durable unsubscribe command. Pending is true

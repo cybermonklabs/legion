@@ -235,7 +235,7 @@ func TestNoLaunchCarriesTheDaemonSeed(t *testing.T) {
 			cfg.NatsDaemonNkeySeedFile = tc.key
 			rt := fake.NewRuntime()
 			o := fakeRuntime(rt, &built{})
-			o.environ = tc.environ
+			o.environ = tmuxBootEnviron(cfg.StateDir, tc.environ...)
 			d := startDaemon(t, cfg, o)
 
 			root := lastLaunch(t, rt, d.spawn(architect()))
@@ -266,7 +266,7 @@ func TestNoLaunchCarriesTheDaemonSeed(t *testing.T) {
 			cfg.NatsDaemonServiceTokenFile = tc.key
 			rt := fake.NewRuntime()
 			o := fakeRuntime(rt, &built{})
-			o.environ = tc.environ
+			o.environ = tmuxBootEnviron(cfg.StateDir, tc.environ...)
 			d := startDaemon(t, cfg, o)
 
 			root := lastLaunch(t, rt, d.spawn(architect()))

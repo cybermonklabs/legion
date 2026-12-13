@@ -359,13 +359,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 
-	// Whether the credential is a person's, for the check of a create under a parent
-	// (refuseSpecWriter), read before the transaction opens (specWriterOf). A create under no
-	// parent is not checked and reads nothing for it.
-	var writer specWriter
-	if parentKey != "" {
-		writer = s.specWriterOf(r, actor)
-	}
 	s.retryWrite(w, r, "create issue", func(r *http.Request, tx pgx.Tx) {
 		assignee, nearCopyRecord := assignee, nearCopyRecord
 		var err error
@@ -407,12 +400,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 		if parentKey != "" {
-			// The p0 check of a new issue with no priority under a P0 parent again, under the
-			// dependency lock that every write of a priority or a parent takes, so the chain above
-			// the parent is the one this create commits under: this is the check that decides. Like
-			// the first check, on the pool, it comes before the check of who writes an issue Legion
-			// runs (refuseSpecWriter), so a session that is no architect of the parent meets the p0
-			// refusal.
+			// Recheck inherited P0 under the dependency lock that holds the parent chain still.
 			if priority == nil {
 				p0Role, err = refuseNewChildP0WithoutScope(r.Context(), tx, caller, input.Project, parentKey)
 				if err != nil {
@@ -430,16 +418,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				boardParent = parentKey
 			}
 			if err := refuseParentTooDeep(r.Context(), tx, "", parentKey); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			// The check of who writes the spec of an issue Legion runs, on the new row as the create
-			// leaves it: its labels, and its parent's chain, whose architects pass. A parent of another
-			// project ends that chain at the new row, so the check judges the new issue as a root of
-			// its own project, which it does not judge. This runs before the first write.
-			if err := refuseSpecWriter(r.Context(), tx, writer, specWrite{
-				act: specWriteCreate, under: parentKey, labels: labels, project: input.Project,
-			}); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}

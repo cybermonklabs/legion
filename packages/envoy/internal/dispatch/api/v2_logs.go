@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The refusals a /api/v2 read of a list declares, one code per condition (R7): a query key the
@@ -65,8 +66,10 @@ var (
 const ownerLogText = "Position: seq, each event's place in its owner's log. after=<seq> keeps the events above it and " +
 	"before=<seq> those below it, both together a window; ids=<id>,<id>... (event ids, at most 50) keeps those events alone. " +
 	"sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before " +
-	"past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total " +
-	"the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no " +
+	"past the last seq answers the newest page. limit 1 to 200 (default 200); offset skips source events once, and total is " +
+	"the exact count of source events the filters keep, before read-time masks. For restricted readers, limit counts visible " +
+	"events: additional indexed reads continue in the same direction until the page is full or its source range is exhausted. " +
+	"A short page is the last in that range. An after above the log's last seq, or an after or a before that is no " +
 	"integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and " +
 	"seq; more than 50 ids is 400 INVALID_QUERY."
 
@@ -338,13 +341,58 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e where `+where, arguments...).Scan(&total); err != nil {
 		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
 	}
-	statement := eventSelect + ` where ` + where + ` order by e.seq ` + sqlDirection(read.sort) +
-		` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
-	events, err := s.readEventRows(ctx, s.deps.Store.Pool, who, statement, arguments...)
+	var events []model.Event
+	var err error
+	viewer, viewed := store.ViewerFrom(ctx)
+	if viewed && !viewer.SeesEveryProject() {
+		events, err = s.readRestrictedEventPage(ctx, who, read, where, arguments)
+	} else {
+		statement := eventSelect + ` where ` + where + ` order by e.seq ` + sqlDirection(read.sort) +
+			` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
+		events, err = s.readEventRows(ctx, s.deps.Store.Pool, who, statement, arguments...)
+	}
 	if err != nil {
 		return page[model.Event]{}, err
 	}
 	return newPage(events, total, read.page), nil
+}
+
+func (s *server) readRestrictedEventPage(ctx context.Context, who model.Actor, read ownerEventsRead, where string, arguments []any) ([]model.Event, error) {
+	comparison, edge := ">", int64(0)
+	if read.sort.Descending {
+		comparison, edge = "<", int64(maxIntegerColumn)+1
+	}
+	edgeArgument := len(arguments)
+	arguments = append(arguments, edge, read.page.Limit, read.page.Offset)
+	statement := eventSelect + ` where ` + where + fmt.Sprintf(
+		` and e.seq %s $%d::bigint order by e.seq %s limit $%d offset $%d`,
+		comparison, edgeArgument+1, sqlDirection(read.sort), edgeArgument+2, edgeArgument+3)
+	events := make([]model.Event, 0, read.page.Limit)
+	for len(events) < read.page.Limit {
+		limit := read.page.Limit - len(events)
+		arguments[edgeArgument+1] = limit
+		source, err := s.readStoredEventRows(ctx, s.deps.Store.Pool, statement, arguments...)
+		if err != nil {
+			return nil, err
+		}
+		count := len(source)
+		if count == 0 {
+			break
+		}
+		// A mask can remove the whole batch, including the only edge a client could resume from.
+		arguments[edgeArgument] = int64(source[count-1].Seq)
+		visible, err := s.prepareEventRows(ctx, s.deps.Store.Pool, who, source)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, visible...)
+		if count < limit {
+			break
+		}
+		// The offset skips source rows once; the exclusive edge accounts for them thereafter.
+		arguments[edgeArgument+2] = 0
+	}
+	return events, nil
 }
 
 // eventFeedV2Route names the kept answers of GET /api/v2/issues/{key}/events apart from those of

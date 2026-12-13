@@ -422,12 +422,10 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	}
 	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
-	// The documents: a removal, a rename, a subscriber's end, a rebuild, and a decision kept, each
-	// a person's write, which the shared token is refused.
+	// The documents: a removal, a rebuild, and a decision kept, each a person's write, which the
+	// shared token is refused. A rename and a subscriber's end record the session that makes them,
+	// so the session sweep's table writes them (sessionActorWrites).
 	both(http.MethodDelete, "/artifacts/{id}", personScope(fromTour("DELETE /api/v2/artifacts/{id}")))
-	both(http.MethodPatch, "/artifacts/{id}", personScope(fromTour("PATCH /api/v2/artifacts/{id}")))
-	both(http.MethodDelete, "/artifacts/{id}/subscribers/{session_id}", personScope(fromTour("DELETE /api/v2/artifacts/{id}/subscribers/{session_id}")))
-	both(http.MethodDelete, "/issues/{key}/subscribers/{session_id}", personScope(fromTour("DELETE /api/v2/issues/{key}/subscribers/{session_id}")))
 	v1(http.MethodPost, "/artifacts/{id}/rebuild", personScope(fromTour("POST /api/v2/artifacts/{id}/rebuilds")))
 	v2(http.MethodPost, "/artifacts/{id}/rebuilds", personScope(fromTour("POST /api/v2/artifacts/{id}/rebuilds")))
 	v2(http.MethodPut, "/issues/{key}/decisions/{block_id}/state", personScope(fromTour("PUT /api/v2/issues/{key}/decisions/{block_id}/state")))
@@ -447,14 +445,8 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 		return actorRequest{path: map[string]string{"id": document.ID, "block_id": decisions[0].BlockID},
 			body: map[string]any{"text_sha256": decisions[0].TextSHA256}}
 	})))
-	// A thread the caller reopens once alice resolved it, and an ask handed to alice.
-	v1(http.MethodPost, "/comments/{id}/reopen", personScope(onSetup(func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
-		comment := sweep.routeTour.comment(t, sweep.issue(t))
-		if resolved := dispatchRequest(t, sweep.handler, http.MethodPost, "/api/v1/comments/"+comment+"/resolve", map[string]any{}, "alice"); resolved.Code != http.StatusOK {
-			t.Fatalf("resolve alice's thread %s: %d %s", comment, resolved.Code, resolved.Body.String())
-		}
-		return actorRequest{path: map[string]string{"id": comment}}
-	})))
+	// An ask handed to alice. A thread's reopen records the session that makes it, so the session
+	// sweep's table writes it (sessionActorWrites).
 	v1(http.MethodPut, "/asks/{id}/asked-of", personScope(onSetup(func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
 		return actorRequest{path: map[string]string{"id": sweep.aliceAsk(t, sweep.issue(t))}, body: map[string]any{"asked_of": "alice"}}
 	})))
