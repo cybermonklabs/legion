@@ -46,15 +46,14 @@ const (
 // FailedTargetsFile is the failed-target file's JSON object. Its fields:
 //
 //   - version: FailedTargetsVersion.
-//   - complete: true when every target the entry asked for ran to a result, so each target that
-//     failed is in targets and every other target passed. Each configuration group then kept build
-//     events that post every event they announce (a target the pattern expansion announced among
-//     them) and hold the command's start, its finish and the stream's last event; Bazel ended
-//     SUCCESS (exit 0) or TESTS_FAILED (exit 3, with a failed test named); every configured target
-//     completed, and every test has a test summary of its own result, but a target skipped as
-//     incompatible with the platform; no target or pattern was aborted for another reason; every
-//     group's canonical command line names the same deleted packages; and each failed target's
-//     inputs read and resolve to files of the checkout. A build failure stops the command, so
+//   - complete: true when every target the leg asked for ran to a result, so each target that
+//     failed is in targets and every other target passed. The ordinary run's build events post
+//     every event they announce and hold the command's start, its finish and the stream's last
+//     event; Bazel ended SUCCESS (exit 0) or TESTS_FAILED (exit 3, with a failed test named);
+//     every configured target completed, and every test has a summary of its own result, except
+//     a target skipped as incompatible with the platform; no target or pattern was aborted for
+//     another reason; the canonical command line names the deleted packages; and each failed
+//     target's inputs read and resolve to files of the checkout. A build failure stops the command, so
 //     targets after it have no result: false. A missing field reads false.
 //   - reason: why complete is false, in words for a person; empty when it is true.
 //   - global_names, global_suffixes: the rule for a file that no graph edge reaches and whose
@@ -68,18 +67,16 @@ const (
 //     workspace, that holds its BUILD or BUILD.bazel file; "" is the root package. A directory the
 //     command's --deleted_packages names is no package (its files are plain files of the package
 //     above it), so it is left out.
-//   - targets: each failed target, in the order of the entry's configuration groups and each
-//     group's sorted by label (a label two groups failed is listed for each), with label (as
-//     Bazel's build events name it), status (the test summary's overall status: FAILED, TIMEOUT,
-//     REMOTE_FAILURE or FAILED_TO_BUILD; FAILED_TO_BUILD also for a target that is no test and
-//     failed to build) and inputs: the repository files the target reads, sorted, relative to the
-//     workspace. They must cover the walk of tools/bazelci/cmd/bazel-replay/graph.go
-//     (Graph.Files) over `bazel query 'deps(<the group's failed targets>)' --output=streamed_jsonproto`
-//     at the job's checkout: each source file of the main repository in the target's transitive closure, and
+//   - targets: each failed target, sorted by label, with label (as Bazel's build events name it),
+//     status (the test summary's overall status: FLAKY, FAILED, TIMEOUT, REMOTE_FAILURE or
+//     FAILED_TO_BUILD; FAILED_TO_BUILD also for a target that is no test and failed to build)
+//     and inputs: the repository files the target reads, sorted, relative to the workspace.
+//     They must cover the walk of tools/bazelci/cmd/bazel-replay/graph.go (Graph.Files) over
+//     `bazel query 'deps(<the leg's failed targets>)' --output=streamed_jsonproto` at the job's
+//     checkout: each source file of the main repository in the target's transitive closure, and
 //     the BUILD file of each rule of the main repository in it; each symlink those paths cross and
-//     the file each ends at, and each file under a directory among them; the group's run_under
-//     wrapper; and each leg runner file in the producer's --also-path list, since changes there
-//     change how the target runs.
+//     the file each ends at, and each file under a directory among them; and each leg runner file
+//     in the producer's --also-path list, since changes there change how the target runs.
 type FailedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`
