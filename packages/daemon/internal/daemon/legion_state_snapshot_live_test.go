@@ -139,10 +139,10 @@ const (
 // (packages/envoy/internal/dispatch/legion, wholeReadLine, heldLine, retiredLine, fillLine,
 // crowdedLine and cutReadLine), the line of a Dispatch of the base commit for a state message of a
 // project with no setting, which k1's negative control names, that build's line for a message it
-// cannot decode, which a snapshot part is to it, and that build's line for a message past its
-// project's waiting cap, which k6's negative control names. notAccepted is the failure of a whole
-// read no daemon accepted for a project with no address (ErrSnapshotNotAccepted), which k1's
-// unreachable snapshot and k5's negative control meet.
+// cannot decode, which a snapshot part is to it, and the log-only probe added to that build for
+// k6's negative control. notAccepted is the failure of a whole read no daemon accepted for a
+// project with no address (ErrSnapshotNotAccepted), which k1's unreachable snapshot and k5's
+// negative control meet.
 const (
 	snapshotWholeReadLine  = "legion intake: whole read"
 	snapshotHeldLine       = "legion intake: a state message goes back to the stream until its project's owed whole read is due"
@@ -153,7 +153,7 @@ const (
 	snapshotFillLine       = "legion intake: the cursor took the state messages the stream holds past it"
 	snapshotCrowdedLine    = "legion intake: a state message past its project's waiting cap is acknowledged beside the runner, and the fill takes it from the stream"
 	snapshotCutLine        = "legion intake: a whole read that keeps the cursor was cut short so the messages behind it run in their order"
-	snapshotBaseCrowded    = "legion intake: a state message is dropped while its project's runner has the most messages waiting and a whole read is owed"
+	snapshotControlProbe   = "legion live rig: a state message was acknowledged past its project's waiting cap"
 	snapshotNotConfigured  = "LEGION_NOT_CONFIGURED"
 	snapshotIntakeDurable  = "legion-state-events"
 	snapshotStream         = "ENVOY_NOTIFICATIONS"
@@ -2187,16 +2187,16 @@ func (r *snapshotRun) k5Control(tr *snapshotTranscript) {
 	r.hosted = nil
 }
 
-// k6Control: TESTU's steps with Dispatch and TESTU's daemon of the base commit, and TESTU's address
-// typed by hand, since the base reads no project over the bus; runs made again with more moves until
-// Dispatch logs a message of TESTU past its waiting cap: the stored history misses moves past the
-// cap. The base build counts no message past the cap and logs its line for one (snapshotBaseCrowded)
-// at most once per project and hour, so that one line is the evidence the cap was reached.
+// k6Control: TESTU's steps with Dispatch of the base commit plus a log-only probe and TESTU's
+// daemon of the base commit, its address typed because the base reads no project over the bus.
+// Each attempt settles the durable and cursor before counting distinct probe messages. More
+// than 16 must pass the cap, and that attempt's stored history must be a strict ordered subset
+// of its own inputs, with no extra or repeated moves.
 func (r *snapshotRun) k6Control(tr *snapshotTranscript) {
 	t := r.t
 	r.startDispatch("k6", snapshotBuildBase)
 	scratchProject(t, r.disp.base, snapshotU, snapshotRepo)
-	tr.say("Dispatch of the base commit on a database of its own; project %s", snapshotU)
+	tr.say("Dispatch of the base commit plus a log-only probe on a database of its own; project %s", snapshotU)
 	spec := r.daemonSpec(snapshotU, 2, r.listeners[snapshotBuildBase], r.proxy.url(), r.freePort(), filepath.Join(r.evidence, "daemon-TESTU-base.log"))
 	r.hosted = startSnapshotHost(r, "TESTU's daemon of the base commit", spec)
 	address := r.hosted.d.base
@@ -2212,44 +2212,81 @@ func (r *snapshotRun) k6Control(tr *snapshotTranscript) {
 	r.move(tr, r.hosted, "admit", u)
 	r.awaitPhases(tr, "TESTU's rows, recorded through its address", snapshotU, u, r.moves[u])
 
-	var crowded snapshotLogRecord
-	from, moves := len(r.moves[u]), snapshotStoppedMoves
+	settle := func(through uint64) {
+		t.Helper()
+		drained := r.within(snapshotWait, fmt.Sprintf("Dispatch's Legion durable to drain through TESTU's stream sequence %d", through), func() (string, bool) {
+			consumer, err := r.admin.PushConsumer(t.Context(), snapshotStream, snapshotIntakeDurable)
+			if err != nil {
+				return err.Error(), false
+			}
+			info, err := consumer.Info(t.Context())
+			if err != nil {
+				return err.Error(), false
+			}
+			return fmt.Sprintf("ack floor at stream sequence %d, %d pending, %d pending acknowledgement", info.AckFloor.Stream, info.NumPending, info.NumAckPending),
+				info.AckFloor.Stream >= through && info.NumPending == 0 && info.NumAckPending == 0
+		})
+		tr.say("the durable %s drained through TESTU's final state-lane stream sequence %d: %s", snapshotIntakeDurable, through, drained)
+		r.awaitCaughtUp(tr, snapshotU, u, r.hosted)
+	}
+	settle(r.laneEnd(snapshotU))
+	type probeMessage struct {
+		project   string
+		streamSeq uint64
+	}
+	counts := make([]int, 0, snapshotRunsAtMost)
+	moves := snapshotStoppedMoves
 	for run := 1; ; run++ {
+		before := snapshotPhases(r.recordRows(tr, fmt.Sprintf("TESTU's settled rows before run %d", run), snapshotU), u)
+		from := len(r.moves[u])
 		r.disp.halt()
 		end := r.laneEnd(snapshotU)
 		r.toggle(tr, r.hosted, u, moves)
-		r.awaitLaneThrough(tr, snapshotU, end, r.hosted)
+		lane := r.awaitLaneThrough(tr, snapshotU, end, r.hosted)
 		mark := r.disp.mark()
 		r.disp.begin()
-		var lines []snapshotLogRecord
-		r.within(snapshotWait, fmt.Sprintf("Dispatch of the base commit to log a message of TESTU past its waiting cap, or the rows to record every move of %s", u), func() (string, bool) {
-			lines = r.disp.records(mark, snapshotBaseCrowded, snapshotU)
-			stored := snapshotPhases(r.observations(snapshotU), u)
-			return fmt.Sprintf("%d lines of a message past the cap; the rows record %d of %s's %d moves", len(lines), len(stored), u, len(r.moves[u])),
-				len(lines) > 0 || slices.Equal(stored, r.moves[u])
-		})
-		r.logExcerpt(tr, mark, snapshotBaseCrowded, snapshotU)
-		if len(lines) > 0 {
-			crowded = lines[0]
-			tr.say("TESTU's run %d: %d moves while Dispatch was stopped, and Dispatch of the base commit logged a message of TESTU past its waiting cap", run, moves)
-			break
+		settle(lane[len(lane)-1].StreamSeq)
+		distinct := map[probeMessage]struct{}{}
+		for _, line := range r.logExcerpt(tr, mark, snapshotControlProbe, snapshotU) {
+			seq, err := strconv.ParseUint(line.attrs["streamSeq"], 10, 64)
+			if err != nil || seq == 0 {
+				t.Fatalf("a control probe names no valid stream sequence: %s", line.line)
+			}
+			distinct[probeMessage{project: line.attrs["project"], streamSeq: seq}] = struct{}{}
 		}
-		if run == snapshotRunsAtMost {
-			t.Fatalf("in none of TESTU's %d runs did Dispatch of the base commit log a message of TESTU past its waiting cap (%q)", run, snapshotBaseCrowded)
+		past := len(distinct)
+		counts = append(counts, past)
+		tr.say("TESTU's run %d: %d moves while Dispatch was stopped; %d distinct project/streamSeq pairs from the log-only probe after this attempt's log mark", run, moves, past)
+		stored := snapshotPhases(r.recordRows(tr, fmt.Sprintf("TESTU's settled rows after run %d", run), snapshotU), u)
+		movesTable(tr, fmt.Sprintf("TESTU's complete history after run %d", run), u, r.moves[u], stored, from)
+		if past <= snapshotCapMessages {
+			if run == snapshotRunsAtMost {
+				t.Fatalf("in none of TESTU's %d runs did more than %d distinct messages pass the waiting cap: the runs counted %v", run, snapshotCapMessages, counts)
+			}
+			moves += snapshotMoreMoves
+			continue
 		}
-		tr.say("TESTU's run %d: %d moves while Dispatch was stopped, and no message of TESTU past its waiting cap logged; the next run makes more", run, moves)
-		moves += snapshotMoreMoves
+		if len(stored) < len(before) || !slices.Equal(stored[:len(before)], before) {
+			t.Fatalf("TESTU's run %d changed its settled pre-attempt history: before %v, after %v", run, before, stored)
+		}
+		made, newlyStored := r.moves[u][from:], stored[len(before):]
+		first := movesTable(tr, fmt.Sprintf("TESTU's qualifying run %d alone", run), u, made, newlyStored, 0)
+		if first < 0 {
+			t.Fatalf("the control did not bite: qualifying run %d stored every one of its own %d moves in order", run, len(made))
+		}
+		next := 0
+		for _, move := range made {
+			if next < len(newlyStored) && move == newlyStored[next] {
+				next++
+			}
+		}
+		if next != len(newlyStored) || len(newlyStored) >= len(made) {
+			t.Fatalf("qualifying run %d did not show only missing moves: made %v, newly stored %v; require an ordered subset with no extra or repeated moves", run, made, newlyStored)
+		}
+		snapshotControl("k6", "base commit plus a log-only probe; qualifying run %d counted %d distinct TESTU project/streamSeq pairs past the waiting cap (more than %d); after the durable and cursor settled, its new rows hold %d of that attempt's %d ordered moves, missing %d with no extras or repeats, and first differ at attempt move %d",
+			run, past, snapshotCapMessages, len(newlyStored), len(made), len(made)-len(newlyStored), first+1)
+		break
 	}
-	if testwait.Holds(snapshotQuiet, snapshotWaitPoll, func() bool {
-		return slices.Equal(snapshotPhases(r.observations(snapshotU), u), r.moves[u])
-	}) {
-		t.Fatalf("the control did not bite: the rows hold every move %v", r.moves[u])
-	}
-	stored := snapshotPhases(r.recordRows(tr, "TESTU's rows", snapshotU), u)
-	first := movesTable(tr, "TESTU's runs on the base build", u, r.moves[u], stored, from)
-	r.cursorRow(tr, "Dispatch's cursor of TESTU", snapshotU)
-	snapshotControl("k6", "the rows hold %d of %s's %d moves and first differ from them at move %d; Dispatch of the base commit logged %q, its line for a message past the waiting cap, which it writes at most once per project and hour and which counts no message, so that one line is the evidence the cap was reached",
-		len(stored), u, len(r.moves[u]), first+1, crowded.line)
 	r.hosted.stop()
 	r.hosted = nil
 }

@@ -42,10 +42,11 @@
 # old port on Dispatch of the base commit (the whole read fails at the old port and the board does
 # not show the move), k5 with TESTR's setting deleted before the Dispatch upgrade on the base
 # build (the move made while TESTR's daemon is on the base build is missing from the rows), and k6
-# with Dispatch and TESTU's daemon of the base commit and TESTU's address typed, run until that
-# Dispatch logs a message of TESTU past its waiting cap (the rows miss moves past the cap). Each
-# control's subtest passes only where the check's assertion fails as the control predicts, and the
-# script prints the `CONTROL <check>` line naming the failure the driver saw.
+# with Dispatch of the base commit plus a log-only probe and TESTU's daemon of the base commit,
+# TESTU's address typed, until the probe names more than 16 distinct TESTU messages past its waiting
+# cap. Once the cursor and durable settle, that attempt's rows must miss moves from its own ordered
+# input, with no extra or repeated moves. Each control passes only where its assertion fails as
+# predicted, and the script prints the `CONTROL <check>` line naming the failure the driver saw.
 #
 # LEGION_STATE_SNAPSHOT_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed)
 # keeps this script's transcript (run.log) and the builds' output (builds.log), the run's
@@ -53,7 +54,9 @@
 # every HTTP answer it read, the legion_observations rows of each project in order, and the lines of
 # Dispatch's log it judged), each Dispatch's log (dispatch-<label>.log), each listener's
 # (listener-<build>.log), each daemon's (daemon-<project>[-<build>].log), each base driver's
-# process (host-<project>-base.log) and the nats-server's. The run's last line is `legion state
+# process (host-<project>-base.log) and the nats-server's. Negative controls also keep base-sha.txt,
+# base-log-only-probe.patch and base-build-command.txt: the base SHA, exact diagnostic diff and
+# actual command that built the probed Dispatch. The run's last line is `legion state
 # snapshot[ negative controls] e2e: PASS|FAIL …`.
 set -euo pipefail
 
@@ -176,12 +179,48 @@ mkdir "$builds/base"
 git -C "$root" archive "$base_sha" | tar -x -C "$builds/base" || fail "could not take the tree of $base_sha"
 cp "$root/$driver_file" "$builds/base/$driver_file" || fail "could not lay $driver_file over the tree of $base_sha"
 note "the tree of $base_sha in $builds/base, with this checkout's $driver_file laid over it"
+if [ "$controls" = true ]; then
+  probe=$evidence/base-log-only-probe.patch
+  printf '%s\n' "$base_sha" >"$evidence/base-sha.txt"
+  python3 - "$builds/base" "$probe" <<'PY' || fail "the base layout does not support the log-only probe"
+import difflib
+from pathlib import Path
+import sys
+
+name = "packages/envoy/internal/dispatch/legion/intake.go"
+before = (Path(sys.argv[1]) / name).read_text()
+ack = "\tm.Ack()\n\tif attempt.released {\n"
+branch = (
+    "\tcase outcomeCrowded:\n"
+    '\t\tin.reportEvery(crowdedLine, message.Project, append(sequences, "reason", attempt.reason)...)\n'
+    "\tcase outcomeUnfollowed:\n"
+)
+if before.count(ack) != 1 or before.count(branch) != 1 or before.index(ack) > before.index(branch):
+    sys.exit(f"{name}: unsupported base layout; need one exact crowded branch after its acknowledgement")
+probe = (
+    '\t\tin.logger().Info("legion live rig: a state message was acknowledged past its project\'s waiting cap", '
+    '"project", message.Project, "streamSeq", attempt.seq)\n'
+)
+after = before.replace(branch, branch.replace("\tcase outcomeCrowded:\n", "\tcase outcomeCrowded:\n" + probe, 1), 1)
+Path(sys.argv[2]).write_text("".join(difflib.unified_diff(
+    before.splitlines(keepends=True), after.splitlines(keepends=True), f"a/{name}", f"b/{name}",
+)))
+PY
+  GIT_CEILING_DIRECTORIES="$builds" git -C "$builds/base" apply --verbose <"$probe" ||
+    fail "could not apply the log-only probe to the archived base"
+  note "base commit plus a log-only probe: $base_sha; exact applied diagnostic diff: $probe"
+fi
 # One build at a time, two packages at a time inside it, and every path trimmed, so the base tree's
 # packages that this checkout did not change come from the build cache rather than being compiled
 # again under the tree's own directory.
 export GOFLAGS='-p=2 -trimpath'
 build_envoy() { # TREE COMMAND OUT
-  local began=$SECONDS
+  local began=$SECONDS command
+  if [ "$controls" = true ] && [ "$1" = "$builds/base" ] && [ "$2" = ./cmd/dispatch ]; then
+    printf -v command 'GOFLAGS=%q go -C %q build -o %q %q' "$GOFLAGS" "$1/packages/envoy" "$3" "$2"
+    printf '%s\n' "$command" >"$evidence/base-build-command.txt"
+    note "base commit plus a log-only probe build command: $command"
+  fi
   go -C "$1/packages/envoy" build -o "$3" "$2" >>"$evidence/builds.log" 2>&1 ||
     fail "go build $2 in $1/packages/envoy failed; see $evidence/builds.log"
   note "built $(basename "$3") from $1/packages/envoy ($2) in $((SECONDS - began))s"
