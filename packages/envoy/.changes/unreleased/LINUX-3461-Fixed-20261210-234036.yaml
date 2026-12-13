@@ -12,7 +12,7 @@ body: |-
   their separate ranges; an underscore delimiter that cannot open or close is written with
   asterisks. Characters that would decode as U+FFFD from a numeric reference are written literally.
 
-  The renderer version is now 11 and the display-tree version 10, one above the versions the
+  The renderer version is now 12 and the display-tree version 10, one above the versions the
   previous parser and writer stamped, so the server writes every stored rendering again and
   rebuilds every cached display tree they made.
 time: 2026-12-10T23:40:36Z

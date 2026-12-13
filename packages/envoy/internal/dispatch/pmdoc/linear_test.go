@@ -519,6 +519,127 @@ func unclosedCommentCutRows() []timedRow {
 	return rows
 }
 
+// Each emoji follows bold punctuation inside one run of touching marked texts. Walking that run
+// from every emoji is quadratic, even though it holds no space-only text. These CPU-time rows
+// measure the real Render call, including its spelling search and read-back, on marked trees
+// built before the measured operation.
+func TestRenderIsLinearOnTouchingMarkedEmoji(t *testing.T) {
+	t.Parallel()
+	runTimedRow(t, t.Name())
+}
+
+// touchingMarkedEmojiRows grows each paragraph to 16,000 pairs. Size counts the bytes of the
+// pair's text, not its Markdown syntax, and each input builds the tree outside the timed call.
+func touchingMarkedEmojiRows() []timedRow {
+	var rows []timedRow
+	for _, shape := range []struct {
+		name, word, emoji string
+		commonItalic      bool
+	}{
+		{"bold punctuation and italic emoji", "!", "😀", false},
+		{"italic Ctrl words before emoji", "Ctrl!", "😀 ", true},
+	} {
+		unit := len(shape.word) + len(shape.emoji)
+		rows = append(rows, timedRow{
+			shape: shape.name, operation: "Render", name: "rendering " + shape.name,
+			full: 16_000 * unit, walk: "the space-only-text check over the run of touching marks from each emoji",
+			input: func(size int) func() (string, error) {
+				wordMarks := []Mark{strongMark("*")}
+				if shape.commonItalic {
+					wordMarks = append(wordMarks, emphasisMark("*"))
+				}
+				emojiMarks := []Mark{emphasisMark("*")}
+				pairs := size / unit
+				nodes := make([]*Node, 0, pairs*2)
+				for range pairs {
+					nodes = append(nodes, textNode(shape.word, wordMarks), textNode(shape.emoji, emojiMarks))
+				}
+				tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: nodes}}}
+				return func() (string, error) { return rendered(Render(tree)) }
+			},
+		})
+	}
+	return rows
+}
+
+// The writings differ only around the emoji: a struck space before bold `!` and an italic emoji,
+// or struck x there. Render writes each run, alone, beside unmarked words or a hard break, again in
+// later writings, after an unclosed comment opener, and two paragraphs together as it writes each
+// alone; the engine reads every writing back as its tree.
+func TestInlineWritingsKeepTouchingRunAnswersLocal(t *testing.T) {
+	t.Parallel()
+	run := func(spaced bool) []*Node {
+		text := "x"
+		if spaced {
+			text = " "
+		}
+		return []*Node{
+			textNode(text, []Mark{{Type: "strike_through"}}),
+			textNode("!", []Mark{strongMark("*")}),
+			textNode("😀", []Mark{emphasisMark("*")}),
+		}
+	}
+	gap := func() *Node { return textNode(" gap ", nil) }
+	joined := func(spacedFirst bool, separator *Node) []*Node {
+		return append(append(run(spacedFirst), separator), run(!spacedFirst)...)
+	}
+	commented := append([]*Node{textNode("x <", nil), textNode("!-- ", nil)}, joined(true, gap())...)
+	commented = append(commented, textNode(" -->", nil))
+	for _, row := range []struct {
+		name   string
+		writes [][]*Node
+	}{
+		{"unmarked gap, true then false", [][]*Node{joined(true, gap())}},
+		{"unmarked gap, false then true", [][]*Node{joined(false, gap())}},
+		{"hard break", [][]*Node{joined(true, &Node{Type: "hardbreak"})}},
+		{"successive writings", [][]*Node{run(true), run(false), run(true)}},
+		{"after an unclosed comment opener", [][]*Node{commented}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, nodes := range row.writes {
+				readsBackThroughRender(t, &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: nodes}}})
+			}
+		})
+	}
+	for _, first := range []bool{true, false} {
+		t.Run(fmt.Sprintf("paragraphs, spaced first %t", first), func(t *testing.T) {
+			t.Parallel()
+			paragraphs := []*Node{{Type: "paragraph", Children: run(first)}, {Type: "paragraph", Children: run(!first)}}
+			var separate []string
+			for _, paragraph := range paragraphs {
+				written, err := Render(&Node{Type: "doc", Children: []*Node{paragraph}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				separate = append(separate, strings.TrimSuffix(written, "\n"))
+			}
+			got, err := Render(&Node{Type: "doc", Children: paragraphs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := strings.Join(separate, "\n\n") + "\n"; got != want {
+				t.Errorf("Render together = %q, want separate paragraphs %q", got, want)
+			}
+		})
+	}
+}
+
+// readsBackThroughRender asserts that Render writes doc as Markdown the engine reads back as doc,
+// as far as Markdown holds it (asMarkdownHoldsIt).
+func readsBackThroughRender(t *testing.T, doc *Node) {
+	t.Helper()
+	written, err := Render(doc)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	back, err := Parse(written)
+	if err != nil {
+		t.Fatalf("Parse(%q): %v", written, err)
+	}
+	treeWriting{writer: "Render", markdown: written}.check(t, "the engine", back, asMarkdownHoldsIt(doc))
+}
+
 // A search hit's snippet is answered in work linear in its source, up to the most characters a
 // source holds (searchSnippetWindow), on the shapes of searchSnippetCostRows: a source of many
 // lines whose cut draws code, and a cut of many code spans the balancer takes leftovers from
@@ -793,4 +914,91 @@ func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree 
 // (BenchmarkUpdateReplacingEveryOtherBlock's scatteredSeed).
 func updateDocument(doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) error {
 	return doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) })
+}
+
+// Merged words whose first and last stored markers differ, beside an italic space held with `_`,
+// the space first or the words first, and before bold x or an unmarked emoji. Render writes each
+// row so that the engine reads it back as its tree.
+func TestInlineWhitespaceSpansKeepRunEndsDirectional(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, own                 string
+		spaceFirst, unmarkedEmoji bool
+	}{
+		{"forward ignores run end", "*", true, false},
+		{"backward accepts run end", "*", false, false},
+		{"backward accepts own mark too", "_", false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			word := textNode("!!", []Mark{emphasisMark(row.own)})
+			space := textNode(" ", []Mark{emphasisMark("_")})
+			nodes := []*Node{word, space, textNode("x", []Mark{strongMark("*")})}
+			if row.spaceFirst {
+				nodes = []*Node{space, word}
+			}
+			if row.unmarkedEmoji {
+				nodes[2] = textNode("😀", nil)
+			}
+			readsBackThroughRender(t, &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: nodes}}})
+		})
+	}
+}
+
+// Spaces and tabs under italic, bold and strikethrough marks, beside words and merged words held
+// with `_`, the tree whose spans of spaces or tabs alone a writer asks about in any order. Render
+// writes it so that the engine reads it back as the tree.
+func TestInlineSpaceAnswersKeepDirectionAndQueryOrder(t *testing.T) {
+	t.Parallel()
+	italic, bold, struck, underscored := emphasisMark("*"), strongMark("*"), Mark{Type: "strike_through"}, emphasisMark("_")
+	nodes := []*Node{
+		textNode(" ", []Mark{italic}), textNode("\t", []Mark{italic, bold}), textNode("w", []Mark{italic}),
+		textNode("x", nil), textNode(" ", []Mark{italic}), textNode("!!", []Mark{underscored}),
+		textNode(" ", []Mark{italic}), textNode("\t", []Mark{italic, struck}), textNode(" ", []Mark{struck}),
+	}
+	readsBackThroughRender(t, &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: nodes}}})
+}
+
+// A run of texts that are each a space or a tab alone, all under one mark while a second mark
+// toggles from one text to the next, is written once. Asking for each text whether a mark's whole
+// span holds only spaces or tabs (spaceOnlyMark, from chooseDelimiters and hasSpaceOnlyDelimiter)
+// walks that span again from each text, which grows with the square of the run. These CPU-time
+// rows hold the real Render of such a paragraph, its marks in the order every tree holds them, to
+// linear growth.
+func TestRenderIsLinearOnRunsOfMarkedWhitespace(t *testing.T) {
+	t.Parallel()
+	runTimedRow(t, t.Name())
+}
+
+// markedWhitespaceRows grows a paragraph to 16,000 texts between the words A and x.
+func markedWhitespaceRows() []timedRow {
+	var rows []timedRow
+	for _, shape := range []struct {
+		name          string
+		kept, toggled Mark
+	}{
+		{"italic spaces and tabs with bold on every other one", emphasisMark("*"), strongMark("*")},
+		{"struck spaces and tabs with bold on every other one", Mark{Type: "strike_through"}, strongMark("*")},
+		{"italic spaces and tabs with strikethrough on every other one", emphasisMark("*"), Mark{Type: "strike_through"}},
+	} {
+		rows = append(rows, timedRow{
+			shape: shape.name, operation: "Render", name: "rendering " + shape.name,
+			full: 16_000, walk: "the span of a mark of only spaces or tabs, walked again from each text",
+			input: func(size int) func() (string, error) {
+				nodes := make([]*Node, 0, size+2)
+				nodes = append(nodes, textNode("A", nil))
+				for k := range size {
+					if k%2 == 0 {
+						nodes = append(nodes, textNode(" ", []Mark{shape.kept, shape.toggled}))
+					} else {
+						nodes = append(nodes, textNode("\t", []Mark{shape.kept}))
+					}
+				}
+				nodes = append(nodes, textNode("x", nil))
+				tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: nodes}}}
+				return func() (string, error) { return rendered(Render(tree)) }
+			},
+		})
+	}
+	return rows
 }

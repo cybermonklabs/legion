@@ -27,7 +27,7 @@ import (
 // back through its one parser, which drops a U+FEFF a whole text starts with, so the serializer
 // writes such a character that would be the rendering's first as `&#xFEFF;`. It stands above
 // every version a Go writer stamped, so each rendering one stored is rendered again.
-const RendererVersion = 11
+const RendererVersion = 12
 
 // BlockOffset identifies one written block in byte offsets of the markdown, with the attributes a
 // typed block's opening line wrote, nil for every other block and for a typed block carrying none:

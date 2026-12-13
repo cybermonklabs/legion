@@ -256,12 +256,24 @@ function breakBeforeHtmlHandler(readSyntax: ReadSyntax) {
   return handler;
 }
 
-/** An mdast node, as `htmlOnBreakLines` reads it: a heading's `depth` is its level. */
+/** An mdast node, as `htmlOnBreakLines` reads it: a heading's `depth` is its level. The walk sets
+ *  each paragraph's and heading's `children`, taking its final run of hard breaks off. */
 interface TreeNode {
   readonly type: string;
   readonly depth?: number;
   readonly value?: unknown;
-  readonly children?: readonly TreeNode[];
+  children?: TreeNode[];
+}
+
+/** A paragraph's or heading's children as the writer writes them: every child before its final
+ *  run of hard breaks. Such a run ends the block with nothing after it on its lines: remark would
+ *  write it as a backslash at the end of the last line, which both readers read as text, or as a
+ *  setext heading's underline after an empty line. Milkdown's text writer drops one final break,
+ *  and a run of two or more reaches remark. */
+function childrenAsWritten<T extends { readonly type: string }>(children: T[]): T[] {
+  let end = children.length;
+  while (end > 0 && children[end - 1]?.type === "break") end--;
+  return end === children.length ? children : children.slice(0, end);
 }
 
 /** Each html node of `root` that stands on the line a hard break node opens in a paragraph outside
@@ -270,7 +282,10 @@ interface TreeNode {
  *  remark writes for it. remark writes a heading of level 1 or 2 that holds a break setext, its
  *  lines as a paragraph's, and a heading of level 3 to 6 ATX, on one line
  *  (`formatHeadingAsSetext` in mdast-util-to-markdown), so neither such a heading nor a table cell
- *  holds any. It reads the editor's tree, where a mark is a parent of what it holds, in one walk. */
+ *  holds any. Before it reads a paragraph or heading, the walk takes its final run of breaks off,
+ *  setting its `children` to `childrenAsWritten`, so every handler is handed the textblock as it is
+ *  written; no HTML stands after that run. It reads the editor's tree, where a mark is a parent of
+ *  what it holds, in one walk, and changes only the tree handed to this one writing. */
 function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
   const found = new Set<TreeNode>();
   let open = false;
@@ -282,12 +297,15 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
     }
     for (const child of node.children ?? []) phrasing(child);
   };
-  const flow = (node: TreeNode): void => {
-    if (node.type === "tableCell" || (node.type === "heading" && (node.depth ?? 0) >= 3)) return;
+  const flow = (node: TreeNode, inTableCell = false): void => {
     if (node.type !== "paragraph" && node.type !== "heading") {
-      for (const child of node.children ?? []) flow(child);
+      for (const child of node.children ?? []) {
+        flow(child, inTableCell || node.type === "tableCell");
+      }
       return;
     }
+    if (node.children !== undefined) node.children = childrenAsWritten(node.children);
+    if (inTableCell || (node.type === "heading" && (node.depth ?? 0) >= 3)) return;
     open = false;
     for (const child of node.children ?? []) phrasing(child);
   };

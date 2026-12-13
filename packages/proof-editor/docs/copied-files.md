@@ -24,7 +24,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     It builds the editor a batch of top-level blocks at a time through `./progressive-build`: `constructProofEditor` builds it hidden and empty, its construction's `bind` fills it, `createProofEditor` runs the two back to back, and the options and handle members that build needs (`beforeBuild`, `betweenBatches`, `onBatch`, `reveal`) are new; the peer cursors go in a task of their own once the binding has adopted the build.
     Right after the view exists it puts the editable in the box of `./view-container` (`keepTheEditableInItsBox`), so a change of the plugin set leaves the editable, and the reader's focus, where they are.
 
-8. `src/lib.ts` installs `trailingNewlineInputPlugin` from `./trailing-newline-input`.
+8. `src/lib.ts` installs `trailingNewlineInputPlugin` from `./trailing-newline-input`, with a comment naming the typing it takes from the browser.
 
 9. `src/lib.ts` installs `recordMarkHistoryPlugin` from `./record-mark-history`.
 
@@ -229,14 +229,19 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/dispatch-action-bar.ts`'s `getAnchorBox` measures each end of the selection through `coordsOutsideFolds` from `./outliner-folds` in place of `view.coordsAtPos`, so an end a fold hides is measured at its fold and the read lays out none of what the fold hides, and `src/tests/dispatch-action-bar-position.test.ts`'s view doubles declare the `domAtPos` that function reads.
 
 68. `src/lib.ts` installs `sublistOnMarkerLineSchema` from `./empty-list-paragraph` right after the block-id plugins, and `src/lib-headless.ts` gets it right after the block-id schemas through `createProofSchema` (`./proof-schema.ts`).
-    `sublistOnMarkerLineSchema` keeps block ids and writes an item that opens with an empty paragraph and holds another block without that paragraph, so the next block's first line goes on the marker line.
-    A sublist does so only where that line can interrupt a paragraph: it is a bullet list or an ordered list starting at 1, and its first item's first line holds more than list markers.
-    An emptied task over a block is written as a plain item: no Markdown reads an empty task back as a task, and the preset would put its box on the next line.
-    A bare marker cannot interrupt a paragraph, and a blank line before it would spread the parent item.
-    CommonMark lets an item begin with at most one blank line, so a blank line after a bare marker would end the item and leave its block outside it.
-    `src/lib-headless.ts` also gives its markdown writer that module's `nonInterruptingSublistJoin` as a `join` rule beside its `handlers`, in `serializeProcessor`'s remark-stringify options.
-    It writes one blank line after an item's paragraph holding text when the next block is a list that cannot interrupt it: an ordered list starting past 1, or a list whose first item still opens with an empty paragraph followed by nothing or a list.
-    An item written on its marker line reaches remark without that paragraph and needs no such blank line.
+    `sublistOnMarkerLineSchema` keeps block ids and writes a list item that opens with an empty paragraph and holds a heading or a sublist next without that paragraph, so the heading or the sublist's first line goes on the item's marker line.
+    It does so for a heading of any level, and for a sublist only where that line can interrupt a paragraph: the sublist is a bullet list or an ordered list starting at 1, and the first line of its first item holds more than list markers.
+    It writes a task that holds another block after a first paragraph written as nothing as a plain item, whatever that block is, which the rules here then take as any other item: a task's box cannot stand before a line break, and no Markdown reads an empty task back as a task.
+    It writes every other task as the preset writes it.
+    It also writes a spread first sub-item that stands right after a paragraph of words and holds an empty paragraph and then a block other than a paragraph or a list, without that paragraph, so the block's first line goes on the sub-item's marker line and stays right after the words.
+    It writes the first item of a list that stands right after a table in a tight list item, where that item opens with an empty paragraph and then another block, without that paragraph too (`opensListRightAfterTable`), so that no marker stands alone on the line right after the table's last row, which a server build before the one engine would take as a row of the table.
+    `src/lib-headless.ts` gives its markdown writer that module's `nonInterruptingSublistJoin` as a `join` rule beside its `handlers`, in `serializeProcessor`'s remark-stringify options, and the live editor writes through that writer (85).
+    It changes the lines between a list item's blocks in five places.
+    It writes no blank line after an item's empty first paragraph, before any block: that paragraph is written as nothing, the marker stands alone on its line, and CommonMark lets an item begin with at most one blank line, so a blank line there would end the item at its marker and every later block would read back outside it.
+    It writes one blank line between a quote or a list that ends in a paragraph holding text and a block that cannot open on the line after it, and between two quotes, so that block does not read back as a lazy line of that paragraph or as more of the quote.
+    It writes no blank line between a list that ends in an empty item, written as its marker alone, and the next block of the item that holds the list: goldmark, whose block parser the server builds before the one engine read with, ends the item at a blank line after an empty item inside it, so such a build refuses that Markdown, while on the next line every block opens as the item's next block, since the list ends in no paragraph.
+    It writes one blank line between a table and a block whose first line would read as one more row of it: a paragraph, another table, a heading written setext, an ordered list starting at a number other than 1, and a list whose first item holds only an empty paragraph.
+    It writes one blank line after a list item's paragraph that holds text, when the block right after that paragraph is a list that cannot interrupt it: an ordered list starting at a number other than 1, or a list whose first item still opens with an empty paragraph followed by nothing or by any block (an item that `sublistOnMarkerLineSchema` writes on its marker's line reaches remark without that paragraph).
     The blank line makes the sublist read back as a list and not as more of the paragraph.
     `src/written-values.ts` registers `quoted-list-spacing.ts` on that same serializer.
     Its join rules preserve the reader's list and item spread in quotes and footnote definitions, where blank lines can belong to an inner list or an item rather than the enclosing list.

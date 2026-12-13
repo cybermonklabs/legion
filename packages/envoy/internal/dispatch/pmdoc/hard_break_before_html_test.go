@@ -208,10 +208,11 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	}
 }
 
-// In a heading of level 1 or 2 that holds a hard break, which the writer writes setext, its lines
-// as a paragraph's, the writer writes a hard break before inline HTML as in a paragraph
-// (htmlOnBreakLines): a backslash and a line ending, then the HTML, four columns in where it would
-// open a block of HTML at the line's start, and each later line of the HTML judged by the
+// In a heading of level 1 or 2 that holds a hard break before another inline node, which the
+// writer writes setext, its lines as a paragraph's, the writer writes a hard break before inline
+// HTML as in a paragraph (htmlOnBreakLines): a backslash and a line ending, then the HTML, four
+// columns in where it would open a block of HTML at the line's start, and each later line of the
+// HTML judged by the
 // paragraph's rule. Each tree holds the text `x`, a hard break and `<div>`, which opens a block of
 // HTML at a line's start; HTML whose second line, `- y`, opens a list there, so the writer writes
 // that line four columns in and the line after it bare; or `<meta\ta="b">`, a complete tag on which

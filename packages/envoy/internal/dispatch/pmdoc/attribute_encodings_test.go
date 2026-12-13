@@ -26,7 +26,8 @@ const attributeCapturePath = "testdata/attribute-encodings.json"
 // Run this command in a git-archive copy of the base commit.
 const attributeCaptureCommand = `cd packages/envoy && PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
 
-// Run this command in a copy of the revision to capture, with the existing fixture.
+// Run this command in a copy of the revision to capture, with the existing fixture. It captures
+// again each row PMDOC_CAPTURE_ROWS names, by its name, of any source, as that revision encodes it.
 const attributeRecaptureCommand = `cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_ROWS=%s PMDOC_CAPTURE_REASON=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
 
 type attributeEncodingCapture struct {
@@ -116,11 +117,9 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	}
 	// Full captures are for comparing revisions by hand, not for committing.
 	full := path != "" && !partial && os.Getenv("PMDOC_CAPTURE_ENCODINGS_FULL") == "1"
-	var inputs map[attributeEncodingRef][]byte
+	refs, inputs := attributeWireInputs(t)
 	var capture attributeEncodingCapture
 	if path != "" && !partial {
-		var refs []attributeEncodingRef
-		refs, inputs = attributeWireInputs(t)
 		capture.Command = fmt.Sprintf(attributeCaptureCommand, base)
 		capture.Base = &base
 		for _, ref := range refs {
@@ -133,7 +132,6 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 			capture.recordRecapture(base, names, reason)
 		} else {
 			readAttributeCaptureJSON(t, attributeCapturePath, &capture)
-			_, inputs = attributeWireInputs(t)
 		}
 		if capture.Base == nil {
 			t.Fatalf("%s is missing its base field", attributeCapturePath)

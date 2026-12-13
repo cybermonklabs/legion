@@ -32,6 +32,7 @@ import {
   listPriorities,
   rotateLiveSockets,
 } from "./api";
+import { measureBrowserLoad } from "./browser-consumption";
 import { splitContext } from "./cross-build-context";
 import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
@@ -79,7 +80,7 @@ import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild } from "
 import { navigateInApp } from "./sends";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test, type WebSocket } from "./test";
-import { pairVerdict, readDist } from "./two-builds-pair";
+import { type Dist, pairVerdict, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
 
 /**
@@ -98,9 +99,9 @@ import { signIn } from "./users";
  * subscribes to the timeline and receives a snapshot. A historical page that names no build
  * receives no live frames from this tree's server. The proxy eagerly accepts browser upgrades;
  * a direct backend probe of the browser's URL proves HTTP 400 `WEB_BUILD_REQUIRED` before upgrade.
- * Every selector is one both builds' own browser suites use. Each direction then reads the entry
- * chunk its page loaded and holds it to the one that build's own `index.html` names (`entryChunkOf`),
- * so serving either direction the wrong build's page fails here.
+ * Every selector is one both builds' own browser suites use. Each tested context measures its first
+ * served document and entry response bodies against that build's dist, with proxy attribution.
+ * The later DOM assertion still holds the entry name to that build's own index (`entryChunkOf`).
  *
  * With `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` set (CI's second run of this spec;
  * e2e/first-rollout.ts), Dispatch B is the first-rollout build, the newest release before the
@@ -307,6 +308,37 @@ test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
 });
 
+const measuredDists: Partial<Record<DispatchProcess, Dist>> = {};
+
+/** The first served document and entry for this tested tab/build side, including its API pin.
+ *  Expectations come from the same pair inputs as the compatibility assertions below. */
+async function measuredLoad<T>(
+  page: Page,
+  pageProcess: DispatchProcess,
+  apiProcess: DispatchProcess,
+  navigate: () => Promise<T>
+): Promise<T> {
+  let dist = measuredDists[pageProcess];
+  if (dist === undefined) {
+    dist = readDist(webDistOf(pageProcess));
+    measuredDists[pageProcess] = dist;
+  }
+  return measureBrowserLoad(
+    page,
+    {
+      apiProcess,
+      assetProcess: pageProcess,
+      dist,
+      origin: baseUrl,
+      pageProcess,
+      runtimeRum: binaryB === undefined,
+      side: `${pageProcess} page / ${apiProcess} API`,
+    },
+    test.info(),
+    navigate
+  );
+}
+
 /** The frames the page's live socket sends and receives, from the moment it opens. Both builds
  *  run every live subscription of a page over one `/ws/live` socket, with the same frames
  *  (web/src/api/live-socket.ts). */
@@ -404,7 +436,7 @@ for (const pageProcess of dispatchProcesses) {
       // build before #2988 is itself that link, and the table of a build from #2988 on gives it
       // the title cell beside a second link holding the key alone, which a name read of the key
       // would match as well.
-      await page.goto("/projects/XB/issues");
+      await measuredLoad(page, pageProcess, server, () => page.goto("/projects/XB/issues"));
       await page.locator(`a[data-issue-link][href="/issues/${issue.key}"]`).click();
       await expect(documentEditor(page)).toContainText("Written before the edit.");
 
@@ -511,17 +543,11 @@ for (const pageProcess of dispatchProcesses) {
         expect(attempted.filter((socket) => socket.upstream !== server)).toEqual([]);
       }
 
-      // And the page this whole row ran on is that process's own build's: the entry chunk the
-      // document it loaded names is the one `index.html` of that build names. Nothing above can
-      // tell one build's page from the other's - a page of this tree drives every row here
-      // against the previous build's server just as B's own page does - so this is what holds
-      // B's page to B's binary, which is read from the `web/` beside that binary and not from
-      // the `DISPATCH_E2E_WEB_DIST_B` the harness was handed: a run that served B this tree's
-      // page while running the previous release's server fails here, as a dropped default for
-      // that variable in packages/dispatch/package.json made it do. Where there is no previous
-      // build, B serves this tree's own dist, since a run that names B another dist without its
-      // binary is refused before any row: the assertion then says the page came from the process
-      // it was pinned to and nothing about a second build.
+      // The first load's served-body measurement already held this tab to its expected dist.
+      // Keep the DOM entry assertion too: every navigation in this context must still name that
+      // build. B's expectation is the `web/` beside its binary, not an arbitrary
+      // DISPATCH_E2E_WEB_DIST_B, so serving B this tree's page with the previous binary fails.
+      // Without a previous build, both sides are this tree's dist and claim no second build.
       const loaded = await page
         .locator('head > script[type="module"][src^="/assets/"]')
         .getAttribute("src");
@@ -534,7 +560,9 @@ for (const pageProcess of dispatchProcesses) {
       const otherBuild = await splitContext(browser, server, pageProcess);
       try {
         const reading = await otherBuild.newPage();
-        await reading.goto(`/issues/${issue.key}/spec`);
+        await measuredLoad(reading, server, pageProcess, () =>
+          reading.goto(`/issues/${issue.key}/spec`)
+        );
         await expect(documentEditor(reading)).toContainText(
           writable ? edit : "Written before the edit."
         );
@@ -764,7 +792,9 @@ for (const pageProcess of ["b", "a"] as const) {
       });
 
       // X's page, whose reads go to Y's server.
-      await page.goto(`/issues/${issue.key}/conversation`);
+      await measuredLoad(page, pageProcess, other, () =>
+        page.goto(`/issues/${issue.key}/conversation`)
+      );
       const card = page.getByRole("region", { name: "Conversation" }).getByTestId(`ask-${ask.id}`);
       await expect(card.getByRole("radio", { name: "Ship" })).toBeVisible();
       await expect(entry, `the page is ${builds[pageProcess]}'s`).toHaveAttribute(
@@ -817,7 +847,7 @@ for (const pageProcess of ["b", "a"] as const) {
       ]);
       const mark = (await proxiedRequests()).length;
       reloading = true;
-      await page.reload();
+      await measuredLoad(page, other, pageProcess, () => page.reload());
       expect(prompts, "the page asked before the tab left it").toEqual(["beforeunload"]);
 
       // Y's page made the kept write under its key, with its body, against X's server, and that
@@ -965,7 +995,7 @@ test("a tab of a retired build keeps its refused write and its drafts through th
     const indicator = pendingWrites(page);
 
     // B's page, its live feed started on B.
-    await page.goto(`/issues/${issue.key}/conversation`);
+    await measuredLoad(page, "b", "b", () => page.goto(`/issues/${issue.key}/conversation`));
     await expect(answerBox).toBeVisible();
     await expect(entry, "the tab runs B's page").toHaveAttribute(
       "src",
@@ -1059,7 +1089,9 @@ test("a tab of a retired build keeps its refused write and its drafts through th
     // The reload the notice offers brings A's page, from A, which shows the refused write under
     // its key, sends nothing under it, and puts each draft back in its box.
     const mark = (await proxiedRequests()).length;
-    await notice.getByRole("button", { exact: true, name: "Reload" }).click();
+    await measuredLoad(page, "a", "a", () =>
+      notice.getByRole("button", { exact: true, name: "Reload" }).click()
+    );
     await expect(entry, "the reloaded page is A's").toHaveAttribute(
       "src",
       entryChunkOf(webDistOf("a"))
@@ -1129,7 +1161,7 @@ test("a document holding newer content shows that state and no replace drop zone
     const context = await splitContext(browser, target, target);
     try {
       const page = await context.newPage();
-      await page.goto(`/issues/${issue.key}/spec`);
+      await measuredLoad(page, target, target, () => page.goto(`/issues/${issue.key}/spec`));
       const editor = page.getByRole("region", { name: "Document editor" });
       await expect(
         editor.getByRole("status").filter({
@@ -1284,7 +1316,7 @@ test(`a comment edit (a): a page of ${builds.a} against the server of ${builds.b
       intercepted += 1;
       return route.close({ code: 1011, reason: "test network drop" });
     });
-    await page.goto(`/issues/${issue.key}/conversation`);
+    await measuredLoad(page, "a", "b", () => page.goto(`/issues/${issue.key}/conversation`));
     await expect
       .poll(() => intercepted, { message: "the live socket the route closed" })
       .toBeGreaterThan(0);
@@ -1384,7 +1416,7 @@ test(`a comment edit (b): an edit a page of ${builds.b} kept unsent is never sen
     const reloaded = Promise.withResolvers<void>();
     const held = holdFirstRequest(page, `**${editPath}`, "PATCH", reloaded.promise);
 
-    await page.goto(`/issues/${issue.key}/conversation`);
+    await measuredLoad(page, "b", "b", () => page.goto(`/issues/${issue.key}/conversation`));
     await expect(entry, `the page is ${builds.b}'s`).toHaveAttribute(
       "src",
       entryChunkOf(webDistOf("b"))
@@ -1435,7 +1467,7 @@ test(`a comment edit (b): an edit a page of ${builds.b} kept unsent is never sen
       comment: commentWrites.length,
       proxied: (await proxiedRequests()).length,
     };
-    await page.reload();
+    await measuredLoad(page, "a", "a", () => page.reload());
     reloaded.resolve();
     await expect(entry, `the reloaded page is ${builds.a}'s`).toHaveAttribute(
       "src",
@@ -1543,7 +1575,7 @@ test(`a comment edit (c): an edit a page of ${builds.b} kept after Dispatch stor
     const reloaded = Promise.withResolvers<void>();
     const reached = dropFirstAnswer(page, `**${editPath}`, "PATCH", reloaded.promise);
 
-    await page.goto(`/issues/${issue.key}/conversation`);
+    await measuredLoad(page, "b", "b", () => page.goto(`/issues/${issue.key}/conversation`));
     await expect(entry, `the page is ${builds.b}'s`).toHaveAttribute(
       "src",
       entryChunkOf(webDistOf("b"))
@@ -1582,7 +1614,7 @@ test(`a comment edit (c): an edit a page of ${builds.b} kept after Dispatch stor
       comment: commentWrites.length,
       proxied: (await proxiedRequests()).length,
     };
-    await page.reload();
+    await measuredLoad(page, "a", "a", () => page.reload());
     reloaded.resolve();
     await expect(entry, `the reloaded page is ${builds.a}'s`).toHaveAttribute(
       "src",
@@ -1717,7 +1749,7 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     // down, so none of them reaches Dispatch.
     const down = await outage(page, `**${bodyPath}`, "PUT");
 
-    await page.goto(`/issues/${issue.key}/conversation`);
+    await measuredLoad(page, "a", "a", () => page.goto(`/issues/${issue.key}/conversation`));
     await expect(entry, `the page is ${builds.a}'s`).toHaveAttribute(
       "src",
       entryChunkOf(webDistOf("a"))
@@ -1783,7 +1815,7 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
       { name: apiPinCookie, url: baseUrl, value: "a" },
     ]);
     const rolledBack = saves.length;
-    await page.reload();
+    await measuredLoad(page, "b", "a", () => page.reload());
     await expect(entry, `the page rolled back to is ${builds.b}'s`).toHaveAttribute(
       "src",
       entryChunkOf(webDistOf("b"))

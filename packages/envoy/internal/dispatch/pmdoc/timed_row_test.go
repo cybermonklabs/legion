@@ -1,6 +1,7 @@
 // These rows use CPU time to detect work that grows faster than its input where no counter sees
-// it: a search in the standard library over the remaining text from each opener (timedRows), and
-// the editor's engine, which runs in V8 behind the server's adapter (engineCostRows).
+// it: a search in the standard library over the remaining text from each opener, a whole Render
+// of a run of touching marks or of marked spaces and tabs (timedRows), and the editor's engine,
+// which runs in V8 behind the server's adapter (engineCostRows).
 
 package pmdoc
 
@@ -32,8 +33,9 @@ const (
 const timedCommentTarget = 1 << 20
 
 // timedRow is one shape and operation held by its CPU time: name labels its runs, full is its
-// largest size, walk is the call no counter sees that a fault would repeat over the rest of the
-// text, and input builds the call at a size.
+// largest size, walk is the work a fault would repeat over the rest of the text (a call no counter
+// sees, or a whole Render's touching-mark check or marked-whitespace span walk), and input builds
+// the call at a size.
 type timedRow struct {
 	shape, operation, name string
 	full                   int
@@ -55,6 +57,8 @@ var timedRows = map[string][]timedRow{
 		},
 	}},
 	"TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments": unclosedCommentCutRows(),
+	"TestRenderIsLinearOnTouchingMarkedEmoji":                          touchingMarkedEmojiRows(),
+	"TestRenderIsLinearOnRunsOfMarkedWhitespace":                       markedWhitespaceRows(),
 }
 
 func rendered(markdown string, err error) (string, error) {
@@ -146,12 +150,16 @@ func timeGrowsLinearly(t *testing.T, row timedRow) {
 	}
 }
 
-// sizeText is size, a count of bytes, in KiB or MiB.
+// sizeText is size, a count of bytes: in MiB where it is a nonzero whole number of them, in KiB
+// where it is a whole number of those, and in bytes otherwise.
 func sizeText(size int) string {
-	if size >= 1<<20 && size%(1<<20) == 0 {
+	switch {
+	case size > 0 && size%(1<<20) == 0:
 		return fmt.Sprintf("%d MiB", size>>20)
+	case size%(1<<10) == 0:
+		return fmt.Sprintf("%d KiB", size>>10)
 	}
-	return fmt.Sprintf("%d KiB", size>>10)
+	return fmt.Sprintf("%d bytes", size)
 }
 
 // engineCostGrowth is the most CPU time a doubling of an engine cost row's input may take, as a
