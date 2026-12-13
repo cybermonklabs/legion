@@ -1108,6 +1108,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			})
 		}
 	}
+	if workflow != nil {
+		workflow.memoryMu.Lock()
+		workflow.memoryPending = true
+		workflow.memoryMu.Unlock()
+	}
 	var intakeRun *workflowIntake
 	if workflow != nil {
 		intakeRun = startWorkflowIntake(preVerdict, workflow, log, endPreVerdict)
@@ -1140,6 +1145,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	if plan.probe != nil {
 		s.observation.Store(&probeObservation{report: imageReport, passed: true})
+	}
+	if workflow != nil {
+		workflow.memoryMu.Lock()
+		workflow.memoryPending = false
+		facts := workflow.memoryFacts
+		workflow.memoryFacts = nil
+		workflow.memoryMu.Unlock()
+		for i, fact := range facts {
+			_, _ = intake.ApplyFact(ctx, workflow.pool, "memory-control", fmt.Sprintf("memory-%d", i), fact, workflow.handlers...)
+		}
 	}
 	// The probe and the steps before intake waited out whatever they waited out on ctx, which the
 	// boot budget does not bound: supervision's start gets a budget of its own (starting).

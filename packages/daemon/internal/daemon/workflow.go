@@ -64,12 +64,15 @@ type workflowRuntime struct {
 	// lanes and callbacks open comes from it, and each of them marks a context of its own so a
 	// second connection asked for under a held one is refused at that call rather than waited for
 	// (store.ErrNestedAcquire).
-	pool      *store.Pool
-	records   record.Store
-	engine    *workflow.Engine
-	admission *admit.Admission
-	handlers  []intake.Handler
-	dispatch  dispatch.Client
+	pool          *store.Pool
+	records       record.Store
+	engine        *workflow.Engine
+	admission     *admit.Admission
+	handlers      []intake.Handler
+	memoryMu      sync.Mutex
+	memoryPending bool
+	memoryFacts   []intake.Fact
+	dispatch      dispatch.Client
 	// alerts is the route shared by the outbox and watched-workflow intake. Alerts go to this
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
@@ -3508,10 +3511,47 @@ func terminalEventID(c supervise.Claim, state supervise.ClaimState) string {
 // acknowledged, and its processed_events row written in its transaction — with no handler acting
 // on it, which is how a test reads what the daemon does with an event it missed.
 func (w *workflowRuntime) consumerHandlers() []intake.Handler {
-	if w.dropConsumedEvent == nil {
-		return w.handlers
+	handlers := w.handlers
+	if w.dropConsumedEvent != nil {
+		handlers = []intake.Handler{droppingHandlers{handlers: w.handlers, drop: w.dropConsumedEvent}}
 	}
-	return []intake.Handler{droppingHandlers{handlers: w.handlers, drop: w.dropConsumedEvent}}
+	return []intake.Handler{memoryHandlers{handlers: handlers, w: w}}
+}
+
+type memoryHandlers struct {
+	handlers []intake.Handler
+	w        *workflowRuntime
+}
+
+func (h memoryHandlers) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	h.w.memoryMu.Lock()
+	if h.w.memoryPending {
+		h.w.memoryFacts = append(h.w.memoryFacts, fact)
+		h.w.memoryMu.Unlock()
+		return intake.Result{}, nil
+	}
+	h.w.memoryMu.Unlock()
+	return intake.ApplyHandlers(ctx, tx, fact, h.handlers)
+}
+
+func (h memoryHandlers) OpenFact(ctx context.Context) context.Context {
+	for _, handler := range h.handlers {
+		if settler, ok := handler.(intake.Settler); ok {
+			ctx = settler.OpenFact(ctx)
+		}
+	}
+	return ctx
+}
+
+func (h memoryHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
+	for _, handler := range h.handlers {
+		if settler, ok := handler.(intake.Settler); ok {
+			if err := settler.SettleFact(ctx, tx); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // droppingHandlers runs handlers on each fact drop does not drop, in order, and combines their
