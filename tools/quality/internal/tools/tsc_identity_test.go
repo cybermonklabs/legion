@@ -4,14 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/tools/quality/internal/diag"
-	"github.com/sjawhar/legion/tools/quality/internal/run"
-	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+	"time"
 )
 
 // Computed destructuring prints the value of each key as a TS2339 property name. These are
@@ -189,5 +189,90 @@ func TestIntegrationTscIdentityRefusesCounterfactualInputDifferences(t *testing.
 				t.Fatalf("err %v, want an explicit unread failure naming the program and %q", err, change.reason)
 			}
 		})
+	}
+}
+
+func TestTscSnapshotPreservesSymlinksModesTimesAndIsolatesWrites(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "src")
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".jj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "ro-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testgit.Write(t, root, map[string]string{
+		".git/HEAD":      "ref: refs/heads/main\n",
+		".jj/store":      "ignored\n",
+		"plain.ts":       "export const x = 1;\n",
+		"ro-dir/file.ts": "export const y = 2;\n",
+	})
+	if err := os.Symlink("../plain.ts", filepath.Join(root, "ro-dir", "link.ts")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, "ro-dir", "file.ts"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	wantTime := time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(root, "plain.ts"), wantTime, wantTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, "ro-dir"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(filepath.Join(root, "ro-dir"), 0o755)
+		_ = os.Chmod(filepath.Join(root, "ro-dir", "file.ts"), 0o644)
+	})
+
+	twin, err := tscSnapshot(context.Background(), root)
+	if twin != "" {
+		t.Cleanup(func() {
+			_ = os.Chmod(filepath.Join(twin, "ro-dir"), 0o755)
+			_ = os.Chmod(filepath.Join(twin, "ro-dir", "file.ts"), 0o644)
+			if err := os.RemoveAll(twin); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, omitted := range []string{".git", ".jj"} {
+		if _, err := os.Lstat(filepath.Join(twin, omitted)); !os.IsNotExist(err) {
+			t.Fatalf("%s copied into twin: err=%v", omitted, err)
+		}
+	}
+	target, err := os.Readlink(filepath.Join(twin, "ro-dir", "link.ts"))
+	if err != nil || target != "../plain.ts" {
+		t.Fatalf("symlink target = %q, %v; want ../plain.ts", target, err)
+	}
+	roInfo, err := os.Stat(filepath.Join(twin, "ro-dir", "file.ts"))
+	if err != nil || roInfo.Mode().Perm() != 0o444 {
+		t.Fatalf("ro file mode = %v, %v; want 0444", roInfo.Mode().Perm(), err)
+	}
+	plainInfo, err := os.Stat(filepath.Join(twin, "plain.ts"))
+	if err != nil || !plainInfo.ModTime().Equal(wantTime) {
+		t.Fatalf("plain.ts mtime = %v, %v; want %v", plainInfo.ModTime(), err, wantTime)
+	}
+	// Modifying a copied file in twin must not alter the original (no hard link).
+	if err := os.WriteFile(filepath.Join(twin, "plain.ts"), []byte("export const x = 999;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orig, err := os.ReadFile(filepath.Join(root, "plain.ts"))
+	if err != nil || string(orig) != "export const x = 1;\n" {
+		t.Fatalf("original plain.ts mutated through twin: %q, %v", string(orig), err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	cancelTwin, cancelErr := tscSnapshot(cancelled, root)
+	if cancelTwin != "" {
+		_ = os.RemoveAll(cancelTwin)
+	}
+	if cancelErr == nil {
+		t.Fatal("cancelled tscSnapshot succeeded; want unreadable error")
 	}
 }

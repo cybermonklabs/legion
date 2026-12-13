@@ -90,7 +90,7 @@ An invocation that ends before a stage logs its timing supplies no measurement o
 
 ## Why the Go adapter sets -trimpath
 
-The Go adapter replaces caller `GOFLAGS` with `-trimpath` for both package inventory and golangci-lint (`tools/quality/internal/tools/golangci.go#golangciCall.run`).
+The Go adapter replaces caller `GOFLAGS` with `-trimpath` for both package inventory and golangci-lint (`tools/quality/internal/tools/golangci.go#run`).
 Without `-trimpath`, Go includes the absolute package directory in compiler cache identities, so unchanged workspace packages miss the cache when disposable worktree roots differ.
 With `-trimpath`, Go can reuse their export data when the other build inputs match; changed sources, dependencies, build settings and toolchains still invalidate the cache.
 This uses Go's build cache, not stored linter verdicts, and moves no compilation outside the existing phase deadline.
