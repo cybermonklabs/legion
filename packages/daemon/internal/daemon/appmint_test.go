@@ -343,14 +343,13 @@ func (m *refusingMints) refuse(role appauth.AppRole, owner string) (appauth.Leas
 	return appauth.Lease{}, errors.New("this token source mints no lease")
 }
 
-// linesBeforeServing is each line of logged, a daemon's JSON log, whose message is msg and that
-// comes before the boot's last stage line, the API's (`legion workflow boot stage`, stage `api`),
-// which run writes just before it serves: what the boot did before the API could answer, apart
-// from what the refresher and the daemon's other loops do once it serves.
+// linesBeforeServing excludes the loops started at consumers as well as those started at api:
+// neither is a GitHub read on the boot's dependency path.
 func linesBeforeServing(logged, msg string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(logged, "\n") {
-		if strings.Contains(line, `"msg":"legion workflow boot stage"`) && strings.Contains(line, `"stage":"api"`) {
+		if strings.Contains(line, `"msg":"legion workflow boot stage"`) &&
+			(strings.Contains(line, `"stage":"consumers"`) || strings.Contains(line, `"stage":"api"`)) {
 			return lines
 		}
 		if strings.Contains(line, `"msg":"`+msg+`"`) {

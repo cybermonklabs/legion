@@ -164,6 +164,9 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 	for _, line := range r.lines("legion workflow boot stage", nil) {
 		stages[fmt.Sprint(line["stage"])]++
 	}
+	if stages["consumers"] != 1 {
+		t.Errorf("the consumers boot stage ran %d times, want once across the catch-up retry", stages["consumers"])
+	}
 	for stage, occurrences := range stages {
 		if occurrences != 1 {
 			t.Errorf("boot stage %s ran %d times, want once", stage, occurrences)

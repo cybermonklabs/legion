@@ -1412,41 +1412,8 @@ func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.
 func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, log *slog.Logger) *daemon {
 	t.Helper()
 	fail.Helper()
-	if o.githubAPI == "" {
-		o.githubAPI = repositoriesGitHub(t)
-	}
-	if o.owedRest == 0 {
-		o.owedRest = testOwedPassRest
-	}
-	kept := &syncBuffer{}
-	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))
-	// Registered before the stop, so it runs after it.
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("the daemon's log:\n%s", kept.String())
-		}
-	})
-	started := time.Now()
-	ctx, cancel := context.WithCancel(context.Background())
-	// One transport for every request, so the test can close its own connections before it asks
-	// the daemon to stop: net/http gives an idle connection five seconds before a Shutdown may
-	// close it, and a connection this client dialled is this client's to clean up.
-	transport := &http.Transport{}
-	d := &daemon{
-		t: t, cfg: cfg, cancel: cancel, done: make(chan error, 1), transport: transport,
-		client: &http.Client{Transport: transport, Timeout: 10 * time.Second},
-		base:   "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
-	}
-	serving := make(chan struct{})
-	held := o.beforeServingLatched
-	o.beforeServingLatched = func(hold context.Context) {
-		close(serving)
-		if held != nil {
-			held(hold)
-		}
-	}
-	go func() { d.done <- run(ctx, cfg, log, o) }()
-	t.Cleanup(d.stop)
+	d, serving, kept, started := launchDaemonFor(t, cfg, o, log)
+	transport := d.transport
 	wait := testwait.Context(t)
 	select {
 	case <-serving:
@@ -1470,6 +1437,222 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	}
 	t.Logf("the daemon answered /healthz %s after it started; boot stages: %s", time.Since(started).Round(time.Millisecond), bootStages(kept.String(), started))
 	return d
+}
+
+// launchDaemonFor starts run over cfg with o on a goroutine of its own, as startDaemonLoggingFor
+// does, and returns at once: the daemon, a channel closed once it serves HTTP, the JSON log it
+// keeps beside log, and when it started.
+func launchDaemonFor(t *testing.T, cfg config.Config, o overrides, log *slog.Logger) (*daemon, <-chan struct{}, *syncBuffer, time.Time) {
+	t.Helper()
+	if o.githubAPI == "" {
+		o.githubAPI = repositoriesGitHub(t)
+	}
+	if o.owedRest == 0 {
+		o.owedRest = testOwedPassRest
+	}
+	kept := &syncBuffer{}
+	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the daemon's log:\n%s", kept.String())
+		}
+	})
+	started := time.Now()
+	ctx, cancel := context.WithCancel(context.Background())
+	transport := &http.Transport{}
+	d := &daemon{
+		t: t, cfg: cfg, cancel: cancel, done: make(chan error, 1), transport: transport,
+		client: &http.Client{Transport: transport, Timeout: 10 * time.Second},
+		base:   "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
+	}
+	serving := make(chan struct{})
+	held := o.beforeServingLatched
+	o.beforeServingLatched = func(hold context.Context) {
+		close(serving)
+		if held != nil {
+			held(hold)
+		}
+	}
+	go func() { d.done <- run(ctx, cfg, log, o) }()
+	t.Cleanup(d.stop)
+	return d, serving, kept, started
+}
+
+// heldDaemon is a daemon whose settle a test holds (startDaemonHeldAtSettle): the daemon, the hold
+// of each settle step, the JSON log it keeps, and a channel closed once it serves HTTP.
+type heldDaemon struct {
+	d       *daemon
+	hold    *settleHold
+	logs    *syncBuffer
+	serving <-chan struct{}
+	started time.Time
+}
+
+// startDaemonHeldAtSettle boots the daemon as startDaemonLogging does with every step of its settle
+// held (settleHold), and returns once the boot reaches the first of them, the restore of the held
+// catch-ups, which comes after supervision restored every claim. It cannot wait for the daemon to
+// serve, which comes only after the settle, so it fails the test when the boot exits first, serves
+// first, or has not reached the hold two minutes after its start.
+func startDaemonHeldAtSettle(t *testing.T, cfg config.Config, o overrides, log *slog.Logger) *heldDaemon {
+	t.Helper()
+	hold := newSettleHold(t)
+	before := o.beforeSettleStep
+	o.beforeSettleStep = func(ctx context.Context, step settleStep) {
+		if before != nil {
+			before(ctx, step)
+		}
+		hold.before(ctx, step)
+	}
+	d, serving, kept, started := launchDaemonFor(t, cfg, o, log)
+	bound := time.NewTimer(2 * time.Minute)
+	defer bound.Stop()
+	select {
+	case <-hold.reached(settleCatchUps):
+	case exited := <-d.done:
+		d.stopped.Store(true)
+		t.Fatalf("the daemon exited after %s, before its settle began: %v", time.Since(started).Round(time.Millisecond), exited)
+	case <-serving:
+		t.Fatalf("the daemon served HTTP after %s with no settle step held", time.Since(started).Round(time.Millisecond))
+	case <-bound.C:
+		t.Fatalf("the daemon's settle had not begun 2 minutes after its start")
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the daemon's settle had not begun when testwait.Context ended after %s", time.Since(started).Round(time.Millisecond))
+	}
+	t.Logf("the daemon held its settle %s after it started; boot stages: %s", time.Since(started).Round(time.Millisecond), bootStages(kept.String(), started))
+	return &heldDaemon{d: d, hold: hold, logs: kept, serving: serving, started: started}
+}
+
+// letGo lets every settle step go and waits until the daemon serves HTTP: a daemon that exits or
+// does not serve fails the test.
+func (h *heldDaemon) letGo(t *testing.T) {
+	t.Helper()
+	h.hold.letAll()
+	wait := testwait.Context(t)
+	select {
+	case <-h.serving:
+	case exited := <-h.d.done:
+		h.d.stopped.Store(true)
+		t.Fatalf("the daemon exited once its settle was let go, before it served HTTP: %v", exited)
+	case <-wait.Done():
+		t.Fatalf("the daemon did not serve HTTP once its settle was let go, before testwait.Context ended")
+	}
+}
+
+// served is whether the daemon has begun to serve HTTP.
+func (h *heldDaemon) served() bool {
+	select {
+	case <-h.serving:
+		return true
+	default:
+		return false
+	}
+}
+
+// requireHeld fails the test, naming what, where the daemon has served or any settle step has been
+// let go: what was read while the settle was held.
+func (h *heldDaemon) requireHeld(t *testing.T, what string) {
+	t.Helper()
+	if h.served() || logLine(h.logs.String(), "legion daemon started") != "" {
+		t.Fatalf("%s only once the daemon had started", what)
+	}
+	if let := h.hold.letSteps(); len(let) != 0 {
+		t.Fatalf("%s only once settle steps %v had been let go", what, let)
+	}
+}
+
+// stageAt is when the daemon logged boot stage stage, and whether it did.
+func (h *heldDaemon) stageAt(stage string) (time.Time, bool) {
+	for line := range strings.Lines(h.logs.String()) {
+		var entry struct {
+			Time  time.Time `json:"time"`
+			Msg   string    `json:"msg"`
+			Stage string    `json:"stage"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "legion workflow boot stage" && entry.Stage == stage {
+			return entry.Time, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// settleHold holds each step of a daemon's settle at overrides.beforeSettleStep until the test lets
+// it go. A hold also ends with the boot's context, and with the test's, which ends before any
+// cleanup runs, so a failed assertion releases the hold before the daemon's teardown.
+type settleHold struct {
+	test    context.Context
+	mu      sync.Mutex
+	gates   map[settleStep]chan struct{}
+	arrived map[settleStep]chan struct{}
+	at      map[settleStep]time.Time
+	let     map[settleStep]bool
+}
+
+func newSettleHold(t *testing.T) *settleHold {
+	t.Helper()
+	h := &settleHold{test: t.Context(), gates: map[settleStep]chan struct{}{}, arrived: map[settleStep]chan struct{}{},
+		at: map[settleStep]time.Time{}, let: map[settleStep]bool{}}
+	for _, step := range []settleStep{settleCatchUps, settleLaunches, settleTerminal} {
+		h.gates[step], h.arrived[step] = make(chan struct{}), make(chan struct{})
+	}
+	t.Cleanup(h.letAll)
+	return h
+}
+
+func (h *settleHold) before(ctx context.Context, step settleStep) {
+	h.mu.Lock()
+	if _, reached := h.at[step]; !reached {
+		h.at[step] = time.Now()
+		close(h.arrived[step])
+	}
+	gate := h.gates[step]
+	h.mu.Unlock()
+	select {
+	case <-gate:
+	case <-ctx.Done():
+	case <-h.test.Done():
+	}
+}
+
+// reached is closed once the boot reaches step.
+func (h *settleHold) reached(step settleStep) <-chan struct{} {
+	return h.arrived[step]
+}
+
+// reachedAt is when the boot reached step, and whether it has.
+func (h *settleHold) reachedAt(step settleStep) (time.Time, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	at, ok := h.at[step]
+	return at, ok
+}
+
+// letStep lets step go.
+func (h *settleHold) letStep(step settleStep) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.let[step] {
+		h.let[step] = true
+		close(h.gates[step])
+	}
+}
+
+func (h *settleHold) letAll() {
+	for _, step := range []settleStep{settleCatchUps, settleLaunches, settleTerminal} {
+		h.letStep(step)
+	}
+}
+
+// letSteps is every step let go so far.
+func (h *settleHold) letSteps() []settleStep {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var let []settleStep
+	for _, step := range []settleStep{settleCatchUps, settleLaunches, settleTerminal} {
+		if h.let[step] {
+			let = append(let, step)
+		}
+	}
+	return let
 }
 
 // bootStages is when each boot stage (`legion workflow boot stage`) began in log, a JSON log, after
@@ -2245,7 +2428,7 @@ func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
 	if got := tokens.Roles(); len(got) != 0 {
 		t.Fatalf("App token roles = %v, want none: the key proof under the App's JWT mints no token for an owner, and no record names a repository", got)
 	}
-	want := []string{"prompts", "store", "config", "appauth", "launcher", "intake", "admission", "outbox", "api"}
+	want := []string{"prompts", "store", "config", "appauth", "launcher", "intake", "admission", "outbox", "consumers", "api"}
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 		var entry struct {
@@ -2493,6 +2676,34 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("the daemon kept running after its intake ended")
 	}
+}
+
+func TestRunStopsWithTheErrorWhenItsIntakeEndsDuringTheSettle(t *testing.T) {
+	t.Parallel()
+	natsURL := workflowNATS(t)
+	cfg := workflowConfig(t, natsURL)
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	held := startDaemonHeldAtSettle(t, cfg, o, quietLogger())
+	js := workflowJetStream(t, natsURL)
+	stream, err := js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "legion-go-" + cfg.Project + "-dispatch"
+	testwait.Eventually(t, "intake pulling during the held settle before its durable is deleted", func() bool {
+		consumer, err := stream.Consumer(t.Context(), name)
+		return err == nil && consumer.CachedInfo().NumWaiting > 0
+	})
+	if err := stream.DeleteConsumer(t.Context(), name); err != nil {
+		t.Fatal(err)
+	}
+	err = testwait.Receive(t, "the held boot to end with its intake's error", held.d.done)
+	held.d.stopped.Store(true)
+	if err == nil || !strings.Contains(err.Error(), name) {
+		t.Fatalf("run = %v, want the daemon stopped during its settle by its intake naming %s", err, name)
+	}
+	neverStarted(t, held.logs.String())
 }
 
 // readinessAttempt and bootprobe.Run are only useful if run() actually wires them together. Here
