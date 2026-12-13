@@ -1234,7 +1234,7 @@ Its 20-minute ceiling is a first-run allowance, not a measured duration.
 
 Both the action and the fill read the same platform and inputs hashes from `install.sh --identity`.
 Their key is `prepush-strace-<os>-<arch>-<platform-hash>-<inputs-hash>`.
-The inputs hash covers `source.json`, `next-event.patch` and `install.sh`.
+The inputs hash covers the action's three recipe files: the source pin `source.json`, the patch `next-event.patch` and the installer `install.sh`.
 The platform includes `uname -s`, `uname -m`, the first GCC and libc version lines, and `ImageOS` and `ImageVersion` when set.
 The platform hash uses 32 hex digits of SHA-256.
 The inputs hash uses all 64.
