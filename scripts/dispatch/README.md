@@ -655,3 +655,158 @@ category and the build commit. Anything the server answers that is none of these
 a URL, the token, a response body, an exception's text, an issue title, or the output of the
 `dispatch` command it runs, of which only the exit status and whether the line appeared leave the
 run. This repository is public, and such a line carries private hosts and names.
+
+## Graph transaction production probe
+
+`production-probe.sh` is the read-only production check of graph transactions on the running
+build (`c-production`). Its bytes are the Dispatch document `production-probe-sh`, which the check
+downloads, strips of its three header lines and runs as `bash <file> --issue <KEY>`, so it is one
+file: a Bash entry that runs the Bun program it carries. It runs from the root of an installed
+checkout and imports that checkout's `production-check-runtime.ts` and `DispatchClient`, so it
+reads Dispatch as every check here does (`resolveDispatch`). It writes nothing but its own scratch
+repositories under `TMPDIR`: no result, no boundary, no Dispatch write, no database write and no
+deployment change. It needs Bash, Bun, Git and `gh`. It prints one JSON report on stdout and exits
+0 for pass, 1 for fail, 2 for could-not-run and 3 for pending. Could-not-run outranks fail, and
+fail outranks pending: the report lists every reason it reached, each with its status. A pending
+report asks for another scheduled look and carries `PRODUCTION_PROBE_NEXT_LOOK` where the tester
+set it.
+
+```bash
+bash scripts/dispatch/production-probe.sh --issue KEY
+```
+
+`--issue` is its one argument; any other argument, or a key that is not `[A-Z][A-Z0-9]*-<n>`, is
+could-not-run. Everything else comes from the environment, because the check's command names
+`--issue` alone:
+
+| Variable | What it is |
+| --- | --- |
+| `TMPDIR` | Required. The run makes and removes two bare Git repositories of its own here. |
+| `DISPATCH_URL`, `DISPATCH_TOKEN` or the session's settings | Dispatch, as `resolveDispatch` reads it for every check here. |
+| `PRODUCTION_PROBE_REMOTE` | Required. The Git URL the merges and the serving build are fetched from, with no credential in it. |
+| `PRODUCTION_PROBE_DB_READER` | Required before the database read. An executable that runs the approved read of Dispatch's database: it takes the query on stdin and no argument, runs one `psql`, and prints the one value the query answers. |
+| `PRODUCTION_PROBE_DB_USER` | Required before the database read. The role the read must run as. The probe compares it with `current_user` and never prints it. |
+| `PRODUCTION_PROBE_BOUNDARY` | A JSON file of the boundary a first look printed, as the tester recorded it (below). Without it the run is a first look. |
+| `PRODUCTION_PROBE_HISTORY` | A JSON file of the cluster's history over the window (below). |
+| `PRODUCTION_PROBE_HISTORY_READER` | An executable that answers that history for the window it is given on stdin, after the database read; where it is set, it replaces the file. |
+| `PRODUCTION_PROBE_NEXT_LOOK` | The time of the next look the tester scheduled, printed on a pending report. |
+
+The repository is public, so the database host, the login and the way its token is made are no
+part of the script: the reader executable holds them. Write it from the deployment's own guide to
+reading Dispatch's database. Keep that command whole, its token's file and the trap that removes
+it included, and have it read the query from stdin with the guide's `psql` options, adding only
+`-A -t`, which change how psql prints and send nothing. The probe sends one statement, a `SELECT`:
+no `BEGIN`, `COMMIT`, `SET`, `SET TRANSACTION`, psql backslash command, advisory lock or
+notification, and every table named with its schema. psql's `--single-transaction -c 'SET
+TRANSACTION READ ONLY'` opens the read-only transaction around it, and the one statement reads
+every grant, row and definition below in one snapshot. The probe runs the reader once in a run,
+so runs take turns under the login's connection limit as the guide says. A refusal, a timeout or
+an answer that is not that one value is could-not-run, and the probe prints none of the reader's
+output, which can name the host.
+
+Each read in the statement is bounded by an index or a singleton: the tuples above the boundary
+by `graph_tuples`' key, at most 10,001 of them; for each, at most two links by
+`graph_tuple_transactions`' key and the transaction by `graph_transactions`' key; the highest
+tuple by the key; the process registry, which the server prunes after ten minutes; the arrivals
+of the window; `schema_migrations`; the singleton rows of `graph_head_state` and
+`graph_horizon`; and the catalog. These are bounds of the plan, not a time measured in
+production. A count past 10,000 makes the look pending (`observation-limit`): a truncated count
+neither passes nor proves a failure.
+
+### The merges and the serving build
+
+The probe reads the issue (`GET /api/v1/issues/{key}`): its `resolved_repo` is the repository, and
+each `external_links` URL of a pull request in that repository names a pull request of the issue.
+It reads each with `gh api repos/<repo>/pulls/<n>`. A merged one adds its `merge_commit_sha`; an
+open one is pending (`not-merged`); a closed one that never merged is listed and adds nothing. It
+adds each merge Dispatch names for the issue's `c-production` check in that repository
+(`compared_with`'s `merge_commit`, `GET /api/v1/issues/{key}/results`). An issue with no
+repository, no linked pull request, no `c-production` check or no merge is could-not-run. The
+probe infers no merge it did not read.
+
+The serving build is `/healthz`'s `fleet_commit`, the commit every live server process announced,
+and `commit`, the answering process's. A null `fleet_commit` is pending. The probe fetches the
+merges and those commits into a bare repository with `--filter=tree:0`, then, for each merge, asks
+Git which is the other's ancestor. A serving build that holds every merge goes on. One that is an
+ancestor of a merge is an older deployment: pending (`older-serving`). One that neither holds a
+merge nor precedes it is a history that cannot reach the merge: fail (`divergent-history`). A
+failed fetch is could-not-run (`git-fetch`), and so is a commit Git does not hold or a Git error.
+All of it runs before the database is read, so a divergent or older build reads nothing from the
+database.
+
+### The read and the boundary
+
+The database read must run as the named role, not a superuser, in a read-only transaction, with
+`SELECT` on each relation it reads and no write privilege on any of them, or the run is
+could-not-run. It reports each process's commit, protocol and schema numbers with counts by
+generation, and is pending while no process is live, while a live process serves another commit,
+while a live process advertises graph protocol 0, while `graph_head_state` is not `complete` with
+its coverage complete or `graph_horizon` has no row, while a migration that a merge or the serving
+build carries (`packages/envoy/internal/dispatch/store/migrations`, read from a depth-one fetch)
+or either graph transaction protocol migration is missing from `schema_migrations`, or while
+`/healthz`'s `schema_version` differs from the highest one recorded.
+
+A first look prints `boundary`: the issue, the database, `S0` (the highest tuple sequence in its
+snapshot), `observed_at` (the statement's start), the live processes that advertised protocol 0,
+and whether that census was whole. It completes no look and is pending (`first-observation`). The
+tester records it in Dispatch, outside the probe, and a later look takes that record as its
+boundary file, with the same fields and `recorded_in`, the `dispatch://` address of the record. A
+boundary of another database, one not before the read, or an `S0` above the highest tuple now is
+could-not-run. `S0` bounds the window and nothing else: the probe reads no bootstrap or safe
+position from it.
+
+A later look takes every tuple in its snapshot with a sequence above `S0`. It is pending with
+none. Each needs exactly one link in `graph_tuple_transactions`, and that link's
+`graph_transactions` row. Two links, or a link with no row, fail. A row of protocol 0 is pending.
+A tuple with no link is never read as an earlier build's write that passes: it fails only where
+the look proves no earlier build could have written it, and is pending otherwise. The proof needs
+all of these:
+
+- the boundary's census was whole and recorded no protocol 0 process;
+- no process row whose heartbeat reaches into the window advertises protocol 0, and no
+  `graph_legacy_arrivals` row (a protocol 0 registration, readmission or dashboard publish) was
+  stamped since the boundary;
+- a history whose whole coverage runs from the boundary to the read's end, and that covers every
+  Dispatch pod and command Job and every process's protocol, including those gone since;
+- every pod and Job of that history in the window advertises protocol 1 or more and runs a commit
+  that holds every merge;
+- every process row of the window is a process of that history, with the same commit and protocol.
+
+The history file is `{"issue", "source", "from", "through", "complete", "pods_complete",
+"command_jobs_complete", "processes_complete", "records"}`, each record `{"kind": "pod" or
+"command-job", "commit", "protocol", "generation", "from", "through" or null, "instances"}`, the
+instances being the server process ids of that record. The history reader is given
+`{"issue", "from", "through"}` on stdin and answers the same object. No script of this repository
+reads that history: the registry forgets a process ten minutes after it stops, the arrivals keep
+each process's latest arrival only, and a list of the pods and Jobs that exist now omits those
+that have gone. Until the deployment provides a reader of the cluster's recorded history, a look
+with a tuple that has no link is pending.
+
+### The view's arms
+
+The same statement reads `pg_get_viewdef('public.graph_edges', true)`. The probe splits its
+top-level `UNION ALL` arms and names each by the first relation its own `FROM` reads, as
+`packages/envoy/internal/dispatch/docs/graph_edges_cutover_test.go`'s `readGraphEdgesArms` does,
+and prints each arm's number, relation and hash. A definition it cannot split that way is
+could-not-run. While an arm over `block_refs` or `document_blocks`, or an arm over `comments`
+that renders `anchored_to` or `owned_by`, stands, the look is pending (`retained-moved-arm`).
+
+### The tests
+
+`__tests__/production-probe.test.ts` copies the script to a file of its own, checks the copy's
+bytes against the source's, and runs the copy with `bash` against a Git repository of its own (a
+base, the merge, the serving build after it, and a branch that leaves the base), a stand-in
+Dispatch on a loopback port and a `gh` that answers the pull requests. Its rows end before the
+database: a divergent build that fails and an older one that is pending, both without calling
+the reader; a fetch that fails; an open pull request; a merge the check's results name; and each
+input the probe cannot use. It runs in `bun test scripts/dispatch`.
+
+`packages/dispatch/e2e/probes/production-probe.test.ts` runs the script against a database the
+real migrations made: a prebuilt head build boots once on the harness's own Postgres and stops
+before any row. A role of its own reads it through a reader that runs the guide's `psql` options.
+Its rows cover a pass, a first look, no newer tuple, a missing link that fails only with the whole
+proof and is pending beside an earlier Job, a history short of the Jobs, a live or lapsed
+protocol 0 process and an arrival, a link with no transaction row, protocol 0
+metadata, an unfinished bootstrap, a missing protocol migration, the four moved arms of the
+migrated view, and a role or grant that is not the one the run needs. Its manual target is
+`//packages/dispatch:e2e_production_probe` (`packages/dispatch/e2e/README.md`).

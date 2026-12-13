@@ -1682,3 +1682,18 @@ and builds no `web/dist` to serve. `stub.declared` is that answer, and `holdsStu
 in `webServer` (`e2e/playwright.config.ts`) is built on the same one, so a server can never start for a project this list leaves
 out, nor a project be declared with no server to answer it.
 Both visual projects (`visualProjects`) are declared in every run, as the paragraph of `visualProjects` says.
+
+## Graph transaction production probe test
+
+`bun run e2e:production-probe` runs `e2e/probes/production-probe.test.ts` against a database the real migrations made, on the harness's own Postgres.
+It runs the exact Bash payload in `scripts/dispatch/production-probe.sh` from the checkout's root, where the published file runs.
+The test is outside `e2e/__tests__`, and the ordinary harness unit target excludes it.
+Its manual checkout target is `//packages/dispatch:e2e_production_probe`; the e2e TypeScript program and package typecheck still include its source.
+
+Set `PRODUCTION_PROBE_HEAD_BUILD` to an absolute directory made by `packages/envoy/scripts/build-dispatch-build.sh`, holding `envoy-dispatch` and `web/`, and `DISPATCH_E2E_PG_BIN` to a Postgres installation; `psql` must be on `PATH`.
+A missing prerequisite fails every row; no opt-in variable removes the file from discovery.
+
+The head build boots once, applies its migrations to the test's own database and stops before any row, so no server writes while the rows run.
+Each row then writes its own tuples, links, transaction rows and process rows, and reads them through a role of its own in a read-only transaction, as the deployment's approved reader does.
+The rows that need a state no current build writes say so: the installed inert close is disabled so a row can state active metadata, and one row drops the link table's key to show a second link fails.
+Run this test off-pod; neither it nor its manual target runs as part of a cheap unit check.
