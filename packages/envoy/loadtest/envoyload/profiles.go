@@ -58,50 +58,81 @@ type ProfileVersion struct {
 	Provisional bool        `yaml:"provisional" json:"provisional"`
 	BuiltFrom   string      `yaml:"built_from" json:"built_from"`
 	Axes        ProfileAxes `yaml:"axes" json:"axes"`
+	// NativeInputs are the settings of fan-out a native run takes from the version's reading
+	// (profiles_native.go); a version that no native run reads holds none.
+	NativeInputs *NativeInputs `yaml:"native_inputs,omitempty" json:"native_inputs,omitempty"`
 }
 
+// ProfileAxes holds every axis. The last three are the native path's: a version that no native
+// run reads may leave them out, and a native run refuses a version that does (profiles_native.go).
 type ProfileAxes struct {
-	LiveSessions               ScalarAxis     `yaml:"live_sessions" json:"live_sessions"`
-	SessionStartsAndEndsPerMin ScalarAxis     `yaml:"session_starts_and_ends_per_min" json:"session_starts_and_ends_per_min"`
-	StoredPerSByFamily         MapAxis        `yaml:"stored_per_s_by_family" json:"stored_per_s_by_family"`
-	RecipientsPerMessageByKind RecipientsAxis `yaml:"recipients_per_message_by_kind" json:"recipients_per_message_by_kind"`
-	RegistrationsPerS          ScalarAxis     `yaml:"registrations_per_s" json:"registrations_per_s"`
-	TopicsPerSession           TopicsAxis     `yaml:"topics_per_session" json:"topics_per_session"`
-	RolesHeld                  ScalarAxis     `yaml:"roles_held" json:"roles_held"`
-	RoleSendsPerS              ScalarAxis     `yaml:"role_sends_per_s" json:"role_sends_per_s"`
-	WebhookDeliveriesPerS      WebhooksAxis   `yaml:"webhook_deliveries_per_s" json:"webhook_deliveries_per_s"`
-	Burst                      ScalarAxis     `yaml:"burst" json:"burst"`
-	QuestionMapPerS            ScalarAxis     `yaml:"question_map_per_s" json:"question_map_per_s"`
+	LiveSessions                 ScalarAxis            `yaml:"live_sessions" json:"live_sessions"`
+	SessionStartsAndEndsPerMin   ScalarAxis            `yaml:"session_starts_and_ends_per_min" json:"session_starts_and_ends_per_min"`
+	StoredPerSByFamily           MapAxis               `yaml:"stored_per_s_by_family" json:"stored_per_s_by_family"`
+	RecipientsPerMessageByKind   RecipientsAxis        `yaml:"recipients_per_message_by_kind" json:"recipients_per_message_by_kind"`
+	RegistrationsPerS            ScalarAxis            `yaml:"registrations_per_s" json:"registrations_per_s"`
+	TopicsPerSession             TopicsAxis            `yaml:"topics_per_session" json:"topics_per_session"`
+	RolesHeld                    ScalarAxis            `yaml:"roles_held" json:"roles_held"`
+	RoleSendsPerS                ScalarAxis            `yaml:"role_sends_per_s" json:"role_sends_per_s"`
+	WebhookDeliveriesPerS        WebhooksAxis          `yaml:"webhook_deliveries_per_s" json:"webhook_deliveries_per_s"`
+	Burst                        ScalarAxis            `yaml:"burst" json:"burst"`
+	QuestionMapPerS              ScalarAxis            `yaml:"question_map_per_s" json:"question_map_per_s"`
+	RecipientsPerMessageByFamily *FamilyRecipientsAxis `yaml:"recipients_per_message_by_family,omitempty" json:"recipients_per_message_by_family,omitempty"`
+	AbsentContexts               *ScalarAxis           `yaml:"absent_contexts,omitempty" json:"absent_contexts,omitempty"`
+	ContextsPerSession           *ContextsAxis         `yaml:"contexts_per_session,omitempty" json:"contexts_per_session,omitempty"`
 }
 
+// Each axis holds its value and exactly one of source and assumed; capture, beside a source
+// alone, names the stored capture the value was read from.
 type ScalarAxis struct {
 	Value   float64 `yaml:"value" json:"value"`
 	Source  string  `yaml:"source,omitempty" json:"source,omitempty"`
 	Assumed string  `yaml:"assumed,omitempty" json:"assumed,omitempty"`
+	Capture string  `yaml:"capture,omitempty" json:"capture,omitempty"`
 }
 
 type MapAxis struct {
 	Value   map[string]float64 `yaml:"value" json:"value"`
 	Source  string             `yaml:"source,omitempty" json:"source,omitempty"`
 	Assumed string             `yaml:"assumed,omitempty" json:"assumed,omitempty"`
+	Capture string             `yaml:"capture,omitempty" json:"capture,omitempty"`
 }
 
 type RecipientsAxis struct {
 	Value   map[string][]RecipientBucket `yaml:"value" json:"value"`
 	Source  string                       `yaml:"source,omitempty" json:"source,omitempty"`
 	Assumed string                       `yaml:"assumed,omitempty" json:"assumed,omitempty"`
+	Capture string                       `yaml:"capture,omitempty" json:"capture,omitempty"`
+}
+
+// FamilyRecipientsAxis is one recipient histogram for each subject family.
+type FamilyRecipientsAxis struct {
+	Value   map[string][]RecipientBucket `yaml:"value" json:"value"`
+	Source  string                       `yaml:"source,omitempty" json:"source,omitempty"`
+	Assumed string                       `yaml:"assumed,omitempty" json:"assumed,omitempty"`
+	Capture string                       `yaml:"capture,omitempty" json:"capture,omitempty"`
 }
 
 type TopicsAxis struct {
 	Value   []TopicBucket `yaml:"value" json:"value"`
 	Source  string        `yaml:"source,omitempty" json:"source,omitempty"`
 	Assumed string        `yaml:"assumed,omitempty" json:"assumed,omitempty"`
+	Capture string        `yaml:"capture,omitempty" json:"capture,omitempty"`
+}
+
+// ContextsAxis is the distribution of the contexts each session holds.
+type ContextsAxis struct {
+	Value   []ContextBucket `yaml:"value" json:"value"`
+	Source  string          `yaml:"source,omitempty" json:"source,omitempty"`
+	Assumed string          `yaml:"assumed,omitempty" json:"assumed,omitempty"`
+	Capture string          `yaml:"capture,omitempty" json:"capture,omitempty"`
 }
 
 type WebhooksAxis struct {
 	Value   map[string]map[string]float64 `yaml:"value" json:"value"`
 	Source  string                        `yaml:"source,omitempty" json:"source,omitempty"`
 	Assumed string                        `yaml:"assumed,omitempty" json:"assumed,omitempty"`
+	Capture string                        `yaml:"capture,omitempty" json:"capture,omitempty"`
 }
 
 type RecipientBucket struct {
@@ -114,9 +145,41 @@ type TopicBucket struct {
 	Share  float64 `yaml:"share" json:"share"`
 }
 
-// profileAxisNames is each axis's name, in the order of ProfileAxes.fields.
+type ContextBucket struct {
+	Contexts float64 `yaml:"contexts" json:"contexts"`
+	Share    float64 `yaml:"share" json:"share"`
+}
+
+// NativeInputs are the settings of fan-out a native run takes from the reading its version is
+// built from (profiles_native.go): each is fan-out's own setting, with no default.
+type NativeInputs struct {
+	ContextCap             *NativeInput `yaml:"context_cap,omitempty" json:"context_cap,omitempty"`
+	Replicas               *NativeInput `yaml:"replicas,omitempty" json:"replicas,omitempty"`
+	MailboxesSoftLimit     *NativeInput `yaml:"mailboxes_soft_limit,omitempty" json:"mailboxes_soft_limit,omitempty"`
+	NotificationsSoftLimit *NativeInput `yaml:"notifications_soft_limit,omitempty" json:"notifications_soft_limit,omitempty"`
+	ReadingAge             *NativeInput `yaml:"reading_age,omitempty" json:"reading_age,omitempty"`
+	WriterBytes            *NativeInput `yaml:"writer_bytes,omitempty" json:"writer_bytes,omitempty"`
+}
+
+// NativeInput is one input as its reading states it: the value as written, its source and its
+// capture.
+type NativeInput struct {
+	Value   string `yaml:"value" json:"value"`
+	Source  string `yaml:"source" json:"source"`
+	Capture string `yaml:"capture" json:"capture"`
+}
+
+// The native path's axes, which only a native run requires.
+const (
+	axisRecipientsByFamily = "recipients_per_message_by_family"
+	axisAbsentContexts     = "absent_contexts"
+	axisContextsPerSession = "contexts_per_session"
+)
+
+// profileAxisNames is each axis's name, in the order of ProfileAxes.fields, the native path's
+// last.
 var profileAxisNames = func() []string {
-	fields := (&ProfileAxes{}).fields()
+	fields := (&ProfileAxes{RecipientsPerMessageByFamily: &FamilyRecipientsAxis{}, AbsentContexts: &ScalarAxis{}, ContextsPerSession: &ContextsAxis{}}).fields()
 	names := make([]string, len(fields))
 	for i, field := range fields {
 		names[i] = field.name
@@ -124,27 +187,45 @@ var profileAxisNames = func() []string {
 	return names
 }()
 
-// profileAxisField gives validation and scaling one exhaustive view of the typed axes.
+// profileAxisField gives validation and scaling one exhaustive view of the typed axes. A scalar
+// axis whose zero is a measured value (absent_contexts) sets zero.
 type profileAxisField struct {
-	name, source, assumed string
-	value                 any
+	name, source, assumed, capture string
+	value                          any
+	zero                           bool
 }
 
-func (a *ProfileAxes) fields() [11]profileAxisField {
-	return [11]profileAxisField{
-		{"live_sessions", a.LiveSessions.Source, a.LiveSessions.Assumed, &a.LiveSessions.Value},
-		{"session_starts_and_ends_per_min", a.SessionStartsAndEndsPerMin.Source, a.SessionStartsAndEndsPerMin.Assumed, &a.SessionStartsAndEndsPerMin.Value},
-		{"stored_per_s_by_family", a.StoredPerSByFamily.Source, a.StoredPerSByFamily.Assumed, a.StoredPerSByFamily.Value},
-		{"recipients_per_message_by_kind", a.RecipientsPerMessageByKind.Source, a.RecipientsPerMessageByKind.Assumed, a.RecipientsPerMessageByKind.Value},
-		{"registrations_per_s", a.RegistrationsPerS.Source, a.RegistrationsPerS.Assumed, &a.RegistrationsPerS.Value},
-		{"topics_per_session", a.TopicsPerSession.Source, a.TopicsPerSession.Assumed, a.TopicsPerSession.Value},
-		{"roles_held", a.RolesHeld.Source, a.RolesHeld.Assumed, &a.RolesHeld.Value},
-		{"role_sends_per_s", a.RoleSendsPerS.Source, a.RoleSendsPerS.Assumed, &a.RoleSendsPerS.Value},
-		{"webhook_deliveries_per_s", a.WebhookDeliveriesPerS.Source, a.WebhookDeliveriesPerS.Assumed, a.WebhookDeliveriesPerS.Value},
-		{"burst", a.Burst.Source, a.Burst.Assumed, &a.Burst.Value},
-		{"question_map_per_s", a.QuestionMapPerS.Source, a.QuestionMapPerS.Assumed, &a.QuestionMapPerS.Value},
+// fields is each axis a holds: the eleven every version holds, and each of the native path's that
+// a holds.
+func (a *ProfileAxes) fields() []profileAxisField {
+	fields := []profileAxisField{
+		{"live_sessions", a.LiveSessions.Source, a.LiveSessions.Assumed, a.LiveSessions.Capture, &a.LiveSessions.Value, false},
+		{"session_starts_and_ends_per_min", a.SessionStartsAndEndsPerMin.Source, a.SessionStartsAndEndsPerMin.Assumed, a.SessionStartsAndEndsPerMin.Capture, &a.SessionStartsAndEndsPerMin.Value, false},
+		{"stored_per_s_by_family", a.StoredPerSByFamily.Source, a.StoredPerSByFamily.Assumed, a.StoredPerSByFamily.Capture, a.StoredPerSByFamily.Value, false},
+		{"recipients_per_message_by_kind", a.RecipientsPerMessageByKind.Source, a.RecipientsPerMessageByKind.Assumed, a.RecipientsPerMessageByKind.Capture, a.RecipientsPerMessageByKind.Value, false},
+		{"registrations_per_s", a.RegistrationsPerS.Source, a.RegistrationsPerS.Assumed, a.RegistrationsPerS.Capture, &a.RegistrationsPerS.Value, false},
+		{"topics_per_session", a.TopicsPerSession.Source, a.TopicsPerSession.Assumed, a.TopicsPerSession.Capture, a.TopicsPerSession.Value, false},
+		{"roles_held", a.RolesHeld.Source, a.RolesHeld.Assumed, a.RolesHeld.Capture, &a.RolesHeld.Value, false},
+		{"role_sends_per_s", a.RoleSendsPerS.Source, a.RoleSendsPerS.Assumed, a.RoleSendsPerS.Capture, &a.RoleSendsPerS.Value, false},
+		{"webhook_deliveries_per_s", a.WebhookDeliveriesPerS.Source, a.WebhookDeliveriesPerS.Assumed, a.WebhookDeliveriesPerS.Capture, a.WebhookDeliveriesPerS.Value, false},
+		{"burst", a.Burst.Source, a.Burst.Assumed, a.Burst.Capture, &a.Burst.Value, false},
+		{"question_map_per_s", a.QuestionMapPerS.Source, a.QuestionMapPerS.Assumed, a.QuestionMapPerS.Capture, &a.QuestionMapPerS.Value, false},
 	}
+	if f := a.RecipientsPerMessageByFamily; f != nil {
+		fields = append(fields, profileAxisField{axisRecipientsByFamily, f.Source, f.Assumed, f.Capture, familyRecipients(f.Value), false})
+	}
+	if c := a.AbsentContexts; c != nil {
+		fields = append(fields, profileAxisField{axisAbsentContexts, c.Source, c.Assumed, c.Capture, &c.Value, true})
+	}
+	if c := a.ContextsPerSession; c != nil {
+		fields = append(fields, profileAxisField{axisContextsPerSession, c.Source, c.Assumed, c.Capture, c.Value, false})
+	}
+	return fields
 }
+
+// familyRecipients is a family histogram's value as its own type, so the fields' switches tell it
+// from the histogram by recipient kind.
+type familyRecipients map[string][]RecipientBucket
 
 func positiveProfileNumber(v float64) bool { return v > 0 && !math.IsInf(v, 0) && !math.IsNaN(v) }
 
@@ -184,6 +265,35 @@ func topicShares(buckets []TopicBucket) (values, shares []float64) {
 	return values, shares
 }
 
+// contextShares is the context count and the share of each of buckets, in their order.
+func contextShares(buckets []ContextBucket) (values, shares []float64) {
+	values, shares = make([]float64, len(buckets)), make([]float64, len(buckets))
+	for i, bucket := range buckets {
+		values[i], shares[i] = bucket.Contexts, bucket.Share
+	}
+	return values, shares
+}
+
+// validateFamilyHistogram refuses a family's histogram whose recipient counts are not finite and
+// at least 0 or whose shares are not positive and summing to 1. A family whose every message has
+// no recipient is a measured histogram, so its mean may be 0.
+func validateFamilyHistogram(buckets []RecipientBucket) error {
+	if len(buckets) == 0 {
+		return errors.New("value must hold a non-empty distribution")
+	}
+	sum := 0.0
+	for _, bucket := range buckets {
+		if !(bucket.Recipients >= 0) || math.IsInf(bucket.Recipients, 0) || !positiveProfileNumber(bucket.Share) {
+			return errors.New("recipient counts must be finite and at least 0, and shares finite and positive")
+		}
+		sum += bucket.Share
+	}
+	if math.Abs(sum-1) > 1e-6 {
+		return fmt.Errorf("distribution shares sum to %g, want 1", sum)
+	}
+	return nil
+}
+
 func validateProfileMap(values map[string]float64) error {
 	if len(values) == 0 {
 		return errors.New("value must hold a non-empty map")
@@ -202,11 +312,36 @@ func (a *ProfileAxes) validate() error {
 		if (strings.TrimSpace(field.source) == "") == (strings.TrimSpace(field.assumed) == "") {
 			problems = append(problems, fmt.Errorf("%s: requires exactly one non-empty source or assumed basis", field.name))
 		}
+		if field.capture != "" && field.assumed != "" {
+			problems = append(problems, fmt.Errorf("%s: a capture belongs beside a source, never beside an assumed basis", field.name))
+		}
 		var err error
 		switch value := field.value.(type) {
 		case *float64:
-			if !positiveProfileNumber(*value) {
+			if field.zero {
+				if !(*value >= 0) || math.IsInf(*value, 0) {
+					err = errors.New("value is not finite and at least 0")
+				}
+			} else if !positiveProfileNumber(*value) {
 				err = errors.New("value is missing or is not finite and positive")
+			}
+		case familyRecipients:
+			if len(value) == 0 {
+				err = errors.New("value must hold a histogram for each subject family")
+			}
+			for _, family := range slices.Sorted(maps.Keys(value)) {
+				if strings.TrimSpace(family) == "" {
+					err = errors.Join(err, errors.New("a family name is empty"))
+				}
+				if e := validateFamilyHistogram(value[family]); e != nil {
+					err = errors.Join(err, fmt.Errorf("%s: %w", family, e))
+				}
+			}
+		case []ContextBucket:
+			values, shares := contextShares(value)
+			err = validateProfileShares(values, shares, false)
+			if err == nil && slices.ContainsFunc(values, func(v float64) bool { return v < 1 }) {
+				err = errors.New("a session holds at least 1 context")
 			}
 		case map[string]float64:
 			err = validateProfileMap(value)
@@ -272,17 +407,19 @@ func (a *ProfileAxes) UnmarshalYAML(node *yaml.Node) error {
 				assumed = field
 			case "value":
 				value = field
+			case "capture":
 			default:
 				return fmt.Errorf("%s: unknown field %q", name, key)
 			}
 		}
-		if value == nil || (source == nil) == (assumed == nil) {
+		// A null value is a missing one, never a measured zero.
+		if value == nil || value.Tag == "!!null" || (source == nil) == (assumed == nil) {
 			return fmt.Errorf("%s: requires value and exactly one source or assumed basis", name)
 		}
 		switch name {
-		case "recipients_per_message_by_kind":
+		case "recipients_per_message_by_kind", axisRecipientsByFamily:
 			if value.Kind != yaml.MappingNode {
-				return fmt.Errorf("%s: value must map recipient kinds to distributions", name)
+				return fmt.Errorf("%s: value must map names to distributions", name)
 			}
 			for j := 0; j < len(value.Content); j += 2 {
 				if err := checkProfileBucketYAML(name+"/"+value.Content[j].Value, value.Content[j+1], "recipients"); err != nil {
@@ -291,6 +428,10 @@ func (a *ProfileAxes) UnmarshalYAML(node *yaml.Node) error {
 			}
 		case "topics_per_session":
 			if err := checkProfileBucketYAML(name, value, "topics"); err != nil {
+				return err
+			}
+		case axisContextsPerSession:
+			if err := checkProfileBucketYAML(name, value, "contexts"); err != nil {
 				return err
 			}
 		}
@@ -383,11 +524,12 @@ func LoadProfiles(data []byte) (*ProfilesFile, error) {
 func CommittedProfiles() (*ProfilesFile, error) { return LoadProfiles(committedProfilesYAML) }
 
 type ResolvedProfile struct {
-	Version     string      `json:"version"`
-	Scale       string      `json:"scale"`
-	Provisional bool        `json:"provisional"`
-	BuiltFrom   string      `json:"built_from"`
-	Axes        ProfileAxes `json:"axes"`
+	Version      string        `json:"version"`
+	Scale        string        `json:"scale"`
+	Provisional  bool          `json:"provisional"`
+	BuiltFrom    string        `json:"built_from"`
+	Axes         ProfileAxes   `json:"axes"`
+	NativeInputs *NativeInputs `json:"native_inputs,omitempty"`
 }
 
 // ResolveProfile copies every map and distribution before applying any multipliers.
@@ -422,7 +564,7 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 			return ResolvedProfile{}, fmt.Errorf("profiles: %s multiplier must be finite and positive", axis)
 		}
 	}
-	resolved := ResolvedProfile{version.Name, scale, version.Provisional, version.BuiltFrom, version.Axes}
+	resolved := ResolvedProfile{Version: version.Name, Scale: scale, Provisional: version.Provisional, BuiltFrom: version.BuiltFrom, Axes: version.Axes, NativeInputs: version.NativeInputs}
 	a := &resolved.Axes
 	a.StoredPerSByFamily.Value = maps.Clone(a.StoredPerSByFamily.Value)
 	a.RecipientsPerMessageByKind.Value = make(map[string][]RecipientBucket, len(version.Axes.RecipientsPerMessageByKind.Value))
@@ -434,7 +576,30 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 	for route, rates := range version.Axes.WebhookDeliveriesPerS.Value {
 		a.WebhookDeliveriesPerS.Value[route] = maps.Clone(rates)
 	}
-	for _, field := range a.fields() {
+	if f := version.Axes.RecipientsPerMessageByFamily; f != nil {
+		copied := *f
+		copied.Value = make(map[string][]RecipientBucket, len(f.Value))
+		for family, buckets := range f.Value {
+			copied.Value[family] = slices.Clone(buckets)
+		}
+		a.RecipientsPerMessageByFamily = &copied
+	}
+	if c := version.Axes.AbsentContexts; c != nil {
+		copied := *c
+		a.AbsentContexts = &copied
+	}
+	if c := version.Axes.ContextsPerSession; c != nil {
+		copied := *c
+		copied.Value = slices.Clone(c.Value)
+		a.ContextsPerSession = &copied
+	}
+	fields := a.fields()
+	for _, axis := range slices.Sorted(maps.Keys(axisMultipliers)) {
+		if !slices.ContainsFunc(fields, func(f profileAxisField) bool { return f.name == axis }) {
+			return ResolvedProfile{}, fmt.Errorf("profiles: version %s holds no axis %s to multiply", version.Name, axis)
+		}
+	}
+	for _, field := range fields {
 		factor := multiplier
 		if slices.Contains(pf.Rules.TenTimes.Keep, field.name) {
 			factor = 1
@@ -458,9 +623,19 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 					buckets[i].Recipients *= factor
 				}
 			}
+		case familyRecipients:
+			for _, buckets := range value {
+				for i := range buckets {
+					buckets[i].Recipients *= factor
+				}
+			}
 		case []TopicBucket:
 			for i := range value {
 				value[i].Topics *= factor
+			}
+		case []ContextBucket:
+			for i := range value {
+				value[i].Contexts *= factor
 			}
 		case map[string]map[string]float64:
 			for _, rates := range value {
@@ -492,13 +667,19 @@ type Schedule struct {
 	RoleSends     []ProfileRoleSend
 	Webhooks      []ProfileWebhook
 	QuestionMaps  []time.Duration
+	// AbsentContexts is the registered contexts whose sessions read nothing, nil where the
+	// profile holds no absent_contexts.
+	AbsentContexts *int
 }
 
+// ProfileSession is one session; Contexts, 0 where the profile holds no contexts_per_session, is
+// how many contexts it holds.
 type ProfileSession struct {
 	ID                   int
 	Topics               int
 	AnswerPolicy         string
 	RegistrationInterval time.Duration
+	Contexts             int
 }
 
 type ProfileRole struct{ ID, Session int }
@@ -515,10 +696,14 @@ type ProfileRecipients struct {
 	Kind string
 	IDs  []int
 }
+
+// ProfileMessage is one stored message. FamilyRecipients, where the profile holds a histogram of
+// its family, is how many contexts it is drawn to reach.
 type ProfileMessage struct {
-	At         time.Duration
-	Family     string
-	Recipients []ProfileRecipients
+	At               time.Duration
+	Family           string
+	Recipients       []ProfileRecipients
+	FamilyRecipients *int
 }
 type ProfileRoleSend struct {
 	At   time.Duration
@@ -601,7 +786,16 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 	answerRNG := profileRNG(seed, "answers")
 	s.Sessions = make([]ProfileSession, n)
 	for i := range s.Sessions {
-		s.Sessions[i] = ProfileSession{i, topics[i], answers[answerRNG.IntN(len(answers))], interval}
+		s.Sessions[i] = ProfileSession{ID: i, Topics: topics[i], AnswerPolicy: answers[answerRNG.IntN(len(answers))], RegistrationInterval: interval}
+	}
+	if c := a.ContextsPerSession; c != nil {
+		values, shares := contextShares(c.Value)
+		for i, count := range profileBucketDraws(values, shares, n, profileRNG(seed, "session-contexts")) {
+			s.Sessions[i].Contexts = count
+		}
+	}
+	if c := a.AbsentContexts; c != nil {
+		s.AbsentContexts = new(int(math.Round(c.Value)))
 	}
 	// Role i is held by session i (modulo the sessions), so a session that a stepped run carries
 	// from step to step keeps its roles at every scale whose roles do not outnumber its sessions.
@@ -702,6 +896,23 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 			s.Messages[i].Recipients[k] = ProfileRecipients{kind, ids}
 		}
 	}
+	if f := a.RecipientsPerMessageByFamily; f != nil {
+		byFamily := map[string][]int{}
+		for i, message := range s.Messages {
+			byFamily[message.Family] = append(byFamily[message.Family], i)
+		}
+		for _, family := range slices.Sorted(maps.Keys(byFamily)) {
+			buckets, ok := f.Value[family]
+			if !ok {
+				continue
+			}
+			values, shares := recipientShares(buckets)
+			draws := profileBucketDraws(values, shares, len(byFamily[family]), profileRNG(seed, "recipients-by-family/"+family))
+			for j, i := range byFamily[family] {
+				s.Messages[i].FamilyRecipients = &draws[j]
+			}
+		}
+	}
 	roleSendRNG := profileRNG(seed, "role-sends")
 	for _, at := range profileTimes(int(math.Round(a.RoleSendsPerS.Value*duration.Seconds())), duration, roleSendRNG) {
 		s.RoleSends = append(s.RoleSends, ProfileRoleSend{at, roleSendRNG.IntN(roles)})
@@ -736,6 +947,32 @@ type OfferedMeasures struct {
 	WebhookDeliveriesPerS      map[string]map[string]float64 `json:"webhook_deliveries_per_s"`
 	Burst                      float64                       `json:"burst"`
 	QuestionMapPerS            float64                       `json:"question_map_per_s"`
+	// The native path's axes, each absent where the profile holds none.
+	RecipientsPerMessageByFamily map[string]OfferedHistogram `json:"recipients_per_message_by_family,omitempty"`
+	AbsentContexts               *float64                    `json:"absent_contexts,omitempty"`
+	ContextsPerSession           *float64                    `json:"contexts_per_session,omitempty"`
+}
+
+// OfferedHistogram is the recipients a family's messages were offered to: each count's share of
+// the family's messages, by ascending count, and their mean.
+type OfferedHistogram struct {
+	Mean    float64           `json:"mean"`
+	Buckets []RecipientBucket `json:"buckets"`
+}
+
+// offeredHistogram is the histogram of counts.
+func offeredHistogram(counts []int) OfferedHistogram {
+	byCount := map[int]int{}
+	total := 0
+	for _, count := range counts {
+		byCount[count]++
+		total += count
+	}
+	h := OfferedHistogram{Mean: float64(total) / float64(len(counts)), Buckets: []RecipientBucket{}}
+	for _, count := range slices.Sorted(maps.Keys(byCount)) {
+		h.Buckets = append(h.Buckets, RecipientBucket{Recipients: float64(count), Share: float64(byCount[count]) / float64(len(counts))})
+	}
+	return h
 }
 
 // MeasureOffered uses only generated populations, assignments and in-window
@@ -774,6 +1011,7 @@ func (s Schedule) MeasureOffered() OfferedMeasures {
 	m.RegistrationsPerS /= seconds
 	minutes := make(map[time.Duration]int)
 	messages := 0.0
+	familyCounts := map[string][]int{}
 	for _, message := range s.Messages {
 		if message.At < 0 || message.At >= s.Duration {
 			continue
@@ -786,6 +1024,24 @@ func (s Schedule) MeasureOffered() OfferedMeasures {
 		for _, recipients := range message.Recipients {
 			m.RecipientsPerMessageByKind[recipients.Kind] += float64(len(recipients.IDs))
 		}
+		if message.FamilyRecipients != nil {
+			familyCounts[message.Family] = append(familyCounts[message.Family], *message.FamilyRecipients)
+		}
+	}
+	if len(familyCounts) > 0 {
+		m.RecipientsPerMessageByFamily = map[string]OfferedHistogram{}
+		for family, counts := range familyCounts {
+			m.RecipientsPerMessageByFamily[family] = offeredHistogram(counts)
+		}
+	}
+	if s.AbsentContexts != nil {
+		m.AbsentContexts = new(float64(*s.AbsentContexts))
+	}
+	if contexts := 0; len(s.Sessions) > 0 && s.Sessions[0].Contexts > 0 {
+		for _, session := range s.Sessions {
+			contexts += session.Contexts
+		}
+		m.ContextsPerSession = new(float64(contexts) / float64(len(s.Sessions)))
 	}
 	for family := range m.StoredPerSByFamily {
 		m.StoredPerSByFamily[family] /= seconds
@@ -891,8 +1147,16 @@ func profileStatistics(a *ProfileAxes) map[string]map[string]float64 {
 					values[kind+"/"+statistic] = number
 				}
 			}
+		case familyRecipients:
+			for family, buckets := range value {
+				for statistic, number := range profileDistributionStatistics(recipientShares(buckets)) {
+					values[family+"/"+statistic] = number
+				}
+			}
 		case []TopicBucket:
 			values = profileDistributionStatistics(topicShares(value))
+		case []ContextBucket:
+			values = profileDistributionStatistics(contextShares(value))
 		case map[string]map[string]float64:
 			for route, events := range value {
 				for event, number := range events {
@@ -1054,6 +1318,10 @@ func CompareProfileWithTraffic(pf *ProfilesFile, versionName string, traffic Tra
 	}
 	comparisons := make([]AxisComparison, 0, len(profileAxisNames))
 	for _, axis := range profileAxisNames {
+		// The native path's axes come from readings of their own, not the traffic table.
+		if axis == axisRecipientsByFamily || axis == axisAbsentContexts || axis == axisContextsPerSession {
+			continue
+		}
 		actual := observed[axis]
 		if len(actual) == 0 {
 			return nil, fmt.Errorf("traffic: missing %s", axis)

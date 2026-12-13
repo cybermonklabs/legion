@@ -41,12 +41,25 @@ var (
 )
 
 // programPackages is the main package each program of a build is built from, relative to
-// packages/envoy: the listener's and Dispatch's own directories under cmd/, and the probe's,
-// cmd/envoy-probe. An image carries each as usr/local/bin/envoy-<program> (CraneExport).
+// packages/envoy: the listener's, Dispatch's and fan-out's prototype's own directories under cmd/,
+// and the probe's, cmd/envoy-probe. An image carries each as usr/local/bin/envoy-<program>
+// (CraneExport). nats-server is no package of the module: a native run fetches it by digest alone,
+// from the production NATS image.
 var programPackages = map[string]string{
 	programListener: "cmd/listener",
 	programDispatch: "cmd/dispatch",
 	programProbe:    "cmd/envoy-probe",
+	programFanout:   "cmd/fanoutproto",
+}
+
+// imageBinary is the file an image carries program's binary in: the NATS image's own
+// usr/local/bin/nats-server, as the hub's image lays it out, and usr/local/bin/envoy-<program> for
+// each of Envoy's programs.
+func imageBinary(program string) string {
+	if program == programNATSServer {
+		return "usr/local/bin/nats-server"
+	}
+	return "usr/local/bin/envoy-" + program
 }
 
 // BuildSpec is one entry of a run file's builds: one program under test, fetched by image digest
@@ -116,8 +129,10 @@ type CommitBuilder func(ctx context.Context, spec BuildSpec, out string) error
 // build from a commit.
 func (s BuildSpec) Validate() error {
 	switch {
-	case programPackages[s.Program] == "":
-		return fmt.Errorf("build program %q is none of listener, dispatch and probe", s.Program)
+	case s.Program == programNATSServer && (s.Digest == "" || s.Commit != ""):
+		return fmt.Errorf("build %s: give the image digest alone: nats-server is fetched from its image", s.Program)
+	case programPackages[s.Program] == "" && s.Program != programNATSServer:
+		return fmt.Errorf("build program %q is none of listener, dispatch, probe, fanoutproto and nats-server", s.Program)
 	case (s.Commit == "") == (s.Digest == ""):
 		return fmt.Errorf("build %s: give exactly one of commit and digest", s.Program)
 	case s.Commit != "" && !commitPattern.MatchString(s.Commit):
@@ -258,7 +273,7 @@ func (c CraneExport) Fetch(ctx context.Context, program, digest, out string) err
 	if err := runnerOr(c.Run)(ctx, dir, append(slices.Clone(crane), "export", digest, image)...); err != nil {
 		return err
 	}
-	return extractImageFile(image, "usr/local/bin/envoy-"+program, out)
+	return extractImageFile(image, imageBinary(program), out)
 }
 
 // extractImageFile writes the regular file name of the tar at image to out as an executable,

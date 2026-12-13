@@ -56,8 +56,15 @@ func TestEveryCommittedProfileVersionHoldsEveryAxis(t *testing.T) {
 	t.Parallel()
 	pf := committedTestProfiles(t)
 	for _, version := range pf.Versions {
-		if len(version.Axes.fields()) != len(profileAxisNames) {
-			t.Fatalf("version %s does not hold all 11 axes", version.Name)
+		var held []string
+		for _, field := range version.Axes.fields() {
+			held = append(held, field.name)
+		}
+		// The native path's axes are a native run's alone, which RequireMeasuredNative requires.
+		for _, axis := range profileAxisNames {
+			if axis != axisRecipientsByFamily && axis != axisAbsentContexts && axis != axisContextsPerSession && !slices.Contains(held, axis) {
+				t.Errorf("version %s lacks axis %s", version.Name, axis)
+			}
 		}
 		if err := version.Axes.validate(); err != nil {
 			t.Errorf("version %s: %v", version.Name, err)
@@ -118,6 +125,7 @@ func TestEveryCommittedProfileVersionHoldsEveryAxis(t *testing.T) {
 
 // offeredTestStatistics retains every family, recipient kind, route/event and
 // both turnover counts: comparing only totals would hide coupled dimensions.
+// The native path's axes appear where the schedule offered them.
 func offeredTestStatistics(m OfferedMeasures) map[string]map[string]float64 {
 	webhooks := make(map[string]float64)
 	for route, events := range m.WebhookDeliveriesPerS {
@@ -125,7 +133,7 @@ func offeredTestStatistics(m OfferedMeasures) map[string]map[string]float64 {
 			webhooks[route+"/"+event] = value
 		}
 	}
-	return map[string]map[string]float64{
+	stats := map[string]map[string]float64{
 		"live_sessions":                   {"value": m.LiveSessions},
 		"session_starts_and_ends_per_min": {"starts": m.SessionStartsAndEndsPerMin.Starts, "ends": m.SessionStartsAndEndsPerMin.Ends},
 		"stored_per_s_by_family":          m.StoredPerSByFamily,
@@ -138,6 +146,20 @@ func offeredTestStatistics(m OfferedMeasures) map[string]map[string]float64 {
 		"burst":                           {"value": m.Burst},
 		"question_map_per_s":              {"value": m.QuestionMapPerS},
 	}
+	if m.RecipientsPerMessageByFamily != nil {
+		families := make(map[string]float64)
+		for family, histogram := range m.RecipientsPerMessageByFamily {
+			families[family] = histogram.Mean
+		}
+		stats[axisRecipientsByFamily] = families
+	}
+	if m.AbsentContexts != nil {
+		stats[axisAbsentContexts] = map[string]float64{"value": *m.AbsentContexts}
+	}
+	if m.ContextsPerSession != nil {
+		stats[axisContextsPerSession] = map[string]float64{"mean": *m.ContextsPerSession}
+	}
+	return stats
 }
 
 func requireProfileRatio(t *testing.T, name string, got, want, tolerance float64) {
@@ -147,33 +169,78 @@ func requireProfileRatio(t *testing.T, name string, got, want, tolerance float64
 	}
 }
 
+// nativeTestVersion is the one version of testdata/profiles-native-synthetic.yaml, which holds
+// the native path's axes and inputs with synthetic values.
+const nativeTestVersion = "synthetic-native"
+
+func nativeTestProfiles(t *testing.T) *ProfilesFile {
+	t.Helper()
+	data, err := os.ReadFile("testdata/profiles-native-synthetic.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf, err := LoadProfiles(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pf
+}
+
+// Each axis of a version, the native path's three among them where the version holds them, has a
+// row: doubling it alone doubles its own measure and leaves every other axis's as it was.
 func TestEachAxisScalesAloneAndLeavesTheOthers(t *testing.T) {
 	t.Parallel()
-	pf := committedTestProfiles(t)
-	resolved := resolveTestProfile(t, pf, "1", nil)
+	for _, c := range []struct {
+		name, version string
+		pf            *ProfilesFile
+	}{
+		{"committed", profileTestVersion, committedTestProfiles(t)},
+		{"native", nativeTestVersion, nativeTestProfiles(t)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			requireEachAxisScalesAlone(t, c.pf, c.version, c.name == "committed")
+		})
+	}
+}
+
+func requireEachAxisScalesAlone(t *testing.T, pf *ProfilesFile, version string, rolesOutnumberSessions bool) {
+	t.Helper()
+	resolve := func(t *testing.T, axes map[string]float64) ResolvedProfile {
+		t.Helper()
+		resolved, err := ResolveProfile(pf, version, "1", axes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resolved
+	}
+	resolved := resolve(t, nil)
 	base := offeredTestStatistics(buildTestProfileSchedule(t, resolved, 731).MeasureOffered())
 	// First hold the unscaled record to the actual committed quantities. This
 	// makes a zero-valued or target-echoing independence test insufficient.
 	target := profileStatistics(&resolved.Axes)
+	if len(base) != len(target) {
+		t.Fatalf("the schedule offers %d axes, and the version holds %d", len(base), len(target))
+	}
 	for axis, statistics := range base {
 		for statistic, got := range statistics {
 			key := statistic
 			switch axis {
 			case "session_starts_and_ends_per_min":
 				key = "value"
-			case "recipients_per_message_by_kind":
+			case "recipients_per_message_by_kind", axisRecipientsByFamily:
 				key += "/mean"
 			}
 			requireProfileRatio(t, axis+"/"+statistic, got, target[axis][key], 0.01)
 		}
 	}
-	for _, changed := range profileAxisNames {
+	for changed := range target {
 		t.Run(changed, func(t *testing.T) {
 			t.Parallel()
-			resolved := resolveTestProfile(t, pf, "1", map[string]float64{changed: 2})
+			resolved := resolve(t, map[string]float64{changed: 2})
 			schedule := buildTestProfileSchedule(t, resolved, 731)
 			actual := offeredTestStatistics(schedule.MeasureOffered())
-			for _, axis := range profileAxisNames {
+			for axis := range target {
 				factor := 1.0
 				if axis == changed {
 					factor = 2
@@ -185,7 +252,7 @@ func TestEachAxisScalesAloneAndLeavesTheOthers(t *testing.T) {
 					requireProfileRatio(t, axis+"/"+statistic, actual[axis][statistic], value*factor, 0.01)
 				}
 			}
-			if changed == "roles_held" && len(schedule.Roles) <= len(schedule.Sessions) {
+			if rolesOutnumberSessions && changed == "roles_held" && len(schedule.Roles) <= len(schedule.Sessions) {
 				t.Fatal("doubled roles must exercise multiple roles per live session")
 			}
 			for _, role := range schedule.Roles {

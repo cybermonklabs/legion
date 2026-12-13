@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/nats-io/nkeys"
+
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
 )
 
 // CalloutAuthTimeout is how long a server CalloutConfig describes waits for the auth service's
@@ -215,18 +217,9 @@ func GrantedUsersConfig(users ...StaticUser) string {
 	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    %s\n  ]\n}\n", strings.Join(entries, "\n    "))
 }
 
-// userEntry is one nkey user of a configuration, with its grant.
+// userEntry is one nkey user of a configuration, with its grant (nativeaccounts.UserEntry).
 func userEntry(nkey string, publish, subscribe []string) string {
-	return fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } } }",
-		nkey, quoted(publish), quoted(subscribe))
-}
-
-func quoted(subjects []string) string {
-	out := make([]string, len(subjects))
-	for index, subject := range subjects {
-		out[index] = fmt.Sprintf("%q", subject)
-	}
-	return strings.Join(out, ", ")
+	return nativeaccounts.UserEntry(nkey, publish, subscribe)
 }
 
 // StartWithCallout runs, in this process, the server CalloutConfig describes, shut down when the

@@ -51,6 +51,7 @@ const jobUsage = `usage: loadgen envoy-job render -run <run file> -results-folde
   -label-domain <label domain> -harness-commit <commit> -session <session> -title <title>
   -owner <owner> -project <project> -image <image>@sha256:<digest>
   (-repo <git url> | -bundle-object <object> -bundle-generation <n> -bundle-sha256 <sha256>)
+  [-profiles <measured profiles file> -benchmark-commit <commit> -nats-image <image>@sha256:<digest> -nats-version <version>]
   [-observers <a,b>] [-run-id <id>] -out <file>`
 
 var (
@@ -73,7 +74,9 @@ var (
 // BundleSHA256 that `loadgen envoy-stage bundle` staged. Observers, where not nil, overrides the
 // run file's list. BaselineResolver resolves a build's `commit: baseline` for its program;
 // RunJobCommand sets it to ResolveBaselineCommit, and a run file that names baseline is refused
-// where it is nil.
+// where it is nil. A native run's external inputs are Profiles, the measured profiles file
+// (ProfilesFile its name), BenchmarkCommit, the commit whose cmd/fanoutproto it builds, and
+// NATSImage and NATSVersion, the production NATS image and the version it runs (stageNativeInputs).
 type JobRenderOptions struct {
 	RunID            string
 	RunFile          string
@@ -93,6 +96,11 @@ type JobRenderOptions struct {
 	Image            string
 	Observers        []string
 	BaselineResolver func(program string) (string, error)
+	ProfilesFile     string
+	Profiles         []byte
+	BenchmarkCommit  string
+	NATSImage        string
+	NATSVersion      string
 }
 
 // planJob reads and checks the run file as the driver will apply it, with the render's
@@ -287,6 +295,7 @@ func (o JobRenderOptions) validate() error {
 	default:
 		check(!strings.ContainsAny(o.HarnessRepo, " \t\n\"'\\"), "-repo %q is not one URL", o.HarnessRepo)
 	}
+	errs = append(errs, o.nativeInputProblems()...)
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("envoy-job render: %w", err)
 	}
@@ -324,6 +333,9 @@ type jobTemplateData struct {
 	ReserveSeconds      int64
 	FinalizationSeconds int64
 	Servers             []string
+	// NATSBin is the nats-server each node runs: a native run's, fetched from the production
+	// image, or "" for the worker image's own.
+	NATSBin string
 }
 
 // RenderJobManifest fills the Job of one run. It refuses an unset or malformed input, a run file
@@ -336,7 +348,11 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 	if err := opts.validate(); err != nil {
 		return "", err
 	}
-	staged, err := resolveBuildCommits(opts.RunFileData, opts.HarnessCommit, opts.BaselineResolver)
+	staged, err := stageNativeInputs(opts.RunFileData, opts)
+	if err != nil {
+		return "", fmt.Errorf("envoy-job render: %s: %w", opts.RunFile, err)
+	}
+	staged, err = resolveBuildCommits(staged, opts.HarnessCommit, opts.BaselineResolver)
 	if err != nil {
 		return "", fmt.Errorf("envoy-job render: %s: %w", opts.RunFile, err)
 	}
@@ -384,6 +400,9 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		ReserveSeconds:      int64(DeadlineReserve.Seconds()),
 		FinalizationSeconds: int64(DefaultFinalizationBound.Seconds()),
 		Servers:             jobServers,
+	}
+	if plan.Native != nil {
+		data.NATSBin = jobNATSBin
 	}
 	var out bytes.Buffer
 	if err := tmpl.Execute(&out, data); err != nil {
@@ -490,6 +509,10 @@ func RunJobCommand(args []string) error {
 	fs.StringVar(&opts.Owner, "owner", "", "the owner label (required)")
 	fs.StringVar(&opts.Project, "project", "", "the project label (required)")
 	fs.StringVar(&opts.Image, "image", "", "the worker image by its index digest (required)")
+	fs.StringVar(&opts.ProfilesFile, "profiles", "", "a native run's measured profiles file (required for driver native)")
+	fs.StringVar(&opts.BenchmarkCommit, "benchmark-commit", "", "the commit whose cmd/fanoutproto a native run builds (required for driver native)")
+	fs.StringVar(&opts.NATSImage, "nats-image", "", "a native run's production NATS image by its digest (required for driver native)")
+	fs.StringVar(&opts.NATSVersion, "nats-version", "", "the nats-server version production runs (required for driver native)")
 	fs.StringVar(&opts.RunID, "run-id", "", "the run id; generated from the run file's name and the time where empty")
 	observers := fs.String("observers", "", "a comma-separated list that overrides the run file's observers")
 	out := fs.String("out", "", "the Job file to write (required)")
@@ -507,6 +530,11 @@ func RunJobCommand(args []string) error {
 		return fmt.Errorf("envoy-job render: %w", err)
 	}
 	opts.RunFileData = data
+	if opts.ProfilesFile != "" {
+		if opts.Profiles, err = os.ReadFile(opts.ProfilesFile); err != nil {
+			return fmt.Errorf("envoy-job render: -profiles: %w", err)
+		}
+	}
 	opts.BaselineResolver = func(program string) (string, error) {
 		return ResolveBaselineCommit(context.Background(), "", baselineMainRef, opts.HarnessCommit, program)
 	}

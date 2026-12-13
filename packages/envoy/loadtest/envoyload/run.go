@@ -48,6 +48,8 @@ const (
 	programListener       = "listener"
 	programDispatch       = "dispatch"
 	programProbe          = "probe"
+	programFanout         = "fanoutproto"
+	programNATSServer     = "nats-server"
 	dispatchModeServer    = "server"
 	defaultObserverServer = "nats-0"
 	questionMapAxis       = "question_map_per_s"
@@ -88,6 +90,26 @@ type RunFile struct {
 	Knobs          map[string]any   `yaml:"knobs"`
 	ExpectFail     []string         `yaml:"expect_fail"`
 	MustPass       bool             `yaml:"must_pass"`
+	// Native is a native run's fan-out arm and its stopped replicas (driver: native).
+	Native *RunNative `yaml:"native,omitempty"`
+	// MeasuredProfiles is the measured profiles file a native run's phases read, which the render
+	// stages from its -profiles: no committed run file holds it.
+	MeasuredProfiles *RunMeasuredProfiles `yaml:"measured_profiles,omitempty"`
+}
+
+// RunNative is a native run's arm: its layout and partition count, and how many of fan-out's
+// replicas it stops once they are all ready, before its first phase.
+type RunNative struct {
+	NativeSetup     `yaml:",inline"`
+	StoppedReplicas int `yaml:"stopped_replicas"`
+}
+
+// RunMeasuredProfiles is a measured profiles file as the render staged it: the name it was given,
+// its SHA-256 and its whole content.
+type RunMeasuredProfiles struct {
+	Source  string `yaml:"source"`
+	SHA256  string `yaml:"sha256"`
+	Content string `yaml:"content"`
 }
 
 // RunExternalTest is the external_test descriptor as written ("External tests").
@@ -120,6 +142,9 @@ type RunBuild struct {
 	Controls        []string          `yaml:"controls"`
 	BeforeCounters  bool              `yaml:"before_counters"`
 	RelayLogSetting string            `yaml:"relay_log_setting"`
+	// Version is the version a nats-server build's binary must report, which the render's
+	// -nats-version sets.
+	Version string `yaml:"version,omitempty"`
 }
 
 // Spec is the build as BuildProgram takes it. `commit: baseline` is a Baseline spec whose Commit
@@ -323,6 +348,17 @@ type EffectiveRun struct {
 	// Duration is what the run's deadline holds before its reserve: for executor load the build
 	// allowance, each phase and the settle bound; for another executor its max_duration.
 	Duration time.Duration
+	// Native is a native run's arm, fan-out's settings from its measured version, and the version
+	// its nats-server build must report; nil for a run on the listener.
+	Native *EffectiveNative
+}
+
+// EffectiveNative is what a native run takes from its run file and its measured version.
+type EffectiveNative struct {
+	Setup           NativeSetup
+	StoppedReplicas int
+	Settings        NativeSettings
+	NATSVersion     string
 }
 
 // EffectivePhase is one phase as the driver runs it. Profiles holds the resolved profile of its
@@ -524,7 +560,11 @@ func registeredRunRules() []runRule {
 var committedProfiles = sync.OnceValues(CommittedProfiles)
 
 // runCheck gathers every refusal of a run file, so one render names them all.
-type runCheck struct{ errs []error }
+type runCheck struct {
+	errs []error
+	// measured is a native run's measured profiles file once profilesOf read it.
+	measured *ProfilesFile
+}
 
 func (c *runCheck) add(format string, args ...any) {
 	c.errs = append(c.errs, fmt.Errorf(format, args...))
@@ -584,8 +624,20 @@ func ValidateRunFile(rf *RunFile, observersOverride []string) (*EffectiveRun, er
 			}
 		}
 	}
-	if run.Driver != DriverListener {
-		c.add("driver %q is refused: only listener is a session driver", run.Driver)
+	switch run.Driver {
+	case DriverListener:
+		if run.Native != nil || run.MeasuredProfiles != nil {
+			c.add("native and measured_profiles belong to driver native")
+		}
+	case DriverNative:
+		if rf.Dispatch != "" && rf.Dispatch != DispatchOff {
+			c.add("dispatch %q is refused on a native run: it starts no Dispatch", rf.Dispatch)
+		}
+		if run.Executor != ExecutorLoad {
+			c.add("driver native needs executor load")
+		}
+	default:
+		c.add("driver %q is refused: the session drivers are listener and native", run.Driver)
 	}
 	eff.Executor = run.Executor
 	if _, ok := LookupExecutor(run.Executor); !ok {
@@ -609,9 +661,12 @@ func ValidateRunFile(rf *RunFile, observersOverride []string) (*EffectiveRun, er
 	c.expectations(run)
 	c.extras(run)
 
-	if run.Executor == ExecutorLoad {
+	switch {
+	case run.Executor == ExecutorLoad && run.Driver == DriverNative:
+		c.nativeRun(run, eff)
+	case run.Executor == ExecutorLoad:
 		c.loadRun(run, eff)
-	} else {
+	default:
 		c.externalRun(run, eff)
 	}
 
@@ -637,6 +692,9 @@ func (rf RunFile) withDefaults() RunFile {
 	rf.Executor = cmp.Or(rf.Executor, ExecutorLoad)
 	rf.ObserverServer = cmp.Or(rf.ObserverServer, defaultObserverServer)
 	rf.Dispatch = cmp.Or(rf.Dispatch, DispatchOn)
+	if rf.Driver == DriverNative {
+		rf.Dispatch = DispatchOff
+	}
 	rf.Harness.Controls = nonNilSlice(slices.Clone(rf.Harness.Controls))
 	rf.Knobs = nonNilMap(maps.Clone(rf.Knobs))
 	rf.ExpectFail = nonNilSlice(slices.Clone(rf.ExpectFail))
@@ -682,7 +740,7 @@ func (c *runCheck) builds(builds []RunBuild) []BuildSpec {
 	for i, b := range builds {
 		spec := b.Spec()
 		check := spec
-		if check.Baseline {
+		if check.Baseline || (check.Program == programFanout && check.Commit == benchmarkCommitWord) {
 			check.Baseline, check.Commit = false, strings.Repeat("0", 40)
 		}
 		if err := check.Validate(); err != nil {
@@ -1051,12 +1109,20 @@ func (c *runCheck) phases(rf *RunFile, idx programIndex) []EffectivePhase {
 		c.add("phases is required for executor load")
 		return nil
 	}
-	pf, err := committedProfiles()
+	pf, err := c.profilesOf(rf)
 	if err != nil {
-		c.add("the committed profiles file: %w", err)
+		c.join(err)
 		return nil
 	}
 	kinds := RegisteredEventMakers()
+	measuredVersion := ""
+	if rf.Driver == DriverNative {
+		if len(pf.Versions) != 1 {
+			c.add("measured_profiles holds %d versions: a native run's phases read its one version", len(pf.Versions))
+		} else {
+			measuredVersion = pf.Versions[0].Name
+		}
+	}
 	out := make([]EffectivePhase, 0, len(rf.Phases))
 	for i, p := range rf.Phases {
 		where := fmt.Sprintf("phases[%d] (%s)", i, p.Name)
@@ -1064,7 +1130,12 @@ func (c *runCheck) phases(rf *RunFile, idx programIndex) []EffectivePhase {
 		if p.Name == "" || slices.ContainsFunc(rf.Phases[:i], func(o RunPhase) bool { return o.Name == p.Name }) {
 			c.add("%s: a phase needs a name of its own", where)
 		}
-		if p.Profile == "" {
+		switch {
+		case rf.Driver == DriverNative && p.Profile != "":
+			c.add("%s: profile is refused on a native run: its phases read the one version of the render's -profiles", where)
+		case rf.Driver == DriverNative:
+			p.Profile = measuredVersion
+		case p.Profile == "":
 			c.add("%s: profile is required", where)
 		}
 		ramp, err := time.ParseDuration(cmp.Or(p.Ramp, "0s"))
@@ -1101,9 +1172,17 @@ func (c *runCheck) phases(rf *RunFile, idx programIndex) []EffectivePhase {
 		// with dispatch: off offers no question-map load; every other multiplier is the profile's.
 		multipliers := maps.Clone(p.Axes)
 		zeroQuestionMap := false
-		if m, ok := multipliers[questionMapAxis]; ok && m == 0 {
+		if m, ok := multipliers[questionMapAxis]; ok && m == 0 && rf.Driver != DriverNative {
 			zeroQuestionMap = true
 			delete(multipliers, questionMapAxis)
+		}
+		if rf.Driver == DriverNative {
+			for _, axis := range slices.Sorted(maps.Keys(multipliers)) {
+				if reason, ok := nativeNotOffered[axis]; ok {
+					c.add("%s: axes.%s is refused on a native run, which does not offer it: %s", where, axis, reason)
+					delete(multipliers, axis)
+				}
+			}
 		}
 		if p.Profile != "" {
 			for _, scale := range scales {
@@ -1147,8 +1226,15 @@ func (c *runCheck) event(rf *RunFile, idx programIndex, kinds map[string]string,
 		c.add("%s: at %q is not a time inside the phase's %s", where, e.At, length)
 	}
 	params := e.Params
-	switch e.Event {
-	case "kill_delivering_replica", "rolling_restart":
+	if rf.Driver == DriverNative && !slices.Contains(nativeEvents, e.Event) {
+		c.add("%s: event %s is refused on a native run, whose events are %s", where, e.Event, strings.Join(nativeEvents, ", "))
+	}
+	switch {
+	case e.Event == "kill_delivering_replica" && rf.Driver == DriverNative:
+		if _, named := params["machine_id"]; named {
+			c.add("%s: machine_id is refused on a native run: the kill takes the fanoutproto replica that owns the partitions of the recipients of the messages in flight", where)
+		}
+	case e.Event == "kill_delivering_replica", e.Event == "rolling_restart":
 		machine := eventString(params, "machine_id")
 		l := idx.listeners[machine]
 		if l == nil {
@@ -1159,7 +1245,7 @@ func (c *runCheck) event(rf *RunFile, idx programIndex, kinds map[string]string,
 		if e.Event == "rolling_restart" && (len(l.Generations) < 2 || !slices.ContainsFunc(l.Generations[1:], func(g RunGeneration) bool { return g.InstanceID == next })) {
 			c.add("%s: new_instance_id %q is not a later generation of machine %s", where, next, machine)
 		}
-	case "kill_nats_server":
+	case e.Event == "kill_nats_server":
 		server := eventString(params, "server")
 		switch {
 		case !slices.Contains(jobServers, server):
@@ -1170,7 +1256,7 @@ func (c *runCheck) event(rf *RunFile, idx programIndex, kinds map[string]string,
 		if durationKnob(params["down_for"]) != nil {
 			c.add("%s: down_for %v is not a positive duration", where, params["down_for"])
 		}
-	case "nojs_requests":
+	case e.Event == "nojs_requests":
 		if rf.Audit == nil || !rf.Audit.NoJS {
 			c.add("%s: nojs_requests needs audit.nojs: true", where)
 		}
@@ -1187,6 +1273,9 @@ func (c *runCheck) event(rf *RunFile, idx programIndex, kinds map[string]string,
 func (c *runCheck) fault(rf *RunFile, kinds map[string]string, phase, where string, f *PhaseFault) *ScheduledEvent {
 	if kinds[f.Fault] != "fault" {
 		c.add("%s: fault %q has no maker", where, f.Fault)
+	}
+	if rf.Driver == DriverNative && !slices.Contains(nativeFaults, f.Fault) {
+		c.add("%s: fault %s is refused on a native run, whose faults are %s", where, f.Fault, strings.Join(nativeFaults, ", "))
 	}
 	if f.Fault == "count_at_send" && !slices.ContainsFunc(rf.Builds, func(b RunBuild) bool {
 		return b.Program == programListener && slices.Contains(b.Tags, faultBuildTag)

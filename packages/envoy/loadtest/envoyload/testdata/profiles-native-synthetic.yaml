@@ -1,0 +1,67 @@
+# Synthetic values for tests alone: no run file reads this file, and no value here was measured.
+schema: 1
+rules:
+  ten_times:
+    multiplier: 10
+    keep: [recipients_per_message_by_kind, topics_per_session, recipients_per_message_by_family, contexts_per_session]
+  stress:
+    fanout:
+      axis: recipients_per_message_by_family
+      multiplier: 2
+    topics:
+      axis: topics_per_session
+      multiplier: 5
+versions:
+  - name: synthetic-native
+    provisional: false
+    built_from: "synthetic test values"
+    axes:
+      live_sessions: {value: 300, source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      session_starts_and_ends_per_min: {value: 2, source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      stored_per_s_by_family:
+        value: {github: 1.0, team: 0.8, agent: 0.5, dispatch: 0.4, envoy_kept: 0.2, other: 0.3}
+        source: "synthetic"
+        capture: "testdata/profiles-native-synthetic.yaml"
+      recipients_per_message_by_kind:
+        value:
+          session: [{recipients: 0, share: 0.8}, {recipients: 2, share: 0.2}]
+          role: [{recipients: 0, share: 0.9}, {recipients: 1, share: 0.1}]
+          service_durable: [{recipients: 0, share: 0.9}, {recipients: 1, share: 0.1}]
+        source: "synthetic"
+        capture: "testdata/profiles-native-synthetic.yaml"
+      registrations_per_s: {value: 2, source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      topics_per_session:
+        value: [{topics: 1, share: 0.5}, {topics: 3, share: 0.5}]
+        source: "synthetic"
+        capture: "testdata/profiles-native-synthetic.yaml"
+      roles_held: {value: 20, source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      role_sends_per_s: {value: 0.1, source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      webhook_deliveries_per_s:
+        value:
+          github: {push: 0.5}
+        source: "synthetic"
+        capture: "testdata/profiles-native-synthetic.yaml"
+      burst: {value: 400, source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      question_map_per_s: {value: 1, source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      recipients_per_message_by_family:
+        value:
+          github: [{recipients: 1, share: 0.5}, {recipients: 4, share: 0.5}]
+          team: [{recipients: 2, share: 0.6}, {recipients: 10, share: 0.4}]
+          agent: [{recipients: 1, share: 0.7}, {recipients: 2, share: 0.3}]
+          dispatch: [{recipients: 0, share: 0.5}, {recipients: 3, share: 0.5}]
+          envoy_kept: [{recipients: 1, share: 1.0}]
+          other: [{recipients: 0, share: 1.0}]
+        source: "synthetic"
+        capture: "testdata/profiles-native-synthetic.yaml"
+      absent_contexts: {value: 40, source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      contexts_per_session:
+        value: [{contexts: 1, share: 0.6}, {contexts: 2, share: 0.3}, {contexts: 3, share: 0.1}]
+        source: "synthetic"
+        capture: "testdata/profiles-native-synthetic.yaml"
+    native_inputs:
+      context_cap: {value: "4", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      replicas: {value: "3", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      mailboxes_soft_limit: {value: "1073741824", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      notifications_soft_limit: {value: "1073741824", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      reading_age: {value: "2s", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      writer_bytes: {value: "8388608", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}

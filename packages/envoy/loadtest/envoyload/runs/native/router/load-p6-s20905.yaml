@@ -1,0 +1,24 @@
+checks: [fanout-v-bench-run]
+driver: native
+executor: load
+seed: 20905
+native:
+  layout: router
+  partitions: 6
+builds:
+  - program: fanoutproto
+    commit: head
+  - program: nats-server
+programs:
+  - program: fanoutproto
+phases:
+  - name: one-times
+    scale: "1"
+    ramp: 2m
+    duration: 15m
+  - name: ten-times
+    scale: "10"
+    ramp: 2m
+    duration: 15m
+settle:
+  bound: 2m

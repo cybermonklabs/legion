@@ -4,43 +4,28 @@ package testnats
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
 )
 
-// The two accounts of a catch-up cluster (StartCatchupCluster), as the native path lays a hub out:
-// a session reaches the store account only through what that account exports, so a reply a
-// session aims at a store's subject lands in the session account, where no store is.
+// The two accounts of a catch-up cluster (StartCatchupCluster), as the native path lays a hub out
+// (nativeaccounts.Accounts).
 const (
 	// CatchupStoreAccount has JetStream and holds every store and every trusted user: the catch-up
 	// service's answering and storage users, each daemon, the operator and the test writer.
-	CatchupStoreAccount = "STORE"
+	CatchupStoreAccount = nativeaccounts.StoreAccount
 	// CatchupSessionAccount has JetStream disabled and holds every session user.
-	CatchupSessionAccount = "SESSION"
+	CatchupSessionAccount = nativeaccounts.SessionAccount
 )
 
-// The reply families of the store account's users.
-const (
-	// catchupImportReplies is where nats-server sends the answer to a request that crossed a service
-	// import: it gives the request a reply subject under the importing account's reply prefix, _R_.,
-	// in the exporting account, so the answering user answers an imported request there.
-	catchupImportReplies = "_R_.>"
-	// envoyInboxes holds each direct store-account caller's own reply prefix,
-	// _INBOX_envoy.<kind>.<identity> (native.DaemonReplyPrefix for a daemon), where the answering
-	// user answers a direct request.
-	envoyInboxes = "_INBOX_envoy.>"
-	// jetStreamInboxes is nats.go's own inbox family, where JetStream answers a store-account
-	// client that sets no inbox prefix of its own.
-	jetStreamInboxes = "_INBOX.>"
-)
+// catchupImportReplies is where nats-server sends the answer to a request that crossed a service
+// import (nativeaccounts.ImportReplies).
+const catchupImportReplies = nativeaccounts.ImportReplies
 
 // CatchupClusterConfig is what a catch-up cluster holds beyond its fixed users.
 type CatchupClusterConfig struct {
@@ -229,98 +214,31 @@ func (c *CatchupCluster) Connect(t testing.TB, member int, user CatchupUser, opt
 	return conn
 }
 
-// authorization is the accounts block, and the no_auth_user, every member of c takes
-// (StartCatchupCluster).
+// authorization is the accounts block of nativeaccounts.Accounts for c's users, and the
+// no_auth_user, every member of c takes (StartCatchupCluster).
 func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig) string {
 	t.Helper()
-	live := native.SessionLivePrefix + ">"
-	var exports, imports, sessionRequests []string
-	for _, export := range listenerwire.CatchupSessionExports {
-		if export.ResponseThresholdSetting != listenerwire.CatchupResponseThresholdSetting {
-			t.Fatalf("the session export %s takes its response threshold from %s, which a catch-up cluster is not given", export.Subject, export.ResponseThresholdSetting)
-		}
-		under, ok := strings.CutSuffix(export.Subject, ">")
-		if !ok {
-			t.Fatalf("the session export %s does not end in >, so it names no subjects under a session id", export.Subject)
-		}
-		exports = append(exports, fmt.Sprintf("{ service: %q, response_threshold: %q }", export.Subject, config.ResponseThreshold.String()))
-		imports = append(imports, fmt.Sprintf("{ service: { account: %q, subject: %q }, to: %q }", CatchupStoreAccount, export.Subject, export.Subject))
-		sessionRequests = append(sessionRequests, under)
-	}
-	exports = append(exports, fmt.Sprintf("{ stream: %q }", live))
-	imports = append(imports, fmt.Sprintf("{ stream: { account: %q, subject: %q } }", CatchupStoreAccount, live))
-
 	_, ready := User(t)
-	store := []string{
-		userEntry(c.Answerer.Public,
-			[]string{catchupImportReplies, envoyInboxes},
-			[]string{native.CatchupPrefix + ">", "$SRV.>"}),
-		userEntry(c.Storage.Public,
-			[]string{
-				live,
-				topology.CatchupRequestsSubjects,
-				// The acknowledgements of the queue's durable, in nats-server's subject form
-				// $JS.ACK.<stream>.<consumer>.… and in the form its ack format v2 feature flag turns
-				// on (FeatureFlagJsAckFormatV2, server/consumer.go in v2.15.1), which puts the domain
-				// and the account's hash first.
-				"$JS.ACK." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".>",
-				"$JS.ACK.*.*." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".>",
-				native.ContextPrefix + ">",
-				native.DeadLetterPrefix + ">",
-				// The dead-letter notice goes to the sender's direct subject,
-				// notifications.agent.<project>.<sender sid>.
-				contracts.AgentSubject("*", "*"),
-				"$JS.API.>",
-				"$KV.>",
-			},
-			[]string{jetStreamInboxes, "notifications.>"}),
-		fmt.Sprintf("{ nkey: %q }", c.Operator.Public),
-		userEntry(c.Writer.Public,
-			[]string{"notifications.>", topology.CatchupRequestsSubjects, "$KV.>", "$JS.API.>"},
-			[]string{jetStreamInboxes}),
-		userEntry(ready, []string{"$JS.API.INFO"}, []string{jetStreamInboxes}),
+	layout := nativeaccounts.Layout{
+		ResponseThreshold: config.ResponseThreshold,
+		Answerer:          c.Answerer.Public,
+		Storage:           c.Storage.Public,
+		Operator:          c.Operator.Public,
+		Writer:            c.Writer.Public,
+		Ready:             ready,
 	}
 	for _, token := range config.DaemonTokens {
-		read, err := native.DaemonReadSubject(token)
-		if err != nil {
-			t.Fatalf("a catch-up cluster's daemon: %v", err)
-		}
-		daemon := c.daemons[token]
-		store = append(store, userEntry(daemon.Public, []string{read}, []string{daemon.InboxPrefix + ".>"}))
+		layout.Daemons = append(layout.Daemons, nativeaccounts.Daemon{Token: token, NKey: c.daemons[token].Public})
 	}
 	for _, user := range config.StoreUsers {
-		store = append(store, userEntry(user.User.Public, user.Publish, user.Subscribe))
+		layout.StoreUsers = append(layout.StoreUsers, nativeaccounts.User{NKey: user.User.Public, Publish: user.Publish, Subscribe: user.Subscribe})
 	}
-	var sessions []string
 	for _, sid := range config.SessionIDs {
-		publish := make([]string, len(sessionRequests))
-		for i, under := range sessionRequests {
-			publish[i] = under + sid + ".>"
-		}
-		sessions = append(sessions, userEntry(c.sessions[sid].Public, publish,
-			[]string{native.SessionLivePrefix + sid + ".>", native.SessionInboxPrefix + sid + ".>"}))
+		layout.Sessions = append(layout.Sessions, nativeaccounts.Session{ID: sid, NKey: c.sessions[sid].Public})
 	}
-	return fmt.Sprintf(`accounts {
-  %q {
-    jetstream: enabled
-    users = [
-      %s
-    ]
-    exports: [
-      %s
-    ]
-  }
-  %q {
-    jetstream: disabled
-    users = [
-      %s
-    ]
-    imports: [
-      %s
-    ]
-  }
-}
-no_auth_user: %q
-`, CatchupStoreAccount, strings.Join(store, "\n      "), strings.Join(exports, "\n      "),
-		CatchupSessionAccount, strings.Join(sessions, "\n      "), strings.Join(imports, "\n      "), ready)
+	accounts, err := nativeaccounts.Accounts(layout)
+	if err != nil {
+		t.Fatalf("a catch-up cluster's accounts: %v", err)
+	}
+	return accounts + fmt.Sprintf("no_auth_user: %q\n", ready)
 }

@@ -18,8 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -37,12 +37,6 @@ type Options struct {
 	// soft limit sets small; 0 for none, as the fixed settings declare none.
 	NotificationsMaxBytes, MailboxesMaxBytes int64
 }
-
-// privateWakeLane is the private wake lane of every project,
-// private.<project>.notifications.legion.<token>.wake (listenerwire.ProjectWakeSubject), which the
-// provisioning table's row of ENVOY_NOTIFICATIONS captures and fan-out publishes a private
-// project's wake on.
-var privateWakeLane = "private.*." + contracts.LegionWakeSubject("*")
 
 // declared are the stores Stores makes, in the order it makes them, with options applied:
 //
@@ -70,7 +64,7 @@ func declared(options Options) []topology.Store {
 				native.AuthorityPassSubject,
 				native.DeadLetterPrefix+">",
 				native.AgentInputCutSubject,
-				privateWakeLane,
+				nativeaccounts.PrivateWakeLane,
 			),
 			Retention:  natsgo.LimitsPolicy,
 			MaxAge:     age,
@@ -133,12 +127,10 @@ func Stores(t testing.TB, conn *natsgo.Conn, options Options) []topology.Store {
 // the test writer, fan-out's storage user and a role-service stand-in.
 type Rig struct {
 	*testnats.CatchupCluster
-	// Fanout is fan-out's storage user, held to exactly the grant fanoutGrant gives it, whose
-	// connections take fanoutInboxPrefix.
+	// Fanout is fan-out's storage user, held to exactly the grant nativeaccounts.FanoutGrant gives
+	// it, whose connections take nativeaccounts.FanoutInboxPrefix.
 	Fanout testnats.CatchupUser
-	// RoleService stands in for the role service: it publishes role mailbox copies and sender
-	// notices, the role service's writes fan-out reads or must leave alone, and asks JetStream's
-	// API, and takes its answers on nats.go's own inbox.
+	// RoleService stands in for the role service, held to nativeaccounts.RoleServiceGrant.
 	RoleService testnats.CatchupUser
 }
 
@@ -153,19 +145,6 @@ type RigConfig struct {
 	DaemonTokens, SessionIDs []string
 }
 
-// fanoutInboxPrefix is the inbox prefix of fan-out's storage connections (router.InboxPrefix):
-// every answer to one, JetStream's and a route request's, comes under it, the one reply family its
-// grant lets it take.
-const fanoutInboxPrefix = router.InboxPrefix
-
-// fanoutRoutes are the router arm's route requests (router.RouteFamily), which a router publishes
-// and a partition owner subscribes to, and a new owner's tail request, which an owner publishes
-// and the router subscribes to, all as the storage user.
-const fanoutRoutes = router.RouteFamily
-
-// jetStreamAPI is the prefix of every subject of JetStream's API.
-const jetStreamAPI = "$JS.API."
-
 // StartRig starts a rig of config, whose catch-up exports take the response threshold catch-up
 // deploys with (listenerwire.CatchupResponseThresholdDefaultMs), and returns once it is ready.
 func StartRig(t testing.TB, config RigConfig) *Rig {
@@ -173,21 +152,18 @@ func StartRig(t testing.TB, config RigConfig) *Rig {
 	fanoutSeed, fanoutPublic := testnats.User(t)
 	roleSeed, rolePublic := testnats.User(t)
 	rig := &Rig{
-		Fanout:      testnats.CatchupUser{Seed: fanoutSeed, Public: fanoutPublic, InboxPrefix: fanoutInboxPrefix},
+		Fanout:      testnats.CatchupUser{Seed: fanoutSeed, Public: fanoutPublic, InboxPrefix: nativeaccounts.FanoutInboxPrefix},
 		RoleService: testnats.CatchupUser{Seed: roleSeed, Public: rolePublic},
 	}
-	publish, subscribe := fanoutGrant(config.Durables)
+	publish, subscribe := nativeaccounts.FanoutGrant(config.Durables)
+	rolePublish, roleSubscribe := nativeaccounts.RoleServiceGrant()
 	rig.CatchupCluster = testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold: listenerwire.CatchupResponseThresholdDefaultMs * time.Millisecond,
 		DaemonTokens:      config.DaemonTokens,
 		SessionIDs:        config.SessionIDs,
 		StoreUsers: []testnats.StoreUser{
 			{User: rig.Fanout, Publish: publish, Subscribe: subscribe},
-			{
-				User:      rig.RoleService,
-				Publish:   []string{native.RoleMailboxPrefix + ">", bus.KeptTopicPrefix + "session.>", jetStreamAPI + ">"},
-				Subscribe: []string{"_INBOX.>"},
-			},
+			{User: rig.RoleService, Publish: rolePublish, Subscribe: roleSubscribe},
 		},
 	})
 	return rig
@@ -205,94 +181,4 @@ func (r *Rig) ConnectFanout(t testing.TB, member int, opts ...natsgo.Option) (*n
 	}
 	t.Cleanup(conn.Close)
 	return conn, proxy
-}
-
-// fanoutGrant is fan-out's storage user's grant, the permissions a deployment gives fan-out's
-// store-account identity, each the least its writes and reads need, with the durables of
-// ENVOY_NOTIFICATIONS it reads through by their canonical names. It publishes:
-//
-//   - session copies and markers, and mailbox fences, into ENVOY_MAILBOXES, and copy fences,
-//     retirement requests, authority changes and pass records into ENVOY_NOTIFICATIONS;
-//   - the stored-message reads of envoy_context_records' stream at its leader, by which the
-//     head-record adapter reads a context's authority parts and topic texts;
-//   - its readiness report on the shared wake lane (bus.LegionWakeTopic), and a project's wake on
-//     its public lane, notifications.legion.<token>.wake, and its private one, privateWakeLane;
-//   - deletes of single messages of both streams, by sequence, for the fence versions it replaces,
-//     and their information and the stored-message reads a stream's leader answers;
-//   - the information and next-message requests of each of its durables, and their
-//     acknowledgements, in both of nats-server's acknowledgement subject forms;
-//   - the ordered consumers it reads envoy_presence and envoy_session_positions through;
-//   - envoy_fanout's writes (compare-and-set puts and atomic batches), direct gets, information and
-//     the stored-message reads its leader answers, the liveness bucket's writes, direct gets and
-//     information, and the direct gets and information of envoy_private_projects;
-//   - the router arm's route requests and their answers, under fanoutInboxPrefix.
-//
-// It subscribes to its own inbox prefix and to the route requests.
-func fanoutGrant(durables []string) (publish, subscribe []string) {
-	notifications, mailboxes := bus.Stream, native.MailboxStream
-	state := "KV_" + topology.FanoutStateBucket
-	liveness := "KV_" + topology.FanoutLivenessBucket
-	privateProjects := "KV_" + bus.PrivateProjectsBucket
-	publish = []string{
-		native.SessionMailboxPrefix + ">",
-		native.MailboxFencePrefix + ">",
-		native.CopyFencePrefix + ">",
-		native.RetirePrefix + ">",
-		native.AuthorityRecordPrefix + ">",
-		native.AuthorityPassSubject,
-		bus.LegionWakeTopic,
-		contracts.LegionWakeSubject("*"),
-		privateWakeLane,
-		jetStreamAPI + "STREAM.MSG.DELETE." + mailboxes,
-		jetStreamAPI + "STREAM.MSG.DELETE." + notifications,
-		jetStreamAPI + "STREAM.INFO." + notifications,
-		jetStreamAPI + "STREAM.INFO." + mailboxes,
-		jetStreamAPI + "STREAM.MSG.GET." + notifications,
-		jetStreamAPI + "STREAM.MSG.GET." + mailboxes,
-		jetStreamAPI + "STREAM.MSG.GET.KV_" + native.ContextRecordsBucket,
-	}
-	for _, durable := range durables {
-		publish = append(publish,
-			jetStreamAPI+"CONSUMER.INFO."+notifications+"."+durable,
-			jetStreamAPI+"CONSUMER.MSG.NEXT."+notifications+"."+durable,
-			// nats-server's acknowledgement subject, $JS.ACK.<stream>.<consumer>.…, and the form its
-			// ack format v2 feature flag turns on, which puts the domain and the account's hash first.
-			"$JS.ACK."+notifications+"."+durable+".>",
-			"$JS.ACK.*.*."+notifications+"."+durable+".>",
-		)
-	}
-	for _, bucket := range []string{"KV_" + native.PresenceBucket, "KV_" + native.PositionsBucket} {
-		publish = append(publish, orderedReads(bucket)...)
-	}
-	publish = append(publish,
-		"$KV."+topology.FanoutStateBucket+".>",
-		jetStreamAPI+"DIRECT.GET."+state,
-		jetStreamAPI+"DIRECT.GET."+state+".>",
-		jetStreamAPI+"STREAM.INFO."+state,
-		jetStreamAPI+"STREAM.MSG.GET."+state,
-		"$KV."+topology.FanoutLivenessBucket+".>",
-		jetStreamAPI+"DIRECT.GET."+liveness,
-		jetStreamAPI+"DIRECT.GET."+liveness+".>",
-		jetStreamAPI+"STREAM.INFO."+liveness,
-		jetStreamAPI+"DIRECT.GET."+privateProjects,
-		jetStreamAPI+"DIRECT.GET."+privateProjects+".>",
-		jetStreamAPI+"STREAM.INFO."+privateProjects,
-		fanoutRoutes,
-		fanoutInboxPrefix+".>",
-	)
-	return publish, []string{fanoutInboxPrefix + ".>", fanoutRoutes}
-}
-
-// orderedReads are the publishes an ordered consumer of stream sends: the stream's information,
-// the consumer's create, and its delete when it starts over, its pulls, and the answers to the
-// server's flow control of a pushed one.
-func orderedReads(stream string) []string {
-	return []string{
-		jetStreamAPI + "STREAM.INFO." + stream,
-		jetStreamAPI + "CONSUMER.CREATE." + stream,
-		jetStreamAPI + "CONSUMER.CREATE." + stream + ".>",
-		jetStreamAPI + "CONSUMER.DELETE." + stream + ".>",
-		jetStreamAPI + "CONSUMER.MSG.NEXT." + stream + ".>",
-		"$JS.FC." + stream + ".>",
-	}
 }
