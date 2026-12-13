@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Version 6.8 alone cannot identify the corrected recorder.
-# next-event.patch contains only the upstream C fix, so the parser sees no unrelated output changes.
 set -euo pipefail
 
 mode=install
@@ -41,11 +40,8 @@ sha256() {
 verify_sha256() {
   [[ -n $2 && $(sha256 "$1") == "$2" ]] || fail "SHA-256 verification failed for $1; expected $2"
 }
-next_event_patch="$script_dir/next-event.patch"
-verify_sha256 "$next_event_patch" "$(field next_event_patch_sha256)"
 
 input_files=(source.json install.sh)
-input_files+=(next-event.patch)
 inputs_hash=$(cd -- "$script_dir" && sha256sum -- "${input_files[@]}" | sha256sum)
 inputs_hash=${inputs_hash%% *}
 recipe_hash=$(sha256 "$script_dir/install.sh")
@@ -124,7 +120,6 @@ if [[ $reused == false ]]; then
   [[ $(stat -c %s -- "$archive") == "$archive_size" ]] || fail "$archive_url is not $archive_size bytes"
   verify_sha256 "$archive" "$archive_sha256"
   tar -xJf "$archive" -C "$work/source" >&2
-  patch --directory="$source_dir" -p1 --batch --forward --fuzz=0 <"$next_event_patch" >&2
   (
     cd -- "$source_dir"
     # The compiler whose version the identity records.
