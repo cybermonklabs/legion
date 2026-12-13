@@ -47,11 +47,13 @@ const ASK_KINDS: Partial<Record<PressKind, true>> = {
   approval: true,
   decision: true,
 };
-/** The kinds the frozen base's parity records hold. A question in a retired document is a
- *  correction of the base's failed-socket fallback, which its own browser rows judge
- *  (`inbox-document-place.e2e.ts`), so the base holds no record of it to compare with. */
+/** The kinds the frozen base's seed has, and so the kinds its parity records hold. The base's seed
+ *  predates the Reply row of an answered decision and the question in a retired document; their
+ *  own browser rows judge them (`inbox-document-place.e2e.ts`). */
+const LATER_KINDS: readonly PressKind[] = ["decision-reply", "retired-decision"];
 export const PARITY_KINDS = PRESS_KINDS.filter(
-  (kind): kind is Exclude<PressKind, "retired-decision"> => kind !== "retired-decision"
+  (kind): kind is Exclude<PressKind, "decision-reply" | "retired-decision"> =>
+    !LATER_KINDS.includes(kind)
 );
 export type ParityKind = (typeof PARITY_KINDS)[number];
 export function parityText(kind: PressKind, name: string): string {
