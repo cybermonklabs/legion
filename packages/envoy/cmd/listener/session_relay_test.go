@@ -336,6 +336,20 @@ func (s *sessionStandIn) receive(t *testing.T, n int) []relayedFrame {
 	return frames
 }
 
+// receivePastOneAckRaceCopy allows one replay of replayed before want: a probe's done only
+// publishes its ACK, so the restart's consumer read may beat the server's ACK-processing goroutine.
+func receivePastOneAckRaceCopy(t *testing.T, standIn *sessionStandIn, replayed, want contracts.Envelope) []relayedFrame {
+	t.Helper()
+	frames := standIn.collect(t, 1, time.Minute)
+	if frames[0].item.EventID != replayed.EventID {
+		requireFrames(t, frames, want)
+		return frames
+	}
+	frames = append(frames, standIn.collect(t, 1, time.Minute)...)
+	requireFrames(t, frames, replayed, want)
+	return frames
+}
+
 // noneBefore proves the session receives no further frame before marker, and returns the
 // marker's frame. The test stores marker on a subject the consumer captures, after the last
 // message whose frame the session must not receive. The relay sends frames in stream order
@@ -972,14 +986,8 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 	requireRelayStillPaused(t, fake, deadline, standIn)
 	standIn.silent.Store(false)
 	fake.Set(deadline)
-	probe := standIn.receive(t, 1)[0]
-	requireFrames(t, []relayedFrame{probe}, e1)
-	next := standIn.receive(t, 1)[0]
-	// received can wake the rewind before done advances the old consumer's floor.
-	if next.item.EventID == e1.EventID {
-		next = standIn.receive(t, 1)[0]
-	}
-	requireFrames(t, []relayedFrame{probe, next}, e1, e2)
+	requireFrames(t, standIn.receive(t, 1), e1)
+	receivePastOneAckRaceCopy(t, standIn, e1, e2)
 	rig.noneThroughMarker(t, standIn, sessionID)
 	requireOnePause(t, rig, sessionID)
 	for _, resume := range []string{relayReplyReceived, relayReplyDone, "registration"} {
@@ -1084,8 +1092,16 @@ func testPausedRelayProbeRewinds(t *testing.T, resume string) {
 		requireSameConsumer(t, "a same-epoch registration's probe", before, readConsumer())
 		answer = relayReplyReceived
 	}
+	var held *relayFrame
+	withHeldRelayFrame(t, rig, probe, func(frame *relayFrame) { held = frame })
 	standIn.reply(probe, answer)
+	if resume == "registration" {
+		awaitProbeReply(t, rig, held, relayReplyReceived)
+		expireReceiptWait(t, fake)
+	}
 	frames := standIn.receive(t, 3)
+	// A done's plain ACK can still lose to the restart's consumer read. With no done,
+	// the duplicate is required.
 	if answer != relayReplyDone || frames[0].item.EventID == first.EventID {
 		frames = append(frames, standIn.receive(t, 1)...)
 		requireFrames(t, frames, first, barrier, hidden, later)
@@ -1100,7 +1116,8 @@ func testPausedRelayProbeRewinds(t *testing.T, resume string) {
 		standIn.reply(frame, relayReplyDone)
 	}
 	awaitAcked(t, rig.consumers, sessionID, frames[len(frames)-1].seq)
-	requireOnePause(t, rig, sessionID)
+	marker := rig.noneThroughMarker(t, standIn, sessionID)
+	standIn.reply(marker, relayReplyDone)
 }
 
 func testPausedRelayProbeRevalidates(t *testing.T, change string) {
@@ -1300,13 +1317,8 @@ func TestSessionConsumerUnreachableSessionResumesAtOnceWhenItRegisters(t *testin
 	requireRelayStillPaused(t, fake, deadline, standIn)
 	standIn.silent.Store(false)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	probe := standIn.receive(t, 1)[0]
-	next := standIn.receive(t, 1)[0]
-	// received can wake the rewind before done advances the old consumer's floor.
-	if next.item.EventID == e1.EventID {
-		next = standIn.receive(t, 1)[0]
-	}
-	requireFrames(t, []relayedFrame{probe, next}, e1, e2)
+	requireFrames(t, standIn.receive(t, 1), e1)
+	receivePastOneAckRaceCopy(t, standIn, e1, e2)
 	rig.noneThroughMarker(t, standIn, sessionID)
 	requireOnePause(t, rig, sessionID)
 }

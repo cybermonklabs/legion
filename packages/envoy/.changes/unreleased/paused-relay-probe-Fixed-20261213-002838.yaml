@@ -16,6 +16,15 @@ body: |-
   for the restart it logs `session relay ends its pause probe and restarts at the ack floor` at
   INFO, with the cause in its `cause` field: `reply`, `definite_mismatch`, `filter_changed`,
   `wake_filter_changed`, `edge_withheld`, `role_taken_over` or `send_failed`.
+
+  After a session answers a resent probe `received` or `progress`, the relay keeps the probe's
+  token until `done`, `nak`, or that probe's existing receipt deadline. A prompt `done` is fenced
+  and its ACK published before the restart reads the consumer, rather than discarded by a restart
+  begun on `received`. ACK application remains asynchronous, so the restart's read can still beat
+  the server's ACK-processing goroutine and send one ordered replay before later messages.
+  A `nak` retains its delay; a receipt with no terminal reply restarts at the deadline and can
+  legitimately send the unacknowledged frame again. Replies to the retired probe token after that
+  restart begins remain stale.
 time: 2026-12-13T00:28:38Z
 custom:
   Issue: paused-relay-probe

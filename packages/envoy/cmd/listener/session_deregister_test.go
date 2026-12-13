@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -156,8 +157,8 @@ func TestDeregistrationOfAnotherInstanceKeepsTheSessionConsumer(t *testing.T) {
 // must then find no consumer, instead of creating one at the old start.
 //
 // The silent session's pause resends its oldest frame as a probe and keeps the consumer
-// (probeNATS). The session's reply to that probe takes the full restart, and that restart's
-// create is the one that fails.
+// (probeNATS). The session answers received but not done, leaving the message unacknowledged.
+// Its receipt deadline takes the full restart, and that restart's create is the one that fails.
 //
 // No heartbeat runs during the DELETE here, and that is what the row rests on: a registration
 // behind the delete writes the entry again and creates the consumer again by design, since the
@@ -180,18 +181,39 @@ func TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry(t *testing.T) 
 	fake.AwaitArmedAt(t, "the unresponsive relay's pause backoff", pause)
 	failed := failCreates(t, rig, sessionID, 1)
 	fake.Set(pause)
-	probe := standIn.receive(t, 1)
+	probe := standIn.collect(t, 1, time.Minute)
 	requireFrames(t, probe, stored)
+	var held *relayFrame
+	withHeldRelayFrame(t, rig, probe[0], func(frame *relayFrame) { held = frame })
 	standIn.reply(probe[0], relayReplyReceived)
-	awaitCreateFailure(t, failed)
-	fake.AwaitArmedAt(t, "the relay's retry after its failed create", pause.Add(relayRetryFirst))
+	awaitProbeReply(t, rig, held, relayReplyReceived)
+	receipt := pause.Add(relayReceiptWait)
+	awaitArmedPromptly(t, fake, "the received-only probe's receipt deadline", receipt)
+	fake.Set(receipt)
+	testwait.Eventually(t, "the deadline-driven restart to reach its failed create", func() bool {
+		select {
+		case <-failed:
+			return true
+		default:
+			return false
+		}
+	})
+	awaitArmedPromptly(t, fake, "the relay's retry after its failed create", receipt.Add(relayRetryFirst))
 
 	rig.deregisterWithoutWaiting(t, sessionID, "")
-	ctx := testwait.Context(t)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
+	defer cancel()
 	if !rig.deps.consumers.deletes.wait(ctx) {
 		t.Fatal("the consumer delete did not finish")
 	}
-	testwait.Receive(t, "the deregistered session's relay to end", run.done)
+	testwait.Eventually(t, "the deregistered session's relay to end", func() bool {
+		select {
+		case <-run.done:
+			return true
+		default:
+			return false
+		}
+	})
 
 	// Model a retry that already passed its ownership check by calling its restart step.
 	// This reads the same pending start the failed create left on the delivery connection.

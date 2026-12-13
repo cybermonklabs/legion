@@ -70,6 +70,37 @@ func expireReceiptWait(t *testing.T, fake *clocktest.Fake) {
 	fake.Set(receipt)
 }
 
+// awaitProbeReply waits, within Eventually's minute, for the relay to record reply as the last
+// answer to held, a frame it retains as its probe. A reply to a token the relay already retired
+// is never recorded, so that defect fails the row within the minute, not at the binary's deadline.
+func awaitProbeReply(t *testing.T, rig *relayRig, held *relayFrame, reply string) {
+	t.Helper()
+	testwait.Eventually(t, "the relay to record "+reply+" for its retained probe", func() bool {
+		rig.relays.framesMu.Lock()
+		defer rig.relays.framesMu.Unlock()
+		return held.probeReply == reply
+	})
+}
+
+// requireProbeKept fails the test unless the relay still retains held as its probe: no restart
+// has retired its token.
+func requireProbeKept(t *testing.T, rig *relayRig, held *relayFrame) {
+	t.Helper()
+	rig.relays.framesMu.Lock()
+	kept := held.run.probe == held
+	rig.relays.framesMu.Unlock()
+	if !kept {
+		t.Fatal("received retired the probe before its terminal reply or receipt deadline")
+	}
+}
+
+// awaitArmedPromptly is the fake's AwaitArmedAt within Eventually's minute, for a timer a defect of
+// the probe's terminal wait would never arm.
+func awaitArmedPromptly(t *testing.T, fake *clocktest.Fake, what string, at time.Time) {
+	t.Helper()
+	testwait.Eventually(t, what, func() bool { return slices.ContainsFunc(fake.Armed(), at.Equal) })
+}
+
 // sessionConsumer reads sessionID's consumer through the test's own view of the session consumers.
 func (rig *relayRig) sessionConsumer(t *testing.T, sessionID string) *jetstream.ConsumerInfo {
 	t.Helper()
@@ -118,16 +149,9 @@ func TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer(t *testin
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	expireReceiptWait(t, fake)
 
-	probe := returned.receive(t, 1)[0]
-	next := returned.receive(t, 1)[0]
-	// The restart may send e1 once more before e2, on a consumer created again at the ack floor:
-	// the probe's ack is a plain publish the server may not have applied when the restart reads
-	// the consumer, and a received can start the restart before the done lands at all. Either
-	// way e1 still counts as awaiting an ack, so it is delivered again, never after e2.
-	if next.item.EventID == e1.EventID {
-		next = returned.receive(t, 1)[0]
-	}
-	requireFrames(t, []relayedFrame{probe, next}, e1, e2)
+	probe := returned.receive(t, 1)
+	requireFrames(t, probe, e1)
+	receivePastOneAckRaceCopy(t, returned, e1, e2)
 	rig.noneThroughMarker(t, returned, sessionID)
 	requireOnePause(t, rig, sessionID)
 	lines := edgeSessionLogLines(rig.harness.logs.String(), "INFO", relayResumedPrefix, sessionID)
@@ -135,6 +159,91 @@ func TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer(t *testin
 		t.Fatalf("the resume was logged %+v, want one INFO line naming the %s backoff it cut short:\n%s", lines, 2*relayPauseFirst, rig.harness.logs.String())
 	}
 	requireRewinds(t, rig, sessionID, "reply")
+}
+
+// A received reply to a resent probe keeps its token until done, nak or that probe's receipt
+// deadline. A prompt done finishes the probe before the restart; nak keeps its delay; silence after
+// received, or a done after the deadline restart retires the token, leaves e1 to be sent again.
+func TestAReceivedProbeWaitsForATerminalReplyOrItsReceiptDeadline(t *testing.T) {
+	t.Parallel()
+	for _, reply := range []string{"done", "received only", "nak", "late done"} {
+		t.Run(reply, func(t *testing.T) {
+			const sessionID = "ses_probe_terminal"
+			rig, fake := newRelayRigOnFakeClock(t)
+			standIn, e1, e2, backoff := pauseSessionRelay(t, rig, fake, sessionID)
+			fake.Set(backoff)
+			probe := standIn.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{probe}, e1)
+			deadline := fake.Now().Add(relayReceiptWait)
+			fake.AwaitArmedAt(t, "the resent probe's receipt deadline", deadline)
+			before := rig.sessionConsumer(t, sessionID)
+			var held *relayFrame
+			withHeldRelayFrame(t, rig, probe, func(frame *relayFrame) { held = frame })
+
+			standIn.reply(probe, relayReplyReceived)
+			testwait.Eventually(t, "the relay to take the probe's receipt without retiring it", func() bool {
+				requireProbeKept(t, rig, held)
+				rig.relays.framesMu.Lock()
+				defer rig.relays.framesMu.Unlock()
+				return held.probeReply == relayReplyReceived && len(held.run.replied) == 0
+			})
+			fake.Set(deadline.Add(-time.Nanosecond))
+			requireRelayStillPaused(t, fake, deadline, standIn)
+			requireSameConsumer(t, "a probe answered received but not done", before, rig.sessionConsumer(t, sessionID))
+			requireProbeKept(t, rig, held)
+
+			switch reply {
+			case "done":
+				standIn.reply(probe, relayReplyDone)
+				awaitProbeReply(t, rig, held, relayReplyDone)
+				for _, frame := range receivePastOneAckRaceCopy(t, standIn, e1, e2) {
+					standIn.reply(frame, relayReplyDone)
+				}
+			case "nak":
+				standIn.reply(probe, relayReplyNak)
+				awaitProbeReply(t, rig, held, relayReplyNak)
+				until := fake.Now().Add(relayNakDelay)
+				awaitArmedPromptly(t, fake, "the received probe's NAK delay", until)
+				fake.Set(until.Add(-time.Nanosecond))
+				requireRelayStillPaused(t, fake, until, standIn)
+				requireSameConsumer(t, "a received probe waiting out its NAK delay", before, rig.sessionConsumer(t, sessionID))
+				fake.Set(until)
+				frames := standIn.receive(t, 2)
+				requireFrames(t, frames, e1, e2)
+				for _, frame := range frames {
+					standIn.reply(frame, relayReplyDone)
+				}
+			default:
+				standIn.reply(probe, "not-a-reply")
+				fake.Set(deadline)
+				frames := standIn.receive(t, 2)
+				requireFrames(t, frames, e1, e2)
+				if after := rig.sessionConsumer(t, sessionID); after.Name == before.Name && after.Created.Equal(before.Created) {
+					t.Fatal("the receipt deadline did not restart the consumer")
+				}
+				if reply == "late done" {
+					// The old token cannot acknowledge the restarted consumer's unanswered e1.
+					standIn.reply(probe, relayReplyDone)
+					standIn.reply(frames[1], relayReplyDone)
+					testwait.Until(t, "e2 to be acknowledged while e1 stays pending after stale done", func() (uint64, bool) {
+						info := rig.sessionConsumer(t, sessionID)
+						if info.AckFloor.Stream >= probe.seq {
+							t.Fatalf("stale probe done advanced the restarted consumer's floor to %d, past unanswered e1 at %d", info.AckFloor.Stream, probe.seq)
+						}
+						return info.AckFloor.Stream, info.NumAckPending == 1 && info.AckFloor.Stream == before.AckFloor.Stream
+					})
+					standIn.reply(frames[0], relayReplyDone)
+				} else {
+					for _, frame := range frames {
+						standIn.reply(frame, relayReplyDone)
+					}
+				}
+			}
+			standIn.silent.Store(false)
+			marker := rig.noneThroughMarker(t, standIn, sessionID)
+			awaitAcked(t, rig.consumers, sessionID, marker.seq)
+		})
+	}
 }
 
 // A registration earns a paused relay one probe, not one each receipt wait: a session that

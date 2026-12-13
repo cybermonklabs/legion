@@ -80,8 +80,8 @@ const (
 	// relayPauseFirst and relayPauseMax bound the wait before a paused relay probes its oldest
 	// unanswered frame. The wait doubles while the session stays silent and resets after a reply.
 	// A probe neither pulls later messages nor restarts the consumer, and a registration heard
-	// after that frame went out sends it at once rather than after the wait. A reply to the probe
-	// restarts at the ack floor before later delivery.
+	// after that frame went out sends it at once rather than after the wait. After a receipt,
+	// the probe waits for done or nak until its receipt deadline, then restarts at the ack floor.
 	relayPauseFirst = 2 * time.Second
 	relayPauseMax   = 30 * time.Second
 	// relayNakDelay is how long the server waits to deliver a message a session refused (nak)
@@ -1854,16 +1854,24 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	unlock = func() {}
 	wait, endWait := m.clk().WithDeadline(ctx, deadline)
 	defer endWait()
-	select {
-	case <-ctx.Done():
-		return relayEnded
-	case <-run.replied:
-		return rewind(relayRewindReply)
-	case <-wait.Done():
-		if m.probeAnswered(run) {
-			return rewind(relayRewindReply)
+	for {
+		select {
+		case <-ctx.Done():
+			return relayEnded
+		case <-run.replied:
+			m.framesMu.Lock()
+			terminal := frame.probeReply == relayReplyDone || frame.probeReply == relayReplyNak
+			m.framesMu.Unlock()
+			if terminal {
+				return rewind(relayRewindReply)
+			}
+			// Keep the token for done or nak after a receipt, without extending its deadline.
+		case <-wait.Done():
+			if m.probeAnswered(run) {
+				return rewind(relayRewindReply)
+			}
+			return relayPaused
 		}
-		return relayPaused
 	}
 }
 
