@@ -103,6 +103,14 @@ func runBounded(ctx context.Context, q batcher, read func(pgx.BatchResults) erro
 	return err
 }
 
+// leftToClaim reports whether err, a runBounded statement's error while the caller's ctx is live,
+// is the statement's own end at its bound: PostgreSQL's at statementBound or the client's at
+// statementDeadline. Such an end says nothing of the database or of the batch's other rows, so the
+// caller leaves the statement's rows to their claim and goes on; any other error ends the caller.
+func leftToClaim(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && (errors.Is(err, errPassedBound) || errors.Is(err, context.DeadlineExceeded))
+}
+
 // execResult reads the result of a bounded statement that answers no rows (runBounded).
 func execResult(results pgx.BatchResults) error {
 	_, err := results.Exec()

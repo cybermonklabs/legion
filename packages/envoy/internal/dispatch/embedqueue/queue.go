@@ -1197,11 +1197,14 @@ func statementBudget(kind string) int {
 // by its content_hash and insert its new vector into its HNSW indexes again. The renewals keep the
 // claim through a long commit: the run inventory observed a vector commit open for 65.2 s, and a
 // commit after a call that ran to callBound starts with as little as callSlack of claimWindow
-// left. A statement that fails ends the commit with its error, one the server's bound ended
-// (rolled back) and one whose client deadline passed (outcome unknown) alike: the statements
-// before it stay committed and resolved, and the rows from it on keep their claim. The caller
-// writes no retry for them (ProcessBatch returns the error), so a scan takes them again once the
-// claim lapses, and finds a row a late commit wrote no longer pending.
+// left. A statement that ends at its own bound - PostgreSQL's at statementBound (rolled back) or
+// the client's at statementDeadline (outcome unknown) - leaves its row under its claim and the
+// commit goes on with the next row (leftToClaim): a cold index can carry one row past the bound
+// while the rows after it fit, and ending the commit there would leave every later row of the
+// batch, already embedded, to wait out the claim and be embedded again. The caller writes no retry
+// for a left row, so a scan takes it again once the claim lapses, and finds a row a late commit
+// wrote no longer pending. Any other failure ends the commit with its error: the statements before
+// it stay committed and resolved, and the rows from it on keep their claim.
 //
 // An owed issue (pendingRow.owed) has no row at its text to update: its text, hash and vector are
 // written together by writeOwed, after the pending rows, in statements of the same bound.
@@ -1246,6 +1249,9 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 		`, kinds[start:end], ids[start:end], hashes[start:end], literals[start:end], deps.Embedder.Identity())
 		if err != nil {
 			warnRolledBackRows(err, "commit", finite[start:end])
+			if leftToClaim(ctx, err) {
+				continue
+			}
 			return succeeded, permanent, fmt.Errorf("commit embeddings: %w", err)
 		}
 		succeeded += int(tag.RowsAffected())
@@ -1386,11 +1392,12 @@ func rowsWritten(batch []pendingRow, written []string) []pendingRow {
 // and is its own implicit transaction under the server's bound (runBounded); before each it renews
 // renewal's claim once that is due, and after it resolves the rows it wrote, as commitEmbeddings
 // does. A statement after it deletes those rows' owed rows (clearOwed), so an edit that lands while
-// the text was embedded leaves the issue owed. A statement that fails ends the write with its
-// error, and the issue stays owed: once its owed row's claim lapses a later claim builds its text
-// again, or deletes the owed row where a write whose client gave up committed after all, the
-// issue's row holding its text. A write whose clear failed leaves its owed rows, which a later
-// claim deletes the same way.
+// the text was embedded leaves the issue owed. A statement that ends at its own bound leaves its
+// issue owed and the write goes on with the next row, as commitEmbeddings does (leftToClaim); any
+// other failure ends the write with its error, and the issues from it on stay owed. Once an owed
+// row's claim lapses a later claim builds its text again, or deletes the owed row where a write
+// whose client gave up committed after all, the issue's row holding its text. A write whose clear
+// failed leaves its owed rows, which a later claim deletes the same way.
 func writeOwed(ctx context.Context, deps Deps, rows []pendingRow, literals []pgtype.Text, renewal *claimRenewal) (written int, err error) {
 	for start, end := 0, 0; start < len(rows); start = end {
 		end = statementEnd(rows, start)
@@ -1403,6 +1410,9 @@ func writeOwed(ctx context.Context, deps Deps, rows []pendingRow, literals []pgt
 		}, writeOwedStatement, ids, texts, hashes, seen, owedAt, literals[start:end], deps.Embedder.Identity())
 		if err != nil {
 			warnRolledBackRows(err, "owed", batch)
+			if leftToClaim(ctx, err) {
+				continue
+			}
 			return written, fmt.Errorf("write owed issue embeddings: %w", err)
 		}
 		done := rowsWritten(batch, wrote)

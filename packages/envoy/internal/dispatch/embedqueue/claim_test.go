@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -355,8 +354,9 @@ func vectorWrites(t *testing.T, database *store.Store, kind, id string) int {
 
 // A commit statement past the server's bound (statementBound) is ended by PostgreSQL before the
 // client's deadline: it rolls back, its row stays pending under its claim with no retry written to
-// it, and one warning names the path, the row's kind and its id. No pass takes the row while the
-// claim holds, and the first pass after the claim lapses commits it, once.
+// it, and one warning names the path, the row's kind and its id. The rest of the batch commits in
+// the same pass, and the pass reports no error, so the scan goes on. No pass takes the rolled-back
+// row while the claim holds, and the first pass after the claim lapses commits it, once.
 func TestACommitPastTheServerBoundRollsBackAndItsRowIsCommittedOnceItsClaimLapses(t *testing.T) {
 	// Not parallel: it reads the rollback's warning through the default logger (logtest.SetDefault).
 	database := storetest.Open(t)
@@ -364,13 +364,16 @@ func TestACommitPastTheServerBoundRollsBackAndItsRowIsCommittedOnceItsClaimLapse
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	seedIssue(t, database, "BOND", "BOND-1", "An issue whose first commit passes the server bound")
+	seedIssue(t, database, "BOND", "BOND-2", "An issue claimed in the same batch after it")
 	holdFirstVectorWrite(t, database, 6*time.Second)
 	embedder := &fakeEmbedder{}
 	deps := Deps{Store: database, Embedder: embedder}
-	succeeded, _, _, _, err := ProcessBatch(ctx, deps)
-	var timeout *pgconn.PgError
-	if !errors.As(err, &timeout) || timeout.Code != "57014" || succeeded != 0 {
-		t.Fatalf("the held commit = %d committed, %v; want none committed and PostgreSQL's statement timeout (57014)", succeeded, err)
+	succeeded, failed, _, _, err := ProcessBatch(ctx, deps)
+	if err != nil || succeeded != 1 || failed != 1 {
+		t.Fatalf("the pass with BOND-1's commit held = %d committed, %d failed, %v; want BOND-2 committed, BOND-1 left and no error", succeeded, failed, err)
+	}
+	if writes := vectorWrites(t, database, issueKind, "BOND-2"); writes != 1 {
+		t.Fatalf("BOND-2 was written its vector %d times in the pass, want once", writes)
 	}
 	lines := passRecords(records, slog.LevelWarn, serverBoundRollback)
 	if len(lines) != 1 {

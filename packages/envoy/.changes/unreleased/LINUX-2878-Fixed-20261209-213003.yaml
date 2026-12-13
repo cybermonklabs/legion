@@ -27,8 +27,9 @@ body: |-
   is the floor of a statement. Each such statement runs under a 3.5 s server `statement_timeout`,
   set in its own implicit transaction (a window transaction's from its start), with a 5 s client
   deadline, so PostgreSQL decides the outcome. A statement past the bound rolls back; its row stays
-  owed under its claim, with no retry written, until a later scan takes it, and each such rollback
-  logs one WARN, `dispatch embedqueue: a statement passed its server bound and rolled back` or
+  owed under its claim, with no retry written, until a later scan takes it, while the queue's
+  commit goes on with the batch's other rows. Each such rollback logs one WARN,
+  `dispatch embedqueue: a statement passed its server bound and rolled back` or
   `dispatch: block index: a statement passed its server bound and rolled back`, naming its path,
   kind and id.
 time: 2026-12-09T21:30:03Z
