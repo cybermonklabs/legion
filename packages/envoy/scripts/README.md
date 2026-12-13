@@ -368,6 +368,28 @@ The legacy delivery subcase uses one contained 500m/1-GiB broker and the rig's e
 `ordinary-delivery-during-legacy` commits an ordinary row after the legacy row's first per-row fill begins and before its manifest exists, then requires delivery within two minutes of that row's own acknowledged COMMIT, identified by its transaction.
 For the legacy and judged rows, evidence pairs each fill line with its relay transaction by the DECLARE's read/fill label, recording BEGIN-to-COMMIT seconds, bytes, fragment count and `ended` (`row`, `buffer` or `time`) in fill order.
 `fill-cap` requires every fill to stage at most `auditexport.FillFragments` (4) 4-MiB fragments and at most 16 MiB; independent complete-content reconstruction remains the equality proof.
+The separate `stop-control` case exports that same legacy fixture on one contained 500m/1-GiB broker.
+Its deterministic relay schedule holds every actual per-row FETCH for 1 ms, raised to 2,600 ms for later fills' FETCHes wholly inside the 128-MiB plain scalar's payload range, counted independently in SQL before publication.
+The first classification fill's whole-scalar credential scan and the many small spans in the structural tail keep the 1-ms delay; the schedule does not depend on the binary, a verdict or observed timing.
+At most 16 native rows of 256 KiB fit one payload FETCH, so a full later 16-MiB plain-scalar fill needs at least four long holds: 4 × 2.6 s = 10.4 s before any execution or broker work.
+Evidence records both delays, the native bounds, each fill's actual delayed FETCH counts and the arithmetic.
+At least one actual later fill must end with `ended=time`, or the exercise is UNKNOWN.
+Every live-client source transaction, including classification and tail fills, still goes through `assertPremise` without exclusions.
+The row must reconstruct byte for byte, and the same `clear_refs` reset, idle VmRSS and peak VmHWM method as reader-resources must give an RSS delta at most 64 MiB; missing kernel observations are UNKNOWN.
+Unlike reader-resources' separate cap-staging proof, this intentionally early-stopping control does not require a fill with all cap fragments staged.
+The stopped and non-stopping builds use the same fixture, delay schedule, cap and container surface.
+A causal stop-removed catch needs a complete byte-identical export and an independently timed later fill past ten seconds with more than ten seconds of actual long FETCH holds; a timeout, missing data or another source kind does not establish it.
+
+The `premise-exceeded-reported` case uses a separate 12-MiB plain-scalar fixture and holds the first actual FETCH of every per-row fill for 11 seconds.
+This rig is explicitly outside `source-xact-within-premise`; none of its deliberately overlong transactions enters that property's judgments.
+It requires a complete byte-identical export, one source read with consecutive fills and cursor progress, no failed round or fragment refill, and exactly one attributable WARN line for every independently observed overlong source fill.
+Each line must name `kind=fill`, the source generation, audit id, the native header's span count, duration and independently deduplicated decoded source bytes so far, with `source_bytes_complete=false`.
+The broker's `/metrics` counter delta must equal that transaction count exactly; the production counter's absent cold sample is zero, and a missing post-overrun sample fails.
+Exactly one completing WARN must give the independent SQL count, one 88-byte record plus its payload for every original source span before redaction, its overrun count and the exact longest logged transaction duration.
+The internal timer includes client work outside the relay's BEGIN-to-end span; the judge admits at most 250 ms difference, never any extra time on the ten-second premise.
+Missing, partial, foreign, duplicated or unmatched evidence cannot pass.
+Evidence holds only counts, identities and times, never source payloads.
+
 Indexes stay within 10,000 rows and 8 MiB, parts within 4 MiB and manifests within 512 bytes, and each source identity appears once whatever its fragment count; the real read-only verifier witnesses the reconstructed content.
 Crashes after the source read starts, after some parts, before the manifest, after the manifest and before the cursor leave no partial progress and no manifest before every part, keep no source transaction over a held create, and the retry reuses the confirmed objects.
 An uncertain part create, a conflicting part, an invalid row reference, two exporters with different candidates and an unsupported recorded projection version are each refused or reconciled without overwrite or progress.
@@ -394,6 +416,8 @@ The stand's count of created objects when the fault fires must not grow before t
 A run cell judges the run's own trace, FETCH FORWARD with no MOVE, and a per-row fill of its candidate row should one occur.
 A storage read error inside reconstructed bytes in each of those three states makes the verifier return that error and print no witness.
 Its mutants must fail `no-partial-progress` (progress after the first fragment), `manifest-last` (an early manifest), `complete-content` (a truncated projection), `one-logical-row` (fragments counted as rows), `sentinel-across-cuts` (redaction after cutting), `positional-conflict` (a positional key accepted by existence), `source-error-not-eof` (a native error taken as end of input at the MOVE ABSOLUTE, the FETCH after a backward reposition, the header FETCH or a run's FETCH FORWARD), `confirmed-match-no-rewind` (a match's last and then first payload byte read back natively, past the lookahead, once its mark is complete) and `verifier-error-not-eof` (a storage read error taken as end of object).
+Six more one-fault patches judge `fill-cap` (one extra fragment of later-fill room), `source-xact-within-premise` (the fill stop removed) and `premise-exceeded-reported` (the per-transaction line removed, the counter step removed, an incorrect completing byte count, or the completing line removed).
+Each control selects its declared properties through `control_properties`; selecting the premise runs the new stop case as well as the unchanged judged and legacy premise cases, and selecting overrun reporting runs its separate over-premise case.
 Its handled-fault seeds must pass `witness-refused` (a removed or altered referenced fragment) and `source-error-not-eof`: the source error inside a scalar runs the three mid-scalar cells, and the replay error matrix runs all twenty.
 
 `reader-resources` (check `c-reader-resources`) measures readers in contained brokers of 1 GiB and 500m with no swap, non-root, a read-only root and no writable staging.

@@ -129,10 +129,15 @@ oldest committed row not yet exported, on its metrics port; unset, it reports
 With the bucket set it also counts, in `cipher_audit_export_source_overruns_total`, each source
 transaction of the exporter, a per-row fill, a run or a discovery, that ran past 10 seconds from
 its BEGIN to the end of its COMMIT or ROLLBACK, and logs each at WARN as
-`audit export source transaction overran` with its kind, generation, audit ids and duration; a
-row completed after such fills logs `audit projection row completed after overruns` with its
-exact decoded source bytes where its fills counted every span row. Neither line holds row
-content.
+`audit export source transaction overran` with its kind, generation, audit ids and duration.
+A fill's line also gives the header's `spans` and decoded `source_bytes` counted so far, with
+`source_bytes_complete=false`; it never claims a complete per-transaction byte count.
+A row completed after such fills logs `audit projection row completed after overruns` with its
+overrun count, longest transaction and exact decoded source bytes where its fills counted every
+span row, with `source_bytes_complete=true`.
+The count includes 88 bytes plus payload bytes for each original source span, before redaction,
+counted once across lookahead, rewind and later fills.
+Neither line holds row content.
 
 The exporter and `audit-export verify` give each Cloud Storage request its own 60-second deadline.
 This includes each create, metadata GET and media download, through reading the downloaded object's body until it is closed.
