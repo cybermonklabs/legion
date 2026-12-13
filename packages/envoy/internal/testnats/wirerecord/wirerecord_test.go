@@ -377,9 +377,12 @@ func TestCompareStoreFailsOnAFloorPastAnUndeliveredMessage(t *testing.T) {
 	}
 }
 
+// acknowledge pulls and double-acknowledges exactly count messages of consumer, waiting for them
+// within ctx: a stream counts a stored message pending on its durables only after it acknowledges
+// the publish, so a pull that does not wait can find nothing right after a publish.
 func acknowledge(t *testing.T, ctx context.Context, consumer jetstream.Consumer, count int) {
 	t.Helper()
-	batch, err := consumer.FetchNoWait(count)
+	batch, err := consumer.Fetch(count, jetstream.FetchContext(ctx))
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
