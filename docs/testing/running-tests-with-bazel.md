@@ -86,6 +86,10 @@ The declared tools are:
 
 - `postgresql_server` declares the native `pg_config` selection, its server, share and extension files, and resolved host-library bytes.
   It preserves the host installation and its absolute `pg_config --bindir` discovery; that installation must remain available.
+  Repository resolution requires Linux, `python3`, `ldd` and a native `pg_config` on `PATH` whose `--bindir` holds executable `initdb` and `postgres`.
+  These prerequisites apply during target analysis, including `bazel build --nobuild`.
+  Analysis fails before tests run when the native installation is missing.
+  Client-only packages and service connections are not substitutes for a native server installation.
   It starts no service and does not make a host-dependent target cacheable.
 
 - `quint` declares the CLI and Rust evaluator pinned by `.github/ci-tools.yaml`, installed by `.github/actions/install-model-tools/install.sh` without Java.
