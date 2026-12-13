@@ -9,7 +9,8 @@ body: |-
   `role`, `failed` and `error`). Each ERROR line now carries `unconfirmed`, `window_ended` and
   `discovery`, which say whether a walk it reports left a copy unconfirmed, whether the
   handover's window ended it, and whether it holds a failure of the discovery of the role's
-  keep-time lanes.
+  keep-time lanes. The same classification applies when shutdown meets an active read or
+  walk; cancellation itself remains quiet.
 time: 2026-12-12T19:45:00Z
 custom:
     Issue: kept-role-drain-report

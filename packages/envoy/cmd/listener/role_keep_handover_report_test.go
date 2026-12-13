@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -415,6 +416,171 @@ func TestAHandoverTheShutdownEndsAfterAWalkTheReconnectFailedLogsNoError(t *test
 			rig.requireNoErrorLine(t, "the handover the listener's shutdown ended in the pause after a walk the reconnect failed")
 			rig.requireShutdownLine(t, walkLine)
 		})
+	}
+}
+
+func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
+	t.Parallel()
+	for _, start := range handoverStarts {
+		for _, row := range []struct {
+			name       string
+			err        error
+			connection bool
+			cancelled  bool
+		}{
+			{name: "grant_refused", err: bus.ErrPublishDenied},
+			{name: "other_failure", err: errors.New("forward service refused this message")},
+			{name: "reconnecting", err: bus.ErrReconnecting, connection: true},
+			{name: "request_lost", err: bus.ErrRequestLostWithConnection, connection: true},
+			{name: "cancelled", err: context.Canceled, cancelled: true},
+			{name: "reconnecting_with_cancellation", err: errors.Join(bus.ErrReconnecting, context.Canceled), connection: true},
+			{name: "grant_refused_with_cancellation", err: errors.Join(bus.ErrPublishDenied, context.Canceled)},
+		} {
+			t.Run(start.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				held := newPausedForward(t)
+				rig := newReportRig(t, "kept-report-active-walk", func(attempt int) error {
+					held.forward(attempt)
+					return row.err
+				})
+				ended, shutdown := start.run(t, rig)
+				testwait.Receive(t, "the handover's forward to start before shutdown", held.made)
+				shutdown()
+				held.letGo()
+				testwait.Receive(t, "the handover to report the active walk and return", ended)
+
+				switch {
+				case row.connection:
+					rig.requireNoErrorLine(t, "the independent connection failure of the active walk at shutdown")
+					rig.requireShutdownLine(t, walkLine)
+				default:
+					if row.cancelled {
+						rig.requireNoErrorLine(t, "the active walk cancelled by shutdown")
+					} else {
+						rig.requireErrorLine(t, reportedError{carries: row.err.Error()})
+					}
+					if lines := linesIn(rig.harness.logs.String(), keptRoleShutdownLine, map[string]any{"role": rig.role}); len(lines) != 0 {
+						t.Fatalf("the walk logged %d shutdown connection warnings, want none:\n%s", len(lines), rig.harness.logs.String())
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAHandoverReportsAnActiveLaneReadAtShutdown(t *testing.T) {
+	t.Parallel()
+	for _, start := range handoverStarts {
+		for _, connectionDown := range []bool{false, true} {
+			name := "cancelled"
+			if connectionDown {
+				name = "connection_down"
+			}
+			t.Run(start.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				rig := newReportRig(t, "kept-report-active-read", nil, bus.WithWindowClock(clocktest.New(time.Now())))
+				rig.holdLaneRead()
+				ended, shutdown := start.run(t, rig)
+				rig.awaitHeldLaneRead(t)
+				if connectionDown {
+					rig.takeDown(t)
+				}
+				shutdown()
+				if connectionDown {
+					// A disconnect can return the lane read before shutdown reaches retry;
+					// that retry's detached claim read must finish before its report can.
+					claimBound := rig.clk.Now().Add(listenerClaimReadTimeout)
+					claimReading := testwait.Until(t, "the handover to return or arm its detached claim read's bound", func() (bool, bool) {
+						select {
+						case <-ended:
+							return false, true
+						default:
+						}
+						armed := slices.Contains(rig.clk.Armed(), claimBound)
+						return armed, armed
+					})
+					if claimReading {
+						rig.clk.Advance(listenerClaimReadTimeout)
+					}
+				}
+				testwait.Receive(t, "the handover to report the active lane read and return", ended)
+
+				rig.requireNoErrorLine(t, "the active lane read at shutdown")
+				if connectionDown {
+					rig.requireShutdownLine(t, laneReadLine)
+				} else if lines := linesIn(rig.harness.logs.String(), keptRoleShutdownLine, map[string]any{"role": rig.role}); len(lines) != 0 {
+					t.Fatalf("the read cancelled on a healthy connection logged %d shutdown connection warnings, want none:\n%s", len(lines), rig.harness.logs.String())
+				}
+			})
+		}
+	}
+}
+
+func TestAHandoverRetryRetainsItsReadFailureAtBothShutdownExits(t *testing.T) {
+	t.Parallel()
+	for _, duringClaimRead := range []bool{false, true} {
+		boundary := "before_claim_read"
+		if duringClaimRead {
+			boundary = "during_claim_read"
+		}
+		for _, row := range []struct {
+			name       string
+			err        error
+			connection bool
+			cancelled  bool
+		}{
+			{name: "reconnecting", err: bus.ErrReconnecting, connection: true},
+			{name: "request_lost", err: bus.ErrRequestLostWithConnection, connection: true},
+			{name: "other_failure", err: errors.New("the kept lane read returned an invalid answer")},
+			{name: "cancelled", err: context.Canceled, cancelled: true},
+		} {
+			t.Run(boundary+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newReportRig(t, "kept-report-retry-shutdown", nil)
+				ctx, shutdown := context.WithCancel(testwait.Context(t))
+				t.Cleanup(shutdown)
+				lane := keptLaneHandover{lane: keptLane{role: rig.role}, cfg: &rig.cfg}
+				if duringClaimRead {
+					rig.relay.arm("PUB $JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket+" ", 1)
+				} else {
+					shutdown()
+				}
+				retried := make(chan bool, 1)
+				go func() {
+					retried <- lane.retry(ctx, laneReadLine, keptLaneHeadReadBound(), row.err)
+				}()
+				if duringClaimRead {
+					testwait.Receive(t, "retry's detached claim read to reach the relay before shutdown", rig.relay.swallowed)
+					shutdown()
+					rig.clk.Advance(listenerClaimReadTimeout)
+				}
+				if again := testwait.Receive(t, "retry to return after shutdown without scheduling another pass", retried); again {
+					t.Fatal("retry scheduled another pass after shutdown")
+				}
+
+				// Calling retry directly separates its two exits from the earlier head-read
+				// cancellation and the later walk, either of which can hide the original read.
+				failure := endedKeptRoleDrain(ctx)
+				if standing := lane.failure(); standing.err != nil {
+					failure.lanes = append(failure.lanes, standing)
+					reportKeptRoleDrain(rig.cfg, rig.role, failure)
+				}
+				switch {
+				case row.connection:
+					rig.requireNoErrorLine(t, "the independent connection failure retained by retry at shutdown")
+					rig.requireShutdownLine(t, laneReadLine)
+				default:
+					if row.cancelled {
+						rig.requireNoErrorLine(t, "the read cancelled by shutdown")
+					} else {
+						rig.requireErrorLine(t, reportedError{carries: row.err.Error()})
+					}
+					if lines := linesIn(rig.harness.logs.String(), keptRoleShutdownLine, map[string]any{"role": rig.role}); len(lines) != 0 {
+						t.Fatalf("retry logged %d shutdown connection warnings, want none:\n%s", len(lines), rig.harness.logs.String())
+					}
+				}
+			})
+		}
 	}
 }
 

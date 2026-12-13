@@ -366,10 +366,16 @@ func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Du
 		return false
 	}
 	if handoverShutDown(ctx) {
+		if !errors.Is(cause, context.Canceled) || unanswered(cause) {
+			s.readErr, s.read = cause, line
+		}
 		return false
 	}
 	claimed, claimErr := readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
 	if handoverShutDown(ctx) {
+		if !errors.Is(cause, context.Canceled) || unanswered(cause) {
+			s.readErr, s.read = cause, line
+		}
 		return false
 	}
 	if claimErr == nil && claimed != "" {
@@ -432,7 +438,9 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	// unless it left a copy it forwarded or sent the dead letter of unconfirmed, which the
 	// next walk forwards or sends again.
 	if err != nil && !result.unconfirmed && handoverShutDown(ctx) {
-		s.err = nil
+		if errors.Is(err, context.Canceled) && !unanswered(err) && !errors.Is(err, bus.ErrPublishDenied) {
+			s.err = nil
+		}
 		return true
 	}
 	// A walk the grant refused ends the handover whatever else this pass found, a holder
