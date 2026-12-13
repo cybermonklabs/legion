@@ -45,10 +45,14 @@ type Operation struct {
 
 // Capture is one run's record: each program's operations, by the program's name, in the order its
 // proxy handed them over, each naming the connection it crossed. A program whose proxy recorded
-// nothing has an empty list, and a program that was not run is not there.
+// nothing has an empty list, and a program that was not run is not there. KeptExpiryCursor and
+// StoredMessages are evidence read outside the recorded programs for comparisons that need state
+// the wire alone cannot prove.
 type Capture struct {
-	Programs    map[string][]Operation `json:"programs"`
-	FixedValues []string               `json:"fixed_values,omitempty"`
+	Programs         map[string][]Operation `json:"programs"`
+	FixedValues      []string               `json:"fixed_values,omitempty"`
+	KeptExpiryCursor *CursorObservation     `json:"kept_expiry_cursor,omitempty"`
+	StoredMessages   *LeaderReads           `json:"stored_messages,omitempty"`
 }
 
 // credentialFields are the fields of a CONNECT that carry a credential, which the Recorder drops:

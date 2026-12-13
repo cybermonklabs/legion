@@ -102,7 +102,10 @@ func Compare(base, head Capture, deltas Deltas) []Difference {
 // Selected and unclassified operations retain counts and one shared bijection. Only classified
 // housekeeping is summarized by client-operation form; every raw exclusion keeps its reason.
 func CompareSteps(base, head Capture, steps []StepSelection, deltas Deltas) []Difference {
-	differences := Compare(strictCapture(base, steps), strictCapture(head, steps), deltas)
+	differences := compareKeptExpiry(base, head)
+	differences = append(differences, compareStoredSequences(base, head)...)
+	base, head = canonicalStreamBytes(base), canonicalStreamBytes(head)
+	differences = append(differences, Compare(strictCapture(base, steps), strictCapture(head, steps), deltas)...)
 	baseRest, headRest := Normalize(Rest(base, steps)), Normalize(Rest(head, steps))
 	for _, program := range programNames(baseRest.Programs, headRest.Programs) {
 		baseOperations, inBase := baseRest.Programs[program]
@@ -171,7 +174,7 @@ func split(capture Capture, steps []StepSelection, selected bool) Capture {
 func stepOwners(program string, operations []Operation, steps []StepSelection) []int {
 	owners := make([]int, len(operations))
 	whole := slices.IndexFunc(steps, func(step StepSelection) bool { return slices.Contains(step.Programs, program) })
-	timer := housekeeping(operations)
+	timer := housekeeping(program, operations)
 	connectionNames := map[int]string{}
 	for _, operation := range operations {
 		if operation.Verb != "CONNECT" {
@@ -281,14 +284,17 @@ type scopedOperation struct {
 func applyDeltas(program string, operations []Operation, deltas Deltas, used []bool) []Operation {
 	result := make([]Operation, len(operations))
 	sids := map[string]string{}
+	readClass := catchupReadClass(program, operations)
 	for index, operation := range operations {
 		for i, delta := range deltas.Deltas {
 			if covered, dropped := delta.drop(program, operation); dropped {
 				operation, used[i] = covered, true
 			}
 		}
-		if operation.SID != "" {
-			key := operationKey(operation.Connection, operation.SID)
+		key := operationKey(operation.Connection, operation.SID)
+		if pattern, ok := readClass[key]; ok && operation.Direction == "server" && (operation.Verb == "MSG" || operation.Verb == "HMSG") && subjectMatches(pattern, operation.Subject) {
+			operation.SID = "catchup-read-class"
+		} else if operation.SID != "" {
 			if _, ok := sids[key]; !ok {
 				sids[key] = fmt.Sprintf("<sid#%d>", len(sids)+1)
 			}
@@ -297,6 +303,46 @@ func applyDeltas(program string, operations []Operation, deltas Deltas, used []b
 		result[index] = operation
 	}
 	return result
+}
+
+// catchupReadSubscriptions are the three queue subscriptions envoy-catchup attaches to its one read
+// handler (internal/catchup/endpoints.go). The server may deliver a request matching more than
+// one of them through either SID because queue subscriptions in one group are chosen together.
+var catchupReadSubscriptions = []string{"envoy.catchup.v1.read.session.*.*", "envoy.catchup.v1.read.daemon.*", "envoy.catchup.v1.read.>"}
+
+// catchupReadClass is, by connection and SID, the pattern of each subscription in the read class:
+// exactly those three subjects in queue group envoy-catchup on one connection.
+func catchupReadClass(program string, operations []Operation) map[string]string {
+	if program != "envoy-catchup" {
+		return nil
+	}
+	byConnection := map[int]map[string]string{}
+	invalid := map[int]bool{}
+	for _, operation := range operations {
+		if operation.Direction != "client" || operation.Verb != "SUB" || !strings.HasPrefix(operation.Subject, "envoy.catchup.v1.read.") {
+			continue
+		}
+		if operation.Queue != "envoy-catchup" || !slices.Contains(catchupReadSubscriptions, operation.Subject) {
+			invalid[operation.Connection] = true
+			continue
+		}
+		if byConnection[operation.Connection] == nil {
+			byConnection[operation.Connection] = map[string]string{}
+		}
+		key := operationKey(operation.Connection, operation.SID)
+		if _, repeated := byConnection[operation.Connection][key]; repeated || slices.Contains(slices.Collect(maps.Values(byConnection[operation.Connection])), operation.Subject) {
+			invalid[operation.Connection] = true
+		}
+		byConnection[operation.Connection][key] = operation.Subject
+	}
+	class := map[string]string{}
+	for connection, subscriptions := range byConnection {
+		if invalid[connection] || len(subscriptions) != len(catchupReadSubscriptions) {
+			continue
+		}
+		maps.Copy(class, subscriptions)
+	}
+	return class
 }
 
 // stepNames are the steps of the operations of base and head, in the order they first appear.
@@ -450,7 +496,7 @@ func TimerTraffic(capture Capture) Capture {
 	programs := make(map[string][]Operation, len(capture.Programs))
 	for program, operations := range capture.Programs {
 		kept := []Operation{}
-		for i, timer := range housekeeping(operations) {
+		for i, timer := range housekeeping(program, operations) {
 			if timer {
 				kept = append(kept, operations[i])
 			}
@@ -478,9 +524,10 @@ const redeliveryBucket = "KV_envoy_webhook_redelivery"
 //     every 5 s;
 //   - Dispatch's webhook redelivery sweep: every operation on redeliveryBucket or its keys, and the
 //     deliveries of a consumer it creates there.
+//   - the outbox's identical, empty expiry-notice leader reads (keptExpiryReads).
 //
 // Each such request's answers, and the SUB and UNSUB of its inbox, are its own.
-func housekeeping(operations []Operation) []bool {
+func housekeeping(program string, operations []Operation) []bool {
 	keeping := make([]bool, len(operations))
 	subjects := map[string]bool{}
 	inboxSIDs := map[string]bool{}
@@ -518,6 +565,9 @@ func housekeeping(operations []Operation) []bool {
 		if operation.Direction == "client" && operation.Verb == "UNSUB" && inboxSIDs[operationKey(operation.Connection, operation.SID)] {
 			keeping[i] = true
 		}
+	}
+	for i, timer := range keptExpiryReads(program, operations).marks {
+		keeping[i] = keeping[i] || timer
 	}
 	return keeping
 }

@@ -2848,6 +2848,27 @@ Its message count and last sequence add one to `xb`; its bytes add v2.15.1's fil
 No size comes from subtracting snapshots.
 A matching consumer advances by exactly one only with delivery and `+ACK` in the transcript; otherwise only its pending count grows by one.
 `state.num_subjects` and every other field remain strict.
+A catch-up store whose stream did not grow past `xb` accounts nothing and is compared strictly.
+
+Each stack starts 75 seconds before the listener's next kept-role sweep, from the listener's own phase rule (the host name and the sweep's name), so the sweep's one pass lands inside step 19's wait in every run.
+The capture reads `envoy_role_kept_sweep_passes_total` at each step boundary: 0 before step 19, 1 before step 19's send and at stop, and 0 at both restart snapshots.
+A pass anywhere else stops the run as an invalid fixture, never as a pass or a classified difference.
+Each stack's phase, start, sweep time and readings are in `<label>-<store>.phase.json`.
+
+Before it builds anything, the script runs `TestCursorStatisticsCountsOneQueryAndNoStreamReads` and `TestCursorStatisticsRefusesAResetTable` on `LEGION_TEST_PG_DSN`'s server and fails the capture if either fails.
+After building, `TestCursorCreationProof` runs each commit's own `store.Open` and `Migrate`, built as `wire-capture-migrate` in that commit's worktree, on a fresh database, and records what creating `outbox_kept_expiry_cursor` adds to its statistics.
+Dispatch's empty kept-expiry leader read (`STREAM.MSG.GET.ENVOY_NOTIFICATIONS` with `next_by_subj` `notifications.envoy.kept.expired.>`, answered `no message found`) is housekeeping only when every such request in both runs has the same bytes and each run holds at least one.
+Each run's count of those reads must also equal its cursor-table scan delta less the creation contribution that the same Job measured.
+The contribution applies only to a window that starts without the table; a restart on an existing table gets none.
+The class is refused for unavailable or reset statistics, another reader, a written cursor row, a creation proof other than one scan and no tuple write, or differing migration text.
+
+A `STREAM.INFO` byte total of `ENVOY_NOTIFICATIONS` is reconciled from sequences 1 through its last sequence.
+Each sequence needs a leader read (the after-stop `stored_messages` reads) or a correlated publication and PubAck, and the computed sizes must sum exactly to the reported bytes.
+Content is compared under the capture's one-to-one renaming of run-local values; only `$.created_at` and `$.payload.created_at` of the decoded `project.created` payload may explain a size difference.
+A missing sequence, a residual or any other change refuses, and `state.bytes` stays compared.
+
+`envoy-catchup`'s three read subscriptions (`read.session.*.*`, `read.daemon.*` and `read.>`, queue group `envoy-catchup`, one connection) share one handler, so a delivery compares as one subscription-id class where the receiving subscription's pattern matches the subject.
+Every other part of the delivery and its answer stays strict.
 
 Only these response observation paths are omitted from equality, never from raw evidence:
 
@@ -2861,8 +2882,9 @@ The projection never removes a matching name inside `.config`.
 Both builds receive `ENVOY_SESSION_REAP_INTERVAL=1h`, `DISPATCH_TEST_HOOKS=1` and `DISPATCH_TEST_REDELIVERY_INTERVAL=1h`; every other Dispatch test hook is unset.
 The undeployed-send step allows the deployed-subject cache's full sixty-second refresh interval.
 
-Output includes complete `base.raw.json` and `head.raw.json` transcripts, normalized and selected forms, timer subsets, indexed exclusions, selection rules, both restart transcripts, `x0.json`, `xb.json`, `x1.json`, exact projection paths, `differences.json`, program logs and `go-test.log`.
+Output includes complete `base.raw.json` and `head.raw.json` transcripts with each run's cursor statistics and stored messages, normalized and selected forms, timer subsets, indexed exclusions, selection rules, both restart transcripts, `x0.json`, `xb.json`, `x1.json`, exact projection paths, `differences.json`, program logs and `go-test.log`.
 `announcements.json` retains the head commit, the complete leader GET request/response and its connection's server INFO version.
+`<side>.stream-bytes.json` holds each byte reconciliation with its per-sequence sizes and sources; `cursor-proof.json`, `cursor-migration.<side>.sql` and the two proof logs hold the PostgreSQL proofs.
 Failed steps also retain per-stack raw transcripts.
 CONNECT credentials are removed.
 A successful run ends with `wire-capture: PASS` and an empty `differences.json`; a failure ends with `wire-capture: FAIL`.

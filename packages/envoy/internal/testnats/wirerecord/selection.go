@@ -5,28 +5,36 @@ package wirerecord
 import "slices"
 
 // ExcludedOperation retains its original index so an exclusion can be checked against the complete
-// transcript even when several identical operations occurred.
+// transcript even when several identical operations occurred. RunCount is the run's number of empty
+// expiry-notice reads on each operation of one of them.
 type ExcludedOperation struct {
 	Index     int       `json:"index"`
 	Operation Operation `json:"operation"`
 	Reason    string    `json:"reason"`
+	RunCount  int       `json:"run_count,omitempty"`
 }
 
 func Excluded(capture Capture, steps []StepSelection) map[string][]ExcludedOperation {
 	excluded := make(map[string][]ExcludedOperation, len(capture.Programs))
 	for program, operations := range capture.Programs {
 		owners := stepOwners(program, operations, steps)
-		timers := housekeeping(operations)
+		timers := housekeeping(program, operations)
+		expiry := keptExpiryReads(program, operations)
 		rows := []ExcludedOperation{}
 		for i, operation := range operations {
 			if owners[i] >= 0 {
 				continue
 			}
 			reason := "unclassified: no fixture token or request/reply link"
+			runCount := 0
 			if timers[i] {
 				reason = "timer/protocol: " + timerReason(operation)
 			}
-			rows = append(rows, ExcludedOperation{Index: i, Operation: operation, Reason: reason})
+			if expiry.marks[i] {
+				reason = "timer/protocol: identical empty outbox kept-expiry leader read or its reply subscription"
+				runCount = expiry.reads
+			}
+			rows = append(rows, ExcludedOperation{Index: i, Operation: operation, Reason: reason, RunCount: runCount})
 		}
 		excluded[program] = rows
 	}
@@ -37,7 +45,7 @@ func strictCapture(capture Capture, steps []StepSelection) Capture {
 	programs := make(map[string][]Operation, len(capture.Programs))
 	for program, operations := range capture.Programs {
 		owners := stepOwners(program, operations, steps)
-		timers := housekeeping(operations)
+		timers := housekeeping(program, operations)
 		kept := []Operation{}
 		for i, operation := range operations {
 			if owners[i] >= 0 {

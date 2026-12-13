@@ -85,13 +85,13 @@ type announcement struct {
 
 // accountedAnnouncement is the head commit's announcement CompareStore accounts between xb and x1.
 // Where the head's start transcript shows envoy-dispatch announcing and a condition of the account
-// fails, it is nil with the reason. Where the transcript shows no announcement, or a read holds no
-// ENVOY_NOTIFICATIONS, there is nothing to account and no reason.
+// fails, it is nil with the reason. A publication to another store cannot account for anything in
+// a stream whose last sequence did not advance; that stream still receives the strict comparison.
 func accountedAnnouncement(base, head StoreSnapshot, starts StoreStarts) (*announcement, []Difference) {
 	baseStream, inBase := streamsByName(base)[announcementStream]
 	headStream, inHead := streamsByName(head)[announcementStream]
 	published := announcements(starts.Head)
-	if !inBase || !inHead || len(published) == 0 {
+	if !inBase || !inHead || streamInfo(headStream).State.LastSeq <= streamInfo(baseStream).State.LastSeq || len(published) == 0 {
 		return nil, nil
 	}
 	refuse := func(format string, args ...any) (*announcement, []Difference) {

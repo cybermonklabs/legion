@@ -92,6 +92,14 @@ func (st *stack) startPoint(t *testing.T) {
 	st.settle(t)
 }
 
+func (st *stack) restartSnapshot(t *testing.T) storeRead {
+	t.Helper()
+	st.checkSweep(t, "snapshot_before", 0)
+	read := st.store.snapshot(t)
+	st.checkSweep(t, "snapshot_after", 0)
+	return read
+}
+
 func (st *stack) settle(t *testing.T) {
 	t.Helper()
 	last, quietSince := -1, time.Now()

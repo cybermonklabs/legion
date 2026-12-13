@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"maps"
 	"net"
@@ -40,17 +41,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/wirerecord"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The environment the capture reads: the directories wire-capture.sh builds each commit's programs
 // into, and the directory every file of the capture is written to.
 const (
-	baseBinsVariable   = "WIRE_CAPTURE_BASE_BINS"
-	headBinsVariable   = "WIRE_CAPTURE_HEAD_BINS"
-	headCommitVariable = "WIRE_CAPTURE_HEAD_COMMIT"
-	outVariable        = "WIRE_CAPTURE_OUT"
-	postgresVariable   = "LEGION_TEST_PG_DSN"
+	baseBinsVariable    = "WIRE_CAPTURE_BASE_BINS"
+	headBinsVariable    = "WIRE_CAPTURE_HEAD_BINS"
+	baseCommitVariable  = "WIRE_CAPTURE_BASE_COMMIT"
+	headCommitVariable  = "WIRE_CAPTURE_HEAD_COMMIT"
+	runVariable         = "WIRE_CAPTURE_RUN"
+	cursorProofVariable = "WIRE_CAPTURE_CURSOR_PROOF"
+	outVariable         = "WIRE_CAPTURE_OUT"
+	postgresVariable    = "LEGION_TEST_PG_DSN"
 )
 
 // The programs, by the names packages/envoy/docker/Dockerfile builds them under. A capture runs
@@ -104,24 +109,29 @@ func TestWireCapture(t *testing.T) {
 		t.Fatalf("%s holds %s and %s does not: the head must run what the baseline carries", baseBinsVariable, catchupProgram, headBinsVariable)
 	}
 	headCommit := os.Getenv(headCommitVariable)
-	if headCommit == "" {
-		t.Fatalf("%s names no head commit: run scripts/wire-capture.sh", headCommitVariable)
+	baseCommit := os.Getenv(baseCommitVariable)
+	if headCommit == "" || baseCommit == "" {
+		t.Fatalf("%s and %s must name the compared commits: run scripts/wire-capture.sh", baseCommitVariable, headCommitVariable)
 	}
+	proof := readCursorProof(t)
 	fixture, deltas := readInputs(t), readDeltas(t)
 
 	first := newStore(t, "S1", fixture, base.catchup != "")
+	baseCursorBefore := cursorStatistics(t, first, false)
 	baseRun := startStack(t, "base", base, first, fixture, out)
 	baseRun.run(t)
 	x0 := first.snapshot(t)
 	writeFile(t, out, "x0.json", x0)
 	baseCapture := baseRun.stop(t)
+	baseCapture.KeptExpiryCursor = cursorWindow(proof, baseCommit, proof.Base, baseCursorBefore, cursorStatistics(t, first, true))
+	baseCapture.StoredMessages = storedMessages(t, first)
 	writeFile(t, out, "base.raw.json", baseCapture)
 
 	copy := first.copy(t, "S1b", fixture)
 	reference := startStack(t, "base-restart", base, copy, fixture, out)
 	reference.startPoint(t)
 	referenceCapture := reference.capture(t)
-	xb := copy.snapshot(t)
+	xb := reference.restartSnapshot(t)
 	writeFile(t, out, "xb.json", xb)
 	writeFile(t, out, "base-restart.raw.json", referenceCapture)
 	writeFile(t, out, "base-restart.json", wirerecord.Normalize(referenceCapture))
@@ -130,7 +140,7 @@ func TestWireCapture(t *testing.T) {
 	restart := startStack(t, "head-restart", head, first, fixture, out)
 	restart.startPoint(t)
 	restartCapture := restart.capture(t)
-	x1 := first.snapshot(t)
+	x1 := restart.restartSnapshot(t)
 	writeFile(t, out, "x1.json", x1)
 	leaderReads, err := wirerecord.ReadStoredPast(testnats.Context(t), first.conn, xb.Envoy, x1.Envoy)
 	if err != nil {
@@ -145,9 +155,12 @@ func TestWireCapture(t *testing.T) {
 	restart.stop(t)
 
 	second := newStore(t, "S2", fixture, base.catchup != "")
+	headCursorBefore := cursorStatistics(t, second, false)
 	headRun := startStack(t, "head", head, second, fixture, out)
 	headRun.run(t)
 	headCapture := headRun.stop(t)
+	headCapture.KeptExpiryCursor = cursorWindow(proof, headCommit, proof.Head, headCursorBefore, cursorStatistics(t, second, true))
+	headCapture.StoredMessages = storedMessages(t, second)
 
 	starts := wirerecord.StoreStarts{HeadCommit: headCommit, Base: referenceCapture, Head: restartCapture, Reads: leaderReads}
 	verdict(t, out, baseCapture, headCapture, &storeReads{before: x0, reference: xb, after: x1, starts: starts}, deltas)
@@ -172,6 +185,70 @@ func TestWireCaptureFailsWithNoBaseline(t *testing.T) {
 			t.Errorf("a capture with no base programs compared as %v, want %s named as a program the base did not record", differences, program)
 		}
 	}
+}
+
+// cursorProof is TestCursorCreationProof's output for this run: each compared commit's measured
+// creation contribution and the migration text it was measured from.
+type cursorProof struct {
+	RunID string                    `json:"run_id"`
+	Base  wirerecord.CursorCreation `json:"base"`
+	Head  wirerecord.CursorCreation `json:"head"`
+}
+
+func readCursorProof(t *testing.T) cursorProof {
+	t.Helper()
+	run, path := os.Getenv(runVariable), os.Getenv(cursorProofVariable)
+	if run == "" || path == "" {
+		t.Fatalf("%s and %s must name this run and its cursor creation proof: run scripts/wire-capture.sh", runVariable, cursorProofVariable)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the cursor creation proof: %v", err)
+	}
+	var proof cursorProof
+	if err := json.Unmarshal(data, &proof); err != nil {
+		t.Fatalf("decode the cursor creation proof: %v", err)
+	}
+	if proof.RunID != run {
+		t.Fatalf("the cursor creation proof is of run %q, not this run %q", proof.RunID, run)
+	}
+	return proof
+}
+
+// cursorStatistics reads the cursor statistics of s's Dispatch database. The final read of a
+// window waits until every other client backend has exited, since a backend sends its counts as it
+// exits rather than when its client closes.
+func cursorStatistics(t *testing.T, s *store, final bool) wirerecord.CursorStatistics {
+	t.Helper()
+	ctx := testnats.Context(t)
+	read := func() (wirerecord.CursorStatistics, bool) {
+		statistics, err := wirerecord.ReadCursorStatistics(ctx, s.databaseURL)
+		if err != nil {
+			t.Fatalf("read the cursor statistics of %s: %v", s.name, err)
+		}
+		return statistics, !final || statistics.OtherBackends == 0
+	}
+	return testwait.Until(t, "every Dispatch backend of "+s.name+" to exit", read)
+}
+
+// cursorWindow is one Dispatch window's cursor evidence. Only a window that starts without the
+// table, which its own commit's migration then creates, is given that commit's measured creation.
+func cursorWindow(proof cursorProof, commit string, creation wirerecord.CursorCreation, before, after wirerecord.CursorStatistics) *wirerecord.CursorObservation {
+	applied := int64(0)
+	if contribution, err := creation.Contribution(proof.RunID, commit); err == nil && !before.Exists {
+		applied = contribution
+	}
+	return &wirerecord.CursorObservation{RunID: proof.RunID, Commit: commit, Before: before, After: after, Creation: &creation, CreationApplied: applied}
+}
+
+// storedMessages reads every sequence s's ENVOY_NOTIFICATIONS retains once its programs stopped.
+func storedMessages(t *testing.T, s *store) *wirerecord.LeaderReads {
+	t.Helper()
+	reads, err := wirerecord.ReadStoredMessages(testnats.Context(t), s.conn)
+	if err != nil {
+		t.Fatalf("read the stored messages of %s: %v", s.name, err)
+	}
+	return &reads
 }
 
 // programs are one commit's built programs; catchup is "" where the commit carries none.
@@ -333,6 +410,7 @@ type stack struct {
 	fixture  inputs
 	out      string
 	recorder *wirerecord.Recorder
+	sweep    keptSweepEvidence
 
 	listenerProxy, dispatchProxy, natstailProxy *testnats.Proxy
 	listenerURL, dispatchURL                    string
@@ -348,12 +426,36 @@ type process struct {
 	log string
 }
 
+// The listener's scheduler is private to its main package. Use its hostname seed and
+// phase formula here so alignment changes no production setting or clock.
+func keptSweepPhase(host string) time.Duration {
+	hash := fnv.New64a()
+	_, _ = hash.Write([]byte(host + " kept role sweep"))
+	return time.Duration(hash.Sum64() % uint64(keptSweepInterval))
+}
+
 // startStack starts bins on s, the listener first, since it makes the stream, then Dispatch, then
 // the catch-up service where bins holds it, and returns once each serves.
 func startStack(t *testing.T, label string, bins programs, s *store, fixture inputs, out string) *stack {
 	t.Helper()
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		t.Fatalf("INVALID FIXTURE: cannot determine the listener's kept-role sweep phase: hostname %q, %v", host, err)
+	}
+	sweep := keptSweepEvidence{Metric: keptSweepMetric, Alignment: planSweepAlignment(time.Now(), keptSweepPhase(host))}
+	phaseFile := label + "-" + s.name + ".phase.json"
+	writeFile(t, out, phaseFile, sweep)
+	err = sweep.Alignment.wait(testnats.Context(t))
+	if err != nil {
+		sweep.Invalid = append(sweep.Invalid, err.Error())
+	}
+	writeFile(t, out, phaseFile, sweep)
+	if err != nil {
+		t.Fatalf("INVALID FIXTURE: align %s before recording or starting programs: %v", label, err)
+	}
 	recorder := wirerecord.NewRecorder()
 	recorder.Step("startup")
+	sweep.Alignment.RecordingAt = time.Now()
 	st := &stack{
 		label:         label,
 		bins:          bins,
@@ -361,6 +463,7 @@ func startStack(t *testing.T, label string, bins programs, s *store, fixture inp
 		fixture:       fixture,
 		out:           out,
 		recorder:      recorder,
+		sweep:         sweep,
 		listenerProxy: testnats.StartProxy(t, s.url, recorder.Record(listenerProgram)),
 		dispatchProxy: testnats.StartProxy(t, s.url, recorder.Record(dispatchProgram)),
 		natstailProxy: testnats.StartProxy(t, s.url, recorder.Record(natstailProgram)),
@@ -372,6 +475,7 @@ func startStack(t *testing.T, label string, bins programs, s *store, fixture inp
 	if bins.catchup != "" {
 		st.startCatchup(t)
 	}
+	st.checkSweep(t, "startup", 0)
 	return st
 }
 
@@ -452,6 +556,35 @@ func (st *stack) startListener(t *testing.T) {
 		status, body, err := request(http.MethodGet, st.listenerURL+"/healthz", nil, nil)
 		return fmt.Sprintf("%d %s %v", status, body, err), err == nil && status == http.StatusOK && strings.Contains(string(body), `"status":"healthy"`)
 	})
+}
+
+func (st *stack) checkSweep(t *testing.T, boundary string, step int) {
+	t.Helper()
+	status, body, err := request(http.MethodGet, st.listenerURL+"/metrics", nil, nil)
+	if err == nil && status != http.StatusOK {
+		err = fmt.Errorf("GET /metrics answered %d: %s", status, body)
+	}
+	var passes int64
+	var sample string
+	if err == nil {
+		passes, sample, err = sweepCounter(string(body))
+	}
+	if err != nil {
+		st.invalidFixture(t, "read %s at step %d %s: %v", keptSweepMetric, step, boundary, err)
+	}
+	err = st.sweep.observe(keptSweepReading{At: time.Now(), Step: step, Boundary: boundary, Passes: passes, Sample: sample})
+	writeFile(t, st.out, st.label+"-"+st.store.name+".phase.json", st.sweep)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (st *stack) invalidFixture(t *testing.T, format string, args ...any) {
+	t.Helper()
+	message := "INVALID FIXTURE: " + fmt.Sprintf(format, args...)
+	st.sweep.Invalid = append(st.sweep.Invalid, message)
+	st.writeLogs()
+	t.Fatal(message)
 }
 
 // listeningAddress is the address the listener's "envoy-listener listening" line names in output,
@@ -599,11 +732,15 @@ func freePort(t *testing.T) int {
 // exit, killing one that outlives stopBound; it returns what the stack's proxies recorded.
 func (st *stack) stop(t *testing.T) wirerecord.Capture {
 	t.Helper()
+	st.checkSweep(t, "stop", 0)
 	st.recorder.Step("shutdown")
 	for _, p := range slices.Backward(st.processes) {
 		if p.exited() {
 			t.Logf("%s: %s had exited before the stop", st.label, p.name)
 			continue
+		}
+		if p.name == listenerProgram {
+			st.checkSweep(t, "listener_stop", 0)
 		}
 		p.Terminate(t)
 		select {
@@ -612,6 +749,16 @@ func (st *stack) stop(t *testing.T) wirerecord.Capture {
 			t.Logf("%s: %s did not exit within %s of SIGTERM; killing it", st.label, p.name, stopBound)
 			_ = p.Cmd.Process.Kill()
 			<-p.Exited
+		}
+		if p.name == listenerProgram {
+			st.sweep.StoppedAt = time.Now()
+			limit := st.sweep.Alignment.SweepAt
+			if st.sweep.Fixture {
+				limit = limit.Add(keptSweepInterval)
+			}
+			if !st.sweep.StoppedAt.Before(limit) {
+				st.invalidFixture(t, "the listener stopped at %s, past its next kept-role sweep at %s", st.sweep.StoppedAt, limit)
+			}
 		}
 	}
 	st.writeLogs()
@@ -624,6 +771,9 @@ func (st *stack) writeLogs() {
 	if encoded, err := json.MarshalIndent(st.recorder.Capture(), "", "  "); err == nil {
 		_ = os.WriteFile(filepath.Join(st.out, st.label+"-"+st.store.name+".raw.json"), encoded, 0o644)
 	}
+	if encoded, err := json.MarshalIndent(st.sweep, "", "  "); err == nil {
+		_ = os.WriteFile(filepath.Join(st.out, st.label+"-"+st.store.name+".phase.json"), encoded, 0o644)
+	}
 	for _, p := range st.processes {
 		_ = os.WriteFile(p.log, []byte(p.Output.String()), 0o644)
 	}
@@ -634,12 +784,24 @@ func (st *stack) writeLogs() {
 // steps after it still run, and the capture still compares what they recorded.
 func (st *stack) run(t *testing.T) {
 	t.Helper()
+	if len(st.fixture.Steps) < 19 || st.fixture.Steps[18].Kind != "send_undeployed" {
+		st.invalidFixture(t, "step 19 is not the undeployed-send refresh wait")
+	}
+	st.sweep.Fixture = true
 	for i, step := range st.fixture.Steps {
 		t.Run(fmt.Sprintf("%s_on_%s_step_%02d_%s", st.label, st.store.name, i+1, step.Kind), func(t *testing.T) {
 			st.recorder.Step(fmt.Sprintf("step %02d %s", i+1, step.Kind))
+			st.checkSweep(t, "before_step", i+1)
 			st.step(t, i, step)
 			st.settle(t)
+			st.checkSweep(t, "after_step", i+1)
 		})
+		if len(st.sweep.Invalid) != 0 {
+			t.Fatal(st.sweep.Invalid[len(st.sweep.Invalid)-1])
+		}
+		if i == 18 && st.sweep.WaitFinishedAt.IsZero() {
+			st.invalidFixture(t, "step 19 did not validate its refresh wait and before-send sweep count")
+		}
 	}
 }
 
@@ -1011,14 +1173,16 @@ func (st *stack) sendUndeployed(t *testing.T, step step) {
 	}
 	read := st.recorder.Count(listenerProgram, narrowed)
 	original := bustest.NarrowStream(t, js, func(captured string) bool { return !covers(captured, subject) })
-	narrowedAt := time.Now()
+	st.checkSweep(t, "wait_start", 19)
+	narrowedAt := st.sweep.WaitStartedAt
 	// The keeper issues the same read on this connection. One observed response is therefore not
 	// evidence that the deployed-subject cache has refreshed; allow its full sixty-second period.
 	await(t, stepBound, "a complete deployed-subject refresh interval and an owning-connection read", func() (string, bool) {
 		count := st.recorder.Count(listenerProgram, narrowed)
 		elapsed := time.Since(narrowedAt)
-		return fmt.Sprintf("%d narrowed reads, elapsed %s", count-read, elapsed), count > read && elapsed >= 65*time.Second
+		return fmt.Sprintf("%d narrowed reads, elapsed %s", count-read, elapsed), count > read && elapsed >= undeployedRefreshWait
 	})
+	st.checkSweep(t, "before_send", 19)
 	sent := st.recorder.Count(listenerProgram, clientPublish(subject))
 	got := st.send(t, step)
 	if _, err := js.UpdateStream(&original); err != nil {
@@ -1228,6 +1392,8 @@ func verdict(t *testing.T, out string, base, head wirerecord.Capture, reads *sto
 	writeFile(t, out, "base.timers.json", wirerecord.TimerTraffic(base))
 	writeFile(t, out, "head.timers.json", wirerecord.TimerTraffic(head))
 	writeFile(t, out, "snapshot-omitted-paths.json", wirerecord.ProjectionPaths())
+	writeFile(t, out, "base.stream-bytes.json", wirerecord.ReconcileStreamBytes(base))
+	writeFile(t, out, "head.stream-bytes.json", wirerecord.ReconcileStreamBytes(head))
 	writeFile(t, out, "base.json", wirerecord.Normalize(base))
 	writeFile(t, out, "head.json", wirerecord.Normalize(head))
 	steps := fixtureSelections(t)
