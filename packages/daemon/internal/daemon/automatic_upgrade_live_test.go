@@ -508,7 +508,10 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 // its own branch, its design gate approved (as Dispatch shows it too), holding a slot, its owner's
 // plan in force at version 1 (one task, running at its one step, the implementer's, whose agent is
 // the role's own name: the plan nameSecondImplementer writes the next version of), and its
-// implementer started on that step as a promoted member's phase worker is.
+// implementer started on that step as a promoted member's phase worker is. The issue stands in
+// implementing on the rows the daemon computes it from (seedIssueAt), and the implementer starts on
+// the issue the store reads back: a release rereads that standing to find the step that takes work,
+// and arms the claim's backstop only for such a step (outbox.armBackstops).
 func (r *upgradeRun) seed(s *upgradeStep) {
 	t := r.t
 	ctx := context.Background()
@@ -556,7 +559,11 @@ func (r *upgradeRun) seed(s *upgradeStep) {
 		); err != nil {
 			return err
 		}
-		return startRoles(ctx, tx, records, engine, issue, []claim.Role{claim.RoleImplementer})
+		seeded, err := seedIssueAt(ctx, tx, records, issue, phase.Implementing)
+		if err != nil {
+			return err
+		}
+		return startRoles(ctx, tx, records, engine, seeded, []claim.Role{claim.RoleImplementer})
 	}); err != nil {
 		s.fail("seed the task through the daemon's start path: %v", err)
 	}

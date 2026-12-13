@@ -18,6 +18,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strconv"
@@ -2086,8 +2087,10 @@ func countingHello(bootToken string) shimwire.Hello2 {
 // out, the person of the reviews with write access, and a GraphQL root that knows no pull request.
 // Every other route is a 404, so nothing reaches github.com. Where the walk serves liveRepo as a
 // real bare repository (serveRepository), that repository's githubtest.GitRepo.Handler answers
-// first each call it serves (the repository's read, the read and create of a branch's ref, a merge
-// and a compare), so the daemon's branch rows write real refs; every other route answers as above.
+// first each call it serves (the repository's read, the read and create of a branch's ref, a merge,
+// a compare, and the open and read of a pull request), so the daemon's branch rows write real refs;
+// a read of a pull request that repository opened answers it as the walk's own pull requests are
+// answered (servedPullRead); every other route answers as above.
 type stepRecordsGitHub struct {
 	// t is the walk's test, which a merge of a pull request the walk never opened fails (merged).
 	t   *testing.T
@@ -2125,7 +2128,7 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	t.Helper()
 	g := &stepRecordsGitHub{t: t}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if repository := g.servedRepository(); repository != nil && repository.Handler(w, r) {
+		if repository := g.servedRepository(); repository != nil && (g.servedPullRead(w, r, repository) || repository.Handler(w, r)) {
 			return
 		}
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo)
@@ -2202,6 +2205,67 @@ func (g *stepRecordsGitHub) servedRepository() *githubtest.GitRepo {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.repository
+}
+
+// servedPullRead answers a read of the pull requests repository opened as stepRecordsPull.answer
+// answers the walk's own: each at the commits its branches stand at in repository, mergeable,
+// clean while open and unknown once closed, last updated at stepRecordsPullUpdated, with no
+// review. It answers whether r was such a read; a read of a number repository never gave is
+// repository's own 404, and the reviews of such a number are left to newStepRecordsGitHub's routes.
+func (g *stepRecordsGitHub) servedPullRead(w http.ResponseWriter, r *http.Request, repository *githubtest.GitRepo) bool {
+	rest, ok := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo+"/pulls")
+	if !ok || r.Method != http.MethodGet || rest != "" && !strings.HasPrefix(rest, "/") {
+		return false
+	}
+	if number, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/"), "/reviews"); reviews {
+		n, err := strconv.Atoi(number)
+		if err != nil || !slices.ContainsFunc(repository.PullRequests(), func(pull githubtest.PullRequest) bool { return pull.Number == n }) {
+			return false
+		}
+		_, _ = io.WriteString(w, `[]`)
+		return true
+	}
+	if _, err := strconv.Atoi(strings.TrimPrefix(rest, "/")); rest != "" && err != nil {
+		return false
+	}
+	recorded := httptest.NewRecorder()
+	repository.Handler(recorded, r)
+	if recorded.Code != http.StatusOK {
+		w.WriteHeader(recorded.Code)
+		_, _ = w.Write(recorded.Body.Bytes())
+		return true
+	}
+	var answer any
+	if err := json.Unmarshal(recorded.Body.Bytes(), &answer); err != nil {
+		g.t.Errorf("decode the served repository's pull requests %s: %v", recorded.Body, err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return true
+	}
+	pulls, listed := answer.([]any)
+	if !listed {
+		pulls = []any{answer}
+	}
+	for _, each := range pulls {
+		pull, ok := each.(map[string]any)
+		if !ok {
+			continue
+		}
+		pull["mergeable"], pull["mergeable_state"] = true, "unknown"
+		if pull["state"] == "open" {
+			pull["mergeable_state"] = "clean"
+		}
+		if _, ok := pull["updated_at"]; !ok {
+			pull["updated_at"] = stepRecordsPullUpdated.Format(time.RFC3339)
+		}
+	}
+	body, err := json.Marshal(answer)
+	if err != nil {
+		g.t.Errorf("encode the served repository's pull requests: %v", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return true
+	}
+	_, _ = w.Write(body)
+	return true
 }
 
 // open is the pull request number of branch, open at stepRecordsHead.

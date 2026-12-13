@@ -2426,18 +2426,48 @@ async function standingProof(key: string, check: string, sha: string, want: stri
   note(`${key} API result standing ${JSON.stringify(answer)}`);
   const printed = await resultsCommand(key);
   note(`dispatch results --issue ${key}:\n${printed}`);
-  requireProof(actual === want, `${key} result stands ${actual}, want ${want}`);
   requireProof(
-    printed.includes(
-      want === "at_basis"
-        ? `That commit is the head of pull request #`
-        : "is none of the compared commits"
-    ),
-    `${key} CLI does not show ${want}`
+    row !== undefined && actual === want,
+    `${key} result stands ${actual}, want ${want}`
+  );
+  const block = printed.split("\n\n").find((text) => text.startsWith(`- ${check} (`));
+  requireProof(block !== undefined, `${key} CLI has no check ${check}`);
+  const line = block.split("\n").find((text) => text.includes(`Result ${row.id}.`));
+  requireProof(
+    line?.includes(sha) === true,
+    `${key} CLI has no result ${row.id} at ${sha} under ${check}`
   );
   if (want === "at_basis") {
+    const basis = row.commit_stands?.basis;
+    requireProof(
+      basis?.kind === "pull_request" &&
+        basis.commit === sha &&
+        (basis.repo ?? repo) === repo &&
+        basis.pull_request !== undefined,
+      `${key} result has the wrong head basis ${JSON.stringify(basis)}`
+    );
+    requireProof(
+      (answer.compared_with ?? []).some(
+        (compared) =>
+          compared.kind === basis.kind &&
+          compared.commit === sha &&
+          (compared.repo ?? repo) === repo &&
+          compared.pull_request === basis.pull_request &&
+          (compared.merged ?? false) === (basis.merged ?? false)
+      ),
+      `${key} result basis is absent from the check's compared heads`
+    );
+    requireProof(
+      new RegExp(`#${basis.pull_request}\\b`).test(line),
+      `${key} CLI result ${row.id} does not identify its basis #${basis.pull_request}`
+    );
     requireProof(answer.pass_stands.answer === "yes", `${key} has no standing pass`);
-    requireProof(printed.includes("A pass stands: yes"), `${key} CLI has no standing pass`);
+    requireProof(block.includes("A pass stands: yes"), `${key} CLI has no standing pass`);
+  } else {
+    requireProof(
+      line.includes("is none of the compared commits"),
+      `${key} CLI does not show ${want} for result ${row.id}`
+    );
   }
 }
 
