@@ -190,29 +190,32 @@ function boxItems(markdown: string): readonly (readonly [string, string | null, 
   return items;
 }
 
-// GFM reads no item for the chain's empty item that the lifted item's new holder is, and keeps
-// Alpha a heading, so the item's place and the list it holds are read through the box.
-test("the newline key lifts an empty sub-item with its descendants inside a chain of empty items", () => {
+// Only the empty item that a line of markers alone right under an item's words supplies lifts with
+// its sublist; the editor holds this deeper empty item too, so the key splits it as the editor's
+// Enter does.
+test("the newline key splits an ordinary empty item holding descendants below a chain", () => {
   const before = "- Alpha\n  - \n    - \n      - \n        - Bravo\n          - Charlie";
-  const after = "- Alpha\n  - \n    - \n    - \n      - Bravo\n        - Charlie";
+  const after = "- Alpha\n  - \n    - \n      - \n      - \n        - Bravo\n          - Charlie";
   const edited = pressedNewline(before, 28);
-  expect(edited).toEqual({ caret: 26, text: after });
+  expect(edited).toEqual({ caret: 37, text: after });
   expect(boxItems(edited.text)).toEqual([
     ["Alpha", null, 1],
     ["", "Alpha", 2],
     ["", "", 3],
-    ["", "", 3],
-    ["Bravo", "", 4],
-    ["Charlie", "Bravo", 5],
+    ["", "", 4],
+    ["", "", 4],
+    ["Bravo", "", 5],
+    ["Charlie", "Bravo", 6],
   ]);
   const typed = typeZed(edited.text, edited.caret);
   expect(boxItems(typed)).toEqual([
     ["Alpha", null, 1],
     ["", "Alpha", 2],
     ["", "", 3],
-    ["Zed", "", 3],
-    ["Bravo", "Zed", 4],
-    ["Charlie", "Bravo", 5],
+    ["", "", 4],
+    ["Zed", "", 4],
+    ["Bravo", "Zed", 5],
+    ["Charlie", "Bravo", 6],
   ]);
   expect(blockWords(firstItem(gfmTree(typed), (item) => itemWords(item) === "Zed"))).toEqual([
     "Zed",
@@ -497,15 +500,17 @@ for (const [before, at, after, caret, items, typed] of [
   [
     "- Alpha\n  -\n    - ",
     18,
-    "- Alpha\n  -\n  - ",
-    16,
+    "- Alpha\n\n  -\n  - ",
+    17,
     [
-      ["", null, 1, null],
-      ["", "", 2, null],
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["", "Alpha", 2, null],
     ],
     [
-      ["", null, 1, null],
-      ["Zed", "", 2, null],
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["Zed", "Alpha", 2, null],
     ],
   ],
 ] as const) {
@@ -516,31 +521,31 @@ for (const [before, at, after, caret, items, typed] of [
   });
 }
 
-// Under a line of a lone `-` that the box reads as an empty item under an item's words
-// (difference (2) of R7), Dispatch's readers read that line as the underline of a heading and hold
-// the item split under it in the heading's item. They read the new empty item in that item in the
-// text as the key writes it, so the key splits there as anywhere else.
+// A split whose direct holder is a difference-(2) empty item must keep that holder in Dispatch's
+// reading too. The blank goes before the chain, not before the split marker's line.
 for (const [before, at, after, caret, items] of [
   [
     "- Alpha\n  - \n    - Bravo",
     19,
-    "- Alpha\n  - \n    - \n    - Bravo",
-    26,
+    "- Alpha\n\n  - \n    - \n    - Bravo",
+    27,
     [
-      ["", null, 1, null],
-      ["", "", 2, null],
-      ["Bravo", "", 2, null],
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["", "", 3, null],
+      ["Bravo", "", 3, null],
     ],
   ],
   [
     "- Alpha\n  - \n    - Bravo",
     24,
-    "- Alpha\n  - \n    - Bravo\n    - ",
-    31,
+    "- Alpha\n\n  - \n    - Bravo\n    - ",
+    32,
     [
-      ["", null, 1, null],
-      ["Bravo", "", 2, null],
-      ["", "", 2, null],
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["Bravo", "", 3, null],
+      ["", "", 3, null],
     ],
   ],
 ] as const) {
@@ -707,23 +712,23 @@ function itemDepths(markdown: string): readonly (readonly [string, number])[] {
   return gfmItems(markdown).map(([words, , depth]): readonly [string, number] => [words, depth]);
 }
 
-// Where Dispatch's readers read no item at the marker of the item the newline key splits, as in a
-// line of markers alone that the box reads as an empty item under an item's words (difference (2)
-// of R7) and in the words that go on under it, or read that item in another item than the box
-// does, the key's new item must still read as an item for them: in the item they read it in, or
-// else in a list right in the item that holds the marker for them, whose words stay as they were.
-// Where the text as the key writes it would read the new marker as more of those words, a blank
-// line inside the quotes goes before the marker's line. At the end of the words, `Zed` typed at the
-// caret is that new item's words, under the words kept (`typed`, each item's words and depth).
+// Where the item the newline key splits at the end of its words stands in a difference-(2) empty
+// item, a line of markers alone that the box reads as an empty item right under an item's words
+// and Dispatch's readers read as words or a heading's underline, or follows one in its holder,
+// those readers must read the split item, the new item and that empty item as the box does. So
+// the blank line goes before the difference-(2) line, where the editor writes one. `Zed` typed at
+// the caret is the new item's words, beside the items kept (`typed`, each item's words and depth).
 for (const [id, before, at, after, caret, typed] of [
   [
     "N1-num-end",
     "1. A\n   1. \n   2. C",
     19,
-    "1. A\n   1. \n   2. C\n\n   3. ",
+    "1. A\n\n   1. \n   2. C\n   3. ",
     27,
     [
-      ["A\n1.\n2. C", 1],
+      ["A", 1],
+      ["", 2],
+      ["C", 2],
       ["Zed", 2],
     ],
   ],
@@ -731,10 +736,12 @@ for (const [id, before, at, after, caret, typed] of [
     "N1-bul-num-end",
     "- A\n  1. \n  2. C",
     16,
-    "- A\n  1. \n  2. C\n\n  3. ",
+    "- A\n\n  1. \n  2. C\n  3. ",
     23,
     [
-      ["A\n1.\n2. C", 1],
+      ["A", 1],
+      ["", 2],
+      ["C", 2],
       ["Zed", 2],
     ],
   ],
@@ -742,10 +749,12 @@ for (const [id, before, at, after, caret, typed] of [
     "N1-star-num-end",
     "- A\n  *\n  2. C",
     14,
-    "- A\n  *\n  2. C\n\n  3. ",
+    "- A\n\n  *\n  2. C\n  3. ",
     21,
     [
-      ["A\n*\n2. C", 1],
+      ["A", 1],
+      ["", 2],
+      ["C", 2],
       ["Zed", 2],
     ],
   ],
@@ -753,10 +762,11 @@ for (const [id, before, at, after, caret, typed] of [
     "N1-chain-para-end",
     "- A\n  - \n    C",
     14,
-    "- A\n  - \n    C\n\n  - ",
+    "- A\n\n  - \n    C\n  - ",
     20,
     [
-      ["", 1],
+      ["A", 1],
+      ["C", 2],
       ["Zed", 2],
     ],
   ],
@@ -764,10 +774,11 @@ for (const [id, before, at, after, caret, typed] of [
     "N1-chain-para-star",
     "- A\n  *\n    C",
     13,
-    "- A\n  *\n    C\n\n  * ",
+    "- A\n\n  *\n    C\n  * ",
     19,
     [
-      ["A\n*\nC", 1],
+      ["A", 1],
+      ["C", 2],
       ["Zed", 2],
     ],
   ],
@@ -775,10 +786,12 @@ for (const [id, before, at, after, caret, typed] of [
     "N1-num-end-quote",
     "> 1. A\n>    1. \n>    2. C",
     25,
-    "> 1. A\n>    1. \n>    2. C\n>\n>    3. ",
+    "> 1. A\n>\n>    1. \n>    2. C\n>    3. ",
     36,
     [
-      ["A\n1.\n2. C", 1],
+      ["A", 1],
+      ["", 2],
+      ["C", 2],
       ["Zed", 2],
     ],
   ],
@@ -786,11 +799,13 @@ for (const [id, before, at, after, caret, typed] of [
     "N1-dash-chain-end",
     "- A\n  - -\n    2. C",
     18,
-    "- A\n  - -\n    2. C\n\n    3. ",
+    "- A\n\n  - -\n    2. C\n    3. ",
     27,
     [
       ["A", 1],
-      ["-\n2. C", 2],
+      ["", 2],
+      ["", 3],
+      ["C", 3],
       ["Zed", 3],
     ],
   ],
@@ -803,54 +818,58 @@ for (const [id, before, at, after, caret, typed] of [
 }
 
 // At the start of such an item's words, the line the key leaves keeps its marker alone and the new
-// item takes the words. As written, Dispatch's readers would read that marker as more of the words
-// above it or as a heading's underline, so a blank line goes before its line: they then read the
-// emptied item and the new one as two items of one list in the item that holds them
-// (`items`), whose own words and blocks before them stay as they were (`blocks`, those of the item
+// item takes the words. Dispatch's readers must read that emptied item, the split item and the
+// difference-(2) empty item that holds them or stands right before them as the box does, so the
+// blank line goes before the difference-(2) line, and before the emptied marker's line as well
+// where only both keep them (`N2-para-sublist`). They then read the box's items (`items`), and the
+// words and blocks of the item that holds them stay as they were (`blocks`, those of the item
 // whose words are `holder`), with no heading made of words that were a paragraph.
 for (const [id, before, at, after, caret, items, holder, blocks] of [
   [
     "N1-bul-num-start",
     "- A\n  1. \n  2. C",
     15,
-    "- A\n  1. \n\n  2. \n  3. C",
+    "- A\n\n  1. \n  2. \n  3. C",
     22,
     [
-      ["A\n1.", null, 1, null],
-      ["", "A\n1.", 2, null],
-      ["C", "A\n1.", 2, null],
+      ["A", null, 1, null],
+      ["", "A", 2, null],
+      ["", "A", 2, null],
+      ["C", "A", 2, null],
     ],
-    "A\n1.",
-    ["A\n1.", "list"],
+    "A",
+    ["A", "list"],
   ],
   [
     "N1-dash-chain-start",
     "- A\n  - -\n    2. C",
     17,
-    "- A\n  - -\n\n    2. \n    3. C",
+    "- A\n\n  - -\n    2. \n    3. C",
     26,
     [
       ["A", null, 1, null],
-      ["-", "A", 2, null],
-      ["", "-", 3, null],
-      ["C", "-", 3, null],
+      ["", "A", 2, null],
+      ["", "", 3, null],
+      ["", "", 3, null],
+      ["C", "", 3, null],
     ],
-    "-",
-    ["-", "list"],
+    "A",
+    ["A", "list"],
   ],
   [
     "N2-para-sublist",
     "- A\n  - \n    B\n    - D",
     21,
-    "- A\n  - \n    B\n\n    - \n    - D",
-    29,
+    "- A\n\n  - \n    B\n\n    - \n    - D",
+    30,
     [
-      ["", null, 1, null],
-      ["", "", 2, null],
-      ["D", "", 2, null],
+      ["A", null, 1, null],
+      ["B", "A", 2, null],
+      ["", "B", 3, null],
+      ["D", "B", 3, null],
     ],
-    "",
-    ["heading", "B", "list"],
+    "B",
+    ["B", "list"],
   ],
 ] as const) {
   test(`${id}: the newline key at the start of words its readers hold in another item leaves two items they read`, () => {
@@ -871,110 +890,127 @@ function quotedLines(marked: string): string {
     .join("\n");
 }
 
-// The same where the box alone reads the item the key splits, under `A` and a line of `-`, `*`,
-// `+` or `1.` alone: at the start or the end of the words of a numbered item under that line, and
-// at the end of the words that open under it, plain and in a quote, each also with CR LF line
-// endings. The written text with the caret's place, `|`, is read with LF line endings, so the
-// test holds what the key writes and not which line ending each written line takes. `Zed` typed at
-// the caret is the new item's words (`typed`, each item's words and depth).
+// The same where the box alone reads the item the key splits, or the item before it, under `A` and
+// a line of `-`, `*`, `+` or `1.` alone: at the start or the end of the words of a numbered item
+// under that line, and at the end of the words that open under it, plain and in a quote, each also
+// with CR LF line endings. The blank line goes before the line of markers alone. The written text
+// with the caret's place, `|`, is read with LF line endings, so the test holds what the key writes
+// and not which line ending each written line takes. `Zed` typed at the caret is the new item's
+// words, or joins the split item's (`typed`, each item's words and depth).
 for (const [before, after, typed] of [
   [
     "- A\n  -\n    C|",
-    "- A\n  -\n    C\n\n  - |",
+    "- A\n\n  -\n    C\n  - |",
     [
-      ["", 1],
+      ["A", 1],
+      ["C", 2],
       ["Zed", 2],
     ],
   ],
   [
     "- A\n  - \n    C|",
-    "- A\n  - \n    C\n\n  - |",
+    "- A\n\n  - \n    C\n  - |",
     [
-      ["", 1],
+      ["A", 1],
+      ["C", 2],
       ["Zed", 2],
     ],
   ],
   [
     "- A\n  *\n  2. |C",
-    "- A\n  *\n\n  2. \n  3. |C",
+    "- A\n\n  *\n  2. \n  3. |C",
     [
-      ["A\n*", 1],
+      ["A", 1],
+      ["", 2],
       ["", 2],
       ["ZedC", 2],
     ],
   ],
   [
     "- A\n  *\n  2. C|",
-    "- A\n  *\n  2. C\n\n  3. |",
+    "- A\n\n  *\n  2. C\n  3. |",
     [
-      ["A\n*\n2. C", 1],
+      ["A", 1],
+      ["", 2],
+      ["C", 2],
       ["Zed", 2],
     ],
   ],
   [
     "- A\n  *\n    C|",
-    "- A\n  *\n    C\n\n  * |",
+    "- A\n\n  *\n    C\n  * |",
     [
-      ["A\n*\nC", 1],
+      ["A", 1],
+      ["C", 2],
       ["Zed", 2],
     ],
   ],
   [
     "- A\n  1.\n    2. |C",
-    "- A\n  1.\n\n    2. \n    3. |C",
+    "- A\n\n  1.\n    2. \n    3. |C",
     [
-      ["A\n1.", 1],
+      ["A", 1],
+      ["", 2],
       ["", 2],
       ["ZedC", 2],
     ],
   ],
   [
     "- A\n  1.\n    2. C|",
-    "- A\n  1.\n    2. C\n\n    3. |",
+    "- A\n\n  1.\n    2. C\n    3. |",
     [
-      ["A\n1.\n2. C", 1],
+      ["A", 1],
+      ["", 2],
+      ["C", 2],
       ["Zed", 2],
     ],
   ],
   [
     "- A\n  1.\n  2. |C",
-    "- A\n  1.\n\n  2. \n  3. |C",
+    "- A\n\n  1.\n  2. \n  3. |C",
     [
-      ["A\n1.", 1],
+      ["A", 1],
+      ["", 2],
       ["", 2],
       ["ZedC", 2],
     ],
   ],
   [
     "- A\n  1.\n  2. C|",
-    "- A\n  1.\n  2. C\n\n  3. |",
+    "- A\n\n  1.\n  2. C\n  3. |",
     [
-      ["A\n1.\n2. C", 1],
+      ["A", 1],
+      ["", 2],
+      ["C", 2],
       ["Zed", 2],
     ],
   ],
   [
     "+ A\n  +\n  2. |C",
-    "+ A\n  +\n\n  2. \n  3. |C",
+    "+ A\n\n  +\n  2. \n  3. |C",
     [
-      ["A\n+", 1],
+      ["A", 1],
+      ["", 2],
       ["", 2],
       ["ZedC", 2],
     ],
   ],
   [
     "+ A\n  +\n  2. C|",
-    "+ A\n  +\n  2. C\n\n  3. |",
+    "+ A\n\n  +\n  2. C\n  3. |",
     [
-      ["A\n+\n2. C", 1],
+      ["A", 1],
+      ["", 2],
+      ["C", 2],
       ["Zed", 2],
     ],
   ],
   [
     "+ A\n  +\n    C|",
-    "+ A\n  +\n    C\n\n  + |",
+    "+ A\n\n  +\n    C\n  + |",
     [
-      ["A\n+\nC", 1],
+      ["A", 1],
+      ["C", 2],
       ["Zed", 2],
     ],
   ],

@@ -3,82 +3,29 @@ import {
   afterTaskBox,
   type Block,
   boxBlocks,
-  caretLineItem,
-  itemContextAt,
-  itemTree,
-  type Located,
+  type Inline,
   lineStart,
   markerAt,
   markerLineBox,
-  readerBlocks,
   type SourceEdit,
   sourceLine,
 } from "./textarea-list-source";
 
 /**
- * The read-back each plan of a list key passes before the key writes it (`readsBack`): Tab and
- * Shift+Tab over a caret (`itemTabEdit` in `textarea-list-move.ts`) or a selection
- * (`selectionTabEdit` in `textarea-list-tab.ts`), and the newline key on an empty item
- * (`emptyItemEdit` in `textarea-list-newline.ts`). A new item whose marker line has no words
- * checks only later blocks originally outside the split item (`keepsLaterBlocks`), whether the
- * split ends the item or just its line. Its inside blocks can move into the new item. A blank line
- * the newline key puts before an empty marker's line checks every block outside the split item
- * (`keepsOtherBlocks`), and one it puts before the line of an empty chain item that holds that
- * marker checks every item too (`keepsChainItems`). Every newline edit is read again with words
- * typed at the caret it leaves (`keepsTypedBlocks`). The guards read the box's text through
- * `boxBlocks`. Where the newline key
- * leaves or writes an empty marker, a reading of the text it writes, Dispatch's readers'
- * (`readerBlocks`) or the box's, must hold that marker as the item the key means
- * (`intendedItem`), where Dispatch's readers read the split item, or the block that holds its
- * marker, in the text before the key (`intendedPlace`).
+ * The readings each plan of a list key passes before the key writes it. Tab and Shift+Tab over a
+ * caret (`itemTabEdit` in `textarea-list-move.ts`) or a selection (`selectionTabEdit` in
+ * `textarea-list-tab.ts`) pass `readsBack`. The newline key passes the one contract of
+ * `textarea-list-newline-intent.ts`, which reads the box's and Dispatch's views of each text it
+ * compares as blocks (`outline`) and reads words typed at the caret it leaves (`keepsTypedBlocks`).
  */
-
-/** How `blocks`, a reading of the whole of `written`, read the marker, `token` long, that starts at
- *  `at`, where they read it as the item the newline key means: as deep and in as many quotes as
- *  `place` counts, and in the item whose marker starts at `parent`, or in no item where that is
- *  undefined (`emptyMarkerEdit` in `textarea-list-newline.ts`). */
-export function intendedItem(
-  written: string,
-  blocks: readonly Block[],
-  at: number,
-  token: number,
-  place: Pick<Located, "depth" | "quotes">,
-  parent: number | undefined
-): Located | undefined {
-  const read = caretLineItem(written, lineStart(written, at), at + token, blocks);
-  return read?.head.at === at &&
-    read.found.depth === place.depth &&
-    read.found.quotes === place.quotes &&
-    read.found.parent?.position?.start.offset === parent
-    ? read.found
-    : undefined;
-}
-
-/** Where Dispatch's readers must read the item the newline key means where it leaves or writes an
- *  empty marker for the item whose marker starts at `split` in `text`, from `blocks`, their
- *  reading of `text` before the key (`emptyMarkerEdit` in `textarea-list-newline.ts`): as deep,
- *  in as many quotes and in the same item (`parent`, where that item's marker starts) as the item
- *  they read at `split`, whichever item the box puts it in, since the box's can be an empty item
- *  of a line of markers that they read as words. Where they read no item at `split`, as in such a
- *  line or in the words that go on under it, the new item is one of a list right in the innermost
- *  item or quote that holds `split`, or at the top level where none does, so that block stays the
- *  one that holds the marker. */
-export function intendedPlace(text: string, blocks: readonly Block[], split: number) {
-  const raw = caretLineItem(text, lineStart(text, split), split + 1, blocks);
-  if (raw?.head.at === split) {
-    const { depth, parent, quotes } = raw.found;
-    return { depth, parent: parent?.position?.start.offset, quotes };
-  }
-  return itemContextAt(blocks, split);
-}
 
 /** Where a block a key moves stands once the key is made: in the item whose marker stands at
  *  `item` in the text before the key (`into`), an item that stood beside it there; where that
  *  item stands, in the item or quote that holds it or at the top level (`beside`), where that item
  *  held it before the key; or nowhere (`gone`), as an empty item whose marker the newline key
- *  takes off (`emptyItemEdit`), where its line keeps only what stood before that marker: its
- *  quotes and indent, or the marker of the item that held it on that line, as `- - ` becomes
- *  `- `. */
+ *  takes off (`emptyItemPlan` in `textarea-list-newline.ts`), where its line keeps only what
+ *  stood before that marker: its quotes and indent, or the marker of the item that held it on that
+ *  line, as `- - ` becomes `- `. */
 export type Destination =
   | { readonly kind: "into"; readonly item: number }
   | { readonly kind: "beside"; readonly item: number }
@@ -92,20 +39,26 @@ export interface MovedBlock {
   readonly to: Destination;
 }
 
-/** A block as the read-back reads it (`outline`). `at` is where it starts in its text: an item at
- *  its marker, a quote at its first `>`, any other block where CommonMark starts it, which can be
- *  in its line's indent; `end` is where it ends there. `holds` is whether it is an item or a quote,
- *  the blocks that hold others. `reading` is what it reads as wherever it stands: an item's kind,
- *  numbered or not, a quote's, and any other block's kind and words. `holder` is the item or quote
- *  it stands right in, undefined at the top level. `wordsAt` is a paragraph's first content
- *  position, past a task box and opening mark delimiters; undefined for any other block. */
-interface ReadBlock {
+/** A block as a reading reads it (`outline`). `at` is where it starts in its text: an item at its
+ *  marker, a quote at its first `>`, any other block where CommonMark starts it, which can be in
+ *  its line's indent; `end` is where it ends there. `holds` is whether it is an item or a quote,
+ *  the blocks that hold others, and `kind` its node's type. `reading` is what it reads as wherever
+ *  it stands: an item's kind, numbered or not, a quote's, and any other block's kind and words.
+ *  `holder` is the item or quote it stands right in, undefined at the top level, and `list`, for
+ *  an item, where the list it stands in starts, which tells two lists in one holder apart;
+ *  undefined for any other block. `wordsAt` is a paragraph's first content position, past a task
+ *  box and opening mark delimiters; undefined for any other block. `words` is a paragraph's or a
+ *  heading's words with every blank taken out (`plainWords`); undefined for any other block. */
+export interface ReadBlock {
   readonly at: number;
   readonly end: number;
   readonly holds: boolean;
+  readonly kind: string;
   readonly reading: string;
   readonly holder: ReadBlock | undefined;
+  readonly list: number | undefined;
   readonly wordsAt: number | undefined;
+  readonly words: string | undefined;
 }
 
 /** What `node`, a block that holds no other and starts at `start` in `text`, reads as wherever it
@@ -133,20 +86,41 @@ function leafReading(text: string, node: Block, start: number): string {
   });
 }
 
-/** Each block of `text` as the box reads it (`boxBlocks`), in document order, so an item or a quote
- *  comes before the blocks it holds: every block but a list, whose items stand right in the item
- *  or quote that holds the list. Undefined where a block has no place in the source. */
-function outline(text: string): readonly ReadBlock[] | undefined {
-  const blocks = boxBlocks(text);
+/** The words of `nodes`, a paragraph's or a heading's, with none of their marks, links or line
+ *  breaks: each text's and code's value, a tag's source and a picture's alternative text, in
+ *  order. */
+function plainWords(nodes: readonly Inline[]): string {
+  let words = "";
+  for (const node of nodes) {
+    if (node.type === "image" || node.type === "imageReference") words += node.alt ?? "";
+    else if ("value" in node) words += node.value;
+    else if ("children" in node) words += plainWords(node.children);
+  }
+  return words;
+}
+
+/** Each block of `text` as `blocks`, a reading of the whole of `text`, reads it, the box's
+ *  (`boxBlocks`) where none is given, in document order, so an item or a quote comes before the
+ *  blocks it holds: every block but a list, whose items stand right in the item or quote that
+ *  holds the list. A split moves and drops blanks between words (R7's differences (5) and (6)),
+ *  so `words` has none. Undefined where a block has no place in the source. */
+export function outline(
+  text: string,
+  blocks: readonly Block[] = boxBlocks(text)
+): readonly ReadBlock[] | undefined {
   const read: ReadBlock[] = [];
   const visit = (
     nodes: readonly Block[],
     holder: ReadBlock | undefined,
-    numbered: boolean
+    numbered: boolean,
+    list?: number
   ): boolean => {
     for (const node of nodes) {
       if (node.type === "list") {
-        if (!visit(node.children, holder, node.ordered === true)) return false;
+        const at = node.position?.start.offset;
+        if (at === undefined || !visit(node.children, holder, node.ordered === true, at)) {
+          return false;
+        }
         continue;
       }
       const start = node.position?.start.offset;
@@ -154,7 +128,17 @@ function outline(text: string): readonly ReadBlock[] | undefined {
       if (start === undefined || end === undefined) return false;
       if (node.type === "listItem" || node.type === "blockquote") {
         const reading = node.type === "listItem" ? `listItem ${numbered}` : node.type;
-        const block = { at: start, end, holder, holds: true, reading, wordsAt: undefined };
+        const block = {
+          at: start,
+          end,
+          holder,
+          holds: true,
+          kind: node.type,
+          list: node.type === "listItem" ? list : undefined,
+          reading,
+          words: undefined,
+          wordsAt: undefined,
+        };
         read.push(block);
         if (!visit(node.children, block, false)) return false;
       } else {
@@ -162,7 +146,7 @@ function outline(text: string): readonly ReadBlock[] | undefined {
         if (node.type === "paragraph") {
           let words = start;
           const head =
-            node === nodes[0] && holder !== undefined && holder.reading !== "blockquote"
+            node === nodes[0] && holder !== undefined && holder.kind !== "blockquote"
               ? markerAt(text, holder.at)
               : undefined;
           if (head !== undefined && start === head.at + head.token.length + head.padding.length) {
@@ -178,8 +162,14 @@ function outline(text: string): readonly ReadBlock[] | undefined {
           end,
           holder,
           holds: false,
-          wordsAt,
+          kind: node.type,
+          list: undefined,
           reading: leafReading(text, node, start),
+          words:
+            node.type === "paragraph" || node.type === "heading"
+              ? plainWords(node.children).replace(/\s+/gu, "")
+              : undefined,
+          wordsAt,
         });
       }
     }
@@ -189,7 +179,7 @@ function outline(text: string): readonly ReadBlock[] | undefined {
 }
 
 /** `text` once `edits`, in order of `start` and apart, are made to it. */
-function editedText(text: string, edits: readonly SourceEdit[]): string {
+export function editedText(text: string, edits: readonly SourceEdit[]): string {
   const pieces: string[] = [];
   let copied = 0;
   for (const edit of edits) {
@@ -205,7 +195,7 @@ function editedText(text: string, edits: readonly SourceEdit[]): string {
  *  text, as a marker or a line a key puts an indent or a blank line before does; an offset inside
  *  the text an edit replaces stands where the edit's text then starts, as far into it as it stood
  *  in what it replaced. */
-function placeAfter(edits: readonly SourceEdit[]): (offset: number) => number {
+export function placeAfter(edits: readonly SourceEdit[]): (offset: number) => number {
   return (offset) => {
     let shift = 0;
     for (const edit of edits) {
@@ -219,7 +209,7 @@ function placeAfter(edits: readonly SourceEdit[]): (offset: number) => number {
   };
 }
 
-/** All three guards share block identities: marker offsets for items, source lines for leaves and
+/** Both read-backs share block identities: marker offsets for items, source lines for leaves and
  *  enclosing quote spans for quotes, including a quote whose first line the key changed. */
 function readPlan(text: string, edits: readonly SourceEdit[], before = outline(text)) {
   if (before === undefined) return undefined;
@@ -272,8 +262,7 @@ function readPlan(text: string, edits: readonly SourceEdit[], before = outline(t
  *  this is the key's whole guard of what it writes, so a plan moves no line of a block outside the
  *  items and blocks it moves to keep it in place. The writing of a moved item's own marker line
  *  that a key makes after its plan, as the space after a bare marker or a task's box
- *  (`spaceAfterMarker` in `textarea-list-tab.ts`) or the box of a task the newline key lifts
- *  (`emptyItemEdit`), is no move and is not read here. */
+ *  (`spaceAfterMarker` in `textarea-list-tab.ts`), is no move and is not read here. */
 export function readsBack(
   text: string,
   edits: readonly SourceEdit[],
@@ -319,99 +308,6 @@ export function readsBack(
     taken.add(found);
   }
   return taken.size === after.length;
-}
-
-/** A new marker line without words has a one-space content column, even when its paragraph goes
- *  on below it. It may take the split item's inside blocks, but no later block from outside it.
- *  Only those outside blocks are compared; their ancestors anchor ownership without adding a
- *  whole-document count or reading check to a normal newline split. */
-export function keepsLaterBlocks(
-  text: string,
-  edits: readonly SourceEdit[],
-  splitItemAt: number
-): boolean {
-  return keepsOutsideBlocks(text, edits, splitItemAt, false);
-}
-
-/** Whether every block outside the item whose marker stands at `splitItemAt` in `text`, before it
- *  and after it, the blocks that hold it included, reads as before once `edits` are made, as
- *  `keepsLaterBlocks` reads the later ones: the blank line the newline key puts before the line of
- *  an empty marker it leaves or writes (`emptyMarkerEdit` in `textarea-list-newline.ts`) may
- *  change no reading but that item's. */
-export function keepsOtherBlocks(
-  text: string,
-  edits: readonly SourceEdit[],
-  splitItemAt: number
-): boolean {
-  return keepsOutsideBlocks(text, edits, splitItemAt, true);
-}
-
-/** Whether each block outside the item whose marker stands at `splitItemAt`, after it, and before
- *  it where `earlier`, keeps its reading and stands in the image of its holder once `edits` are
- *  made. */
-function keepsOutsideBlocks(
-  text: string,
-  edits: readonly SourceEdit[],
-  splitItemAt: number,
-  earlier: boolean
-): boolean {
-  const before = outline(text);
-  if (before === undefined) return false;
-  const split = before.find((block) => block.holds && block.at === splitItemAt);
-  if (split === undefined) return false;
-  const outside = (block: ReadBlock) => block.at >= split.end || (earlier && block.at < split.at);
-  if (!before.some(outside)) return true;
-  const plan = readPlan(text, edits, before);
-  if (plan === undefined) return false;
-  const images = new Map<ReadBlock, ReadBlock>();
-  const imageOf = (block: ReadBlock): ReadBlock | undefined => {
-    const kept = images.get(block);
-    if (kept !== undefined) return kept;
-    const holder = block.holder === undefined ? undefined : imageOf(block.holder);
-    if (block.holder !== undefined && holder === undefined) return undefined;
-    const found = plan.match(block, holder);
-    if (found !== undefined) images.set(block, found);
-    return found;
-  };
-  for (const block of before) {
-    if (outside(block) && imageOf(block) === undefined) return false;
-  }
-  return true;
-}
-
-/** Whether `edits` to `text`, the newline key's with the blank line it puts before the line of an
- *  empty item of a chain under an item's words that holds its new or emptied marker
- *  (`emptyMarkerEdit` in `textarea-list-newline.ts`), keep the box's reading of every item of
- *  `text` at its depth and in its holder and add exactly one item, and make Dispatch's readers
- *  (`readerBlocks`) read that chain item, whose marker starts at `holder` in `text`, and each item
- *  in it as the box does. Without that blank line they read the chain's line as words of the item
- *  above, so they hold none of the chain's items. */
-export function keepsChainItems(
-  text: string,
-  edits: readonly SourceEdit[],
-  holder: number
-): boolean {
-  const written = editedText(text, edits);
-  const place = placeAfter(edits);
-  const before = itemTree(boxBlocks(text));
-  const after = itemTree(boxBlocks(written));
-  if (after.size !== before.size + 1) return false;
-  for (const [at, item] of before) {
-    const kept = after.get(place(at));
-    const parent = item.parent === undefined ? undefined : place(item.parent);
-    if (kept === undefined || kept.depth !== item.depth || kept.parent !== parent) return false;
-  }
-  const from = place(holder);
-  const chain = after.get(from);
-  if (chain === undefined) return false;
-  const read = itemTree(readerBlocks(written));
-  for (const [at, item] of after) {
-    if (at < from || at >= chain.end) continue;
-    const raw = read.get(at);
-    if (raw === undefined || raw.depth !== item.depth || raw.parent !== item.parent) return false;
-  }
-  for (const at of read.keys()) if (at >= from && at < chain.end && !after.has(at)) return false;
-  return true;
 }
 
 /** Whether words typed at the caret a newline key leaves keep every block of `text`, the key's

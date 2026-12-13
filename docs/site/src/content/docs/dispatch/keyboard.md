@@ -253,6 +253,9 @@ The `@` of an email address and the `#` of `issue#5` open nothing.
 
 The `Tab` and `Shift+Tab` list keys work in documents, priority descriptions, issue-page row editors and all writing boxes.
 The two `Enter` rows for a list item are those of the message boxes.
+The newline key also splits a later paragraph held directly by the item, keeping earlier paragraphs in that item and moving everything after the split into the new one.
+A paragraph inside a quote or child item belongs to that container instead.
+When changing a bullet to avoid a thematic break would join an adjacent list, nested markers move to lines of their own instead, keeping the lists separate and the cursor before the original words.
 A new numbered sublist starts at 1.
 One undo takes back one list key.
 In a writing box, words typed, pasted, dropped or written with an input method right before the second marker of a line of two markers, such as after the first `- ` of `- - Bravo`, go on the first item's own line, and the second marker moves to a line of its own under them, as in a document.

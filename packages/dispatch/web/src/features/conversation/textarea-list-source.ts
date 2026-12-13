@@ -241,30 +241,6 @@ function locate(nodes: readonly Block[], line: number): Located | undefined {
   return undefined;
 }
 
-interface TreeItem extends Pick<Located, "depth" | "quotes"> {
-  readonly parent: number | undefined;
-  readonly end: number;
-}
-
-/** Each list item of `blocks`, by where its marker starts, with the same context a line lookup
- *  reads. */
-export function itemTree(blocks: readonly Block[]): ReadonlyMap<number, TreeItem> {
-  const items = new Map<number, TreeItem>();
-  for (const context of itemContexts(blocks, { requireOffsets: true })) {
-    if (context.kind !== "item") continue;
-    const at = context.node.position?.start.offset;
-    const end = context.node.position?.end.offset;
-    if (at === undefined || end === undefined) continue;
-    items.set(at, {
-      depth: context.depth,
-      end,
-      parent: context.parent?.position?.start.offset,
-      quotes: context.quotes,
-    });
-  }
-  return items;
-}
-
 /** A marker the raw reader treats as words needs a new list right inside its innermost item or
  *  quote, including a quote that holds no item. */
 export function itemContextAt(blocks: readonly Block[], offset: number) {
@@ -577,10 +553,11 @@ function readLines(
   return lines;
 }
 
-/** CommonMark absorbs bare marker lines into words or setext headings, so the box exposes their
- *  empty items with blank-line probes. A probe that leaves its item can hide later markers:
- *  removing that failed prefix must not invent another chain. Only accepted probes enter the
- *  final source, whose parser supplies every block, quote and line piece. */
+/** Marker-only lines directly under an item's paragraph can supply empty sub-items that raw
+ *  CommonMark absorbs into words or setext headings. A retained candidate must still belong to
+ *  an item when separated from its paragraph. A failed candidate supplies only negative
+ *  evidence: removing its blank cannot authorize a chain that the settled reading lacked.
+ *  Both block readings and the line pieces keep their offsets in the original text. */
 function sourceReading(text: string): Reading {
   const kept = readings.get(text);
   if (kept !== undefined) return kept;
@@ -629,7 +606,18 @@ function sourceReading(text: string): Reading {
       text,
       trial.map(({ probe }) => probe)
     );
-    const items = itemTree(all);
+    // Containment, unlike logical ownership, survives a quote inside a chain's item. A negative
+    // descendant can settle with that chain without making the quote's items its children.
+    const parents = new Map<number, number | undefined>();
+    const owners: { readonly at: number; readonly depth: number }[] = [];
+    for (const context of itemContexts(all, { requireOffsets: true })) {
+      while (owners.length > 0 && owners[owners.length - 1].depth >= context.depth) owners.pop();
+      if (context.kind !== "item") continue;
+      const at = context.node.position?.start.offset;
+      if (at === undefined) continue;
+      parents.set(at, owners.at(-1)?.at);
+      owners.push({ at, depth: context.depth });
+    }
     const batched = new Set<number>();
     for (let index = 0; index < settled; index++) {
       if (held[index]) batched.add(chainLines[index].at);
@@ -640,8 +628,8 @@ function sourceReading(text: string): Reading {
       const chain = chainLines[run];
       const now = afterItemWords(all, chain.number);
       if (!now) {
-        let parent = items.get(chain.at)?.parent;
-        while (parent !== undefined && !batched.has(parent)) parent = items.get(parent)?.parent;
+        let parent = parents.get(chain.at);
+        while (parent !== undefined && !batched.has(parent)) parent = parents.get(parent);
         if (parent === undefined) break;
         sameProbes = false;
       } else {

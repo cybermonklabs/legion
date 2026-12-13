@@ -6,14 +6,11 @@ import { gfmTable } from "micromark-extension-gfm-table";
 
 import {
   type Destination,
-  intendedItem,
-  keepsLaterBlocks,
-  keepsOtherBlocks,
   keepsTypedBlocks,
   type MovedBlock,
   readsBack,
 } from "./textarea-list-readback";
-import { caretLineItem, readEvents, readerBlocks, type SourceEdit } from "./textarea-list-source";
+import { readEvents, type SourceEdit } from "./textarea-list-source";
 
 type Events = ReturnType<typeof readEvents>["events"];
 
@@ -26,21 +23,6 @@ function eventSignatures(events: Events) {
     context.sliceStream(token),
   ]);
 }
-
-test("the empty-marker read-back keeps its offset and its containing item", () => {
-  const before = "- a\n  - b\n- z\n  - c";
-  const original = caretLineItem(before, 4, 8);
-  if (original === undefined) throw new Error("No original nested item");
-  const written = "- a\n\n  - \n- z\n\n  - ";
-  const blocks = readerBlocks(written);
-  const at = written.indexOf("- ", 2);
-  const elsewhere = written.lastIndexOf("- ");
-  expect(
-    intendedItem(written, blocks, at, 1, original.found, 0)?.parent?.position?.start.offset
-  ).toBe(0);
-  expect(intendedItem(written, blocks, at + 1, 1, original.found, 0)).toBeUndefined();
-  expect(intendedItem(written, blocks, elsewhere, 1, original.found, 0)).toBeUndefined();
-});
 
 // The read-back's box reading comes from micromark's events. Observing each list item's size must
 // leave those events exactly as an unobserved parse gives them, in lazy lines, quotes, tables,
@@ -73,88 +55,6 @@ for (const text of [
 /** The edit that puts `spaces` in at `at`, as an indent before a marker. */
 function indent(at: number, spaces: string): readonly SourceEdit[] {
   return [{ end: at, start: at, text: spaces }];
-}
-
-for (const [name, text, item, edits, keeps] of [
-  ["outside sibling", "-  a\n  - b", 0, [{ end: 4, start: 4, text: "\n- " }], false],
-  ["inside child", "- a\n  - b", 0, [{ end: 3, start: 3, text: "\n- " }], true],
-  ["new empty item", "- a\n- b", 0, [{ end: 3, start: 3, text: "\n- " }], true],
-  [
-    "outside words",
-    "- a\n- b",
-    0,
-    [
-      { end: 3, start: 3, text: "\n- " },
-      { end: 7, start: 6, text: "c" },
-    ],
-    false,
-  ],
-  [
-    "outside kind",
-    "- a\n- b",
-    0,
-    [
-      { end: 3, start: 3, text: "\n- " },
-      { end: 7, start: 6, text: "# b" },
-    ],
-    false,
-  ],
-  ["quoted holder chain", "> - a\n> - b", 2, [{ end: 5, start: 5, text: "\n> - " }], true],
-  [
-    "captured quoted sibling",
-    "> - a\n> - b",
-    2,
-    [
-      { end: 5, start: 5, text: "\n> - " },
-      { end: 8, start: 8, text: "  " },
-    ],
-    false,
-  ],
-  [
-    "earlier words outside the guard",
-    "- old\n- a\n- b",
-    6,
-    [
-      { end: 5, start: 2, text: "older" },
-      { end: 9, start: 9, text: "\n- " },
-    ],
-    true,
-  ],
-] satisfies readonly (readonly [string, string, number, readonly SourceEdit[], boolean])[]) {
-  test(`the end-split read-back checks only later outside blocks: ${name}`, () => {
-    expect(keepsLaterBlocks(text, edits, item)).toBe(keeps);
-  });
-}
-
-// The blank line the newline key puts before an empty marker's line may change no block outside
-// the split item, before it as after it: a blank line before `- b` keeps the paragraph above it,
-// and a plan that changes the words of an earlier item does not pass, where the end-split guard
-// above lets it.
-for (const [name, text, item, edits, keeps] of [
-  [
-    "a blank line after a paragraph",
-    "Para\n- b",
-    5,
-    [
-      { end: 5, start: 5, text: "\n" },
-      { end: 7, start: 7, text: "\n- " },
-    ],
-    true,
-  ],
-  [
-    "earlier words",
-    "- old\n- a\n- b",
-    6,
-    [
-      { end: 5, start: 2, text: "older" },
-      { end: 9, start: 9, text: "\n- " },
-    ],
-    false,
-  ],
-] satisfies readonly (readonly [string, string, number, readonly SourceEdit[], boolean])[]) {
-  test(`the blank-line read-back checks every outside block: ${name}`, () => {
-    expect(keepsOtherBlocks(text, edits, item)).toBe(keeps);
-  });
 }
 
 for (const [name, text, at, keeps] of [

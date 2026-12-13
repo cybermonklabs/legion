@@ -34,7 +34,12 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 
 - Server timestamps are ordered only by `compareTimestamps` (`lib/timestamps.ts`), never as text or by `Date.parse`.
 
-- Keys go only through `useKeymap` (`features/shell/keymap.ts`).
+- Page shortcuts go only through `useKeymap` (`features/shell/keymap.ts`).
+
+- Textarea list editing stays in `features/conversation/`.
+  `textarea-list-source.ts` owns both parsed readings and their source boundaries; field components do not parse prefixes themselves.
+  `textarea-list-newline.ts` derives an intent and a plain edit before `textarea-list-newline-intent.ts` judges its forms, so a candidate's interpretation cannot choose what the key meant.
+  Every handled newline plan passes that one check, while Tab and Shift+Tab share the read-back in `textarea-list-readback.ts`.
 
 - An agent is shown only through `features/refs/AgentName.tsx`, or through `useAgentText(stableSource)` for a string.
 

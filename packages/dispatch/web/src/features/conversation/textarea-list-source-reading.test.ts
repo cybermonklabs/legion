@@ -124,6 +124,10 @@ for (const key of ["Enter", "Tab"] as const) {
     press(alternating(2), "Tab");
     const reads = [10, 20, 40].map((units) => {
       const text = quotedCascade(units, crypto.randomUUID());
+      expect(text.split("\n").slice(1, -4)).toEqual(
+        Array.from({ length: units }, () => [">   - -", ">    a"]).flat()
+      );
+      expect(text.split("\n").slice(-4)).toEqual([">* a", "\t- 1.", ">     + a", ">         +"]);
       const count = wholeReads(text, key);
       expect(chainLines(text)).toEqual(Array.from({ length: units }, (_, index) => index * 2 + 2));
       expect(itemReadings(boxBlocks(text)).slice(-2)).toEqual([
@@ -180,7 +184,88 @@ for (const [family, inner] of [
   });
 }
 
-test("a rejected lazy marker leaves the seed's terminal item as words while keeping its earlier chain", () => {
+for (const [family, inner, ordered] of [
+  ["nested-marker", "- -", false],
+  ["numbered-marker", "1. 1.", true],
+] as const) {
+  test(`boxBlocks and keys batch quote-held ${family} candidates inside earlier chains`, () => {
+    press(alternating(2), "Enter");
+    press(alternating(2), "Tab");
+    for (const key of ["boxBlocks", "Enter", "Tab"] as const) {
+      const reads = [3, 6, 12, 24].map((units) => {
+        const last = `Last ${crypto.randomUUID()}`;
+        const lines = Array.from({ length: units }, () => `  - - \n    > ${inner}\n  b`);
+        const text = `- a\n${lines.join("\n")}\n- ${last}`;
+        expect(text.split("\n").slice(1, -1)).toEqual(
+          Array.from({ length: units }, () => ["  - - ", `    > ${inner}`, "  b"]).flat()
+        );
+        const count = wholeReads(text, key);
+        expect(chainLines(text)).toEqual(
+          Array.from({ length: units }, (_, index) => index * 3 + 2)
+        );
+        const blocks = boxBlocks(text);
+        expect(itemReadings(blocks)).toEqual([
+          ["a", null, 1],
+          ...Array.from({ length: units }, (): ItemReading[] => [
+            ["", "a", 2],
+            ["", "", 3],
+            ["", "", 3],
+            ["", "", 4],
+          ]).flat(),
+          [last, null, 1],
+        ]);
+        const item = blocks[0]?.type === "list" ? blocks[0].children[0] : undefined;
+        expect(item?.children).toMatchObject([
+          { type: "paragraph", children: [{ type: "text", value: "a" }] },
+          ...Array.from({ length: units }, () => [
+            {
+              type: "list",
+              children: [
+                {
+                  type: "listItem",
+                  children: [
+                    {
+                      type: "list",
+                      ordered: false,
+                      children: [{ type: "listItem", children: [] }],
+                    },
+                    {
+                      type: "blockquote",
+                      children: [
+                        {
+                          type: "list",
+                          ordered,
+                          children: [
+                            {
+                              type: "listItem",
+                              children: [
+                                {
+                                  type: "list",
+                                  ordered,
+                                  children: [{ type: "listItem", children: [] }],
+                                },
+                              ],
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+            { type: "paragraph", children: [{ type: "text", value: "b" }] },
+          ]).flat(),
+        ]);
+        return count;
+      });
+      expect(reads[0]).toBeGreaterThan(0);
+      expect(reads).toEqual([reads[0], reads[0], reads[0], reads[0]]);
+    }
+  });
+}
+
+test("a rejected lazy marker preserves quoted paragraph words and an earlier chain", () => {
   const text =
     "\t- [ ]\r\n- -\r\n   - 1.\r\n>* a\r\n\t- 1.\r\n>     + a\r\n>         +\r\n        1. -";
   expect(chainLines(text)).toEqual([3]);

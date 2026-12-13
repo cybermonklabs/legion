@@ -6,8 +6,19 @@
 
 import { expect, test } from "bun:test";
 
-import { gfmItems } from "../../__tests__/markdown-list-items";
+import { gfmItems, gfmTree, itemWords, type TaskNode } from "../../__tests__/markdown-list-items";
 import { pressNewline, typeMore, typeZed } from "./textarea-list-fixture";
+
+/** The words of the items of each list GFM reads in `markdown`, list by list, in document order. */
+function listWords(markdown: string): readonly (readonly string[])[] {
+  const lists: string[][] = [];
+  const walk = (node: TaskNode) => {
+    if (node.type === "list") lists.push((node.children ?? []).map(itemWords));
+    for (const child of node.children ?? []) walk(child);
+  };
+  walk(gfmTree(markdown));
+  return lists;
+}
 
 // A line of list markers whose last item is empty, as the newline key at the start of an inner
 // item's words leaves the markers before them, cannot interrupt a paragraph either: right after
@@ -504,6 +515,85 @@ for (const [before, at, after, caret, items, typed] of [
   test(`the newline key keeps a line of three markers from reading as a thematic break: ${JSON.stringify(before)} at ${at}`, () => {
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
+    expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
+// Where the other bullet would join the innermost list to the list right after it, as `*` would
+// join `- Bravo` and `- Charlie` to `* Delta`, every bullet stays: the emptied marker goes on a
+// line of its own at the innermost list's column, and so does each marker before it while the
+// markers left on the line would still be three of one bullet, so no line reads as a thematic
+// break and only the split item's line changes. GFM then reads the empty item, Bravo and Charlie
+// in one list and Delta in its own, every byte from Charlie's line on is as it was, and the caret
+// stands before Bravo, where `Zed` typed joins Bravo's words.
+for (const [before, at, after, caret, lists, typed] of [
+  [
+    "- - - Bravo\n    - Charlie\n    * Delta",
+    6,
+    "- - \n    - \n    - Bravo\n    - Charlie\n    * Delta",
+    18,
+    [[""], [""], ["", "Bravo", "Charlie"], ["Delta"]],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["ZedBravo", "", 3, null],
+      ["Charlie", "", 3, null],
+      ["Delta", "", 3, null],
+    ],
+  ],
+  [
+    "* * * Bravo\n    * Charlie\n    - Delta",
+    6,
+    "* * \n    * \n    * Bravo\n    * Charlie\n    - Delta",
+    18,
+    [[""], [""], ["", "Bravo", "Charlie"], ["Delta"]],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["ZedBravo", "", 3, null],
+      ["Charlie", "", 3, null],
+      ["Delta", "", 3, null],
+    ],
+  ],
+  [
+    "- - - - Bravo\n      - Charlie\n      * Delta",
+    8,
+    "- - \n    - \n      - \n      - Bravo\n      - Charlie\n      * Delta",
+    29,
+    [[""], [""], [""], ["", "Bravo", "Charlie"], ["Delta"]],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["ZedBravo", "", 4, null],
+      ["Charlie", "", 4, null],
+      ["Delta", "", 4, null],
+    ],
+  ],
+  [
+    "* * * * Bravo\n      * Charlie\n      - Delta",
+    8,
+    "* * \n    * \n      * \n      * Bravo\n      * Charlie\n      - Delta",
+    29,
+    [[""], [""], [""], ["", "Bravo", "Charlie"], ["Delta"]],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["ZedBravo", "", 4, null],
+      ["Charlie", "", 4, null],
+      ["Delta", "", 4, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key keeps every bullet where the other would join the next list: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(after.slice(after.indexOf("\n", caret))).toBe(before.slice(before.indexOf("\n")));
+    expect(listWords(after)).toEqual(lists);
     expect(gfmItems(typeZed(after, caret))).toEqual(typed);
   });
 }
