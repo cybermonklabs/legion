@@ -155,6 +155,7 @@ go_test(
         "mirror_parent_test.go",
         "next_change_start_head_test.go",
         "outbox_awaits_pod_test.go",
+        "outbox_capture_fixture_test.go",
         "outbox_claim_validate_test.go",
         "outbox_due_plan_test.go",
         "outbox_lifecycle_index_test.go",
