@@ -573,7 +573,13 @@ elif [ "$2" = graphql ]; then
   if [ -f "$WINDOW_PAGES" ]; then page=$(cat "$WINDOW_PAGES"); fi
   page=$((page + 1))
   printf %s "$page" > "$WINDOW_PAGES"
-  if [ "$WINDOW_REMAINING" = block ]; then exec cat "$WINDOW_FIFO"; fi
+  if [ "$WINDOW_REMAINING" = block ]; then
+    # A child of the call, as legion gh's helpers are, blocked on a FIFO nothing writes.
+    cat "$WINDOW_FIFO" >/dev/null 2>&1 &
+    printf %s "$!" > "$WINDOW_CALL_CHILD"
+    wait
+    exit 1
+  fi
   if [ "$WINDOW_REMAINING" = split ] && [ "$page" -eq 2 ]; then exit 1; fi
   remaining=390
   if [ "$page" -eq 2 ]; then remaining=$WINDOW_REMAINING; fi
@@ -595,7 +601,7 @@ fi
 					t.Fatal(err)
 				}
 			}
-			pages, fifo := filepath.Join(root, "pages"), filepath.Join(root, "inventory.fifo")
+			pages, fifo, child := filepath.Join(root, "pages"), filepath.Join(root, "inventory.fifo"), filepath.Join(root, "call-child.pid")
 			// Nothing ever writes the FIFO, so a blocked page ends only when its context is cancelled.
 			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 				t.Fatal(err)
@@ -605,6 +611,7 @@ fi
 			t.Setenv("WINDOW_PAGES", pages)
 			t.Setenv("WINDOW_REMAINING", c.remaining)
 			t.Setenv("WINDOW_FIFO", fifo)
+			t.Setenv("WINDOW_CALL_CHILD", child)
 			m := &proofManifest{Profile: "ci-reading-v18", Reading: &readingInput{End: "2026-12-02T00:00:00Z", Days: 1}}
 			r := &invocation{output: output}
 			// The backstop ends a page the reading limit fails to cancel.
@@ -637,6 +644,20 @@ fi
 			}
 			if content, err := os.ReadFile(pages); err != nil || string(content) != c.pages {
 				t.Errorf("merge inventory requested %q pages, %v; want %s", content, err, c.pages)
+			}
+			if c.remaining == "block" {
+				raw, err := os.ReadFile(child)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pid, err := strconv.Atoi(string(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if processLive(t, pid) {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+					t.Errorf("the inventory call's child %d still runs after the reading's limit ended the reading", pid)
+				}
 			}
 		})
 	}
@@ -900,5 +921,39 @@ wait $!
 	}
 	if _, err := os.Stat(filepath.Join(state, callKey("gh", argv)+".next")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the interrupted call took an occurrence: %v", err)
+	}
+}
+
+func TestRecordLeavesOutACallThatFailsOnceTheStopIsMarked(t *testing.T) {
+	// Not parallel: t.Setenv names the recording the call writes to.
+	root := t.TempDir()
+	session, state, gh := filepath.Join(root, "session.jsonl"), filepath.Join(root, "state"), filepath.Join(root, "gh")
+	const recorded = `{"tool":"clock","now":"2026-12-13T07:00:00Z","occurrence":0,"exit":0}` + "\n"
+	if err := os.WriteFile(session, []byte(recorded), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The real gh stand-in ends at once with 143, as legion gh does when the group's SIGTERM
+	// reaches it before record-call's own signal handler has ended record-call's context.
+	if err := testexec.WriteFile(gh, []byte("#!/bin/sh\nexit 143\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CI_READING_RECORDING", session)
+	t.Setenv("CI_READING_RECORD_STATE", state)
+	t.Setenv("CI_READING_REAL_GH", gh)
+	t.Setenv("CI_READING_REAL_PATH", os.Getenv("PATH"))
+	// The reading's stop marks the recording stopped before it signals the group.
+	if err := setStopped(state, true); err != nil {
+		t.Fatal(err)
+	}
+	argv := []string{"api", "rate_limit"}
+	status, err := command(context.Background(), append([]string{"record-call", "gh"}, argv...))
+	if status == 0 || err != nil {
+		t.Errorf("record-call answered %d, %v; want a nonzero status", status, err)
+	}
+	if content, err := os.ReadFile(session); err != nil || string(content) != recorded {
+		t.Errorf("the session after a call that failed once the stop was marked is %q, %v; want it unchanged", content, err)
+	}
+	if _, err := os.Stat(filepath.Join(state, callKey("gh", argv)+".next")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the call that failed once the stop was marked took an occurrence: %v", err)
 	}
 }

@@ -808,6 +808,10 @@ const readingStopGrace = 30 * time.Second
 // directory or, while recording, append to the session after the reading has returned. A SIGTERM
 // that finds no group answers os.ErrProcessDone, exec's answer for a process that had already
 // finished. Any other SIGTERM error is returned, and the SIGKILL still follows the grace.
+//
+// The group number may outlive a leader Cmd.Wait has reaped, but no new group takes it while any
+// member lives, and the poll stops at the first ESRCH, so a reuse needs a PID wrap-around inside
+// one 20 ms poll; packages/daemon/internal/procgroup accepts the same window.
 func stopGroup(leader int) error {
 	group := -leader
 	err := syscall.Kill(group, syscall.SIGTERM)
@@ -819,6 +823,58 @@ func stopGroup(leader int) error {
 		groupGone(group, readingStopGrace)
 	}
 	return err
+}
+
+// ownGroup puts cmd, the reader or a call of the window's merge listing, in a process group of its
+// own, which the end of cmd's context stops whole (stopGroup). In record mode the stop first
+// writes the recording's stopped mark, so record commits no call the stop ends, even one whose
+// failure reaches record-call before its own context ends.
+func ownGroup(cmd *exec.Cmd, state string) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		// Join's arguments run in order: the mark is written before the group is signalled.
+		return errors.Join(setStopped(state, true), stopGroup(cmd.Process.Pid))
+	}
+	cmd.WaitDelay = 30 * time.Second
+}
+
+// recordState is the state directory a run's record-call shims commit under: the last
+// CI_READING_RECORD_STATE of env, the one exec passes, or "" when the run records nothing.
+func recordState(env []string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		if state, ok := strings.CutPrefix(env[i], "CI_READING_RECORD_STATE="); ok {
+			return state
+		}
+	}
+	return ""
+}
+
+// stoppedMark is the file of a recording's state directory that says the reading was stopped.
+const stoppedMark = "stopped"
+
+// errReadingStopped is record's answer for a call the reading's stop interrupted.
+var errReadingStopped = errors.New("the reading stopped; this call is not recorded")
+
+// setStopped writes or clears the stopped mark of state under the lock record commits each call
+// under, so a call committed before the mark is whole and none commits after it. With no state,
+// outside record mode, there is no mark.
+func setStopped(state string, stopped bool) error {
+	if state == "" {
+		return nil
+	}
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		return err
+	}
+	mark := filepath.Join(state, stoppedMark)
+	return withLock(state, func() error {
+		if stopped {
+			return os.WriteFile(mark, nil, 0o600)
+		}
+		if err := os.Remove(mark); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
 }
 
 // groupGone asks, until wait is over, whether the process group has no member left: signal 0
@@ -865,6 +921,11 @@ func runScript(ctx context.Context, dir, cache string, script []byte, arguments 
 	}
 	// The last PATH in the environment is the one the run sees.
 	env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// A resumed recording starts with no stopped mark from the stop that ended the last one.
+	state := recordState(env)
+	if err := setStopped(state, false); err != nil {
+		return readingRun{}, nil, err
+	}
 	args := append(append([]string{"-I", clock, name}, arguments...), "--cache-dir", cache)
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "python3", args...)
@@ -872,9 +933,7 @@ func runScript(ctx context.Context, dir, cache string, script []byte, arguments 
 	// The reading leads a process group of its own, so its stop reaches every gh call it started.
 	// Each reader writes a cache file under a temporary name and renames it into place, so a stop
 	// leaves no cache file half written, at most a stray temporary file.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return stopGroup(cmd.Process.Pid) }
-	cmd.WaitDelay = 30 * time.Second
+	ownGroup(cmd, state)
 	run := readingRun{}
 	var exit *exec.ExitError
 	switch err := cmd.Run(); {
@@ -1044,7 +1103,8 @@ func nextOccurrence(dir, key string) (int, error) {
 
 // record runs one call of a reading with the real tool and appends the call and its answer to
 // the recorded session, from which a diagnose replays it. ctx ends on the reading's stop, whose
-// SIGTERM main's signal handler takes.
+// SIGTERM main's signal handler takes. The stop writes the state's stopped mark before its
+// SIGTERM, so a call whose failure the stop made, before ctx ended, finds the mark when it commits.
 func record(ctx context.Context, tool string, argv []string) int {
 	session, state := os.Getenv("CI_READING_RECORDING"), os.Getenv("CI_READING_RECORD_STATE")
 	real := os.Getenv("CI_READING_REAL_" + strings.ToUpper(tool))
@@ -1076,7 +1136,7 @@ func record(ctx context.Context, tool string, argv []string) int {
 	// A call the reading's stop interrupted answers with the stop, not with GitHub: it is not
 	// recorded, so the resumed recording asks it again.
 	if ctx.Err() != nil {
-		fmt.Fprintln(os.Stderr, "record: the reading stopped; this call is not recorded")
+		fmt.Fprintln(os.Stderr, "record:", errReadingStopped)
 		return 1
 	}
 	// A call the pod's own hourly REST budget refused is the pod's, not GitHub's answer: it is not
@@ -1086,6 +1146,11 @@ func record(ctx context.Context, tool string, argv []string) int {
 		return exit
 	}
 	err := withLock(state, func() error {
+		if _, err := os.Stat(filepath.Join(state, stoppedMark)); err == nil {
+			return errReadingStopped
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 		counter := filepath.Join(state, callKey(tool, argv)+".next")
 		n := 0
 		if b, err := os.ReadFile(counter); err == nil {
@@ -1194,6 +1259,7 @@ func windowMerges(ctx context.Context, gh string, env []string, start, end strin
 	if floor > 0 {
 		cmd := exec.CommandContext(ctx, gh, "api", "rate_limit", "--jq", ".resources.graphql.remaining")
 		cmd.Env = env
+		ownGroup(cmd, recordState(env))
 		out, err := cmd.Output()
 		if err != nil {
 			return nil, fmt.Errorf("gh api rate_limit: %w", err)
@@ -1217,6 +1283,7 @@ func windowMerges(ctx context.Context, gh string, env []string, start, end strin
 			}
 			cmd := exec.CommandContext(ctx, gh, args...)
 			cmd.Env = env
+			ownGroup(cmd, recordState(env))
 			out, err := cmd.Output()
 			if err != nil {
 				return fmt.Errorf("gh api graphql: %w", err)
