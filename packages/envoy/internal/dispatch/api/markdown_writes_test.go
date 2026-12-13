@@ -1,9 +1,11 @@
 package api
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -205,5 +207,61 @@ func TestTheMarkdownWriteKeepsAFittingCodeSpelling(t *testing.T) {
 	small := map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": []any{code("a", false)}}}}
 	if response = dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": small}, "alice"); response.Code != http.StatusOK {
 		t.Errorf("a small tree after the refusal = %d %.300s, want 200", response.Code, response.Body.String())
+	}
+}
+
+// The switch's daemon writes close-wait.md by sending record.CloseWaitDocument's tree to this
+// route. testdata/close-wait-trees-a5ff59b6.jsonl.gz holds that builder's trees at #8766's head
+// a5ff59b6a1cfb27b9401fd0f2d91444bc6087168, one stored wait varied one parameter at a time from 0
+// up, doubling, while the request fits 1 MiB: checks, issues beneath and open children, pull
+// requests, defects, a check id and reason of growing backtick runs in inline code, and a defect
+// text of growing backtick runs in a code block. The route answers each with pmdoc.Render's bytes.
+func TestTheMarkdownWriteWritesEveryCloseWaitTree(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	file, err := os.Open("testdata/close-wait-trees-a5ff59b6.jsonl.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	unzipped, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := json.NewDecoder(unzipped)
+	written := 0
+	for rows.More() {
+		var row struct {
+			Family string          `json:"family"`
+			N      int             `json:"n"`
+			Tree   json.RawMessage `json:"tree"`
+		}
+		if err := rows.Decode(&row); err != nil {
+			t.Fatal(err)
+		}
+		doc, err := pmdoc.FromJSON(row.Tree)
+		if err != nil {
+			t.Fatalf("%s at %d: decode: %v", row.Family, row.N, err)
+		}
+		want, err := pmdoc.Render(doc)
+		if err != nil {
+			t.Fatalf("%s at %d: Render: %v", row.Family, row.N, err)
+		}
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": row.Tree}, "alice")
+		switch {
+		case len(want) > pmdoc.MaxDocumentBytes:
+			if response.Code != http.StatusRequestEntityTooLarge {
+				t.Errorf("%s at %d: Markdown of %d bytes answered %d, want 413", row.Family, row.N, len(want), response.Code)
+			}
+		case response.Code != http.StatusOK:
+			t.Errorf("%s at %d: answered %d %.300s, want 200", row.Family, row.N, response.Code, response.Body.String())
+		case decodeBody[markdownRoundTripResponse](t, response).Markdown != want:
+			t.Errorf("%s at %d: wrote other bytes than Render's %d", row.Family, row.N, len(want))
+		default:
+			written++
+		}
+	}
+	if written == 0 {
+		t.Error("the fixture holds no close-wait tree the route wrote")
 	}
 }

@@ -14,6 +14,14 @@ body: |-
   earlier build writes, carries forward only the rows whose blocks read the same in their places
   there, so every other block takes a new version even where a later version restores its bytes.
   The `dispatch: block index` log line counts the same, different, unknown and ambiguous readings.
+  The Markdown parser finds each code span's closing backticks through one index of a block's
+  backtick runs, so a paragraph of many unmatched runs parses in linear time. The serializer's
+  respelling search reads back writings whose backtick runs are given short lengths that keep how
+  the parser pairs them, then writes the spelling it keeps once at its true lengths, so a run of
+  many code spans before a long backtick run no longer writes each fence that long in every
+  writing it tries. `POST /api/v2/markdown-writes` stops writing once the Markdown passes the 1 MiB
+  document bound rather than at an 11 MiB construction ceiling, and writes every tree whose
+  Markdown fits as `pmdoc.Render` does.
 time: 2026-12-13T04:00:00Z
 custom:
   Issue: LINUX-3829
