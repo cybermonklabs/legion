@@ -181,12 +181,14 @@ func TestStoredClaimClearsEveryFieldTheMachineOverlays(t *testing.T) {
 	h.m.compacting = &compacting{}
 	h.m.processGone = true
 	h.m.awaitsPod = &awaited
+	h.m.relaunch = &waitingRelaunch{specReads: true}
 	reported, held := h.m.current(), copyClaim(h.m.claim)
 	h.m.held, h.m.compacting, h.m.processGone, h.m.awaitsPod = nil, nil, false, nil
+	h.m.relaunch = nil
 	h.m.mu.Unlock()
 
 	if !reported.SuspensionHeld || reported.SuspensionHeldBy != SuspendedByOperator || !reported.Compacting || !reported.ProcessGone ||
-		reported.AwaitsPod == nil || reported.AwaitsPodSince.IsZero() || len(reported.RegisteredPods.Pods) == 0 {
+		!reported.LaunchWaitsForReads || reported.AwaitsPod == nil || reported.AwaitsPodSince.IsZero() || len(reported.RegisteredPods.Pods) == 0 {
 		t.Fatalf("the claim the machine reports carries %+v, want every overlay set", reported)
 	}
 	if stored, want := StoredClaim(reported), StoredClaim(held); !reflect.DeepEqual(stored, want) {

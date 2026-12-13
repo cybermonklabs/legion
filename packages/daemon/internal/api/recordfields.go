@@ -137,6 +137,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the store never writes it, and it names the suspender besides, which no session-facing schema carries"},
 	{Field: "SuspensionHeldStep", Column: ColumnWithheld,
 		Reason: "the daemon's own mark that a held suspension is a step preparation's, read off the live machine by the outbox to leave a start that names no agent from resuming a claim whose turn has not ended; the store never writes it and no surface carries it"},
+	{Field: "LaunchWaitsForReads", Column: ColumnWithheld,
+		Reason: "the machine's memory-only marker that an outbox start waits for the launch's spec reads, not an ordinary launch in progress; the store never writes it, and lastStartFailure already names the cause"},
 	{Field: "Compacting", Column: ColumnOperator, Keys: []string{"compacting"},
 		Reason: "the store never writes it, so the state route would serve a constant for it while the operator route reads the live machine"},
 	{Field: "ProcessGone", Column: ColumnOperator, Keys: []string{"processGone"},
