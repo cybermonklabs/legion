@@ -249,6 +249,11 @@ type DispatchArgs struct {
 	// N <= 64, matching the staging worker. Each enabled repository needs N.
 	// Empty by default; refused with clusterOnly.
 	MergeBotGroupSizes map[string]int `pulumi:"mergeBotGroupSizes,optional"`
+	// MergeBotGateAbsent selects whether an absent or legacy gate verdict blocks the bot.
+	// Empty defaults to block; allow is for a rolling daemon upgrade.
+	MergeBotGateAbsent string `pulumi:"mergeBotGateAbsent,optional"`
+	// MergeBotCI selects staging or workflow-dispatch CI; empty defaults to staging.
+	MergeBotCI string `pulumi:"mergeBotCI,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -877,6 +882,8 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage},
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
 		{"mergeWindowImage", args.MergeWindowImage},
+		{"mergeBotGateAbsent", args.MergeBotGateAbsent},
+		{"mergeBotCI", args.MergeBotCI},
 		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
 		{"signInDomain", args.SignInDomain},
@@ -1537,6 +1544,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
+		{"mergeBotGateAbsent", args.MergeBotGateAbsent != ""},
+		{"mergeBotCI", args.MergeBotCI != ""},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -2481,6 +2490,12 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	if err := refuseDispatchMergeBotGroupSizes(args.MergeBotGroupSizes, args.MergeBotModes, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
+	}
+	if args.MergeBotGateAbsent != "" && args.MergeBotGateAbsent != "block" && args.MergeBotGateAbsent != "allow" {
+		return dispatchSettings{}, core.InputErrorf("mergeBotGateAbsent", "mergeBotGateAbsent must be block, allow or unset")
+	}
+	if args.MergeBotCI != "" && args.MergeBotCI != "staging" && args.MergeBotCI != "dispatch" {
+		return dispatchSettings{}, core.InputErrorf("mergeBotCI", "mergeBotCI must be staging, dispatch or unset")
 	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
 		return dispatchSettings{}, err

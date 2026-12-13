@@ -1274,6 +1274,14 @@ Every repository in print, stage or land mode needs N: cybermonklabs/legion uses
 With every repository off, an empty map is allowed and renders no variable.
 GitHub's queue capacity, concurrent builds and the merge-window queue cap are separate settings; neither GitHub's maximum nor failed groups change N.
 
+`mergeBotGateAbsent` controls whether the bot may use an issue whose design-gate publication is absent or from an older daemon.
+It accepts `block` or `allow`, and defaults to `block` when unset.
+Set it to `allow` only while the daemons are being upgraded; the bot logs each admitted issue and head.
+An explicitly closed or unknown gate still blocks.
+
+`mergeBotCI` sets `DISPATCH_MERGE_BOT_CI` to `staging` or `dispatch`.
+Unset, the component leaves the variable out and the server defaults to `staging`.
+
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and tested-tree checks.
 
 `databaseVersion` defaults to `POSTGRES_18`, `databaseTier` to `db-custom-4-15360`, `namespace`
