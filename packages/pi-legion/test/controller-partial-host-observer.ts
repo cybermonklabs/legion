@@ -37,7 +37,11 @@ const entryCount: SessionReducer<EntryCount, EntryCount> = {
 export interface ControllerContextObservation {
   readonly keys: readonly string[];
   readonly sha256: string;
-  readonly rereads: readonly { readonly index: number; readonly after: string; readonly text: string }[];
+  readonly rereads: readonly {
+    readonly index: number;
+    readonly after: string;
+    readonly text: string;
+  }[];
 }
 
 export interface ControllerHostObservation {
@@ -47,7 +51,12 @@ export interface ControllerHostObservation {
   readonly session?: string;
   readonly agent?: { readonly kind: string; readonly id?: string };
   readonly loaded?: boolean;
-  readonly loads?: { readonly partial: number; readonly full: number; readonly history: number; readonly recovery: number };
+  readonly loads?: {
+    readonly partial: number;
+    readonly full: number;
+    readonly history: number;
+    readonly recovery: number;
+  };
   readonly fences?: number;
   readonly fenceOperations?: Readonly<Record<string, number>>;
   readonly fallbacks?: Readonly<Record<string, number>>;
@@ -88,8 +97,10 @@ interface Manager {
 
 interface Context {
   readonly sessionManager: Manager;
-  readonly agent: { readonly kind: string; readonly id?: string };
+  readonly agent?: { readonly kind: string; readonly id?: string };
 }
+
+const managerAgents = new WeakMap<Manager, Context["agent"]>();
 
 type Method = (this: unknown, ...args: unknown[]) => unknown;
 
@@ -122,8 +133,12 @@ function contextObservation(value: unknown): ControllerContextObservation {
   const rereads: { index: number; after: string; text: string }[] = [];
   for (const [index, message] of list.entries()) {
     const content = member(message, "content");
-    const text = typeof content === "string" ? content : member(Array.isArray(content) ? content[0] : undefined, "text");
-    if (typeof text === "string" && text.startsWith(REREAD_MARKER)) rereads.push({ index, after, text });
+    const text =
+      typeof content === "string"
+        ? content
+        : member(Array.isArray(content) ? content[0] : undefined, "text");
+    if (typeof text === "string" && text.startsWith(REREAD_MARKER))
+      rereads.push({ index, after, text });
     if (!isPerRequestMessage(message)) after = messageKey(message);
   }
   return { keys: list.map(messageKey), sha256: digest(JSON.stringify(list)), rereads };
@@ -137,11 +152,23 @@ function requireContext(value: unknown): Context {
   if (member(agent, "kind") !== "main" && member(agent, "kind") !== "sub") {
     throw new Error("the actual host supplied no main/sub agent identity");
   }
-  return value as Context;
+  const context = value as Context;
+  managerAgents.set(context.sessionManager, context.agent);
+  return context;
+}
+
+function managerContext(manager: unknown): Context {
+  method(manager, "getSessionId");
+  method(manager, "isHistoryLoaded");
+  const sessionManager = manager as Manager;
+  return { sessionManager, agent: managerAgents.get(sessionManager) };
 }
 
 function runnerContext(runner: unknown): Context {
-  return requireContext({ sessionManager: member(runner, "sessionManager"), agent: member(runner, "agent") });
+  return requireContext({
+    sessionManager: member(runner, "sessionManager"),
+    agent: member(runner, "agent"),
+  });
 }
 
 function replace(target: object, name: string, replacement: (original: Method) => Method): void {
@@ -181,8 +208,10 @@ function delegated(
 
 export default function controllerPartialHostObserver(pi: PiApi): void {
   const output = process.env.LEGION_TEST_CONTROLLER_RUNTIME_RECORD;
-  if (!output) throw new Error("LEGION_TEST_CONTROLLER_RUNTIME_RECORD must name an owned JSONL file");
-  if (!pi.registerSessionReducer) throw new Error("this proof requires the actual session-reducer host");
+  if (!output)
+    throw new Error("LEGION_TEST_CONTROLLER_RUNTIME_RECORD must name an owned JSONL file");
+  if (!pi.registerSessionReducer)
+    throw new Error("this proof requires the actual session-reducer host");
   // Each task binding needs its own owning extension marked, even after instrumentation is installed.
   pi.registerSessionReducer(entryCount);
 
@@ -191,32 +220,53 @@ export default function controllerPartialHostObserver(pi: PiApi): void {
   const runnerClass = member(namespace, "ExtensionRunner");
   const managerPrototype = member(managerClass, "prototype");
   const runnerPrototype = member(runnerClass, "prototype");
-  if (typeof managerClass !== "function" || typeof runnerClass !== "function" ||
-      !object(managerPrototype) || !object(runnerPrototype)) {
-    throw new Error("the injected pi.pi namespace must expose the actual SessionManager and ExtensionRunner");
+  if (
+    typeof managerClass !== "function" ||
+    typeof runnerClass !== "function" ||
+    !object(managerPrototype) ||
+    !object(runnerPrototype)
+  ) {
+    throw new Error(
+      "the injected pi.pi namespace must expose the actual SessionManager and ExtensionRunner"
+    );
   }
 
-  const write = (phase: string, context?: Context, fields: Partial<ControllerHostObservation> = {}): void => {
+  const write = (
+    phase: string,
+    context?: Context,
+    fields: Partial<ControllerHostObservation> = {}
+  ): void => {
     let counts: Partial<ControllerHostObservation> = {};
     if (context) {
       const manager = context.sessionManager;
-      if (manager.constructor !== managerClass) throw new Error("the observed manager is not the injected host's SessionManager");
+      if (manager.constructor !== managerClass)
+        throw new Error("the observed manager is not the injected host's SessionManager");
       const host = manager.constructor;
       for (const key of ["partial", "full", "history", "recovery"] as const) {
         if (!Number.isSafeInteger(host.transcriptLoads?.[key]) || host.transcriptLoads[key] < 0) {
           throw new Error(`the actual manager constructor supplies no ${key} transcript counter`);
         }
       }
-      if (!Number.isSafeInteger(host.historyFenceHits?.total) || !object(host.historyFenceHits.byOperation) ||
-          !object(host.historyFallbacks)) throw new Error("the actual manager constructor supplies no fence/fallback counters");
+      if (
+        !Number.isSafeInteger(host.historyFenceHits?.total) ||
+        !object(host.historyFenceHits.byOperation) ||
+        !object(host.historyFallbacks)
+      )
+        throw new Error("the actual manager constructor supplies no fence/fallback counters");
       counts = {
-        session: manager.getSessionId(), agent: context.agent,
-        loaded: manager.isHistoryLoaded(), loads: { ...host.transcriptLoads },
-        fences: host.historyFenceHits.total, fenceOperations: { ...host.historyFenceHits.byOperation },
+        session: manager.getSessionId(),
+        agent: context.agent,
+        loaded: manager.isHistoryLoaded(),
+        loads: { ...host.transcriptLoads },
+        fences: host.historyFenceHits.total,
+        fenceOperations: { ...host.historyFenceHits.byOperation },
         fallbacks: { ...host.historyFallbacks },
       };
     }
-    appendFileSync(output, `${JSON.stringify({ phase, arm: process.env.LEGION_TEST_CONTROLLER_ARM ?? "generation", pid: process.pid, ...counts, ...fields })}\n`);
+    appendFileSync(
+      output,
+      `${JSON.stringify({ phase, arm: process.env.LEGION_TEST_CONTROLLER_ARM ?? "generation", pid: process.pid, ...counts, ...fields })}\n`
+    );
   };
   pi.on("session_start", async (_event, context) => {
     write("observer.start", requireContext(context));
@@ -247,73 +297,120 @@ export default function controllerPartialHostObserver(pi: PiApi): void {
   const clock = process.env.LEGION_TEST_CONTROLLER_CLOCK;
   if (clock) {
     const now = Number(clock);
-    if (!Number.isSafeInteger(now)) throw new Error("LEGION_TEST_CONTROLLER_CLOCK must be epoch milliseconds");
+    if (!Number.isSafeInteger(now))
+      throw new Error("LEGION_TEST_CONTROLLER_CLOCK must be epoch milliseconds");
     const NativeDate = Date;
     // Equal wall times preserve re-read bytes and anchors without freezing network timers.
     globalThis.Date = new Proxy(NativeDate, {
-      construct: (target, args, newTarget) => Reflect.construct(target, args.length === 0 ? [now] : args, newTarget),
+      construct: (target, args, newTarget) =>
+        Reflect.construct(target, args.length === 0 ? [now] : args, newTarget),
       apply: () => new NativeDate(now).toString(),
-      get: (target, key, receiver) => key === "now" ? () => now : Reflect.get(target, key, receiver),
+      get: (target, key, receiver) =>
+        key === "now" ? () => now : Reflect.get(target, key, receiver),
     });
   }
 
   const active = new AsyncLocalStorage<Context>();
   const hostFetch = globalThis.fetch;
-  globalThis.fetch = Object.assign(function (
-    this: unknown,
-    ...args: Parameters<typeof fetch>
-  ): Promise<Response> {
-    const context = active.getStore();
-    const input = args[0];
-    const address = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    const url = URL.canParse(address) ? new URL(address) : undefined;
-    if (context && url?.pathname === "/api/v1/issues" && url.searchParams.get("label") === "person-request") {
-      write("controller.dispatch.read", context, { url: `${url.pathname}${url.search}` });
-    }
-    return Reflect.apply(hostFetch, this, args);
-  }, { preconnect: hostFetch.preconnect });
+  globalThis.fetch = Object.assign(
+    function (this: unknown, ...args: Parameters<typeof fetch>): Promise<Response> {
+      const context = active.getStore();
+      const input = args[0];
+      const address =
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const url = URL.canParse(address) ? new URL(address) : undefined;
+      if (
+        context &&
+        url?.pathname === "/api/v1/issues" &&
+        url.searchParams.get("label") === "person-request"
+      ) {
+        write("controller.dispatch.read", context, { url: `${url.pathname}${url.search}` });
+      }
+      return Reflect.apply(hostFetch, this, args);
+    },
+    { preconnect: hostFetch.preconnect }
+  );
 
-  replace(managerPrototype, "admitHistory", (original) => function (...args) {
-    const context = requireContext({ sessionManager: this, agent: { kind: "main" } });
-    write("admission.begin", context);
-    return delegated(original, this, args,
-      () => write("admission.end", context),
-      (error) => write("admission.error", context, { error: String(error) }));
-  });
-  replace(managerPrototype, "readReducer", (original) => function (...args) {
-    if (member(args[0], "id") !== CONTROLLER_ID) return Reflect.apply(original, this, args);
-    const context = active.getStore() ?? requireContext({ sessionManager: this, agent: { kind: "main" } });
-    if (context.sessionManager !== this) throw new Error("a controller reducer read escaped its hook's manager");
-    const reducers = member(Reflect.get(globalThis, Symbol.for("legion.pi-shared.envoy-plugin-interface")), "sessionReducers");
-    if (!(reducers instanceof Map)) throw new Error("the real plugins published no canonical reducer map");
-    const fields = { query: contextObservation(args[1]), canonical: reducers.get(CONTROLLER_ID) === args[0] };
-    return delegated(original, this, args,
-      (answer) => write("controller.read", context, { ...fields, answer }),
-      (error) => write("controller.read.error", context, { ...fields, error: String(error) }));
-  });
+  replace(
+    managerPrototype,
+    "admitHistory",
+    (original) =>
+      function (...args) {
+        const context = managerContext(this);
+        write("admission.begin", context);
+        return delegated(
+          original,
+          this,
+          args,
+          () => write("admission.end", context),
+          (error) => write("admission.error", context, { error: String(error) })
+        );
+      }
+  );
+  replace(
+    managerPrototype,
+    "readReducer",
+    (original) =>
+      function (...args) {
+        if (member(args[0], "id") !== CONTROLLER_ID) return Reflect.apply(original, this, args);
+        const context = active.getStore() ?? managerContext(this);
+        if (context.sessionManager !== this)
+          throw new Error("a controller reducer read escaped its hook's manager");
+        const reducers = member(
+          Reflect.get(globalThis, Symbol.for("legion.pi-shared.envoy-plugin-interface")),
+          "sessionReducers"
+        );
+        if (!(reducers instanceof Map))
+          throw new Error("the real plugins published no canonical reducer map");
+        const fields = {
+          query: contextObservation(args[1]),
+          canonical: reducers.get(CONTROLLER_ID) === args[0],
+        };
+        return delegated(
+          original,
+          this,
+          args,
+          (answer) => write("controller.read", context, { ...fields, answer }),
+          (error) => write("controller.read.error", context, { ...fields, error: String(error) })
+        );
+      }
+  );
 
   const wrappedWrites = new WeakSet<Method>();
-  replace(runnerPrototype, "initialize", (original) => function (...args) {
-    const result = Reflect.apply(original, this, args);
-    const runtime = member(this, "runtime");
-    if (!object(runtime)) throw new Error("the actual runner exposes no initialized runtime");
-    const append = method(runtime, "appendEntry");
-    if (!wrappedWrites.has(append)) {
-      const context = runnerContext(this);
-      const wrapped: Method = function (...values) {
-        if (values[0] !== REREAD_ENTRY) return Reflect.apply(append, this, values);
-        return delegated(append, this, values,
-          () => write("reread.append", context, { data: values[1] }),
-          (error) => write("reread.append.error", context, { error: String(error) }));
-      };
-      wrappedWrites.add(wrapped);
-      Reflect.set(runtime, "appendEntry", wrapped);
-    }
-    return result;
-  });
+  replace(
+    runnerPrototype,
+    "initialize",
+    (original) =>
+      function (...args) {
+        const result = Reflect.apply(original, this, args);
+        const runtime = member(this, "runtime");
+        if (!object(runtime)) throw new Error("the actual runner exposes no initialized runtime");
+        const append = method(runtime, "appendEntry");
+        if (!wrappedWrites.has(append)) {
+          const context = runnerContext(this);
+          const wrapped: Method = function (...values) {
+            if (values[0] !== REREAD_ENTRY) return Reflect.apply(append, this, values);
+            return delegated(
+              append,
+              this,
+              values,
+              () => write("reread.append", context, { data: values[1] }),
+              (error) => write("reread.append.error", context, { error: String(error) })
+            );
+          };
+          wrappedWrites.add(wrapped);
+          Reflect.set(runtime, "appendEntry", wrapped);
+        }
+        return result;
+      }
+  );
 
   const entries: unknown = JSON.parse(process.env.LEGION_TEST_CONTROLLER_PLUGIN_ENTRIES ?? "null");
-  if (!Array.isArray(entries) || entries.length !== 2 || !entries.every((entry) => typeof entry === "string")) {
+  if (
+    !Array.isArray(entries) ||
+    entries.length !== 2 ||
+    !entries.every((entry) => typeof entry === "string")
+  ) {
     throw new Error("LEGION_TEST_CONTROLLER_PLUGIN_ENTRIES must name both actual plugin entries");
   }
   const pluginEntries = new Set(entries);
@@ -326,23 +423,47 @@ export default function controllerPartialHostObserver(pi: PiApi): void {
       const file = member(extension, "resolvedPath") ?? member(extension, "path");
       if (typeof file !== "string" || !pluginEntries.has(file)) continue;
       const handlers = member(extension, "handlers");
-      if (!(handlers instanceof Map)) throw new Error(`the actual plugin ${String(file)} exposes no handler map`);
+      if (!(handlers instanceof Map))
+        throw new Error(`the actual plugin ${String(file)} exposes no handler map`);
       for (const hook of hooks) {
         const list = handlers.get(hook);
         if (list === undefined) continue;
-        if (!Array.isArray(list)) throw new Error(`the actual plugin ${String(file)} exposes no ${hook} handler array`);
+        if (!Array.isArray(list))
+          throw new Error(`the actual plugin ${String(file)} exposes no ${hook} handler array`);
         for (let index = 0; index < list.length; index++) {
           const handler: unknown = list[index];
-          if (typeof handler !== "function") throw new Error("the actual plugin registered a non-function handler");
+          if (typeof handler !== "function")
+            throw new Error("the actual plugin registered a non-function handler");
           if (wrappedHandlers.has(handler as Method)) continue;
           const handlerIndex = index;
           const wrapped: Method = function (...args) {
             const context = requireContext(args[1]);
             const fields = { extension: String(file), hook, handler: handlerIndex };
-            write("hook.begin", context, { ...fields, ...(hook === "context" ? { input: contextObservation(member(args[0], "messages")) } : {}) });
-            return active.run(context, () => delegated(handler as Method, this, args,
-              (result) => write("hook.end", context, { ...fields, ...(hook === "context" ? { output: contextObservation(member(result, "messages") ?? member(args[0], "messages")) } : {}) }),
-              (error) => write("hook.error", context, { ...fields, error: String(error) })));
+            write("hook.begin", context, {
+              ...fields,
+              ...(hook === "context"
+                ? { input: contextObservation(member(args[0], "messages")) }
+                : {}),
+            });
+            return active.run(context, () =>
+              delegated(
+                handler as Method,
+                this,
+                args,
+                (result) =>
+                  write("hook.end", context, {
+                    ...fields,
+                    ...(hook === "context"
+                      ? {
+                          output: contextObservation(
+                            member(result, "messages") ?? member(args[0], "messages")
+                          ),
+                        }
+                      : {}),
+                  }),
+                (error) => write("hook.error", context, { ...fields, error: String(error) })
+              )
+            );
           };
           wrappedHandlers.add(wrapped);
           list[index] = wrapped;
@@ -350,21 +471,43 @@ export default function controllerPartialHostObserver(pi: PiApi): void {
       }
     }
   };
-  for (const name of ["emit", "emitResourcesDiscover", "emitBeforeAgentStart", "emitContext", "emitBeforeProviderRequest"]) {
-    replace(runnerPrototype, name, (original) => function (...args) {
-      installHandlers(this);
-      const context = runnerContext(this);
-      return delegated(original, this, args,
-        (result) => {
-          if (name === "emitBeforeProviderRequest") {
-            write("provider.request", context, { messagesSha256: digest(JSON.stringify(messages(member(result, "messages")))) });
-          }
-        },
-        (error) => write("runner.error", context, { error: String(error) }));
-    });
+  for (const name of [
+    "emit",
+    "emitResourcesDiscover",
+    "emitBeforeAgentStart",
+    "emitContext",
+    "emitBeforeProviderRequest",
+  ]) {
+    replace(
+      runnerPrototype,
+      name,
+      (original) =>
+        function (...args) {
+          installHandlers(this);
+          const context = runnerContext(this);
+          return delegated(
+            original,
+            this,
+            args,
+            (result) => {
+              if (name === "emitBeforeProviderRequest") {
+                write("provider.request", context, {
+                  messagesSha256: digest(JSON.stringify(messages(member(result, "messages")))),
+                });
+              }
+            },
+            (error) => write("runner.error", context, { error: String(error) })
+          );
+        }
+    );
   }
-  replace(runnerPrototype, "emitError", (original) => function (...args) {
-    write("extension.error", runnerContext(this), { data: args[0] });
-    return Reflect.apply(original, this, args);
-  });
+  replace(
+    runnerPrototype,
+    "emitError",
+    (original) =>
+      function (...args) {
+        write("extension.error", runnerContext(this), { data: args[0] });
+        return Reflect.apply(original, this, args);
+      }
+  );
 }

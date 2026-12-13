@@ -40,8 +40,8 @@ import {
   type Request,
   type Rpc,
   relayFirstAnswers,
-  STANDIN_STREAM_ID,
   runLegionPane,
+  STANDIN_STREAM_ID,
   sendRelayFrame,
   serveStandin,
   spawnInteractive,
@@ -72,9 +72,7 @@ import {
   REREAD_MARKER,
   SUMMARY_LIMIT,
 } from "../src/controller-open-records";
-import type {
-  ControllerHostObservation,
-} from "../test/controller-partial-host-observer";
+import type { ControllerHostObservation } from "../test/controller-partial-host-observer";
 
 // The operator's controller on the real, interactive Oh My Pi, as `legion controller start` runs
 // it: both plugins, the controller's environment, and `/legion-controller-start` on the command
@@ -885,7 +883,10 @@ async function startDaemonController(
 
   const assertNoExtensionErrors = async (): Promise<void> => {
     if (extensionErrors.length === 0) return;
-    await recordProof({ when: "the actual host reported extension_error", frames: extensionErrors });
+    await recordProof({
+      when: "the actual host reported extension_error",
+      frames: extensionErrors,
+    });
     throw new Error(`an actual extension failed: ${JSON.stringify(extensionErrors)}`);
   };
 
@@ -2903,21 +2904,26 @@ async function controllerPrivateSnapshot(root: string, transcript: string, copy:
 
 async function controllerResumeRecord(text: string) {
   const entries = controllerEntries(text);
+  expect(
+    entries.filter((entry) => entry.type === "compaction" && entry.resume !== undefined)
+  ).toHaveLength(1);
   const compaction = entries.findLast((entry) => entry.type === "compaction");
   await recordProof({ when: "the newest actual RPC compaction", compaction: compaction ?? null });
-  const compact = z.looseObject({
-    id: z.string(),
-    firstKeptEntryId: z.string(),
-    resume: z.looseObject({
-      builtAt: z.number().int(),
-      ids: z.looseObject({}),
-      reducers: z.looseObject({
-        digest: z.string(),
-        states: z.record(z.string(), z.string()),
+  const compact = z
+    .looseObject({
+      id: z.string(),
+      firstKeptEntryId: z.string(),
+      resume: z.looseObject({
+        builtAt: z.number().int(),
+        ids: z.looseObject({}),
+        reducers: z.looseObject({
+          digest: z.string(),
+          states: z.record(z.string(), z.string()),
+        }),
       }),
-    }),
-  }).parse(compaction);
-  const encodedRecord = JSON.stringify(compaction!.resume);
+    })
+    .parse(compaction);
+  const encodedRecord = JSON.stringify(compaction?.resume);
   const ids = Object.keys(compact.resume.reducers.states);
   const families: Record<string, { states: number; encodedStateBytes: number }> = {};
   for (const [name, prefix] of [
@@ -2926,12 +2932,14 @@ async function controllerResumeRecord(text: string) {
     ["legion", "pi-legion."],
     ["observer", CONTROLLER_OBSERVER_ID],
   ] as const) {
-    const states = Object.entries(compact.resume.reducers.states)
-      .filter(([id]) => id.startsWith(prefix));
+    const states = Object.entries(compact.resume.reducers.states).filter(([id]) =>
+      id.startsWith(prefix)
+    );
     families[name] = {
       states: states.length,
       encodedStateBytes: states.reduce(
-        (sum, [, state]) => sum + Buffer.byteLength(state, "utf8"), 0
+        (sum, [, state]) => sum + Buffer.byteLength(state, "utf8"),
+        0
       ),
     };
   }
@@ -2965,17 +2973,26 @@ async function controllerFirstRequestProof(
   const boundary = observed.findIndex((row) => row.phase === "provider.request");
   const window = observed.slice(0, boundary + 1);
   await recordProof({
-    when: partial ? "the partial controller's first request" : "the independent full controller's first request",
+    when: partial
+      ? "the partial controller's first request"
+      : "the independent full controller's first request",
     rows,
     providerMessages: ownMessages(request.body),
   });
   expect(boundary, "the actual first provider boundary was not observed").toBeGreaterThanOrEqual(0);
   expect(new Set(rows.map((row) => row.pid)).size).toBe(1);
-  expect(observed.every((row) => row.agent?.kind === "main")).toBe(true);
+  expect(
+    observed.every(
+      (row) =>
+        row.agent?.kind === "main" ||
+        (row.phase.startsWith("admission.") && row.agent === undefined)
+    )
+  ).toBe(true);
   expect(rows.filter((row) => row.phase.endsWith(".error"))).toEqual([]);
-  expect(window.at(-1)?.messagesSha256).toBe(
-    createHash("sha256").update(JSON.stringify(request.body.messages)).digest("hex")
-  );
+  const messagesSha256 = createHash("sha256")
+    .update(JSON.stringify(request.body.messages))
+    .digest("hex");
+  expect(window.at(-1)?.messagesSha256).toBe(messagesSha256);
   for (const row of window) {
     expect(row.loaded, `${row.phase}: actual history state`).toBe(!partial);
     expect(row.loads, `${row.phase}: actual manager constructor counters`).toEqual({
@@ -2990,12 +3007,19 @@ async function controllerFirstRequestProof(
   }
   const admitted = window.findIndex((row) => row.phase === "admission.end");
   const firstHook = window.findIndex((row) => row.phase === "hook.begin");
-  expect(admitted, "the SDK's actual admission must finish before plugin hooks").toBeGreaterThanOrEqual(0);
+  expect(
+    admitted,
+    "the SDK's actual admission must finish before plugin hooks"
+  ).toBeGreaterThanOrEqual(0);
   expect(admitted).toBeLessThan(firstHook);
   for (const extension of CONTROLLER_EXTENSIONS) {
     for (const hook of ["session_start", "resources_discover", "before_agent_start", "context"]) {
-      const begins = window.filter((row) => row.phase === "hook.begin" && row.extension === extension && row.hook === hook);
-      const ends = window.filter((row) => row.phase === "hook.end" && row.extension === extension && row.hook === hook);
+      const begins = window.filter(
+        (row) => row.phase === "hook.begin" && row.extension === extension && row.hook === hook
+      );
+      const ends = window.filter(
+        (row) => row.phase === "hook.end" && row.extension === extension && row.hook === hook
+      );
       expect(begins.length, `${extension}: actual ${hook} must run`).toBeGreaterThan(0);
       expect(ends.map((row) => row.handler)).toEqual(begins.map((row) => row.handler));
     }
@@ -3004,25 +3028,43 @@ async function controllerFirstRequestProof(
   expect(reads.length, "the controller must read its actual canonical reducer").toBeGreaterThan(0);
   for (const row of reads) {
     expect(row.canonical, "a lookalike reducer is not the registered controller reader").toBe(true);
-    expect(z.looseObject({ before: z.boolean(), readAt: z.string() }).parse(row.answer)).toMatchObject({
+    expect(
+      z.looseObject({ before: z.boolean(), readAt: z.string() }).parse(row.answer)
+    ).toMatchObject({
       before: false,
       readAt: cursor,
     });
   }
-  const dispatchReads = window.filter((row) => row.phase === "controller.dispatch.read").map((row) => row.url);
+  const dispatchReads = window
+    .filter((row) => row.phase === "controller.dispatch.read")
+    .map((row) => row.url);
   expect(dispatchReads.length).toBe(2);
-  expect(dispatchReads.some((url) => new URL(url!, "http://proof.invalid").searchParams.get("closed_since") === cursor)).toBe(true);
-  const writes = window.filter((row) => row.phase === "reread.append").map((row) => RereadDataSchema.parse(row.data));
-  expect(writes).toEqual([{
-    after: `user@${now}`,
-    text: rereadIn(request).rereads.at(-1),
-    readAt: new Date(now).toISOString(),
-  }]);
+  expect(
+    dispatchReads.some(
+      (url) => new URL(url!, "http://proof.invalid").searchParams.get("closed_since") === cursor
+    )
+  ).toBe(true);
+  const writes = window
+    .filter((row) => row.phase === "reread.append")
+    .map((row) => RereadDataSchema.parse(row.data));
+  expect(writes).toEqual([
+    {
+      after: `user@${now}`,
+      text: rereadIn(request).rereads.at(-1),
+      readAt: new Date(now).toISOString(),
+    },
+  ]);
   const context = window
-    .filter((row) => row.phase === "hook.end" && row.extension === CONTROLLER_EXTENSIONS[1] && row.hook === "context")
+    .filter(
+      (row) =>
+        row.phase === "hook.end" &&
+        row.extension === CONTROLLER_EXTENSIONS[1] &&
+        row.hook === "context"
+    )
     .map((row) => ({ handler: row.handler, input: row.input, output: row.output }));
   expect(context.at(-1)?.output?.rereads.at(-1)?.after).toBe(writes[0]?.after);
   return {
+    messagesSha256,
     reads: reads.map((row) => ({ query: row.query, answer: row.answer, canonical: row.canonical })),
     dispatchReads,
     writes,
@@ -3033,15 +3075,22 @@ async function controllerFirstRequestProof(
 
 async function expectNoControllerReads(rows: readonly ControllerHostObservation[], when: string) {
   await recordProof({ when, rows });
-  expect(rows.filter((row) =>
-    row.phase === "controller.read" || row.phase === "controller.read.error" ||
-    row.phase === "controller.dispatch.read" || row.phase === "reread.append"
-  )).toEqual([]);
+  expect(
+    rows.filter(
+      (row) =>
+        row.phase === "controller.read" ||
+        row.phase === "controller.read.error" ||
+        row.phase === "controller.dispatch.read" ||
+        row.phase === "reread.append"
+    )
+  ).toEqual([]);
   expect(rows.filter((row) => row.phase.endsWith(".error"))).toEqual([]);
   const contexts = rows.filter((row) => row.phase === "hook.end" && row.hook === "context");
   for (const extension of CONTROLLER_EXTENSIONS) {
     const actual = contexts.filter((row) => row.extension === extension);
-    expect(actual.length, `${when}: the actual ${extension} context hook must run`).toBeGreaterThan(0);
+    expect(actual.length, `${when}: the actual ${extension} context hook must run`).toBeGreaterThan(
+      0
+    );
     for (const row of actual) expect(row.output?.rereads).toEqual([]);
   }
   expect(rows.some((row) => row.phase === "provider.request")).toBe(true);
@@ -3069,8 +3118,8 @@ test.skipIf(skip || !dispatchStackEnabled)(
     if (rereadArm === "off") await writeFile(rereadOff, REREAD_OFF_EXTENSION);
     const proofRoot = path.join(recordsDirectories.state, "controller-partial-host");
     await mkdir(proofRoot, { recursive: true });
-    const runtimeRecord = process.env.LEGION_TEST_CONTROLLER_RUNTIME_RECORD ??
-      path.join(proofRoot, "runtime.jsonl");
+    const runtimeRecord =
+      process.env.LEGION_TEST_CONTROLLER_RUNTIME_RECORD ?? path.join(proofRoot, "runtime.jsonl");
     await mkdir(path.dirname(runtimeRecord), { recursive: true });
     await writeFile(runtimeRecord, "");
     const observerEnvironment = {
@@ -3081,7 +3130,9 @@ test.skipIf(skip || !dispatchStackEnabled)(
       when: "the actual-host controller observer",
       runtimeRecord,
       observer: CONTROLLER_OBSERVER,
-      observerSha256: createHash("sha256").update(await readFile(CONTROLLER_OBSERVER)).digest("hex"),
+      observerSha256: createHash("sha256")
+        .update(await readFile(CONTROLLER_OBSERVER))
+        .digest("hex"),
     });
     const ready = newHold();
     let sid: string | undefined;
@@ -3292,13 +3343,19 @@ test.skipIf(skip || !dispatchStackEnabled)(
     let archiveTurns = 0;
     do {
       session.deliver(`CONTROLLER-ARCHIVE-${++archiveTurns}: retain this completed evidence.`);
-      const archived = await session.nextTurn("a real archive turn to grow the controller transcript");
+      const archived = await session.nextTurn(
+        "a real archive turn to grow the controller transcript"
+      );
       archived.reply(archiveReply);
       await settles("the archive turn to settle");
       await session.flush();
       generatedBytes = Buffer.byteLength(await readFile(generatedFile, "utf8"), "utf8");
     } while (generatedBytes < CONTROLLER_TRANSCRIPT_MIN_BYTES);
-    await recordProof({ when: "the generated large controller transcript", generatedBytes, archiveTurns });
+    await recordProof({
+      when: "the generated large controller transcript",
+      generatedBytes,
+      archiveTurns,
+    });
 
     // The controller closes two, as its job says it closes a record: with its outcome.
     const closed: ClosedRequest[] = [
@@ -3366,7 +3423,8 @@ test.skipIf(skip || !dispatchStackEnabled)(
         const input = await readFile(generatedFile, "utf8");
         const record = await controllerResumeRecord(input);
         const cursor = controllerRereads(input).at(-1)?.readAt;
-        if (cursor === undefined) throw new Error("the generated controller recorded no successful read");
+        if (cursor === undefined)
+          throw new Error("the generated controller recorded no successful read");
         const now = Math.max(Date.now(), record.builtAt) + 1_000;
         const fullInput = controllerFullInput(input);
         const inputFile = path.join(proofRoot, "generated-input.jsonl");
@@ -3375,21 +3433,44 @@ test.skipIf(skip || !dispatchStackEnabled)(
         await writeFile(fullFile, fullInput);
         partialEnvironment.LEGION_TEST_CONTROLLER_CLOCK = String(now);
         checkpoint.resolve({
-          input, fullInput, cursor, now, recordIds: record.ids,
-          restorePrivate: await controllerPrivateSnapshot(root, generatedFile, path.join(proofRoot, "private")),
+          input,
+          fullInput,
+          cursor,
+          now,
+          recordIds: record.ids,
+          restorePrivate: await controllerPrivateSnapshot(
+            root,
+            generatedFile,
+            path.join(proofRoot, "private")
+          ),
         });
         await recordProof({
           when: "the generated controller resume checkpoint",
-          inputFile, fullFile, runtimeRecord, now, cursor, record,
+          inputFile,
+          fullFile,
+          runtimeRecord,
+          now,
+          cursor,
+          record,
           inputSha256: createHash("sha256").update(input).digest("hex"),
           fullInputSha256: createHash("sha256").update(fullInput).digest("hex"),
           transcriptBytes: Buffer.byteLength(input, "utf8"),
-          removedResumeRecords: controllerEntries(input).filter((entry) => entry.type === "compaction" && entry.resume !== undefined).length,
+          removedResumeRecords: controllerEntries(input).filter(
+            (entry) => entry.type === "compaction" && entry.resume !== undefined
+          ).length,
         });
-        expect(Buffer.byteLength(input, "utf8")).toBeGreaterThanOrEqual(CONTROLLER_TRANSCRIPT_MIN_BYTES);
-        expect(record.tailBytes, "the real compaction's entire usable tail must fit the host's suffix window").toBeLessThan(CONTROLLER_TAIL_WINDOW_BYTES);
-        expect(record.bytes, "the complete production-encoded resume record").toBeLessThan(256 * 1024);
-        for (const family of Object.values(record.families)) expect(family.states).toBeGreaterThan(0);
+        expect(Buffer.byteLength(input, "utf8")).toBeGreaterThanOrEqual(
+          CONTROLLER_TRANSCRIPT_MIN_BYTES
+        );
+        expect(
+          record.tailBytes,
+          "the real compaction's entire usable tail must fit the host's suffix window"
+        ).toBeLessThan(CONTROLLER_TAIL_WINDOW_BYTES);
+        expect(record.bytes, "the complete production-encoded resume record").toBeLessThan(
+          256 * 1024
+        );
+        for (const family of Object.values(record.families))
+          expect(family.states).toBeGreaterThan(0);
       },
     });
     const saved = await checkpoint.promise;
@@ -3398,7 +3479,11 @@ test.skipIf(skip || !dispatchStackEnabled)(
     const resumed = await session.nextTurn("the first model request after the partial resume");
     const partialProof = await controllerFirstRequestProof(
       await controllerHostRows(runtimeRecord, "partial"),
-      resumed.request, controller, true, saved.cursor, saved.now
+      resumed.request,
+      controller,
+      true,
+      saved.cursor,
+      saved.now
     );
     expect(saved.recordIds).toContain("pi-legion.controller-records");
     await expectTheRecords(resumed.request, open, closed, "after the resume", {
@@ -3408,8 +3493,9 @@ test.skipIf(skip || !dispatchStackEnabled)(
     resumed.reply("Start procedure done after the resume.");
     await settles("the resumed start turn to settle");
     await session.flush();
-    const partialStored = controllerRereads(await readFile(generatedFile, "utf8"))
-      .slice(controllerRereads(saved.input).length);
+    const partialStored = controllerRereads(await readFile(generatedFile, "utf8")).slice(
+      controllerRereads(saved.input).length
+    );
     await recordProof({ when: "the partial controller's appended records", partialStored });
     expect(partialStored).toEqual(partialProof.writes);
     expect(session.extensionErrors).toEqual([]);
@@ -3424,25 +3510,40 @@ test.skipIf(skip || !dispatchStackEnabled)(
         await saved.restorePrivate();
       },
     });
-    expect(controllerEntries(saved.fullInput).filter((entry) => entry.type === "compaction").every((entry) => entry.resume === undefined)).toBe(true);
+    expect(
+      controllerEntries(saved.fullInput)
+        .filter((entry) => entry.type === "compaction")
+        .every((entry) => entry.resume === undefined)
+    ).toBe(true);
     expect((await session.state()).sessionId).toBe(controller);
     session.deliver(START_MESSAGE);
-    const full = await session.nextTurn("the independent full-open controller's first model request");
+    const full = await session.nextTurn(
+      "the independent full-open controller's first model request"
+    );
     const fullProof = await controllerFirstRequestProof(
       await controllerHostRows(runtimeRecord, "full"),
-      full.request, controller, false, saved.cursor, saved.now
+      full.request,
+      controller,
+      false,
+      saved.cursor,
+      saved.now
     );
     await expectTheRecords(full.request, open, closed, "after the independent full resume", {
       only: false,
       closedShown: false,
     });
-    await recordProof({ when: "partial and independent full controller comparison", partialProof, fullProof });
+    await recordProof({
+      when: "partial and independent full controller comparison",
+      partialProof,
+      fullProof,
+    });
     expect(partialProof).toEqual(fullProof);
     full.reply("Start procedure done after the resume.");
     await settles("the independent full start turn to settle");
     await session.flush();
-    const fullStored = controllerRereads(await readFile(generatedFile, "utf8"))
-      .slice(controllerRereads(saved.fullInput).length);
+    const fullStored = controllerRereads(await readFile(generatedFile, "utf8")).slice(
+      controllerRereads(saved.fullInput).length
+    );
     await recordProof({ when: "the independent full controller's appended records", fullStored });
     expect(fullStored).toEqual(partialStored);
     expect(session.extensionErrors).toEqual([]);
@@ -3511,40 +3612,59 @@ test.skipIf(skip || !dispatchStackEnabled)(
     session.deliver("Delegate the isolated controller-record filtering check to a task.");
     const taskLaunch = await session.nextTurn("the controller's real task launch");
     const taskFrom = session.turns.length;
-    taskLaunch.replyBlocks([{
-      type: "tool_use",
-      name: "task",
-      input: { agent: "task", task: taskWords, solutionSpace: "Nothing to explore." },
-    }]);
+    taskLaunch.replyBlocks([
+      {
+        type: "tool_use",
+        name: "task",
+        input: { agent: "task", task: taskWords, solutionSpace: "Nothing to explore." },
+      },
+    ]);
     let taskAnswered = taskFrom;
     let actualTask: Request | undefined;
-    const { rows: taskRows, request: taskRequest } = await session.until("the actual task subagent's request and completed turn", async () => {
-      for (const turn of session.turns.slice(taskAnswered)) {
-        taskAnswered++;
-        const words = conversation(turn.request);
-        const label = JSON.stringify(turn.request.body.system ?? null).includes("Label the delegated work");
-        if (!label && words.includes(taskWords) && !words.includes(START_MESSAGE_JSON)) {
-          expect(actualTask, "only the actual task request, never the label request, is a witness").toBeUndefined();
-          actualTask = turn.request;
-          expect(rereadIn(turn.request).rereads).toEqual([]);
-          turn.reply("Task filter done.");
-        } else {
-          turn.reply(label ? "Controller filtering check" : "Task result read.");
+    const { rows: taskRows, request: taskRequest } = await session.until(
+      "the actual task subagent's request and completed turn",
+      async () => {
+        for (const turn of session.turns.slice(taskAnswered)) {
+          taskAnswered++;
+          const words = conversation(turn.request);
+          const label = JSON.stringify(turn.request.body.system ?? null).includes(
+            "Label the delegated work"
+          );
+          if (!label && words.includes(taskWords) && !words.includes(START_MESSAGE_JSON)) {
+            expect(
+              actualTask,
+              "only the actual task request, never the label request, is a witness"
+            ).toBeUndefined();
+            actualTask = turn.request;
+            expect(rereadIn(turn.request).rereads).toEqual([]);
+            turn.reply("Task filter done.");
+          } else {
+            turn.reply(label ? "Controller filtering check" : "Task result read.");
+          }
         }
+        const observed = await controllerHostRows(runtimeRecord, "fresh");
+        const taskSessions = new Set(
+          observed.filter((row) => row.agent?.kind === "sub").map((row) => row.session)
+        );
+        const rows = observed.filter(
+          (row) => row.session !== undefined && taskSessions.has(row.session)
+        );
+        return actualTask !== undefined && rows.some((row) => row.phase === "observer.end")
+          ? { rows, request: actualTask }
+          : undefined;
       }
-      const rows = (await controllerHostRows(runtimeRecord, "fresh")).filter((row) => row.agent?.kind === "sub");
-      return actualTask !== undefined && rows.some((row) => row.phase === "observer.end")
-        ? { rows, request: actualTask }
-        : undefined;
-    });
+    );
     const taskMessagesSha256 = createHash("sha256")
-      .update(JSON.stringify(taskRequest.body.messages)).digest("hex");
-    expect(taskRows.some((row) =>
-      row.phase === "provider.request" &&
-      row.messagesSha256 === taskMessagesSha256
-    )).toBe(true);
+      .update(JSON.stringify(taskRequest.body.messages))
+      .digest("hex");
+    expect(
+      taskRows.some(
+        (row) => row.phase === "provider.request" && row.messagesSha256 === taskMessagesSha256
+      )
+    ).toBe(true);
     await expectNoControllerReads(taskRows, "the real task subagent excludes controller records");
-    for (let index = taskFrom; index < taskAnswered; index++) await session.nextTurn("an answered task request");
+    for (let index = taskFrom; index < taskAnswered; index++)
+      await session.nextTurn("an answered task request");
     expect(session.extensionErrors).toEqual([]);
 
     const workerErrors: object[] = [];
@@ -3580,10 +3700,19 @@ test.skipIf(skip || !dispatchStackEnabled)(
     expect(await worker.transcriptEntries(REREAD_ENTRY)).toEqual([]);
     expect(worker.turns().length).toBeGreaterThan(0);
     for (const request of worker.turns()) expect(rereadIn(request).rereads).toEqual([]);
-    const bindings = (await Promise.all(
-      ["generation", "partial", "full", "fresh", "worker"].map((arm) => controllerHostRows(runtimeRecord, arm))
-    )).flat().filter((row) => row.phase === "bind");
-    await recordProof({ when: "observer declarations across actual session and task bindings", bindings });
+    const bindings = (
+      await Promise.all(
+        ["generation", "partial", "full", "fresh", "worker"].map((arm) =>
+          controllerHostRows(runtimeRecord, arm)
+        )
+      )
+    )
+      .flat()
+      .filter((row) => row.phase === "bind");
+    await recordProof({
+      when: "observer declarations across actual session and task bindings",
+      bindings,
+    });
     for (const arm of ["generation", "partial", "full", "worker"]) {
       expect(bindings.some((row) => row.arm === arm)).toBe(true);
     }

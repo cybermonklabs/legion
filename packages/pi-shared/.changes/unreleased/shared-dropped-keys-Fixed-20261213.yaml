@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-    Both plugins use pi-shared's omitted-key filter for bounded session reducers.
-    The filter bytes, format and existing reducer retains contracts are unchanged.
-time: 2026-12-13T16:00:00Z
-custom:
-    Issue: INFRA-7923
