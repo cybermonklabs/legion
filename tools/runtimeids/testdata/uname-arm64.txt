@@ -1,0 +1,2 @@
+# command: 'uname' '-r' '-m'
+7.0.0-1020-azure aarch64

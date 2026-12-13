@@ -1,0 +1,2 @@
+# command: 'python3' '-B' '-c' 'import json, sysconfig; print(json.dumps({key: sysconfig.get_path(key) for key in ("stdlib", "platstdlib")}, sort_keys=True))'
+{"platstdlib": "/usr/lib/python3.12", "stdlib": "/usr/lib/python3.12"}

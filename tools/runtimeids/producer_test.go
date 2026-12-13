@@ -143,7 +143,12 @@ func replaceProducerFile(t *testing.T, path, before, after string) {
 	fixtureFile(t, path, strings.ReplaceAll(string(data), before, after), 0o644)
 }
 
-func TestProducerParsersNativeArchitectures(t *testing.T) {
+func TestIdentityFixtures(t *testing.T) {
+	t.Run("docker", testDockerRecordNativeArchitecturesPreserveFullServer)
+	t.Run("runtime", testRuntimeFixtures)
+	t.Run("malformed-runtime", testRuntimeMalformedCaptures)
+	t.Run("optional", testOptionalAbsenceIsTheJSONValueAbsent)
+	t.Run("capabilities", testNamespaceAndKernelCapabilities)
 	for _, arch := range []string{"amd64", "arm64"} {
 		t.Run(arch, func(t *testing.T) {
 			for _, name := range []string{"buildx", "compose"} {

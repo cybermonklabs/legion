@@ -84,11 +84,22 @@ func claudeFixture(t *testing.T, directory string) (entry, dependency string) {
 	return entry, dependency
 }
 
-func TestMeasuredByteMutationChangesOnlyOwningIdentity(t *testing.T) {
-	for _, owner := range []string{"CLAUDE_CODE", "CODEX", "COREUTILS", "TMUX", "ZSH", "BUILDX", "BUILDKIT", "COMPOSE", "SKOPEO", "LOCALE", "PULUMI", "PULUMI_DOCKER_PLUGIN"} {
-		t.Run(owner, func(t *testing.T) {
+func TestIdentityChangesOnlyMeasuredInput(t *testing.T) {
+	for _, test := range []struct{ input, owner string }{
+		{"CLAUDE_CODE", "CLAUDE_CODE"}, {"CODEX", "CODEX"}, {"COREUTILS", "COREUTILS"}, {"TMUX", "TMUX"}, {"ZSH", "ZSH"},
+		{"BUILDX", "BUILDX"}, {"BUILDKIT", "BUILDKIT"}, {"COMPOSE", "COMPOSE"}, {"SKOPEO", "SKOPEO"}, {"LOCALE", "LOCALE"},
+		{"PULUMI", "PULUMI"}, {"PULUMI_DOCKER_PLUGIN", "PULUMI_DOCKER_PLUGIN"},
+		{"GH", "GH"}, {"PYTHON", "PYTHON"}, {"PLATSTDLIB", "PYTHON"}, {"python3", "PYTHON"}, {"LIBPQ", "LIBPQ"},
+		{"PERL", "PERL"}, {"ARCHLIB", "PERL"}, {"perl", "PERL"}, {"OPENSSL", "OPENSSL"},
+		{"SETPRIV", "NAMESPACES"}, {"UNSHARE", "NAMESPACES"}, {"MOUNT", "NAMESPACES"}, {"sudo", "NAMESPACES"},
+		{"sudo-status", "NAMESPACES"}, {"apparmor_restrict_unprivileged_userns", "NAMESPACES"},
+		{"uname", "KERNEL"}, {"clock-ticks", "KERNEL"}, {"pid_max", "KERNEL"}, {"yama/ptrace_scope", "KERNEL"},
+		{"BUSYBOX", "BUSYBOX"}, {"DISPATCH_WEB_DIST", "DISPATCH_WEB_DIST"},
+	} {
+		t.Run(test.input, func(t *testing.T) {
 			dir := t.TempDir()
 			producers := producerFixture(t, dir, "amd64")
+			runtimePaths := runtimeFixture(t, dir, "amd64")
 			native, err := os.Executable()
 			if err != nil {
 				t.Fatal(err)
@@ -102,11 +113,17 @@ func TestMeasuredByteMutationChangesOnlyOwningIdentity(t *testing.T) {
 			share := filepath.Join(dir, "share", "zsh", "5.9", "functions", "completion")
 			fixtureFile(t, share, "selected zsh functions", 0o644)
 			claude, dependency := claudeFixture(t, dir)
+			if test.input == "PLATSTDLIB" {
+				// Synthetic split of the native capture's one root into two trees.
+				replaceProducerFile(t, runtimePaths["python-sysconfig"], `"platstdlib": "`+filepath.Dir(runtimePaths["PYTHON"]), `"platstdlib": "`+filepath.Dir(runtimePaths["PLATSTDLIB"]))
+			}
 			measure := func() map[string]string {
 				m := producerMeasurement(t, dir)
+				m.procSys = filepath.Join(dir, "proc-sys")
 				m.env = append(m.env, "LEGION_TEST_CODEX="+filepath.Join(dir, "codex"), "LEGION_TEST_CLAUDE="+claude)
 				result := make(map[string]string)
-				for _, name := range []string{"CLAUDE_CODE", "CODEX", "COREUTILS", "TMUX", "ZSH", "USER", "DOCKER_SERVER", "BUILDX", "BUILDKIT", "COMPOSE", "SKOPEO", "LOCALE", "PULUMI", "PULUMI_DOCKER_PLUGIN"} {
+				for _, name := range []string{"CLAUDE_CODE", "CODEX", "COREUTILS", "TMUX", "ZSH", "USER", "DOCKER_SERVER", "BUILDX", "BUILDKIT", "COMPOSE", "SKOPEO", "LOCALE", "PULUMI", "PULUMI_DOCKER_PLUGIN",
+					"GH", "PYTHON", "LIBPQ", "PERL", "OPENSSL", "NAMESPACES", "KERNEL", "BUSYBOX", "DISPATCH_WEB_DIST"} {
 					value, err := m.measure(context.Background(), name)
 					if err != nil {
 						t.Fatalf("%s: %v", name, err)
@@ -116,20 +133,36 @@ func TestMeasuredByteMutationChangesOnlyOwningIdentity(t *testing.T) {
 				return result
 			}
 			before := measure()
-			path := map[string]string{"CLAUDE_CODE": dependency, "CODEX": filepath.Join(dir, "codex"), "COREUTILS": filepath.Join(dir, "head"), "TMUX": filepath.Join(dir, "tmux"), "ZSH": share}[owner]
+			path := map[string]string{"CLAUDE_CODE": dependency, "CODEX": filepath.Join(dir, "codex"), "COREUTILS": filepath.Join(dir, "head"), "TMUX": filepath.Join(dir, "tmux"), "ZSH": share}[test.input]
 			if path == "" {
-				path = producers[owner]
+				path = producers[test.input]
 			}
-			if owner == "BUILDKIT" {
-				// Synthetic byte mutation of the native builder image digest.
+			if path == "" {
+				path = runtimePaths[test.input]
+			}
+			if path == "" {
+				path = filepath.Join(dir, test.input)
+			}
+			// The kernel, namespace and builder cases modify native captured values
+			// synthetically; they are not further native observations.
+			switch test.input {
+			case "BUILDKIT":
 				replaceProducerFile(t, path, "sha256:c", "sha256:d")
-			} else {
+			case "uname":
+				replaceProducerFile(t, path, "7.0.0-1020-azure", "7.0.0-1021-azure")
+			case "clock-ticks":
+				fixtureFile(t, path, "250\n", 0o644)
+			case "pid_max":
+				fixtureFile(t, path, "4194305\n", 0o644)
+			case "sudo-status", "apparmor_restrict_unprivileged_userns", "yama/ptrace_scope":
+				fixtureFile(t, path, "2\n", 0o644)
+			default:
 				appendFileByte(t, path)
 			}
 			after := measure()
 			for name, previous := range before {
-				if changed := previous != after[name]; changed != (name == owner) {
-					t.Fatalf("mutating %s changed %s = %v", owner, name, changed)
+				if changed := previous != after[name]; changed != (name == test.owner) {
+					t.Fatalf("mutating %s changed %s = %v; its owner is %s", test.input, name, changed, test.owner)
 				}
 			}
 		})

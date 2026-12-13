@@ -55,6 +55,9 @@ func (m *measurement) fileRecord(path string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file: %s", path)
+	}
 	digest, err := m.digest(path)
 	if err != nil {
 		return nil, err
@@ -239,6 +242,21 @@ func parseLoaderList(output string) (map[string]string, error) {
 // and symlink semantics. Claude's dependencies may link within its node_modules,
 // but a link outside the installation must not expand this into a home/tmp scan.
 func (m *measurement) tree(root string) (any, error) {
+	return m.treeWithTargets(root, nil)
+}
+
+// System libraries can link into other package-owned directories. Their target
+// closure belongs to this measurement, but not to bounded installations.
+func (m *measurement) systemTree(root string) (any, error) {
+	targets := make(map[string]any)
+	entries, err := m.treeWithTargets(root, targets)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"entries": entries, "targets": targets}, nil
+}
+
+func (m *measurement) treeWithTargets(root string, targets map[string]any) (any, error) {
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, err
@@ -282,11 +300,28 @@ func (m *measurement) tree(root string) (any, error) {
 			if err != nil {
 				return err
 			}
-			if !within(root, resolved) {
-				return fmt.Errorf("installation symlink leaves its tree: %s", path)
-			}
 			kind := "relative"
-			if filepath.IsAbs(target) {
+			if !within(root, resolved) {
+				if targets == nil {
+					return fmt.Errorf("installation symlink leaves its tree: %s", path)
+				}
+				kind, target = "system", resolved
+				if _, seen := targets[resolved]; !seen {
+					targets[resolved] = nil
+					info, err := os.Stat(resolved)
+					if err != nil {
+						return err
+					}
+					if info.IsDir() {
+						targets[resolved], err = m.treeWithTargets(resolved, targets)
+					} else {
+						targets[resolved], err = m.fileRecord(resolved)
+					}
+					if err != nil {
+						return err
+					}
+				}
+			} else if filepath.IsAbs(target) {
 				kind = "installation"
 				target, err = filepath.Rel(root, resolved)
 				if err != nil {
