@@ -316,8 +316,7 @@ on a copy of production's shape, 701,617 items, the document name scan read 25,9
 Where more names hold every word, the name scans run, and stop at their depth.
 Scoring a candidate reads and parses its whole text, about 108 ns a character, so the read scores each candidate once from its text, whichever lists hold it (`bm25_text_bm25query_score`, `searchBM25ReadSQL` in `api/search_bm25.go`): that was 485 ms of a 500 ms read of `outbox latency` on the load test's seed, and 465 ms of a read of about 550 ms for `spec` on a copy of production's shape.
 The read scans neither index over every kind in score order.
-A build that took the candidates' scores from an ordered scan of `search_items_bm25`, of at most 10,000 rows, read all 10,000 in 17 of the 19 completed plans of 20 production searches, spent two thirds of the read's time in that scan, and answered 5 of the 19 in another order or, for one, with other rows ([INFRA-7302's diagnosis](dispatch://INFRA-7302/artifact/bm25-read-diagnosis-md@v2), which did not isolate what caused each difference).
-The index's scores also differ from text scores by construction: they are the float4 scores described above.
+An ordered scan of `search_items_bm25` for candidate scores stays out of the read until new evidence shows that it answers the same rows in the same order as the text scores and costs less ([a measurement of such a scan on production](dispatch://INFRA-7302/artifact/bm25-read-diagnosis-md@v2)): the index's scores are the float4 scores described above, so they can order candidates apart from their texts.
 The list's other keys (`written_at`, kind, id) order equal scores.
 A name is short, and the title list scores names from their text too.
 The read of those indexes is a statement of its own at the top level of its query, run before the statement that ranks the page in the same REPEATABLE READ transaction, so both read one snapshot (`searchBM25ReadSQL`, `readBM25`, `beginSearchScan`):

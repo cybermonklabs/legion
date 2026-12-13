@@ -246,16 +246,14 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // on the load test's seed. So the grouping of the candidates scores each one's text once,
 // whichever lists hold it, and both lists read that score; the `offset 0` keeps the planner from
 // copying the score into both lists' branches and scoring one candidate twice. The read scans
-// neither index over every kind in score order. A build that took each candidate's score from an
-// ordered scan of searchBM25Index, of at most 10,000 rows, read all 10,000 in 17 of the 19 plans of
-// 20 production searches that completed, spent two thirds of the read's time in that scan, hit 77%
-// more shared buffers in its median plan than the read that scores the texts, and answered 5 of
-// the 19 in another order or, for one, with other rows
-// (dispatch://INFRA-7302/artifact/bm25-read-diagnosis-md@v2, which did not isolate what caused
-// each difference). The two scores also differ by construction: the index keeps a float4 score,
-// computed for an unspilled row from its exact document length, where the text score uses a
-// fieldnorm-rounded length, exact only through 40 tokens. Names are short, and the title list
-// scores them from their text on searchBM25NameIndex.
+// neither index over every kind in score order, and an ordered scan of searchBM25Index for
+// candidate scores stays out of it until new evidence shows that it answers the same rows in the
+// same order as the text scores and costs less
+// (dispatch://INFRA-7302/artifact/bm25-read-diagnosis-md@v2 measured such a scan on production):
+// the index keeps a float4 score, computed for an unspilled row from its exact document length,
+// where the text score uses a fieldnorm-rounded length, exact only through 40 tokens, so the two
+// can order candidates apart. Names are short, and the title list scores them from their text on
+// searchBM25NameIndex.
 //
 // While the all-kind index is missing, each body scan supplies its own kind's score from its
 // ordered scan (bm25_get_current_score), which is such an index score; a title-only candidate is
@@ -520,9 +518,10 @@ const searchBM25BooleanOperands = 64
 
 // searchBM25EveryWordNames selects column (nothing where it is empty) of the names of any kind
 // that hold every word of the query, as a name writes it, to one past contracts.SearchKindDepth:
-// a Boolean scan of the name index over every kind, which indexes `name || ”`, so the test writes
-// that expression. `@@` parses a name with default_text_search_config, which
-// searchBM25ReadPlanSettings sets to english, the configuration of every bm25 index.
+// a Boolean scan of the name index over every kind, which indexes the name concatenated with the
+// empty string, so the test writes that expression. `@@` parses a name with
+// default_text_search_config, which searchBM25ReadPlanSettings sets to english, the configuration
+// of every bm25 index.
 func searchBM25EveryWordNames(nameQuery, column string) string {
 	return fmt.Sprintf(`select %[1]s from search_items n
                 where n.name <> '' and (n.name || '') @@ plainto_tsquery('english', %[2]s)

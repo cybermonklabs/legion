@@ -33,9 +33,10 @@ import (
 // after the score (written_at desc, kind, id). The padding is distinct words because a
 // tsvector keeps at most 256 positions of one lexeme, and the length counts those positions.
 //
-// Control: on the read that took a candidate's score from an ordered scan of searchBM25Index
-// (cybermonklabs/legion#9132), the body list held the near issue before the far one and this test
-// failed.
+// Control: with the read taking each candidate's score from an ordered scan of searchBM25Index
+// (bm25_get_current_score) where that scan reaches it, the body list holds the near issue before
+// the far one and this test fails; with the read's outer query keeping issues alone, the list
+// lacks the documents and this test fails.
 func TestTheBM25ReadOrdersItsCandidatesByTheirTextScores(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
