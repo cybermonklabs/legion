@@ -40,6 +40,7 @@ import { type JetStreamManager, jetstreamManager, type StoredMsg } from "@nats-i
 import { type KV, Kvm } from "@nats-io/kv";
 import type { Msg, NatsConnection } from "@nats-io/nats-core";
 import { cryptoRandomBytes, type RandomBytes, randomId128 } from "../../src/native/ids";
+import type { RegistrationPair } from "../../src/native/positions";
 import { headerEntries } from "../../src/native/session";
 import { subjectsOverlap } from "../../src/stream-topics";
 import {
@@ -316,6 +317,10 @@ export interface CatchupStandIn {
   /** Stores no marker for the context's next new registration, whatever `markRegistrations`
    *  says: the test stores it with {@link storeRegistrationMarker} where its case puts it. */
   leaveUnmarked(sid: string, ctx: string): void;
+  /** Answers the context's next new registration from its head with `pair` and makes no record or
+   *  marker, as the service answers a registration again of the accepted set whose record expired;
+   *  a control names a pair the head does not hold. */
+  answerFromHead(sid: string, ctx: string, pair: RegistrationPair): void;
   /** Ends the next catch-up read on its budget after `frames` frames: its answer names
    *  `bound_ended`, and the copies past them are withheld. */
   boundNextRead(frames: number): void;
@@ -447,6 +452,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const owedGaps = new Set<string>();
   /** The contexts whose next new registration gets no marker from the stand-in. */
   const unmarked = new Set<string>();
+  /** The pair each context's next new registration is answered with from its head. */
+  const headPairs = new Map<string, RegistrationPair>();
   /** Each mailbox identity's `restored_through`. */
   const boundaries = new Map<string, bigint>();
   let positions: KV | undefined;
@@ -660,15 +667,15 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     if (result === undefined) {
       const { at, identity, tail } = await capture();
       const notifications = await jsm.streams.info(NOTIFICATIONS_STREAM);
-      recordSeq += 1;
+      const fromHead = headPairs.get(context);
+      headPairs.delete(context);
+      if (fromHead === undefined) recordSeq += 1;
+      const pair = fromHead ?? {
+        registration_seq: recordSeq,
+        registration_stream: REGISTRATION_STREAM,
+      };
       result = {
-        commit: {
-          change,
-          seq: recordSeq,
-          registration_seq: recordSeq,
-          registration_stream: REGISTRATION_STREAM,
-          watermark: { seq: tail, at },
-        },
+        commit: { change, seq: pair.registration_seq, ...pair, watermark: { seq: tail, at } },
         mailbox_stream_id: identity,
         ...(watermarks.get(context) ?? { accounted_seq: tail, accounted_at: at }),
       };
@@ -677,7 +684,11 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       followSets.set(context, [...request.topics]);
       if (result.accounted_at === undefined) owedGaps.add(context);
       else owedGaps.delete(context);
-      if (options.markRegistrations !== false && !unmarked.delete(context)) {
+      if (
+        fromHead === undefined &&
+        options.markRegistrations !== false &&
+        !unmarked.delete(context)
+      ) {
         await storeRegistrationMarker(sid, ctx);
       }
     }
@@ -1040,6 +1051,9 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     boundNextRead(frames) {
       if (!Number.isSafeInteger(frames) || frames < 0) throw new RangeError(`${frames} frames`);
       nextBound = frames;
+    },
+    answerFromHead(sid, ctx, pair) {
+      headPairs.set(`${sid}.${ctx}`, pair);
     },
     restoredThrough(identity, through) {
       boundaries.set(identity, BigInt(through));

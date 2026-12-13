@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   agentSubject,
   contextId,
@@ -13,6 +13,7 @@ import {
   formatNatsTimeStamp,
   nativePositionDirectGetSubject,
   nativePositionKeySubject,
+  registrationStream,
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts";
@@ -88,6 +89,8 @@ const HELD = sessionUser("sess-positions-held");
 const CONFIRM = sessionUser("sess-positions-confirm");
 const PAIRS = sessionUser("sess-positions-pairs");
 const INCARNATION = sessionUser("sess-positions-incarnation");
+const HEAD_PAIR = sessionUser("sess-positions-head-pair");
+const OTHER_PAIR = sessionUser("sess-positions-other-pair");
 
 describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
   const cluster = nativeCluster(clusterDirectory, {
@@ -106,28 +109,40 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       CONFIRM,
       PAIRS,
       INCARNATION,
+      HEAD_PAIR,
+      OTHER_PAIR,
     ],
   });
   const periods = nativePeriods();
   const sessions: NativeSession[] = [];
   const inboxes: ContextInbox[] = [];
   let harness: NatsConnection;
+  let catchupConnection: NatsConnection;
   let catchup: CatchupStandIn;
 
   const open = clusterHooks(cluster, {
     async ready(store) {
       harness = await store("harness");
-      catchup = await catchupStandIn({ connection: await store("catchup") });
+      catchupConnection = await store("catchup");
     },
     async close() {
       await Promise.all(sessions.splice(0).map((session) => session.close()));
-      await catchup?.close().catch(() => {});
     },
   });
 
+  // A row's session can end before it reaches a knob the row set, a hold of its first read say; a
+  // stand-in of the row's own ends that knob with the row instead of holding the next row's request.
+  beforeEach(async () => {
+    catchup = await catchupStandIn({ connection: catchupConnection });
+  });
+
   afterEach(async () => {
-    await Promise.all(sessions.splice(0).map((session) => session.close()));
-    for (const inbox of inboxes.splice(0)) inbox.close();
+    try {
+      await Promise.all(sessions.splice(0).map((session) => session.close()));
+      for (const inbox of inboxes.splice(0)) inbox.close();
+    } finally {
+      await catchup?.close();
+    }
   });
 
   async function begin(user: NativeSessionUser, host?: HostStandIn) {
@@ -810,6 +825,125 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       }
     } finally {
       if (removed) await cluster.createPositions();
+    }
+  });
+
+  /**
+   * `user`'s context activated at its registration's marker and then suspended once no request
+   * waits; then its position record is deleted and ENVOY_NOTIFICATIONS restored under a new
+   * identity. The context's next start sends a new change id, which finds no registration record.
+   */
+  async function activatedThenRestored(user: NativeSessionUser) {
+    const mailbox = sessionMailboxSubject(user.sid, user.ctx);
+    const first = await begin(user);
+    const jsm = await jetstreamManager(harness, { checkAPI: false });
+    await until("the registration's marker", async () => {
+      const last = await jsm.streams
+        .getMessage(ENVOY_MAILBOXES_STREAM, { last_by_subj: mailbox })
+        .catch(() => null);
+      return last?.seq;
+    });
+    const rebuilt = await storeFanoutMarker(harness, {
+      kind: "rebuild_complete",
+      mailboxSubject: mailbox,
+      recoveryId: `recovery-${randomId128()}`,
+    });
+    await positionWhen(
+      harness,
+      user,
+      "the marker after activation moved the own mailbox position",
+      (position) => position.mailbox_seq === rebuilt
+    );
+    // A write still on its way would land after the deletion and give the restart a position.
+    await requestsAnswered(first.clock, periods);
+    await first.session.close();
+    const answer = catchup.registered(user.sid, user.ctx)[0];
+    if (answer === undefined) throw new Error("the context has no registration");
+    const kv = await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
+    await kv.delete(envoyNativePositionKey(user.sid, user.ctx));
+    const restored = await cluster.replaceNotifications();
+    const { registration_seq, registration_stream } = answer.commit;
+    return { mailbox, rebuilt, head: { registration_seq, registration_stream }, restored };
+  }
+
+  test("after the registration's record expires, ENVOY_NOTIFICATIONS is restored under a new identity and the position is lost, the registration again of the same accepted set is answered with the accepted head's registration_seq and registration_stream, which the library writes and activates at", async () => {
+    const { rebuilt, head, restored } = await activatedThenRestored(HEAD_PAIR);
+    expect(registrationStream(restored)).not.toBe(head.registration_stream);
+    catchup.answerFromHead(HEAD_PAIR.sid, HEAD_PAIR.ctx, head);
+    const watch = await watchPosition(harness, HEAD_PAIR);
+    try {
+      const { session } = await begin(HEAD_PAIR);
+      const registered = await until("the registration again's write", () =>
+        watch.writes.find((write) => write.outcome === "registered")
+      );
+      expect(catchup.registered(HEAD_PAIR.sid, HEAD_PAIR.ctx)[1]?.commit).toMatchObject(head);
+      expect(registered).toMatchObject({
+        ...head,
+        mailbox_seq: 0,
+        read_seq: 0,
+        source_stream_id: "",
+        source_seq: 0,
+      });
+      // The kept marker of the head's registration activates the context again: the marker after
+      // it moves the own mailbox position.
+      const activated = await positionWhen(
+        harness,
+        HEAD_PAIR,
+        "the marker after the kept one, activated",
+        (position) => position.mailbox_seq === rebuilt
+      );
+      expect(activated).toMatchObject({ ...head, read_seq: rebuilt });
+      expect(session.counters().positionWriteFailures).toBe(0);
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("a registration again answered with another pair, the same registration_seq under the restored identity's registration_stream, is the pair the library keeps: the earlier pair's marker activates nothing, and the context activates only once the answered pair's marker arrives", async () => {
+    const { mailbox, rebuilt, head, restored } = await activatedThenRestored(OTHER_PAIR);
+    const other = {
+      registration_seq: head.registration_seq,
+      registration_stream: registrationStream(restored),
+    };
+    expect(other.registration_stream).not.toBe(head.registration_stream);
+    catchup.answerFromHead(OTHER_PAIR.sid, OTHER_PAIR.ctx, other);
+    const watch = await watchPosition(harness, OTHER_PAIR);
+    try {
+      const { session } = await begin(OTHER_PAIR);
+      const registered = await until("the registration again's write", () =>
+        watch.writes.find((write) => write.outcome === "registered")
+      );
+      expect(registered).toMatchObject({ ...other, mailbox_seq: 0, read_seq: 0 });
+      // Activation at the earlier pair's marker would move mailbox_seq with the marker after it.
+      const merged = await positionWhen(
+        harness,
+        OTHER_PAIR,
+        "the merged read past the earlier pair's markers",
+        (position) => position.read_seq >= rebuilt
+      );
+      expect(merged).toMatchObject({ ...other, mailbox_seq: 0 });
+      const own = await storeFanoutMarker(harness, {
+        kind: "registration",
+        mailboxSubject: mailbox,
+        sourceStreamId: restored,
+        sourceSeq: BigInt(other.registration_seq),
+      });
+      const after = await storeFanoutMarker(harness, {
+        kind: "rebuild_complete",
+        mailboxSubject: mailbox,
+        recoveryId: `recovery-${randomId128()}`,
+      });
+      expect(own).toBeLessThan(after);
+      const activated = await positionWhen(
+        harness,
+        OTHER_PAIR,
+        "the marker after the answered pair's, activated",
+        (position) => position.mailbox_seq === after
+      );
+      expect(activated).toMatchObject({ ...other, read_seq: after });
+      expect(session.counters().positionWriteFailures).toBe(0);
+    } finally {
+      watch.stop();
     }
   });
 

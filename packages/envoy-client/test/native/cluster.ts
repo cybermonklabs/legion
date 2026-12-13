@@ -62,6 +62,7 @@ import {
   NATS_REMOVAL_MS,
   reason,
 } from "../nats-server";
+import { REGISTRATION_STREAM_ID } from "./frame-builders";
 
 /**
  * The real NATS cluster the native library's tests run on: three nats-server 2.15.3 servers in
@@ -229,6 +230,11 @@ export interface NativeCluster {
    * stream serves.
    */
   replaceMailboxes(): Promise<string>;
+  /**
+   * Deletes ENVOY_NOTIFICATIONS and creates it again under a new identity, as a restore does: every
+   * registration record is gone. It returns the new identity once the new stream serves.
+   */
+  replaceNotifications(): Promise<string>;
   /** Deletes the position bucket, as a store whose bucket no server serves yet: every position
    *  read and write then gets no responder. */
   removePositions(): Promise<void>;
@@ -433,6 +439,22 @@ function mailboxesConfig(identity: string): Partial<StreamConfig> & { name: stri
     allow_msg_ttl: true,
     max_age: 0,
     republish: { src: `${ENVOY_SESSION_MAILBOX_PREFIX}>`, dest: `${ENVOY_SESSION_LIVE_PREFIX}>` },
+    metadata: { [STREAM_ID_METADATA_KEY]: identity },
+  };
+}
+
+/** ENVOY_NOTIFICATIONS under `identity`: R3, the send subjects, and the source admission limit
+ *  `maxMsgSize` when one is given. The catch-up stand-in's registrations name the first identity,
+ *  REGISTRATION_STREAM_ID. */
+function notificationsConfig(
+  identity: string,
+  maxMsgSize: number | undefined
+): Partial<StreamConfig> & { name: string } {
+  return {
+    name: NOTIFICATIONS_STREAM,
+    subjects: [...SENDS],
+    num_replicas: CLUSTER_SERVERS,
+    ...(maxMsgSize === undefined ? {} : { max_msg_size: maxMsgSize }),
     metadata: { [STREAM_ID_METADATA_KEY]: identity },
   };
 }
@@ -877,14 +899,9 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
         jsm.streams.add(mailboxesConfig(randomId128()))
       ),
       created(NOTIFICATIONS_STREAM, deadline, () =>
-        jsm.streams.add({
-          name: NOTIFICATIONS_STREAM,
-          subjects: [...SENDS],
-          num_replicas: CLUSTER_SERVERS,
-          ...(options.notificationsMaxMsgSize === undefined
-            ? {}
-            : { max_msg_size: options.notificationsMaxMsgSize }),
-        })
+        jsm.streams.add(
+          notificationsConfig(REGISTRATION_STREAM_ID, options.notificationsMaxMsgSize)
+        )
       ),
       ...[ENVOY_POSITIONS_BUCKET, ENVOY_PRESENCE_BUCKET].map((bucket) =>
         created(bucket, deadline, () => kvm.create(bucket, { replicas: CLUSTER_SERVERS }))
@@ -1091,6 +1108,15 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       const identity = randomId128();
       await jsm.streams.add(mailboxesConfig(identity));
       await serving(ENVOY_MAILBOXES_STREAM, deadline);
+      return identity;
+    },
+    async replaceNotifications() {
+      const deadline = performance.now() + timeLeft();
+      const jsm = await manager(remaining(deadline));
+      await jsm.streams.delete(NOTIFICATIONS_STREAM);
+      const identity = randomId128();
+      await jsm.streams.add(notificationsConfig(identity, options.notificationsMaxMsgSize));
+      await serving(NOTIFICATIONS_STREAM, deadline);
       return identity;
     },
     async removePositions() {

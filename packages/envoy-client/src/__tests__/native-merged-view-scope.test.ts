@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   agentSubject,
   ENVOY_MAILBOXES_STREAM,
@@ -157,6 +157,7 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
   const periods = nativePeriods();
   const sessions: NativeSession[] = [];
   let harness: NatsConnection;
+  let catchupConnection: NatsConnection;
   let catchup: CatchupStandIn;
   /** The catch-up stand-in's own clock, which neither a session nor a host reads. */
   let catchupNow = CATCHUP_START_MS;
@@ -164,16 +165,25 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
   const open = clusterHooks(cluster, {
     async ready(store) {
       harness = await store("harness");
-      catchup = await catchupStandIn({ connection: await store("catchup"), now: () => catchupNow });
+      catchupConnection = await store("catchup");
     },
     async close() {
       await Promise.all(sessions.splice(0).map((session) => session.close()));
-      await catchup?.close().catch(() => {});
     },
   });
 
+  // A row's session can end before it reaches a knob the row set, a hold of its first read say; a
+  // stand-in of the row's own ends that knob with the row instead of holding the next row's request.
+  beforeEach(async () => {
+    catchup = await catchupStandIn({ connection: catchupConnection, now: () => catchupNow });
+  });
+
   afterEach(async () => {
-    await Promise.all(sessions.splice(0).map((session) => session.close()));
+    try {
+      await Promise.all(sessions.splice(0).map((session) => session.close()));
+    } finally {
+      await catchup?.close();
+    }
   });
 
   /** One context's clock, host and agent-stream controls. */
