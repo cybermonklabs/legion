@@ -1,0 +1,6 @@
+{"id":"cut:plain","source":"fixture:block-cuts","md":":::requirement{#r}\nword\n:::\n"}
+{"id":"cut:quote","source":"fixture:block-cuts","md":"> :::requirement{#r}\n> word\n> :::\n"}
+{"id":"cut:list","source":"fixture:block-cuts","md":"- :::requirement{#r}\n  word\n  :::\n"}
+{"id":"cut:two-spaces","source":"fixture:block-cuts","md":":::requirement{#r}\n- item\n\n  next\n:::\n"}
+{"id":"cut:tab","source":"fixture:block-cuts","md":":::requirement{#r}\n- item\n\n\tnext\n:::\n"}
+{"id":"cut:footnote","source":"fixture:block-cuts","md":"> :::requirement{#r}\n> word[^outside]\n> :::\n\n[^outside]: note\n"}

@@ -181,33 +181,42 @@ function readingOf(runs: readonly Run[], block = "paragraph"): Reading {
 }
 
 /** The reading of each top-level block of `doc`, a ProseMirror document as JSON: its text nodes in
- *  order, each under its marks' types, inline HTML as its value and a hard break as a line feed. */
+ *  order, each under its marks' types, inline HTML as its value, a hard break as a line feed, and
+ *  each footnote reference or definition's label, which the schema draws in `<sup>` or `<dt>`
+ *  (`@milkdown/preset-gfm`'s `toDOM`). A code textblock's words are code, which the page draws in
+ *  `<code>` as it draws a code span: they read under `inlineCode`, the name `drawnReadings` gives
+ *  that element. */
 function documentReadings(doc: DocumentJSON | undefined): Reading[] {
   return (doc?.content ?? []).map((block) => {
     const runs: Run[] = [];
-    const visit = (node: DocumentJSON): void => {
+    const visit = (node: DocumentJSON, code: boolean): void => {
       const text =
         node.type === "html"
           ? String(node.attrs?.value ?? "")
           : node.type === "hardbreak"
             ? "\n"
-            : node.text;
+            : node.type === "footnote_reference" || node.type === "footnote_definition"
+              ? String(node.attrs?.label ?? "")
+              : node.text;
       if (text !== undefined) {
-        runs.push({ marks: (node.marks ?? []).map(({ type }) => type), text });
+        const marks = (node.marks ?? []).map(({ type }) => type);
+        runs.push({ marks: code ? ["inlineCode", ...marks] : marks, text });
       }
-      for (const child of node.content ?? []) visit(child);
+      for (const child of node.content ?? [])
+        visit(child, code || CODE_TEXTBLOCKS[node.type] === true);
     };
-    visit(block);
+    visit(block, false);
     return readingOf(runs, block.type);
   });
 }
 
 /** The reading of each element `blocks` matches as the page draws it: its text nodes in order and
  *  each hard break (`br[data-type="hardbreak"]`) as one line feed, each under the marks the
- *  elements up to the block draw (`strong`, `em`, `del`, `s`, `code`, `a`); an element that is no
- *  paragraph names its tag. ProseMirror's own `br` and `img` fillers, text in
- *  `contenteditable="false"` chrome, in a button, in an SVG or hidden from the reader, and a span
- *  with no mark stand for nothing of the document. */
+ *  elements up to the block draw (`strong`, `em`, `del`, `s`, `code`, `a`, and the span a host that
+ *  takes no link of its own draws a link's words in, `span[data-markdown-link]`, `inertLinks` in
+ *  `useRenderedMarkdown.tsx`); an element that is no paragraph names its tag. ProseMirror's own
+ *  `br` and `img` fillers, text in `contenteditable="false"` chrome, in a button, in an SVG or
+ *  hidden from the reader, and a span with no mark stand for nothing of the document. */
 async function drawnReadings(blocks: Locator): Promise<Reading[]> {
   const drawn = await blocks.evaluateAll((elements) =>
     elements.map((element) => {
@@ -240,7 +249,7 @@ async function drawnReadings(blocks: Locator): Promise<Reading[]> {
           ) {
             chrome = true;
           }
-          const mark = tags[at.tagName];
+          const mark = at.hasAttribute("data-markdown-link") ? "link" : tags[at.tagName];
           if (mark !== undefined) marks.push(mark);
         }
         if (!chrome) runs.push({ marks, text: hardBreak ? "\n" : (node.textContent ?? "") });
@@ -868,17 +877,24 @@ async function storeSamples(samples: readonly Sample[]): Promise<Stored[]> {
  *  holds, and its children, text merged; or a text. */
 type Shape = string | readonly [string, Readonly<Record<string, string>>, ...Shape[]];
 
+/** The attribute a drawn reference's resolved page stands in, where the shapes carry it apart from
+ *  the Markdown destination (`data-dispatch-ref`): whether and where a reference opens is what the
+ *  page learns of its target, not what the text writes. */
+const RESOLVED = "resolved-href";
+
 /** What each element `roots` matches draws, as `Shape`s: a span with none of the kept attributes
  *  is read through, as are the classes, ids, block ids and styles of every element, since a
  *  drawing of a document carries them by its paint and not by its tree; a button, an SVG, an
- *  element hidden from the reader and `contenteditable="false"` chrome are left out. */
+ *  element hidden from the reader and `contenteditable="false"` chrome are left out. A reference's
+ *  `href` is kept as `RESOLVED` beside its destination. */
 function drawnStructures(roots: Locator): Promise<Shape[][]> {
-  return roots.evaluateAll((elements) => {
+  return roots.evaluateAll((elements, resolved) => {
     const keep = [
       "align",
       "alt",
       "checked",
       "colspan",
+      "data-dispatch-ref",
       "data-type",
       "href",
       "rowspan",
@@ -915,6 +931,10 @@ function drawnStructures(roots: Locator): Promise<Shape[][]> {
           const value = child.getAttribute(name);
           if (value !== null) attrs[name] = value;
         }
+        if (attrs["data-dispatch-ref"] !== undefined && attrs.href !== undefined) {
+          attrs[resolved] = attrs.href;
+          delete attrs.href;
+        }
         if (tag === "span" && Object.keys(attrs).length === 0) {
           for (const piece of read(child)) add(out, piece);
         } else {
@@ -924,7 +944,7 @@ function drawnStructures(roots: Locator): Promise<Shape[][]> {
       return out;
     };
     return elements.map(read);
-  });
+  }, RESOLVED);
 }
 
 /** The drawing of each of `stored` on the issue Conversation tab, from the display tree the server
@@ -976,19 +996,29 @@ function compareDrawing(
  *  that holds an inline node (`INLINE_NODES`): ProseMirror's textblocks. */
 const TEXTBLOCKS: Readonly<Record<string, true>> = {
   code_block: true,
+  frontmatter: true,
   heading: true,
   paragraph: true,
 };
+/** The textblocks whose schema says `code: true`, which the painter draws inside `<code>`
+ *  (`paint-inline-markdown.ts`); frontmatter's is upstream's `editor/schema/frontmatter.ts`. */
+const CODE_TEXTBLOCKS: Readonly<Record<string, true>> = {
+  code_block: true,
+  frontmatter: true,
+};
 const INLINE_NODES: Readonly<Record<string, true>> = {
+  footnote_reference: true,
   hardbreak: true,
   html: true,
   image: true,
   text: true,
 };
 
-/** The reading an inline painter (`paint-inline-markdown.ts`) draws of `tree`, one run of text:
- *  each non-empty textblock in document order, one space before each but the first, a hard break
- *  a space, a picture no words, and a code block's words in the `<code>` it is drawn in. */
+/** The reading an inline painter (`paint-inline-markdown.ts`) draws of `tree`: one run of text in
+ *  the one element it paints, empty where no textblock holds words. Each non-empty textblock is in
+ *  document order, one space before each but the first, a hard break a space, a picture no words,
+ *  a footnote reference its label (as `documentReadings` reads it), and a code textblock's words
+ *  in the `<code>` it is drawn in. */
 function paintedReading(tree: DocumentJSON | undefined): Reading[] {
   const runs: Run[] = [];
   let first = true;
@@ -1003,21 +1033,23 @@ function paintedReading(tree: DocumentJSON | undefined): Reading[] {
     if (content.length === 0) return;
     if (!first) runs.push({ marks: [], text: " " });
     first = false;
-    const code = node.type === "code_block" ? ["inlineCode"] : [];
+    const code = CODE_TEXTBLOCKS[node.type] === true ? ["inlineCode"] : [];
     for (const child of content) {
       const text =
         child.type === "hardbreak"
           ? " "
           : child.type === "html"
             ? String(child.attrs?.value ?? "")
-            : child.text;
+            : child.type === "footnote_reference"
+              ? String(child.attrs?.label ?? "")
+              : child.text;
       if (text !== undefined) {
         runs.push({ marks: [...code, ...(child.marks ?? []).map(({ type }) => type)], text });
       }
     }
   };
   if (tree !== undefined) visit(tree);
-  return runs.length === 0 ? [] : inlineReadings([readingOf(runs)]);
+  return inlineReadings([readingOf(runs)]);
 }
 
 /** A drawing of one inline run of text, as a preview or a diff draws a paragraph: its text and
@@ -1026,8 +1058,37 @@ function inlineReadings(readings: readonly Reading[]): Reading[] {
   return readings.map(({ marks, text }) => ({ marks, text }));
 }
 
-/** Holds each sample's drawing on a surface, `drawn`, to the page's drawing of the server's tree
- *  of the same text, `served`, softly, and answers each pair that differs for the row's report. */
+/** `shape` with each reference's resolved page (`RESOLVED`) left out: what the text writes. */
+function written(shape: Shape): Shape {
+  if (typeof shape === "string") return shape;
+  const [tag, attrs, ...children] = shape;
+  const kept = Object.fromEntries(Object.entries(attrs).filter(([name]) => name !== RESOLVED));
+  return [tag, kept, ...children.map(written)];
+}
+
+/** Each reference `shapes` draw, in order: the destination its text writes and the page the
+ *  drawing resolved it to, `null` where it opens none. */
+function drawnReferences(
+  shapes: readonly Shape[]
+): { destination: string; resolved: string | null }[] {
+  const found: { destination: string; resolved: string | null }[] = [];
+  const visit = (shape: Shape): void => {
+    if (typeof shape === "string") return;
+    const [, attrs, ...children] = shape;
+    const destination = attrs["data-dispatch-ref"];
+    if (destination !== undefined) found.push({ destination, resolved: attrs[RESOLVED] ?? null });
+    for (const child of children) visit(child);
+  };
+  for (const shape of shapes) visit(shape);
+  return found;
+}
+
+/** Holds each stored sample's drawing on a surface, `drawn`, to the page's drawing of the server's
+ *  tree of the same text, `served`, softly, as the text writes it: each reference's destination
+ *  compared, and the page it resolved to apart, since that is what the page learns of the target,
+ *  not what either reader reads. A sample the server refused to store has no drawing of either
+ *  kind (`bodyTrees`). Answers each pair that differs as written, and each sample whose
+ *  references resolved apart, with both sides, for the row's report. */
 function compareStructures(
   samples: readonly Sample[],
   stored: readonly Stored[],
@@ -1037,16 +1098,84 @@ function compareStructures(
 ) {
   const soft = expect.configure({ soft: true });
   const differing = [];
+  const resolved = [];
   for (const [at, { name, text }] of samples.entries()) {
-    soft(stored[at]?.refused, `${name}: the server stores it as a message`).toBeUndefined();
-    soft(drawn[at], `${name}: ${surface} against the page's drawing of the server's tree`).toEqual(
-      served[at]
+    if (stored[at]?.refused !== undefined) continue;
+    const own = (drawn[at] ?? []).map(written);
+    const server = (served[at] ?? []).map(written);
+    soft(own, `${name}: ${surface} against the page's drawing of the server's tree`).toEqual(
+      server
     );
-    if (!isDeepStrictEqual(drawn[at], served[at])) {
-      differing.push({ drawn: drawn[at], name, served: served[at], text, tree: stored[at]?.tree });
+    if (!isDeepStrictEqual(own, server)) {
+      differing.push({ drawn: own, name, served: server, text, tree: stored[at]?.tree });
+    }
+    const references = {
+      drawn: drawnReferences(drawn[at] ?? []),
+      served: drawnReferences(served[at] ?? []),
+    };
+    if (!isDeepStrictEqual(references.drawn, references.served))
+      resolved.push({ name, references, text });
+  }
+  return { differing, resolved };
+}
+
+/** A sample the server refused to store as a message: the code of its refusal, and the display-tree
+ *  hook's reading of its text as a body, or the hook's own refusal on a server that has none. */
+interface Unstorable {
+  readonly name: string;
+  readonly code?: string;
+  readonly refused: string;
+  readonly tree?: DocumentJSON;
+  readonly hook?: string;
+}
+
+/** The server's display tree of each of `samples` read as a body: its stored message's tree, or,
+ *  for a text the server refuses to store as a message, the display-tree hook's tree of it, each
+ *  such sample answered in `unstorable` beside it. */
+async function bodyTrees(
+  samples: readonly Sample[],
+  stored: readonly Stored[]
+): Promise<{ trees: (DocumentJSON | undefined)[]; unstorable: Unstorable[] }> {
+  const trees: (DocumentJSON | undefined)[] = [];
+  const unstorable: Unstorable[] = [];
+  for (const [at, { name, text }] of samples.entries()) {
+    const { refused, tree } = stored[at] ?? {};
+    if (refused === undefined) {
+      trees.push(tree);
+      continue;
+    }
+    const code = /"code":"([A-Z_]+)"/.exec(refused)?.[1];
+    try {
+      const read = await serverDisplayTree(text, "space");
+      trees.push(read);
+      unstorable.push({ code, name, refused, tree: read });
+    } catch (error) {
+      trees.push(undefined);
+      unstorable.push({
+        code,
+        hook: error instanceof Error ? error.message : String(error),
+        name,
+        refused,
+      });
     }
   }
-  return differing;
+  return { trees, unstorable };
+}
+
+/** Records `unstorable` and how many there are, and holds each to the one refusal the body's write
+ *  policy gives a sample of the set, an ask block in a message body (`DECISION_BLOCK_IN_BODY`). */
+async function expectUnstorable(unstorable: readonly Unstorable[]): Promise<void> {
+  await attach(
+    "each sample not storable as a message, its refusal and the server's tree",
+    unstorable
+  );
+  await attach("the number of samples not storable as a message", unstorable.length);
+  const soft = expect.configure({ soft: true });
+  for (const { code, name } of unstorable) {
+    soft(code, `${name}: the server's refusal to store it as a message`).toBe(
+      "DECISION_BLOCK_IN_BODY"
+    );
+  }
 }
 
 /** The body's display tree the real server's engine reads `markdown` into, with soft breaks as
@@ -1118,20 +1247,20 @@ test("the live view draws each streamed sample as the server's display tree of t
 });
 
 // Step (5), a send the server has not answered: the live view's composer sends each sample to the
-// session, and while the send is held at the network the page draws it with its own parse
-// (`PendingSendTurn.tsx`, `agent-send-held`), as the server reads a body (soft breaks as spaces,
-// an HTML comment as nothing). Each drawing is held to the page's drawing of the server's display
-// tree of the same text on the Conversation tab, and the named samples' readings to the tree
-// itself. The samples are the named ones, every corpus input and every inventory tree. Each send
-// is then let through to the server before the next.
-// SLOW(>=2s): the samples stored, read and drawn, and each sent, held, drawn and let through.
+// session, and while the send is held at the network the page draws it with its own parse in the
+// live view's mode, each soft break a line break (`AgentThread.tsx`, `softBreaks="line"`,
+// `agent-send-held`). The body the held request posts is the composer's sample as its caller
+// writes it: the box's text trimmed (`onNew`, `AgentRuntimeThread.tsx`), less any delivery command
+// it opens with (`agentMessage`, `send-request.ts`), which no sample does. Each drawing reads as the
+// server's display tree of that posted body in the same mode (the display-tree hook, soft breaks
+// as lines). The samples are the named ones, every corpus input and every inventory tree. Each
+// send is then let through to the server before the next.
+// SLOW(>=2s): each sample sent, held, drawn, read by the server and let through.
 test("a held send draws each sample as the server's display tree of the same text", async ({
   browser,
 }) => {
   test.setTimeout(30 * 60_000);
   const samples = await sampleSet();
-  await createProject({ key: "CORE", name: "Core" });
-  const stored = await storeSamples(samples);
   await setLiveSessions([STREAM_SESSION]);
   await publishAgentStreamFrame(
     STREAM_SESSION.session_id,
@@ -1145,7 +1274,6 @@ test("a held send draws each sample as the server's display tree of the same tex
   );
   await withAlice(browser, async (page) => {
     await page.setViewportSize(WIDE);
-    const served = await storedStructures(page, stored);
     await page.goto(`/agents/${STREAM_SESSION.session_id}/live`);
     const view = frontLiveView(page);
     await expect(view.getByTestId("agent-thread")).toContainText("Ready for the samples.");
@@ -1154,25 +1282,26 @@ test("a held send draws each sample as the server's display tree of the same tex
       if (route.request().method() === "POST") held.push(route);
       else await route.fallback();
     });
+    const soft = expect.configure({ soft: true });
     const records = [];
-    const drawn: Shape[][] = [];
     const refusals: { name: string; status: number }[] = [];
     for (const [index, { name, text }] of samples.entries()) {
       await view.getByTestId("agent-composer").locator("textarea").fill(text);
       await view.getByRole("button", { name: "Send" }).click();
       await expect.poll(() => held.length, { message: `${name}: the send held` }).toBe(index + 1);
+      // The request's JSON is the agent message's create input; only its body is read.
+      const sent = held[index]?.request().postDataJSON() as { body?: unknown } | undefined;
+      const posted = typeof sent?.body === "string" ? sent.body : undefined;
+      soft(posted, `${name}: the body the composer posts, its text trimmed`).toBe(text.trim());
       const turn = view.getByTestId("agent-send-held").last();
       await expect(turn.getByRole("status")).toHaveText("Sending…");
       const body = turn.locator(".dispatch-markdown:not([data-markdown-pending])").first();
       await expect(body).toBeVisible();
-      const [shape = []] = await drawnStructures(body);
-      drawn.push(shape);
-      if (index < NAMED_SAMPLES.length) {
-        const read = await drawnReadings(body.locator(":scope > *"));
-        records.push(
-          compareDrawing(name, text, read, stored[index]?.tree, "the held send's drawing")
-        );
-      }
+      const drawn = inlineReadings(await drawnReadings(body.locator(":scope > *")));
+      const tree = await serverDisplayTree(posted ?? text, "line");
+      const server = inlineReadings(documentReadings(tree));
+      records.push({ drawn, name, posted, server, text, tree });
+      soft(drawn, `${name}: the held send against the server's tree in line mode`).toEqual(server);
       const answered = page.waitForResponse(
         (response) => response.request() === held[index]?.request()
       );
@@ -1181,13 +1310,12 @@ test("a held send draws each sample as the server's display tree of the same tex
       if (!response.ok()) refusals.push({ name, status: response.status() });
       await expect(view.getByTestId("agent-send-held")).toHaveCount(refusals.length);
     }
-    await attach("each named sample, its drawing and the server's display tree", records);
-    await attach("each send the server refused, which the drawing preceded", refusals);
-    await attach("the number of samples the held sends drew", drawn.length);
     await attach(
-      "each sample whose drawing differs from the server's tree drawn",
-      compareStructures(samples, stored, drawn, served, "the held send's drawing")
+      "each sample, the body posted, its drawing and the server's tree in line mode",
+      records
     );
+    await attach("each send the server refused, which the drawing preceded", refusals);
+    await attach("the number of samples the held sends drew", records.length);
   });
 });
 
@@ -1196,7 +1324,10 @@ test("a held send draws each sample as the server's display tree of the same tex
 // (`Unfurl.tsx`, `github-reference-card`): GitHub's body is no text Dispatch stores, so it carries
 // no tree. The harness's GitHub answers each sample as a pull request's body; the card's drawing,
 // a preview of one run of text, reads as the server's display tree of the same text sent as a
-// message. Each group of forty cards is read on a Conversation of its own.
+// message, or, for a text the server refuses to store, the display-tree hook's tree of it
+// (`bodyTrees`). The card stands inside a link, so it draws a link's words in a span that opens
+// nothing (`inertLinks`), which reads as the link it is. Each group of forty cards is read on a
+// Conversation of its own.
 // SLOW(>=2s): every corpus and inventory sample stored, seeded as a pull request and drawn.
 test("a GitHub card draws each sample as the server's display tree of the same text", async ({
   page,
@@ -1205,6 +1336,7 @@ test("a GitHub card draws each sample as the server's display tree of the same t
   const samples = await sampleSet();
   await createProject({ key: "CORE", name: "Core" });
   const stored = await storeSamples(samples);
+  const { trees, unstorable } = await bodyTrees(samples, stored);
   await seedFakeGithub({
     "acme/widgets": {
       contents: "read",
@@ -1242,15 +1374,17 @@ test("a GitHub card draws each sample as the server's display tree of the same t
     const turn = page.locator(`[data-turn="message:${id}"]`);
     await turn.scrollIntoViewIfNeeded();
     const preview = turn.locator(".dispatch-markdown:not([data-markdown-pending])").nth(1);
-    await soft(preview, `${name}: the GitHub card's body`).toBeVisible();
+    // A body whose textblocks are all empty paints nothing, so its preview stands with no size.
+    await soft(preview, `${name}: the GitHub card's body`).toBeAttached();
     if ((await preview.count()) === 0) continue;
     const read = inlineReadings(await drawnReadings(preview));
     records.push(
-      compareDrawing(name, text, read, stored[index]?.tree, "the card's drawing", paintedReading)
+      compareDrawing(name, text, read, trees[index], "the card's drawing", paintedReading)
     );
   }
   await attach("each sample, the card's drawing and the server's display tree", records);
   await attach("the number of samples the GitHub cards drew", records.length);
+  await expectUnstorable(unstorable);
 });
 
 // Step (5), a suggestion: a suggestion's card in the document's margin draws its replacement inside
@@ -1345,10 +1479,12 @@ async function expectNoTrees(answers: readonly { url: string; tree: boolean }[])
 
 // Step (5), a missing-tree fallback: a stored text whose answer carries no display tree is drawn
 // from the page's own parse (`MarkdownBody`, `useRenderedMarkdown` with no tree), as every reader
-// draws the answer of a server that sends none. Every sample is stored as a message. The
-// Conversation drawn from the server's trees is read first; drawn again with its requests asking
-// for no tree (`withoutTrees`), and no answer the page reads carrying one, each message's drawing
-// is the drawing of the server's tree, and each named sample's reads as that tree itself.
+// draws the answer of a server that sends none. Every sample is stored as a message, and each the
+// server refuses to store is recorded with its refusal and the display-tree hook's tree of it,
+// and counted (`bodyTrees`). The Conversation drawn from the server's trees is read first; drawn
+// again with its requests asking for no tree (`withoutTrees`), and no answer the page reads
+// carrying one, each message's drawing is the drawing of the server's tree as its text writes it,
+// each reference's resolved page reported apart, and each named sample's reads as that tree.
 // SLOW(>=2s): every corpus and inventory sample stored, and the Conversations drawn twice.
 test("a message whose answer carries no tree draws each sample as the server's display tree of the same text", async ({
   browser,
@@ -1357,6 +1493,7 @@ test("a message whose answer carries no tree draws each sample as the server's d
   const samples = await sampleSet();
   await createProject({ key: "CORE", name: "Core" });
   const stored = await storeSamples(samples);
+  const { unstorable } = await bodyTrees(samples, stored);
   let served: Shape[][] = [];
   await withAlice(browser, async (page) => {
     await page.setViewportSize(WIDE);
@@ -1397,39 +1534,67 @@ test("a message whose answer carries no tree draws each sample as the server's d
       "each named sample, the fallback's drawing and the server's display tree",
       records
     );
+    const compared = compareStructures(samples, stored, drawn, served, "the fallback's drawing");
     await attach(
       "each sample whose fallback drawing differs from the server's tree drawn",
-      compareStructures(samples, stored, drawn, served, "the fallback's drawing")
+      compared.differing
     );
-    await attach("the number of samples the fallback drew", drawn.length);
+    await attach("each sample whose references the two drawings resolved apart", compared.resolved);
+    await attach(
+      "the number of samples the fallback drew",
+      stored.filter(({ id }) => id !== undefined).length
+    );
+    await expectUnstorable(unstorable);
     await expectNoTrees(answers);
   });
 });
 
-/** The words a reader of the server's tree reads the link to `href` in, as one line: each text run
- *  under that link, and a hard break between two of them as a space, the link mark left out. */
+/** The words of the first run of the link to `href` in the server's tree, as a pill reads a link
+ *  (`linkWordsAt`, `markdown-engine.ts`): from the first text node under the link, each text node
+ *  under it and each hard break between two of them as a space, up to the first node that is
+ *  neither, the link mark left out. */
 function linkReading(tree: DocumentJSON | undefined, href: string): Reading[] {
-  const runs: Run[] = [];
   const linked = (node: DocumentJSON | undefined) =>
     (node?.marks ?? []).some(({ attrs, type }) => type === "link" && attrs?.href === href);
-  const visit = (node: DocumentJSON): void => {
+  const firstRun = (node: DocumentJSON): Run[] | undefined => {
     const children = node.content ?? [];
-    for (const [at, child] of children.entries()) {
-      if (linked(child) && child.text !== undefined) {
+    const start = children.findIndex((child) => linked(child) && child.text !== undefined);
+    if (start < 0) {
+      for (const child of children) {
+        const run = firstRun(child);
+        if (run !== undefined) return run;
+      }
+      return undefined;
+    }
+    const runs: Run[] = [];
+    for (let at = start; at < children.length; at += 1) {
+      const child = children[at];
+      if (child !== undefined && linked(child) && child.text !== undefined) {
         const marks = (child.marks ?? []).filter(({ type }) => type !== "link");
         runs.push({ marks: marks.map(({ type }) => type), text: child.text });
-      } else if (
-        child.type === "hardbreak" &&
-        linked(children[at - 1]) &&
-        linked(children[at + 1])
-      ) {
+      } else if (child?.type === "hardbreak" && linked(children[at + 1])) {
         runs.push({ marks: [], text: " " });
+      } else {
+        break;
       }
-      visit(child);
     }
+    return runs;
   };
-  if (tree !== undefined) visit(tree);
-  return runs.length === 0 ? [] : inlineReadings([readingOf(runs)]);
+  const runs = tree === undefined ? undefined : firstRun(tree);
+  return runs === undefined || runs.length === 0 ? [] : inlineReadings([readingOf(runs)]);
+}
+
+/** Whether `tree` holds the address `href` in a text node outside code: a reference of its own,
+ *  which every reader links, where no Markdown link holds it. */
+function bareAddress(tree: DocumentJSON | undefined, href: string): boolean {
+  const address = new RegExp(`${href.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}(?![0-9A-Za-z])`);
+  const visit = (node: DocumentJSON): boolean =>
+    node.type !== "code_block" &&
+    ((node.text !== undefined &&
+      !(node.marks ?? []).some(({ type }) => type === "inlineCode") &&
+      address.test(node.text)) ||
+      (node.content ?? []).some(visit));
+  return tree !== undefined && visit(tree);
 }
 
 /** A reading's text with each run of whitespace one space and its ends trimmed, and the names of
@@ -1449,9 +1614,11 @@ function lineWords(readings: readonly Reading[]): { text: string; marks: string[
 // the draft writes, read through the page's own parse (`draft-pills.tsx`, `draftReading`), on one
 // line. Each sample is written as a link's words to the issue `PILL-1`, and the same text is
 // stored. Where the server's display tree of it holds the link, the draft draws one pill to that
-// issue, with the link's words and their marks; where it holds none, as for a sample of more than
-// one paragraph, the draft draws no pill to that issue either. Each named sample's tree holds the
-// link.
+// issue with the words of the link's first run (`linkReading`); a pill draws those words as plain
+// text (`DraftReading.words`, `parsed-references.ts`), so their marks are recorded, not compared.
+// Where it holds none, as for a sample of more than one paragraph, the address stands as bare
+// words, a reference of its own outside code, and the draft draws one pill to that issue; where it
+// holds neither, the draft draws none. Each named sample's tree holds the link.
 // SLOW(>=2s): every corpus and inventory sample stored, and a draft typed and its pills settled.
 test("a draft's reference pill reads each sample's words as the server's display tree of the same text does", async ({
   page,
@@ -1465,6 +1632,7 @@ test("a draft's reference pill reads each sample's words as the server's display
   const toTarget = new RegExp(`/issues/${target.key}(?:[/?#]|$)`);
   const drafts: Sample[] = samples.map(({ name, text }) => ({ name, text: `[${text}](${href})` }));
   const stored = await storeSamples(drafts);
+  const { trees, unstorable } = await bodyTrees(drafts, stored);
   await page.setViewportSize(WIDE);
   await page.goto(`/issues/${target.key}/conversation`);
   const composer = page.getByRole("form", { name: "Comment composer" });
@@ -1489,24 +1657,33 @@ test("a draft's reference pill reads each sample's words as the server's display
       },
       { intervals: [1000] }
     );
-    const server = linkReading(stored[index]?.tree, href);
-    records.push({ drawn, name, server, text, tree: stored[index]?.tree });
-    soft(stored[index]?.refused, `${name}: the server stores it as a message`).toBeUndefined();
+    const server = linkReading(trees[index], href);
+    const bare = server.length === 0 && bareAddress(trees[index], href);
+    records.push({ bare, drawn, name, server, text, tree: trees[index] });
+    soft(trees[index], `${name}: the server's display tree`).toBeDefined();
     if (index < NAMED_SAMPLES.length) {
       soft(server, `${name}: the server's display tree holds the link over the words`).not.toEqual(
         []
       );
     }
-    soft(
-      drawn.map(({ words }) => words),
-      server.length === 0
-        ? `${name}: the server's display tree holds no link to ${target.key}, nor does the draft`
-        : `${name}: the pill against the server's link words`
-    ).toEqual(server.length === 0 ? [] : [lineWords(server)]);
+    if (server.length > 0) {
+      soft(
+        drawn.map(({ words }) => words.text),
+        `${name}: the pill against the server's link words`
+      ).toEqual([lineWords(server).text]);
+    } else {
+      soft(
+        drawn.length,
+        bare
+          ? `${name}: pills to ${target.key}, whose address the server's tree holds as bare words`
+          : `${name}: pills to ${target.key}, which the server's tree holds neither as a link nor as bare words`
+      ).toBe(bare ? 1 : 0);
+    }
     await field.fill("");
   }
   await attach("each draft, its pills and the server's tree", records);
   await attach("the number of samples the draft's pills drew", records.length);
+  await expectUnstorable(unstorable);
 });
 
 /** A paragraph holding strong, emphasis, a link and inline code, which step (6) quotes whole. */

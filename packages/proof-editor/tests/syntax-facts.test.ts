@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 import { createHeadlessProof, type SyntaxFacts, type SyntaxTree } from "../src/lib-headless.js";
+import { remarkSyntaxFacts } from "../src/syntax-facts.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 
 // The facts the parse records beside mdast's own (src/syntax-facts.ts), each read off the syntax
@@ -353,4 +357,207 @@ test("one headless instance reads an ask with or without its typed-block step", 
   const raw = engine.parseSyntax(markdown, "space", "refuse", "none") as unknown as Directive;
   expect(drawn.children?.[0]?.attributes).toEqual({ id: "q" });
   expect(raw.children?.[0]?.attributes).toEqual({ id: "q", state: "answered" });
+});
+
+async function inlineSourceOf(markdown: string, type: string) {
+  const { parseSyntax } = await createHeadlessProof({ readOnly: true });
+  const root = parseSyntax(markdown) as unknown as {
+    data?: { inlineSource?: { type: string; [key: string]: unknown }[] };
+  };
+  return (root.data?.inlineSource ?? []).filter((fact) => fact.type === type);
+}
+
+test("unmatched attention carries the tokenizer's source spans and flanking flags", async () => {
+  expect(await inlineSourceOf("**a", "attention")).toContainEqual({
+    type: "attention",
+    start: 0,
+    end: 2,
+    marker: "*",
+    open: true,
+    close: false,
+  });
+  expect(await inlineSourceOf("**a**", "attention")).toEqual([]);
+});
+
+test("unmatched strikethrough carries the tokenizer's source spans and flanking flags", async () => {
+  expect(await inlineSourceOf("~~a", "attention")).toContainEqual({
+    type: "attention",
+    start: 0,
+    end: 2,
+    marker: "~",
+    open: true,
+    close: false,
+  });
+  expect(await inlineSourceOf("~~a~~", "attention")).toEqual([]);
+});
+
+test("an unclosed code span carries only its opening backtick run", async () => {
+  expect(await inlineSourceOf("a `b", "codeTextUnclosed")).toContainEqual({
+    type: "codeTextUnclosed",
+    start: 2,
+    end: 3,
+  });
+  expect(await inlineSourceOf("a `b`", "codeTextUnclosed")).toEqual([]);
+  expect(await inlineSourceOf("a \\`b", "codeTextUnclosed")).toEqual([]);
+});
+
+test("unresolved labels keep their opening and closing marker places", async () => {
+  expect(await inlineSourceOf("[a][r]", "labelUnresolved")).toContainEqual({
+    type: "labelUnresolved",
+    start: 0,
+    end: 3,
+    labelEnd: 2,
+    image: false,
+  });
+  expect(await inlineSourceOf("[a][r]", "labelMarker")).toContainEqual({
+    type: "labelMarker",
+    start: 0,
+    end: 1,
+    kind: "labelLink",
+  });
+  expect(await inlineSourceOf("[a](b)", "labelUnresolved")).toEqual([]);
+});
+
+test("failed resources and undefined full references keep their attempted ranges", async () => {
+  expect(await inlineSourceOf("[a](b", "resourceAttempt")).toContainEqual({
+    type: "resourceAttempt",
+    start: 3,
+    end: 5,
+    closed: false,
+  });
+  expect(await inlineSourceOf("[a][r]", "referenceAttempt")).toContainEqual({
+    type: "referenceAttempt",
+    start: 3,
+    end: 6,
+    closed: true,
+    defined: false,
+  });
+  expect(await inlineSourceOf("[a][r", "referenceAttempt")).toContainEqual({
+    type: "referenceAttempt",
+    start: 3,
+    end: 5,
+    closed: false,
+    defined: false,
+  });
+});
+
+test("the root records character escapes but none inside code", async () => {
+  const [root] = await syntaxOf("\\** `\\*` \\\\**");
+  expect(root?.facts?.escapes).toEqual([0, 9]);
+  const [code] = await syntaxOf("`\\*`");
+  expect(code?.facts?.escapes).toBeUndefined();
+});
+
+test("recording inline source facts changes neither documents nor syntax apart from the facts", async () => {
+  const plain = unified().use(remarkParse);
+  const recorded = unified().use(remarkParse).use(remarkSyntaxFacts);
+  const withoutFacts = (value: unknown) =>
+    JSON.parse(JSON.stringify(value, (key, field) => (key === "data" ? undefined : field)));
+  const withFacts = await createHeadlessProof({ blockId: null, readOnly: true });
+  const without = await createHeadlessProof({
+    blockId: null,
+    readOnly: true,
+    wrapSpec(spec) {
+      const parse = spec.parseMarkdown;
+      if (parse === undefined) return spec;
+      const { runner } = parse;
+      return {
+        ...spec,
+        parseMarkdown: {
+          ...parse,
+          runner(this: unknown, ...args: Parameters<typeof runner>) {
+            const node = args[1] as { type: string; data?: Record<string, unknown> };
+            if (node.type === "root" && node.data !== undefined) {
+              delete node.data.inlineSource;
+              delete node.data.escapes;
+            }
+            return runner.apply(this, args);
+          },
+        },
+      };
+    },
+  });
+  const corpus = new URL("../../envoy/internal/dispatch/pmdoc/testdata/corpus/", import.meta.url);
+  const documents = readdirSync(corpus)
+    .filter((name) => name.endsWith(".md"))
+    .sort()
+    .map((name) => readFileSync(new URL(name, corpus), "utf8"));
+  for (const markdown of [
+    "**a",
+    "**a**",
+    "a `b",
+    "[a](b",
+    "[a][r]",
+    "\\**",
+    "[a](b)",
+    ...documents,
+  ]) {
+    expect(withoutFacts(recorded.parse(markdown))).toEqual(withoutFacts(plain.parse(markdown)));
+    expect(withFacts.parseMarkdown(markdown).toJSON()).toEqual(
+      without.parseMarkdown(markdown).toJSON()
+    );
+  }
+});
+
+test("HTML text attempts keep their native ranges before rollback", async () => {
+  expect(await inlineSourceOf("<span", "htmlTextAttempt")).toContainEqual({
+    type: "htmlTextAttempt", start: 0, end: 5, closed: false,
+  });
+  expect(await inlineSourceOf("<span>x", "htmlTextAttempt")).toContainEqual({
+    type: "htmlTextAttempt", start: 0, end: 6, closed: true,
+  });
+  expect(await inlineSourceOf("`<span`", "htmlTextAttempt")).toEqual([]);
+});
+
+test("autolink attempts keep their native ranges before rollback", async () => {
+  expect(await inlineSourceOf("<https:", "autolinkAttempt")).toContainEqual({
+    type: "autolinkAttempt", start: 0, end: 7, closed: false,
+  });
+  expect(await inlineSourceOf("<https://example.com>", "autolinkAttempt")).toContainEqual({
+    type: "autolinkAttempt", start: 0, end: 21, closed: true,
+  });
+  expect(await inlineSourceOf("`<https:`", "autolinkAttempt")).toEqual([]);
+});
+
+test("an image start attempt keeps its bang only when it fails", async () => {
+  expect(await inlineSourceOf("!", "imagePrefix")).toContainEqual({
+    type: "imagePrefix", start: 0, end: 1,
+  });
+  expect(await inlineSourceOf("![a](b)", "imagePrefix")).toEqual([]);
+  expect(await inlineSourceOf("\\!", "imagePrefix")).toEqual([]);
+});
+
+test("container facts visit recorded lines rather than sparse line-number holes", () => {
+  const processor = unified().use(remarkParse).use(remarkSyntaxFacts).freeze();
+  const handler = processor.data().fromMarkdownExtensions?.at(-1)?.exit?.gfmFootnoteDefinitionLabel;
+  if (handler === undefined) throw new Error("the footnote-label fact handler was not installed");
+  const sparse: (number | undefined)[] = [];
+  sparse[1_000_003] = 71;
+  sparse[50] = 0;
+  sparse[1_000_002] = undefined;
+  sparse[1_000_001] = 23;
+  let inspected = 0;
+  const recorded = new Proxy(sparse, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) inspected += 1;
+      return Reflect.get(target, key, receiver);
+    },
+    has(target, key) {
+      if (typeof key === "string" && /^\d+$/.test(key)) inspected += 1;
+      return Reflect.has(target, key);
+    },
+  });
+  const node: { type: string; data?: SyntaxFacts } = { type: "footnoteDefinition" };
+  const point = { column: 1, line: 1, offset: 0 };
+  handler.call(
+    {
+      data: {},
+      stack: [node],
+      tokenStack: [[{ type: "gfmFootnoteDefinition", _contentStarts: recorded, _contentColumns: recorded }, undefined]],
+    } as unknown as ThisParameterType<typeof handler>,
+    { type: "gfmFootnoteDefinitionLabel", start: point, end: point }
+  );
+  expect(node.data?.contentStarts).toEqual([0, 23, 71]);
+  expect(node.data?.contentColumns).toEqual([0, 23, 71]);
+  expect(inspected).toBeLessThanOrEqual(2 * Object.keys(sparse).length);
 });

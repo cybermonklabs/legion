@@ -120,8 +120,19 @@ build_caller_dump() { # <name> <rev or directory> <api|judge> [cgo]
     if [ "$kind" = judge ] && [ "$name" = base ] && [ "$(basename "$file")" = check_outline_test.go ]; then
       continue
     fi
+    if [ "$kind" = api ] && [ "$name" = base ] && [ "$(basename "$file")" = outline_dump_test.go ]; then
+      continue
+    fi
+    if [ "$kind" = api ] && [ "$name" != base ] && [ "$(basename "$file")" = item_corpora_test.go ]; then
+      continue
+    fi
     cp "$file" "$package/zz_engine_parity_$(basename "$file")"
   done
+  if [ "$kind" = api ]; then
+    for file in "$tool"/callers/pmdoc/*.go; do
+      cp "$file" "$root/packages/envoy/internal/dispatch/pmdoc/zz_engine_parity_$(basename "$file")"
+    done
+  fi
   if ! (cd "$package" && env "${cgo[@]}" GOWORK=off go test -c -tags engineparity -o "$out/$name-$kind.test" .) \
     > "$out/$name-$kind.build.log" 2>&1; then
     echo "engine-parity: the $name $kind caller dump does not build ($out/$name-$kind.build.log)" >&2

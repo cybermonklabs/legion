@@ -278,17 +278,8 @@ func TestBareURLMarkdownComesBackFromAWriteAsWritten(t *testing.T) {
 	}
 }
 
-// A www link is written as its bare text wherever the browser editor's engine and Go both read it
-// back from that text: after a line's head, whitespace, punctuation or a symbol
-// (renderer.wwwMayFollow) - a quote, a code span's fence and inline HTML among them - where its
-// text opens no email and the text written after it does not run on into it. It is written as an
-// explicit link, which both read back as the tree, after a letter or a digit, where neither reads a
-// www URL; where its text opens with an email, which the tokenizer tries first (isBareWWWLink); and
-// in a run whose bare writing does not read back as written, because what follows it continues it -
-// a letter outside ASCII, a backslash, another www link's label - where the run is written again
-// with every www link explicit (runSpelling.angleURLs). Where what follows it is plain text opening
-// with an address only the tokenizer reads (`http://localhost`), the run is written again with
-// every bare URL explicit and that address's colon escaped, a scheme's URL as an autolink.
+// A bare www address can run into the surrounding text or be read as an email. Explicit links
+// must keep the address and label separate from neighbouring letters, backslashes and links.
 func TestAWWWLinkTheBareTextWouldLoseIsWrittenAsALink(t *testing.T) {
 	t.Parallel()
 	link := func(text string) *Node {
@@ -468,9 +459,7 @@ func TestALinkReadFromABareAddressAfterPunctuationIsWrittenBack(t *testing.T) {
 		"x &lt;!-- see x;https://a.bc/ --> y\n",
 		"x &lt;?php x;a@b.cc ?> y\n",
 		"x &lt;!-- a@b.cc --> y\n",
-		// So is one that only CommonMark and the engine close into raw HTML, not goldmark: a
-		// declaration after a lowercase letter, and a tag whose unquoted value holds a control
-		// character.
+		// A declaration or a tag's unquoted control character can also close this text into HTML.
 		"Set \\<!doctype x;a@b.cc> now\n",
 		"Set \\<!x;a@b.cc> now\n",
 		"\\<!x;a@b.cc>\n",
@@ -1053,14 +1042,12 @@ type treeMark struct {
 }
 
 // treeRow is a row of the shared trees: its name, the block its paragraph stands in
-// (paragraphBlocks), the paragraph's runs and its declared reading. readsBack, where present,
-// differs only by lost marks whose delimiter run stands right beside U+000B or U+0085.
+// (paragraphBlocks), the paragraph's runs and its declared reading.
 type treeRow struct {
-	Name      string            `json:"name"`
-	Block     string            `json:"block"`
-	Runs      []treeRun         `json:"runs"`
-	Reading   *paragraphReading `json:"reading"`
-	ReadsBack *paragraphReading `json:"readsBack"`
+	Name    string            `json:"name"`
+	Block   string            `json:"block"`
+	Runs    []treeRun         `json:"runs"`
+	Reading *paragraphReading `json:"reading"`
 }
 
 // paragraphBlocks is the blocks, outermost first, that a paragraph of the shared trees stands in,
@@ -1105,30 +1092,10 @@ func runsParagraph(t *testing.T, name string, runs []treeRun, block string) *Nod
 	return doc
 }
 
-// Two strong, emphasis or strikethrough marks that touch, or one nested in the other at an edge,
-// write their delimiter runs side by side, and the readers read two runs of `*` that touch as one,
-// which must close the first mark and open the second: by the flanking rules it does both only
-// between two letters or two punctuation characters, and goldmark takes a symbol outside the Basic
-// Multilingual Plane, such as U+1F600, for punctuation where the browser editor's engine takes it
-// for a letter. Each row of the shared trees (inlineTouchingEdgesPath) is a paragraph built as the
-// tree the editor holds, standing in a bullet list's one list item or in a quote where the row says
-// so: two marks of different kinds from strong and emphasis held with `*` or `_` and
-// strikethrough, touching in either order or one nested in the other, with an edge character
-// (none, `!`, U+00A0, a tab, U+1F600 or U+3000) at a mark's edge; a mark whose only text is `*`,
-// `_`, `~`, `**`, a backslash or a backtick, touching another mark, alone between letters, or a
-// list item's only text; strong and emphasis marks that differ only in the marker they hold, one
-// of them over a tab or a space as well as words, which the writer writes alike; chains of three
-// and four touching marks; a literal backslash before a letter at a junction or right before a
-// run; a symbol outside the BMP alone between two marks; a mark nested in another at a junction,
-// its only character beside the joined run; a byte-order mark at a junction; or `chain5 430`,
-// whose first strong closes after a literal tilde before U+0085, past an emphasis the rule drops,
-// before another strong. Its rendering must read back, with Parse and in the engine, as the tree's
-// own reading: its text, and each mark's type over its exact range (paragraphReadingOf), so a
-// marker the tree holds may read back as `*`. Go keeps a space at a mark's edge inside the mark,
-// where Milkdown's writer moves it out, so Go is held to the tree's own reading, not to the row's
-// `reading`, which is the browser writers' and holds such a space outside its mark in some rows.
-// `readsBack`, where present, holds every writer to the same reading with only marks whose
-// delimiter run stands right beside U+000B or U+0085 lost.
+// Touching delimiter runs can merge into a run that must close one mark and open the next.
+// Astral symbols, whitespace and delimiter-only text at the junction affect that decision.
+// These trees come from editor transactions, not from the writer's own parse, so the comparison
+// uses each input tree's text and exact mark ranges, including spaces at mark edges.
 func TestRenderTouchingEdges(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(inlineTouchingEdgesPath)
@@ -1146,29 +1113,13 @@ func TestRenderTouchingEdges(t *testing.T) {
 	for index, row := range rows {
 		names[index], blocks[index], trees[index] = row.Name, row.Block, runsParagraph(t, row.Name, row.Runs, row.Block)
 		wants[index], _ = paragraphReadingOf(trees[index], row.Block)
-		if row.ReadsBack != nil {
-			if row.Reading == nil || !wants[index].equal(*row.Reading) {
-				t.Fatalf("%s: readsBack is set, but the row's reading is not its tree's %s", row.Name, wants[index])
-			}
-			wants[index] = *row.ReadsBack
-		}
 	}
 	rendersBackAsReadings(t, names, blocks, trees, wants)
 }
 
-// No reference both readers decode stands for U+000B or U+0085, so the writer writes each as it
-// is: goldmark takes both for whitespace, and the browser editor's engine U+000B for whitespace and
-// U+0085 for a letter. A delimiter run opens right before whitespace in neither reader, nor closes
-// right after it. So a strong, emphasis or strikethrough mark is written as no mark where (1) its
-// first or (2) its last character is U+000B or U+0085 (withoutRunsBesideAsIs), which Parse then
-// never reads: written, its delimiters would read as text or pair with another mark's run. Each
-// row's rendering must read back, with Parse and in the engine, as the tree's text with each mark
-// the rule keeps at its type and exact range and no mark the rule drops. The rows are plain `x`, a
-// mark and plain `y` for each condition with each character it holds for; marks that are kept
-// with U+000B outside the run, or with U+0085 outside it beside a letter; and trees the
-// touching-marks probe (packages/proof-editor/scripts/touching-marks-probe) generates, under their
-// names: a mark nested in another at the start, the middle or the end, with U+000B or U+0085 at an
-// edge of one of them.
+// Numeric references for U+000B and U+0085 decode as U+FFFD, so those code points must remain
+// literal at delimiter boundaries. These trees compare the declared readings at each edge and
+// at overlapping marks without treating a literal delimiter as the input mark.
 func TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark(t *testing.T) {
 	t.Parallel()
 	strongStar, strongUnder := treeMark{Type: "strong", Marker: "*"}, treeMark{Type: "strong", Marker: "_"}
@@ -1221,34 +1172,6 @@ func TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark(t *te
 	rendersBackAsItsReading(t, names, make([]string, len(rows)), trees, wants)
 }
 
-// No reference both readers decode stands for U+000B or U+0085, so the writer writes each as it
-// is, and a strong, emphasis or strikethrough mark the rule keeps beside one
-// (withoutRunsBesideAsIs) must read back in both readers. So a mark that goes on across either
-// character at the joint of two texts is written whole: no spelling closes it and opens it again
-// there (keptAcrossAsIs), since goldmark, which takes both for whitespace, reads the runs written
-// beside it as text. And a final resort that writes every letter beside a run as a reference
-// writes the character of a text that holds one alone, which stands beside a run on each side, as
-// it is where either run has U+0085 beyond it (asIsBeyondRuns): its reference, punctuation to both
-// readers, would cost the browser editor's engine, which takes U+0085 for a letter, that run. The
-// rows are plain `p q`, then a strikethrough over an emphasis over `q` and over U+0085 and `x`, or
-// U+0085, a backslash and `x`, which only a final resort writes so that it reads back, the second
-// only in one that writes the backslash `\\`; plain `p q`, then a
-// strikethrough over an emphasis over U+1F600 and over U+0085, a backslash and `x`, where a run
-// between U+1F600 and U+0085 closes in both readers, so the rule keeps the emphasis; and trees the
-// touching-marks probe (packages/proof-editor/scripts/touching-marks-probe) generates, under its
-// names, each with a strikethrough the rule keeps across U+0085 and an emphasis opening on U+0085
-// it drops: `F 3573`, a paragraph whose strikethrough goes on over U+0085 past a strong that ends
-// right before it on the one character `q`, and `F 5762`, in a quote, whose strikethrough goes on
-// over U+0085 alone between two strong marks. Link rows vary both characters and all five
-// mark/marker forms: a mark closing inside a continuing link, closing at a link's end, starting
-// before a link and ending inside it, starting at a link's start and continuing outside it,
-// closing across another mark's start, or closing inside a link and another mark. The crossing
-// mark is always a different kind. Splitting links inside the delimiter marks must keep every
-// mark and the complete link range. A tilde before a closing `*` run and U+0085 is written `\~`
-// rather than as a reference (tildeBeforeAsIs). Last come touching strong and emphasis marks over
-// `d` and U+1F600 before U+0085: each rendering must read back as its tree exactly, every mark
-// kept, the emoji's as well as the one over `d`. Each rendering is checked through Render, Parse
-// and the actual engine reader, including the older rows' declared emphasis drops.
 func TestAMarkKeptBesideU000BOrU0085ReadsBackInBothReaders(t *testing.T) {
 	t.Parallel()
 	strongStar, strongUnder := treeMark{Type: "strong", Marker: "*"}, treeMark{Type: "strong", Marker: "_"}
@@ -1361,26 +1284,9 @@ func paragraphOf(doc *Node, block string) []*Node {
 	return doc.Children
 }
 
-// Goldmark takes a symbol outside the Basic Multilingual Plane, such as U+1F600 or U+1D11E, for
-// punctuation, and the browser editor's engine takes it for a letter, so the one run of `*` that a
-// strong and an emphasis touching each other write can close the first mark and open the second
-// for one reader alone. Between the symbol and `!` it does so for goldmark, whose classes the
-// writer reads a run back under, and for the engine only once the symbol is a reference,
-// punctuation to both, so the writer writes the symbol there as one in every spelling, its first
-// writing among them (flanksJoinedRun). Between the symbol and a letter it does so for the engine,
-// and for goldmark only once both are references, which the writer writes in every spelling too.
-// Each row is plain `x`, then a strong or an emphasis over `Zed` and a character, then the other
-// mark over a character and `Mid`, then plain `y`, with the symbol on one side of the junction and
-// `!` or the letter `q` on the other; or plain `x `, a link over a strong over `Zed` and U+1F600
-// and over an emphasis over a byte-order mark and `Mid`, then plain ` y`, where the byte-order
-// mark right inside the run is written as a reference, punctuation to both readers; or plain `x`,
-// an emphasis over `Zed` and U+1F600, over a strong `b` nested at its edge and over `Mid`, then
-// plain `y`, where the run before `b` closes the emphasis and opens it again. Its seed, the
-// paragraph of the corpus entry joined-run-beside-a-symbol-outside-the-bmp in the row's place,
-// every character of the plain and marked text written as a numeric character reference and each
-// delimiter as it is, must first read in Go and in the engine as the row's tree. Then each of this
-// repository's three writers must write the tree as Markdown both read back as it
-// (everyWriterReadsBack).
+// An astral symbol beside a junction can change whether the shared delimiter run closes one
+// mark and opens the next. The reference-spelled seeds establish the intended ranges independently
+// of the writer, whose output must retain both marks through every entry point.
 func TestAJoinedRunBesideASymbolOutsideTheBMPKeepsBothMarks(t *testing.T) {
 	t.Parallel()
 	strong, emphasis := treeMark{Type: "strong", Marker: "*"}, treeMark{Type: "emphasis", Marker: "*"}
@@ -1589,13 +1495,8 @@ func TestALetterOutsideTheBMPBesideAWhitespaceEdgedRunReadsBackFromEveryWriter(t
 	everyWriterReadsBack(t, names, markdowns, trees)
 }
 
-// Outside a delimiter run the writer writes a byte-order mark as it is, which goldmark reads as a
-// letter and the browser editor's engine as whitespace, so a run that opens on punctuation right
-// after one, or closes on punctuation right before one, opens or closes for the engine alone. The
-// writer writes the mark there as a reference, punctuation to both, as it writes a letter; inside
-// the run it is whitespace to the writer, which writes it as a reference too
-// (TestRenderInlineUnicodeBoundaryFixtures). Each markdown reads in both parsers as a byte-order
-// mark beside strong or strikethrough on punctuation, and its rendering must read back as it.
+// A byte-order mark is whitespace in the engine's delimiter rules. Its spelling must not turn a
+// neighbouring strong or strikethrough delimiter into literal text.
 func TestAByteOrderMarkOutsideADelimiterRunReadsBackInBothParsers(t *testing.T) {
 	t.Parallel()
 	markdowns := []string{
@@ -1616,23 +1517,9 @@ func TestAByteOrderMarkOutsideADelimiterRunReadsBackInBothParsers(t *testing.T) 
 	rendersBackInBothParsers(t, names, read)
 }
 
-// Both readers decode a numeric character reference to a control character other than a tab, a
-// line feed, a form feed and a carriage return, to a surrogate, to a noncharacter or to a code
-// past U+10FFFF as U+FFFD, so the writer writes such a character as it is, even right beside a
-// delimiter run that a reference, punctuation to the flanking rules, would open or close
-// (flanksAsReference). Both readers take U+000B for whitespace; goldmark takes U+0085 for
-// whitespace where the browser editor's engine takes it for a letter; both take the noncharacter
-// U+1FFFE for a letter. Each row is a paragraph of the `replaced` set of the shared trees
-// (inlineWriterTreesPath), built as its tree: plain `Alpha`, then a strong, emphasis or
-// strikethrough mark over U+000B or U+0085 and `text`, or over the mark's word (`Bold`, `em`,
-// `del`) and that character, then plain `Omega`; U+000B, U+0085 or U+1FFFE right before a strong
-// run over `!Zed` or `!x`, or right after one over `Zed!` or `x!`; the noncharacter U+10FFFF
-// right before a strong run over U+00A0 and `text`, where a letter would be written as a
-// reference beside the no-break space's; or U+1D11E or U+1F600 alone between a strong over `a!`
-// and a strong over `!b`, which a writer that writes each half of its UTF-16 pair as a reference
-// spoils. Its rendering must hold no numeric reference that both readers decode as U+FFFD, and
-// each reader must read it back as one paragraph whose text holds the row's character once and no
-// U+FFFD. The mark may be lost.
+// References for some controls, surrogates, noncharacters and values past U+10FFFF decode as
+// U+FFFD. Literal code points must therefore survive even where a reference would help delimiters
+// turn, and an astral symbol must not be split into references for its UTF-16 halves.
 func TestRenderWritesNoReplacementReference(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(inlineWriterTreesPath)
@@ -1729,4 +1616,21 @@ func codePoints(text string) string {
 		points = append(points, fmt.Sprintf("%U", char))
 	}
 	return strings.Join(points, " ")
+}
+
+// The live editor writes an authored span over two leading spaces and a word with its first space
+// as a reference. Go's reader keeps both spaces under the span.
+func TestTheLiveWritingOfALeadingSpaceSpanReadsBackWithItsRange(t *testing.T) {
+	t.Parallel()
+	const live = "Alpha\n\n<span data-proof=\"authored\" data-by=\"human:alice\">&#x20; Zed</span>\n"
+	doc, err := Parse(live)
+	if err != nil {
+		t.Fatalf("Parse(%q) = %v", live, err)
+	}
+	authored := Mark{Type: "proofAuthored", Attrs: MarkAttrs{Core: RecordMarkAttrs{By: Some("human:alice")}}}
+	want := &Node{Type: "text", Text: "  Zed", Marks: []Mark{authored}}
+	if len(doc.Children) != 2 || len(doc.Children[1].Children) != 1 || !doc.Children[1].Children[0].Equal(want) {
+		got, _ := doc.JSON()
+		t.Errorf("Parse(%q) = %s, want its second paragraph to be %q under proofAuthored(by=human:alice)", live, got, want.Text)
+	}
 }

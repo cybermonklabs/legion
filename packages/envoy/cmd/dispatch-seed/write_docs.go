@@ -75,7 +75,10 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		bytes, band := r.versionBytes(document, number)
 		r.bands[band]++
 		shouldIndex := number >= firstIndexed
-		markdown := r.plan.documentMarkdown(index, number, r.random, bytes, shouldIndex)
+		markdown, err := r.plan.documentMarkdown(index, number, r.random, bytes, shouldIndex)
+		if err != nil {
+			return err
+		}
 		if shouldIndex {
 			rendered, offsets, tableRow, err := renderVersion(markdown, blocksPerLatestVersion+document.Tail)
 			if err != nil {

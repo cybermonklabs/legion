@@ -555,7 +555,8 @@ func blockTextContent(whole string, document bool, cuts []int) (string, error) {
 
 // readsAsBlock reports whether content, a typed block's cut content, reads with the blocks and
 // inline nodes that block, the block's syntax node in its own text, holds: each node of the same
-// type, holding as many children, all the way down. An error is the Markdown engine's failure.
+// type, holding as many children, all the way down, and each code span holding the same
+// characters. An error is the Markdown engine's failure.
 func readsAsBlock(block *pmdoc.SyntaxNode, content string) (bool, error) {
 	tree, err := pmdoc.ReadSyntax(content)
 	if err != nil {
@@ -564,14 +565,20 @@ func readsAsBlock(block *pmdoc.SyntaxNode, content string) (bool, error) {
 		}
 		return false, nil
 	}
-	return sameShape(block.Children, tree.Children), nil
+	return sameNodeTypes(block.Children, tree.Children), nil
 }
 
-// sameShape reports whether two lists of syntax nodes are of the same types, in the same order,
-// each holding a list of the same shape.
-func sameShape(a, b []pmdoc.SyntaxNode) bool {
+// sameNodeTypes reports whether two lists of syntax nodes are of the same types, in the same
+// order, each code span of the same characters, and each holding a list of the same types.
+func sameNodeTypes(a, b []pmdoc.SyntaxNode) bool {
 	return slices.EqualFunc(a, b, func(x, y pmdoc.SyntaxNode) bool {
-		return x.Type == y.Type && sameShape(x.Children, y.Children)
+		if x.Type != y.Type || (x.Type == "inlineCode" && (x.Value == nil) != (y.Value == nil)) {
+			return false
+		}
+		if x.Type == "inlineCode" && x.Value != nil && *x.Value != *y.Value {
+			return false
+		}
+		return sameNodeTypes(x.Children, y.Children)
 	})
 }
 

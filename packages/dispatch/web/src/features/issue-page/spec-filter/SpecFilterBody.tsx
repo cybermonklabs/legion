@@ -44,6 +44,7 @@ import { moveTheScroll } from "../../doc/readers-place";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
+import { useLoadedMarkdownEngine } from "../../refs/engine-state";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
 import { standsFailed } from "../../refs/reference-target";
 import {
@@ -339,6 +340,9 @@ export function SpecFilterBody({
   // (`tree-drafts.ts`'s `treeContext`).
   const lineNames = useIssueNames(issue.key);
   const nodeIdOf = useMemo(() => treeContext({ issue }).nodeIdOf, [issue]);
+  // A typed block's source lines are left out of each line by the loaded engine's parse
+  // (`withoutDirectiveLines`), so the lines are read again once it loads.
+  const engine = useLoadedMarkdownEngine();
   const { groups, others } = useMemo(
     () =>
       specDecidedBy({
@@ -351,7 +355,17 @@ export function SpecFilterBody({
         root,
         view,
       }),
-    [asksHeld, decisionsRead.data, lineNames, nodeIdOf, reader, resultsRead.data, root, view]
+    [
+      asksHeld,
+      decisionsRead.data,
+      engine,
+      lineNames,
+      nodeIdOf,
+      reader,
+      resultsRead.data,
+      root,
+      view,
+    ]
   );
   const specSlug = spec?.slug ?? "";
   const summary = useMemo(() => specSummary(root, specSlug), [root, specSlug]);

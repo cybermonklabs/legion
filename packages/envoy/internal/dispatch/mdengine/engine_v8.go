@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -46,6 +47,8 @@ type Engine struct {
 	// engine, so a later isolate compiles less.
 	cache  *v8.CompilerCachedData
 	closed bool
+	// reads counts the reads this engine was asked to run, refused and failed ones among them.
+	reads atomic.Uint64
 }
 
 // New makes an Engine. It makes no isolate until a call needs one.
@@ -140,6 +143,7 @@ func (e *Engine) Read(ctx context.Context, markdown string, policy ReadPolicy, s
 	if err != nil {
 		return ReadResult{}, err
 	}
+	e.reads.Add(1)
 	text, err := e.call(ctx, request)
 	if err != nil {
 		return ReadResult{}, err
@@ -152,6 +156,20 @@ func (e *Engine) Read(ctx context.Context, markdown string, policy ReadPolicy, s
 		return ReadResult{}, errors.New("mdengine: a read answered no document")
 	}
 	return ReadResult{Doc: got.Doc, Blocks: got.Blocks, Syntax: got.Syntax, AskBlocks: got.AskBlocks, Elements: got.Elements}, nil
+}
+
+// Reads is how many reads this engine was asked to run since it was made.
+func (e *Engine) Reads() uint64 { return e.reads.Load() }
+
+// ReadGeneration changes on every schema install. A kept read must belong to this generation
+// before and after it runs, since an install during it can change the schema it read under.
+func (e *Engine) ReadGeneration() (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return 0, ErrClosed
+	}
+	return e.version, nil
 }
 
 // Write writes a ProseMirror document, as its JSON, into Markdown.
@@ -195,6 +213,50 @@ func (e *Engine) WriteAttributes(ctx context.Context, name string, attributes []
 		return "", errors.New("mdengine: an attributes write answered no attributes")
 	}
 	return *got.Attributes, nil
+}
+
+func (e *Engine) WithoutHTMLComments(ctx context.Context, value string) (HTMLCommentResult, error) {
+	if !utf8.ValidString(value) {
+		return HTMLCommentResult{}, errors.New("mdengine: the HTML value is not valid UTF-8")
+	}
+	request, err := json.Marshal(struct {
+		Op    string `json:"op"`
+		Value string `json:"value"`
+	}{Op: "withoutHTMLComments", Value: value})
+	if err != nil {
+		return HTMLCommentResult{}, err
+	}
+	text, err := e.call(ctx, request)
+	if err != nil {
+		return HTMLCommentResult{}, err
+	}
+	got, err := decodeAnswer(text)
+	if err != nil {
+		return HTMLCommentResult{}, err
+	}
+	if got.Value == nil || got.ScanWork == nil {
+		return HTMLCommentResult{}, errors.New("mdengine: an HTML transform answered no value or work count")
+	}
+	return HTMLCommentResult{Value: *got.Value, ScanWork: *got.ScanWork}, nil
+}
+
+func (e *Engine) TableCodePipes(ctx context.Context, doc json.RawMessage) ([]TableCodePipeFact, error) {
+	request, err := json.Marshal(writeRequest{Op: "tableCodePipes", Doc: doc})
+	if err != nil {
+		return nil, err
+	}
+	text, err := e.call(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	got, err := decodeAnswer(text)
+	if err != nil {
+		return nil, err
+	}
+	if got.TableCodePipes == nil {
+		return nil, errors.New("mdengine: a table code read answered no facts")
+	}
+	return *got.TableCodePipes, nil
 }
 
 // Close disposes of the idle isolates, and of each other one when its call ends. A call after it
@@ -241,13 +303,16 @@ type answer struct {
 	Doc      json.RawMessage `json:"doc"`
 	Markdown *string         `json:"markdown"`
 	// Attributes is an attributes write's answer (WriteAttributes).
-	Attributes *string      `json:"attributes"`
-	Blocks     []BlockSpan  `json:"blocks"`
-	Syntax     *SyntaxNode  `json:"syntax"`
-	AskBlocks  []AskBlock   `json:"askBlocks"`
-	Elements   int          `json:"elements"`
-	Refusal    *Refusal     `json:"refusal"`
-	Error      *ScriptError `json:"error"`
+	Attributes     *string              `json:"attributes"`
+	Value          *string              `json:"value"`
+	ScanWork       *uint64              `json:"scanWork"`
+	TableCodePipes *[]TableCodePipeFact `json:"tableCodePipes"`
+	Blocks         []BlockSpan          `json:"blocks"`
+	Syntax         *SyntaxNode          `json:"syntax"`
+	AskBlocks      []AskBlock           `json:"askBlocks"`
+	Elements       int                  `json:"elements"`
+	Refusal        *Refusal             `json:"refusal"`
+	Error          *ScriptError         `json:"error"`
 }
 
 // decodeAnswer reads the engine's answer, or the refusal or the error it answers.

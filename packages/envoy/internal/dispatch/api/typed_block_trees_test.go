@@ -421,6 +421,7 @@ func TestTheReferenceTargetsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *
 type blockInContainers struct {
 	name, opener, prefix, bare string
 	code, follows              string
+	storedBare                 string
 	typed, ambiguous           bool
 	items                      []string
 }
@@ -428,17 +429,22 @@ type blockInContainers struct {
 // stored is the text the block index stores for the block: the document's markdown from the
 // block's first byte to its last, whose lines after the first carry the prefix.
 func (row blockInContainers) stored() string {
-	return strings.ReplaceAll(row.bare, "\n", "\n"+row.prefix)
+	bare := row.bare
+	if row.storedBare != "" {
+		bare = row.storedBare
+	}
+	return strings.ReplaceAll(bare, "\n", "\n"+row.prefix)
 }
 
 // listOf is the items of a bullet list of row, one for each of names, each holding words, and the
-// list written with no prefix: each item on a line of its own, after its marker `- `.
+// list written with no prefix as the writer spells it: each item on a line of its own, after its
+// marker `* `.
 func listOf(words, row string, names ...string) (items []string, bare string) {
 	items = make([]string, len(names))
 	for index, name := range names {
 		items[index] = "The " + words + " item " + name + " of " + row + "."
 	}
-	return items, "- " + strings.Join(items, "\n- ")
+	return items, "* " + strings.Join(items, "\n* ")
 }
 
 // listInAListItem is the row named name of a list nested in a list item: an outer item holding
@@ -492,7 +498,8 @@ func blocksInContainers(words string) []blockInContainers {
 		{name: "row 6: a requirement in a quote", opener: "> ", prefix: "> ", typed: true,
 			follows: requirement, bare: ":::requirement{#r6}\n" + requirement + "[^1] the note.\n:::"},
 		listInAListItem(words, "row 7", "row 7: a list nested in a list item"),
-		{name: "row 8: a list in a quote", opener: "> ", prefix: "> ", items: quoted, bare: quotedList},
+		{name: "row 8: a list in a quote", opener: "> ", prefix: "> ", items: quoted, bare: quotedList,
+			storedBare: "- " + strings.Join(quoted, "\n- ")},
 		{name: "row 12: a fenced code block in a quote whose bytes the code block before it holds after a code `> `",
 			opener: "> ````\n> > ```\n> " + quotedCode + "\n> ```\n> ````\n>\n> ", prefix: "> ", ambiguous: true,
 			code: quotedCode, bare: fenced(quotedCode)},

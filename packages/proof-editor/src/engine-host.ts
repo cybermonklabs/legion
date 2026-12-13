@@ -31,8 +31,10 @@ import {
 } from "./lib-headless.js";
 import { TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
 import type { MarkdownParsedSpec } from "./proof-schema.js";
+import { withoutCommentsMeasured } from "./raw-html.js";
 import { closeUnchecked, type ParserStackLike, readRefusal } from "./server-checks.js";
 import { refusesTypedNesting } from "./strict-typed-refusals.js";
+import { type TableCodePipe, tableCodePipes } from "./table-code-pipes.js";
 import { closingFenceOf, markdownSource, openingLineOf } from "./typed-block-drawing.js";
 
 /** What the host throws to end a syntax-only read once the remark steps have left their tree. */
@@ -49,12 +51,10 @@ export type TypedBlocks = "strict" | "readOnly" | "live" | "none";
  *  stored-version reads (./engine-read-options.ts). `elements` is the read's share of its write's
  *  element budget (./element-budget.ts): the read weighs the syntax tree against it before it
  *  builds the document, refuses with the kind `elements` and the byte offset that passed it, and
- *  otherwise answers the weight. A strict read with a budget also counts what its parse makes as
- *  it goes, and gives the weight's refusal before the schema's (./element-stop.ts): where the
- *  count stops the parse, it answers the read of the markdown up to the end of the line it stopped
- *  on, without the count, where that read refuses a block or typed block nested past the bound or
- *  markdown past the budget, and otherwise the refusal of markdown past the budget, `stopped`, at
- *  the byte offset of the stop. */
+ *  otherwise answers the weight. A strict read with a budget folds the parser's committed block
+ *  and line facts before its inline facts, keeping a parse-guard stop separate from the completed
+ *  tree's weight. A stop preserves earlier block or typed nesting refusals and names its own
+ *  offset rather than weighing the incomplete tree (./element-stop.ts). */
 export interface ReadPolicy extends EngineReadOptions {
   readonly softBreaks: SoftBreaks | "inline";
   readonly rawHtml: RawHtml;
@@ -77,7 +77,9 @@ export type EngineRequest =
       readonly name: string;
       readonly attributes: readonly WrittenAttribute[];
     }
-  | { readonly op: "install"; readonly blockSchema: BlockSchema };
+  | { readonly op: "install"; readonly blockSchema: BlockSchema }
+  | { readonly op: "withoutHTMLComments"; readonly value: string }
+  | { readonly op: "tableCodePipes"; readonly doc: DocumentJSON };
 
 /** Where the block at `path` (the child indices from the document down to it) stands in the
  *  Markdown, in UTF-8 byte offsets. A write's span of a typed block also holds the attributes its
@@ -116,6 +118,8 @@ export type EngineAnswer =
     }
   | { readonly markdown: string; readonly blocks: BlockSpan[] }
   | { readonly attributes: string }
+  | { readonly value: string; readonly scanWork: number }
+  | { readonly tableCodePipes: TableCodePipe[] }
   | Record<string, never>
   | {
       readonly refusal: {
@@ -226,7 +230,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
       policy.syntaxOnly === true,
       policy.elements
     );
-    const parse = (): { doc: ProseMirrorNode } | { answer: EngineAnswer } | { stop: number } => {
+    const parse = (): { doc: ProseMirrorNode } | { answer: EngineAnswer } | { stop: EarlyElementStop } => {
       tracer.read = trace;
       try {
         // The assembly of the policy's `mintIds` mints or keeps ids itself (`blockId: null`), so
@@ -238,7 +242,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           }),
         };
       } catch (error) {
-        if (error instanceof EarlyElementStop) return { stop: error.at };
+        if (error instanceof EarlyElementStop) return { stop: error };
         if (error === SYNTAX_READ && trace.syntax !== undefined) {
           return {
             answer: {
@@ -292,19 +296,33 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
         };
   };
 
-  /** The answer of a strict read whose early count stopped its parse at `at`, a UTF-16 offset of
-   *  `markdown` (`ReadPolicy` says which). */
-  const pastTheStop = (markdown: string, policy: ReadPolicy, at: number): EngineAnswer => {
-    const lineFeed = markdown.indexOf("\n", at);
-    const carriageReturn = markdown.indexOf("\r", at);
-    const lineEnd = Math.min(
-      lineFeed < 0 ? markdown.length : lineFeed,
-      carriageReturn < 0 ? markdown.length : carriageReturn
-    );
-    const first = read(markdown.slice(0, lineEnd), policy, false, false);
-    if ("refusal" in first) {
-      const { kind, message } = first.refusal;
-      if (kind === "nesting" || kind === "elements" || refusesTypedNesting(message)) return first;
+  const pastTheStop = (
+    markdown: string,
+    policy: ReadPolicy,
+    stop: EarlyElementStop
+  ): EngineAnswer => {
+    const { at, blockRefusalAt } = stop;
+    if (blockRefusalAt !== undefined) {
+      const line = lineBreaks(markdown.slice(0, blockRefusalAt)) + 1;
+      return {
+        refusal: { message: `line ${line}: a block opens past the block bound`, line, kind: "nesting" },
+      };
+    }
+    // Only native openers can make a nesting refusal; ordinary lines need no second parse.
+    if (stop.needsNestingRead) {
+      const lineFeed = markdown.indexOf("\n", at);
+      const carriageReturn = markdown.indexOf("\r", at);
+      const lineEnd = Math.min(
+        lineFeed < 0 ? markdown.length : lineFeed,
+        carriageReturn < 0 ? markdown.length : carriageReturn
+      );
+      const source = stop.phase === "block" ? markdown.slice(0, lineEnd) : markdown;
+      const first = read(source, { ...policy, elements: undefined }, false, false);
+      if ("refusal" in first) {
+        const { kind, message } = first.refusal;
+        if (kind === "nesting" || refusesTypedNesting(message) ||
+          (stop.phase === "inline" && kind === "inlineNesting")) return first;
+      }
     }
     return {
       refusal: {
@@ -388,6 +406,14 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           case "install":
             install(request.blockSchema);
             return {};
+          case "withoutHTMLComments":
+            return withoutCommentsMeasured(request.value);
+          case "tableCodePipes":
+            return {
+              tableCodePipes: tableCodePipes(
+                documentFromJSON(assembly("strict", true).schema, request.doc)
+              ),
+            };
           default:
             throw new Error(`unknown engine request ${JSON.stringify(op)}`);
         }
@@ -681,6 +707,8 @@ const SYNTAX_FACTS = [
   "fence",
   "fenceLines",
   "codeSpan",
+  "inlineSource",
+  "escapes",
   "marker",
   "directive",
   "label",

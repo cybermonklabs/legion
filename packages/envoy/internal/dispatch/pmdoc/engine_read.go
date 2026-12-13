@@ -224,7 +224,7 @@ func readEngineSource(markdown string, options readOptions, placeholder byte) (e
 	if err != nil {
 		return engineReading{}, err
 	}
-	result, err := e.Read(context.Background(), source, policy, options.syntax)
+	result, err := readShared(e, source, policy, options.syntax)
 	if err != nil {
 		if at, stopped, ok := elementsPassedAt(err); ok {
 			if inserted >= 0 && at > inserted {

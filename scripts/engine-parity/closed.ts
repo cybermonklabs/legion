@@ -61,6 +61,12 @@ const FIXED: Record<string, string> = {
   "the candidate refuses to write": "writing refused at the candidate",
   "the candidate cannot take the tree": "tree refused at the candidate",
   "broker extract text differs": "broker extract changed",
+  "cut split refusal changed": "cut split refusal changed",
+  "cut block split changed": "cut block split changed",
+  "cut refusal changed": "cut refusal changed",
+  "cut text tree changed": "cut text tree changed",
+  "cut in-place tree changed": "cut in-place tree changed",
+  "cut trailing whitespace-only code lines": "cut trailing whitespace-only code lines",
 };
 
 /** The field names of the source facts the dumps write (dump_test.go's api files): the Go
@@ -207,7 +213,8 @@ export const PRODUCTION_CLASSES = [
   "production:priority-description",
 ];
 
-const INPUT_CLASS = /^(corpus|corpus-display|corpus-errors|splices|tests:(go|json|ts))$/;
+const INPUT_CLASS =
+  /^(corpus|corpus-display|corpus-errors|splices|tests:(go|json|ts)|item-corpus:(openers|tabs|random))$/;
 const GENERATED_CLASS = /^(fixture|probe|gen|attention):[a-z0-9:-]+$/;
 
 /** An input class as a counts-only report prints it. */
@@ -218,5 +225,5 @@ export function closedInputClass(name: string): string {
 
 /** A field as a counts-only report prints it: a name the dumps' own code wrote. */
 export function closedField(name: string): string {
-  return /^((read|fact|write|edit):[a-z0-9_]+|decode)$/.test(name) ? name : OTHER;
+  return /^((read|fact|write|edit|cut):[a-z0-9_]+|decode)$/.test(name) ? name : OTHER;
 }

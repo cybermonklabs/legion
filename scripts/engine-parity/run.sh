@@ -191,6 +191,11 @@ if [ "$production" = 1 ]; then
       checkout head "$head"
     fi
   fi
+  if [ ! -x "$out/head-api.test" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    (cd "$head_tree/packages/proof-editor" && bun run build:engine) > "$out/engine-build.log" 2>&1 ||
+      { echo "production: the head engine build failed" >&2; exit 1; }
+  fi
   head_test=()
   if [ "$stage" = 2 ]; then
     if [ ! -x "$out/head.test" ]; then
@@ -222,11 +227,29 @@ if [ "$production" = 1 ]; then
     fi
     replacement+=(--replacement-candidate "$out/replacement-head.jsonl")
   fi
+  if [ ! -x "$out/base-api.test" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    build_caller_dump base "$base" api
+  fi
+  if [ ! -x "$out/head-api.test" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    build_caller_dump head "$head_tree" api cgo
+  fi
+  if [ ! -x "$out/base-judge.test" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    build_caller_dump base "$base" judge
+  fi
+  if [ ! -x "$out/head-judge.test" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    build_caller_dump head "$head_tree" judge cgo
+  fi
   left=$((budget - (SECONDS - started)))
   [ "$left" -gt 0 ] || resumable
   # In the background, so that a signal reaches the trap while it runs.
   bun "$tool/production.ts" --scratch "$scratch" --stage "$stage" --root "$head_tree" \
     --base-test "$out/base.test" "${head_test[@]}" --browser-root "$out/base-worktree" \
+    --cut-base-test "$out/base-api.test" --cut-head-test "$out/head-api.test" \
+    --spec-base-test "$out/base-judge.test" --spec-head-test "$out/head-judge.test" \
     --engine "$engine" --budget "$left" --workers "$workers" "${replacement[@]}" &
   worker=$!
   status=0
@@ -261,6 +284,9 @@ else
   head_tree=$out/head-worktree
   checkout head "$head"
 fi
+(cd "$head_tree/packages/proof-editor" && bun run build:engine) > "$out/engine-build.log" 2>&1 ||
+  { echo "engine-parity: the head engine build failed ($out/engine-build.log)" >&2; exit 1; }
+build_caller_dump base "$base" api
 
 # The inputs: texts and trees in inputs.jsonl, document-edit operations apart in
 # ops-inputs.jsonl, which the operation dumps take.
@@ -299,6 +325,10 @@ else
       cat "$out/sets/$set.jsonl" >> "$out/inputs.jsonl"
     fi
   done
+  if [[ ",$sets," == *,tests,* ]]; then
+    caller_dump "$out/base-api.test" TestEngineParityItemCorpora /dev/null "$out/item-corpus.jsonl"
+    cat "$out/item-corpus.jsonl" >> "$out/inputs.jsonl"
+  fi
 fi
 echo "run.sh: $(wc -l < "$out/inputs.jsonl") inputs, $(wc -l < "$out/ops-inputs.jsonl") operations" >&2
 
@@ -317,10 +347,13 @@ build_caller_dump head "$head_tree" api cgo
 caller_dump "$out/head-api.test" TestEngineParitySpecOutlines "$out/inputs.jsonl" "$out/spec-inputs.jsonl"
 build_caller_dump head "$head_tree" judge cgo
 caller_dump "$out/head-judge.test" TestEngineParitySpecExtract "$out/spec-inputs.jsonl" "$out/candidate-spec.jsonl"
+caller_dump "$out/base-api.test" TestEngineParityBlockCuts "$out/inputs.jsonl" "$out/base-cuts.jsonl"
+caller_dump "$out/head-api.test" TestEngineParityBlockCuts "$out/inputs.jsonl" "$out/candidate-cuts.jsonl"
 
 compare=(bun "$tool/compare.ts" --stage "$stage" --root "$head_tree" --inputs "$out/inputs.jsonl"
   --reference "$out/base.jsonl" --candidate "$out/candidate.jsonl"
-  --spec-reference "$out/base-spec.jsonl" --spec-candidate "$out/candidate-spec.jsonl")
+  --spec-reference "$out/base-spec.jsonl" --spec-candidate "$out/candidate-spec.jsonl"
+  --cut-reference "$out/base-cuts.jsonl" --cut-candidate "$out/candidate-cuts.jsonl")
 build_ops_dump base
 ops_dump "$out/base-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-base.jsonl"
 compare+=(--replacement-reference "$out/replacement-base.jsonl")
