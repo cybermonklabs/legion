@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  AskGate finds an ask block in a list item on the line after indented code as Dispatch's server
+  reads it, also where the item is numbered other than 1 or its first line holds only its marker.
+time: 2026-12-13T20:15:58Z
+custom:
+  Issue: LINUX-3830
