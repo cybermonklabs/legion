@@ -648,11 +648,12 @@ export function textClasses(
 }
 
 /**
- * Whether the block a reply answers is removed or reworded by the change: the block index's row
- * for it matches a block of the base's split of the text it belongs to (the index holds that
- * text's current reading), and no block of the change's split has its type and text hash.
- * Undefined where the index's row matches no block of the base's split either, so the change is
- * not what moves it.
+ * Whether the block a reply answers is removed or reworded by the change. A re-index keeps a
+ * block's id where a block of the new split has its text (itemblocks.Align, rule 1, by hash
+ * alone), so a block that only changes type keeps its id and its text; the block a reply names is
+ * removed or reworded where no block of the change's split has its text hash. Undefined where the
+ * index's row matches no block of the base's split either: the index does not hold that text's
+ * current reading, so the change is not what moves it.
  */
 export function repliedBlockChanged(
   block: RepliedBlock,
@@ -660,7 +661,7 @@ export function repliedBlockChanged(
   corrected: readonly NonNullable<Reading["split"]>[]
 ): boolean | undefined {
   const holds = (splits: readonly NonNullable<Reading["split"]>[]) =>
-    splits.some((split) => split.some((one) => one.type === block.type && one.hash === block.hash));
+    splits.some((split) => split.some((one) => one.hash === block.hash));
   if (!holds(base)) return undefined;
   return !holds(corrected);
 }

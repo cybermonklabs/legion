@@ -146,10 +146,16 @@ describe("the classes of a stored text", () => {
 describe("a block a reply answers", () => {
   const block = { node: "comment/c#b-1", owner: "comment/c", type: "paragraph", hash: "h1" };
 
-  test("is changed where the change's split holds no block of its type and hash", () => {
+  test("is changed where the change merges its text into another block", () => {
     const base = [[{ type: "paragraph", from: 9, to: 13, hash: "h1" }]];
-    const corrected = [[{ type: "ordered_list", from: 9, to: 13, hash: "h2" }]];
+    const corrected = [[{ type: "ordered_list", from: 9, to: 28, hash: "h2" }]];
     expect(repliedBlockChanged(block, base, corrected)).toBe(true);
+  });
+
+  test("keeps its id where only its type changes, since the re-index matches a block by its text", () => {
+    const base = [[{ type: "paragraph", from: 9, to: 13, hash: "h1" }]];
+    const corrected = [[{ type: "ordered_list", from: 9, to: 13, hash: "h1" }]];
+    expect(repliedBlockChanged(block, base, corrected)).toBe(false);
   });
 
   test("is not the change's where the base's split does not hold it either", () => {

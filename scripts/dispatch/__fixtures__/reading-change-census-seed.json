@@ -50,13 +50,13 @@
     {
       "name": "comment-answered",
       "source": "issue-comment",
-      "body": "    code\n\n2. b\n"
+      "body": "    code\n\n2. b\n\n   continued\n"
     },
     {
       "name": "reply-moved",
       "source": "issue-comment",
       "body": "Agreed.\n",
-      "replies_to": "comment-answered#1"
+      "replies_to": "comment-answered#2"
     },
     {
       "name": "reply-kept",
