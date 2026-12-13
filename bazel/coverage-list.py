@@ -103,7 +103,7 @@ says the tags and race those Go targets ran under. The tests each target holds a
 head's graph, as --from-graph reads them (`bazel query` of those labels).
 
 --from-graph: the head's list from its graph: `bazel query --output=streamed_jsonproto
-'tests("//...")'` (each test target's srcs, data and args) and `bazel_patterns.configured_units`
+'tests("//...")'` (each test target's srcs, data, args and env) and `bazel_patterns.configured_units`
 (reading `.github/ci/configurations.json`, each configuration's patterns and literal flags).
 A target holds, by its rule:
   go_test              its package, under each tag set and race flag a step of its unit gives it
@@ -122,7 +122,12 @@ A target holds, by its rule:
                        command's words name from <dir>, and each browser test its Playwright
                        script lists;
   job-steps.sh         each test file among its job's step files, which run when the job does;
-  any other sh_test    its srcs, the harness itself;
+  with_tools_test      (bazel/tools/defs.bzl: with-tools.sh, which execs LEGION_WRAPPED_TEST with
+                       the wrapper's args) what that runs holds, given the wrapper's args and data:
+                       a wrapped go_test its package, a wrapped runner (bazel/bun/runner.sh,
+                       checkout.sh) what a target of that runner holds; the wrapped go_test,
+                       tagged manual, is held only through its wrapper;
+  any other sh_test    its srcs, the harness itself (a wrapped sh_binary's too);
 and any test target, each lean_exe and lean_lib of a lakefile in its data.
 Jobs in ci-ok's always_run class and native fallbacks from ci_ok_classes.native_fallbacks
 also hold the tests their native steps run.
@@ -880,10 +885,11 @@ def from_run(directory, checkout):
 # ------------------------------------------------------------------- --from-graph, --from-bep
 
 
-def query_rules(text):
-    """{label: {kind, srcs, data, args}} of the rules a query names, from bazel query
+def read_rules(text):
+    """{label: {kind, srcs, data, args, wrapped}} of the rules a query names, from bazel query
     --output=streamed_jsonproto read a line at a time (a line is a rule with all its
-    attributes; the whole graph's output is tens of megabytes)."""
+    attributes; the whole graph's output is tens of megabytes). wrapped is the label a
+    with_tools_test runs (bazel_patterns.wrapped_test), None for any other rule."""
     rules = {}
     try:
         for line in bazel_patterns.query_lines(text, output="streamed_jsonproto"):
@@ -893,10 +899,38 @@ def query_rules(text):
                 continue
             attributes = {a["name"]: a.get("stringListValue", []) for a in rule.get("attribute", [])
                           if a["name"] in ("srcs", "data", "args")}
-            rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in ("srcs", "data", "args")}}
+            rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in ("srcs", "data", "args")},
+                                   "wrapped": bazel_patterns.wrapped_test(rule)}
     except bazel_patterns.QueryFailed as error:
         raise Failed(error.reason if isinstance(error.__cause__, OSError) else str(error)) from error
+    except ValueError as error:
+        raise Failed(str(error)) from error
     return rules
+
+
+def query_rules(text):
+    """read_rules, where each with_tools_test also holds runs: the rule of what it wraps, asked of
+    Bazel where the query did not name it, or None where it wraps a source file (a runner)."""
+    rules = read_rules(text)
+    missing = sorted({rule["wrapped"] for rule in rules.values() if rule["wrapped"]} - set(rules))
+    found = read_rules("set(" + " ".join(missing) + ")") if missing else {}
+    for rule in rules.values():
+        if rule["wrapped"]:
+            rule["runs"] = rules.get(rule["wrapped"]) or found.get(rule["wrapped"])
+    return rules
+
+
+def executed(label, rule):
+    """(label, rule) of what a test target runs. A with_tools_test execs what it wraps with its own
+    args, and its data holds the runfiles of what it runs: a wrapped rule runs as itself with the
+    wrapper's args and both data, and a wrapped source file (a runner) as the wrapper's own src.
+    Any other target runs as itself."""
+    if not rule["wrapped"]:
+        return label, rule
+    runs = rule["runs"]
+    if runs is None:
+        return label, dict(rule, srcs=[rule["wrapped"]])
+    return rule["wrapped"], dict(runs, data=rule["data"] + runs["data"], args=rule["args"])
 
 
 def load_units(checkout, units_file):
@@ -983,7 +1017,7 @@ def holds(label, rule, modes, checkout):
                         held.add((file_kind(path), path))
     elif srcs == [JOB_STEPS]:
         held |= {(file_kind(path), path) for path in files if TEST_FILE.search(path)}
-    elif kind == "sh_test":
+    elif kind in ("sh_test", "sh_binary"):
         held |= {("harness", path_of(item)) for item in srcs if path_of(item) and item not in RUNNERS}
     for path in files:
         if os.path.basename(path) in ("lakefile.toml", "lakefile.lean"):
@@ -1286,8 +1320,10 @@ def job_steps(checkout, document, job, source, seen, native_only=False, inputs=N
 def held_by_units(units, rules, checkout, listing):
     """Each unit's tests, from its patterns read against every test target (bazel_patterns.Graph,
     as the first job reads them), or bazel query where a pattern is of a shape Graph cannot read.
-    Returns the labels some unit holds."""
-    graph = Graph(rules)
+    A test a with_tools_test runs is tagged manual, so no wildcard selects it: it is held only
+    through its wrapper's label. Returns the labels some unit holds, and those wrapped tests."""
+    wrapped = {rule["wrapped"] for rule in rules.values() if rule["wrapped"]}
+    graph = Graph(set(rules) - wrapped)
     covered = set()
     for job, job_units in units.items():
         for unit, entry in job_units.items():
@@ -1301,9 +1337,9 @@ def held_by_units(units, rules, checkout, listing):
             for label in sorted(tests):
                 if label in rules:
                     covered.add(label)
-                    for kind, test in holds(label, rules[label], modes, checkout):
+                    for kind, test in holds(*executed(label, rules[label]), modes, checkout):
                         listing.add(kind, test, f"{job}/{unit}", label)
-    return covered
+    return covered | wrapped
 
 
 def from_graph(checkout, units_file):
@@ -1316,7 +1352,7 @@ def from_graph(checkout, units_file):
     plain = unit_modes(checkout, {})
     for label in sorted(set(rules) - covered):
         listing.add("target", label, NO_UNIT, "a test target in no job's unit")
-        for kind, test in holds(label, rules[label], plain, checkout):
+        for kind, test in holds(*executed(label, rules[label]), plain, checkout):
             listing.add(kind, test, NO_UNIT, label)
     head_jobs(checkout, units, listing)
     return listing
@@ -1372,7 +1408,7 @@ def from_bep(directory, checkout, units_file):
             if label not in rules:
                 listing.problems.append(f"bazel-bep-{job}-{unit}-{leg}: the head's graph has no {label}")
                 continue
-            for kind, test in holds(label, rules[label], {mode}, checkout):
+            for kind, test in holds(*executed(label, rules[label]), {mode}, checkout):
                 listing.add(kind, test, f"{job}/{unit}", f"{label} (leg {leg})")
     head_jobs(checkout, units, listing)
     return listing
