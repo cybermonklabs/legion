@@ -87,7 +87,8 @@ Without a task box, an empty item's content column is one column past its marker
 When a textarea's newline key leaves words on the new marker's line, it writes that marker's padding as spaces to keep the split item's parsed content column, never as a tab; the original marker keeps its spelling.
 A numbered marker that gains a digit takes one fewer padding space, with a minimum of one.
 When the new marker's line holds no words, it takes one space, even where its paragraph continues below.
-A new empty task is written as its box and one space, whatever spaces or tabs followed the split task's box.
+A new empty task is written as its box and one space, whatever spaces or tabs followed the split task's box, including the empty task left above when the newline key splits at the start of task words.
+Lifting an existing empty last task out of a sublist instead keeps the spaces or tabs after its box, which becomes unchecked; if nothing follows the box, it gets one space.
 Later blocks move by the difference between the new and old content columns, including left when the empty new marker's padding is narrower.
 Existing blanks after the caret stay where they widen the parsed padding without opening code; blanks that would open code go. After a task box they stay as words.
 `Tab`, `Shift+Tab` and a textarea's newline key move a line of only spaces or tabs inside a code block, or inside an HTML block that a blank line does not end, such as `<pre>`, `<script>` or a comment, with that block; such a line anywhere else does not move, such as one that ends a `<div>` block.

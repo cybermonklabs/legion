@@ -794,7 +794,7 @@ test("selection Shift+Tab reads a fence's column past the markers before its lin
 // marker of an item that holds the block is written as spaces of its width, so the block keeps
 // its column in that item, and a line that only looks like a marker inside the block keeps its
 // bytes. A caret at the end of the item's words and a selection of them move it alike.
-for (const [key, before, after, words, html, fixture] of [
+for (const [key, before, after, words, html] of [
   [
     "Tab",
     "- a\n- b\n\n  <pre>\n  x\n      \n  </pre>",
@@ -900,6 +900,27 @@ for (const [key, before, after, words, html, fixture] of [
     "a",
     "<pre>\n-\tliteral\n</pre>",
   ],
+] as const) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} ${key} moves a line of only spaces or tabs as its HTML block reads it: ${JSON.stringify(before)}`, () => {
+      const from = before.indexOf(words);
+      const to = from + words.length;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, to, key === "Shift+Tab")
+          : listSelectionTabEdit(before, from, to, key === "Shift+Tab");
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(itemDepth(moved, words)).toBe(itemDepth(before, words) + (key === "Tab" ? 1 : -1));
+      expect(blockValues(before)).toEqual([html]);
+      expect(blockValues(moved)).toEqual([html]);
+      expect(moved.slice(edit.map(from), edit.map(to))).toBe(words);
+    });
+  }
+}
+
+for (const [key, before, after, words, html, [id, caret, placed]] of [
   [
     "Shift+Tab",
     "- z\n  - a\n    >\t<pre>\n    >\tx\n    >\t</pre>",
@@ -950,10 +971,9 @@ for (const [key, before, after, words, html, fixture] of [
   ],
 ] as const) {
   for (const mode of ["caret", "selection"] as const) {
-    test(`${fixture === undefined ? "" : `${fixture[0]}: `}${mode} ${key} moves a line of only spaces or tabs as its HTML block reads it: ${JSON.stringify(before)}`, () => {
+    test(`${id}: ${mode} ${key} keeps the HTML in the moved item's quote: ${JSON.stringify(before)}`, () => {
       const from = before.indexOf(words);
       const to = from + words.length;
-      const caret = fixture?.[1] ?? to;
       const edit =
         mode === "caret"
           ? listTabEdit(before, caret, key === "Shift+Tab")
@@ -965,27 +985,25 @@ for (const [key, before, after, words, html, fixture] of [
       expect(blockValues(before)).toEqual([html]);
       expect(blockValues(moved)).toEqual([html]);
       expect(moved.slice(edit.map(from), edit.map(to))).toBe(words);
-      if (fixture !== undefined) {
-        expect(edit.map(caret)).toBe(fixture[2]);
-        expect(gfmItems(moved)).toEqual(
-          key === "Tab"
-            ? [
-                ["z", null, 1, null],
-                ["a", "z", 2, null],
-              ]
-            : [
-                ["z", null, 1, null],
-                ["a", null, 1, null],
-              ]
-        );
-        const owner = firstItem(gfmTree(moved), (item) => itemWords(item) === "a");
-        expect(blockWords(owner)).toEqual(["a", "blockquote"]);
-        const quote = owner?.children?.[1];
-        expect(quote?.type).toBe("blockquote");
-        expect(quote?.children?.filter((block) => block.type === "html")).toMatchObject([
-          { type: "html", value: html },
-        ]);
-      }
+      expect(edit.map(caret)).toBe(placed);
+      expect(gfmItems(moved)).toEqual(
+        key === "Tab"
+          ? [
+              ["z", null, 1, null],
+              ["a", "z", 2, null],
+            ]
+          : [
+              ["z", null, 1, null],
+              ["a", null, 1, null],
+            ]
+      );
+      const owner = firstItem(gfmTree(moved), (item) => itemWords(item) === "a");
+      expect(blockWords(owner)).toEqual(["a", "blockquote"]);
+      const quote = owner?.children?.[1];
+      expect(quote?.type).toBe("blockquote");
+      expect(quote?.children?.filter((block) => block.type === "html")).toMatchObject([
+        { type: "html", value: html },
+      ]);
     });
   }
 }

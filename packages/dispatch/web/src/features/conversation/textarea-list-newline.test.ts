@@ -47,14 +47,16 @@ function applyNewline(text: string, caret = text.length): string | undefined {
 // kept. Only a paragraph that its text already leaves in the caret's item, and that the typed
 // words begin, may join them. So it refuses where code gains a leading space from a kept blank,
 // an HTML block gains an indent, the typed paragraph swallows code, a list item or a paragraph
-// from outside the item, or a paragraph becomes a heading's underline. Where it moves, every code
-// and HTML value stays as the key wrote it.
+// from outside the item, or a later line underlines the typed words as a heading. Where it moves,
+// every code and HTML value stays as the key wrote it.
 for (const [id, before, caret, after, placed] of [
   ["W-lazy-sibling", "-  a\n  b\n  - kid", 4, "-  a\n  b\n  - kid", 4],
   ["W-lazy-sibling-3", "-  a\n   b\n  - kid", 4, "-  a\n   b\n  - kid", 4],
   ["W-lazy-code", "-    a\n    b\n\n    code", 6, "-    a\n    b\n\n    code", 6],
   ["W-lazy-moves", "-    a\n    b", 6, "-    a\n- \n  b", 9],
   ["W-one-space-child-moves", "- a\n  b\n  - kid", 3, "- a\n- \n  b\n  - kid", 6],
+  // Despite its case ID, this row refuses: words typed in the new item would turn the code
+  // outside it into the new item's paragraph.
   ["E-end-code-moves", "-    a\n    b\n\n    code", 12, "-    a\n    b\n\n    code", 12],
   ["B-blank-split", "- a b", 3, "- a\n-  b", 6],
   ["B-blank-split-later", "- a b\n  c", 3, "- a\n-  b\n   c", 6],
@@ -93,7 +95,7 @@ for (const [id, before, caret, after, placed] of [
   ],
   ["marker-line-code", "- One\n\n      - \n- Two", 5, "- One\n\n      - \n- Two", 5],
 ] as const) {
-  test(`${id}: the newline key keeps every later block's reading, before and after words are typed`, () => {
+  test(`${id}: the newline key keeps the expected text and caret, and typing keeps code and HTML values`, () => {
     expect(pressNewline(before, caret)).toEqual({ caret: placed, text: after });
     expect(blockValues(typeZed(after, placed))).toEqual(blockValues(after));
   });
@@ -2043,9 +2045,10 @@ for (const [before, after, items, runs, typed] of [
 // reads the caret at the start of the words (the line's start, the indent, a quote prefix, the
 // marker, its padding or a task's box), the newline key splits the item at that start: the item
 // before the caret is left empty, and the new item takes all the words. A task's box stays with
-// its words, and the emptied item gets the empty box, as the editor's Enter leaves them. An item
-// with nothing after its marker cannot interrupt a paragraph, so where the emptied item opens its
-// list right after one, a blank line goes before it. The caret ends at the start of the words.
+// its words and the blanks after it, and the emptied item gets an unchecked box and one space, as
+// the editor's Enter writes a new empty task. An item with nothing after its marker cannot
+// interrupt a paragraph, so where the emptied item opens its list right after one, a blank line
+// goes before it. The caret ends at the start of the words.
 for (const [before, at, after, caret, items, typed] of [
   [
     "- [x] Bravo",
@@ -2073,6 +2076,120 @@ for (const [before, at, after, caret, items, typed] of [
     [
       ["[ ]", null, 1, null],
       ["ZedBravo", null, 1, true],
+    ],
+  ],
+  [
+    "- [x] a",
+    6,
+    "- [ ] \n- [x] a",
+    13,
+    [
+      ["[ ]", null, 1, null],
+      ["a", null, 1, true],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["Zeda", null, 1, true],
+    ],
+  ],
+  [
+    "- [x]\ta",
+    6,
+    "- [ ] \n- [x]\ta",
+    13,
+    [
+      ["[ ]", null, 1, null],
+      ["a", null, 1, true],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["Zeda", null, 1, true],
+    ],
+  ],
+  [
+    "- [x]\ta",
+    5,
+    "- [ ] \n- [x]\ta",
+    13,
+    [
+      ["[ ]", null, 1, null],
+      ["a", null, 1, true],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["Zeda", null, 1, true],
+    ],
+  ],
+  [
+    "- [ ]\ta",
+    6,
+    "- [ ] \n- [ ]\ta",
+    13,
+    [
+      ["[ ]", null, 1, null],
+      ["a", null, 1, false],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["Zeda", null, 1, false],
+    ],
+  ],
+  [
+    "- [ ]   a b",
+    8,
+    "- [ ] \n- [ ]   a b",
+    15,
+    [
+      ["[ ]", null, 1, null],
+      ["  a b", null, 1, false],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["  Zeda b", null, 1, false],
+    ],
+  ],
+  [
+    "1. [x]\ta",
+    7,
+    "1. [ ] \n2. [x]\ta",
+    15,
+    [
+      ["[ ]", null, 1, null],
+      ["a", null, 1, true],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["Zeda", null, 1, true],
+    ],
+  ],
+  [
+    "> - [x]\ta",
+    8,
+    "> - [ ] \n> - [x]\ta",
+    17,
+    [
+      ["[ ]", null, 1, null],
+      ["a", null, 1, true],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["Zeda", null, 1, true],
+    ],
+  ],
+  [
+    "- [x]\ta\n- [ ] b",
+    6,
+    "- [ ] \n- [x]\ta\n- [ ] b",
+    13,
+    [
+      ["[ ]", null, 1, null],
+      ["a", null, 1, true],
+      ["b", null, 1, false],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["Zeda", null, 1, true],
+      ["b", null, 1, false],
     ],
   ],
   [
@@ -2186,6 +2303,23 @@ for (const [before, at, after, caret, items, typed] of [
     expect(gfmItems(typeZed(after, caret))).toEqual(typed);
   });
 }
+
+// A lift moves the existing task line instead of writing a new empty one.
+test("the newline key lifts an existing empty task with its tab separator", () => {
+  const before = "- a\n  - [x] b\n  - [x]\t";
+  const after = "- a\n  - [x] b\n- [ ]\t";
+  expect(pressNewline(before)).toEqual({ caret: 20, text: after });
+  expect(gfmItems(after)).toEqual([
+    ["a", null, 1, null],
+    ["b", "a", 2, true],
+    ["[ ]", null, 1, null],
+  ]);
+  expect(gfmItems(typeZed(after, 20))).toEqual([
+    ["a", null, 1, null],
+    ["b", "a", 2, true],
+    ["Zed", null, 1, false],
+  ]);
+});
 
 // A later line of an item's words, indented under the item or lazy at column 0, is a line of the
 // item, as the editor holds its paragraph with each line break as a space, and the newline key

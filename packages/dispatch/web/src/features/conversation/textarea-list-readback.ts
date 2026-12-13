@@ -61,11 +61,9 @@ interface ReadBlock {
  *  columns: that indent reads as its width, tabs expanded from the column the block starts at in
  *  its line, which mdast's column does not count, and the rest of the value as written, so a key
  *  that writes that indent as spaces at its new place keeps the block, and one that changes a
- *  later line's tab or the tag does not. Where `exact`, every value reads as written: words typed
- *  at a caret write no other block's bytes, so they may change none of its value
- *  (`keepsTypedBlocks`). */
-function leafReading(text: string, node: Block, start: number, exact = false): string {
-  if (!exact && node.type === "html") {
+ *  later line's tab or the tag does not. */
+function leafReading(text: string, node: Block, start: number): string {
+  if (node.type === "html") {
     const indent = sourceLine(text, start).pieces.find((piece) => piece.role === "html");
     return JSON.stringify({
       indent: indent?.columns ?? 0,
@@ -75,7 +73,7 @@ function leafReading(text: string, node: Block, start: number, exact = false): s
   }
   return JSON.stringify(node, function (this: { readonly type?: unknown }, key: string, value) {
     if (key === "position") return undefined;
-    if (exact || key !== "value" || this.type !== "text" || typeof value !== "string") return value;
+    if (key !== "value" || this.type !== "text" || typeof value !== "string") return value;
     return value.replace(/[ \t]*\r?\n[ \t]*/g, " ");
   });
 }
@@ -83,7 +81,7 @@ function leafReading(text: string, node: Block, start: number, exact = false): s
 /** Each block of `text` as the box reads it (`boxBlocks`), in document order, so an item or a quote
  *  comes before the blocks it holds: every block but a list, whose items stand right in the item
  *  or quote that holds the list. Undefined where a block has no place in the source. */
-function outline(text: string, exact = false): readonly ReadBlock[] | undefined {
+function outline(text: string): readonly ReadBlock[] | undefined {
   const blocks = boxBlocks(text);
   const read: ReadBlock[] = [];
   const visit = (
@@ -111,7 +109,7 @@ function outline(text: string, exact = false): readonly ReadBlock[] | undefined 
           holder,
           holds: false,
           paragraph: node.type === "paragraph",
-          reading: leafReading(text, node, start, exact),
+          reading: leafReading(text, node, start),
         });
       }
     }
@@ -139,14 +137,9 @@ function placeAfter(edits: readonly SourceEdit[]): (offset: number) => number {
   };
 }
 
-/** Both guards need the same block identities: marker offsets for items, source lines for leaves
- *  and enclosing quote spans for quotes, including a quote whose first line the key changed. */
-function readPlan(
-  text: string,
-  edits: readonly SourceEdit[],
-  before = outline(text),
-  exact = false
-) {
+/** All three guards share block identities: marker offsets for items, source lines for leaves and
+ *  enclosing quote spans for quotes, including a quote whose first line the key changed. */
+function readPlan(text: string, edits: readonly SourceEdit[], before = outline(text)) {
   if (before === undefined) return undefined;
   const pieces: string[] = [];
   let copied = 0;
@@ -156,7 +149,7 @@ function readPlan(
   }
   pieces.push(text.slice(copied));
   const written = pieces.join("");
-  const after = outline(written, exact);
+  const after = outline(written);
   if (after === undefined) return undefined;
   const place = placeAfter(edits);
   const holders = new Map<number, ReadBlock>();
@@ -174,7 +167,14 @@ function readPlan(
     const at = place(block.at);
     return quotes.find((quote) => quote.holder === holder && quote.at <= at && at < quote.end);
   };
-  return { after, before, image, place, startsAt };
+  const match = (block: ReadBlock, holder: ReadBlock | undefined) => {
+    const found = image(block, holder);
+    if (found === undefined || found.reading !== block.reading || found.holder !== holder) {
+      return undefined;
+    }
+    return found;
+  };
+  return { after, before, match, place, startsAt };
 }
 
 /** Whether `text`, once `edits`, in order of `start` and apart, are made to it, reads as the key's
@@ -206,7 +206,7 @@ export function readsBack(
 ): boolean {
   const plan = readPlan(text, edits);
   if (plan === undefined) return false;
-  const { after, before, image, startsAt } = plan;
+  const { after, before, match, startsAt } = plan;
   const destinations = new Map<ReadBlock, Destination>();
   for (const { at, to } of moved) {
     const block = before.find((other) => other.at === at);
@@ -238,15 +238,8 @@ export function readsBack(
     }
     const expected = holder === undefined ? undefined : images.get(holder);
     if (holder !== undefined && expected === undefined) return false;
-    const found = image(block, expected);
-    if (
-      found === undefined ||
-      found.reading !== block.reading ||
-      found.holder !== expected ||
-      taken.has(found)
-    ) {
-      return false;
-    }
+    const found = match(block, expected);
+    if (found === undefined || taken.has(found)) return false;
     images.set(block, found);
     taken.add(found);
   }
@@ -275,11 +268,8 @@ export function keepsLaterBlocks(
     if (kept !== undefined) return kept;
     const holder = block.holder === undefined ? undefined : imageOf(block.holder);
     if (block.holder !== undefined && holder === undefined) return undefined;
-    const found = plan.image(block, holder);
-    if (found === undefined || found.holder !== holder || found.reading !== block.reading) {
-      return undefined;
-    }
-    images.set(block, found);
+    const found = plan.match(block, holder);
+    if (found !== undefined) images.set(block, found);
     return found;
   };
   for (const block of before) {
@@ -290,19 +280,18 @@ export function keepsLaterBlocks(
 
 /** Whether words typed at the caret a newline key leaves keep every block of `text`, the key's
  *  own result, but the paragraph they stand in. `typing` puts those words in as the box takes
- *  them, and they start at `wordsAt` in the typed text. A block keeps its identity by the source
- *  lines it stood on before the typing, so a block swallowed into the typed paragraph, or one that
- *  becomes a heading's underline, no longer stands. Only a paragraph of the item or quote that
- *  holds the typed paragraph can be the one the words join: a lazy paragraph of another item that
- *  they swallow changes the item it belongs to. */
-export function keepsTypedBlocks(text: string, typing: SourceEdit, wordsAt: number): boolean {
-  const blocks = outline(text, true);
-  if (blocks === undefined) return false;
-  const plan = readPlan(text, [typing], blocks, true);
+ *  them, its text opening with them, so they start at its `start` in the typed text. A block keeps
+ *  its identity by the source lines it stood on before the typing, so a block swallowed into the
+ *  typed paragraph, or a later line that becomes the underline of the typed words' heading, no
+ *  longer stands. Only a paragraph of the item or quote that holds the typed paragraph can be the
+ *  one the words join: a lazy paragraph of another item that they swallow changes the item it
+ *  belongs to. */
+export function keepsTypedBlocks(text: string, typing: SourceEdit): boolean {
+  const plan = readPlan(text, [typing]);
   if (plan === undefined) return false;
-  const { after, before, image, place } = plan;
+  const { after, before, match, place } = plan;
   const typed = after.find(
-    (block) => block.paragraph && block.at <= wordsAt && wordsAt < block.end
+    (block) => block.paragraph && block.at <= typing.start && typing.start < block.end
   );
   const images = new Map<ReadBlock, ReadBlock>();
   const taken = new Set<ReadBlock>();
@@ -322,16 +311,8 @@ export function keepsTypedBlocks(text: string, typing: SourceEdit, wordsAt: numb
       joined = true;
       continue;
     }
-    const found = image(block, holder);
-    if (
-      found === undefined ||
-      found === typed ||
-      found.reading !== block.reading ||
-      found.holder !== holder ||
-      taken.has(found)
-    ) {
-      return false;
-    }
+    const found = match(block, holder);
+    if (found === undefined || found === typed || taken.has(found)) return false;
     images.set(block, found);
     taken.add(found);
   }

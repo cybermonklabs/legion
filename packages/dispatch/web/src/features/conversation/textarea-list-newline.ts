@@ -277,11 +277,12 @@ function sublistAt(item: Item, at: number): List | undefined {
  *  starts at `start` and whose marker `head` reads, with the caret at `caret`, as the Proof
  *  editor's Enter in an empty item. The last item of a sublist moves out one level as Shift+Tab
  *  moves it (`itemTabEdit`), and the caret ends at the end of its marker line. A bare marker gets
- *  the space after it that typing into the item needs, and an empty task stays a task with an
- *  unchecked box and a space after it, as the editor lifts one, so the words typed there are the
- *  task's. Where the parent item holds blocks after the sublist, the key changes nothing: the
- *  editor's Enter there puts them in a new item after the moved one, whose marker would go on a
- *  line of those blocks. Any other empty item loses its marker, a task's box with it, and its line
+ *  the space after it that typing into the item needs. An empty task stays a task, as the editor
+ *  lifts one: its moved line keeps the blanks after its box, which becomes unchecked, or gets one
+ *  space where none follow it, so the words typed there are the task's. Where the parent item
+ *  holds blocks after the sublist, the key changes nothing: the editor's Enter there puts them in
+ *  a new item after the moved one, whose marker would go on a line of those blocks. Any other
+ *  empty item loses its marker, a task's box with it, and its line
  *  becomes a paragraph line: in a sublist, of the parent item, at that item's content column; at
  *  the first level, outside the list. A blank line, inside the item's quotes, then goes between
  *  that line and each line with words right before and after it, so the words typed there are a
@@ -307,8 +308,8 @@ function emptyItemEdit(
     const lift = itemTabEdit(text, start, found, true);
     if (lift !== undefined) {
       if (changesNothing(lift)) return still;
-      // The lift already writes an empty marker's one space; only a task's box is respelled
-      // unchecked, with a space after it.
+      // A lift moves the existing task, so it keeps the box's separator or supplies one space
+      // where none followed it.
       const rest = text.slice(head.at + head.token.length + head.padding.length, head.end);
       const moved = rest === "" ? "" : `[ ]${rest.slice(3) || " "}`;
       const lineEnd = lift.map(head.end) - lift.start;
@@ -750,7 +751,7 @@ function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): num
  *  character of each such row, judged in the text as the key writes it, so GFM reads the new
  *  item's words as a paragraph, as the editor holds them. At the start of the marker line's
  *  words, the new item takes all of them, a task's box with them, and the item left before the
- *  caret gets the empty box, but where the box stood alone on the line. Where the
+ *  caret gets an unchecked box and one space, but where the box stood alone on the line. Where the
  *  line that item leaves holds nothing after its marker and opens right after a paragraph
  *  (`lineParagraph`), which an item with nothing after its marker cannot interrupt, nor a line of
  *  markers that ends with one, as where markers share the line, a blank line goes before it
@@ -903,7 +904,8 @@ function newlineEdit(text: string, caret: number): NewlineEdit | undefined {
   // the next line, the line where the mark ends, so the mark stays whole in the item.
   const lineEnd = lineEndAt(text, place);
   const atEnd = /^[ \t]*$/.test(text.slice(place, lineEnd));
-  const emptyBox = box === undefined ? "" : atEnd ? "[ ] " : `[ ]${box.slice(3) || " "}`;
+  const emptyBox =
+    box === undefined ? "" : atEnd || place <= boxEnd ? "[ ] " : `[ ]${box.slice(3) || " "}`;
   // A new marker line with no words has a one-space content column, even when its paragraph
   // continues below. Its inside blocks can move; later outside blocks must keep their readings.
   const finish = (edit: NewlineEdit | undefined): NewlineEdit | undefined => {
@@ -1378,12 +1380,11 @@ function newlineEdit(text: string, caret: number): NewlineEdit | undefined {
  *  opens no syntax of its own. */
 const TYPED_WORD = "Zed";
 
-/** The newline key's edit (`newlineEdit`), or none where words typed at the caret it leaves would
- *  change a block of its text other than a paragraph of the caret's item that they begin
- *  (`keepsTypedBlocks`): code that a kept blank's width would give a leading space, or a block
- *  those words would swallow or underline, a paragraph from outside the item included. The words
- *  go in as the box takes them: through list typing before an inner marker (`listTypingEdit`),
- *  and as the browser's own typing anywhere else. */
+/** The newline key's edit, or a no-op edit if words typed at its caret would change a block
+ *  (`keepsTypedBlocks`). Only a paragraph already in the caret's item, which those words begin,
+ *  may join them. A later line becoming their heading's underline counts as a change too.
+ *  Typing follows the two-marker rule (`listTypingEdit`), and is otherwise the browser's own.
+ *  Undefined only where `newlineEdit` leaves the newline to the browser. */
 export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
   const edit = newlineEdit(text, caret);
   if (edit === undefined || (edit.start === edit.end && edit.text === "")) return edit;
@@ -1394,7 +1395,5 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     start: edit.caret,
     text: TYPED_WORD,
   };
-  return keepsTypedBlocks(written, typing, typing.caret - TYPED_WORD.length)
-    ? edit
-    : { caret, end: caret, start: caret, text: "" };
+  return keepsTypedBlocks(written, typing) ? edit : { caret, end: caret, start: caret, text: "" };
 }

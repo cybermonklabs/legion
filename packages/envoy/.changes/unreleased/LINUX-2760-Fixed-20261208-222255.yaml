@@ -6,8 +6,11 @@ body: |-
   its padding is spaces, never a tab, keeping the split item's parsed content column. A number
   that gains a digit takes one fewer padding space, with a minimum of one. Where the new marker's
   line holds no words, it takes one space, even where its paragraph continues below, and a new
-  empty task is its box and one space, whatever followed the split task's box; the original
-  marker keeps its spelling. Later blocks move by the difference between the new and old content
+  empty task is its box and one space, whatever followed the split task's box, including the
+  empty task left above when the key splits at the start of task words; the original task keeps
+  its box and separator. Lifting an existing empty last task instead unchecks its box and keeps
+  that box's separator, adding a space only where none followed it. The original marker keeps
+  its spelling. Later blocks move by the difference between the new and old content
   columns, including left when the new marker's padding is narrower. Inside an item's words the new item
   takes the rest of the line. In bold, italic, struck-through or linked words each part keeps
   its formatting, a reference link written `[words][label]` as two links with that label, and

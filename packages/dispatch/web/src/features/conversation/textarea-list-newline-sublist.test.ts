@@ -85,22 +85,42 @@ for (const [before, after] of [
   });
 }
 
+// Right under the new empty marker line of a padded bullet or number, words typed there would
+// swallow indented code into their paragraph, so the key changes nothing.
+for (const [line, codeIndent] of [
+  ["-\tb", "\t    "],
+  ["-  b", "\t   "],
+  ["-   b", "\t    "],
+  ["-    b", "\t\t "],
+  ["1.\tb", "\t    "],
+  ["1.  b", "\t    "],
+  ["1.   b", "\t\t "],
+  ["1.    b", "\t\t  "],
+] as const) {
+  test(`the newline key changes nothing before code that typed words would swallow: ${JSON.stringify(line)}`, () => {
+    const before = `${line}\n\n${codeIndent}code`;
+    expect(pressNewline(before, line.length)).toEqual({ caret: line.length, text: before });
+  });
+}
+
 for (const [line, marker, indent, codeIndent, nextIndent, caret, checked] of [
-  ["-\tb", "- ", "    ", "\t    ", "  ", 7, null],
-  ["-  b", "- ", "   ", "\t   ", "  ", 8, null],
-  ["-   b", "- ", "    ", "\t    ", "  ", 9, null],
-  ["-    b", "- ", "     ", "\t\t ", "  ", 10, null],
-  ["1.\tb", "2. ", "    ", "\t    ", "   ", 9, null],
-  ["1.  b", "2. ", "    ", "\t    ", "   ", 10, null],
-  ["1.   b", "2. ", "     ", "\t\t ", "   ", 11, null],
-  ["1.    b", "2. ", "      ", "\t\t  ", "   ", 12, null],
+  ["-\tb", "- ", "    ", null, "  ", 7, null],
+  ["-  b", "- ", "   ", null, "  ", 8, null],
+  ["-   b", "- ", "    ", null, "  ", 9, null],
+  ["-    b", "- ", "     ", null, "  ", 10, null],
+  ["1.\tb", "2. ", "    ", null, "   ", 9, null],
+  ["1.  b", "2. ", "    ", null, "   ", 10, null],
+  ["1.   b", "2. ", "     ", null, "   ", 11, null],
+  ["1.    b", "2. ", "      ", null, "   ", 12, null],
   ["-\t[x] b", "- [ ] ", "    ", "\t    ", "  ", 15, true],
   ["-  [x] b", "- [ ] ", "   ", "\t   ", "  ", 16, true],
   ["-   [x] b", "- [ ] ", "    ", "\t    ", "  ", 17, true],
   ["-    [x] b", "- [ ] ", "     ", "\t\t ", "  ", 18, true],
 ] as const) {
   for (const [kind, beforeBlock, afterBlock, value] of [
-    ["code", `${codeIndent}code`, `${nextIndent}    code`, "code"],
+    ...(codeIndent === null
+      ? []
+      : [["code", `${codeIndent}code`, `${nextIndent}    code`, "code"]]),
     [
       "fence",
       `${indent}   \`\`\`\n${indent}   \tx\n${indent}   \`\`\``,
@@ -114,15 +134,8 @@ for (const [line, marker, indent, codeIndent, nextIndent, caret, checked] of [
       "<pre>\n\tx\n</pre>",
     ],
   ] as const) {
-    // Right under the new empty marker line, words typed there would swallow indented code into
-    // their paragraph, so the key changes nothing; a task's new box keeps a blank line before it.
-    const swallowed = kind === "code" && checked === null;
-    test(`the newline key ${swallowed ? "changes nothing before" : "gives a padded marker one space and keeps"} its ${kind}: ${JSON.stringify(line)}`, () => {
+    test(`the newline key gives a padded marker one space and keeps its ${kind}: ${JSON.stringify(line)}`, () => {
       const before = `${line}\n\n${beforeBlock}`;
-      if (swallowed) {
-        expect(pressNewline(before, line.length)).toEqual({ caret: line.length, text: before });
-        return;
-      }
       const after = `${line}\n\n${marker}\n${checked === null ? "" : "\n"}${afterBlock}`;
       const made = pressNewline(before, line.length);
       expect(made).toEqual({ caret, text: after });
