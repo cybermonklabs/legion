@@ -184,10 +184,11 @@ func seedPierAndQuay(t *testing.T, r *refresherRig) time.Time {
 		values ('PIER-1', 'PIER', 1, 'Pier work', 'in_progress', '00000001', '{"kind":"system","id":"default-repository-test"}', $1)`,
 		day.AddDate(0, 0, -1))
 	production := "production / apply"
-	if _, err := delivery.PutSettings(ctx, pool, delivery.DeliverySettings{
+	settings, err := delivery.PutSettings(ctx, pool, delivery.DeliverySettings{
 		DeployRepo: quayRepo, DeployWorkflowPath: ".github/workflows/deploy.yml", ProductionJobNames: []string{production},
 		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml", PopulationAuthors: []string{"dev-ana"}, ExcludedRepos: []string{},
-	}, actor); err != nil {
+	}, actor)
+	if err != nil {
 		t.Fatalf("write the delivery settings: %v", err)
 	}
 	// The attribution's inputs, as GitHub gave them: the title names PIER-1, which resolves to
@@ -227,6 +228,7 @@ func seedPierAndQuay(t *testing.T, r *refresherRig) time.Time {
 			t.Fatalf("write the job of run %d: %v", run.id, err)
 		}
 	}
+	shipEvalHistory(t, r.rig, settings, day.AddDate(0, 0, -1))
 	return day
 }
 

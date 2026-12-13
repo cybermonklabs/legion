@@ -2212,7 +2212,7 @@ What the two processes share, and what each keeps to itself:
   — finds the period already served and logs the same skip: each runs once per period across the processes.
   A row per lease and period is what keeps two builds whose interval for one loop differs from each running on every tick after the other's pass: the processes at one period make one pass per period between them, whatever the processes at another period do.
 
-- The four leased woken loops, the reference excerpts, the edit notices, the Legion facts (lease `legion-facts`) and the eval day rows (lease `eval-days`, `evals.Store.RunRefresher`, whose first pass in a process also seeds every project's evals), take their lease with no period:
+- The three leased woken loops, the reference excerpts, the edit notices and the Legion facts (lease `legion-facts`), take their lease with no period:
   a process that finds it held tries again until a pass of its own runs, since the other process's pass may have read before the change that woke this one.
   The suggestion outcome sweep takes no lease at all:
   each of its pages holds the `suggestion_outcome_cursor` row `for update`, which serialises two processes by itself (Background loops, below).
@@ -2765,8 +2765,7 @@ Each worker's package documents periodic coordination and other idle database wo
 
 **Woken loops** run a pass at start and then only when a Postgres notification says their work may have changed, or when a due time their last pass asked for comes round.
 These wakes avoid polling for new work.
-The loops that run passes (`duty.RunWoken`) have their own minimum gaps.
-The embedding queue's package and the reference excerpts', edit notices' and suggestion outcomes' entries below state theirs; the Legion facts consumer and the eval day-row refresher state theirs below and in their packages.
+The loops that run passes (`duty.RunWoken`) start two passes no closer together than a gap of their own: for the four that replaced a ticker (the embedding queue, the reference excerpts, the edit notices and the suggestion outcomes) the period of that ticker, so under load each runs no more often than it did; the Legion facts consumer, which replaced none, states its own below and in its package.
 
 - Embedding work wakes when text is queued or retry work falls due.
   The [embedding queue package](../../internal/dispatch/embedqueue/) defines its pacing, coordination and idle database work.
@@ -2823,17 +2822,10 @@ The embedding queue's package and the reference excerpts', edit notices' and sug
   The second process's page waits on the row and then reads the cursor the first advanced, so it judges what the first did not rather than the same page twice, and no wake is given up to another process's pass.
 
 - The delivery settings both GitHub intakes route by are one cache per process (`delivery.SettingsCache`), read at start and again when `delivery_settings` changes:
-  `delivery_settings_changed` notifies `dispatch_delivery_settings` (`0156`, `20261120111107`) for a change to any column but the freshness ones every GitHub event and reconcile pass rewrite and who saved the settings and when (`updated_by`, `updated_at`).
+  `delivery_settings_changed` notifies `dispatch_delivery_settings` (`0156`) for a change to any column but the freshness ones every GitHub event and reconcile pass rewrite.
   A settings change reaches a running intake without a restart, and neither intake reads the row per message or on a timer;
   a read that fails is tried again 30 s later.
-
-- The eval day-row refresher (`evals.Store.RunRefresher`, lease `eval-days`) keeps every project's `eval_days` true to its inputs.
-  It is woken by `delivery_changes`, which every delivery table's trigger notifies (`0100`), and the triggers of `issue_facts`, `issue_filings` and the eval tables notify as they record their changes in the change log's outbox (`20261117100001`), and by `dispatch_events`.
-  No gap holds a pass a change woke: at most one pass runs and at most one is owed, so a change that commits while a pass runs earns the one pass after it, which starts as soon as the running one ends, and any number of changes during a pass earn that one pass.
-  The background work no change asks for, a batch of the walks, the daily tick and the prune of the change log, runs in a pass that starts at least 10 s after the last one that began a batch (`evals.RefresherGap`); a pass in between does its changes' work alone and asks for one at the gap's end.
-  A batch's walks stop between two days whenever a wake is owed, once the pass has built a day, so a change waits behind one day's build rather than a whole batch; the owed pass builds the days the batch has left after its changes' work, so each walk still builds up to a whole batch per 10 s, whether the wake was a change's or the echo of the refresher's own writes.
-  The first pass of each process seeds every project's evals (`evals.Store.Ensure`, the catalogue this build states), and each later pass every project no seed has reached (one made by SQL), each project whose seed failed, and each whose seed was refused because its `evals-md` is a file once that artifact is a document again.
-  A pass first moves the outbox's pending changes into the change log (`delivery.DrainPending`), then reads the changes and the events after its two cursors (`eval_days_cursor`, `20261117100021`), the events at or below the safe horizon as the suggestion outcome sweep reads them, and rewrites each day they name (`internal/dispatch/evals/refresher_work.go` lists what each change touches).
+  The release before this one polls the row every 30 s and may run beside it during a roll.
 
 - The Legion facts consumer (`legionfacts.Run`, lease `legion-facts`) keeps each project's `issue_facts` and `issue_filings` true to their inputs, and holds no timer that rewrites a row.
   It is woken by `dispatch_events`, by `dispatch_legion_state`, which the Legion state intake sends for each batch of state events it applies and each whole read, by `delivery_changes`, by `dispatch_workflow_plans` and by `dispatch_workflow_runs` (below), and reads the events after its cursor up to the safe horizon it reads once (`events.Horizon.SafeOrAwait`, which waits on no open transaction past a process's first pass), the intake's observations and the delivery changes (`issue_facts_cursor`).
@@ -2897,16 +2889,16 @@ The embedding queue's package and the reference excerpts', edit notices' and sug
 
 The leased woken loops take their lease with no period.
 A process that finds it held tries again
-— every 2 s for the excerpts, every 5 s for the edit notices, every 10 s for the Legion facts, every 10 s for the eval day rows, plus up to a tenth again (`duty.WokenLoop.Retry`)
+— every 2 s for the excerpts, every 5 s for the edit notices, every 10 s for the Legion facts, plus up to a tenth again (`duty.WokenLoop.Retry`)
 — until a pass of its own runs, because the other process's pass may have read before the change that woke this one.
 
 **Boot passes** run at start:
 
 - The drain of the delivery change log's outbox (`delivery.DrainPending`, `20261117100001`) runs once, before the process serves, with no lease: two drains take turns on the change log's lock and move each pending change once.
-  An eval write records its changes in the outbox and moves one batch of it, the lowest ids first, right after its commit, a Legion facts pass moves every pending change right after its commit, and the delivery live hub drains before each read of the change log.
+  A Legion facts pass moves every pending change right after its commit, and the delivery live hub drains before each read of the change log.
   A pending row left by a writer killed between its commit and its drain is moved by the next drain of any process, or else by the next process's boot before it serves (`delivery.DrainPending` states the bound).
-  This drain is that boot's: it moves what such a write left while no process was alive, logs `dispatch: moved the delivery changes left pending into the change log` with `moved=<n>` when it moved any, and its own notification wakes every hub listening by then; this process's refresher reads the moved changes on its first pass.
-  A drain that fails is logged and the boot goes on, since the hub, the refresher, the eval writes and the Legion facts passes drain again.
+  This drain is that boot's: it moves what such a write left while no process was alive, logs `dispatch: moved the delivery changes left pending into the change log` with `moved=<n>` when it moved any, and its own notification wakes every hub listening by then.
+  A drain that fails is logged and the boot goes on, since the hub and the Legion facts passes drain again.
 
 - With an embedder configured, Dispatch repairs embedding coverage automatically after the process registers.
   No manual backfill is required.
@@ -4427,7 +4419,7 @@ Migration `20261117100000_issue_facts` creates `issue_facts`, one row of each is
 Migration `20261117100003_issue_facts_computed` creates `issue_facts_computed`, the build that last read each project whole (`main.buildCommit`, or the process's own build name where the image build stamped none).
 Migration `20261117100007_issue_filings` creates `issue_filings`, each issue a Legion session filed, with its filer's role, issue and phase, its class and its current tree root, and `issue_filings_day`, `issue_filings_filer` and `issue_filings_written_build`.
 Migration `20261117100001_delivery_changes_pending` creates the change log's outbox, `delivery_changes_pending`, with the function `delivery_changes_drain` that moves its rows into `delivery_changes` under the change log's lock, a batch at a time, and the plain function `delivery_change_log_pending` that the tables' trigger functions call to record a change there: it inserts one pending row, notifies `delivery_changes` and answers the row's id as a `bigint`, taking no lock.
-It widens `delivery_changes_kind_check` to the kinds `issue_facts` and `issue_filings`, and to the three eval kinds, whose triggers migrations `20261117100012` to `20261117100014` add, in two statements of its one transaction, which drop the check and add it again `not valid`, so no moment passes with the column unchecked.
+It widens `delivery_changes_kind_check` to the kinds `issue_facts` and `issue_filings`, and to the three eval kinds, whose triggers a later release adds, in two statements of its one transaction, which drop the check and add it again `not valid`, so no moment passes with the column unchecked.
 Migrations `20261117100002_issue_facts_changes` and `20261117100019_issue_filings_changes` add the triggers `issue_facts_changed` and `issue_filings_changed`, which record each changed row as one pending change (`issue_facts`: the project, the issue and its close time before and after; `issue_filings`: the project, the filed issue and its filing time before and after), and record none for an update that moves only `updated_at`.
 New tables and triggers on them, and a check constraint dropped and added again `not valid` on `delivery_changes`, which scans no row, so the migration holds `ACCESS EXCLUSIVE` on the table for the catalogue change alone: the previous release neither reads nor writes the new tables, and writes only the kinds the old constraint admitted.
 
@@ -5440,8 +5432,8 @@ It gives that one value, which nothing changes after the read (`refs.Renames`), 
 A read that fails is logged at ERROR and counted as a failure of the pass below, and the server then serves with no pairs.
 
 Before it serves, the boot writes the new name of each pair in place of the old name in every stored repository field of Dispatch (`store.RewriteRenamedRepositories`, a boot task bounded at 30 s), but for the fields it never writes (below).
-It writes twenty-four lines of fields in this order, each line in one transaction:
-`issues.repo`, `projects.default_repo`, `issue_facts.repo`, the owner keys of the eval day rows (`eval_days.project_key` and `.eval_id`, `eval_day_members.project_key`, `eval_days_owed.project_key`) with `eval_day_owners.owner` and `.repo` and `eval_days_defaults.repo`, `check_results.commit_repo`, `issue_external_links.url`, `pull_request_heads.repo` and `.url`, `pull_request_closes.repo`, `pull_request_reads_owed.repo`, `pull_request_link_reads.repo`, `pull_request_attribution_moves.repo`, `commit_pull_reads.repo`, `branch_commits.repo`, `commit_holds.repo`, `deploys.repo`, `delivery_pull_requests.repo`, `.url` and `.attribution_cited_issues`, `delivery_runs.repo` and `.url` with `delivery_run_jobs.repo`, `delivery_run_warnings.repo`, `delivery_changes.repo`, `delivery_settings.deploy_repo` and `.excluded_repos`, `delivery_reconcile_progress.scope`, `architecture_sources.repo`, `ci_reconcile_passes.cursor_repository` and `spec_check_run_reads.repository`.
+It writes twenty-three lines of fields in this order, each line in one transaction:
+`issues.repo`, `projects.default_repo`, `issue_facts.repo`, `check_results.commit_repo`, `issue_external_links.url`, `pull_request_heads.repo` and `.url`, `pull_request_closes.repo`, `pull_request_reads_owed.repo`, `pull_request_link_reads.repo`, `pull_request_attribution_moves.repo`, `commit_pull_reads.repo`, `branch_commits.repo`, `commit_holds.repo`, `deploys.repo`, `delivery_pull_requests.repo`, `.url` and `.attribution_cited_issues`, `delivery_runs.repo` and `.url` with `delivery_run_jobs.repo`, `delivery_run_warnings.repo`, `delivery_changes.repo`, `delivery_settings.deploy_repo` and `.excluded_repos`, `delivery_reconcile_progress.scope`, `architecture_sources.repo`, `ci_reconcile_passes.cursor_repository` and `spec_check_run_reads.repository`.
 A `pull_request_texts` row names its head row by a foreign key with `on update cascade` and `on delete cascade`, so it follows that row's new name, and goes with a head row the pass deletes.
 A name matches when its lower case is the pair's old name.
 A URL matches when its host is `github.com` or `www.github.com` and its first two path segments are the old `owner/name` in any case, and the pass writes the new `owner/name` there and keeps every other character.
@@ -5470,12 +5462,6 @@ From the same release on, every write of such a field stores the new name (`refs
 an issue's own repository and its external link URLs on a create and a patch, a project's default repository, the delivery settings' repositories, an architecture source's repository, and the issue URLs a pull request's body cites.
 The attribution of pull requests, the results read, the writers of `pull_request_heads`, the issue reference read (`GET /api/v1/issues/resolve`) and the CI reconcile still read the pairs (`refs.Renames`, `refs.CanonicalRepoSQL`).
 So a row that a failed pass left on an old name still attaches its pull requests.
-
-The eval registry's computed rows name repositories too: the day rows' `repo` and `deploy_repo` (`eval_days`), their members' (`eval_day_members`, whose row keys and `shipped_by` name a pull request's or a run's repository) and the repository of each issue's stored Legion facts (`issue_facts.repo`).
-A row that stores a repository is computed from the stored rows the pass writes, never from a name a person gives, so it holds the name those rows hold.
-The pass writes `issue_facts.repo` itself, and the repository inside the owner keys of what a repository attributes, which no read finds under the old name; the rows the refresher computes it does not write in place, since two of them can fold into one under the new name.
-The pass's writes of the delivery rows, the settings and `issue_facts.repo` are changes their triggers log (`issue_facts_changed` also logs the filing of an issue whose repository moved, migration `20261117100002`), so the refresher's next pass writes the days and members of those rows again under the new name and deletes those it held under the old one (`TestARenamedRepositorysRowsAreStoredAndReadUnderItsNewName`).
-The pass writes the published default in the same line as the owner keys, so the refresher sees no move of a default, and it locks the published defaults it moves in the byte order of their keys before it writes them, the order the refresher's commit of a move takes them in, so the two wait for each other in turn rather than deadlock.
 
 Migration `20261105112616_pull_request_heads_repo_head` creates `pull_request_heads_repo_head` on `pull_request_heads (lower(repo), head_sha)`, the index behind the question the results read asks before it reads GitHub about a commit:
 has any open or merged stored pull request this commit of this repository as its head, whatever issue it is attributed to (`delivery.HeadStoredAt`)?

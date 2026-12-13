@@ -905,7 +905,7 @@ func databaseSnapshot(t *testing.T, database *store.Store) func() map[string]str
 	if err != nil {
 		t.Fatalf("begin the snapshot's transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	// A repeatable-read transaction takes its snapshot at its first statement.
 	if _, err := tx.Exec(ctx, `select 1`); err != nil {
 		t.Fatalf("take the snapshot: %v", err)

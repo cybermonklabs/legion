@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -380,7 +381,7 @@ func TestTwoCreatesOfOneKeyAtOnceMakeOneProjectAndOneEvalsDocument(t *testing.T)
 			_ = holder.Rollback(context.Background())
 		}
 	}
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	var held uint32
 	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&held); err != nil {
 		t.Fatalf("read the holder's backend: %v", err)

@@ -78,10 +78,10 @@ func ownerKeyOf(repo string, sharers ...string) string {
 //
 // What no issue attributes counts for its repository's owner key (owners.go): a pull request
 // that names no issue, and a deploy run that ships one or ships none, under the key whose sharers
-// are the projects it counts for through issues. So a deploy run's day is rewritten in each owner
-// key it counted for before or after the change where the key moved or the run's row in it did,
-// and a key whose first input the change brings writes its zero rows through today, as one that no
-// input counts for any more deletes every row it held (keyDays).
+// are the projects it counts for through issues. The stored PR-to-deploy link makes a pull
+// request's change name the run's owner even when that owner's rows stay unchanged. A key whose
+// first input the change brings writes its zero rows through today, as one that no input counts
+// for any more deletes every row it held (keyDays).
 func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -168,17 +168,15 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 	type runCount struct {
 		projects map[string]bool
 		owner    string
-		reached  bool
-		unissued string
 	}
 	runCounts := func(runID int64) runCount {
-		count := runCount{projects: map[string]bool{}, reached: slices.ContainsFunc(applies, func(a delivery.Apply) bool { return a.RunID == runID })}
-		if !count.reached {
+		count := runCount{projects: map[string]bool{}}
+		if !slices.ContainsFunc(applies, func(a delivery.Apply) bool { return a.RunID == runID }) {
 			count.owner = ownerKeyOf(runRepos[runID])
 			return count
 		}
 		ships := false
-		var unissued []string
+		unissued := false
 		for _, pr := range prs {
 			if apply := shipper(pr); apply == nil || apply.RunID != runID {
 				continue
@@ -187,13 +185,11 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 			if project := projectOf(pr); project != "" {
 				count.projects[project] = true
 			} else {
-				unissued = append(unissued, PullRequestMember(pr.Repo, pr.Number))
+				unissued = true
 			}
 		}
-		if !ships || len(unissued) > 0 {
-			slices.Sort(unissued)
+		if !ships || unissued {
 			count.owner = ownerKeyOf(runRepos[runID], slices.Collect(maps.Keys(count.projects))...)
-			count.unissued = strings.Join(unissued, " ")
 		}
 		return count
 	}
@@ -244,20 +240,13 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 		}
 		return slices.Sorted(maps.Keys(all))
 	}
-	// runLines is the lines of a deploy run's start day day that a change writes, where the run
-	// counted as then and counts as now (runCounts): each project of either, each owner key of
-	// either where the key moved, and the key where the run's row in it moved.
+	// The stored PR-to-deploy link revisits the run's owners even when their rows do not change.
 	runLines := func(day time.Time, then, now runCount) []string {
 		set := lines(day, then.projects, now.projects)
-		switch {
-		case then.owner != now.owner:
-			for _, owner := range []string{then.owner, now.owner} {
-				if owner != "" {
-					set = append(set, line(walkDelivery, owner, day))
-				}
+		for _, owner := range []string{then.owner, now.owner} {
+			if owner != "" {
+				set = append(set, line(walkDelivery, owner, day))
 			}
-		case now.owner != "" && (then.reached != now.reached || then.unissued != now.unissued):
-			set = append(set, line(walkDelivery, now.owner, day))
 		}
 		return union(set)
 	}
@@ -382,8 +371,14 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 	}
 	t.Logf("%s keeps recorded run %d (started %s) after its merge-time correction", redated.member, oldDeploy.RunID,
 		runDay(oldDeploy.RunID).Format(time.DateOnly))
+	redatedBefore := before
 	before = r.expectDays(t, "a pull request merged a day earlier", before, keyDays(want, before),
 		[]string{line(walkDelivery, main, redatedDay), line(walkDelivery, main, measures.Midnight(newMerge))})
+	for _, row := range movedRows(redatedBefore, before) {
+		if isOwner(row.ProjectKey) {
+			t.Errorf("a merge-time correction rewrote unchanged deploy-owner rows: %s", rowFacts(row))
+		}
+	}
 
 	// Completing a failed production job alone records no new PR attribution.
 	var run delivery.DeliveryRun

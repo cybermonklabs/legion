@@ -576,7 +576,7 @@ func TestEachGrowingTableReadOfAPassStaysWithinItsBound(t *testing.T) {
 	})
 	run := startConsumer(history{database: database, fixture: fixture, now: now}, testBuild, now)
 	root, implemented, open := treeIssue(fixture, 0, 0), treeIssue(fixture, 0, implementedChild), treeIssue(fixture, 0, openChild)
-	architect, implementer := legiontest.SessionActor("architect", root), legiontest.SessionActor("implementer", open)
+	architect, implementer := legionseed.SessionActor("architect", root), legionseed.SessionActor("implementer", open)
 	architectSession, implementerSession := actorID(t, architect), actorID(t, implementer)
 	treeStart := now.Add(-60 * time.Hour)
 

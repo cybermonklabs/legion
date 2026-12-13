@@ -78,9 +78,10 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const keysOf = (issues: readonly IssueSummary[]) => issues.map((issue) => issue.key);
 const closeOf = (issue: IssueSummary) => Date.parse(issue.closed_at ?? "");
 
-/** A request's query as sorted `key=value` pairs joined with `&`. */
+/** An omitted offset and offset=0 read the same page. */
 const queryOf = (url: URL) =>
   [...url.searchParams.entries()]
+    .filter(([key, value]) => key !== "offset" || value !== "0")
     .map(([key, value]) => `${key}=${value}`)
     .sort()
     .join("&");
@@ -240,7 +241,7 @@ test("a fresh load of Done reads the open count, one page of its rows, the board
     const windows = windowsOf(firstPage, board);
     const reads = await fromItemsRoute(served, () => itemsReadCount(windows));
     const openCount = `limit=1&open=true&project=${ACME}`;
-    const donePage = `limit=25&offset=0&project=${ACME}&sort=-closed_at&status=done`;
+    const donePage = `limit=25&project=${ACME}&sort=-closed_at&status=done`;
 
     // A new page's first load of Done, its board's snapshot held 5 s.
     const freshLoad = async (tabs: readonly string[], name: string) => {
@@ -477,7 +478,7 @@ test("Done's next page, a Closed window picked in its panel and a 28-day window 
     await expect.poll(() => tabCount(page, "Done")).toBe(windowed.length);
     await expect.poll(async () => (await rowKeys(table)).sort()).toEqual(keysOf(windowed).sort());
     expect(await reads("the picked window")).toEqual([
-      `closed_before=${iso(d + 7 * DAY)}&closed_since=${iso(d)}&limit=25&offset=0&project=${ACME}&sort=-closed_at&status=done`,
+      `closed_before=${iso(d + 7 * DAY)}&closed_since=${iso(d)}&limit=25&project=${ACME}&sort=-closed_at&status=done`,
     ]);
     expect(await rowKeys(table)).toContain(corpus.atNoon);
     expect(await rowKeys(table)).not.toContain(corpus.atMidnight);

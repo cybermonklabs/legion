@@ -649,6 +649,7 @@ func TestRunJobAndGroupAndSettingsChangesAreLogged(t *testing.T) {
 // sentinel sent after the save has committed is the next notification on the channel unless the
 // save announced one first: the silence is read with no wait of the test's own.
 func TestTheSameSettingsSavedByAnotherPersonLogNoChange(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	listener := listenConn(t, ctx, pool, SettingsChannel)

@@ -25,7 +25,7 @@ const evalRecorder = `{"kind":"session","id":"ses_eval_writer"}`
 // migratedEvalStore is a store carrying every migration, with evalProject in it.
 func migratedEvalStore(t *testing.T) *Store {
 	t.Helper()
-	store := migratedEmptyStore(t)
+	store := openTestStore(t)
 	if _, err := store.Pool.Exec(context.Background(),
 		`insert into projects (key, name, default_assignee) values ($1, 'Evals', 'alice')`, evalProject); err != nil {
 		t.Fatalf("seed the project: %v", err)
@@ -604,7 +604,7 @@ func TestAnUpdateThatMovesADayRowsDayLogsBothDays(t *testing.T) {
 // and was never vacuumed. The test reads the options the table holds, not its size.
 func TestTheTablesARewriteUpdatesHoldTheOptionsThatKeepTheirSize(t *testing.T) {
 	ctx := context.Background()
-	store := migratedEmptyStore(t)
+	store := openTestStore(t)
 	want := map[string][]string{
 		"eval_days": {"fillfactor=80", "autovacuum_vacuum_insert_threshold=1000", "autovacuum_vacuum_insert_scale_factor=0", "vacuum_index_cleanup=on"},
 	}
@@ -631,7 +631,7 @@ func TestTheTablesARewriteUpdatesHoldTheOptionsThatKeepTheirSize(t *testing.T) {
 // new row's at the same place, and neither of those two is.
 func TestEveryColumnOfADayRowButItsBookkeepingIsComparedByItsUpdateTrigger(t *testing.T) {
 	ctx := context.Background()
-	store := migratedEmptyStore(t)
+	store := openTestStore(t)
 	rows, err := store.Pool.Query(ctx, `
 		select column_name::text from information_schema.columns
 		where table_schema = current_schema() and table_name = 'eval_days'
