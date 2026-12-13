@@ -63,9 +63,10 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 //
 // A credential that proves no session and names no writer can instead act as its person where
 // it holds the caller's resource scope: comments for comment writes, messages for issue-message
-// corrections, documents for a title correction. These routes have no whole-route scope because
-// an explicit session still acts without one. Without the resource scope requireActor keeps
-// the existing 400 ACTOR_KIND refusal rather than silently recording the owner as the writer.
+// corrections, documents for a title correction and a document's delete and restore. These
+// routes have no whole-route scope because an explicit session still acts without one. Without
+// the resource scope requireActor keeps the existing 400 ACTOR_KIND refusal rather than silently
+// recording the owner as the writer.
 // The ask reword resolves its person separately under asks (rewordAsk, asks.go).
 //
 // The person's act names the agent beside them, from `?session=` (actingPerson). The body
@@ -150,13 +151,15 @@ func writerNamed(actor model.Actor) string {
 }
 
 // lockOwnerOfComment reads the comment and locks its owner, answering whether that owner is
-// open.
+// open. A deleted project document is not refused here: resolving, reopening, editing, deleting
+// and delivering an existing comment write no document text, and accept/reject check the anchored
+// document's mark themselves.
 func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
 	unlockedComment, err := s.loadComment(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
-	_, open, err := ownerStatus(ctx, ownerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), lockedOwnerRead(tx))
+	_, open, err := ownerStatus(ctx, ownerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), lockedOwnerRead(tx), readsDeleted)
 	return open, err
 }
 
@@ -646,6 +649,17 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		if comment.Suggestion == nil {
 			writeError(w, r, apicode.InvalidSuggestion, "accept and reject require a suggestion")
 			return
+		}
+		// Both write the suggestion's document, so a document its delete marked refuses both,
+		// 410 ARTIFACT_DELETED, before the suggestion's own state is read: the decision is the
+		// document's to take once it is restored. The mark is read under the owner's lock
+		// lockedComment took, which the delete and the restore take too. A resolve writes no
+		// document text and stands.
+		if comment.Anchor != nil {
+			if _, err := loadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
 		if comment.Suggestion.Accepted != nil {
 			writeError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")

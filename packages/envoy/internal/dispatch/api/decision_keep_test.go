@@ -254,31 +254,31 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		http.StatusNotFound, "TARGET_NOT_FOUND")
 }
 
-// holdAgentVersionEvents makes every artifact.version event the agent of sessionActor appends wait
+// holdAgentDocumentEvents makes artifact.version and artifact.removed events of sessionActor wait
 // on the advisory key 1150019, which the test's own transaction takes: the agent's write of a
 // document of an issue holds the issue's owner lock from before its event to its commit, so it
 // stops there holding that lock.
-const holdAgentVersionEvents = `
+const holdAgentDocumentEvents = `
 	create function hold_agent_version_event() returns trigger language plpgsql as $$
 	begin
 		perform pg_advisory_xact_lock(tg_argv[0]::bigint);
 		return new;
 	end $$;
 	create trigger hold_agent_version_event before insert on events for each row
-		when (new.type = 'artifact.version' and new.actor->>'id' = '` + decidingSession + `')
+		when (new.type in ('artifact.version', 'artifact.removed') and new.actor->>'id' = '` + decidingSession + `')
 		execute function hold_agent_version_event('1150019');`
 
 // A Keep reads the decision on the pool, holding no lock, compares the posted sum with it, and only
 // then takes the issue's owner lock, which an agent's write of the decision's document takes too.
 // A write that commits while the Keep waits for that lock changes what the Keep would record, so
-// the Keep reads the decision again under it: an edit of its words is 409 DECISION_CHANGED, and a
-// version that marks it replaced is 404 TARGET_NOT_FOUND, each with no kept_by, no kept_text_sum,
-// no decision_keeps row and no decision.kept written.
+// the Keep reads the decision again under it: an edit of its words is 409 DECISION_CHANGED, a
+// version that marks it replaced is 404 TARGET_NOT_FOUND, and a deletion is 410 ARTIFACT_DELETED,
+// each with no kept_by, no kept_text_sum, no decision_keeps row and no decision.kept written.
 //
-// The agent's write stops at its artifact.version, holding the issue's owner lock, behind a
-// transaction of the test's own (holdAgentVersionEvents). The Keep, posted with the sum the
-// decision read before the write, queues behind the write, and the test's transaction then lets
-// the write go on and commit.
+// The agent's write stops at artifact.version or artifact.removed, holding the issue's owner
+// lock, behind a transaction of the test's own (holdAgentDocumentEvents). The Keep, posted with
+// the sum the decision read before the write, queues behind the write, and the test's
+// transaction then lets the write go on and commit.
 //
 // A settlement also takes the issue's owner lock, so a count across the database can mistake it
 // for the Keep. Each case drains settlements first and watches the Keep's own pinned backend
@@ -307,8 +307,8 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 		}
 		return decision
 	}
-	if _, err := database.Pool.Exec(ctx, holdAgentVersionEvents); err != nil {
-		t.Fatalf("install the trigger that holds the agent's versions: %v", err)
+	if _, err := database.Pool.Exec(ctx, holdAgentDocumentEvents); err != nil {
+		t.Fatalf("install the trigger that holds the agent's document events: %v", err)
 	}
 	keepHandler, keepPID := oneConnectionHandler(t, deps)
 
@@ -316,10 +316,12 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 	// it reads nothing of its own.
 	for _, race := range []struct {
 		what    string
+		method  string
 		request func() (string, map[string]any)
 		status  int
 		code    string
 		want    int
+		restore bool
 	}{
 		{
 			what: "an edit of its words",
@@ -329,6 +331,15 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 				}
 			},
 			status: http.StatusConflict, code: "DECISION_CHANGED", want: http.StatusOK,
+		},
+		{
+			what:   "a deletion",
+			method: http.MethodDelete,
+			request: func() (string, map[string]any) {
+				return "/api/v1/artifacts/" + choices.id, map[string]any{"actor": sessionActor()}
+			},
+			status: http.StatusGone, code: "ARTIFACT_DELETED", want: http.StatusNoContent,
+			restore: true,
 		},
 		{
 			what: "a version that marks it replaced",
@@ -356,8 +367,12 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 		if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(1150019)`); err != nil {
 			t.Fatalf("take the key %s waits on: %v", race.what, err)
 		}
+		method := race.method
+		if method == "" {
+			method = http.MethodPost
+		}
 		written := make(chan *httptest.ResponseRecorder, 1)
-		go func() { written <- sessionRequest(t, handler, http.MethodPost, path, body) }()
+		go func() { written <- sessionRequest(t, handler, method, path, body) }()
 		waitForDatabaseLocks(t, holder, 1)
 		kept := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
@@ -397,6 +412,10 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 		`, choices.id).Scan(&rows, &events); err != nil || rows != 0 || events != 0 {
 			t.Fatalf("after the Keep that waited behind %s choices.md holds %d decision_keeps rows and %d decision.kept events (%v), want none",
 				race.what, rows, events, err)
+		}
+		if race.restore {
+			restored := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+choices.id+"/restores", nil, "alice")
+			requireAgentWrite(t, "restore the document before the next race", restored, http.StatusOK)
 		}
 	}
 }

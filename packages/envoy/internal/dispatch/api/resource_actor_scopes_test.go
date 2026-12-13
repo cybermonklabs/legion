@@ -25,6 +25,8 @@ func TestEachCorrectionPersonFallbackNeedsItsResourceScope(t *testing.T) {
 			{"thread-reopen", "comments"},
 			{"message-edit", "messages"},
 			{"message-delete", "messages"},
+			{"document-delete", "documents"},
+			{"document-restore", "documents"},
 		}
 		if version == "/api/v2" {
 			rows = append(rows, struct{ operation, scope string }{"comment-body", "comments"})
@@ -37,7 +39,7 @@ func TestEachCorrectionPersonFallbackNeedsItsResourceScope(t *testing.T) {
 				probe.check(t, false)
 
 				probe.request.As = tourBearer(personalTokenHolding(t, tour.database, row.scope))
-				probeStatus(t, tour.send(t, probe.route, probe.request, ""), http.StatusOK)
+				probeStatus(t, tour.send(t, probe.route, probe.request, ""), probe.status)
 				probe.check(t, true)
 
 				for _, writer := range []string{"named session", "proved session"} {
@@ -49,7 +51,7 @@ func TestEachCorrectionPersonFallbackNeedsItsResourceScope(t *testing.T) {
 						} else {
 							probe.request.As = tourCaller{Token: provedToken, Broker: caller}
 						}
-						probeStatus(t, tour.send(t, probe.route, probe.request, ""), http.StatusOK)
+						probeStatus(t, tour.send(t, probe.route, probe.request, ""), probe.status)
 						probe.check(t, true)
 					})
 				}
@@ -65,6 +67,7 @@ func resourceActorComplement(scope string) []string {
 type resourceCorrectionProbe struct {
 	route   apiRoute
 	request tourRequest
+	status  int
 	check   func(*testing.T, bool)
 }
 
@@ -72,7 +75,7 @@ func resourceCorrectionFixture(t *testing.T, tour *routeTour, version, operation
 	t.Helper()
 	issue := tour.issue(t)
 	body := map[string]any{}
-	probe := resourceCorrectionProbe{request: tourRequest{Body: body, Path: map[string]string{}}}
+	probe := resourceCorrectionProbe{request: tourRequest{Body: body, Path: map[string]string{}}, status: http.StatusOK}
 	method, pattern := http.MethodPatch, ""
 	switch operation {
 	case "rename":
@@ -86,6 +89,22 @@ func resourceCorrectionFixture(t *testing.T, tour *routeTour, version, operation
 			}
 			if stored := readDocument(t, tour.handler, document.ID); stored.Name != want || stored.Slug != document.Slug {
 				t.Fatalf("document = %+v, want title %q under the original slug", stored, want)
+			}
+		}
+	case "document-delete", "document-restore":
+		document := tour.issueDocument(t, issue.Key, "Kept.md", "# Notes\n\nA real document.\n")
+		probe.request.Path["id"] = document.ID
+		restoring := operation == "document-restore"
+		method, pattern, probe.status = http.MethodDelete, "/artifacts/{id}", http.StatusNoContent
+		if restoring {
+			removedDocument(t, tour.handler, document.ID)
+			method, pattern, probe.status = http.MethodPost, "/artifacts/{id}/restores", http.StatusOK
+		}
+		probe.check = func(t *testing.T, changed bool) {
+			t.Helper()
+			deletedAt, _ := deletedMark(t, tour.database, document.ID)
+			if wantDeleted := changed != restoring; (deletedAt != nil) != wantDeleted {
+				t.Fatalf("document %s after %s changed=%v has deleted_at %v, want deleted=%v", document.ID, operation, changed, deletedAt, wantDeleted)
 			}
 		}
 	case "comment-accept", "comment-reject", "thread-reopen":

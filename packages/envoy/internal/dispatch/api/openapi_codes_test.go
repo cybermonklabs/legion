@@ -63,7 +63,8 @@ func TestEachRouteThatActsAsAPersonKeepsItsErrorCodes(t *testing.T) {
 			// codes. Resolve them above even though their codes are no longer preserved.
 			// Subscription deletion keeps its separate check for another session's removal.
 			switch name {
-			case "PATCH /api/v2/artifacts/{id}",
+			case "DELETE /api/v2/artifacts/{id}",
+				"PATCH /api/v2/artifacts/{id}",
 				"PUT /api/v2/comments/{id}/state",
 				"GET /api/v2/users",
 				"GET /api/v2/known-sessions",
