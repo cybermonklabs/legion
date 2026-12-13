@@ -754,4 +754,27 @@ func TestAnUnknownAnswerToATailCheckSentBeforeTheRegistrationIsAskedAgain(t *tes
 		}
 		one[nativeclient.SendRegistration](t, effects)
 	})
+
+	// At the session's end no check goes again, so such an answer is taken as it stands: the
+	// context is no longer registered, and nothing but retirements goes out.
+	t.Run("at the session's end the answer is taken as it stands", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, nil)
+		effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+		reg := one[nativeclient.SendRegistration](t, effects).Request
+		early := one[nativeclient.SendTail](t, effects).Request.RequestID
+		effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+			RequestID: reg.RequestID,
+			Result:    &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, 9, 3, r.now), MailboxStreamID: streamA},
+		}})
+		r.written(one[nativeclient.WritePosition](t, effects).Write)
+		one[nativeclient.SendRetirement](t, r.step(nativeclient.EndSession{Now: r.now}))
+		effects = r.gone(r.ctx, early, listenerwire.CatchupRefusalUnknown)
+		none[nativeclient.SendTail](t, effects)
+		none[nativeclient.SendRegistration](t, effects)
+		none[nativeclient.ReportGap](t, effects)
+		if v := r.view(); v.Registered {
+			t.Fatalf("view %+v, want the context unregistered by the unknown answer taken at the end", v)
+		}
+	})
 }

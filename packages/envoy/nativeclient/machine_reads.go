@@ -87,11 +87,12 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 // tailRefused takes a tail request's refusal: a context retired or unknown registers again, and a
 // busy service is asked again after its interval. A request sent before the registration in force
 // was admitted, as the check that goes with a registration is, can read the context's subject
-// before that registration's record lands and be answered after it: its retired or unknown answer
-// decides nothing of the registration in force, so the check goes again.
+// before that registration's record lands and be answered after it: in a running session its
+// retired or unknown answer decides nothing of the registration in force, so the check goes again.
+// At the session's end no check goes again, so the answer is taken as it stands.
 func (m *Machine) tailRefused(c *contextState, now time.Time, t *tailRequest, ref *listenerwire.CatchupRefusal) {
 	switch {
-	case ref != nil && gone(ref.Code) && c.registered && t.admissions != c.admissions:
+	case ref != nil && gone(ref.Code) && c.registered && t.admissions != c.admissions && !m.ending:
 		m.sendTail(c, now, t.purpose)
 	case ref != nil && gone(ref.Code):
 		m.contextGone(c, now, ref)
