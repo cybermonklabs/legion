@@ -108,7 +108,7 @@ func TestEveryReaderOfTheSettlementDecodesTheFieldsItReads(t *testing.T) {
 			if view.Generation != in.Generation || view.Snapshot != in.Snapshot || !reflect.DeepEqual(windowRunIDs(view.CheckRuns), windowRunIDs(in.CheckRuns)) {
 				t.Fatalf("step %d (%s): the view %+v did not take the settlement %+v as newer", i, step.SettledBy, view, in)
 			}
-			failed, _, _ := windowCheckResults(view)
+			failed, _, _, _ := windowCheckResults(view)
 			if !slices.Equal(view.Failed.Checks, in.Failed.Checks) || !slices.Equal(failed, in.FailedChecks()) {
 				t.Fatalf("step %d (%s): the view fails %v (failed %v), the settlement %v", i, step.SettledBy, view.Failed.Checks, failed, in.FailedChecks())
 			}
