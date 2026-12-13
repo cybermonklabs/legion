@@ -468,13 +468,21 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	// The read of an issue's event log after a cursor, which every boot makes (servedBootCall), is
-	// answered from the log the test fed (feed, logAfter) or seeded (logEvents, serveLog), before
-	// servedBootCall answers it as an empty log.
+	// answered from the log the test fed (feed, logAfter), retained (retainIssueUpdate,
+	// serveEvents) or seeded (logEvents, serveLog), before servedBootCall answers it as an empty log.
 	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
 		req.URL.Query().Has("after") {
 		if b.feeds(key) {
 			w.Header().Set("Content-Type", "application/json")
 			b.logAfter(key, req, w)
+			return
+		}
+		b.mu.Lock()
+		retained := len(b.retained[key]) > 0
+		b.mu.Unlock()
+		if retained {
+			w.Header().Set("Content-Type", "application/json")
+			b.serveEvents(key, req, w)
 			return
 		}
 		b.serveLog(key, req, w)
