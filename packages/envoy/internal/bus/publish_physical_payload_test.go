@@ -13,6 +13,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,7 +34,10 @@ import (
 func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1))...)
+	client, err := ConnectOwningStream([]string{uri}, answered(t,
+		WithReplicas(1),
+		WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+	)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
