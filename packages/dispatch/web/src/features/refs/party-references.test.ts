@@ -421,9 +421,9 @@ test("a link holds no link, a picture's caption holds none either, and one text 
   expect(inlineLinks(body)).toBe(inlineLinks(body));
 });
 
-// A backslash escapes ASCII punctuation only, as CommonMark and goldmark - under the display tree
-// the page draws - read it: before a space or a line break it is a backslash, and the space or
-// the line break does what it does anywhere, while before a bracket or a parenthesis it takes it.
+// A backslash escapes ASCII punctuation only in the engine's link reading. A space or line
+// break still ends an address or paragraph where it normally would; brackets and parentheses
+// after a backslash are literal characters.
 test("a backslash escapes punctuation only, so a space or a line break after one still ends what it ends", () => {
   const addresses = (body: string) =>
     inlineLinks(body).map((link) => body.slice(link.addressStart, link.addressEnd));

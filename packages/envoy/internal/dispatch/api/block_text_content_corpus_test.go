@@ -46,15 +46,13 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 		// line endings, so the server reads each as one typed block, as that parser does.
 		{"tabs, containers and nested blocks", tabAndContainerTexts,
 			corpusCounts{texts: 66, cut: 58, empty: 0, exact: 50, byRuns: 8, spanEnds: 0, setAside: 0}},
-		// The server reads these texts as the browser editor's parser reads them, so a text goldmark
-		// refused for reading it otherwise - indented code right after a list or a quote, an empty
-		// item and a blank line inside another item - reads as one typed block and is cut; and a
-		// tab after text that parser opens no container at is kept, so a code span crossing it reads
-		// as the item's with no allowance for its ends. A line of a code span that starts with spaces
-		// and tabs keeps them as the item's span holds them (containerFacts.writeCodeLead), so its
-		// span reads as the item's, a tab in it compared run by run, where the cut keeps the line's
-		// blocks; the four left at their ends keep their spaces where a tab's rest counts as a
-		// character to the item's span.
+		// Indented code after a list or quote, empty items and blank lines inside items still
+		// leave each generated text as one typed block. A tab after text that opens no container
+		// is kept, so a code span crossing it needs no allowance for its ends.
+		// A code span's leading spaces and tabs are kept (containerFacts.writeCodeLead), so it
+		// reads as the item's span, a tab compared run by run, where the cut keeps the line's
+		// blocks. Four spans still differ at their ends, where a tab's rest counts as a character
+		// to the item's span.
 		{"random openers, markers and blank lines", randomItemTexts(7000),
 			corpusCounts{texts: 7000, cut: 7000, empty: 636, exact: 4000, byRuns: 2304, spanEnds: 4, setAside: 56}},
 	} {

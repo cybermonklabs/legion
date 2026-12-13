@@ -18,14 +18,11 @@ import type { MdastNode } from "./typed-block-drawing.js";
  * `htmlFlowStrict` from `./html-flow` under `<`, with micromark's own `htmlFlow` disabled by name,
  * since a construct whose name micromark finds in `disable.null` is skipped.
  *
- * micromark opens a block of one complete tag (an HTML block of kind 7) on a paragraph's
- * continuation line when that line is lazy. CommonMark forbids a type-7 block from interrupting a
- * paragraph at all, and goldmark, the server's reader, obeys that: the server reads `> a` then
- * `<b>` as one quoted paragraph holding `a ` and the inline HTML. Here the block exited the
- * containers behind the lazy line, and milkdown, which has no node for a block of HTML there,
- * dropped the block with its container and the container's text, so a reader saw neither the quote
- * nor the word `a`. The copy's one changed line is what makes the two readers agree; every other
- * kind of HTML block, and a kind-7 block that opens a paragraph of its own, reads as before.
+ * CommonMark forbids a complete tag (an HTML block of kind 7) from interrupting a paragraph,
+ * including on a lazy continuation line: `> a` then `<b>` must remain one quoted paragraph
+ * holding `a ` and inline HTML. Opening a block there instead would end the quote and separate
+ * its text from the tag. The copy's interruption check keeps that line inline without changing
+ * other HTML block kinds or a kind-7 block that starts outside a paragraph.
  */
 export const strictHtmlFlowSyntax: Extension = {
   flow: { [codes.lessThan]: htmlFlowStrict },

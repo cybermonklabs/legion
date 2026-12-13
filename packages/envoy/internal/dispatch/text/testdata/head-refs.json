@@ -539,7 +539,7 @@
     "limit": 16,
     "ellipsis": "…",
     "head": "see [CORE-1](a\\…",
-    "note": "A backslash escapes ASCII punctuation only (CommonMark, goldmark): before a space it is a backslash, the space ends the address a\\, and b is no title, so [CORE-1] is no link and the key is bare, ending before the cut. A copy that let the backslash take the space would read one link and move the cut back to its [."
+    "note": "A backslash escapes ASCII punctuation only (CommonMark): before a space it is a backslash, the space ends the address a\\, and b is no title, so [CORE-1] is no link and the key is bare, ending before the cut. A copy that let the backslash take the space would read one link and move the cut back to its [."
   },
   {
     "name": "a backslash before a space in a link's words leaves the link as it is",

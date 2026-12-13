@@ -74,10 +74,9 @@ func countedBinary(t *testing.T) string {
 	return binary
 }
 
-// countedPackages are the packages whose statements the work table counts: this one and every
-// package outside the standard library that it imports, directly or through another (go list
-// -deps): ste, the reader (pmdoc), goldmark with its extensions, the server's reference grammar
-// (text), golang.org/x/text and the rest.
+// countedPackages includes this package and every non-standard-library Go dependency (go list
+// -deps), so a judgment cannot move work into another Go package without counting it.
+// The coverage counters do not measure the JavaScript engine's work inside V8.
 func countedPackages(t *testing.T) []string {
 	t.Helper()
 	listed := countedCommand(t, "go list of the packages this one imports", nil, "go", "list", "-deps",

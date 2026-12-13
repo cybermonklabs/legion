@@ -68,10 +68,9 @@ func blockOutline(node *Node) string {
 	return node.Type + "(" + strings.Join(parts, ",") + ")"
 }
 
-// The server reads these shapes as the browser editor draws them: a lazy line after a quoted table
-// ends the quote, a list item after a table is a list, and indented code after
-// a list or quote ends at each line that list or quote holds open.
-func TestParseReadsWhatOnlyGoldmarkRefused(t *testing.T) {
+// A table ends before a lazy line outside its quote or a following list item. Indented code
+// after a list or quote is read as a separate code block on each line.
+func TestParseKeepsBlocksAfterTablesListsAndQuotes(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, want string }{
 		{
