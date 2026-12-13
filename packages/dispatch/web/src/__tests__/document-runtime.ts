@@ -8,6 +8,7 @@ import type {
   ReferenceInsertion,
   RetryPlace,
 } from "@legion/proof-editor";
+import { createDisplaySchema } from "@legion/proof-editor/display";
 import { Awareness, Y } from "@legion/proof-editor/testing";
 import type {
   ConnectionCallbacks,
@@ -157,6 +158,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     return connection;
   };
   const createEditor: CreateEditor = async (root, options) => {
+    const schema = await createDisplaySchema({ blockSchema: options.blockSchema });
     // The real editor's root is hidden from creation until its first batch that holds a block,
     // or until the host calls `reveal` (`@legion/proof-editor`'s `constructProofEditor` and
     // `reveal`), so the fake's is too: a host that never revealed its editor would otherwise be
@@ -296,6 +298,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         },
         state: {
           doc: { descendants() {} },
+          schema,
           selection: {
             get empty() {
               return editor.selectionEmpty;

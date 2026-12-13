@@ -1,9 +1,8 @@
 import {
   type AnchoredBlock,
-  type AnchoredBlockHost,
-  AnchoredBlockView,
   type AskStateOf,
   askBlockEditingPlugin,
+  createAnchoredBlockViews,
   DOMSerializer,
   type EditorView,
   type NodeView,
@@ -280,12 +279,9 @@ export function installTypedBlocks(
         publishRequirements
       );
   }
+  const plugins = [...(view.props.plugins ?? []), askBlockEditingPlugin];
   if (anchoredBlock !== undefined) {
-    const anchored = new Map<number, AnchoredBlockHost>();
-    // One block of the document carries the slot, so the newest published host is the only live
-    // one; a redraw that mounts the next view before destroying the last leaves it last either
-    // way.
-    const publishAnchored = () => anchoredBlock.onHostChange([...anchored.values()].at(-1));
+    const anchored = createAnchoredBlockViews(view, anchoredBlock);
     for (const type of Object.values(view.state.schema.nodes)) {
       if (!type.isBlock || type.name === "doc" || type.spec.toDOM === undefined) {
         continue;
@@ -293,20 +289,11 @@ export function installTypedBlocks(
       if (type.name in nodeViews) {
         continue;
       }
-      nodeViews[type.name] = (node: ProseMirrorNode) =>
-        new AnchoredBlockView(
-          node,
-          view.dom.ownerDocument,
-          anchoredBlock.blockId,
-          anchored,
-          publishAnchored
-        );
+      nodeViews[type.name] = anchored.nodeView;
     }
+    plugins.push(anchored.plugin);
   }
-  view.setProps({
-    nodeViews,
-    plugins: [...(view.props.plugins ?? []), askBlockEditingPlugin],
-  });
+  view.setProps({ nodeViews, plugins });
   // A transaction filter is a state plugin's, so the refusal joins the state's plugins.
   if (askStateOf !== undefined) {
     view.updateState(

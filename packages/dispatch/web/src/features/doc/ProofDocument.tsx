@@ -233,8 +233,7 @@ export interface ProofDocumentProps {
    *  pane does with the comment thread it selected (`surface="pane"`). The thread reaches the
    *  block through a node view's slot, never injected DOM (`installTypedBlocks`), so it is drawn
    *  only once the editor has drawn that block; a `blockId` the document does not hold draws
-   *  nothing, which is what the pane falls back from. Changing the block reopens the editor, so a
-   *  host that follows a selection settles it first, as the pane does. */
+   *  nothing, which is what the pane falls back from. Moving between blocks keeps the editor. */
   anchoredThread?: {
     readonly blockId: string;
     readonly children: ReactNode;
@@ -407,6 +406,11 @@ export function ProofDocument({
   const [requirementHosts, setRequirementHosts] = useState<readonly RequirementBlockHost[]>([]);
   const hasRequirementSlots = requirementCoverage !== undefined;
   const anchoredBlockId = anchoredThread?.blockId;
+  const anchoredBlockIdRef = useRef(anchoredBlockId);
+  anchoredBlockIdRef.current = anchoredBlockId;
+  const moveAnchoredBlockRef = useRef<((blockId: string | undefined) => void) | undefined>(
+    undefined
+  );
   const activeMarkId = anchoredThread?.markId ?? undefined;
   const activeMarkIdRef = useRef(activeMarkId);
   activeMarkIdRef.current = activeMarkId;
@@ -924,6 +928,7 @@ export function ProofDocument({
       if (connectionRef.current === document) {
         connectionRef.current = undefined;
       }
+      moveAnchoredBlockRef.current = undefined;
       // Clear the drawn mark alongside destroying the editor so a sibling or parent effect
       // reading the DOM before React commits `setEditorHandle(undefined)` does not read a
       // torn-down document as completely drawn.
@@ -1212,10 +1217,19 @@ export function ProofDocument({
                 // The block the pane's thread hangs under: the node view it names publishes the
                 // host slot this page portals the thread into. A document's own page anchors no
                 // thread and passes none.
-                anchoredBlock:
-                  anchoredBlockId === undefined
-                    ? undefined
-                    : { blockId: anchoredBlockId, onHostChange: setAnchoredHost },
+                anchoredBlock: page
+                  ? undefined
+                  : {
+                      blockId: anchoredBlockIdRef.current,
+                      onHostChange: setAnchoredHost,
+                      onReady: (move) => {
+                        if (!mounted || document !== connection) {
+                          return;
+                        }
+                        moveAnchoredBlockRef.current = move;
+                        move(anchoredBlockIdRef.current);
+                      },
+                    },
                 // The requirement blocks' slots, which the Spec panel's live spec draws the
                 // coverage marks in. Every other document passes none.
                 requirementSlots: hasRequirementSlots
@@ -1285,7 +1299,6 @@ export function ProofDocument({
       teardown();
     };
   }, [
-    anchoredBlockId,
     artifact.id,
     createEditor,
     define,
@@ -1333,6 +1346,10 @@ export function ProofDocument({
   useEffect(() => {
     editorRef.current?.setActiveMarks(activeMarkId === undefined ? [] : [activeMarkId]);
   }, [activeMarkId]);
+
+  useEffect(() => {
+    moveAnchoredBlockRef.current?.(anchoredBlockId);
+  }, [anchoredBlockId]);
 
   useEffect(() => {
     if (editorHandle === undefined || !page) return;

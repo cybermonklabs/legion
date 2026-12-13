@@ -10,7 +10,14 @@
 
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
-import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
+import {
+  Decoration,
+  DecorationSet,
+  type EditorView,
+  type NodeView,
+  type NodeViewConstructor,
+  type ViewMutationRecord,
+} from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
@@ -24,17 +31,18 @@ let nextHostKey = 0;
  */
 export interface AnchoredBlockHost {
   readonly blockId: string;
-  /** Stable per mounted view in the editor, for React keys. */
+  /** Stable across block moves, so React keeps the thread mounted. */
   readonly key: number;
   readonly slot: HTMLElement;
 }
 
 /** Which block hosts a thread, and who to tell when its slot comes and goes. */
 export interface AnchoredBlock {
-  readonly blockId: string;
-  /** The live slot, or `undefined` once no view holds one: the block left the document, or the
-   *  editor was torn down. */
+  readonly blockId: string | undefined;
+  /** The live slot, or `undefined` when its block is absent, cleared or torn down. */
   readonly onHostChange: (host: AnchoredBlockHost | undefined) => void;
+  /** Receives the live editor's mover, including while its document is still being built. */
+  readonly onReady?: (setBlockId: (blockId: string | undefined) => void) => void;
 }
 
 /** Draws a node exactly as ProseMirror's own default view would: its schema's `toDOM`, which for
@@ -126,6 +134,88 @@ export function portalSlot(document: Document, dataKey: string, value: string): 
   return slot;
 }
 
+interface AnchoredBlockTarget {
+  blockId: string | undefined;
+  readonly slot: HTMLElement;
+  readonly registry: Map<number, { blockId: string; frame: HTMLElement }>;
+  publish(): void;
+}
+
+/** Keeps the portal's element and key while only the old and new block's wrappers are redrawn.
+ * Plain blocks without a slot must keep their schema's DOM, including list and table children. */
+export function createAnchoredBlockViews(
+  view: EditorView,
+  anchoredBlock: AnchoredBlock
+): { nodeView: NodeViewConstructor; plugin: Plugin } {
+  const key = nextHostKey++;
+  const slot = portalSlot(view.dom.ownerDocument, "dispatchThreadSlot", "");
+  let host: AnchoredBlockHost | undefined;
+  const target: AnchoredBlockTarget = {
+    blockId: anchoredBlock.blockId,
+    slot,
+    registry: new Map(),
+    publish() {
+      let next: { blockId: string; frame: HTMLElement } | undefined;
+      for (const candidate of target.registry.values()) {
+        if (candidate.blockId === target.blockId) {
+          next = candidate;
+        }
+      }
+      if (next === undefined) {
+        slot.remove();
+        if (host !== undefined) {
+          host = undefined;
+          anchoredBlock.onHostChange(undefined);
+        }
+        return;
+      }
+      next.frame.append(slot);
+      slot.dataset.dispatchThreadSlot = next.blockId;
+      if (host?.blockId !== next.blockId) {
+        host = { blockId: next.blockId, key, slot };
+        anchoredBlock.onHostChange(host);
+      }
+    },
+  };
+  let drawnDocument: ProseMirrorNode | undefined;
+  let drawnBlock: string | undefined;
+  let decorations = DecorationSet.empty;
+  const plugin = new Plugin({
+    props: {
+      decorations(state) {
+        if (state.doc === drawnDocument && target.blockId === drawnBlock) {
+          return decorations;
+        }
+        drawnDocument = state.doc;
+        drawnBlock = target.blockId;
+        const nodes: Decoration[] = [];
+        if (target.blockId !== undefined) {
+          state.doc.descendants((node, pos) => {
+            if (node.isBlock && node.attrs[BLOCK_ID_ATTR] === target.blockId) {
+              nodes.push(Decoration.node(pos, pos + node.nodeSize, {}));
+            }
+          });
+        }
+        decorations = DecorationSet.create(state.doc, nodes);
+        return decorations;
+      },
+    },
+  });
+  anchoredBlock.onReady?.((blockId) => {
+    if (view.isDestroyed || target.blockId === blockId) {
+      return;
+    }
+    target.blockId = blockId;
+    // A decoration change updates only the blocks that gain or lose the slot, not the editor.
+    view.setProps({});
+    target.publish();
+  });
+  return {
+    nodeView: (node) => new AnchoredBlockView(node, view.dom.ownerDocument, target),
+    plugin,
+  };
+}
+
 /**
  * The node view of a plain block - a paragraph, a heading, a quote - which has none today. It
  * draws the block by its own schema spec and, for the one block a thread is anchored to, wraps
@@ -145,34 +235,39 @@ export class AnchoredBlockView extends SlottedBlockView {
   constructor(
     node: ProseMirrorNode,
     document: Document,
-    blockId: string,
-    private readonly registry: Map<number, AnchoredBlockHost>,
-    private readonly publish: () => void
+    private readonly target: AnchoredBlockTarget
   ) {
     super(node);
     const drawn = renderBlockSpec(node, document);
     this.contentDOM = drawn.contentDOM;
-    if (node.attrs[BLOCK_ID_ATTR] !== blockId) {
+    const blockId = node.attrs[BLOCK_ID_ATTR];
+    if (blockId !== target.blockId || typeof blockId !== "string") {
       this.dom = drawn.dom;
       this.slots = [];
       return;
     }
-    const slot = portalSlot(document, "dispatchThreadSlot", blockId);
     const frame = document.createElement("div");
     frame.dataset.dispatchThreadAnchor = blockId;
-    frame.append(drawn.dom, slot);
+    frame.append(drawn.dom);
     this.dom = frame;
-    this.slots = [slot];
-    this.registry.set(this.key, { blockId, key: this.key, slot });
-    this.publish();
+    this.slots = [target.slot];
+    target.registry.set(this.key, { blockId, frame });
+    target.publish();
+  }
+
+  override update(node: ProseMirrorNode): boolean {
+    if (this.slots.length > 0 !== (node.attrs[BLOCK_ID_ATTR] === this.target.blockId)) {
+      return false;
+    }
+    return super.update(node);
   }
 
   destroy(): void {
     if (this.slots.length === 0) {
       return;
     }
-    this.registry.delete(this.key);
-    this.publish();
+    this.target.registry.delete(this.key);
+    this.target.publish();
   }
 }
 

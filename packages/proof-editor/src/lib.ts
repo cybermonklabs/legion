@@ -292,6 +292,7 @@ export {
   AnchoredBlockView,
   type AskStateOf,
   askBlockEditingPlugin,
+  createAnchoredBlockViews,
   editingAskBlockPos,
   portalSlot,
   readingsInOpenAsks,

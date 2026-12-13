@@ -1,13 +1,30 @@
-import { beforeAll, expect, test } from "bun:test";
-import { type AnchoredBlockHost, AnchoredBlockView } from "@legion/proof-editor";
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { type AnchoredBlockHost, createAnchoredBlockViews } from "@legion/proof-editor";
 import {
   type EditorView,
   type NodeView,
   type ProseMirrorNode,
   Schema,
+  Y,
 } from "@legion/proof-editor/testing";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, waitFor, within } from "@testing-library/react";
+import { createElement } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { answerRequests } from "../../__tests__/network";
+import {
+  artifact,
+  createQueryClient,
+  documentSurfaceHandlers,
+} from "../../__tests__/proof-document";
+import { api } from "../../api/client";
+import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installTypedBlocks } from "./ask-block";
+import { createEditor, type EditorHandle } from "./editor";
+import { ProofDocument, type ProofDocumentProps } from "./ProofDocument";
+import { DocumentRuntime } from "./runtime";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -132,14 +149,20 @@ test("attributes on a wrapper strictly between an anchored block's root and cont
       text: { group: "inline" },
     },
   });
-  const view = new AnchoredBlockView(
+  const dom = document.createElement("div");
+  const dummyView = { dom, isDestroyed: false, setProps() {} } as unknown as EditorView;
+  const { nodeView } = createAnchoredBlockViews(dummyView, {
+    blockId: "b-2",
+    onHostChange: () => {},
+  });
+  const view = nodeView(
     nestedSchema.node("paragraph", { blockId: "b-2" }, [nestedSchema.text("Words.")]),
-    document,
-    "b-2",
-    new Map<number, AnchoredBlockHost>(),
-    () => {}
+    dummyView,
+    () => undefined,
+    [],
+    null as never
   );
-  const wrapper = view.dom.firstElementChild;
+  const wrapper = (view.dom as HTMLElement).firstElementChild;
   const content = view.contentDOM;
   if (wrapper === null || content === undefined) {
     throw new Error("the anchored view has no wrapper or content hole");
@@ -148,6 +171,105 @@ test("attributes on a wrapper strictly between an anchored block's root and cont
   expect(wrapper).not.toBe(content);
   expect(view.dom.contains(wrapper)).toBe(true);
   expect(wrapper.contains(content)).toBe(true);
-  expect(view.ignoreMutation({ target: wrapper, type: "attributes" } as never)).toBe(false);
-  view.destroy();
+  expect(view.ignoreMutation?.({ target: wrapper, type: "attributes" } as never)).toBe(false);
+  view.destroy?.();
 });
+
+for (const next of ["b-2", undefined] as const) {
+  test(`ProofDocument keeps its live editor when the anchored block changes to ${next ?? "no block"}`, async () => {
+    answerRequests(...documentSurfaceHandlers());
+    const readText = spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "First block\n\nSecond block",
+      token: "sha256:anchored",
+      unsettled: true,
+      version: null,
+    });
+    const fake = fakeDocumentRuntime();
+    const editors: EditorHandle[] = [];
+    const runtime = {
+      ...fake.runtime,
+      createEditor: async (...args: Parameters<typeof createEditor>) => {
+        const editor = await createEditor(...args);
+        editors.push(editor);
+        return editor;
+      },
+    };
+    const client = createQueryClient();
+    const thread = createElement("textarea", {
+      "aria-label": "Reply",
+      defaultValue: "Unsent reply",
+    });
+    const draw = (blockId: string | undefined) =>
+      createElement(
+        MemoryRouter,
+        null,
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(
+            DocumentRuntime.Provider,
+            { value: runtime },
+            createElement(
+              MarginProvider,
+              null,
+              createElement(ProofDocument, {
+                anchoredThread:
+                  blockId === undefined ? undefined : { blockId, children: thread, markId: null },
+                artifact,
+                highlight: undefined,
+                isClosed: false,
+                onVersionChange: () => {},
+                owner: { key: "CORE-1", kind: "issue" },
+                showDiff: false,
+                surface: "pane",
+                user: { event_head: "0", kind: "user", login: "alice" },
+              } satisfies ProofDocumentProps)
+            )
+          )
+        )
+      );
+    const page = render(draw("b-1"));
+    try {
+      await waitFor(() => expect(fake.connections).toHaveLength(1));
+      await act(async () => {
+        const fragment = fake.connections[0]?.doc.getXmlFragment("prosemirror");
+        if (fragment === undefined) throw new Error("no document connection");
+        for (const [index, words] of ["First block", "Second block"].entries()) {
+          const block = new Y.XmlElement("paragraph");
+          block.setAttribute("blockId", `b-${index + 1}`);
+          block.insert(0, [new Y.XmlText(words)]);
+          fragment.insert(index, [block]);
+        }
+        fake.sync();
+      });
+      const reply = await within(page.container).findByRole("textbox", { name: "Reply" });
+      await waitFor(() => expect(editors).toHaveLength(1));
+      const editor = editors[0];
+      if (editor === undefined) throw new Error("no editor");
+      const view = editor.view;
+      const slot = reply.parentElement;
+      expect(slot?.previousElementSibling?.getAttribute("data-block-id")).toBe("b-1");
+
+      page.rerender(draw(next));
+
+      expect(view.isDestroyed).toBe(false);
+      expect(fake.connections).toHaveLength(1);
+      expect(fake.connections[0]?.destroyed).toBe(false);
+      expect(editors).toHaveLength(1);
+      expect(editor.view).toBe(view);
+      if (next === undefined) {
+        expect(page.container.querySelector("[data-dispatch-thread-slot]")).toBeNull();
+        expect(within(page.container).queryByRole("textbox", { name: "Reply" })).toBeNull();
+      } else {
+        expect(within(page.container).getByRole("textbox", { name: "Reply" })).toBe(reply);
+        expect(reply.parentElement).toBe(slot);
+        expect(slot?.previousElementSibling?.getAttribute("data-block-id")).toBe("b-2");
+        expect((reply as HTMLTextAreaElement).value).toBe("Unsent reply");
+      }
+    } finally {
+      await act(async () => page.unmount());
+      client.clear();
+      readText.mockRestore();
+    }
+  });
+}
