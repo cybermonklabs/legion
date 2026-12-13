@@ -15,12 +15,57 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
+
+func TestSeedDocumentCopiesPreservesBlockLinksThroughFormsReconciliation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	documents := deps.Docs.(*docs.Service)
+	createReferenceAPIProject(t, handler, "CORE")
+	createReferenceAPIProject(t, handler, "OPS")
+	issue := createReferenceAPIIssue(t, handler, "CORE")
+	linking := seedIssueLinkedInto(t, handler, database, issue, "OPS",
+		linkedIntoLayout{ownDocuments: 2, ownBlocks: 1, linkingDocuments: 2, linkingBlocks: 1},
+		linkedIntoNames{own: "target-", linking: "Linking document "}, uuid.NewString)
+	assertBlockLinks := func(when string) {
+		t.Helper()
+		for _, document := range linking {
+			target := document.targets[0]
+			var blocks, links int
+			if err := database.Pool.QueryRow(ctx, `
+				select (select count(*) from document_blocks where node_id = $1),
+				       (select count(*) from block_refs
+				        where artifact_id = $2 and to_kind = 'block' and to_id = $1 and kind = 'mentions')
+			`, target, document.id).Scan(&blocks, &links); err != nil {
+				t.Fatalf("%s: read the block and its incoming link: %v", when, err)
+			}
+			if blocks != 1 || links != 1 {
+				t.Errorf("%s: target %s holds %d blocks and document %s holds %d block links into it; want one of each",
+					when, target, blocks, document.refKey, links)
+			}
+		}
+	}
+	assertBlockLinks("before forms reconciliation")
+
+	for _, queue := range []refs.OwedQueue{
+		refs.RefsFormsOwed, refs.RefsDecisionsFormsOwed, refs.RefsStoreFormsOwed,
+		refs.RefsResultFormsOwed, refs.RefsDecisionsFormsSeedOwed,
+	} {
+		tick, err := documents.ReconcileRefsForms(ctx, queue, refs.Owed{}, zeroFormsMemo(documents.ReconcileRefsForms))
+		if err != nil || tick.OwedTexts != 0 {
+			t.Fatalf("reconcile %s: %+v, %v; want the small fixture fully reconciled", queue.Table(), tick, err)
+		}
+	}
+
+	assertBlockLinks("after forms reconciliation")
+}
 
 // The blocks each of the issue's own documents holds and the blocks each linking document holds in
 // an issue seedLinkedIntoIssue seeds; each block of a linking document mentions one of the issue's.
