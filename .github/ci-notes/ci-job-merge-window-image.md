@@ -5,7 +5,7 @@ Each `# why:` line of that file names the section below that its step rests on.
 
 ## The intake receiver's image
 
-The `intake_receiver_image` target builds `packages/envoy/docker/intake-receiver.Dockerfile`, the Dockerfile `release-envoy-listener.yaml` publishes the receiver from, on a native runner of each architecture, so no build runs under emulation.
+The `intake_receiver_image` target builds `packages/envoy/docker/intake-receiver.Dockerfile`, the Dockerfile that `release-envoy-listener.yaml` publishes the receiver from, on a native runner of each architecture, so no build runs under emulation.
 Its data declare each Dockerfile input and the command's non-test `go_srcs`, so a change to a test file of those packages reaches no image build.
 It also builds `//packages/envoy/cmd/listener:listener` through Bazel's cache, for the control below; the listener is never executed.
 

@@ -49,7 +49,8 @@ func startGrantedServer(t *testing.T, users ...[]grantedUser) (*testnats.Server,
 }
 
 // The exact read of a page of the notification stream's consumer names is in Listener's and
-// Dispatch's grants, the services whose starts own the stream and migrate it, and so in
+// Dispatch's grants, the grants of the starts that own the stream and migrate it (the listener's,
+// and an older Dispatch build's, which Dispatch's grant keeps for a rolling release), and so in
 // ListenerHost and WebhookListener, which are built on Listener, and in no other set: Host, which a
 // host's sessions share, a session's set and Edge, which takes it out of Listener's. On one server
 // enforcing each grant as this package builds it, a user holding Listener, ListenerHost,
@@ -127,12 +128,13 @@ func requestUnrefused(t *testing.T, ctx context.Context, conn *natsgo.Conn, errs
 }
 
 // Under the Dispatch grant, which reads the stream's consumer names and still reads no consumer but
-// its own durables and its listener's, the start of Dispatch's server against a stream an older
-// listener made, whose one subject still takes the role lanes, lists the stream's consumers and
-// returns the refusal of the info of another service's consumer it listed to its caller, naming
-// that consumer, rather than reading a list it may not take as one with no consumer (spec v54,
-// plan v97). The server refused that read alone, the read of the names among the ones it allowed,
-// and the start rewrote no filter and moved no lane.
+// its own durables and its listener's, the start an older Dispatch build made, owning the stream
+// (bus.ConnectOwningStream), against a stream an older listener made, whose one subject still takes
+// the role lanes, lists the stream's consumers and returns the refusal of the info of another
+// service's consumer it listed to its caller, naming that consumer, rather than reading a list it
+// may not take as one with no consumer. The server refused that read alone, the read of the names
+// among the ones it allowed, and the start rewrote no filter and moved no lane. Today's Dispatch
+// owns no stream; the grant keeps the read for such a build during a rolling release.
 func TestADispatchStartListsTheNamesAndReturnsTheRefusalOfAnotherServicesConsumer(t *testing.T) {
 	t.Parallel()
 	dispatch := []grantedUser{{name: "Dispatch", grant: natsgrant.Dispatch("example-dispatch")}}

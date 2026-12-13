@@ -95,7 +95,7 @@ func TestApprovalCarry(t *testing.T) {
 				basis += ", carried across merges of main"
 			}
 			if row.ready {
-				if (got.Conclusion != "success" && (got.Method != "PATCH" || got.Conclusion != "")) || !strings.Contains(got.Summary, "; "+basis+")") || strings.Contains(got.Summary, "not ready") {
+				if got.Conclusion != "success" || !strings.Contains(got.Summary, "; "+basis+")") || strings.Contains(got.Summary, "not ready") {
 					t.Fatalf("approval did not carry on basis %q: %+v", basis, got)
 				}
 			} else {

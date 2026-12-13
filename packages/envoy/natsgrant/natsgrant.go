@@ -707,10 +707,11 @@ func DispatchDurables() []string {
 // acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
 // every session's agent stream control subject, the document-room subjects, the intake processor's
 // coverage ask (bus.IntakeCoverageAskSubject), and last the read of the stream's consumer names
-// (migrationNames), which envoy-dispatch's start, an owning one, lists the consumers of a stream
-// that still carries the role lanes with. It reads no consumer but its own durables and its
-// listener's, so that start is refused the read of the first other consumer it lists, and returns
-// the refusal. Subscribe: every session's agent stream frames.
+// (migrationNames), with which an older envoy-dispatch build's start, which connected owning the
+// stream, lists the consumers of a stream that still carries the role lanes; today's Dispatch owns
+// no stream and makes no such read. That set reads no consumer but its own durables and its
+// listener's, so such a start is refused the read of the first other consumer it lists, and
+// returns the refusal. Subscribe: every session's agent stream frames.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
