@@ -2,9 +2,8 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import * as ts from "typescript";
 
-import { importsOf, parsedImports, type WrittenImport } from "../../web/scripts/census/imports";
+import { parsedImports, type WrittenImport } from "../../web/scripts/census/imports";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed, json, type Tree } from "./committed-tree";
 
@@ -335,24 +334,8 @@ test(
 );
 
 // The two rows below read the module-specifier reader itself, which this group and the list-parts
-// group's reachability share: `parsedImports` parses a file, and `importsOf` reads a tree its
-// caller parsed already. Both must give each specifier with its form and the line its literal
-// ends on.
-
-/** What `parsedImports` and `importsOf` read from the TypeScript file `text`; the test requires
- *  the two to agree. */
-function readImports(text: string): WrittenImport[] {
-  const parsed = parsedImports("probe.ts", text);
-  const source = ts.createSourceFile(
-    "probe.ts",
-    text,
-    ts.ScriptTarget.Latest,
-    false,
-    ts.ScriptKind.TS
-  );
-  expect(importsOf(source, false)).toEqual(parsed);
-  return parsed;
-}
+// group's reachability share (`parsedImports` parses a file and reads it with `importsOf`). It must
+// give each specifier with its form and the line its literal ends on.
 
 test("wrapped static call specifiers preserve forms and source lines", () => {
   const text = [
@@ -380,7 +363,7 @@ test("wrapped static call specifiers preserve forms and source lines", () => {
     form,
     line,
   });
-  expect(readImports(text)).toEqual([
+  expect(parsedImports("probe.ts", text)).toEqual([
     call("require()", 1, "./paren"),
     call("require()", 2, "./as"),
     call("require()", 3, "./non-null"),
@@ -416,5 +399,5 @@ test("computed call specifiers do not become import edges", () => {
     '(require)("./callee");',
     "",
   ].join("\n");
-  expect(readImports(text)).toEqual([]);
+  expect(parsedImports("probe.ts", text)).toEqual([]);
 });

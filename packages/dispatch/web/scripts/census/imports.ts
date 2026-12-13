@@ -5,11 +5,11 @@
  *  (`export * as name from`). It reads every form a module loader or tsc follows: each import and
  *  export declaration with a module specifier, each import-equals of an external module, each
  *  type `import("x")`, each `import(...)` and `require(...)` call whose first argument is a string
- *  literal, alone or inside parentheses, `as`, non-null `!`, `satisfies` and `await` (`unwrapped`;
- *  a name, a concatenation or any other argument the source computes names none), and, in a
- *  JavaScript file, where tsc reads JSDoc as types, each JSDoc `@import` tag and JSDoc type
- *  `import("x")`. A JSDoc `@import` of a TypeScript file is no import, so its JSDoc
- *  is not parsed at all. An `.mdx` file is read through its ESM alone (`mdxEsm`). `importsOf`
+ *  literal, alone or inside the wrappers that `unwrapped` (`syntax.ts`) takes off (a name, a
+ *  concatenation or any other argument the source computes names none), and, in a JavaScript
+ *  file, where tsc reads JSDoc as types, each JSDoc `@import` tag and JSDoc type `import("x")`.
+ *  A JSDoc `@import` of a TypeScript file is no import, so its JSDoc is not parsed at all. An
+ *  `.mdx` file is read through its ESM alone (`mdxEsm`). `importsOf`
  *  reads the same forms from a tree its caller has parsed already; a caller that holds a checker
  *  can have it take a `require(...)` call only where its callee is the runtime's.
  *

@@ -45,6 +45,7 @@ import {
   issueMapWords,
   tooLargeToReadLine,
   tooManyToDrawLine,
+  waitsOnLead,
 } from "./issue-map-words";
 
 /**
@@ -392,10 +393,10 @@ function MapCard({
               {line}
             </span>
           ))}
-          {outside.map((wait) => (
-            <span className="block" key={`outside:${wait.key}`}>
-              {`Waits on ${wait.key} ${wait.title} · `}
-              <StatusWord status={wait.status} wording="plain" />
+          {outside.map((issue) => (
+            <span className="block" key={issue.key}>
+              {waitsOnLead(issue)}
+              <StatusWord status={issue.status} wording="plain" />
             </span>
           ))}
         </span>
