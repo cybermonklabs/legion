@@ -45,7 +45,6 @@ import {
   SAVE_WAIT,
   saveScenarios,
   selectHTML,
-  setItemSpread,
   sinkFollowingItem,
   sources,
   storedDocument,
@@ -684,6 +683,13 @@ test("flow history correspondence keeps inline controls inline and repairs resto
   browser,
 }, info) => {
   test.setTimeout(120_000);
+  // These four paragraph-child source occurrences stay inline despite their atom-only drawing.
+  const inlineTaskMatrixPaths: Record<string, true> = {
+    "9.1.0.0": true,
+    "9.2.0.0": true,
+    "9.3.0.0": true,
+    "9.4.0.0": true,
+  };
   await createProject({ key: "FLOW", name: "Flow history" });
   for (const input of [
     sources.holders,
@@ -777,16 +783,12 @@ test("flow history correspondence keeps inline controls inline and repairs resto
           "<div>\nsix\n</div>": true,
           "<custom>\nseven\n</custom>": true,
         };
-        // The matrix's same-line checkbox prefixes make these atoms inline, unlike its task-block fixture.
-        const checkboxPrefixed =
-          input === sources.matrix &&
-          typeof baseline.doc.content?.[occurrence.path[0] ?? -1]?.content?.[
-            occurrence.path[1] ?? -1
-          ]?.attrs?.checked === "boolean";
+        const sourceInlineControl =
+          input === sources.matrix && inlineTaskMatrixPaths[occurrence.path.join(".")] === true;
         const expectedFlow =
           occurrence.only &&
           flowValues[occurrence.value] === true &&
-          !checkboxPrefixed &&
+          !sourceInlineControl &&
           !occurrence.holder.some((holder) => /^(heading|table_cell|table_header):/.test(holder));
         expect(now?.only).toBe(expectedFlow);
         await run.page.keyboard.press("ControlOrMeta+z");
