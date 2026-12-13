@@ -6,7 +6,6 @@ require (
 	github.com/klauspost/compress v1.20.1
 	github.com/sjawhar/envoy v0.0.0
 	github.com/spf13/cobra v1.10.2
-	golang.org/x/sync v0.25.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 )
