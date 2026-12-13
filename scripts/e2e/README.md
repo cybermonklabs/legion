@@ -79,6 +79,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [leading-mark-reads.sh](docs/leading-mark-reads.md)
+
 ## [dispatch-browser-timing/drive.sh](docs/dispatch-browser-timing.md)
 
 ## [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
@@ -196,6 +198,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [admission-pass-load.sh](docs/admission-pass-load.md)
 
 ## [experiment.sh](docs/experiment.md)
+
+## [roles.sh](docs/roles.md)
 
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
 
