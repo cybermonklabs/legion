@@ -74,15 +74,16 @@ func TestASummaryTakesNearestRankPercentilesAndLeavesAMissingCPUOut(t *testing.T
 	}
 }
 
-// TestAGeneratedDocumentStaysWithinItsSize: the generator's document of a size is at most that
-// size and within 2% (or 4,096 bytes) under it, at the document limit and at a small size.
-func TestAGeneratedDocumentStaysWithinItsSize(t *testing.T) {
-	for _, size := range []int{elDocumentLimit, 60000} {
+// TestAGeneratedDocumentIsExactlyItsSize: the generator's document of a size is exactly that many
+// bytes, at the document limit, at a size of production's largest documents that is not a round
+// number, and at a small size.
+func TestAGeneratedDocumentIsExactlyItsSize(t *testing.T) {
+	for _, size := range []int{elDocumentLimit, 1048483, 60000} {
 		text, err := elGenerate(size)
 		if err != nil {
 			t.Fatalf("%d: %v", size, err)
 		}
-		if len(text) > size || len(text) < size-max(size/50, 4096) {
+		if len(text) != size {
 			t.Errorf("%d: the document is %d bytes", size, len(text))
 		}
 		if _, ok := currentRevision(text); !ok {
