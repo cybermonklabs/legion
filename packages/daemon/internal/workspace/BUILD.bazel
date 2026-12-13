@@ -105,6 +105,7 @@ go_test(
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
     embed = [":workspace"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",

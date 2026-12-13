@@ -107,6 +107,7 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],  # keep
     deps = [
         "//packages/envoy/internal/cmdtest",
@@ -187,4 +188,5 @@ harness_test(
         "//:github_workflows",
         "//scripts:tree",
     ],
+    tags = ["x86_64"],
 )
