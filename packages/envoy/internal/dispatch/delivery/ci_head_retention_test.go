@@ -89,10 +89,7 @@ func TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision(t
 	wantCIHeadRows(t, ctx, pool, enrolled, ciHeadRows{heads: 1}, "no revision of the head has arrived, so it has none to age by")
 }
 
-// TestAMismatchNoReadHasSeenFor14DaysIsDeletedByThePass: Two differences of one check at one
-// head are first recorded 15 days before the backfill's pass. A writer's read sees one again
-// 13 days before the pass, so only the other has expired. This distinguishes last_seen from
-// first_seen when an unchanged difference is repeatedly observed.
+// Observing a difference again must extend its retention, even when its values did not change.
 func TestAMismatchNoReadHasSeenFor14DaysIsDeletedByThePass(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

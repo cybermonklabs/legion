@@ -76,14 +76,10 @@ func (a *Attributor) DeleteCIHeadsTheResultsReadCannotRead(ctx context.Context, 
 // last_seen (recordCIParityStatement).
 const CIParityMismatchRetainedFor = 14 * 24 * time.Hour
 
-// ciParityMismatchesUnseenDeletion deletes each row of ci_parity_mismatches last seen before $1.
 // No index holds last_seen, so the statement reads the table, the differences of
 // CIParityMismatchRetainedFor, once a pass.
 const ciParityMismatchesUnseenDeletion = `delete from ci_parity_mismatches where last_seen < $1`
 
-// DeleteCIParityMismatchesUnseen deletes, in one statement, each row of ci_parity_mismatches
-// whose last_seen is more than CIParityMismatchRetainedFor before now, and answers how many rows
-// it deleted.
 func DeleteCIParityMismatchesUnseen(ctx context.Context, q dbWriter, now time.Time) (int64, error) {
 	tag, err := q.Exec(ctx, ciParityMismatchesUnseenDeletion, now.Add(-CIParityMismatchRetainedFor))
 	if err != nil {

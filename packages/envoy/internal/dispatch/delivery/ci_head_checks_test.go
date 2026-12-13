@@ -326,7 +326,7 @@ func TestAHeadWithNoCheckRunIsHeldApartFromAnUnknownHead(t *testing.T) {
 // holds a suite and workflow event, a completed run with output, and a queued or in-progress run.
 func TestARecordedRevisionKeepsEveryFieldTheResultsReadTakes(t *testing.T) {
 	t.Parallel()
-	recorded := readRecordedCIRevision(t, 11)
+	recorded := readRecordedCIRevision(t, 29)
 	rev := recorded.revision
 	var hasSuiteAndEvent, hasCompletedOutput, hasUnsettled bool
 	names := make([]string, 0, len(rev.Record.CheckRuns))
@@ -337,10 +337,10 @@ func TestARecordedRevisionKeepsEveryFieldTheResultsReadTakes(t *testing.T) {
 		names = append(names, run.Name)
 	}
 	if !hasSuiteAndEvent || !hasCompletedOutput || !hasUnsettled {
-		t.Fatalf("fixture line 11 has a check-suite id and workflow event %t, completed output title and summary %t, queued or in-progress run %t; want each",
+		t.Fatalf("fixture line 29 has a check-suite id and workflow event %t, completed output title and summary %t, queued or in-progress run %t; want each",
 			hasSuiteAndEvent, hasCompletedOutput, hasUnsettled)
 	}
-	t.Logf("fixture line 11: %s revision %d, %d check runs", rev.Head(), rev.Seq, len(rev.Record.CheckRuns))
+	t.Logf("fixture line 29: %s revision %d, %d check runs", rev.Head(), rev.Seq, len(rev.Record.CheckRuns))
 	rig := newCIRevisionsRig(t)
 	reader := rig.startCIReader(t, rig.pool, nil)
 	rig.publishOn(t, recorded.subject, recorded.data)
@@ -437,7 +437,7 @@ func TestARecordedRevisionKeepsEveryFieldOfAStatus(t *testing.T) {
 	t.Parallel()
 	rig := newCIRevisionsRig(t)
 	reader := rig.startCIReader(t, rig.pool, nil)
-	for _, lineNumber := range []int{31, 32} {
+	for _, lineNumber := range []int{32, 33} {
 		recorded := readRecordedCIRevision(t, lineNumber)
 		rev := recorded.revision
 		if rev.Head().SHA != "cbbfe0f20fa9e310a8ee618ef1f4974968509cd8" || len(rev.Record.Statuses) == 0 {
