@@ -166,11 +166,11 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			},
 		},
 		recordOne("internal/record Postgres.HolderClaims 1", scansOf(issueScan(5)), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := s.HolderClaims(ctx, tx, "legion")
+			_, err := s.HolderClaims(ctx, tx, "legion", "LEGION")
 			return err
 		}),
 		recordOne("internal/record Postgres.HolderClaimsOfIssue 1", scansOf(issueScan(5)), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := s.HolderClaimsOfIssue(ctx, tx, "legion", "LEGION-7")
+			_, err := s.HolderClaimsOfIssue(ctx, tx, "legion", "LEGION", "LEGION-7")
 			return err
 		}),
 		recordOne("internal/record Postgres.IssueClaims 1", scansOf(issueScan(5)), func(ctx context.Context, tx pgx.Tx) error {
@@ -470,7 +470,7 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 				t.Errorf("IssueClaims(legion, LEGION-41) = %+v, want both implementers, %+v", claims, want)
 			}
 			byToken := func(a, b HolderClaim) int { return strings.Compare(string(a.Token), string(b.Token)) }
-			slotted, err := s.HolderClaims(ctx, tx, "legion")
+			slotted, err := s.HolderClaims(ctx, tx, "legion", "LEGION")
 			must(t, err)
 			slices.SortFunc(slotted, byToken)
 			var tokens []claim.Token
@@ -485,7 +485,7 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 				"legion-legion-legion-7-planner", "legion-legion-legion-7-reviewer", "legion-legion-legion-7-tester"}; !slices.Equal(tokens, want) {
 				t.Errorf("HolderClaims(legion) holds %v, want the claims of the slot holders LEGION-41 and LEGION-7 alone, %v", tokens, want)
 			}
-			ofIssue, err := s.HolderClaimsOfIssue(ctx, tx, "legion", "LEGION-41")
+			ofIssue, err := s.HolderClaimsOfIssue(ctx, tx, "legion", "LEGION", "LEGION-41")
 			must(t, err)
 			slices.SortFunc(ofIssue, byToken)
 			if want := []HolderClaim{

@@ -1125,7 +1125,10 @@ func LateLifecycle(observed, applied time.Time) bool {
 }
 
 // RepeatedClose reports whether a close at observed repeats the close already applied to pr: pr is
-// recorded closed and the close's clock is not after the recorded one, or the close has none. A
+// recorded closed and observed is not after the recorded clock, or the close has none. observed is
+// the close's own moment: a read's closed_at, or a webhook's updated_at, which carries no closed_at.
+// A read's updated_at can move after the close (when the branch is deleted), so a read that looked
+// the record up open before a webhook or another read applied the same close still repeats it. A
 // later close is a second one, whose reopen between the two has not been delivered yet. Unlike
 // LateLifecycle, an equal clock is the same event here: a second close in the same second as the
 // first goes unreported only when the reopen between them was never observed.

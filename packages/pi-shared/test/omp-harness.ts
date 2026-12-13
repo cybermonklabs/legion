@@ -8,7 +8,7 @@
 // format, the flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin
 // bump that changes one is fixed here once.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
@@ -1159,24 +1159,67 @@ export function systemText(request: Request): string {
     .join("\n");
 }
 
+/** The `*.md` files under `directory`, at any depth; throws naming `directory` when it is missing
+ *  or holds none, so a run without its prompts fails rather than compares an agent with nothing. */
+function markdownFiles(directory: string): string[] {
+  if (!existsSync(directory)) throw new Error(`${directory} does not exist`);
+  const files = readdirSync(directory, { recursive: true, encoding: "utf8" })
+    .filter((name) => name.endsWith(".md"))
+    .map((name) => path.join(directory, name))
+    .filter((file) => statSync(file).isFile());
+  if (files.length === 0) throw new Error(`${directory} holds no *.md file`);
+  return files;
+}
+
 /**
  * Whether a Messages request is the own request of a `task` subagent of the agent that
  * `agentFile` defines. Oh My Pi puts the body of an agent definition, below its frontmatter, in
- * the system prompt of that agent's subagent and of no other request, so the body's first line
- * tells the subagent's requests from a role's turns and from its side requests (the task label,
- * the run-end self-check). The line is read from the file the pane loads, so a case holds no
- * word of the definition, and a definition that is worded anew is still told apart.
+ * the system prompt of that agent's subagent. The mark is the body's first nonblank line that is
+ * not a Markdown heading and that no other agent definition or role prompt holds. The first body
+ * line can be a heading that role prompts share, and a role's turn carries its role prompt, so a
+ * line another prompt holds would take that prompt's requests for the subagent's. The mark tells
+ * the subagent's requests from a role's turns and from its side requests (the task label, the
+ * run-end self-check).
+ *
+ * Other prompts are the `*.md` files under `directories.agents` and `directories.roles`, at any
+ * depth. A file under `agentFile`'s name is the agent's own, so a copy of a definition elsewhere
+ * picks the mark the definition does. The prompts are read at each call, and the mark from the
+ * file the pane loads, so a case holds no word of the definition, and a definition that is worded
+ * anew is still told apart.
+ *
+ * `directories` defaults to the agent definitions and role prompts beside this module, resolved
+ * when this function is called so a copy of the tree reads its own. A test gives other directories.
+ * Throws naming a directory that is missing or holds no `*.md` file, and when no body line
+ * qualifies.
  */
-export function isRequestOf(agentFile: string): (request: Request) => boolean {
+export function isRequestOf(
+  agentFile: string,
+  directories: { readonly agents: string; readonly roles: string } = {
+    agents: path.resolve(import.meta.dir, "../../pi-legion/agents"),
+    roles: path.resolve(import.meta.dir, "../../daemon/internal/prompts/roles"),
+  }
+): (request: Request) => boolean {
   const text = readFileSync(agentFile, "utf8");
   const frontmatter = /^---\n[\s\S]*?\n---\n/.exec(text);
   if (frontmatter === null) throw new Error(`${agentFile} has no frontmatter`);
+  const name = path.basename(agentFile);
+  const others = [
+    ...markdownFiles(directories.agents).filter((file) => path.basename(file) !== name),
+    ...markdownFiles(directories.roles),
+  ].map((file) => readFileSync(file, "utf8"));
   const mark = text
     .slice(frontmatter[0].length)
     .split("\n")
     .map((line) => line.trim())
-    .find((line) => line !== "");
-  if (mark === undefined) throw new Error(`${agentFile} has no body below its frontmatter`);
+    .find(
+      (line) =>
+        line !== "" && !line.startsWith("#") && !others.some((other) => other.includes(line))
+    );
+  if (mark === undefined) {
+    throw new Error(
+      `${agentFile} has no body line that is not a heading and that no other agent definition or role prompt holds`
+    );
+  }
   return (request) => systemText(request).includes(mark);
 }
 

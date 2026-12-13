@@ -189,8 +189,9 @@ func receivedNotice(t *testing.T, rig *relayRig, standIn *sessionStandIn, sessio
 
 // A publish on a Legion controller's notice lane counts a session as a recipient only while its
 // consumer would deliver the message: while the claim of the lane's controller role names it, the
-// rule its consumer filter is built by (storedTopicFiltered). Two stores can still name
-// the lane for a session whose role was lost, and each was counted: an interest row an earlier
+// row's rule its consumer filter is built by (store.LaneHolders.Keeps, which
+// sessionDelivery.storedRowFilter and recipientJudgment.filtered both ask). Two stores can still
+// name the lane for a session whose role was lost, and each was counted: an interest row an earlier
 // build stored with the lane and no claim naming the session, and the known-session record of a
 // session that registered the lane while it held the role and lost it to another session's claim.
 // Each such publish answered 200 with recipients 1 while its consumer, filtered on the stored row

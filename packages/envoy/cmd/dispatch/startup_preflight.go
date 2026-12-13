@@ -91,21 +91,13 @@ func prepareStartup() (prepared *startupState) {
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	// The return transfers cleanup to main; a panic before it must still run these defers.
+	// The return transfers cleanup to main; a panic before it must still cancel the signal context.
 	defer func() {
 		if prepared == nil {
 			cancel()
 		}
 	}()
-	// The profiler binds first, before NATS, migrations and the rest of boot, so a slow or hung
-	// boot can be profiled and a port clash refuses the boot before anything connects.
-	if _, err := startPprof(ctx, boot.PprofAddr); err != nil {
-		slog.Error("dispatch: pprof", "error", err)
-		os.Exit(1)
-	}
-	// The registry /metrics serves, with the process's one lifetime and JetStream API bank, before
-	// connectMessageBus starts the first NATS client, whose background connect can send a request at
-	// once (dispatchMetrics); configureRuntime hands this same registry to the API.
+	// Background NATS connects can send immediately, so their bank must exist before they start.
 	met, intakeCounts, apiBank, publishes := dispatchMetrics()
 	return &startupState{
 		env:          env,
