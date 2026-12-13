@@ -293,7 +293,9 @@ fi
 # requests carry no `seq`, is an unrecorded load, which fails a head run.
 # The access log is slog's text, one `msg="dispatch: request"` line per request: a quoted value is
 # read back as the string it quotes. The reads of several records of the first loads are the lines
-# whose user_agent is doc-links/<mode>/<context>/multi-<n> (tagMultiReads).
+# whose user_agent is doc-links/<mode>/<context>/multi-<n> (tagMultiReads), less the line a member
+# whose single read answered a server fault writes of its own under the same user_agent, which
+# names its read of several in member_of.
 # shellcheck disable=SC2016 # the program is jq's, and $name is jq's variable
 summary_program='
 def num: if type == "string" and test("^-?[0-9]+(\\.[0-9]+)?$") then tonumber else . end;
@@ -336,7 +338,7 @@ def post_read: family_of | . == "comment" or . == "ask" or . == "message";
         end
     ) as $loads
 | ($requests
-   | map(select((.user_agent // "") | test("^doc-links/" + $mode + "/[^/]+/multi-[0-9]+$")))
+   | map(select(.member_of == null and ((.user_agent // "") | test("^doc-links/" + $mode + "/[^/]+/multi-[0-9]+$"))))
    | map({time, user_agent, method, route, status: (.status | num), elapsed_ms: (.elapsed_ms | num),
           bytes: (.bytes | num), db_ms: (.db_ms | num), db_wait_ms: (.db_wait_ms | num)})) as $multi
 | ($requests | map(.web_build // empty) | group_by(.) | map({web_build: .[0], lines: length})) as $builds
