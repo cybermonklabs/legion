@@ -343,6 +343,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 89. The document service's reads through the JSON engine host.
     `src/lib-headless.ts` takes `serverChecks`, which its strict parse passes to the parse list (`./server-checks`): the document service's refusals, the first in document order, and a typed block whose content breaks its rule kept as written for the service's own check.
+    It takes `inlineBound` too, which a parse without `serverChecks` passes to the parse list: the service's inline-nesting cap and bound alone, which the engine host's display reads set.
     Its `parseMarkdown` takes a fifth argument, `EngineReadOptions` from legion's own `./engine-read-options` (`inline`, and `stored` for a stored version's bare typed block openers), applied to the processor it builds, and keys its processors by all of them.
     It re-exports `readAskBlocks` and `askBlockNodes` from legion's own `./ask-block-reader`, the one reader of a document's question blocks: `askBlockNodes` gives every question block node, and `readAskBlocks` the first of each id.
     Its `parseSyntax` takes a fourth argument, `typedBlocks: "none"`, which reads the same assembly's syntax tree through its processor with no typed-block step, as the writer's own probes do: every container directive stays a directive with every attribute its opening line writes.

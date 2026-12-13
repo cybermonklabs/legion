@@ -185,13 +185,13 @@ test("headless serializeProcessor syntax extensions follow the parser plugin ord
   spies.push(parsers, serializers);
   const label = attacherLabels();
 
-  const [serializeProcessor, { parseMarkdown, serializeMarkdown }] = await builtBy(
-    serializers,
-    "createHeadlessProof",
-    () => createHeadlessProof({ blockSchema: serverBlockSchema })
-  );
+  const { parseMarkdown, serializeMarkdown } = await createHeadlessProof({
+    blockSchema: serverBlockSchema,
+  });
   const [parseProcessor, doc] = await builtBy(parsers, "parseMarkdown", () => parseMarkdown("x"));
-  serializeMarkdown(doc);
+  const [serializeProcessor] = await builtBy(serializers, "serializeMarkdown", () =>
+    serializeMarkdown(doc)
+  );
   const parser = pluginsOf(parseProcessor, label, [remarkParse, remarkStringify]);
   const serializer = pluginsOf(serializeProcessor, label, [
     remarkStringify,

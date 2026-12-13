@@ -199,6 +199,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           readOnly: typedBlocks === "readOnly",
           typedBlocks: typedBlocks === "live" ? "live" : undefined,
           serverChecks: typedBlocks === "strict",
+          inlineBound: typedBlocks === "readOnly" || typedBlocks === "live",
           wrapSpec: tracer.wrapSpec,
           wrapHandlers: tracer.wrapHandlers,
         });

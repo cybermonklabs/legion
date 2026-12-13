@@ -10,6 +10,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/cputest"
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/stacktest"
 )
@@ -232,21 +234,27 @@ func TestParseRefusesInlineMarksNestedPastTheBound(t *testing.T) {
 	}
 }
 
+// runsPastTheInlineBound nest ten thousand times past the inline bound: in a paragraph, in a table
+// cell holding an escaped pipe after a backtick, and in an image inside a link.
+func runsPastTheInlineBound() []struct{ name, markdown string } {
+	run := strings.Repeat("*", 2_000_000)
+	return []struct{ name, markdown string }{
+		{name: "paragraph", markdown: run + "x" + run},
+		{name: "table cell", markdown: "| a |\n| --- |\n| `x\\| " + run + "x" + run + " |\n"},
+		{name: "image in a link", markdown: "[![" + run + "x" + run + "](u)](v)"},
+	}
+}
+
 // The inline bound is what keeps the readers' recursion off a stack that grows with the caller's
 // nesting: every walk through a textblock's marks takes a frame per level, the one through a table
 // cell's code spans among them, and so does goldmark's own walk through a link's label while it
 // parses, which enters every image the label holds. Under a stack far below the default, a run
-// that nests ten thousand times past the bound is refused rather than recursed into: in a
-// paragraph, in a cell holding an escaped pipe after a backtick, and in an image inside a link.
+// that nests ten thousand times past the bound is refused rather than recursed into
+// (runsPastTheInlineBound).
 func TestInlineMarksNestNoDeeperThanTheBoundUnderASmallStack(t *testing.T) {
 	t.Parallel()
 	stacktest.Under(t, 16<<20, func(t *testing.T) {
-		run := strings.Repeat("*", 2_000_000)
-		for _, shape := range []struct{ name, markdown string }{
-			{name: "paragraph", markdown: run + "x" + run},
-			{name: "table cell", markdown: "| a |\n| --- |\n| `x\\| " + run + "x" + run + " |\n"},
-			{name: "image in a link", markdown: "[![" + run + "x" + run + "](u)](v)"},
-		} {
+		for _, shape := range runsPastTheInlineBound() {
 			for _, reader := range inlineMarkReaders() {
 				t.Run(shape.name+"/"+reader.name, func(t *testing.T) {
 					if _, err := reader.parse(shape.markdown); !errors.Is(err, ErrSchema) {
@@ -256,6 +264,57 @@ func TestInlineMarksNestNoDeeperThanTheBoundUnderASmallStack(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A display read keeps the strict read's inline bound and caps: in every mode, each run nesting
+// ten thousand times past the bound (runsPastTheInlineBound) is the engine's inlineNesting refusal,
+// which the reader is shown as the text's literal characters, in at most twice the CPU time of the
+// strict read's refusal of the same run. A run at the bound still draws its tree: strong marks as
+// one strong mark, and an image inside a link as the image alone, since no inline leaf carries a
+// mark (leaf-marks.ts in packages/proof-editor).
+func TestADisplayReadRefusesInlineMarksNestedPastTheBoundInAStrictReadsTime(t *testing.T) {
+	t.Parallel()
+	modes := []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody}
+	for _, shape := range runsPastTheInlineBound() {
+		var strictErr error
+		strict := cputest.OnThread(func() { _, strictErr = Parse(shape.markdown) })
+		if !errors.Is(strictErr, ErrSchema) {
+			t.Fatalf("%s: the strict read answers %v, want ErrSchema", shape.name, strictErr)
+		}
+		for _, mode := range modes {
+			var displayErr error
+			display := cputest.OnThread(func() {
+				_, _, displayErr = displayEngineRead(shape.markdown, displayPolicy(mode), false)
+			})
+			var refusal *mdengine.Refusal
+			if !errors.As(displayErr, &refusal) || refusal.Kind != "inlineNesting" {
+				t.Errorf("%s, mode %d: the display read answers %.200v, want the inlineNesting refusal", shape.name, mode, displayErr)
+			}
+			if display > 2*strict {
+				t.Errorf("%s, mode %d: the display read took %v of CPU time, more than twice the strict read's %v", shape.name, mode, display, strict)
+			}
+			if doc := ReadForDisplay(shape.markdown, mode); !doc.EqualWithBlockIDs(displayModeSteps(literalDocument(shape.markdown), mode)) {
+				t.Errorf("%s, mode %d: the display read is not the text's literal characters", shape.name, mode)
+			}
+		}
+	}
+	nested := func(marks int) string { return strings.Repeat("**", marks) + "x" + strings.Repeat("**", marks) }
+	for _, atTheBound := range []struct{ markdown, tree string }{
+		{
+			markdown: nested(expectedMaxInlineNesting),
+			tree:     `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"strong","attrs":{"marker":"*"}}]}]}]}`,
+		},
+		{
+			markdown: "[![" + nested(expectedMaxInlineNesting-2) + "](u)](v)",
+			tree:     `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"alt":"x","src":"u","title":null}}]}]}`,
+		},
+	} {
+		for _, mode := range modes {
+			if got := displayReading(t, atTheBound.markdown, mode); !sameDisplayJSON(t, got, json.RawMessage(atTheBound.tree)) {
+				t.Errorf("%.40q…, mode %d: the display read is %s, want %s", atTheBound.markdown, mode, got, atTheBound.tree)
+			}
+		}
+	}
 }
 
 // The nesting an ordinary document reaches - emphasis, strikethrough and a code span inside
