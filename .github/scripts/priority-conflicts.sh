@@ -24,6 +24,8 @@
 #     checked here (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). That script
 #     refuses a commit whose subject names no pull request, and a range that does not hold the
 #     pull request the group's branch (merge_group.head_ref) names, and the check fails on either.
+#   * a push of a merge bot staging ref: the staging's squash commits from the merge base with
+#     main to GITHUB_SHA, judged like a merge group without a queue branch naming one member.
 #   * any other event, a dispatched run: nothing lands from it, so it passes and reads nothing.
 #
 # What it is checked against: every open pull request labelled `priority` that is approved
@@ -130,11 +132,15 @@ fail() {
 }
 
 event_name=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
-if [ "$event_name" != pull_request ] && [ "$event_name" != merge_group ]; then
+uuid_v7='[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
+staging_ref="^refs/heads/automation/merge-bot/${uuid_v7}/[1-9][0-9]*$"
+staging=no
+if [ "$event_name" = push ] && [[ ${GITHUB_REF:-} =~ $staging_ref ]]; then
+  staging=yes
+elif [ "$event_name" != pull_request ] && [ "$event_name" != merge_group ]; then
   echo "A $event_name run lands nothing on a branch, so it cannot land ahead of a priority pull request: nothing to check."
   exit 0
 fi
-event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the event payload}
 head=${GITHUB_SHA:?GITHUB_SHA must name the commit of the run}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
 server=${GITHUB_SERVER_URL:?GITHUB_SERVER_URL must name the server the repository is on}
@@ -146,12 +152,14 @@ temp=${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the runner}
 queue_branch='gh-readonly-queue/.+/pr-([0-9]+)-[0-9a-f]{40}'
 
 if [ "$event_name" = pull_request ]; then
+  event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the event payload}
   number=$(jq -r '.pull_request.number // ""' "$event")
   [[ $number =~ ^[0-9]+$ ]] || fail "the pull_request payload names no pull request number"
   target=$(jq -r '.pull_request.base.ref // ""' "$event")
   change="pull request #$number"
   remedy="merge ${target:-its base branch} into this pull request's branch and resolve the conflict there"
-else
+elif [ "$event_name" = merge_group ]; then
+  event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the event payload}
   head_ref=$(jq -r '.merge_group.head_ref // ""' "$event")
   if ! [[ $head_ref =~ ^(refs/heads/)?${queue_branch}$ ]]; then
     fail "merge_group.head_ref '$head_ref' names no queued pull request (want refs/heads/gh-readonly-queue/<base>/pr-<number>-<40 hex>)"
@@ -160,6 +168,10 @@ else
   target=$(jq -r '.merge_group.base_ref // "" | ltrimstr("refs/heads/")' "$event")
   change="the merge group of #$number"
   # The remedy names the pull requests whose commits add the conflict (blame, below).
+else
+  number=''
+  target=main
+  change="the merge bot staging $GITHUB_REF"
 fi
 unread="so this check cannot tell whether $change conflicts with a priority pull request, and fails rather than pass unread"
 
@@ -220,13 +232,17 @@ if [ "$event_name" = pull_request ] && is_priority "$number"; then
   exit 0
 fi
 
-list=$(jq -r --argjson number "$number" \
+list=$(jq -r --argjson number "${number:-null}" \
   '.[] | select(.landing and .number != $number) | "\(.number) \(.head)"' <<<"$pulls") ||
   fail "jq could not read the priority pull requests GitHub listed, $unread"
 candidates=()
 [ -z "$list" ] || mapfile -t candidates <<<"$list"
 if [ "${#candidates[@]}" -eq 0 ]; then
-  echo "No open pull request labelled priority is approved or in the merge queue but #$number: nothing to check."
+  if [ "$staging" = yes ]; then
+    echo "No open pull request labelled priority is approved or in the merge queue: nothing to check."
+  else
+    echo "No open pull request labelled priority is approved or in the merge queue but #$number: nothing to check."
+  fi
   exit 0
 fi
 
@@ -267,7 +283,9 @@ else
   # its ::error:: line among it, when it does not.
   git -C "$repo" update-ref --no-deref HEAD "$head" ||
     fail "git could not point the fetched repository's HEAD at $head, $unread"
-  if ! range=$(cd "$repo" && "$script_dir/merge-group-entries.sh" "$number" 2> "$work/entries.log"); then
+  entry_arg=$number
+  [ "$staging" = no ] || entry_arg=--staging
+  if ! range=$(cd "$repo" && "$script_dir/merge-group-entries.sh" "$entry_arg" 2> "$work/entries.log"); then
     cat "$work/entries.log" >&2
     fail "merge-group-entries.sh could not tell which pull requests $change lands (its lines are above), $unread"
   fi
@@ -554,8 +572,8 @@ for candidate in "${candidates[@]}"; do
     where="in a conflict git names no file for"
   fi
   through=''
-  if [ "$event_name" = merge_group ]; then
-    culprits=("$number")
+  if [ "$event_name" = merge_group ] || [ "$staging" = yes ]; then
+    culprits=("${own[0]}")
     if [ "${#entries[@]}" -gt 1 ]; then
       blame "$pull" "$pull_head"
       if [ "${#culprits[@]}" -eq 0 ]; then

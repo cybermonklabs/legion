@@ -209,11 +209,16 @@ g37=$(on "$q11" "edit s5 after the priority (#37)" put s.txt "$(body s 5 's5 thi
 g71=$(on "$q11" "add a file (#71)" put seventy-one.txt "seventy-one")
 g_dep=$(on "$main" "a change #40 and #50 are stacked on edits x2 (#20)" put x.txt "$(body x 2 'x2 one')")
 
+# A staging is also a chain of squash-shaped commits. Only #21 conflicts with #11.
+s20=$(on "$main" "merge bot staging: add a file (#20)" put twenty.txt "twenty")
+s21=$(on "$s20" "merge bot staging: edit s5 (#21)" put s.txt "$(body s 5 's5 staging')")
+s21_clean=$(on "$s20" "merge bot staging: add another file (#21)" put twenty-one.txt "twenty-one")
+
 for sha in "$p11" "$p12" "$p13" "$p14" "$p15" "$p16" "$p17" "$p18" "$p19" "$p40" "$p41" "$p50" "$p60" \
   "$p61" "$p70" "$m_conflict" "$m_new" "$m_far" "$m_apart" "$m_inside" "$m_moved" "$m_shared" \
   "$m_rename" "$m_file" "$m_unapproved" "$m_queue" "$m_samename" "$m_literal" "$m_binary" \
   "$m_binedit" "$m_binsame" "$m_dep" "$m_shortedit" "$m_shortsame" "$m_shortinside" "$g20" "$g21" \
-  "$g22" "$g31" "$g32" "$g34" "$g36" "$g37" "$g71" "$g_dep"; do
+  "$g22" "$g31" "$g32" "$g34" "$g36" "$g37" "$g71" "$g_dep" "$s21" "$s21_clean"; do
   git_fixture -C "$fixture" push -q "$origin" "$sha:refs/fixture/$sha"
 done
 git_fixture -C "$fixture" push -q "$origin" "$main:refs/heads/main"
@@ -268,7 +273,7 @@ standard=("$(pull 11 "$p11" '"APPROVED"' false)" "$(pull 12 "$p12" '"APPROVED"' 
   "$(pull 60 "$p60" '"APPROVED"' false)")
 answer "${standard[@]}"
 
-# run_check <event name> <sha>: runs the script over $work/event.json with GITHUB_SHA <sha>; sets
+# run_check <event name> <sha> [<ref>]: runs the script over $work/event.json; sets
 # out (stdout), err (stderr) and status, then sets the label read's answer back to the standard
 # one and lets gh answer again. Every case runs it under `timeout`, so a fetch that hung would fail
 # its case instead of hanging the job. Git runs on its defaults here too, with the file protocol
@@ -279,7 +284,7 @@ run_check() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GH_RETRY_SECONDS=0 GITHUB_REPOSITORY=o/r \
     GITHUB_SERVER_URL="file://$server" RUNNER_TEMP="$work/temp" GITHUB_EVENT_NAME="$1" \
-    GITHUB_EVENT_PATH="$work/event.json" GITHUB_SHA="$2" GIT_CONFIG_GLOBAL=/dev/null \
+    GITHUB_EVENT_PATH="$work/event.json" GITHUB_SHA="$2" GITHUB_REF="${3:-}" GIT_CONFIG_GLOBAL=/dev/null \
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.file.allow \
     GIT_CONFIG_VALUE_0=always timeout 120 "$script" 2> "$work/err")
   status=$?
@@ -298,6 +303,26 @@ run_group() {
   jq -n --arg ref "${4:-refs/heads/gh-readonly-queue/main/pr-$1-$2}" --arg base "$2" \
     '{merge_group: {head_ref: $ref, base_sha: $base, base_ref: "refs/heads/main"}}' > "$work/event.json"
   run_check merge_group "$3"
+}
+
+staging_ref=refs/heads/automation/merge-bot/0190f3a4-1b2c-7d3e-8f40-123456789abc/1
+run_push() {
+  echo '{}' > "$work/event.json"
+  run_check push "$1" "$2"
+}
+
+# Run the actual entry reader in the fixture repository. Its successful staging case is a
+# control for the refusals: rejecting every --staging invocation must not satisfy them.
+run_staging_entries() {
+  git_fixture -C "$fixture" checkout -q --detach "$3"
+  set +e
+  out=$(cd "$fixture" && GITHUB_EVENT_NAME="$1" GITHUB_REF="$2" GITHUB_SHA="$3" \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0=protocol.file.allow GIT_CONFIG_VALUE_0=always \
+    timeout 120 "$script_dir/merge-group-entries.sh" --staging 2> "$work/err")
+  status=$?
+  set -e
+  err=$(cat "$work/err")
 }
 
 gh_calls() { cat "$work/gh-calls" 2> /dev/null || true; }
@@ -321,6 +346,58 @@ run_check workflow_dispatch "$main"
 check "it passes" "$(is "$status" 0)"
 check "it says why" "$(has_line "$out" "A workflow_dispatch run lands nothing on a branch, so it cannot land ahead of a priority pull request: nothing to check.")"
 check "it reads no route" "$(is "$(gh_calls)" "")"
+
+echo "case: a push of another ref passes and reads nothing"
+run_push "$s21" refs/heads/main
+check "it passes" "$(is "$status" 0)"
+check "it reads no GitHub route" "$(is "$(gh_calls)" "")"
+check "it fetches no repository" "$(is "$(fetched)" no)"
+
+echo "case: a merge bot staging push that edits an approved priority pull request's lines fails"
+run_push "$s21" "$staging_ref"
+check "it fails" "$(is "$status" 1)"
+check "it names the staging, priority pull request #11, file and #21's commit" \
+  "$(contains "$err" "^::error::the merge bot staging $staging_ref conflicts with priority pull request #11 .*s\.txt.*#21")"
+check "it does not read merge_group.head_ref" "$(is "$(contains "$err" 'merge_group\.head_ref')" false)"
+check "it reads the priority pull requests" "$(is "$(gh_calls)" "$read_once")"
+
+echo "case: a merge bot staging push that conflicts with no priority pull request passes"
+run_push "$s21_clean" "$staging_ref"
+check "it passes" "$(is "$status" 0)"
+check "it checks priority pull request #11" \
+  "$(contains "$out" "$(clean_line 11 "the merge bot staging $staging_ref")")"
+check "it reads the priority pull requests" "$(is "$(gh_calls)" "$read_once")"
+check "it writes no error" "$(is "$err" "")"
+
+git_fixture -C "$fixture" remote add origin "$origin"
+echo "case: --staging lists both staging commits in order"
+run_staging_entries push "$staging_ref" "$s21"
+check "it passes" "$(is "$status" 0)"
+check "it lists the two commits and their pull requests" "$(is "$out" "$s20 20"$'\n'"$s21 21")"
+
+echo "case: --staging refuses a merge group"
+run_staging_entries merge_group "$staging_ref" "$s21"
+check "it refuses the event" "$(is "$status" 1)"
+check "it emits no entries" "$(is "$out" "")"
+check "it reports the refusal" "$(contains "$err" '^::error::')"
+
+echo "case: --staging refuses a push of another ref"
+run_staging_entries push refs/heads/main "$s21"
+check "it refuses the ref" "$(is "$status" 1)"
+check "it emits no entries" "$(is "$out" "")"
+check "it reports the refusal" "$(contains "$err" '^::error::')"
+
+echo "case: --staging refuses an empty range"
+run_staging_entries push "$staging_ref" "$main"
+check "it refuses the empty range" "$(is "$status" 1)"
+check "it emits no entries" "$(is "$out" "")"
+check "it reports the empty range" "$(contains "$err" 'holds no commit')"
+
+echo "case: --staging refuses a commit whose subject names no pull request"
+run_staging_entries push "$staging_ref" "$g22"
+check "it refuses the commit" "$(is "$status" 1)"
+check "it emits no entries" "$(is "$out" "")"
+check "it names the commit" "$(contains "$err" "commit $g22 .* names no pull request")"
 
 echo "case: a pull request that edits the lines an approved priority pull request edits fails"
 run_pr "$m_conflict"
