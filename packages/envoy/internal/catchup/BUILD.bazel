@@ -48,6 +48,7 @@ go_test(
         "deadletter_live_test.go",
         "endpoints_live_test.go",
         "export_test.go",
+        "forced_order_completion_test.go",
         "frames_live_test.go",
         "ids_live_test.go",
         "merged_live_test.go",
@@ -73,6 +74,8 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_linked_go_srcs.
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
