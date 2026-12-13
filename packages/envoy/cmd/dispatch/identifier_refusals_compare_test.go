@@ -338,6 +338,7 @@ type identifierComparisonConfig struct {
 	R4Permissions     []identifierR4Permission
 	DeriveETag        func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
 	IgnoreStorageKeys map[string]bool
+	scopedCompat      []scopedCompatRule
 }
 
 type identifierComparisonResult struct {
@@ -1059,6 +1060,26 @@ func compareJSONValues(path string, left, right any, lObs, rObs identifierObserv
 		}
 		return
 	}
+	for i := range cfg.scopedCompat {
+		sc := &cfg.scopedCompat[i]
+		if sc.Path != path || sc.Rule.AllowBodyTransform == nil {
+			continue
+		}
+		handled, err := sc.Rule.AllowBodyTransform(left, right, &res.Bindings)
+		if err != nil {
+			if sc.Used != nil {
+				*sc.Used = true
+			}
+			res.Differences = append(res.Differences, fmt.Sprintf("%s compat rule %s body transform failed: %v", path, sc.Rule.ID, err))
+			return
+		}
+		if handled {
+			if sc.Used != nil {
+				*sc.Used = true
+			}
+			return
+		}
+	}
 
 	if cfg.ImmutablePaths[path] {
 		if !jsonEqualExact(left, right) {
@@ -1105,6 +1126,12 @@ func compareJSONValues(path string, left, right any, lObs, rObs identifierObserv
 	}
 }
 
+type scopedCompatRule struct {
+	Path string
+	Rule identifierCompatibilityRule
+	Used *bool
+}
+
 func compareJSONObjects(path string, lv, rv map[string]any, lObs, rObs identifierObservedAnswer, cfg identifierComparisonConfig, r4ByPath map[string]identifierR4Permission, res *identifierComparisonResult) {
 	allKeys := map[string]struct{}{}
 	for k := range lv {
@@ -1120,13 +1147,29 @@ func compareJSONObjects(path string, lv, rv map[string]any, lObs, rObs identifie
 	slices.Sort(keys)
 
 	var wbRecipients *identifierCompatibilityRule
+	var wbRecipientsUsed *bool
 	allowProfileNull := false
+	var profileUsed *bool
 	for i := range cfg.CompatRules {
 		if cfg.CompatRules[i].ExpectWriteRecipients != nil {
 			wbRecipients = &cfg.CompatRules[i]
 		}
 		if cfg.CompatRules[i].AllowProfileNull {
 			allowProfileNull = true
+		}
+	}
+	for i := range cfg.scopedCompat {
+		sc := &cfg.scopedCompat[i]
+		if sc.Path != path {
+			continue
+		}
+		if sc.Rule.ExpectWriteRecipients != nil {
+			wbRecipients = &sc.Rule
+			wbRecipientsUsed = sc.Used
+		}
+		if sc.Rule.AllowProfileNull {
+			allowProfileNull = true
+			profileUsed = sc.Used
 		}
 	}
 
@@ -1136,7 +1179,10 @@ func compareJSONObjects(path string, lv, rv map[string]any, lObs, rObs identifie
 		rVal, rOK := rv[k]
 
 		if !lOK && rOK {
-			if path == "$" && k == "write_recipients" && wbRecipients != nil {
+			if k == "write_recipients" && wbRecipients != nil && (path == "$" || wbRecipientsUsed != nil) {
+				if wbRecipientsUsed != nil {
+					*wbRecipientsUsed = true
+				}
 				if err := validateWriteRecipients(rVal, *wbRecipients.ExpectWriteRecipients, cfg.IDBinder); err != nil {
 					res.Differences = append(res.Differences, fmt.Sprintf("%s failed %s positive contract: %v", childPath, wbRecipients.ID, err))
 				} else {
@@ -1147,6 +1193,9 @@ func compareJSONObjects(path string, lv, rv map[string]any, lObs, rObs identifie
 				continue
 			}
 			if k == "profile" && rVal == nil && allowProfileNull {
+				if profileUsed != nil {
+					*profileUsed = true
+				}
 				res.Bindings = append(res.Bindings, identifierBindingRecord{
 					Path: childPath, Kind: "compat", Source: "WB-7:nullable-profile",
 				})
@@ -2985,6 +3034,107 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			t.Fatalf("missing -> missing with AllowAbsent=true must pass: %v", res.Differences)
 		}
 	})
+
+	t.Run("r4-table-jsonb-compatibility-is-location-scoped", func(t *testing.T) {
+		decode := func(raw string) map[string]any {
+			t.Helper()
+			value, err := decodeStrictJSON([]byte(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return value.(map[string]any)
+		}
+		const key = "login=person,key=1"
+		location := r4TableLocation("request_keys", key, "response")
+		rule := r4TableCompatibilityRule{
+			Location: location,
+			JSONPath: "$.stored",
+			Rule: identifierCompatibilityRule{
+				ID: "WB-1", Version: wToBCompatibilityListV1Version,
+				ExpectWriteRecipients: &expectedWriteRecipients{Known: true},
+			},
+		}
+		observations := func() (r4Observation, r4Observation) {
+			w := r4Observation{Role: "W", Tables: map[string][]r4TableRow{
+				"request_keys": {{Key: key, Columns: map[string]any{
+					"response": decode(`{"stored":{"ok":true},"keep":"exact"}`),
+					"recovery": decode(`{"keep":"unchanged"}`),
+				}}},
+			}}
+			b := r4Observation{Role: "B", Tables: map[string][]r4TableRow{
+				"request_keys": {{Key: key, Columns: map[string]any{
+					"response": decode(`{"stored":{"ok":true,"write_recipients":{"known":true,"items":[],"event_ids":[]}},"keep":"exact"}`),
+					"recovery": decode(`{"keep":"unchanged"}`),
+				}}},
+			}}
+			return w, b
+		}
+		for _, tc := range []struct {
+			name   string
+			mutate func(w, b *r4Observation, cfg *r4ComparisonConfig)
+			pass   bool
+		}{
+			{name: "declared-column", pass: true},
+			{name: "undeclared-column", mutate: func(w, b *r4Observation, _ *r4ComparisonConfig) {
+				w.Tables["request_keys"][0].Columns["recovery"] = w.Tables["request_keys"][0].Columns["response"]
+				b.Tables["request_keys"][0].Columns["recovery"] = b.Tables["request_keys"][0].Columns["response"]
+			}},
+			{name: "undeclared-row", mutate: func(w, b *r4Observation, _ *r4ComparisonConfig) {
+				w.Tables["request_keys"] = append(w.Tables["request_keys"], r4TableRow{Key: "login=person,key=2", Columns: w.Tables["request_keys"][0].Columns})
+				b.Tables["request_keys"] = append(b.Tables["request_keys"], r4TableRow{Key: "login=person,key=2", Columns: b.Tables["request_keys"][0].Columns})
+			}},
+			{name: "undeclared-json-path", mutate: func(w, b *r4Observation, _ *r4ComparisonConfig) {
+				wResponse := w.Tables["request_keys"][0].Columns["response"].(map[string]any)
+				bResponse := b.Tables["request_keys"][0].Columns["response"].(map[string]any)
+				wResponse["other"] = wResponse["stored"]
+				bResponse["other"] = bResponse["stored"]
+			}},
+			{name: "unknown-member", mutate: func(_, b *r4Observation, _ *r4ComparisonConfig) {
+				stored := b.Tables["request_keys"][0].Columns["response"].(map[string]any)["stored"].(map[string]any)
+				stored["extra"] = true
+			}},
+			{name: "rule-not-exercised", mutate: func(w, b *r4Observation, _ *r4ComparisonConfig) {
+				b.Tables["request_keys"] = w.Tables["request_keys"]
+			}},
+			{name: "missing-scope", mutate: func(w, b *r4Observation, _ *r4ComparisonConfig) {
+				delete(w.Tables["request_keys"][0].Columns, "response")
+				delete(b.Tables["request_keys"][0].Columns, "response")
+			}},
+			{name: "corrupted-write-recipients", mutate: func(_, b *r4Observation, _ *r4ComparisonConfig) {
+				stored := b.Tables["request_keys"][0].Columns["response"].(map[string]any)["stored"].(map[string]any)
+				stored["write_recipients"].(map[string]any)["known"] = false
+			}},
+			{name: "unapproved-version", mutate: func(_, _ *r4Observation, cfg *r4ComparisonConfig) {
+				cfg.TableCompatRules[0].Rule.Version = "unapproved"
+			}},
+			{name: "b-to-h-forbidden", mutate: func(_, _ *r4Observation, cfg *r4ComparisonConfig) {
+				cfg.Mode = compareBToH
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w, b := observations()
+				cfg := r4ComparisonConfig{Mode: compareWToB, TableCompatRules: []r4TableCompatibilityRule{rule}}
+				if tc.mutate != nil {
+					tc.mutate(&w, &b, &cfg)
+				}
+				var result identifierComparisonResult
+				if cfg.Mode == compareBToH {
+					result = compareR4BToH(w, b, cfg)
+				} else {
+					result = compareR4WToB(w, b, cfg)
+				}
+				if result.Equal != tc.pass {
+					t.Fatalf("equal=%t, want %t: %v", result.Equal, tc.pass, result.Differences)
+				}
+				if tc.pass && !slices.ContainsFunc(result.Bindings, func(binding identifierBindingRecord) bool {
+					return binding.Kind == "compat" && binding.Source == "WB-1" &&
+						binding.Path == "table:request_keys["+key+"].response.stored.write_recipients"
+				}) {
+					t.Fatalf("missing positive WB-1 binding at declared column and JSON path: %v", result.Bindings)
+				}
+			})
+		}
+	})
 }
 
 type r4TransformKind string
@@ -3087,6 +3237,12 @@ type r4Observation struct {
 	Window  identifierTimeWindow
 }
 
+type r4TableCompatibilityRule struct {
+	Location r4Location
+	JSONPath string
+	Rule     identifierCompatibilityRule
+}
+
 type r4ComparisonConfig struct {
 	Mode              identifierComparisonMode
 	IDBinder          *identifierIDBinder
@@ -3097,6 +3253,7 @@ type r4ComparisonConfig struct {
 	LogTimestampAttrs map[string]identifierTimestampBinding
 	LogRunScopedAttrs map[string]func(left, right string) error
 	CompatRules       []identifierCompatibilityRule
+	TableCompatRules  []r4TableCompatibilityRule
 	Permitted         []r4PermittedTransform
 }
 
@@ -3171,7 +3328,7 @@ func compareR4Observations(left, right r4Observation, cfg r4ComparisonConfig) id
 	if cfg.Mode == compareWToB || cfg.Mode == compareWToH {
 		res.CompatList = wToBCompatibilityListV1Version
 	}
-	if cfg.Mode == compareBToH && len(cfg.CompatRules) > 0 {
+	if cfg.Mode == compareBToH && (len(cfg.CompatRules) > 0 || len(cfg.TableCompatRules) > 0) {
 		res.Differences = append(res.Differences, "b-to-h R4 comparison forbids w-to-b compatibility rules")
 		return res
 	}
@@ -3183,6 +3340,27 @@ func compareR4Observations(left, right r4Observation, cfg r4ComparisonConfig) id
 		if rule.Version != wToBCompatibilityListV1Version {
 			res.Differences = append(res.Differences, fmt.Sprintf("compat rule %s has unapproved version %q, want %q", rule.ID, rule.Version, wToBCompatibilityListV1Version))
 		}
+	}
+	tableCompatUsed := make([]bool, len(cfg.TableCompatRules))
+	tableCompat := map[string][]scopedCompatRule{}
+	for i, tc := range cfg.TableCompatRules {
+		if tc.Rule.Version != wToBCompatibilityListV1Version {
+			res.Differences = append(res.Differences, fmt.Sprintf("table compat rule %s has unapproved version %q, want %q", tc.Rule.ID, tc.Rule.Version, wToBCompatibilityListV1Version))
+		}
+		if tc.Location.Kind != r4LocTableColumn {
+			res.Differences = append(res.Differences, fmt.Sprintf("table compat rule %s requires table-column location, got %q", tc.Rule.ID, tc.Location.Kind))
+			continue
+		}
+		fullPath, err := r4TableCompatPath(tc.Location, tc.JSONPath)
+		if err != nil {
+			res.Differences = append(res.Differences, fmt.Sprintf("table compat rule %s invalid path: %v", tc.Rule.ID, err))
+			continue
+		}
+		tableCompat[tc.Location.Table] = append(tableCompat[tc.Location.Table], scopedCompatRule{
+			Path: fullPath,
+			Rule: tc.Rule,
+			Used: &tableCompatUsed[i],
+		})
 	}
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -3236,9 +3414,17 @@ func compareR4Observations(left, right r4Observation, cfg r4ComparisonConfig) id
 	}
 
 	compareR4Answers(left, right, cfg, answerPerms, &res)
-	compareR4Tables(left, right, cfg, tablePerms, &res)
+	compareR4Tables(left, right, cfg, tablePerms, tableCompat, &res)
 	compareR4Logs(left, right, cfg, logPerms, used, &res)
 	compareEffectCounters(left.Probes, right.Probes, &res)
+
+	for i, tc := range cfg.TableCompatRules {
+		if tableCompatUsed[i] {
+			continue
+		}
+		res.Differences = append(res.Differences, fmt.Sprintf("table compat rule %s at %s (%s) was not exercised",
+			tc.Rule.ID, tc.Location.canonicalPath(), tc.JSONPath))
+	}
 
 	for i, perm := range cfg.Permitted {
 		if used[i] {
@@ -3253,7 +3439,6 @@ func compareR4Observations(left, right r4Observation, cfg r4ComparisonConfig) id
 		res.Differences = append(res.Differences, fmt.Sprintf("permitted R4 location %s (%s) was absent on both %s and %s",
 			perm.Location.canonicalPath(), perm.RuleID, left.Role, right.Role))
 	}
-
 	res.Equal = len(res.Differences) == 0
 	return res
 }
@@ -3289,7 +3474,7 @@ func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerP
 	}
 }
 
-func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePerms map[string]map[string]identifierR4Permission, res *identifierComparisonResult) {
+func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePerms map[string]map[string]identifierR4Permission, tableCompat map[string][]scopedCompatRule, res *identifierComparisonResult) {
 	tables := sortedMapKeys(left.Tables, right.Tables)
 	for _, table := range tables {
 		lRows, lOK := left.Tables[table]
@@ -3340,6 +3525,7 @@ func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePer
 				IDBinder:       cfg.IDBinder,
 				IDPaths:        expandR4TablePaths(table, rowRoot, cfg.TableIDPaths),
 				TimestampPaths: expandR4TablePaths(table, rowRoot, cfg.TableTimestamps),
+				scopedCompat:   tableCompat[table],
 			}
 			lObs := identifierObservedAnswer{Window: left.Window}
 			rObs := identifierObservedAnswer{Window: right.Window}
@@ -3356,6 +3542,18 @@ func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePer
 		for _, extra := range rKeys {
 			res.Differences = append(res.Differences, fmt.Sprintf("table:%s[%s] unexpected extra row on right", table, extra))
 		}
+	}
+}
+
+func r4TableCompatPath(loc r4Location, jsonPath string) (string, error) {
+	base := loc.canonicalPath()
+	switch {
+	case jsonPath == "" || jsonPath == "$":
+		return base, nil
+	case strings.HasPrefix(jsonPath, "$.") || strings.HasPrefix(jsonPath, "$["):
+		return base + jsonPath[1:], nil
+	default:
+		return "", fmt.Errorf("JSONPath %q must be empty, \"$\", or start with \"$.\" or \"$[\"", jsonPath)
 	}
 }
 
