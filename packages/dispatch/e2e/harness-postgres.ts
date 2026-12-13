@@ -559,6 +559,37 @@ async function containerLog(container: string, tail: "20" | "all" = "20"): Promi
   }
 }
 
+function namespacePostgresReceipt(
+  env: NodeJS.ProcessEnv,
+  container: string,
+  image: string,
+  socketDirectory: string,
+  started: readonly string[]
+) {
+  const outputs = env["TEST_UNDECLARED_OUTPUTS_DIR"];
+  if (
+    ![
+      "//packages/dispatch:e2e_multiprocess",
+      "//packages/dispatch:e2e_embedder",
+      "//packages/dispatch:e2e_ask_card",
+    ].includes(env["TEST_TARGET"] ?? "") ||
+    outputs === undefined ||
+    !existsSync(join(outputs, "netns-test-entry.json"))
+  ) {
+    return undefined;
+  }
+  const runfiles = env["TEST_SRCDIR"];
+  if (runfiles === undefined) throw new Error("Namespace PostgreSQL receipt has no declared recorder.");
+  const recorder = join(runfiles, "_main/.github/scripts/pi_netns_protocol.py");
+  return async (phase: "launch" | "healthy" | "remove"): Promise<void> => {
+    await execFileAsync(
+      "python3",
+      ["-B", recorder, "--postgres-lifecycle", phase, container, image, socketDirectory, JSON.stringify(started)],
+      { env, timeout: 20_000, maxBuffer: 65_536 }
+    );
+  };
+}
+
 function imageProvider(
   image: string,
   dir: string,
@@ -603,8 +634,10 @@ function imageProvider(
         const url = socketUrl("postgres:dispatch", databaseName, socketDirectory);
         mkdirSync(socketDirectory, { recursive: true });
         chmodSync(socketDirectory, 0o777);
+        const receipt = namespacePostgresReceipt(env, container, image, socketDirectory, started);
         const remove = async (): Promise<void> => {
-          await execFileAsync("docker", ["rm", "--force", "--volumes", container]).catch(() => {});
+          const removed = await execFileAsync("docker", ["rm", "--force", "--volumes", container]).catch(() => undefined);
+          if (removed !== undefined) await receipt?.("remove");
         };
         try {
           // A postgres user preserves the stall preload; arbitrary users trigger nss_wrapper.
@@ -613,6 +646,7 @@ function imageProvider(
             "docker",
             imageStartArgs(image, container, socketDirectory, started, stall)
           );
+          await receipt?.("launch");
         } catch (error) {
           const said = await containerLog(container);
           await remove();
@@ -626,6 +660,7 @@ function imageProvider(
           // The image carries the extension; the database the image made still has to install it,
           // as migration 0072 needs it.
           await sqlAt(url, imageExtensionSQL, signal);
+          await receipt?.("healthy");
         } catch (error) {
           // It is the server inside that never answered. Its own last lines are read before it is
           // removed.
@@ -651,6 +686,7 @@ function imageProvider(
               );
             }
             await execFileAsync("docker", ["rm", "--force", "--volumes", container]);
+            await receipt?.("remove");
           },
         };
       }),

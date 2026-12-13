@@ -34,6 +34,10 @@ inputs:
       the targets this step read.
     required: false
     default: "false"
+  bazel:
+    description: Scratch executable transport for the unchanged native command; non-default transports retain raw evidence privately.
+    required: false
+    default: bazel
 outputs:
   labels:
     description: >-
@@ -60,8 +64,11 @@ runs:
         UNIT: ${{ inputs.unit }}
         LEG: ${{ inputs.leg }}
         LIST_ONLY: ${{ inputs.list-only }}
+        BAZEL_EXECUTABLE: ${{ inputs.bazel }}
       run: |
         set -euo pipefail
+        bazel_executable=$BAZEL_EXECUTABLE
+        unset BAZEL_EXECUTABLE
         # Bazel records its client's environment in the uploaded build events.
         unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
         if [ ! -s "$WORKFLOW_FILE" ]; then
@@ -95,6 +102,11 @@ runs:
           cp "$out/selection.json" "$out/listed.json"
           exit 0
         fi
+        if [ "$(jq -r '.outputs.namespace_prototype // "false"' "$plan")" = true ]; then
+          [ -s "$out/targets.txt" ] || exit 0
+          bazel_executable="$GITHUB_WORKSPACE/.github/scripts/pi-netns-prototype.py"
+          echo namespace_prototype=true >> "$GITHUB_OUTPUT"
+        fi
         if [ -s "$out/targets.txt" ]; then
           # .github/scripts/go_cpu_record.py (BAZEL_LEG) reads this line and the list after it to
           # find each leg's targets in a run's log.
@@ -111,9 +123,35 @@ runs:
           jq -nc --arg name "$JOB-$UNIT-$LEG" '{name: $name}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
         fi
         bazel build --config=ci //tools/bazelci/cmd/bazel-cache
-        reader="$(bazel info bazel-bin)/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
-        "${command[@]}" run --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
+        if [ "$bazel_executable" = "$GITHUB_WORKSPACE/.github/scripts/pi-netns-prototype.py" ]; then
+          preparation=$(mktemp -d "$RUNNER_TEMP/pi-netns-preparation.XXXXXX")
+          trap 'rm -f -- "$out/.host-bazel-preparation.json"; rm -rf -- "$preparation"' EXIT
+          PYTHONPATH="$GITHUB_WORKSPACE/.github/scripts${PYTHONPATH:+:$PYTHONPATH}" python3 -B -m unittest -v \
+            pi_netns_prototype_test.TinyPayloadControls.test_finite_payload_uses_original_contract_and_never_native_evidence \
+            pi_netns_prototype_test.MechanicsStageControls.test_complete_mechanics_reports_six_independent_comparisons_and_no_native_work \
+            > "$preparation/hosted-controls.stdout" 2> "$preparation/hosted-controls.stderr"
+          bazel info bazel-bin server_pid output_base > "$preparation/info" 2> "$preparation/query.stderr"
+          bin=$(python3 -B - "$out" "$preparation/info" "$plan" 2> "$preparation/receipt.stderr" <<'PY'
+        import sys
+        from pathlib import Path
+        sys.path.insert(0, ".github/scripts")
+        from pi_netns_protocol import write_bazel_preparation
+        print(write_bazel_preparation(Path(sys.argv[2]).read_text(), Path(sys.argv[1]), Path(sys.argv[3])))
+        PY
+          )
+          reader="$bin/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+        else
+          reader="$(bazel info bazel-bin)/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+        fi
+        native=("${command[@]}" run --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG"
           --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader"
+          --bazel "$bazel_executable")
+        if [ "$bazel_executable" = bazel ]; then
+          "${native[@]}"
+        else
+          private=$(mktemp -d "$RUNNER_TEMP/pi-netns-transport.XXXXXX")
+          "${native[@]}" >"$private/stdout" 2>"$private/stderr"
+        fi
 
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
@@ -224,7 +262,7 @@ runs:
     # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the
     # BEP file, the leg's lists of targets and the testlogs directories the step
     # "Keep each target's test.xml, test.log and outputs beside the BEP file" copied there.
-    - if: always() && inputs.list-only != 'true'
+    - if: always() && inputs.list-only != 'true' && inputs.bazel == 'bazel' && steps.run.outputs.namespace_prototype != 'true'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: bazel-bep-${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
@@ -232,3 +270,34 @@ runs:
         include-hidden-files: true
         if-no-files-found: ignore
         overwrite: true
+
+    - name: Select checked namespace configuration for this invocation
+      id: namespace_firewall
+      if: always() && steps.run.outputs.namespace_prototype == 'true'
+      shell: bash
+      env:
+        OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+      run: |
+        python3 -B - <<'PY' >> "$GITHUB_OUTPUT"
+        import os, sys
+        from pathlib import Path
+        sys.path.insert(0, ".github/scripts")
+        from pi_netns_protocol import checked_firewall_artifact
+        path = checked_firewall_artifact(Path(os.environ["OUT"]), os.environ["GITHUB_SHA"],
+                                        os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])
+        print("path=" + (str(path) if path is not None else ""))
+        PY
+
+    - name: Keep namespace observations without an ownership verdict
+      if: always() && steps.run.outputs.namespace_prototype == 'true'
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: namespace-prototype-${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+        path: |
+          ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}/namespace-prototype.json
+          ${{ steps.namespace_firewall.outputs.path }}
+          ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}/selection.json
+          ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}/invocation.json
+          ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}/targets.txt
+        retention-days: 7
+        if-no-files-found: error
