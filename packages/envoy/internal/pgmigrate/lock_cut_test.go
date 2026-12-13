@@ -67,8 +67,10 @@ func TestEachStepOfARunIsCutAtWhatIsLeftOfItsBudget(t *testing.T) {
 				})
 			}()
 			if row.timedOutFirst {
-				fake.AwaitArmedAt(t, "step 1's pause of 2s after its timed-out attempt", start.Add(5*time.Second))
-				fake.Set(start.Add(5 * time.Second))
+				due := start.Add(5 * time.Second)
+				fake.AwaitArmedAt(t, "step 1's pause of 2s after its timed-out attempt", due)
+				// Forward only: the attempt the pause wakes moves the fake on (driveRetry).
+				fake.Advance(due.Sub(fake.Now()))
 			}
 			if err := testwait.Receive(t, "step 1 to return", step1); err != nil {
 				t.Fatalf("step 1 returned %v, want nil: its last attempt succeeded", err)

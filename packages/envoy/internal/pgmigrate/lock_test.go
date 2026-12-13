@@ -366,7 +366,8 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 					if got := attempts.Load(); got != n {
 						t.Fatalf("%d attempts ran before pause %d, want %d", got, n, n)
 					}
-					fake.Set(due)
+					// Forward only: the attempt the pause wakes moves the fake on (driveRetry).
+					fake.Advance(due.Sub(fake.Now()))
 					at = due
 				}
 				err := testwait.Receive(t, "the retry to give up after its last attempt", done)
@@ -508,7 +509,8 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 				if i == len(row.step1Pauses)-1 {
 					due = due.Add(row.step1LateWake)
 				}
-				fake.Set(due)
+				// Forward only: the attempt the last pause wakes moves the fake on (driveRetry).
+				fake.Advance(due.Sub(fake.Now()))
 				at = due
 			}
 			if row.step1GivesUp {
@@ -691,8 +693,13 @@ func driveRetry(t *testing.T, fake *clocktest.Fake, done <-chan error) (pauses [
 			return armed, len(armed) > 0
 		})
 		if !returned {
-			pauses = append(pauses, armed[0].Sub(fake.Now()))
-			fake.Set(armed[0])
+			pause := armed[0].Sub(fake.Now())
+			pauses = append(pauses, pause)
+			// Advance, never Set: the pause's timer wakes the retry before the move ends, and the
+			// attempt it wakes can move the fake on (a diagnosis, a wait). Set ends its move at its
+			// target whatever moved the fake meanwhile, so it would move the fake back under the
+			// retry, which then charges and arms from moments that never come again.
+			fake.Advance(pause)
 		}
 	}
 	return pauses, err
