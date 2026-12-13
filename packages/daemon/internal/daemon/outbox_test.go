@@ -2245,6 +2245,8 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindWorkspaceRemove: false,
 		record.OutboxKindIssueBundle:     false,
 		record.OutboxKindIssueRelease:    false,
+		// The gateway-class row writes a Sandbox pod template, not a role message.
+		record.OutboxKindGatewayClass: false,
 		// Branch rows create or move branches on GitHub, publishing to no role.
 		record.OutboxKindIssueBranch: false,
 		record.OutboxKindTaskBranch:  false,
