@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -1022,12 +1023,13 @@ func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 }
 
 // The operator's controller composes the daemon's repository role file after the role text
-// its mode keeps, before the addressing: Legion's whole text where the
-// file's mode is overlay, and only its Working with Legion section where it is replace. The skills
-// the daemon answers are written into the controller's working directory where its Oh My Pi finds
-// a repository's, each reference file beside its SKILL.md and a script git holds executable left
-// executable, and a skill an earlier start wrote that the repository no longer holds is gone. An
-// answer that carries none, including one from before the field, adds no repository part.
+// its mode keeps, before the addressing: Legion's whole text where the file's mode is overlay,
+// and only the parts the controller shares, the common part and the part of how it runs, where it
+// is replace. The skills the daemon answers are written into the controller's working directory
+// where its Oh My Pi finds a repository's, each reference file beside its SKILL.md and a script
+// git holds executable left executable, and a skill an earlier start wrote that the repository no
+// longer holds is gone. An answer that carries none, including one from before the field, adds no
+// repository part.
 func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	steps := config.DesignGateRootIssues.Steps()
@@ -1045,7 +1047,7 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 		role func(headless bool) ([]string, error)
 	}{
 		{"overlay", composer.ControllerPromptPaths},
-		{"replace", composer.ControllerWorkingWithLegion},
+		{"replace", composer.ControllerReplacedPromptPaths},
 	} {
 		t.Run("a daemon that answers a file whose mode is "+tc.mode, func(t *testing.T) {
 			file := "---\nmode: " + tc.mode + "\n---\nthe controller's repository file\n"
@@ -1894,7 +1896,7 @@ func TestControllerStartDropsAnInheritedSessionExclusive(t *testing.T) {
 // `dispatch_token_broker` and its Envoy credential wherever no bearer names one, and on a machine
 // where the operator ran `agent-secrets login` it would trade that person's sign-in, found under
 // the operator's HOME, which the controller keeps. So under either Dispatch credential the load
-// probe and the controller are told PERSON_SIGNIN_TRADE=off (controllerPersonTradeVar), and
+// probe and the controller are told PERSON_SIGNIN_TRADE=off (runtime.PersonTradeVariable), and
 // nothing else about how agent-secrets signs: the sign-in directory, the key directory and the
 // helper socket of the operator's shell reach both exactly as that shell has them, so the
 // controller's own agent-secrets reads are signed as they are without the setting.
@@ -2343,7 +2345,7 @@ func TestControllerStartWithNoGitHubAppRemovesAStaleHostsFile(t *testing.T) {
 	c := newControllerStart(t, d, controllerOptions{})
 	ghDir := filepath.Join(c.defaultDir, "gh")
 	stale := ghconfig.Render("ghs_stale_from_an_earlier_run", "review", time.Now().Add(time.Hour))
-	if _, err := ghconfig.WriteBundle(ghDir, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{"acme": stale}}); err != nil {
+	if _, err := ghconfig.WriteBundle(ghDir, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{"acme": stale}}, paneuser.Modes{}); err != nil {
 		t.Fatalf("seed the stale gh bundle: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(ghDir, "hosts.yml"), []byte(stale.Hosts), 0o600); err != nil {

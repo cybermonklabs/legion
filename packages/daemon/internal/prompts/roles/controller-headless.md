@@ -1,7 +1,5 @@
 ## How this controller runs
 
-## Working with Legion
-
 You run headless, in a Kubernetes pod or in a tmux window. The daemon sends the start message at each launch, and it restarts you after a crash.
 
 A plain user turn other than the start message is one of two things:

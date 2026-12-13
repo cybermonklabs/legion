@@ -17,10 +17,12 @@ const (
 	// has none: the launch composes Legion's whole role text, and the file after it, which applies
 	// over it for that repository's work (runtime.RepositoryRolePreamble).
 	Overlay RepositoryRoleMode = iota
-	// Replace is `mode: replace`: the file takes the place of Legion's own role text. Of that
-	// text the launch keeps only what tells the role how it works with Legion, its task, its
-	// handoff and its `legion` operations: the `Working with Legion` section of its composition
-	// (WorkingWithLegion, ControllerWorkingWithLegion), which the file follows as in Overlay.
+	// Replace is `mode: replace`: the file takes the place of the role's own parts. The launch
+	// keeps the parts its role shares, which hold the role's task rules, its handoff and its
+	// `legion` operations: an issue role's pod guidance and shared guidance (ComposeReplaced), and
+	// the controller's shared guidance and the part that says how it runs
+	// (ControllerReplacedPromptPaths). The file follows them as in Overlay. The role's own notes on
+	// how it works with Legion stand in its own parts, so the launch does not keep them.
 	Replace
 )
 

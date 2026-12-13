@@ -690,7 +690,7 @@ func TestTheImageProbesBootRunMakesOnlyThePluginLoadProbe(t *testing.T) {
 		// plugin's manifest.
 		claude, legion string
 		bootRun        bool
-		// prompt is the role prompt roles/core/planner.md, whose references ProbeImage is given; an
+		// prompt is the role prompt roles/planner.md, whose references ProbeImage is given; an
 		// empty one names nothing.
 		prompt string
 		// calls are the probes the stand-in ran, in order; refusal the texts the error holds, nil
@@ -738,7 +738,7 @@ func TestTheImageProbesBootRunMakesOnlyThePluginLoadProbe(t *testing.T) {
 			home := imageHome(t, testCase.legion)
 			claudeRoot := capabilitiestest.ClaudeRoot(t, testCase.claude)
 			names := promptrefs.New()
-			names.Text("roles/core/planner.md", []byte(testCase.prompt))
+			names.Text("roles/planner.md", []byte(testCase.prompt))
 			var logged bytes.Buffer
 
 			err := ProbeImage(context.Background(), ImageProbe{

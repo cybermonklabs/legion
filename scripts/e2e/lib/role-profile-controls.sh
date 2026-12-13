@@ -46,10 +46,10 @@ control_mutation() {
       mutation_mark='// the negative control: replace keeps the role text'
       mutation_count=2
       ;;
-    replace-drops-working-with-legion)
-      mutation_file=packages/daemon/internal/prompts/sections.go
-      mutation_sed='s#text\.render(workingWithLegion)#text.render(len(roleSections)) /* the negative control: replace keeps no Working with Legion section */#'
-      mutation_mark='/* the negative control: replace keeps no Working with Legion section */'
+    replace-drops-the-shared-parts)
+      mutation_file=packages/daemon/internal/prompts/prompts.go
+      mutation_sed='s#^\treturn issueParts$#\treturn issueParts[1:] // the negative control: replace keeps no pod part#'
+      mutation_mark='// the negative control: replace keeps no pod part'
       mutation_count=1
       ;;
     overlay-differs)
@@ -62,12 +62,6 @@ control_mutation() {
       mutation_file=packages/daemon/internal/daemon/repository_role.go
       mutation_sed='s#^\tif role == claim\.RoleController {$#\tif false \&\& role == claim.RoleController { // the negative control: the controller is given no repository skill#'
       mutation_mark='// the negative control: the controller is given no repository skill'
-      mutation_count=1
-      ;;
-    guidance-in-generic-prompt)
-      mutation_file=packages/daemon/internal/prompts/roles/implementer.md
-      mutation_sed='$s#$#\n\n- **CI lanes (the negative control).** Add a `lane:<output>` label only for a need that the body names.#'
-      mutation_mark='- **CI lanes (the negative control).**'
       mutation_count=1
       ;;
     *) return 1 ;;

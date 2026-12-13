@@ -92,6 +92,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -141,9 +142,7 @@ type rolePromptRuleLive struct {
 	launched map[claim.Token]launchedPrompt
 	// controller is the project controller's claim, which the daemon launches itself.
 	controller claim.Token
-	// sizes is each composition's size as its process's prompt file gives it, by the composition's
-	// name.
-	sizes map[string]composedSize
+	sizes      map[string]composedSize
 	// github is the GitHub stand-in every boot of the daemon reads the repository's role files
 	// from (serveRoleFileGitHub).
 	github string
@@ -706,7 +705,7 @@ func (r *rolePromptRuleLive) unlaunchedCompositionsRun() {
 		if err != nil {
 			t.Fatalf("compose the %s: %v", c.composition, err)
 		}
-		file, err := runtime.WriteSystemPrompt(dir, "unlaunched-"+strconv.Itoa(i), text)
+		file, err := runtime.WriteSystemPrompt(dir, "unlaunched-"+strconv.Itoa(i), text, paneuser.Modes{})
 		if err != nil {
 			t.Fatalf("write the %s's prompt file: %v", c.composition, err)
 		}
@@ -857,8 +856,6 @@ func descendantCarrying(root int, word string) int {
 	return 0
 }
 
-// everyCompositionPrintsItsSize prints, for every composition that ran, the process it ran in, its
-// prompt file's bytes, its composed size read from that file and what started it.
 func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
 	r.t.Helper()
 	names := slices.Sorted(maps.Keys(r.sizes))

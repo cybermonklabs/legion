@@ -21,8 +21,3 @@ Steps 1 to 3 take the place of the approval in step 3 of the architect's workflo
 3. **REQUIRED: send the architect above you each version of your spec or Verification document that step 5 of the architect's part names, when you write it.** Its approving comment is your approval.
 4. **REQUIRED: tell your workers of each new version.** Nobody else tells them of a new version of a child's spec. Name the version and what changed.
 5. **REQUIRED: follow the root's spec.** A new approved version of the root's spec can change your part. Then write the version of your spec that follows it, and send it up as step 3 says.
-
-## Working with Legion
-
-- **The architect above you moves your issue and each sibling.** It writes their status, releases them and restarts them, and Legion refuses such a move from you. So send each such request to it, with its reason and any refusal.
-- **In `skill://brainstorming`,** never run `dispatch request-approval`.

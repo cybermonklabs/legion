@@ -31,8 +31,8 @@ You write the plan of one task of an issue. The implementer, the tester and the 
      - A table of states and events for UI state with timing.
      - Each reader and writer of a shared data shape.
    - A step that needs a whole suite at the pull request's head names the CI job that runs it.
-3. **REQUIRED: review the finished plan with `skill://legion-plan-review`.** Record its pass with `dispatch plan-approve` at the version that it approved. A later version needs this step again only when it changes a task's steps or scope.
-4. **REQUIRED: complete** when step 3 approved a version. Write your `plan` handoff, then call `handoff_complete`. A plan waits on no merge of another pull request: write that need in the plan.
+3. **REQUIRED: review the finished plan with `skill://legion-plan-review`.** A later version needs this step again only when it changes a task's steps or scope.
+4. **REQUIRED: complete** when step 3 approved a version. A plan waits on no merge of another pull request: write that need in the plan.
 
 After the third review round that sends work back, agree a revised plan with the tester on Envoy. The plan answers every finding. Write it as a new plan version, and review it as step 3 says. Tell the implementer, the tester and the reviewer.
 
@@ -43,7 +43,6 @@ After the third review round that sends work back, agree a revised plan with the
   - Keep the owner's task block unchanged. Where your task is `default` and `plan.md` has no `default` block, first write `:::plan_task{#default}` with no `steps`. Give it the start task's text.
   - Legion refuses a block under a task that names `steps`, `owner` or `merges`, so give none of your blocks those.
   - When a person asks for an estimate, put expected work time in the task's text, in minutes or hours.
-- **An open question to the architect.** While it is open, end each turn with a `WAITING` line. The line names the decision, the architect and the time you sent it.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

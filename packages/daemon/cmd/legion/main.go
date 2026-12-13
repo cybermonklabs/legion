@@ -285,13 +285,15 @@ func pluginsLine(cfg config.Config) string {
 // check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
 // the steps an issue runs when its owner gives no plan, and, for a project whose
 // `watched_workflows` names entries, one naming each entry with the events it resolved to
-// (watchedWorkflowsLine); a project that names none prints no such line. After them, where the
-// file sets `plan_guidance`, one line naming the path boot reads the owners' guidance from and who
-// carries it (planGuidanceLine); a file that sets none prints no such line. Then one line per role
-// the deployment defines in `roles`, in the file's order (roleLine): its type, its model, the
-// GitHub App it names and its prompt file, which the check reads as boot does
-// (config.ReadRolePrompt, through daemon.CheckStart). After them, one line per configured
-// repository rename
+// (watchedWorkflowsLine); a project that names none prints no such line. After them, one line
+// naming the models a role an owner's plan defines may name (modelsLine of
+// config.Config.ListedModels): the file's `models`, then each model a role of `roles` names, the
+// list the owner is told and register_plan judges a plan by. Then, where the file sets
+// `plan_guidance`, one line naming the path boot reads the owners' guidance from and who carries
+// it (planGuidanceLine); a file that sets none prints no such line. Then one line per role the
+// deployment defines in `roles`, in the file's order (roleLine): its type, its model, the GitHub
+// App it names and its prompt file, which the check reads as boot does (config.ReadRolePrompt,
+// through daemon.CheckStart). After them, one line per configured repository rename
 // (`repository_renames`), so an operator reads back what the daemon will treat as one repository
 // before a transfer moves the events onto the new name; a file that configures none prints no
 // such line. Then one line per deployment capability the file alone leaves open, in the words
@@ -333,7 +335,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	var checked daemon.CheckedNATS
 	var warnings []string
 	if err == nil {
-		checked, warnings, err = daemon.CheckStart(cfg, os.LookupEnv)
+		checked, warnings, err = daemon.CheckStart(cfg, os.Environ())
 	}
 	if err != nil {
 		printRefusal(stderr, "legion config check", err)
@@ -360,6 +362,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, line)
 		}
 	}
+	fmt.Fprintln(stdout, modelsLine(cfg))
 	if line, ok := planGuidanceLine(cfg); ok {
 		fmt.Fprintln(stdout, line)
 	}
@@ -431,6 +434,18 @@ func productionCheckLine(key string, project config.Project) string {
 	}
 	return fmt.Sprintf("projects.%s.production_check: %s — a merge that closes one of its issues opens %s",
 		key, project.ProductionCheckWord(), effect)
+}
+
+// modelsLine is `legion config check`'s line for the models a role an owner's plan defines may
+// name (config.Config.ListedModels), in their order, or `none` where there is no such model. Each
+// is shown as the state's settings show it (config.Config.ModelsShown), so a token pasted where a
+// model goes is named by its key here too, as on the role's own line (roleLine).
+func modelsLine(cfg config.Config) string {
+	models := cfg.ModelsShown()
+	if len(models) == 0 {
+		return "models: none"
+	}
+	return "models: " + strings.Join(models, ", ")
 }
 
 // roleLine is `legion config check`'s line for one role of `roles`: its type, its model (the
@@ -659,8 +674,9 @@ func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
 
 // stopLegion is `legion stop`: it stops the daemon registered for configPath's project.
 func stopLegion(configPath string, stdout, stderr io.Writer) int {
-	// Stop only needs the project. Print refusals as `legion start` does, with URL userinfo cut.
-	cfg, err := config.LoadForLookup(configPath, nil)
+	// The file names the team and nothing else here, so its App key commands do not run. A refusal
+	// is printed as `legion start`'s is (printRefusal), with URL userinfo cut from it.
+	cfg, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
 		printRefusal(stderr, "legion stop", err)
 		return 1
@@ -1798,7 +1814,8 @@ func terminalText(text string) string {
 // the port. --port on its own reads a daemon on this box without a configuration to load, which
 // is how a proof script reads a legion whose file it did not write. A wildcard bind is dialled
 // the same way `legion status` dials it — one rule for both commands that read a configured
-// bind. Looking up the address does not read prompt files or obtain GitHub App credentials.
+// bind. The file is read by the validating loader: finding an address is no reason to run both
+// GitHub Apps' private_key_command, which config.Load does on every read.
 func stateAddress(configPath string, port int) (string, error) {
 	if configPath == "" && port != 0 {
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
@@ -1806,7 +1823,7 @@ func stateAddress(configPath string, port int) (string, error) {
 	if configPath == "" {
 		configPath = defaultConfigPath
 	}
-	cfg, err := config.LoadForLookup(configPath, nil)
+	cfg, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
 		return "", err
 	}
