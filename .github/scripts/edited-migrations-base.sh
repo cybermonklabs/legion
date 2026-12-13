@@ -6,7 +6,7 @@
 # to base.txt: .github/scripts/ci-targets/impacted.sh hands it to bazel-diff as the base it compares
 # the head with, and the test legs give it to the tests that read history as LEGION_BASE_SHA
 # (.github/scripts/with-legion-base.sh;
-# .github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Each test leg runs it again,
+# .github/ci-notes/ci-job-targets.md#the-comparison-base). Each test leg runs it again,
 # with --require-ancestor, in `ci-leg.sh validate`, so its own checkout holds that same base.
 # On a merge group, .github/scripts/merge-group-entries.sh runs it to list the pull requests from
 # the base to the group's head for the two checks that read them: priority-conflicts.sh, which runs
@@ -24,7 +24,7 @@
 #     ahead of it too, so a group that passes has checked every entry it lands. With the queue's
 #     `HEADGREEN` grouping, the queue merges the entries ahead of a passing group whose own groups
 #     failed, and this is what makes that safe
-#     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Once the group ahead has
+#     (.github/ci-notes/ci-job-targets.md#the-comparison-base). Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
 #   * a workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never

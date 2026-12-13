@@ -23,7 +23,7 @@ symptoms:
 merge-queue group runs, and the bypass check dispatches. No list in it names a test, and no path
 filter picks a job: its `targets` job asks the Bazel graph which tests the change reaches and
 splits each machine class across the legs of that class's test job
-(`.github/ci-notes/ci.md`, "How targets selects each leg's tests from the graph"). So a test joins
+([graph selection](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)). So a test joins
 CI by being a Bazel test target, and by nothing else.
 
 This page held the guide to the earlier router: the `changes` job's path filters, its job classes
@@ -41,25 +41,23 @@ and each job's gate. That job is gone, and every place the guide listed went wit
    that runs in the browser image; a test with neither runs on arm64. The class picks the job:
    `test-arm64`, `test-x86_64` or `test-browser`.
 4. The tags that change where or when it runs:
-   - `slow`: a hold, which leaves it out of pull requests and runs it on merge groups, the daily run
-     and dispatches. A pull request runs every test its change reaches, however long it takes, so
-     a test is held only while an open issue makes it fast: its pull-request p90, read from
-     pull-request runs before the hold, is above 600 s, and the issue is recorded outside the
-     repository. The change that starts the hold tags the test and sets its row's `slow` to true in
-     the times table, with that evidence; the pull request that makes it fast takes the tag off
-     and sets `slow` to false in the same change. No measurement starts or ends a hold after the
-     first table: `test-times` keeps each hold and its evidence, and holds no test whose new p90 is
-     above 600 s. A step of `targets` refuses a tag without its hold, a hold without its tag, and a
-     hold without its evidence.
+   - `slow`: a measured slow test runs on merge groups, the daily run and dispatches, not pull
+     requests. Its pull-request p90, read from pull-request runs before that placement, is above
+     600 s. The placement is not tied to a fix issue or an issue's state. The change that adds
+     the tag sets its row's `slow` to true in the times table, with that evidence. A change to the
+     placement removes the tag and sets `slow` to false together. After the first table,
+     `test-times` preserves each placement and its evidence; measurement does not change it.
+     A step of `targets` refuses a tag without its table placement, a table placement without its
+     tag, and a placement without its evidence.
    - `merge-group-placement`: left out of pull requests, and run on merge groups, the daily run and
-     dispatches, with no hold in the table and no issue: the work that ran only in the merge group
-     before the graph chose CI's work, which keeps that place (the two dispatch-two-builds jobs'
-     tests and the worker image's build). It is no hold, and a test carries it or `slow`, never
-     both.
+     dispatches, with no measured slow placement in the table: the work that ran only in the
+     merge group before the graph chose CI's work, which keeps that place (the two
+     dispatch-two-builds jobs' tests and the worker image's build). It is no hold, and a test
+     carries it or `slow`, never both.
    - `native-envoy-go`: left out of every run, because the retained native `envoy-go-legs` or
      `envoy-go-race-docs` job runs every test of the target; the change that moves that job's
      tests to Bazel takes the tag off with the job.
-   - `merge-group-excluded`: left out of merge groups.
+   - `merge-group-excluded`: left out of merge groups, authorized trains and full dispatches of main, but retained on pull requests, scheduled full and applicable named dispatches; ask-card uses this tag.
    - `exclusive`: Bazel runs it alone on its runner.
    - `ci-inner`: an inner test, which only its wrapper runs.
    - `release-comparison`: run on the release route, which a release dispatches.
@@ -71,12 +69,11 @@ and each job's gate. That job is gone, and every place the guide listed went wit
    runtime.bazelrc (`.github/scripts/ci-leg.sh`, its `service` step).
 6. A row in the times table, `.github/ci/test-times.json`, once that table is committed: the
    partition then refuses, by name, a test the table holds no row for. Until it is, the legs take
-   the sorted labels in turn (`.github/ci-notes/ci.md` says how the table is written).
+   the sorted labels in turn ([partitioning and measurements](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)).
 
 ## Listing the holds at a head
 
-The graph's holds and the table's name the same tests (`.github/ci-notes/ci.md`, "What a pull
-request leaves out: holds and placements"):
+The graph's holds and the table's name the same tests ([holds and placements](../../../.github/ci-notes/ci-job-targets.md#holds-and-placements)):
 
     bazel query 'attr(tags, "\bslow\b", tests(//...))'
     jq -r '.targets | to_entries[] | select(.value.slow == true) | .key' .github/ci/test-times.json
@@ -84,7 +81,7 @@ request leaves out: holds and placements"):
 ## What a test does not need
 
 No edit of `ci.yaml`: no job, no filter and no list. `ci-ok` judges every job's result and the
-browser rows (`.github/ci-notes/ci.md`, "The verdict: ci-ok").
+browser rows ([the verdict](../../../.github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict)).
 
 ## Prevention
 

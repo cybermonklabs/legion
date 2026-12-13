@@ -6,9 +6,9 @@
 # select: each route's population (a change to a file a run of ci.yaml executes selects every test
 # on pull_request and group, and no other file widens what the graph reaches; every route leaves out
 # native-envoy-go; pull_request leaves out
-# slow and merge-group-placement, which every other route keeps; a merge-group fixture and a train
-# fixture leave out merge-group-excluded; pull-request, schedule and named test-x86_64 fixtures keep
-# e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
+# slow and merge-group-placement, which every other route keeps; merge-group, train and manual
+# main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
+# fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
 # release-comparison test outside x86_64, a browser test with no identity or two, a test the times
 # table lacks), the bootstrap's dealt partition and the table's packed one, each leg's flags and
 # daily list, the time limits, and the manifest and part files every leg validates.
@@ -155,6 +155,7 @@ def git(*args, cwd):
 EXECUTED = [".github/workflows/ci.yaml", ".github/workflows/ci-job-leg.yaml", ".github/actions/setup/action.yml",
             ".github/actions/setup/helper.sh", ".github/scripts/ci-targets/targets.py", ".github/scripts/ci-leg.sh",
             ".github/scripts/leg-evidence.sh", ".github/scripts/go_legs.py", ".github/scripts/go_legs_groups.py"]
+EXECUTION_DATA = [".github/ci-images.yaml", ".github/ci-tools.yaml"]
 NOT_EXECUTED = [".github/scripts/commented.sh", ".github/scripts/messaged.sh", ".github/scripts/ci-leg.test.sh",
                 ".github/workflows/other.yaml", ".github/scripts/other.sh", "a/a_test.go"]
 CI_TREE = {
@@ -188,6 +189,7 @@ CI_TREE = {
     ".github/scripts/other.sh": "#!/usr/bin/env bash\n",
     "a/a_test.go": "package a\n",
 }
+CI_TREE.update({path: "{}\n" for path in EXECUTION_DATA})
 
 
 class Graph:
@@ -209,6 +211,8 @@ class Graph:
         git("commit", "-q", "-m", "base", cwd=self.root)
         self.base = git("rev-parse", "HEAD", cwd=self.root)
         self.graph_path = root / "graph.json"
+        self.execution = root / "execution.json"
+        self.execution.write_text(json.dumps({"Files": EXECUTED, "Data": EXECUTION_DATA, "Tools": []}))
         self.graph_path.write_text(json.dumps(GRAPH if graph is None else graph))
         self.log = root / "queries.log"
         self.bazel = root / "bazel"
@@ -239,6 +243,8 @@ class Graph:
         return self.run(args, event=event, ref=ref)
 
     def run(self, args, **env):
+        if args[0] == "select":
+            args = [args[0], "--execution", str(self.execution), *args[1:]]
         result = subprocess.run([sys.executable, str(TARGETS), *args], cwd=self.root, env=self.env(**env),
                                 capture_output=True, text=True)
         self.stderr = result.stderr
@@ -307,6 +313,14 @@ class Routes(unittest.TestCase):
         self.assertIn("tests(//...)", whole.queries()[0])
         self.assertSelected(whole, ARM, X86_PR, BROWSER)
 
+    def test_manual_main_full_leaves_out_merge_group_excluded(self):
+        graph = Graph()
+        self.assertEqual(graph.select("full", event="workflow_dispatch", ref="refs/heads/main").returncode, 0,
+                         graph.stderr)
+        self.assertSelected(graph, ARM + ["//a:slow_test"],
+                            [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER)
+        self.assertEqual(graph.selection()["route"], "full")
+
     def test_merge_group_placement_is_left_out_of_pull_requests_alone(self):
         for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
                               ("group", {"impacted": EVERYTHING, "event": "merge_group",
@@ -338,7 +352,7 @@ class Routes(unittest.TestCase):
     def test_a_change_to_what_the_run_executes_selects_every_test(self):
         # A change reaching only //a:arm_test through the graph selects every test the route can
         # select when it touches a file a run of ci.yaml executes, on a pull request and in a group.
-        for path in EXECUTED:
+        for path in [*EXECUTED, *EXECUTION_DATA]:
             for route, kwargs in (("pull_request", {}),
                                   ("group", {"event": "merge_group", "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"})):
                 graph = Graph()

@@ -2,7 +2,8 @@
 # The fill of the shared Bazel repository cache that the jobs of .github/workflows/ci.yaml restore
 # through .github/actions/setup-bazel: on a push to main, .github/workflows/ci-caches.yaml fills one
 # repository cache per OS and architecture (its bazel-repository job). Merge groups and pull
-# requests restore it and save nothing. The fill runs no test and executes no build action.
+# requests restore it and save nothing. Builds and test results are the remote cache's
+# (.github/ci-notes/ci-caches.md#the-remote-cache): this fill runs no test and executes no build action.
 #
 # What it fills comes from the build graph and from ci.yaml alone: no catalog of configurations is
 # read.

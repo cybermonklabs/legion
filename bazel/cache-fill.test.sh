@@ -80,8 +80,6 @@ FIXTURE_JOBS='  targets:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: ./.github/actions/setup-bazel
-        with:
-          restore-disk-cache: "false"
   pr-title:
     runs-on: macos-15
     steps:

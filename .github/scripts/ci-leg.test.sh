@@ -82,8 +82,6 @@ cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-mig
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 printf 'images: {}\n' > "$root/.github/ci-images.yaml"
 printf 'tools: {}\n' > "$root/.github/ci-tools.yaml"
-runtime_id=$(cd "$root" && sha256sum -- .github/workflows/ci.yaml .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
-runtime_id=${runtime_id%% *}
 
 reader=
 if [ -n "${CI_LEG_TEST_BAZEL_CACHE:-}" ]; then
@@ -545,10 +543,9 @@ check "runs runtime-inputs services over the job's services into the file" \
   "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --services-json {\"postgres\":{\"id\":\"c0ffee\"}} --images-json  --settings-json  --bazelrc $rc")"
 expected="test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 1)
 test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 2)
-test:ci --test_env=LEGION_TEST_RUNTIME_ID=$runtime_id
 test:ci --test_env=GOCACHE=/home/runner/.cache/go-build
 test:ci --test_env=LEGION_ID_ARCHIVE=v1:sha256:abc"
-check "holds the service identities, the runtime identity of ci.yaml, the fixed GOCACHE and the further line" "$(is "$(cat "$rc")" "$expected")"
+check "holds actual service identities, fixed GOCACHE and the further collector line" "$(is "$(cat "$rc")" "$expected")"
 check "is read-only" "$(is "$(stat -c %a "$rc")" 444)"
 sum=$(sha256sum < "$rc")
 check "records its SHA-256 in the leg's evidence" "$(is "$(cat "$temp/leg/runtime.bazelrc.sha256")" "${sum%% *}")"
@@ -560,9 +557,23 @@ new_case "a test-x86_64 leg's runtime.bazelrc has no GOCACHE line"
 select_leg test-x86_64 1 '["//:pass_test"]'
 leg service test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
-check "three lines, none of them GOCACHE" "$(is "$(wc -l < "$temp/runtime.bazelrc" | tr -d ' ') $(count "$(cat "$temp/runtime.bazelrc")" GOCACHE)" "3 0")"
+check "two service identity lines, none of them GOCACHE" "$(is "$(wc -l < "$temp/runtime.bazelrc" | tr -d ' ') $(count "$(cat "$temp/runtime.bazelrc")" GOCACHE)" "2 0")"
 check "a services JSON left unset is passed as empty, which runtime-inputs reads as no services" \
   "$(contains "$calls" "services --services-json  --images-json")"
+
+new_case "an unrelated caller comment changes no declared runtime input"
+select_leg test-x86_64 1 '["//:pass_test"]'
+leg service test-x86_64 1
+check "the initial service file is written" "$(is "$status" 0)"
+before_comment=$(cat "$temp/runtime.bazelrc")
+printf '# A caller comment changes no executable, service or test argument.\n' >> "$root/.github/workflows/ci.yaml"
+new_case "the same target and runtime after the caller comment"
+select_leg test-x86_64 1 '["//:pass_test"]'
+leg service test-x86_64 1
+check "the service file after the comment is written" "$(is "$status" 0)"
+check "the frozen runtime inputs are identical after an unrelated caller comment" \
+  "$(is "$(cat "$temp/runtime.bazelrc")" "$before_comment")"
+printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 
 # refused_line <what> <line> <the reason's text>: a further line the service step refuses.
 refused_line() {
@@ -831,7 +842,7 @@ leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "says which test it starts it for" "$(has "$out" "  $pg_stat_test")"
 check "starts it as the envoy-go job did, waits for it, and reads back its two settings" \
-  "$(is "$docker_calls" "run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:84d480c333749d95832098653c6e03ee5f420dbe5cd48b79df3153fe9d7d1c2c -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
+  "$(is "$docker_calls" "run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
 exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1
 exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc show shared_preload_libraries
 exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc show pg_textsearch.compress_segments")"

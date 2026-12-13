@@ -8,6 +8,7 @@ go_library(
         "fixture.go",
         "meter.go",
         "plan.go",
+        "source_witness.go",
         "tx.go",
     ],
     embedsrcs = [

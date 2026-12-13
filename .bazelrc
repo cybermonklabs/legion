@@ -35,9 +35,8 @@ test --test_env=LEGION_GH_PATH
 test --test_env=HOME=
 test --test_output=errors
 
-# A CI step runs bazel test with --config=ci, and bazel build, run and cquery too (envoy-go-build's
-# steps, a unit's build mode in .github/actions/bazel-test, the cache fill of
-# .github/workflows/ci-caches.yaml); the queries of ci.yaml's first job run without it. Bazel
+# CI's test legs and repository-cache fill pass --config=ci to their test/build/run commands.
+# The selector's graph queries run without it. Bazel
 # refuses a --config that no line defines for the command, and build, run and cquery read build
 # lines, not test lines, so the config is defined for build as well, which test inherits: a failed
 # action prints its command line in the job's log.
@@ -77,9 +76,17 @@ test:ci --test_env=DISPATCH_TEST_DATABASE_URL
 test:ci --test_env=BROKER_TEST_DATABASE_URL
 test:ci --test_env=LEGION_TEST_NATS_URL
 test:ci --test_env=LEGION_TEST_NATS_MONITOR_URL
-# bazel-test sets this to the pinned service/runtime inputs of the executing job, not just its
-# connection addresses. Changing an image, NATS binary or runtime setup invalidates test results.
-test:ci --test_env=LEGION_TEST_RUNTIME_ID
+# Actual runner executable/shared-library bytes and service image/settings identities.
+# setup-bazel exports LEGION_RUNNER_TOOLS. ci-leg.sh's service step collects actual job services,
+# including preparation's pg-stat-statements container, into frozen test:ci entries.
+# Every ordinary/fresh invocation reads that same rc file after this one. Never inherit a
+# LEGION_SERVICE_* variable on a target: env_inherit would override the collected value.
+# Source/data/tool edges and public-test attributes key the target's remaining declared inputs.
+# Uncovered host, manual-service and generated-payload dependencies retain external protection;
+# these identities alone do not make a job-service or Docker/kernel-dependent test cacheable.
+test:ci --test_env=LEGION_RUNNER_TOOLS
+test:ci --test_env=LEGION_SERVICE_IMAGES
+test:ci --test_env=LEGION_SERVICE_SETTINGS
 # The host go of a test that runs it outside the sandbox (a no-sandbox target such as
 # //packages/daemon/internal/textcheck:textcheck_go_list_test) finds its module cache, its build
 # cache and its proxy where the job put them.

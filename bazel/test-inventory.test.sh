@@ -19,6 +19,8 @@
 #                         the Bun test targets that install, bun-no-install left out;
 #   no inner              a graph with no ci-inner test passes;
 #   not manual            an inner without manual fails, naming it;
+#   manual alone          an inner tagged manual but not ci-inner, which a wrapper holds, fails,
+#                         naming it and the wrapper;
 #   held by no test       an inner no test holds in its data fails, naming it;
 #   held by an inner      an inner only another ci-inner test holds fails the same way;
 #   daily-compare         daily-compare on the inner fails, naming it and its wrapper;
@@ -245,6 +247,13 @@ run manual
 check "it fails" "$(is "$(cat "$work/manual.status")" 1)"
 check "it names the inner without manual" "$(contains "$(cat "$work/manual.out")" "::error:://pkg:x_test_inner is tagged ci-inner but not manual")"
 check "it names nothing else" "$(is "$(grep -c '^::error:://pkg:' "$work/manual.out")" 1)"
+
+echo "manual alone"
+{ wrapper; inner tags="$(set_attr tags '"stringListValue":["manual","no-sandbox","x86_64"]')"; } > "$(case_dir manual_alone)/rules.jsonl"
+run manual_alone
+check "it fails" "$(is "$(cat "$work/manual_alone.status")" 1)"
+check "it names the inner and its wrapper" "$(contains "$(cat "$work/manual_alone.out")" "::error:://pkg:x_test_inner is tagged manual but not ci-inner, and //pkg:x_test holds it in its data")"
+check "it names nothing else" "$(is "$(grep -c '^::error:://pkg:' "$work/manual_alone.out")" 1)"
 
 echo "held by no test"
 inner > "$(case_dir unheld)/rules.jsonl"

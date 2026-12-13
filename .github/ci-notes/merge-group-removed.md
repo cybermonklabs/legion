@@ -15,7 +15,7 @@ not land, and nothing else ends it: it keeps its runners to the end and decides 
 runner time is what this workflow takes back, for the case ci.yaml's own cancel act cannot see.
 That act, the `targets` step "Cancel the merge-group runs the queue replaced", cancels the older
 groups of a pull request when a new group of it starts
-(.github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top), and a
+([targets' queue step](ci-job-targets.md#whole-graph-checks-and-other-targets-steps)), and a
 pull request that left the queue builds no new group.
 
 The workflow this one replaces ran on `pull_request_target` with the activity

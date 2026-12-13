@@ -3,9 +3,18 @@
 Derivations of `.github/workflows/ci-job-envoy-go.yaml`, the five native unit legs that
 `.github/workflows/ci.yaml#envoy-go-legs` calls.
 The `# why:` lines that point here name the sections below that hold the derivations of those steps.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
 A value's own arithmetic stays beside the value.
-The legs themselves are .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs.
+
+## Why the native legs remain
+
+`envoy-go-legs` retains five native unit legs until their tests are ported to Bazel.
+Every admitted call runs all five; the display name stays `envoy-go`, so existing check readers still find `envoy-go / envoy-go (leg N)`.
+A dispatch names the caller by its id, `envoy-go-legs`.
+
+Bazel targets whose every test these legs or the retained race-docs legs already run carry `native-envoy-go`.
+No route selects those targets.
+A target that also runs tests skipped by the native command, or runs a different build such as race or `-l`, is not excluded; overlapping tests can run twice until the port finishes.
+The change removing a native caller removes the matching targets' tag at the same time.
 
 ## What the unit step counts and skips
 

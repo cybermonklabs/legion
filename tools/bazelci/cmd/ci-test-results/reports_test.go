@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,244 +19,394 @@ import (
 )
 
 const (
-	apiLabel   = "//packages/envoy/internal/dispatch/api:api_group1_test"
-	apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
-	headSHA    = "0123456789abcdef0123456789abcdef01234567"
-	// The test.log of a Go test as Bazel writes it: Bazel's header, then the test binary's -test.v
-	// output. A wrapper's test.log is the same, its inner's output under the public label.
-	goLog = "exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\n" +
-		"Executing tests from " + apiLabel + "\n" +
-		"-----------------------------------------------------------------------------\n" +
-		"=== RUN   TestOne\n" +
-		"--- PASS: TestOne (0.01s)\n" +
-		"PASS\n"
+	apiPackage    = "github.com/sjawhar/envoy/internal/dispatch/api"
+	apiTestLabel  = "//packages/envoy/internal/dispatch/api:api_test"
+	fixtureHead   = "1111111111111111111111111111111111111111"
+	fixtureBase   = "2222222222222222222222222222222222222222"
+	fixtureConfig = "3333333333333333333333333333333333333333333333333333333333333333"
 )
 
-// raceAPIRun is one executed result of apiLabel, a target of kind, in a BEP stream beside its
-// test.log, laid out as a test-arm64 leg uploads them (ordinary/bep.json,
-// ordinary/testlogs/<package>/<target>/: ci-leg.sh, leg-evidence.sh) in its artifact
-// bazel-bep-test-arm64-<leg>; and the race-api-976 report that binds it, of format.
-type raceAPIRun struct {
-	manifest *proofManifest
-	files    *sourceFiles
-	record   *invocation
-	scratch  string
+// goTestLog is the test.log of a Go test binary under Bazel: test-setup.sh's header, then the
+// binary's verbose output, whose framing lines -test.v=test2json starts with \x16.
+const goTestLog = "exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\n" +
+	"Executing tests from " + apiTestLabel + "\n" +
+	"-----------------------------------------------------------------------------\n" +
+	"\x16=== RUN   TestAlpha\n" +
+	"\x16--- PASS: TestAlpha (0.25s)\n" +
+	"\x16=== RUN   TestBeta\n" +
+	"\x16--- PASS: TestBeta (0.50s)\n" +
+	"\x16PASS\n"
+
+// plainGoTestLog is ordinary -test.v output without test2json framing.
+const plainGoTestLog = "exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\n" +
+	"Executing tests from " + apiTestLabel + "\n" +
+	"-----------------------------------------------------------------------------\n" +
+	"=== RUN   TestAlpha\n" +
+	"--- PASS: TestAlpha (0.25s)\n" +
+	"PASS\n"
+
+// shellTestLog is the test.log of a passing sh_test whose program is no Go test binary.
+const shellTestLog = "exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\n" +
+	"Executing tests from " + apiTestLabel + "\n" +
+	"-----------------------------------------------------------------------------\n" +
+	"checking the API contract documents\n" +
+	"ok: 12 documents\n"
+
+// goTestEvents is what the producer keeps as go-json events for goTestLog's result.
+func goTestEvents(pkg string) string {
+	return `{"Action":"start","Package":"` + pkg + `"}
+{"Action":"run","Package":"` + pkg + `","Test":"TestAlpha"}
+{"Action":"pass","Package":"` + pkg + `","Test":"TestAlpha","Elapsed":0.25}
+{"Action":"run","Package":"` + pkg + `","Test":"TestBeta"}
+{"Action":"pass","Package":"` + pkg + `","Test":"TestBeta","Elapsed":0.5}
+{"Action":"pass","Package":"` + pkg + `","Elapsed":1.5}
+`
 }
 
-func newRaceAPIRun(t *testing.T, kind, log, format string) raceAPIRun {
+type object = map[string]any
+
+// bindingCase is one report bound to one executed BEP result, using the test-arm64 leg's
+// artifact and its ordinary/bep.json, testlogs and Go events layout. Both wrapper evidence and
+// current producer binding use this fixture; old envoy-go-race-api sources remain refusal cases.
+type bindingCase struct {
+	profile  string // race-api-976 when empty
+	pkg      string // apiPackage when empty
+	kind     string // no TargetConfigured event when empty
+	log      string
+	events   string // a go-json report when set, otherwise a test-log report
+	job      string // test-arm64 (2) when empty
+	artifact string // bazel-bep-test-arm64-2 when empty
+}
+
+// prepare writes the source members and runs prepareReports on a manifest that validate accepts,
+// as diagnose does after extracting those members. The returned invocation lets refusal cases
+// also check that rejected evidence was not recorded as a successful observation.
+func (c bindingCase) prepare(t *testing.T) (*invocation, []string, error) {
 	t.Helper()
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Fatalf("the reader converts a test.log with go tool test2json, and no go is on PATH: %v", err)
+	}
+	profile, pkg := cmp.Or(c.profile, "race-api-976"), cmp.Or(c.pkg, apiPackage)
 	dir := t.TempDir()
-	stream := inputRef{Source: "head-bep", Member: "ordinary/bep.json"}
-	logRef := inputRef{Source: "head-bep", Member: "ordinary/testlogs/packages/envoy/internal/dispatch/api/api_group1_test/test.log"}
-	logPath := filepath.Join(dir, filepath.FromSlash(logRef.Member))
-	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
-		t.Fatal(err)
+	source := sourceInput{Key: "head-tests", RunID: 1, Attempt: 1, HeadSHA: fixtureHead, JobID: 11,
+		JobName:  cmp.Or(c.job, "test-arm64 (2)"),
+		Artifact: &artifactInput{ID: 101, Name: cmp.Or(c.artifact, "bazel-bep-test-arm64-2"), SHA256: strings.Repeat("4", 64), Bytes: 1}}
+	files := &sourceFiles{paths: map[inputRef]string{}, specs: map[string]sourceInput{}}
+	write := func(member, content string) inputRef {
+		t.Helper()
+		name := filepath.Join(dir, "source", filepath.FromSlash(member))
+		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256([]byte(content))
+		source.Artifact.Members = append(source.Artifact.Members, memberInput{member, hex.EncodeToString(sum[:]), int64(len(content))})
+		ref := inputRef{source.Key, member}
+		files.paths[ref] = name
+		return ref
 	}
-	if err := os.WriteFile(logPath, []byte(log), 0o600); err != nil {
-		t.Fatal(err)
+
+	id := bep.ResultID{Label: apiTestLabel, Configuration: fixtureConfig, Run: 1, Shard: 1, Attempt: 1}
+	logSuffix := "packages/envoy/internal/dispatch/api/api_test/test.log"
+	logRef := write("ordinary/testlogs/"+logSuffix, c.log)
+	logSum := sha256.Sum256([]byte(c.log))
+	configuration := object{"id": id.Configuration}
+	resultID := object{"label": id.Label, "configuration": configuration, "run": id.Run, "shard": id.Shard, "attempt": id.Attempt}
+	events := []object{{"id": object{"started": object{}}, "started": object{"uuid": "fixture", "command": "test"}}}
+	if c.kind != "" {
+		events = append(events, object{"id": object{"targetConfigured": object{"label": id.Label}}, "configured": object{"targetKind": c.kind}})
 	}
-	digest := sha256.Sum256([]byte(log))
-	const configuration = "c0ffee"
-	target := map[string]any{"label": apiLabel, "configuration": map[string]any{"id": configuration}}
-	result := map[string]any{"label": apiLabel, "run": 1, "shard": 1, "attempt": 1, "configuration": map[string]any{"id": configuration}}
-	events := []map[string]any{
-		{"id": map[string]any{"started": map[string]any{}}, "started": map[string]any{"uuid": "u", "command": "test", "buildToolVersion": "8.9.0"}},
-		{"id": map[string]any{"targetConfigured": map[string]any{"label": apiLabel}},
-			"children":   []any{map[string]any{"targetCompleted": target}},
-			"configured": map[string]any{"targetKind": kind, "testSize": "ENORMOUS"}},
-		{"id": map[string]any{"targetCompleted": target},
-			"children":  []any{map[string]any{"testResult": result}},
-			"completed": map[string]any{"success": true}},
-		{"id": map[string]any{"testResult": result}, "testResult": map[string]any{
-			"status":              "PASSED",
-			"testAttemptStart":    "2026-12-12T00:00:00Z",
-			"testAttemptDuration": "12.500s",
-			"executionInfo":       map[string]any{"strategy": "linux-sandbox"},
-			"testActionOutput": []any{map[string]any{
-				"name":   "test.log",
-				"uri":    "file:///home/runner/.cache/bazel/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/internal/dispatch/api/api_group1_test/test.log",
-				"digest": hex.EncodeToString(digest[:]),
-				"length": strconv.Itoa(len(log)),
+	events = append(events,
+		object{"id": object{"targetCompleted": object{"label": id.Label, "configuration": configuration}}, "completed": object{"success": true},
+			"children": []object{{"testResult": resultID}}},
+		object{"id": object{"testResult": resultID}, "testResult": object{
+			"status": "PASSED", "testAttemptDuration": "1.500s", "executionInfo": object{"strategy": "linux-sandbox"},
+			"testActionOutput": []object{{
+				"name": "test.log", "uri": "file:///home/runner/.cache/bazel/execroot/_main/bazel-out/k8-fastbuild/testlogs/" + logSuffix,
+				"digest": hex.EncodeToString(logSum[:]), "length": strconv.Itoa(len(c.log)),
 			}},
 		}},
-		{"id": map[string]any{"buildFinished": map[string]any{}},
-			"finished":    map[string]any{"overallSuccess": true, "exitCode": map[string]any{"name": "SUCCESS", "code": 0}},
-			"lastMessage": true},
-	}
-	var lines []byte
+		object{"id": object{"buildFinished": object{}}, "finished": object{"overallSuccess": true, "exitCode": object{"name": "SUCCESS"}}, "lastMessage": true},
+	)
+	var stream strings.Builder
 	for _, event := range events {
 		line, err := json.Marshal(event)
 		if err != nil {
 			t.Fatal(err)
 		}
-		lines = append(append(lines, line...), '\n')
+		stream.Write(append(line, '\n'))
 	}
-	streamPath := filepath.Join(dir, stream.Member)
-	if err := os.WriteFile(streamPath, lines, 0o600); err != nil {
-		t.Fatal(err)
+	report := reportInput{Name: "api", Side: "head", Package: pkg, Format: "test-log", Data: logRef, Configuration: "race",
+		BEP: &bepBinding{Stream: write("ordinary/bep.json", stream.String()), Result: id, Log: logRef}}
+	if c.events != "" {
+		row, err := json.Marshal(object{"id": resultID, "events": "api_test.jsonl"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		executed := write("ordinary/go-test-events/bazel/leg/executed.jsonl", string(row)+"\n")
+		report.Format, report.Data, report.BEP.Executed = "go-json", write("ordinary/go-test-events/api_test.jsonl", c.events), &executed
 	}
-	files := &sourceFiles{
-		paths: map[inputRef]string{stream: streamPath, logRef: logPath},
-		specs: map[string]sourceInput{"head-bep": {
-			Key: "head-bep", RunID: 101, Attempt: 1, HeadSHA: headSHA, JobID: 202, JobName: "test-arm64 (2)",
-			Artifact: &artifactInput{ID: 303, Name: "bazel-bep-test-arm64-2"},
-		}},
+
+	m := &proofManifest{Schema: 1, Repository: proofRepository, Profile: profile, HeadSHA: fixtureHead, Reports: []reportInput{report},
+		Binding: consumerBinding{Consumer: "fixture", Population: "one executed API result"}}
+	if profile == "race-api-976" {
+		m.Race = &raceInput{TestList: write("api-list.txt", "TestAlpha\nTestBeta\n"), ParallelTest: "TestAlpha", PassLog: logRef}
+	} else {
+		m.BaseSHA, m.Options.Packages = fixtureBase, []string{strings.TrimPrefix(pkg, "github.com/sjawhar/envoy/")}
 	}
-	report := reportInput{
-		Name: "api-group1", Side: "head", Package: apiPackage, Format: format, Data: logRef,
-		BEP: &bepBinding{Stream: stream, Log: logRef, Result: bep.ResultID{Label: apiLabel, Configuration: configuration, Run: 1, Shard: 1, Attempt: 1}},
+	m.Sources = []sourceInput{source}
+	files.specs[source.Key] = source
+	if err := m.validate(); err != nil {
+		t.Fatalf("fixture manifest: %v", err)
 	}
-	if format != "test-log" {
-		// Events a producer wrote of the result, bound to it through its executed.jsonl.
-		report.Data = inputRef{Source: "head-bep", Member: "events.jsonl"}
-		executed := inputRef{Source: "head-bep", Member: "bazel/leg/executed.jsonl"}
-		report.BEP.Executed = &executed
-		for _, ref := range []inputRef{report.Data, executed} {
-			files.paths[ref] = filepath.Join(dir, filepath.FromSlash(ref.Member))
-			if err := os.MkdirAll(filepath.Dir(files.paths[ref]), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(files.paths[ref], nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
+	record := &invocation{output: t.TempDir()}
+	// The fixture binds no measurement commit, so prepareReports reads no source repository.
+	prepared, err := prepareReports(context.Background(), m, files, nil, t.TempDir(), record)
+	var head []string
+	for _, p := range prepared {
+		if p.input.Side == "head" {
+			head = append(head, p.path)
 		}
 	}
-	return raceAPIRun{
-		manifest: &proofManifest{Profile: "race-api-976", HeadSHA: headSHA, Reports: []reportInput{report}},
-		files:    files,
-		record:   &invocation{output: t.TempDir()},
-		scratch:  t.TempDir(),
-	}
+	return record, head, err
 }
 
-func (r raceAPIRun) prepare() ([]string, error) {
-	_, head, err := prepareReports(context.Background(), r.manifest, r.files, r.scratch, r.record)
-	return head, err
-}
-
-// producedBy names the job and the artifact the run's source declares.
-func (r raceAPIRun) producedBy(job, artifact string) {
-	spec := r.files.specs["head-bep"]
-	spec.JobName, spec.Artifact.Name = job, artifact
-	r.files.specs["head-bep"] = spec
-}
-
-// The conversion runs go tool test2json, which the test finds on PATH as the reader does.
-func needGo(t *testing.T) {
+// requireAccepted checks that the one report bound and converted to passing Go test events, and
+// returns its observation and its events file.
+func requireAccepted(t *testing.T, c bindingCase) (reportObservation, string) {
 	t.Helper()
-	if _, err := exec.LookPath("go"); err != nil {
-		t.Fatalf("the reader converts a test.log with go tool test2json, and no go is on PATH: %v", err)
+	record, head, err := c.prepare(t)
+	if err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	if len(head) != 1 || len(record.Reports) != 1 {
+		t.Fatalf("%d head reports and %d observations, want one each", len(head), len(record.Reports))
+	}
+	obs := record.Reports[0]
+	if obs.BEP == nil || obs.Terminal != "pass" || obs.FailedTests != 0 || obs.Events == 0 {
+		t.Errorf("observation %+v, want a BEP-bound passing report", obs)
+	}
+	return obs, head[0]
+}
+
+func requireRefused(t *testing.T, c bindingCase, reasons ...string) {
+	t.Helper()
+	record, _, err := c.prepare(t)
+	if err == nil {
+		t.Fatal("accepted")
+	}
+	for _, reason := range reasons {
+		if !strings.Contains(err.Error(), reason) {
+			t.Errorf("refused with %q, want the reason %q", err, reason)
+		}
+	}
+	if len(record.Reports) != 0 {
+		t.Errorf("refused result was observed as %+v", record.Reports)
 	}
 }
 
-func TestARaceAPIResultOfAWrappedGoTestBindsAndReadsItsOwnLog(t *testing.T) {
-	needGo(t)
-	for _, kind := range []string{"sh_test rule", "go_test rule"} {
-		t.Run(kind, func(t *testing.T) {
-			run := newRaceAPIRun(t, kind, goLog, "test-log")
-			head, err := run.prepare()
-			if err != nil {
-				t.Fatalf("a %s result whose test.log is Go test output of %s is refused: %v", kind, apiPackage, err)
-			}
-			if len(head) != 1 || len(run.record.Reports) != 1 {
-				t.Fatalf("reports %v and observations %+v, want the one report read once", head, run.record.Reports)
-			}
-			got := run.record.Reports[0]
-			if got.BEP == nil || got.BEP.Label != apiLabel || got.Terminal != "pass" || got.FailedTests != 0 || len(got.Conversion) == 0 {
-				t.Errorf("observation %+v, want the result of %s bound, converted, and passing", got, apiLabel)
-			}
-			events, err := os.Open(head[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer events.Close()
-			passed := false
-			for scanner := bufio.NewScanner(events); scanner.Scan(); {
-				var e struct{ Package, Test, Action string }
-				if err := json.Unmarshal(scanner.Bytes(), &e); err != nil {
-					t.Fatal(err)
-				}
-				passed = passed || (e.Package == apiPackage && e.Test == "TestOne" && e.Action == "pass")
-			}
-			if !passed {
-				t.Errorf("the converted events %s hold no pass of TestOne in %s", head[0], apiPackage)
-			}
+// api_test is a wrapped go_test: an sh_test that runs the go_test api_test_inner, so the Go test
+// binary writes the public test's own test.log.
+func TestWrapperResultBindsThroughItsOwnGoTestLog(t *testing.T) {
+	t.Parallel()
+	obs, events := requireAccepted(t, bindingCase{kind: "sh_test rule", log: goTestLog})
+	if want := []string{"go", "tool", "test2json", "-t", "-p", apiPackage}; !slices.Equal(obs.Conversion, want) {
+		t.Errorf("conversion %v, want %v", obs.Conversion, want)
+	}
+	if count, terminal, tests, failed, err := inspectEvents(events, apiPackage, true); err != nil || count != obs.Events || terminal != "pass" || tests != 2 || failed != 0 {
+		t.Errorf("converted events: %d events, terminal %q, %d tests, %d failed, error %v", count, terminal, tests, failed, err)
+	}
+}
+
+func TestWrapperResultWhoseLogIsNotGoTestOutputIsRefused(t *testing.T) {
+	t.Parallel()
+	requireRefused(t, bindingCase{kind: "sh_test rule", log: shellTestLog}, "is an sh_test whose test.log is no Go test output of "+apiPackage)
+}
+
+// test2json -p labels converted events with the report's package. The binding must establish
+// that this package is the target's package; the log text alone cannot establish it.
+func TestWrapperResultWithEventsOfAnotherPackageIsRefused(t *testing.T) {
+	t.Parallel()
+	other := "github.com/sjawhar/envoy/internal/dispatch/other"
+	t.Run("kept-go-v9", func(t *testing.T) {
+		t.Parallel()
+		requireRefused(t, bindingCase{profile: "kept-go-v9", pkg: other, kind: "sh_test rule", log: goTestLog},
+			"package does not match its BEP target's module path")
+	})
+	t.Run("race-api-976", func(t *testing.T) {
+		t.Parallel()
+		requireRefused(t, bindingCase{pkg: other, kind: "sh_test rule", log: goTestLog}, "needs exact-head executed API results")
+	})
+}
+
+func TestWrapperResultBindsOnlyThroughItsOwnLog(t *testing.T) {
+	t.Parallel()
+	requireRefused(t, bindingCase{kind: "sh_test rule", log: goTestLog, events: goTestEvents(apiPackage)},
+		"only its own test.log shows its Go tests", "format test-log")
+}
+
+func TestResultOfAnotherKindIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"", "genrule", "py_test rule", "sh_binary rule"} {
+		t.Run(cmp.Or(kind, "no TargetConfigured"), func(t *testing.T) {
+			t.Parallel()
+			requireRefused(t, bindingCase{kind: kind, log: goTestLog}, "completed target binding")
 		})
 	}
 }
 
+func TestGoTestResultBindsAsBefore(t *testing.T) {
+	t.Parallel()
+	t.Run("test-log", func(t *testing.T) {
+		t.Parallel()
+		requireAccepted(t, bindingCase{kind: "go_test rule", log: goTestLog})
+	})
+	t.Run("go-json", func(t *testing.T) {
+		t.Parallel()
+		requireAccepted(t, bindingCase{kind: "go_test rule", log: goTestLog, events: goTestEvents(apiPackage)})
+	})
+	t.Run("events of another package", func(t *testing.T) {
+		t.Parallel()
+		requireRefused(t, bindingCase{kind: "go_test rule", log: goTestLog, events: goTestEvents("github.com/sjawhar/envoy/internal/dispatch/other")},
+			"events contain another package")
+	})
+}
+
+func TestARaceAPIResultOfAWrappedGoTestBindsAndReadsItsOwnLog(t *testing.T) {
+	for _, kind := range []string{"sh_test rule", "go_test rule"} {
+		for _, log := range []struct {
+			name string
+			text string
+		}{{"framed", goTestLog}, {"plain", plainGoTestLog}} {
+			t.Run(kind+"/"+log.name, func(t *testing.T) {
+				obs, events := requireAccepted(t, bindingCase{kind: kind, log: log.text})
+				if obs.BEP.Label != apiTestLabel || len(obs.Conversion) == 0 {
+					t.Errorf("observation %+v, want the public label bound and converted", obs)
+				}
+				file, err := os.Open(events)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer file.Close()
+				passed := false
+				scanner := bufio.NewScanner(file)
+				for scanner.Scan() {
+					var event struct{ Package, Test, Action string }
+					if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+						t.Fatal(err)
+					}
+					passed = passed || (event.Package == apiPackage && event.Test == "TestAlpha" && event.Action == "pass")
+				}
+				if err := scanner.Err(); err != nil {
+					t.Fatal(err)
+				}
+				if !passed {
+					t.Errorf("converted events hold no passing TestAlpha of %s", apiPackage)
+				}
+			})
+		}
+	}
+}
+
 func TestARaceAPIResultThatIsNoGoTestIsRefusedByName(t *testing.T) {
-	needGo(t)
 	for _, c := range []struct {
-		name, kind, log, format string
+		name, kind, log, events string
 		want                    []string
 	}{
-		{
-			name: "a wrapper whose log is a harness's text",
-			kind: "sh_test rule", log: "checking the things\nall good\n", format: "test-log",
-			want: []string{"report api-group1: " + apiLabel + " is an sh_test whose test.log is no Go test output of " + apiPackage, "incomplete go test report"},
-		},
-		{
-			name: "a wrapper whose harness prints PASS and runs no test",
-			kind: "sh_test rule", log: "checking the things\nPASS\n", format: "test-log",
-			want: []string{"report api-group1: " + apiLabel + " is an sh_test whose test.log is no Go test output of " + apiPackage, "no test's result"},
-		},
-		{
-			name: "a wrapper read from a producer's events rather than its own log",
-			kind: "sh_test rule", log: goLog, format: "go-json",
-			want: []string{"report api-group1: " + apiLabel + " is an sh_test", "give the report format test-log"},
-		},
-		{
-			name: "a target of another rule kind",
-			kind: "py_test rule", log: goLog, format: "test-log",
-			want: []string{"report api-group1: BEP result has no configured Go test"},
-		},
+		{name: "a harness log", kind: "sh_test rule", log: shellTestLog,
+			want: []string{"report api: " + apiTestLabel + " is an sh_test whose test.log is no Go test output of " + apiPackage, "incomplete go test report"}},
+		{name: "a harness printing PASS without a test", kind: "sh_test rule", log: "checking the things\nPASS\n",
+			want: []string{"is an sh_test", "no test's result"}},
+		{name: "producer events instead of the wrapper's log", kind: "sh_test rule", log: goTestLog, events: goTestEvents(apiPackage),
+			want: []string{"is an sh_test", "format test-log"}},
+		{name: "another rule kind", kind: "py_test rule", log: goTestLog,
+			want: []string{"BEP result has no configured Go test"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			run := newRaceAPIRun(t, c.kind, c.log, c.format)
-			head, err := run.prepare()
-			if err == nil {
-				t.Fatalf("the result is read as reports %v, want it refused", head)
-			}
-			for _, want := range c.want {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("the refusal %q does not say %q", err, want)
-				}
-			}
-			if len(run.record.Reports) != 0 {
-				t.Errorf("the refused result is observed as %+v", run.record.Reports)
-			}
+			requireRefused(t, bindingCase{kind: c.kind, log: c.log, events: c.events}, c.want...)
 		})
 	}
 }
 
 func TestARaceAPIResultIsReadOnlyFromATestArm64LegsOwnArtifact(t *testing.T) {
-	needGo(t)
 	for _, c := range []struct {
 		name, job, artifact string
 		read                bool
 	}{
 		{name: "a test-arm64 leg's own artifact", job: "test-arm64 (3)", artifact: "bazel-bep-test-arm64-3", read: true},
-		{name: "the job the cut deleted", job: "envoy-go-race-api (leg 1)", artifact: "bazel-bep-test-arm64-1"},
-		{name: "a leg of another test job", job: "test-x86_64 (1)", artifact: "bazel-bep-test-x86_64-1"},
+		{name: "the deleted job", job: "envoy-go-race-api (leg 1)", artifact: "bazel-bep-test-arm64-1"},
+		{name: "another test job", job: "test-x86_64 (1)", artifact: "bazel-bep-test-x86_64-1"},
 		{name: "another leg's artifact", job: "test-arm64 (2)", artifact: "bazel-bep-test-arm64-1"},
-		{name: "a job name with no leg number", job: "test-arm64", artifact: "bazel-bep-test-arm64-"},
-		{name: "a test-arm64 leg inside a called workflow", job: "ci / test-arm64 (1)", artifact: "bazel-bep-test-arm64-1"},
+		{name: "no leg number", job: "test-arm64", artifact: "bazel-bep-test-arm64-"},
+		{name: "a called-workflow prefix", job: "ci / test-arm64 (1)", artifact: "bazel-bep-test-arm64-1"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			run := newRaceAPIRun(t, "sh_test rule", goLog, "test-log")
-			run.producedBy(c.job, c.artifact)
-			head, err := run.prepare()
+			cse := bindingCase{kind: "sh_test rule", log: goTestLog, job: c.job, artifact: c.artifact}
 			if c.read {
-				if err != nil || len(head) != 1 {
-					t.Fatalf("job %q with artifact %q: reports %v, error %v, want the result read", c.job, c.artifact, head, err)
-				}
+				requireAccepted(t, cse)
 				return
 			}
-			want := "race report api-group1 needs exact-head executed API results from the BEP artifact of a test-arm64 leg"
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("job %q with artifact %q: reports %v, error %v, want it refused saying %q", c.job, c.artifact, head, err, want)
-			}
+			requireRefused(t, cse, "race report api needs exact-head executed API results from the BEP artifact of a test-arm64 leg")
 		})
+	}
+}
+
+const docsPackage = "github.com/sjawhar/envoy/internal/dispatch/docs"
+
+func writeEvents(t *testing.T, lines ...string) string {
+	t.Helper()
+	name := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(name, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+// passingDocs are the events of one passing test of docsPackage and the package's result.
+var passingDocs = []string{
+	`{"Action":"start","Package":"` + docsPackage + `"}`,
+	`{"Action":"run","Package":"` + docsPackage + `","Test":"TestA"}`,
+	`{"Action":"pass","Package":"` + docsPackage + `","Test":"TestA","Elapsed":0.1}`,
+	`{"Action":"pass","Package":"` + docsPackage + `","Elapsed":0.2}`,
+}
+
+// go test -json reports the build of a package's test binary under its ImportPath, with no
+// Package; these events must not count as test events.
+func TestInspectEventsReadsATestBinarysBuildEventsAsNoTestEvent(t *testing.T) {
+	t.Parallel()
+	for _, importPath := range []string{docsPackage, docsPackage + ".test", docsPackage + " [" + docsPackage + ".test]"} {
+		build := `{"ImportPath":"` + importPath + `","Action":"build-output","Output":"# ` + importPath + `\ncheckfinalizers: queue: 0 finalizers + 0 cleanups\n"}`
+		events, terminal, tests, failed, err := inspectEvents(writeEvents(t, append([]string{build}, passingDocs...)...), docsPackage, false)
+		if err != nil || events != len(passingDocs) || terminal != "pass" || tests != 1 || failed != 0 {
+			t.Errorf("%s: events=%d terminal=%q tests=%d failed=%d err=%v, want %d events, pass, 1 test, 0 failed", importPath, events, terminal, tests, failed, err, len(passingDocs))
+		}
+	}
+}
+
+// A test binary that does not build fails its package with no test-level fail event, and its
+// report is refused as before.
+func TestInspectEventsRefusesAFailedBuild(t *testing.T) {
+	t.Parallel()
+	variant := docsPackage + " [" + docsPackage + ".test]"
+	name := writeEvents(t,
+		`{"ImportPath":"`+variant+`","Action":"build-output","Output":"# `+variant+`\ndocs_test.go:1:1: undefined: x\n"}`,
+		`{"ImportPath":"`+variant+`","Action":"build-fail"}`,
+		`{"Action":"start","Package":"`+docsPackage+`"}`,
+		`{"Action":"output","Package":"`+docsPackage+`","Output":"FAIL\t`+docsPackage+` [build failed]\n"}`,
+		`{"Action":"fail","Package":"`+docsPackage+`","Elapsed":0,"FailedBuild":"`+variant+`"}`,
+	)
+	if _, _, _, _, err := inspectEvents(name, docsPackage, false); err == nil || !strings.Contains(err.Error(), "package failed without test-level fail events") {
+		t.Errorf("err = %v, want the refusal of a package failure with no test-level fail event", err)
+	}
+}
+
+func TestInspectEventsRefusesAnotherPackagesBuildEvent(t *testing.T) {
+	t.Parallel()
+	other := "github.com/sjawhar/envoy/internal/dispatch/api"
+	build := `{"ImportPath":"` + other + `.test","Action":"build-output","Output":"# ` + other + `.test\n"}`
+	if _, _, _, _, err := inspectEvents(writeEvents(t, append([]string{build}, passingDocs...)...), docsPackage, false); err == nil || !strings.Contains(err.Error(), "build of another package") {
+		t.Errorf("err = %v, want the refusal of another package's build event", err)
 	}
 }

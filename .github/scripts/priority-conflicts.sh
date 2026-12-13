@@ -4,7 +4,7 @@
 # conflict it did not make. It runs in ci.yaml's targets step "Check this change against every
 # approved or queued priority pull request". Its failure fails targets, then ci-ok; read that
 # step's log for the conflicting pull requests and files.
-# (.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails).
+# (.github/ci-notes/ci-job-targets.md#whole-graph-checks-and-other-targets-steps).
 #
 # Which change a run is:
 #   * pull_request: the pull request the payload names. The run's commit, GITHUB_SHA, is GitHub's
@@ -20,7 +20,7 @@
 #     into one commit whose subject ends with ` (#<number>)`, and builds each group on the group in
 #     front of it, so the range holds the group's own pull request and every entry ahead of it that
 #     has not merged yet: the queue lands those with this group when this group passes, so each is
-#     checked here (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). That script
+#     checked here (.github/ci-notes/ci-job-targets.md#the-comparison-base). That script
 #     refuses a commit whose subject names no pull request, and a range that does not hold the
 #     pull request the group's branch (merge_group.head_ref) names, and the check fails on either.
 #   * any other event, a dispatched run: nothing lands from it, so it passes and reads nothing.

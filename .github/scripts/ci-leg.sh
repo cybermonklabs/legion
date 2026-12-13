@@ -104,10 +104,8 @@
 #             LEGION_SERVICE_SETTINGS from `runtime-inputs services` over CI_LEG_SERVICES_JSON
 #             (toJSON(job.services)), with prepare's pg-stat-statements container added where it
 #             started one, and the optional CI_LEG_SERVICE_IMAGES_JSON and
-#             CI_LEG_SERVICE_SETTINGS_JSON (services the job starts itself); LEGION_TEST_RUNTIME_ID,
-#             one SHA-256 over .github/workflows/ci.yaml, .github/ci-images.yaml and
-#             .github/ci-tools.yaml, as the bazel-test action computed it for its workflow; in a
-#             test-arm64 leg, GOCACHE at the one fixed path the go-daemon restore fills; then every
+#             CI_LEG_SERVICE_SETTINGS_JSON (services the job starts itself); in a test-arm64 leg,
+#             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
 #             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, which reach their targets from the
@@ -545,7 +543,7 @@ export_prepared() {
 # .github/ci-images.yaml with pg_stat_statements preloaded, as the envoy-go job started it; fails
 # unless it answers and holds the two settings asked for.
 start_pg_stat() {
-  docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:84d480c333749d95832098653c6e03ee5f420dbe5cd48b79df3153fe9d7d1c2c -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
+  docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
   local ready=false value
   for _ in $(seq 1 60); do
     if docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1; then
@@ -577,9 +575,11 @@ cmd_service() {
     --settings-json "${CI_LEG_SERVICE_SETTINGS_JSON:-}" \
     --bazelrc "$rc"
   [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
-  local runtime_id
-  runtime_id=$(sha256sum -- .github/workflows/ci.yaml .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
-  local lines=("test:ci --test_env=LEGION_TEST_RUNTIME_ID=${runtime_id%% *}")
+  # Runner bytes are keyed by runtime-inputs runner, service bytes/settings by the command above,
+  # and target data, tools, arguments and execution configuration by Bazel itself. Do not hash
+  # the caller: an unrelated workflow comment is not a runtime dependency. Uncovered host,
+  # browser-payload, Docker/kernel and test-owned service inputs keep their targets external.
+  local lines=()
   if [ "$job" = test-arm64 ]; then
     lines+=("test:ci --test_env=GOCACHE=/home/runner/.cache/go-build")
   fi
@@ -601,7 +601,9 @@ cmd_service() {
   local twice
   twice=$({ cat "$rc"; printf '%s\n' "${lines[@]}"; } | sed -n 's/^test:ci --test_env=\([^=]*\)=.*/\1/p' | sort | uniq -d | paste -sd ' ' -)
   [ -z "$twice" ] || fail "runtime.bazelrc would set $twice more than once"
-  printf '%s\n' "${lines[@]}" >> "$rc"
+  if [ "${#lines[@]}" -gt 0 ]; then
+    printf '%s\n' "${lines[@]}" >> "$rc"
+  fi
   chmod a-w "$rc"
   mkdir -p "$legdir"
   local sum

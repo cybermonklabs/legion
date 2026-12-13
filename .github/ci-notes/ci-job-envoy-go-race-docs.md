@@ -53,3 +53,12 @@ Use `.github/scripts/go_legs_groups.py` with measurements from the legs' runner 
 Duplicate membership, a group with no current test after automatic assignment, a pattern above the helper's 100,000-character limit, or a mismatch between the manifest's groups and the group file is an error.
 The helper prints no test arguments on an error.
 The caller's `pipefail` and `xargs -r` then fail the leg without running a partial group or passing an empty test run.
+
+## Why this package keeps the race and cleanup detectors
+
+A read that walks a live document without its lock races the room's peers, which an ordinary build cannot show.
+The retained native run therefore uses `-race` and `GODEBUG=checkfinalizers=1` in one process.
+The cleanup detector catches a closure or argument that reaches the object the cleanup belongs to and keeps it alive.
+The package's TestMain also fails if services remain alive.
+Tests the race build cannot run, or runs at a reduced size, remain separate plain Bazel targets under the cleanup detector.
+Go test-name-list validation holds those declarations to the source.

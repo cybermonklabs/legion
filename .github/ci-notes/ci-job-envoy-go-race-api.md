@@ -2,7 +2,7 @@
 
 The envoy-go-race-api job and its workflow are gone: the API's race tests are Bazel targets, which
 the test legs of `.github/workflows/ci.yaml` run wherever a change reaches them
-(.github/ci-notes/ci.md#how-targets-selects-each-legs-tests-from-the-graph). The api entry of
+([graph selection](ci-job-targets.md#graph-selection-and-partitioning)). The api entry of
 .github/go-legs.yaml, which points here, keeps the record of the three legs the job ran.
 
 ## Why the API's tests run in three legs

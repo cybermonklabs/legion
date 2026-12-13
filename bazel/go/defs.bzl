@@ -26,6 +26,13 @@ directory of them, so a test that reads a file beside it (its own sources, a fix
 finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
 either reaches every Go test.
 
+go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.bzl) the test runs.
+Tools, a deadline, a check or a build tag all use the same public test and inner Go test below.
+The public test activates its tools before running the checked/tagged runner or the Go binary;
+the outer deadline bounds tool setup, the binary and the check together. Tool activation and
+daily-compare are per target, not inherited by a part. When data is omitted, a part takes its
+inner's data; an explicit data list replaces it, with all_files and bazel_pins added.
+
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 
 A wrapped go_test: go_test and go_test_part given a `deadline`, a `check` or (go_test only) a tag,
@@ -56,6 +63,7 @@ load(
     _go_test = "go_test",
 )
 load("//bazel/sh:defs.bzl", "deadline_of", "deadline_test", "step_test", "test_tags")
+load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
@@ -96,52 +104,43 @@ def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
 
-def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, **kwargs):
-    """A go_test, with its package's all_files and //:bazel_pins in its data.
+def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, **kwargs):
+    """A Go test with its package's all_files and //:bazel_pins in data.
 
-    Args:
-      name: the test's name.
-      data: the files the test reads beside those.
-      tags: the test's tags.
-      deadline: the hard outer deadline, in whole seconds: the test becomes a wrapper.
-      check: the label of an executable run over the inner's output once it passes: the test
-        becomes a wrapper.
-      tagged: a build tag: the test becomes a wrapper that runs only the tests of that tag, for a
-        package each of whose test files carries it, so the go_test keeps its Gazelle name.
-      **kwargs: passed to rules_go's go_test (to the public test, for a wrapper's run attributes).
-    """
+    A deadline, a check, a tag or tools gives it one public shell test and one ci-inner Go test.
+    tools and cacheable belong to this target. The public test runs the inner with args, env and
+    env_inherit, and carries the class, execution and daily-compare tags."""
     all_files()
     _go_test_or_wrapper(
         name = name,
-        data = data + [":all_files", "//:bazel_pins"],
-        tags = test_tags(tags),
+        data = merge_data(data, [":all_files", "//:bazel_pins"]),
+        tags = tags,
         deadline = deadline,
         check = check,
         tagged = tagged,
+        tools = tools,
+        cacheable = cacheable,
         attrs = kwargs,
     )
 
-# The attributes Bazel applies only to the test it runs: a wrapper's go on its public test (args
-# too, which the inner also keeps).
+# A wrapper's run attributes belong to its public test. Keep the user's env on the inner too so
+# a part can inherit it without inheriting the generated tool env of the public test. Visibility
+# is also needed on both: source collectors in another package can name the inner Go test.
 _PUBLIC_ATTRS = ["env", "env_inherit", "size", "timeout", "shard_count", "flaky", "local", "visibility"]
-
-# What the public test of a tagged wrapper runs to name the tag's tests.
+_SHARED_ATTRS = ["env", "visibility"]
 _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
-def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, attrs):
-    """The go_test name; or, given a deadline, a check or a tag, the inner go_test <name>_inner
-    and the public test name over it. data and tags are the test's whole (all_files, pins and
-    test_tags applied); attrs are its other attributes."""
-    if deadline == None and check == None and tagged == None:
-        _go_test(name = name, data = data, tags = tags, **attrs)
+def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs):
+    """Declare one public test; its inner Go test is data, never independently selected."""
+    if deadline == None and check == None and tagged == None and not tools:
+        _go_test(name = name, data = data, tags = test_tags(tags, cacheable = cacheable), **attrs)
         return
     public = {}
     for attr in _PUBLIC_ATTRS:
         if attr in attrs:
-            public[attr] = attrs.pop(attr)
-    # rules_go's go_test gives its test GO_TEST_RUN_FROM_BAZEL=1, the variable on which the test
-    # changes to its package's directory (its rundir) before it runs. Bazel runs the public test,
-    # never the inner, so the public test passes the variable on to the inner it runs.
+            public[attr] = attrs[attr]
+            if attr not in _SHARED_ATTRS:
+                attrs.pop(attr)
     public["env"] = dict(public.get("env") or {}, GO_TEST_RUN_FROM_BAZEL = "1")
     if tagged:
         attrs["gotags"] = [tagged] + [tag for tag in attrs.get("gotags", []) if tag != tagged]
@@ -161,40 +160,40 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, attrs):
             runner_args += ["--check", "$(rootpath %s)" % check]
             runner_data.append(check)
         src = "//bazel/go:wrapper.sh"
-        data = [":" + inner] + runner_data + (list(data) if type(data) == "tuple" else data)
+        data = merge_data([":" + inner], merge_data(runner_data, data))
         args = runner_args + ["$(rootpath :%s)" % inner] + inner_args
     else:
-        # deadline.sh runs the inner itself.
         src = ":" + inner
         args = inner_args
-    deadline_test(
+    run = dict(
         name = name,
-        src = src,
         deadline = deadline,
         data = data,
         args = args,
         tags = tags,
+        cacheable = cacheable,
         target_compatible_with = attrs.get("target_compatible_with"),
         **public
     )
+    if tools:
+        with_tools_test(test = src, tools = tools, **run)
+    else:
+        deadline_test(src = src, **run)
 
 def anchored(names):
     """The `-test.run` or `-test.skip` pattern that takes exactly the top-level tests names, as
     `^(A|B)$`; the `$` is written `$$`, since Bazel expands make variables in a test's args."""
     return "^(" + "|".join(names) + ")$$"
 
-# The attributes a part takes from `of` unless the part gives its own: what its tests read and
-# need from the runner (env, the variables it inherits, x_defs stamps) and how long and where they
-# may run (size, timeout, tags). A part's tests are some of `of`'s, so each holds for them as it
-# holds for `of`. Of a wrapper, x_defs and gc_goopts are its inner's (_BUILD_INHERITS), the others
-# its public test's.
-_PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout", "tags"]
-_BUILD_INHERITS = ["x_defs", "gc_goopts"]
+# Parts inherit user env and build attributes from the inner, and run attributes from the public
+# test. The public test's env also holds generated tool variables: inheriting those would give a
+# part tools it did not name, or point LEGION_WRAPPED_TEST at its parent's binary.
+_PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout", "tags", "target_compatible_with"]
+_BUILD_INHERITS = ["env", "x_defs", "gc_goopts"]
+_OWN_TAGS = ["daily-compare"]
 
 def _of(name, of):
-    """The go_test `of` written before name in this package, as (the test that runs, the go_test
-    that builds): of's rule twice for a plain go_test, and for a wrapper its public test and its
-    inner."""
+    """Return of's public test and its Go build rule, which differ only for a wrapper."""
     base = native.existing_rule(of)
     if not base:
         fail("%s: no go_test %s is written before it in this package" % (name, of))
@@ -203,29 +202,25 @@ def _of(name, of):
         return base, inner
     return base, base
 
-def _inherit(attrs, public, build):
-    """Each attribute of _PART_INHERITS attrs does not give, from of (public and build, _of's)."""
+def _inherit(attrs, public, build, cacheable):
+    """Take only missing attributes. Pairing and opting out of external are each target's own."""
     for attr in _PART_INHERITS:
         source = build if attr in _BUILD_INHERITS else public
         if attr not in attrs and source.get(attr):
-            attrs[attr] = source[attr]
+            value = source[attr]
+            if attr == "tags":
+                value = [tag for tag in value if tag not in _OWN_TAGS and not (cacheable and tag == "external")]
+            attrs[attr] = value
 
-def go_test_part(name, of, args, data = None, deadline = None, check = None, **kwargs):
-    """A second go_test of the go_test `of` written before it in this package: the same sources,
-    dependencies and embedded library, with its own args (a `-test.run` of the tests it takes).
-    A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
-    lands in `of`. Gazelle writes `of`, and the part follows each change of it with no edit.
+def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, **kwargs):
+    """A part of of's Go test: its sources, dependencies and embedded library with its own args.
 
-    The part reads what `of` reads: `of`'s data, unless `data` names the part's own (the package's
-    all_files and //:bazel_pins are added to it); and `of`'s env, env_inherit, x_defs, gc_goopts,
-    size, timeout and tags, unless the part gives its own.
-
-    Of a wrapper (a go_test given a deadline, a check or a tag), the part is built from the inner:
-    its sources, dependencies, embedded library, data, x_defs, gc_goopts and gotags; it takes the
-    rest from the public test. A part of a test with a deadline is a deadline wrapper too, with
-    that deadline unless deadline gives its own; check is the part's own, as for go_test."""
+    Read build attributes, data and the user's env from the inner of a wrapper, and run
+    attributes from its public test. A deadline is inherited unless this part gives its own.
+    Tools, check and daily-compare are per target. cacheable drops an inherited external tag,
+    never an explicitly supplied one. Explicit data replaces of's data plus all_files and pins."""
     public, build = _of(name, of)
-    _inherit(kwargs, public, build)
+    _inherit(kwargs, public, build, cacheable)
     if build["name"] != public["name"] and "gotags" not in kwargs and build.get("gotags"):
         kwargs["gotags"] = build["gotags"]
     if deadline == None:
@@ -238,14 +233,20 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, **k
         args = args,
         **kwargs
     )
-    tags = test_tags(common.pop("tags", []))
-    if data == None:
-        # `of`'s data (its inner's) already holds the package's all_files and //:bazel_pins.
-        _go_test_or_wrapper(name = name, data = build["data"], tags = tags, deadline = deadline, check = check, tagged = None, attrs = common)
-    else:
-        go_test(name = name, data = data, tags = tags, deadline = deadline, check = check, **common)
+    part_data = build["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])
+    _go_test_or_wrapper(
+        name = name,
+        data = part_data,
+        tags = common.pop("tags", []),
+        deadline = deadline,
+        check = check,
+        tagged = None,
+        tools = tools,
+        cacheable = cacheable,
+        attrs = common,
+    )
 
-def go_tagged_test(name, of, tag, deadline = None, check = None, **attrs):
+def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, **attrs):
     """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
     this package: a wrapper whose inner is `of` compiled with gotags = [tag], and whose public test
     runs only the tests in the package's files constrained by `//go:build <tag>` alone, which
@@ -266,7 +267,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, **attrs):
       **attrs: the test's own attributes, which win over `of`'s.
     """
     public, build = _of(name, of)
-    _inherit(attrs, public, build)
+    _inherit(attrs, public, build, cacheable)
     for attr in ["srcs", "deps", "embed", "embedsrcs"]:
         if attr not in attrs and build.get(attr):
             attrs[attr] = build[attr]
@@ -276,8 +277,8 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, **attrs):
     else:
         # `of`'s data (its inner's) already holds the package's all_files and //:bazel_pins.
         data = build["data"]
-    tags = test_tags(attrs.pop("tags", []))
-    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, attrs = attrs)
+    tags = attrs.pop("tags", [])
+    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, attrs = attrs)
 
 def go_tagged_inner(name, of, tag):
     """Only the inner test of a tagged wrapper, for a wrapper macro of its own: the go_test name

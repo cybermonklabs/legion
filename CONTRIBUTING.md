@@ -8,8 +8,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
-- CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`:
-  a pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`; a merge group runs the tests its change reaches, those included; a scheduled run and a dispatch of `main` run every test.
+- CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
+  A pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`.
+  A merge group or authorized train runs reached tests including those holds and placements, but excludes `merge-group-excluded`.
+  Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`, so ask-card stays off those dispatches.
   No run selects a test tagged `native-envoy-go`, every test of which a native envoy-go job of `ci.yaml` runs.
   Labels do not change what runs.
 
@@ -19,7 +21,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The checks that ask Bazel about the whole graph are steps of the `targets` job instead.
   On a pull request, `targets` also runs the quality report, which never fails the job; after the run, `.github/workflows/quality-report-post.yaml` posts the report as the `quality-report` check on the pull request's head.
   No ruleset requires that check, and a pull request from a fork gets none.
-  `.github/ci-notes/ci.md` describes the lint checks and the quality report.
+  [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
 
 - A pull request labelled `priority` merges first: the `priority-conflicts` step of the `targets` job fails on any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue, and its failure fails `targets` and so `ci-ok`.
   When it names one, wait for that pull request to merge.

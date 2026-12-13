@@ -333,7 +333,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	var checked daemon.CheckedNATS
 	var warnings []string
 	if err == nil {
-		checked, warnings, err = daemon.CheckStart(cfg, os.LookupEnv)
+		checked, warnings, err = daemon.CheckStart(cfg, os.Environ())
 	}
 	if err != nil {
 		printRefusal(stderr, "legion config check", err)
@@ -1501,7 +1501,7 @@ func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) str
 
 // entryBehind is one issue the plain state names for its phase entry: the issue, the role it is
 // named for, the entry the phases row of the role of its current phase stands on and the entry
-// that role was given (record.Issue.RoleAt: phase.RoleFor, or at step the role of the running
+// that role was given (record.Issue.WorkerAt: phase.RoleFor, or at step the role of the running
 // step, the role the state's two numbers are of), and, for a root's architect, the arms the state
 // names for it.
 type entryBehind struct {

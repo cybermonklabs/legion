@@ -3,9 +3,8 @@
 The lint job and its workflow are gone: each of its checks is a Bazel test, which a test leg of
 `.github/workflows/ci.yaml` runs wherever a change reaches it, or a step of the `targets` job of
 ci.yaml where it asks Bazel about the whole graph
-(.github/ci-notes/ci.md#the-checks-targets-runs-over-the-whole-graph). The quality report it ran is
-`targets`' now (.github/ci-notes/ci.md#the-quality-report). The `# why:` lines that still point
-into this file name the sections below, each the derivation of a rule that outlived the job.
+([whole-graph checks](ci-job-targets.md#whole-graph-checks-and-other-targets-steps)).
+The quality report now runs in `targets`; the sections here describe checks that outlived the lint job.
 
 ## Why every buildx step skips the builder's teardown
 
@@ -54,3 +53,18 @@ The Bazel test `//:gazelle_test` runs Gazelle in diff mode over every Go package
 It does not filter packages by the changed paths and does not write into the checkout.
 A difference or a failed Gazelle command fails the test and therefore ci-ok.
 The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.
+
+## The quality report
+
+On a pull request, `targets` builds tools/quality/cmd/quality and starts `quality report` in a separate harness pool before Bazel setup.
+The report compares the base with a worktree of the head, using the head's tools and the base's configuration.
+The worktree prevents tools that install dependencies or build TypeScript outputs from racing the graph checks in the job's checkout.
+The pool has a 15-minute bound beside the report's 14-minute deadline; its later wait uses `continue-on-error`, so neither report failure nor a new finding fails `targets`.
+The repository variable `QUALITY_REPORT=off` disables the build and report; deleting it enables them.
+
+The artifact `quality-report` holds report.json, the conclusion, check-summary.md and provenance.json for 30 days.
+Provenance identifies the run, attempt and head.
+After CI finishes, main's quality-report-post.yaml checks that provenance and posts the nonrequired `quality-report` check on a same-repository pull request's head.
+A fork gets the job summary but no published check.
+No CI job needs `checks: write` for this follow-up.
+The report gives `GH_TOKEN` only to its queue read and removes it before starting tools, git or Docker.

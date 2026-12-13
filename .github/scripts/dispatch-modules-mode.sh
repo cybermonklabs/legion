@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # dispatch-modules-mode prints the check that the lint job's step "Dispatch reaches Envoy through
 # public packages" (.github/workflows/ci-job-lint.yaml) runs first: `check --exact` or `check`, the
-# arguments of `go run ./cmd/dispatch-modules` in packages/envoy
-# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
+# arguments of `go run ./cmd/dispatch-modules` in packages/envoy.
 #
 # check holds the committed lint rules, the lint's package list and the baseline to what the module
 # notes decide. check --exact also holds them to the bytes `write` makes. The choice:
@@ -16,8 +15,7 @@
 #     packages/envoy/internal/dispatch/tables/lint-packages.txt: check --exact.
 #   * pull_request, any other change: check.
 #   * merge_group and every other event: check.
-#   * a run with no base (the no-base fact CI_COMPARISON_KIND=none,
-#     .github/ci-notes/ci.md#the-commit-a-change-is-measured-against): check, whatever the event.
+#   * a run with no base (the no-base fact CI_COMPARISON_KIND=none): check, whatever the event.
 #     With no base there is no change to read, so it never chooses check --exact.
 # A manifest's name alone is no move: without registry_test.go at the head nothing holds the tree
 # to the map, and a pull request that adds a manifest would skip check --exact.

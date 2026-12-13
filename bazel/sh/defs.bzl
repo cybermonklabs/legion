@@ -37,10 +37,15 @@ timeout is the shortest category that covers the deadline (deadline_timeout).
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
-def test_tags(tags):
-    """Tests with undeclared filesystem or remote inputs must run even after a cached pass."""
+def test_tags(tags, cacheable = False):
+    """Keep undeclared reads external unless this target explicitly proves cacheability.
+
+    cacheable is an eligibility opt-out, not an assertion that keyed job services
+    belong to the target. It never removes an explicitly supplied external tag.
+    No current target opts out.
+    """
     tags = list(tags or [])
-    if ("no-sandbox" in tags or "requires-network" in tags) and "external" not in tags:
+    if not cacheable and ("no-sandbox" in tags or "requires-network" in tags) and "external" not in tags:
         return tags + ["external"]
     return tags
 
@@ -86,7 +91,7 @@ def deadline_of(rule):
             return int(tag[len(_DEADLINE_TAG):])
     return None
 
-def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], timeout = None, size = None, **kwargs):
+def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], timeout = None, size = None, cacheable = False, **kwargs):
     """An sh_test of src, run under //bazel/sh:deadline.sh when deadline is given.
 
     With a deadline, the test's src is deadline.sh, which runs src (put in data) with args,
@@ -102,12 +107,13 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
       deadline: the hard outer deadline, in whole seconds; None for none.
       data: the test's data.
       args: src's arguments.
-      tags: the test's tags, as the test gives them (test_tags is the caller's).
+      tags: the test's tags, passed through test_tags on this public test.
       timeout: the test's timeout, if it gives one.
       size: the test's size, if it gives one.
+      cacheable: opt out of automatic external tagging for this target only.
       **kwargs: passed to sh_test.
     """
-    tags = [tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)]
+    tags = test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable)
     if deadline == None:
         sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = timeout, size = size, **kwargs)
         return
@@ -126,7 +132,7 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
         **kwargs
     )
 
-def harness_test(name, src, data = [], checkout = False, parts = None, deadline_variable = None, deadline = None, args = [], tags = [], **kwargs):
+def harness_test(name, src, data = [], checkout = False, parts = None, deadline_variable = None, deadline = None, args = [], tags = [], cacheable = False, **kwargs):
     """The harness src.
 
     Args:
@@ -142,6 +148,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
       deadline: the hard outer deadline of the whole run, in seconds (deadline_test).
       args: the harness's arguments.
       tags: the target's tags.
+      cacheable: opt out of automatic external tagging for this target only.
       **kwargs: passed to sh_test.
     """
     if checkout and parts:
@@ -159,7 +166,8 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
             deadline = deadline,
             data = data + ["//:bazel_pins"],
             args = args,
-            tags = test_tags(tags),
+            tags = tags,
+            cacheable = cacheable,
             **kwargs
         )
         return
@@ -179,11 +187,12 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
         deadline = deadline,
         data = [src] + data + ["//:bazel_pins"],
         args = runner_args + args,
-        tags = test_tags(tags),
+        tags = tags,
+        cacheable = cacheable,
         **kwargs
     )
 
-def step_test(name, command, directory = ".", data = [], tags = [], deadline = None, **kwargs):
+def step_test(name, command, directory = ".", data = [], tags = [], deadline = None, cacheable = False, **kwargs):
     """A job's step, run from the checkout outside the sandbox.
 
     Args:
@@ -198,6 +207,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
       data: every file the command reads or runs.
       tags: the target's tags; no-sandbox among them.
       deadline: the hard outer deadline of the step, in seconds (deadline_test).
+      cacheable: opt out of automatic external tagging for this target only.
       **kwargs: passed to sh_test.
     """
     if "no-sandbox" not in tags:
@@ -208,7 +218,8 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
         deadline = deadline,
         data = data + ["//:bazel_pins"],
         args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
-        tags = test_tags(tags),
+        tags = tags,
+        cacheable = cacheable,
         **kwargs
     )
 
