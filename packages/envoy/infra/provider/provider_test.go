@@ -464,6 +464,43 @@ func TestSchemaServesTheWebhookListenerComponentWithNoSecretInput(t *testing.T) 
 	}, optionalInputs(listener.InputProperties, listener.RequiredInputs))
 }
 
+func TestSchemaServesTheIntakeComponentWithItsSecrets(t *testing.T) {
+	t.Parallel()
+	intake, ok := servedSchema(t).Resources["envoy-infra:gcp:Intake"]
+	require.True(t, ok, "the schema lists envoy-infra:gcp:Intake")
+	require.True(t, intake.IsComponent)
+	require.ElementsMatch(t, []string{
+		"receiverImage", "processorImage", "githubWebhookSecret", "slackSigningSecret", "hookList",
+		"natsUrls", "natsAudience", "agentSecretsUrl", "agentSecretsAudience", "githubReadProfile", "dispatchUrl",
+		"receiverReplicas", "processorReplicas", "receiverCpu", "receiverMemory", "processorCpu", "processorMemory",
+		"verdictAppId", "mentionTrigger", "repositoryRenames", "ciVerify", "faultRepositories",
+	}, slices.Collect(maps.Keys(intake.InputProperties)))
+	require.ElementsMatch(t, []string{
+		"receiverImage", "processorImage", "githubWebhookSecret", "slackSigningSecret", "hookList",
+		"natsUrls", "natsAudience", "agentSecretsUrl", "agentSecretsAudience", "githubReadProfile", "dispatchUrl",
+	}, intake.RequiredInputs)
+	for name, input := range intake.InputProperties {
+		require.Equal(t, name == "githubWebhookSecret" || name == "slackSigningSecret", input.Secret, name)
+	}
+	for _, name := range []string{"githubWebhookSecret", "slackSigningSecret", "hookList", "natsUrls", "agentSecretsUrl", "dispatchUrl"} {
+		require.False(t, intake.InputProperties[name].Plain, "%s accepts another resource's output", name)
+	}
+	require.Equal(t, "array", intake.InputProperties["natsUrls"].Type)
+	require.Equal(t, "string", intake.InputProperties["natsUrls"].Items.Type)
+	for _, name := range []string{"githubReadProfile", "dispatchUrl"} {
+		require.Equal(t, "string", intake.InputProperties[name].Type, name)
+	}
+	for _, name := range []string{"receiverReplicas", "processorReplicas"} {
+		require.Equal(t, "integer", intake.InputProperties[name].Type, name)
+	}
+	require.ElementsMatch(t, []string{
+		"receiverServiceName", "receiverUrl", "receiverDeploymentName", "processorDeploymentName",
+	}, slices.Collect(maps.Keys(intake.Properties)))
+	require.ElementsMatch(t, []string{
+		"receiverServiceName", "receiverUrl", "receiverDeploymentName", "processorDeploymentName",
+	}, intake.Required)
+}
+
 // optionalInputs are the names in properties that required does not list.
 func optionalInputs[V any](properties map[string]V, required []string) []string {
 	var optional []string
@@ -510,6 +547,7 @@ func TestConstructRefusesAFractionInEveryIntegerInput(t *testing.T) {
 	// senderMessagesPerMinute and senderMessageBurst; gcp:Dispatch replicas, pprofPort,
 	// azureEmbedTokensPerMinute, senderMessagesPerMinute and senderMessageBurst; gcp:NatsHub
 	// diskSizeGb; gcp:ClusteredNatsHub natsReplicas, streamMaxBytes, maxFileStoreGb and diskSizeGb;
-	// host:Listener port, senderMessagesPerMinute and senderMessageBurst.
-	require.GreaterOrEqual(t, covered, 18)
+	// gcp:Intake receiverReplicas and processorReplicas; host:Listener port,
+	// senderMessagesPerMinute and senderMessageBurst.
+	require.GreaterOrEqual(t, covered, 20)
 }

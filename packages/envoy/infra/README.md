@@ -12,6 +12,7 @@ Pulumi language needs only the Pulumi CLI:
 | `envoy-infra:gcp:NatsHub` | A NATS server with JetStream on one Google Cloud VM that joins a tailnet, where its clients reach it: see [docs/nats-hub.md](docs/nats-hub.md), which says what it deploys, its inputs and how it is updated, with an example. |
 | `envoy-infra:gcp:ClusteredNatsHub` | NATS with JetStream as three servers on a GKE cluster, one per zone, through the `nats` Helm chart, with an optional session listener, which the hub runs as a workload of its own, and an optional tailnet entry whose hosts forward the tailnet's connections to NATS and to that listener; without the tailnet entry the listener is reached inside the cluster alone: see [gcp:ClusteredNatsHub](#gcpclusterednatshub). |
 | `envoy-infra:gcp:Dispatch` | Dispatch on GKE Autopilot, with Cloud SQL, served over a tailnet and, only to the namespaces `allowedNamespaces` names, inside its cluster; at `publicOrigin`, an address an entrance of the deployment's own serves, with Google sign-in, beside the tailnet name or alone, or behind Identity-Aware Proxy with the tailnet inputs unset; at the other addresses `servedOrigins` lists, and no more at the ones `formerOrigins` lists; inside that cluster alone with the tailnet inputs and `publicOrigin` unset, or the cluster alone with `clusterOnly`. It makes its own cluster and its own Cloud SQL instance, or uses a GKE cluster (`existingCluster`), a Cloud SQL instance (`existingDatabaseInstance`), or both, that another program makes: see [gcp:Dispatch](#gcpdispatch). |
+| `envoy-infra:gcp:Intake` | The webhook receiver and processor in an existing Kubernetes cluster: see [gcp:Intake](#gcpintake). |
 
 The listener creates the `ENVOY_NOTIFICATIONS` stream and its key-value buckets itself when it
 starts, so it needs only a NATS server with JetStream to reach. It creates them at the deployment's
@@ -3060,6 +3061,76 @@ Steps 1 and 3 are each one `pulumi up`.
    The component builds no front door, so this apply deletes the front door's objects.
    With `deletionProtection` true, its default, the Tailscale Service `svc:<hostname>` is protected, and Pulumi refuses to delete a protected resource: unprotect that one resource first, with `pulumi state unprotect` and its URN.
    `loadBalancerSourceRanges`, `networkEndpointGroupName` and `iapAudience` are allowed beside `publicOrigin` again.
+
+## gcp:Intake
+
+`envoy-infra:gcp:Intake` (`gcp.NewIntake` in Go) declares webhook intake in the existing
+namespace `envoy`. Pass the cluster's `kubernetes` provider in the component's `providers`
+resource option. The component requires that provider before registering anything; it creates
+no cluster, namespace, public entrance, NATS store, durable consumer or cloud resource.
+
+Its children are:
+
+| Object | Name | Shape |
+| --- | --- | --- |
+| Receiver Deployment | `envoy-intake-receiver` | Two replicas by default; always `RollingUpdate`, `maxUnavailable: 0`, `maxSurge: 1`; 0.5 CPU and 512 MiB per pod by default. |
+| Receiver Service | `envoy-intake-receiver` | ClusterIP, HTTP port 9020 to the receiver's port 9020 alone. The deployment owns the public entrance that forwards to it. |
+| Receiver Secret | `envoy-intake-receiver` | Exactly `github-webhook-secret` and `slack-signing-secret`, injected as `ENVOY_GITHUB_WEBHOOK_SECRET` and `ENVOY_SLACK_SIGNING_SECRET`. |
+| Receiver ServiceAccount | `envoy-intake-receiver` | Its pod's NATS identity; no automatically mounted Kubernetes API token. |
+| Processor Deployment | `envoy-intake-processor` | One replica by default; always `Recreate`; 2 CPU and 2 GiB by default. |
+| Processor ConfigMap | `envoy-intake-processor-hooks` | One key, `hooks.json`, from the required `hookList` input, with no default. Mounted read-only at `/etc/envoy-intake`, with `ENVOY_INTAKE_HOOK_LIST=/etc/envoy-intake/hooks.json`. |
+| Processor ServiceAccount | `envoy-intake-processor` | Its pod's NATS and Cipher identity; no automatically mounted Kubernetes API token. |
+
+Both containers set equal resource requests and limits. Both pods set
+`enableServiceLinks: false`, so Kubernetes adds no Service-derived variables that the receiver's
+closed settings list would refuse. Metrics and the `/healthz` liveness and `/readyz` readiness
+probes use port 9090. The processor's admin listener is `127.0.0.1:9091`; the component declares no
+processor Service. An operator reaches it through a pod port-forward, not through a cluster
+Service.
+
+The receiver's termination grace period is 18 seconds: its 13-second drain limit plus five
+seconds. The processor's is 35 seconds: its 30-second drain limit plus five seconds.
+The receiver program itself keeps serving for five seconds after the first stop signal, within
+its drain limit; the pod adds no `preStop` sleep. A Secret change rolls the receiver, and a
+hook-list ConfigMap change recreates the processor, using each object's `resourceVersion` on the
+pod template.
+
+### Inputs
+
+| Input | Default | What it is |
+| --- | --- | --- |
+| `receiverImage`, `processorImage` | required | The two released images. The component chooses neither image nor image pin. |
+| `githubWebhookSecret`, `slackSigningSecret` | required, secret | The receiver's two webhook secrets; Pulumi string inputs, kept secret in state. Neither goes to the processor. |
+| `hookList` | required, no default | A Pulumi string input holding the complete `hooks.json` file. The processor validates the hook list at startup. |
+| `natsUrls` | required | Pulumi string-array input; the NATS addresses joined as `NATS_URLS` in both pods. |
+| `natsAudience` | required | Audience of each pod's projected ServiceAccount token, read through `NATS_SERVICE_TOKEN_FILE`. The NATS auth service must admit the receiver and processor accounts with their own service kinds. |
+| `agentSecretsUrl` | required | Pulumi string input; the processor's Cipher endpoint, `AGENT_SECRETS_URL`. |
+| `agentSecretsAudience` | required | Audience of the processor's projected ServiceAccount token for Cipher. `AGENT_SECRETS_MACHINE_IDENTITY=kubernetes`, with the token file and audience named by `AGENT_SECRETS_MACHINE_TOKEN_FILE` and `AGENT_SECRETS_MACHINE_AUDIENCE`. |
+| `githubReadProfile` | required, no default | The installation's Cipher profile entry for the processor's proxied GitHub reads, `ENVOY_INTAKE_GITHUB_READ_PROFILE`. Refused when empty or when it holds whitespace or a control character; Cipher judges whether its policy has the entry. |
+| `dispatchUrl` | required, no default | Pulumi string input; Dispatch's base URL, the processor's `DISPATCH_URL`, for the covered-repositories route. Once it resolves it must be an absolute `http` or `https` URL with a host and no user, password, query or fragment; trailing slashes are dropped, and a refusal does not quote the value. |
+| `receiverReplicas`, `processorReplicas` | 2, 1 | At least one each. Changing either count does not change its workload's update strategy. |
+| `receiverCpu`, `receiverMemory` | `0.5`, `512Mi` | Positive Kubernetes quantities for each receiver pod's requests and limits. |
+| `processorCpu`, `processorMemory` | `2`, `2Gi` | Positive Kubernetes quantities for each processor pod's requests and limits. |
+| `verdictAppId` | unset | Processor's `ENVOY_VERDICT_APP_ID`, the CI-suite filter, not a webhook id. |
+| `mentionTrigger` | unset | Processor's `ENVOY_GITHUB_MENTION_TRIGGER`; an explicit empty string disables mentions. |
+| `repositoryRenames` | unset | Processor's existing `ENVOY_GITHUB_REPOSITORY_RENAMES` format. |
+| `ciVerify` | unset | Processor's `ENVOY_CI_VERIFY`, rendered `on` or `off` when given. |
+| `faultRepositories` | unset | Processor's `ENVOY_INTAKE_FAULT_REPOSITORIES`, comma-joined; permits an admin fault request for those repositories, but never arms a fault at startup. |
+
+The kubelet refreshes both audiences' projected tokens. The receiver's Secret holds no NATS
+credential, and the processor holds no webhook secret, GitHub App private key or GitHub token.
+Before deployment, configure the NATS service kinds and Cipher account/profile entries for
+`system:serviceaccount:envoy:envoy-intake-receiver` and
+`system:serviceaccount:envoy:envoy-intake-processor` as appropriate, and provision the intake stores
+and durable consumers. The component neither grants those permissions nor applies a deployment.
+
+### Outputs
+
+`receiverServiceName` and `receiverDeploymentName` are `envoy-intake-receiver`;
+`processorDeploymentName` is `envoy-intake-processor`.
+`receiverUrl` is `http://envoy-intake-receiver.envoy.svc.cluster.local:9020`, an in-cluster address.
+The existing plugin release workflow publishes the component with the plugin; image release and
+deployment remain separate.
 
 ## host:Listener
 
