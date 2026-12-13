@@ -372,8 +372,17 @@ export async function createHeadlessProof(
         error,
         (source) => {
           try {
+            const doc = parseMarkdown(source, softBreaks, rawHtml, mintIds, readOptions);
+            const paragraph = doc.firstChild;
+            // The builder fills an empty root too; that is not an authored empty paragraph.
+            const drawsNothing =
+              doc.childCount === 1 &&
+              paragraph?.type.name === "paragraph" &&
+              paragraph.content.size === 0 &&
+              syntaxOf(processorOf(softBreaks, rawHtml, true, readOptions), source).children
+                .length === 0;
             return {
-              doc: parseMarkdown(source, softBreaks, rawHtml, mintIds, readOptions).toJSON(),
+              doc: drawsNothing ? { type: "doc", content: [] } : doc.toJSON(),
               blocks: [],
             };
           } catch (refusal) {

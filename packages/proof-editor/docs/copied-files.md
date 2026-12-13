@@ -381,6 +381,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The private compressed container record follows the native node's data through drawing, so those facts need not expand into one array entry per line and ancestor.
     `src/display-read.ts` owns that span and literal-line recovery for both the host and headless callers.
     With per-call `displayMisplaced`, `src/lib-headless.ts` catches the misplaced-block signal, rereads spans through its same raw parse and builds the recovered document with `documentFromJSON`.
+    A span whose transformed syntax root has no child adds no block; an authored empty paragraph stays.
     Its `displayRecovery: false` assembly option leaves that signal to the host, whose existing source tracing and element budget call the same shared policy.
     Calls without `displayMisplaced`, including browser live and read-only imports, keep their raw reading.
 
