@@ -16,7 +16,8 @@ work=$(mktemp -d "$TMPDIR/controller-exchange.XXXXXXXX")
 evidence=${CONTROLLER_EXCHANGE_EVIDENCE_DIR:-$(mktemp -d "$TMPDIR/controller-exchange-evidence.XXXXXXXX")}
 mkdir -p "$evidence" "$work/bin" "$work/tmp" "$work/home" "$work/cache" "$work/source"
 export HOME="$work/home" XDG_CACHE_HOME="$work/cache" GOCACHE="$work/cache/go-build" GOMODCACHE="$work/cache/go-mod" GOPATH="$work/go"
-export GOGC=20 GOMAXPROCS=2 GOFLAGS=-p=1
+# -modcacherw leaves the module cache deletable, so the cleanup's rm -rf of $work succeeds.
+export GOGC=20 GOMAXPROCS=2 GOFLAGS='-p=1 -modcacherw'
 # shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
 . "$root/scripts/e2e/lib/transcript.sh"
 transcript_to "$evidence/transcript.log"
@@ -74,7 +75,7 @@ note "head $head; base $base; worker image $image"
 begin source
 # A private build input holds all generated/install/cache state; the caller's checkout stays put.
 tar -C "$root" --exclude=.git --exclude=node_modules --exclude=.codegraph -cf - . | tar -C "$source" -xf -
-if ! git -C "$root" cat-file -e "$base^{commit}"; then
+if ! git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null; then
   git -C "$root" fetch --depth 1 origin "$base"
 fi
 mkdir "$work/base"
@@ -129,6 +130,8 @@ drive() {
   mkdir -p "$evidence/$arm" "$work/driver-$arm-home"
   docker exec "$pg" psql -q -U postgres -c "create database broker_$arm"
   (umask 077 && printf 'LEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\nLEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nCONTROLLER_EXCHANGE_BROKER_DSN=postgres://postgres:p@%s:5432/broker_%s?sslmode=disable\n' "$pg_ip" "$pg_ip" "$pg_ip" "$arm" >"$work/driver.env")
+  # The worker image has no ip(8); Docker writes the container's kind-network address under its
+  # hostname in /etc/hosts, so the driver reads its own address from there.
   if docker run --rm --name "$driver" --cpus 2 --memory 6g --network kind --user "$(id -u):$(id -g)" \
     -v "$work:$work" -v "$evidence:$evidence" -v "$tree:$tree:ro" -w "$tree/packages/daemon/internal/daemon" \
     --env-file "$work/driver.env" -e HOME="$work/driver-$arm-home" -e TMPDIR="$work/tmp" \
@@ -138,7 +141,7 @@ drive() {
     -e CONTROLLER_EXCHANGE_DISPATCH_BIN="$work/bin/dispatch" -e CONTROLLER_EXCHANGE_FIXTURE_IMAGE="$kind_busybox" \
     -e CONTROLLER_EXCHANGE_NODE_IP="$node_ip" -e CONTROLLER_EXCHANGE_EVIDENCE_DIR="$evidence/$arm" \
     -e CONTROLLER_EXCHANGE_ARM="$arm" --entrypoint /bin/sh "$image" \
-    -c 'export LEGION_E2E_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1); exec "$0" -test.v -test.count=1 -test.timeout=90m -test.run "^TestControllerOnlyExchangeLive$"' \
+    -c 'export LEGION_E2E_HOST=$(awk -v h="$(cat /etc/hostname)" "\$2 == h {print \$1; exit}" /etc/hosts); exec "$0" -test.v -test.count=1 -test.timeout=90m -test.run "^TestControllerOnlyExchangeLive$"' \
     "$binary" 2>&1 | tee "$evidence/$arm/proof.log"; then
     missing=$(go_tests_passed "$evidence/$arm/proof.log" "$test_name") || fail "$arm omitted its real PASS line ($missing)"
   else
