@@ -1,6 +1,4 @@
 {
-  "commands": 70,
-  "refusals": 44,
   "runs": [
     {
       "tool": "dispatch_accept_suggestion",
