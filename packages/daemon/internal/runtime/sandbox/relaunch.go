@@ -972,13 +972,12 @@ func armOverlaysField(variant runtime.Variant) string {
 	return variant.ConfigFilesField
 }
 
-// dispatchCredential settles, for a brokered launch (dispatchBrokered: every role under
-// dispatch_token_broker, or the controller under controller_only_exchange), the Dispatch credential
-// l's generation carries, once relaunch knows whether l keeps pod, the live pod it found (l.kept),
-// whose name is its Sandbox's (l.name). prepare gave no brokered launch a Dispatch token. A launch
-// whose pod carries an exchange identity — every pod a brokered launch builds, since configure
-// takes either setting only beside an exchange audience, and a kept pod built with that identity —
-// keeps none, and its role trades the identity for a token of its own (launch.brokersDispatch,
+// dispatchCredential settles, for a brokered launch, the Dispatch credential l's generation
+// carries, once relaunch knows whether l keeps pod, the live pod it found (l.kept), whose name is
+// its Sandbox's (l.name). prepare gave no brokered launch a Dispatch token. A launch whose pod
+// carries an exchange identity — every pod a brokered launch builds, since configure takes either
+// setting only beside an exchange audience, and a kept pod built with that identity — keeps none,
+// and its role trades the identity for a token of its own (launch.brokersDispatch,
 // DISPATCH_TOKEN_BROKER). Under dispatch_token_broker, a launch that keeps a pod built before the
 // identity has none to trade until the pod's update round replaces the pod (keptPod.trades), so it
 // carries the transition token as a launch carries the bearer without the setting, the role

@@ -605,7 +605,6 @@ func (o *upgradeOrigin) gitBytes(args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
-// notFound is GitHub's 404 for an object or path origin lacks.
 func notFound(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusNotFound)
 	_, _ = io.WriteString(w, `{"message":"Not Found"}`)

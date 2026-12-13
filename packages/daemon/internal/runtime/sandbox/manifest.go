@@ -1464,10 +1464,8 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(machineIdentityVariable, kubernetesIdentity)
 		add(machineTokenFileVariable, AgentSecretsExchangeDir+"/"+AgentSecretsExchangeFile)
 	}
-	// A brokered launch's role (dispatchBrokered: every role under dispatch_token_broker, the
-	// controller under controller_only_exchange) holds the token its exchange identity trades for
-	// as its Dispatch credential: its launch carries no Dispatch token, so it is told no
-	// DISPATCH_TOKEN_FILE either.
+	// A brokered launch's role holds the token its exchange identity trades for as its Dispatch
+	// credential: its launch carries no Dispatch token, so it is told no DISPATCH_TOKEN_FILE either.
 	if l.brokersDispatch(r) {
 		add(shimwire.DispatchTokenBrokerVariable, "1")
 	}
