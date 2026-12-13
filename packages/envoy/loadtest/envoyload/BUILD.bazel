@@ -83,6 +83,7 @@ go_test(
         "build_test.go",
         "capture_scrub_test.go",
         "captured_privacy_test.go",
+        "consumer_paging_test.go",
         "corpus_generator_test.go",
         "driver_test.go",
         "drives_test.go",
@@ -147,6 +148,7 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testport",
@@ -168,14 +170,14 @@ go_test(
     ],
 )
 
-# The command workload_test.go builds with the host go (cmd/envoy-probe, through
-# cmdtest.BuildCommand), as its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so
-# a run of envoyload_test compiles nothing of it.
+# The commands these tests build with the host go (cmd/envoy-probe and cmd/listener, through
+# cmdtest.BuildCommand) are source inputs (bazel/go:srcs.bzl), not binaries Bazel builds for the test.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/envoy/cmd/envoy-probe",
+        "//packages/envoy/cmd/listener",
     ],
 )
 

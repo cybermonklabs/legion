@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Load-harness consumer samples advance across missing and offline consumer positions without
+  treating those states as a healthy complete read. Accepted consumer-list replies retain their
+  original bytes and paging metadata even when a later page fails; object storage runs outside
+  the unchanged ten-second read bound. Incomplete load runs preserve existing NATS server logs
+  through shutdown evidence. API audits attribute auxiliary listener and Dispatch connections
+  by their authenticated generation user rather than treating their own client names as unknown.
+time: 2026-12-13T03:03:34Z
+custom:
+    Issue: consumer-sample-page-evidence

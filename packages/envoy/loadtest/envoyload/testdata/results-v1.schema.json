@@ -347,6 +347,54 @@
         "stream_seq": false
       }
     },
+    "consumer_page": {
+      "$comment": "One accepted CONSUMER.LIST reply, stored byte-for-byte after the timed read. Missing/offline names remain evidence, never healthy consumer infos. raw is null only when storage failed, with error naming that failure.",
+      "type": "object",
+      "required": ["request", "total", "offset", "limit", "consumer_infos", "missing", "offline", "raw"],
+      "properties": {
+        "request": { "type": "string", "minLength": 1 },
+        "total": { "type": "integer" },
+        "offset": { "type": "integer" },
+        "limit": { "type": "integer" },
+        "consumer_infos": { "type": "integer", "minimum": 0 },
+        "missing": { "type": ["array", "null"], "items": { "type": "string" } },
+        "offline": { "type": ["object", "null"], "additionalProperties": { "type": "string" } },
+        "raw": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/object_ref" }] },
+        "error": { "type": "string", "minLength": 1 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "raw": { "type": "null" } }, "required": ["raw"] },
+          "then": { "required": ["error"] }
+        }
+      ]
+    },
+    "consumer_sample": {
+      "$comment": "A complete consumer read is STREAM.INFO and every CONSUMER.LIST page within ten seconds, with no missing/offline entry. Earlier accepted pages remain recoverable when a later request fails. Timing and page evidence are additive; older samples remain readable.",
+      "type": "object",
+      "required": ["at", "values"],
+      "properties": {
+        "at": { "$ref": "#/$defs/time" },
+        "values": {},
+        "error": { "type": "string" },
+        "started_at": { "$ref": "#/$defs/time" },
+        "duration_ms": { "type": "number", "minimum": 0 },
+        "requests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "started_at", "sends", "answered_at"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "started_at": { "$ref": "#/$defs/time" },
+              "sends": { "type": "integer", "minimum": 1 },
+              "answered_at": { "$ref": "#/$defs/nullable_time" }
+            }
+          }
+        },
+        "pages": { "type": "array", "items": { "$ref": "#/$defs/consumer_page" } }
+      }
+    },
     "event_part_line": {
       "$comment": "An event-parts JSONL envelope. Existing other kinds remain readable; current timing proof validates individual observations and their aggregates, not just this additive shape.",
       "type": "object",
@@ -357,6 +405,13 @@
         "value": {}
       },
       "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "consumers" } }, "required": ["kind"] },
+          "then": {
+            "required": ["value"],
+            "properties": { "value": { "$ref": "#/$defs/consumer_sample" } }
+          }
+        },
         {
           "if": { "properties": { "kind": { "const": "request_answer" } }, "required": ["kind"] },
           "then": {

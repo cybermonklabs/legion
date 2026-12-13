@@ -414,15 +414,15 @@ type Finalizer struct {
 	Run            func(context.Context, *FinalizationInput) (FinalizerResult, error)
 }
 
-// LoadOutcome is what a load workload hands the finalization: the record's load sections, whether
-// it offered load, when it cut the workload, whether it was cut at the deadline reserve, and each
-// failure it found.
+// LoadOutcome hands the finalization its load record and shutdown evidence so a workload error
+// cannot bypass artifact collection.
 type LoadOutcome struct {
-	Sections      LoadSections
-	LoadOffered   bool
-	WorkloadCutAt time.Time
-	CutShort      bool
-	Failures      []FailureRecord
+	Sections         LoadSections
+	LoadOffered      bool
+	WorkloadCutAt    time.Time
+	CutShort         bool
+	Failures         []FailureRecord
+	ShutdownEvidence func(context.Context, []ProcessOutput, *ExecutionRecord) []FailureRecord
 }
 
 // LoadWorkload runs the phases of a load run under the recorder: it starts each program it
@@ -483,12 +483,13 @@ func runLoadExecutor(ctx context.Context, in ExecutorInput) (EndRecord, error) {
 		failures = append(failures, FailureRecord{Kind: "workload", Detail: err.Error(), At: new(time.Now().UTC())})
 	}
 	rec, _, err := in.Recorder.FinalizeAndPublish(context.WithoutCancel(ctx), FinalizeConfig{
-		Bound:         in.Bound,
-		WorkloadCutAt: out.WorkloadCutAt,
-		CutShort:      out.CutShort,
-		Failures:      failures,
-		LoadOffered:   out.LoadOffered,
-		Load:          &out.Sections,
+		Bound:            in.Bound,
+		WorkloadCutAt:    out.WorkloadCutAt,
+		CutShort:         out.CutShort,
+		Failures:         failures,
+		LoadOffered:      out.LoadOffered,
+		Load:             &out.Sections,
+		ShutdownEvidence: out.ShutdownEvidence,
 	})
 	return rec, err
 }

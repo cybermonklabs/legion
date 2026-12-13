@@ -1794,6 +1794,23 @@ func (w *loadWorkload) processSnapshot() []R3Process {
 	return processes
 }
 
+type consumerSampleRecord struct {
+	ConsumerReadRecord
+	Pages []consumerPageRecord `json:"pages"`
+}
+
+type consumerPageRecord struct {
+	Request       string            `json:"request"`
+	Total         int               `json:"total"`
+	Offset        int               `json:"offset"`
+	Limit         int               `json:"limit"`
+	ConsumerInfos int               `json:"consumer_infos"`
+	Missing       []string          `json:"missing"`
+	Offline       map[string]string `json:"offline"`
+	Raw           *ObjectRef        `json:"raw"`
+	Error         string            `json:"error,omitempty"`
+}
+
 // sampleConsumers reads every consumer of the stream and records the read, a failed one as
 // missed. previous is the start of the read before it on the sampler's cadence (runStep), zero
 // for a read off that cadence: the time between the two starts can raise consumer_reads'
@@ -1811,7 +1828,7 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 		w.consumerLimit = bus.WithReadLimit(context.WithoutCancel(ctx))
 	}
 	readCtx, cancel := context.WithTimeout(consumerReadContext{Context: ctx, limits: w.consumerLimit}, bus.RequestTimeout)
-	values, requests, err := w.readConsumers(readCtx)
+	values, requests, pages, err := w.readConsumers(readCtx)
 	ended := time.Now()
 	duration := ended.Sub(start)
 	if err == nil {
@@ -1824,9 +1841,22 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 	durationMS := float64(duration) / float64(time.Millisecond)
 	cancel()
 	w.authReloadMu.Unlock()
-	at := time.Now().UTC()
-	record := ConsumerReadRecord{At: at, Values: values, StartedAt: start.UTC(),
-		DurationMS: &durationMS, Requests: requests}
+	at := ended.UTC()
+	record := consumerSampleRecord{ConsumerReadRecord: ConsumerReadRecord{At: at, Values: values, StartedAt: start.UTC(),
+		DurationMS: &durationMS, Requests: requests}, Pages: make([]consumerPageRecord, 0, len(pages))}
+	var storageErr error
+	for _, page := range pages {
+		evidence := consumerPageRecord{Request: page.request, Total: page.Total, Offset: page.Offset, Limit: page.Limit,
+			ConsumerInfos: len(page.Consumers), Missing: page.Missing, Offline: page.Offline}
+		ref, err := w.storeRead(ctx, "cluster", fmt.Sprintf("consumer-list-offset-%d.json", page.Offset), page.raw)
+		if err != nil {
+			evidence.Error = err.Error()
+			storageErr = errors.Join(storageErr, fmt.Errorf("store %s reply: %w", page.request, err))
+		} else {
+			evidence.Raw = &ref
+		}
+		record.Pages = append(record.Pages, evidence)
+	}
 	if err != nil {
 		record.Error = err.Error()
 	}
@@ -1858,7 +1888,7 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 		w.lastConsumers = last
 	}
 	w.recordMu.Unlock()
-	return start, errors.Join(err, w.emit(ctx, "consumers", value))
+	return start, errors.Join(err, storageErr, w.emit(ctx, "consumers", value))
 }
 
 // consumerReadContext keeps each sample's cancellation, deadline and values while sharing the
@@ -1919,8 +1949,9 @@ func readConsumerRequest[T any](ctx context.Context, name string, read func(cont
 
 // readConsumers reads the stream and each consumer-list page independently under ctx's one
 // sample bound. A page that answered is never sent again, even if a later page draws no answer.
-func (w *loadWorkload) readConsumers(ctx context.Context) ([]any, []ConsumerReadRequest, error) {
+func (w *loadWorkload) readConsumers(ctx context.Context) ([]any, []ConsumerReadRequest, []consumerListPage, error) {
 	values := []any{}
+	pages := []consumerListPage{}
 	_, request, err := readConsumerRequest(ctx, "STREAM.INFO", func(ctx context.Context) (jetstream.Stream, error) {
 		return w.js.Stream(ctx, bus.Stream)
 	})
@@ -1929,23 +1960,20 @@ func (w *loadWorkload) readConsumers(ctx context.Context) ([]any, []ConsumerRead
 		requests = append(requests, request)
 	}
 	if err != nil {
-		return values, requests, err
+		return values, requests, pages, err
 	}
-	type consumerPage struct {
-		Total     int                       `json:"total"`
-		Offset    int                       `json:"offset"`
-		Limit     int                       `json:"limit"`
-		Consumers []*jetstream.ConsumerInfo `json:"consumers"`
-		Error     *jetstream.APIError       `json:"error"`
-	}
+	seen := map[string]bool{}
+	var incomplete error
 	for offset := 0; ; {
 		body := fmt.Appendf(nil, `{"offset":%d}`, offset)
-		page, request, err := readConsumerRequest(ctx, fmt.Sprintf("CONSUMER.LIST offset %d", offset), func(ctx context.Context) (consumerPage, error) {
-			var page consumerPage
+		name := fmt.Sprintf("CONSUMER.LIST offset %d", offset)
+		page, request, err := readConsumerRequest(ctx, name, func(ctx context.Context) (consumerListPage, error) {
+			var page consumerListPage
 			message, err := w.conn.RequestWithContext(ctx, "$JS.API.CONSUMER.LIST."+bus.Stream, body)
 			if err != nil {
 				return page, err
 			}
+			page.raw = message.Data
 			if err := json.Unmarshal(message.Data, &page); err != nil {
 				return page, err
 			}
@@ -1957,19 +1985,59 @@ func (w *loadWorkload) readConsumers(ctx context.Context) ([]any, []ConsumerRead
 		if request.Sends > 0 {
 			requests = append(requests, request)
 		}
-		if err != nil {
-			return values, requests, err
+		if request.AnsweredAt != nil && page.raw != nil {
+			page.request = name
+			pages = append(pages, page)
 		}
+		if err != nil {
+			return values, requests, pages, errors.Join(incomplete, err)
+		}
+		held := map[string]bool{}
+		for _, name := range page.Missing {
+			if name != "" {
+				held[name] = true
+			}
+		}
+		for name := range page.Offline {
+			if name != "" {
+				held[name] = true
+			}
+		}
+		if incomplete == nil && (len(page.Missing) > 0 || len(page.Offline) > 0) {
+			incomplete = errors.New("consumer sample incomplete: CONSUMER.LIST reported missing or offline consumers")
+		}
+		// An all-peers-offline assignment also occupies a consumer-info entry with no name.
+		// Counting distinct names matches NATS's positions without counting that entry twice.
 		for _, info := range page.Consumers {
-			if info != nil {
+			if info == nil || info.Name == "" || held[info.Name] {
+				continue
+			}
+			held[info.Name] = true
+			if !seen[info.Name] {
+				seen[info.Name] = true
 				values = append(values, info)
 			}
 		}
-		offset = page.Offset + len(page.Consumers)
+		offset += len(held)
 		if offset >= page.Total {
-			return values, requests, nil
+			return values, requests, pages, incomplete
+		}
+		if len(held) == 0 {
+			return values, requests, pages, errors.Join(incomplete, fmt.Errorf("consumer sample incomplete: %s made no progress toward total %d", name, page.Total))
 		}
 	}
+}
+
+type consumerListPage struct {
+	Total     int                       `json:"total"`
+	Offset    int                       `json:"offset"`
+	Limit     int                       `json:"limit"`
+	Consumers []*jetstream.ConsumerInfo `json:"consumers"`
+	Missing   []string                  `json:"missing"`
+	Offline   map[string]string         `json:"offline"`
+	Error     *jetstream.APIError       `json:"error"`
+	raw       []byte
+	request   string
 }
 
 // probeRoutes asks each route the run uses of the first generation of each listener and of
@@ -2159,6 +2227,26 @@ func (w *loadWorkload) runSetupHooks(ctx context.Context) error {
 	return nil
 }
 
+func (w *loadWorkload) storeServerLogs(ctx context.Context, _ []ProcessOutput, execution *ExecutionRecord) []FailureRecord {
+	var failures []FailureRecord
+	for _, server := range w.opts.Servers {
+		if server.LogFile == "" {
+			continue
+		}
+		if _, err := os.Stat(server.LogFile); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		artifacts, missing, found := w.oc.Recorder.storeArtifacts(ctx, filepath.Dir(server.LogFile), []string{filepath.Base(server.LogFile)})
+		execution.Artifacts = append(execution.Artifacts, artifacts...)
+		execution.MissingArtifacts = append(execution.MissingArtifacts, missing...)
+		failures = append(failures, found...)
+		for _, name := range missing {
+			failures = append(failures, FailureRecord{Kind: "missing_artifact", Detail: name})
+		}
+	}
+	return failures
+}
+
 // Run runs the load workload under rec, its original recorder, until its work deadline, which
 // lies DeadlineReserve before the attempt's. It runs the hooks of the run's observers at each of
 // the driver's moments (DriverMoment), and records the workload cut once the hooks before the end
@@ -2168,6 +2256,7 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	if rec != w.oc.Recorder {
 		return out, errors.New("load workload: a workload belongs to its original recorder")
 	}
+	out.ShutdownEvidence = w.storeServerLogs
 	reserve := rec.DeadlineAt.Add(-DeadlineReserve)
 	workCtx, cancel := context.WithDeadline(ctx, reserve)
 	defer cancel()
@@ -4516,8 +4605,8 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 		known[HarnessObserverUser] = ProgramObserver
 		known[HarnessUser] = ProgramHarness
 	}
-	// An operation user's connection carries the name its own client gives it, so the tally files
-	// its advisories by its user, under its generation's connection name.
+	// A generation's auxiliary clients choose their own names, so attribute them by their
+	// authenticated user. The probe shares its holder session's user and stays name-attributed.
 	users := map[string]string{}
 	for _, program := range w.oc.Run.Run.Programs {
 		kind := ProgramListener
@@ -4532,6 +4621,9 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 		}
 		for _, generation := range program.Generations {
 			known[programConnectionName(program, generation)] = kind
+			if program.Program != programProbe {
+				users[generation.NATSUser] = programConnectionName(program, generation)
+			}
 			if operation, ok := w.operationUsers[generation.InstanceID]; ok {
 				users[operation.Name] = programConnectionName(program, generation)
 			}
