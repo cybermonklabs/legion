@@ -24,11 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// evidenceRig uses the package's isolated testnats account, never a process-global bucket.
-func evidenceRig(t *testing.T) (*Store, *Writer, jetstream.KeyValue) {
+// evidenceBucket creates the CI evidence bucket in conn's isolated testnats account, never a
+// process-global bucket, and answers the account's JetStream, the bucket's jetstream handle and the
+// bus handle a store and a writer are given (WithEvidenceBucket, WithWriterEvidenceBucket).
+func evidenceBucket(t *testing.T, conn *nats.Conn) (jetstream.JetStream, jetstream.KeyValue, bus.KeyValue) {
 	t.Helper()
-	conn, close := connectNATS(t)
-	t.Cleanup(close)
 	js, err := jetstream.New(conn)
 	if err != nil {
 		t.Fatal(err)
@@ -45,6 +45,14 @@ func evidenceRig(t *testing.T) (*Store, *Writer, jetstream.KeyValue) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return js, kv, handle
+}
+
+func evidenceRig(t *testing.T) (*Store, *Writer, jetstream.KeyValue) {
+	t.Helper()
+	conn, close := connectNATS(t)
+	t.Cleanup(close)
+	_, kv, handle := evidenceBucket(t, conn)
 	s := openStore(t, conn, WithEvidenceBucket(handle))
 	w := dispatchWriter(t, conn, WithWriterEvidenceBucket(handle))
 	return s, w, kv

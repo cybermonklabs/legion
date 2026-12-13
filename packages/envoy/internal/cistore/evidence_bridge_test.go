@@ -25,6 +25,54 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// rewriteAsEarlierRelease drops the fields an earlier writer did not know. The CAS and cache
+// fence keep a following listener step from observing either an intervening or an earlier write.
+func rewriteAsEarlierRelease(t *testing.T, s *Store) {
+	t.Helper()
+	kv := s.watcher.KV().WatchHandle()
+	entry, err := kv.Get(testnats.Context(t), verifyRecordKey)
+	if err != nil {
+		t.Fatalf("read the record to rewrite: %v", err)
+	}
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(entry.Value(), &wire); err != nil {
+		t.Fatalf("decode the record to rewrite: %v", err)
+	}
+	var checks map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(wire["checks"], &checks); err != nil {
+		t.Fatalf("decode the checks to rewrite: %v", err)
+	}
+	for _, check := range checks {
+		delete(check, "app_id")
+		delete(check, "merge_window")
+	}
+	wire["checks"], err = json.Marshal(checks)
+	if err != nil {
+		t.Fatalf("encode the rewritten checks: %v", err)
+	}
+	if raw, ok := wire["claim"]; ok {
+		var claim map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &claim); err != nil {
+			t.Fatalf("decode the claim to rewrite: %v", err)
+		}
+		delete(claim, "id")
+		wire["claim"], err = json.Marshal(claim)
+		if err != nil {
+			t.Fatalf("encode the rewritten claim: %v", err)
+		}
+	}
+	delete(wire, "settled_hash")
+	raw, err := json.Marshal(wire)
+	if err != nil {
+		t.Fatalf("encode the rewritten record: %v", err)
+	}
+	revision, err := kv.Update(testnats.Context(t), verifyRecordKey, raw, entry.Revision())
+	if err != nil {
+		t.Fatalf("rewrite the record as the earlier release: %v", err)
+	}
+	waitRecordFieldsRevision(t, s, revision)
+}
+
 // mainBuildHead is the head every record of testdata/main-build is of (its capture.txt,
 // "Identities"), and mainBuildStart the moment the capture's fake clock stood at, which every
 // moment main stamped on those records reads.
@@ -72,22 +120,7 @@ func newBridgeRig(t *testing.T) *bridgeRig {
 	t.Helper()
 	conn, closeConn := connectNATS(t)
 	t.Cleanup(closeConn)
-	js, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kv, err := js.CreateKeyValue(t.Context(), jetstream.KeyValueConfig{Bucket: cievidence.EvidenceBucketName, Storage: jetstream.MemoryStorage})
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handle, err := bus.OpenKeyValue(t.Context(), conn, legacy, cievidence.EvidenceBucketName)
-	if err != nil {
-		t.Fatal(err)
-	}
+	js, kv, handle := evidenceBucket(t, conn)
 	fake := clocktest.New(mainBuildStart)
 	return &bridgeRig{
 		conn: conn, js: js, evidence: kv, handle: handle, fake: fake,
@@ -1318,7 +1351,7 @@ func TestARecordOutOfStepWithItsHeadRecordIsNotSettledHere(t *testing.T) {
 		}
 		r.expireEvidence(t)
 		pub := &recPub{}
-		testSummarizer(r.store, 0).publish(pub, logging.New("test"), key, o.SHA, *claimed.Claim, 0, now)
+		testSummarizer(r.store, 0).publish(pub, logging.New("test"), key, o.SHA, claimed.Generation, claimed.Claim.Hash, claimed.Claim.ClaimedAt, 0, now)
 		value := evidenceOf(t, r.store, o)
 		if len(value.Record.CheckRuns) != 1 || value.Record.CheckRuns[0].ID != 100 || !value.Record.CheckRuns[0].Held {
 			t.Fatalf("the publish did not bridge the record into the evidence record first: %+v", value)
@@ -1390,7 +1423,7 @@ func TestAClaimOfTheOtherBuildIsNeitherPublishedNorMarkedHere(t *testing.T) {
 			t.Fatal(err)
 		}
 		pub := &recPub{}
-		testSummarizer(r.store, 0).publish(pub, logging.New("test"), key, o.SHA, *claimed.Claim, 0, now)
+		testSummarizer(r.store, 0).publish(pub, logging.New("test"), key, o.SHA, claimed.Generation, claimed.Claim.Hash, claimed.Claim.ClaimedAt, 0, now)
 		st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
 		if pub.count() != 0 || st.SettledEmitted || st.EmittedCount != 0 {
 			t.Fatalf("this build published %d settlements for a claim main's write replaced, or marked it: %+v", pub.count(), st)
@@ -1568,7 +1601,7 @@ func TestAnAccountedHeadIsClaimedAndPublishedWhileItsReadRequestRenews(t *testin
 		t.Fatalf("the claim left the read request at %d (a request: %t), want it renewed past the listed %d", atClaim, asked, listed)
 	}
 	pub := &recPub{}
-	testSummarizer(r.store, 0).publish(pub, logging.New("test"), key, o.SHA, *claimed.Claim, 0, now)
+	testSummarizer(r.store, 0).publish(pub, logging.New("test"), key, o.SHA, claimed.Generation, claimed.Claim.Hash, claimed.Claim.ClaimedAt, 0, now)
 	if settled := onlySettlement(t, settlementsOf(t, pub.all()), "the publish of a head that owes a read"); settled.Generation != claimed.Generation || settled.Snapshot != claimed.Hash() {
 		t.Fatalf("the settlement %+v is not the claim's, generation %d snapshot %s", settled, claimed.Generation, claimed.Hash())
 	}

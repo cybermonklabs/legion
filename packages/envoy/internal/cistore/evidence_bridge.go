@@ -564,8 +564,10 @@ type pullFields struct {
 //
 //   - checks: for each name, the whole run of highest check-run id (cievidence.NewestRunOfName) as
 //     the build before's entry (evidenceCheck), its App id included, and current's MergeWindow mark
-//     while the run's id is current's; and current's entry of a name no run holds that has no
-//     check-run id, which the evidence record cannot key and the build before keeps as it is;
+//     while the run's id is current's, else the mark firstMark gives a run new to the record
+//     (Store.mergeWindowRun), as applyCheckRun marks one; and current's entry of a name no run
+//     holds that has no check-run id, which the evidence record cannot key and the build before
+//     keeps as it is;
 //   - Ext's OtherRuns: for a name two or more Apps' runs share, each App's newest run of it other
 //     than that one;
 //   - each run value holds unresolved or guarded (hidden), in checks and in OtherRuns, in progress
@@ -580,7 +582,7 @@ type pullFields struct {
 //   - Ext's EvidenceSeq: value's sequence.
 //
 // A map with no entry is nil, as the build before writes a record with none.
-func (value evidenceValue) pullFields(current State, now int64) pullFields {
+func (value evidenceValue) pullFields(current State, now int64, firstMark func(name, appID string) bool) pullFields {
 	var fields pullFields
 	byName := map[string][]cievidence.CheckRun{}
 	for _, run := range value.Record.CheckRuns {
@@ -604,6 +606,8 @@ func (value evidenceValue) pullFields(current State, now int64) pullFields {
 		check := projectedCheck(newest, hidden)
 		if held, ok := current.Checks[name]; ok && held.CheckRunID == check.CheckRunID {
 			check.MergeWindow = held.MergeWindow
+		} else {
+			check.MergeWindow = firstMark(name, check.AppID)
 		}
 		if fields.checks == nil {
 			fields.checks = map[string]Check{}
@@ -711,14 +715,12 @@ func heldListing(st State) *Listing {
 //   - A record holding what value lacks, or holds at an earlier state (accountsFor), which another
 //     writer wrote since the bridge read it, changes nothing and sets stale, so writeHead bridges it
 //     before it writes.
-//   - Its checks, suites and statuses become value's (pullFields), its Ext too. A change of an entry
-//     as the build before's fold re-arms the head (applyCheckRun, recordSuite, recordStatus) re-arms
-//     it here, clears SettledHash and stamps LastEventAt: an entry made or gone, a check's run,
-//     status, conclusion, URL or time, a suite's state or time, a status's state, and, on a record
-//     that holds Ext, an entry of OtherRuns or a context's newest status that is not terminal (the
-//     snapshot's own entries). A change of a check's App alone, of a suite's listing alone, of a
-//     status's time, link or description alone, or of Ext's other fields is written and re-arms
-//     nothing.
+//   - Its checks, suites and statuses become value's (pullFields), its Ext too. Ordinary CI changes
+//     re-arm the record, clear SettledHash and stamp LastEventAt. App-only check changes,
+//     listing-only suite changes and status metadata changes re-arm nothing. A marked merge-window
+//     run replacing no run or a marked window run re-arms only a settled record, keeping SettledHash:
+//     the snapshot excludes it, so a waiting claim keeps its one request and an already-verified
+//     snapshot needs no new request (resettles).
 //   - On a record the build before wrote last, which holds no Ext, Ext and schema 2 come back with
 //     no change of an entry: the write re-arms nothing and moves no generation (State.restored),
 //     unless the build before last settled the record (marked, SettledEmitted) and this build's
@@ -731,9 +733,9 @@ func heldListing(st State) *Listing {
 //     re-arms the record once.
 //
 // The listing a write names the pull request by (listing, nil for none) replaces the record's own
-// where it comes from another source, or where the record is written anyway. No claim id, merge
-// window mark or settled hash is made: each is kept as found, and SettledHash cleared only by a
-// re-arm. The publishing mark of the record's generation and snapshot (RecordExt.Publishing) is
+// where it comes from another source, or where the record is written anyway. Only the listener
+// first-marks window runs (Store.mergeWindowRun); no claim ID or settled hash is made here.
+// The publishing mark of the record's generation and snapshot (RecordExt.Publishing) is
 // kept while the write re-arms nothing, whether or not a claim stands, and dropped by a re-arm,
 // which moves the generation it marked (rearm); a record whose Ext holds the mark alone is one the
 // build before wrote last (derivedExt). A record that holds nothing, of a head value holds nothing
@@ -749,7 +751,7 @@ func (s *Store) settlementFrom(value evidenceValue, listing *Listing, stale *boo
 			return false
 		}
 		now := s.clock.Now().UnixMilli()
-		next := value.pullFields(*st, now)
+		next := value.pullFields(*st, now, s.mergeWindowRun)
 		if len(next.checks) == 0 && len(next.suites) == 0 && len(next.statuses) == 0 && len(next.ext.AllStatuses) == 0 &&
 			held == nil && len(st.Checks) == 0 && len(st.Suites) == 0 && len(st.Statuses) == 0 {
 			return false
@@ -758,12 +760,12 @@ func (s *Store) settlementFrom(value evidenceValue, listing *Listing, stale *boo
 		if listing != nil && (next.ext.Listing == nil || next.ext.Listing.By != listing.By) {
 			next.ext.Listing = listing
 		}
-		checksRearm, checksWrite := diffChecks(st.Checks, next.checks)
+		checksRearm, checksWindow, checksWrite := diffChecks(st.Checks, next.checks)
 		suitesRearm, suitesWrite := diffSuites(st.Suites, next.suites)
 		statusesRearm, statusesWrite := diffStatuses(st.Statuses, next.statuses)
 		extRearm, extWrite := diffExt(held, next.ext)
 		rearms := checksRearm || suitesRearm || statusesRearm || extRearm
-		if !rearms && !checksWrite && !suitesWrite && !statusesWrite && !extWrite {
+		if !rearms && !checksWindow && !checksWrite && !suitesWrite && !statusesWrite && !extWrite {
 			return false
 		}
 		if listing != nil {
@@ -789,31 +791,35 @@ func (s *Store) settlementFrom(value evidenceValue, listing *Listing, stale *boo
 			st.SettledHash = ""
 			st.Ext.Publishing = nil
 			st.restored = false
-		case restoring:
-			st.restored = true
+		default:
+			if checksWindow {
+				if st.SettledEmitted {
+					rearm(st)
+					st.Ext.Publishing = nil
+				}
+				st.LastEventAt = now
+			}
+			if restoring {
+				st.restored = true
+			}
 		}
 		return true
 	}
 }
 
-// diffChecks is how next's checks differ from current's (settlementFrom): rearms where an entry is
-// made, gone, or changed in more than its App, as applyCheckRun re-arms; writes where only an App
-// changed.
-func diffChecks(current, next map[string]Check) (rearms, writes bool) {
+// diffChecks distinguishes window-only changes because they do not invalidate a waiting claim's
+// verified CI snapshot. An App-only restoration must not restart the quiet period either.
+func diffChecks(current, next map[string]Check) (rearms, window, writes bool) {
 	for name, check := range next {
 		held, ok := current[name]
 		switch {
-		case !ok:
-			rearms = true
-		case held == check:
+		case ok && held == check:
+		case ok && sameBesidesApp(held, check):
+			writes = true
+		case check.MergeWindow && (!ok || held.MergeWindow):
+			window = true
 		default:
-			withApp := held
-			withApp.AppID = check.AppID
-			if withApp == check {
-				writes = true
-			} else {
-				rearms = true
-			}
+			rearms = true
 		}
 	}
 	for name := range current {
@@ -821,7 +827,12 @@ func diffChecks(current, next map[string]Check) (rearms, writes bool) {
 			rearms = true
 		}
 	}
-	return rearms, writes
+	return rearms, window, writes
+}
+
+func sameBesidesApp(a, b Check) bool {
+	a.AppID = b.AppID
+	return a == b
 }
 
 // diffSuites is how next's suites differ from current's: rearms where a suite is made, gone or

@@ -67,7 +67,7 @@ func startCIRoute(t *testing.T, client *bus.Client, env map[string]string, optio
 	t.Helper()
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test", logs)
-	ci, err := openCIWebhookStore(testwait.Context(t), client, logger, func(name string) string { return env[name] }, 1, []string{client.Conn.ConnectedUrl()}, append(heldClient(t), options...)...)
+	ci, err := openCIWebhookStore(testwait.Context(t), client, logger, func(name string) string { return env[name] }, "", 1, []string{client.Conn.ConnectedUrl()}, append(heldClient(t), options...)...)
 	if err != nil {
 		t.Fatalf("the start ended at the CI store's open, where the listener exits: %v\n%s", err, logs.String())
 	}
@@ -326,7 +326,7 @@ func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 				return "yes"
 			}
 			return ""
-		}, 1, []string{client.Conn.ConnectedUrl()})
+		}, "", 1, []string{client.Conn.ConnectedUrl()})
 		if err == nil || !strings.Contains(err.Error(), `ENVOY_CI_REVISIONS="yes"`) {
 			t.Fatalf("the start with ENVOY_CI_REVISIONS=yes answered %v, want its refusal naming the variable", err)
 		}

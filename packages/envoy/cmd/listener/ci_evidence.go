@@ -66,6 +66,9 @@ func registerCILegacyGuardGauges(met *metrics.Registry, loop *atomic.Pointer[cis
 // a dedicated connection to urls, with options and the webhook listener's private reply prefix.
 // It reads ENVOY_CI_VERIFY (ciVerifySetting) and ENVOY_CI_REVISIONS
 // (cistore.CIRevisionsSetting) from env, logging each; a refused value ends the start.
+// mergeWindowApp is the merge window's App as the webhook config read it
+// (webhook.GitHubWebhook.MergeWindowAppID), which the store marks window runs by
+// (cistore.WithMergeWindowApp), and empty where none is set.
 //
 // It opens the CI evidence bucket by name and never creates or updates it
 // (cistore.OpenEvidenceBucket): a lookup of the existing bucket, compared with its row
@@ -84,7 +87,7 @@ func registerCILegacyGuardGauges(met *metrics.Registry, loop *atomic.Pointer[cis
 // up by the next start. A lookup or a start of the loop that fails otherwise, a request left
 // unanswered or a reconnect, ends the start with its error, as the store's own open does, so the
 // restart asks again.
-func openCIWebhookStore(ctx context.Context, client *bus.Client, logger *logging.Logger, env func(string) string, replicas int, urls []string, connectOptions ...bus.ConnectOption) (*ciWebhookStore, error) {
+func openCIWebhookStore(ctx context.Context, client *bus.Client, logger *logging.Logger, env func(string) string, mergeWindowApp string, replicas int, urls []string, connectOptions ...bus.ConnectOption) (*ciWebhookStore, error) {
 	verify, err := ciVerifySetting(env(ciVerifyEnv))
 	if err != nil {
 		return nil, err
@@ -93,6 +96,11 @@ func openCIWebhookStore(ctx context.Context, client *bus.Client, logger *logging
 		logger.Info(ciVerifyEnv + "=on: a CI settlement is published only after Dispatch's CI reconcile has read the head from GitHub after the listener asked")
 	} else {
 		logger.Info(ciVerifyEnv + "=off: a CI settlement is published from the webhooks alone, with no GitHub read before it")
+	}
+	if mergeWindowApp != "" {
+		logger.Info(webhook.MergeWindowAppEnvVar+" set: a merge-window check run of this App is the merge window's own, and takes no claim away from a head that waits on its verify answer", slog.String("app_id", mergeWindowApp))
+	} else {
+		logger.Info(webhook.MergeWindowAppEnvVar + " unset: a merge-window check run re-arms a head's CI record as any other run does")
 	}
 	send, err := cistore.CIRevisionsSetting(env(cistore.CIRevisionsEnv))
 	if err != nil {
@@ -111,7 +119,7 @@ func openCIWebhookStore(ctx context.Context, client *bus.Client, logger *logging
 		}
 	}()
 
-	options := []cistore.Option{cistore.WithReplicas(replicas), cistore.WithTTL(7 * 24 * time.Hour), cistore.WithVerify(verify)}
+	options := []cistore.Option{cistore.WithReplicas(replicas), cistore.WithTTL(7 * 24 * time.Hour), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp)}
 	evidence, refused := cistore.OpenEvidenceBucket(ctx, evidenceClient.Conn, evidenceClient.JS())
 	switch {
 	case refused == nil:

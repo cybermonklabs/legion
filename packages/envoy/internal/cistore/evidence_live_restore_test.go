@@ -78,7 +78,7 @@ func TestALiveReadAnswerCannotHideAnotherAppsFailureAtClaimOrPublish(t *testing.
 		claimed := s.claim(t)
 		g := claimed.Generation
 		s.bareAnswer(t, s.failed, s.passed)
-		outcome := testSummarizer(s.r.store, 0).publish(s.pub, s.logger, s.key, s.failed.SHA, *claimed.Claim, 0, s.r.fake.Now().UnixMilli())
+		outcome := testSummarizer(s.r.store, 0).publish(s.pub, s.logger, s.key, s.failed.SHA, claimed.Generation, claimed.Claim.Hash, claimed.Claim.ClaimedAt, 0, s.r.fake.Now().UnixMilli())
 		s.noPass(t, settlementsOf(t, s.pub.all()), "the publish of the claim held before the bare answer")
 		if s.pub.count() != 0 || outcome != publishRefused {
 			t.Fatalf("the publish of the stale claim answered %v with %d settlements, want it refused with none", outcome, s.pub.count())
@@ -137,7 +137,7 @@ func TestALiveReadAnswerCannotHideAnotherAppsFailureAtClaimOrPublish(t *testing.
 		if legacy.Ext != nil || legacy.Generation != g || legacy.Claim == nil || !reflect.DeepEqual(*legacy.Claim, *claimed.Claim) || legacy.Hash() != hash {
 			t.Fatalf("the build before's write left %+v, want no Ext, generation %d, the claim and its snapshot %s", legacy, g, hash)
 		}
-		outcome := testSummarizer(s.r.store, 0).publish(s.pub, s.logger, s.key, s.failed.SHA, *claimed.Claim, 0, s.r.fake.Now().UnixMilli())
+		outcome := testSummarizer(s.r.store, 0).publish(s.pub, s.logger, s.key, s.failed.SHA, claimed.Generation, claimed.Claim.Hash, claimed.Claim.ClaimedAt, 0, s.r.fake.Now().UnixMilli())
 		s.noPass(t, settlementsOf(t, s.pub.all()), "the publish over the build before's write")
 		if s.pub.count() != 0 || outcome != publishRefused {
 			t.Fatalf("the publish over the restored snapshot answered %v with %d settlements, want it refused with none", outcome, s.pub.count())
