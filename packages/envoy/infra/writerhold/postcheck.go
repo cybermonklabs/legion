@@ -218,7 +218,7 @@ func compare(name string, was, now StreamReading, change Change) error {
 		}
 		writes := change.Writes + change.copies
 		copies := ""
-		if change.copies > 0 && (now.LastSeq != was.LastSeq+writes || now.Messages != was.Messages+writes-change.Replaced) {
+		if change.copies > 0 {
 			copies = fmt.Sprintf(" plus the postcheck's %d verified source copies", change.copies)
 		}
 		if now.LastSeq != was.LastSeq+writes {

@@ -84,13 +84,15 @@ func readBeforeChange(ctx context.Context, nc *nats.Conn, names, absent []string
 	return before, nil
 }
 
-// sourceBaseline is the drain proof's epoch, origin incarnation and boundary, and the
-// destination reading to which readBeforeChange binds them. It is never supplied by preflight.
+// sourceBaseline is the drain proof's epoch, origin incarnation and boundary, the route its
+// copies must name, and the destination reading to which readBeforeChange binds them. It is never
+// supplied by preflight.
 type sourceBaseline struct {
 	epoch         uint64
 	originID      string
 	originCreated time.Time
 	originLastSeq uint64
+	route         sourceRoute
 	destination   StreamReading
 }
 
@@ -243,6 +245,7 @@ func proveSourceDrain(ctx context.Context, nc *nats.Conn, row streamset.Stream) 
 		originID:      id,
 		originCreated: origin.Created,
 		originLastSeq: origin.State.LastSeq,
+		route:         route,
 		destination:   readingOf(dest),
 	}, nil
 }
@@ -297,10 +300,7 @@ func (route sourceRoute) provenance(seq uint64, subject string) string {
 // count is never the sequence difference. Postcheck has checked the epoch, and serverWriters the
 // origin incarnation, on the readings it compares.
 func countSourceCopies(ctx context.Context, nc *nats.Conn, row streamset.Stream, baseline *sourceBaseline, last uint64) (uint64, error) {
-	route, err := newSourceRoute(row.Source, baseline.epoch, baseline.originCreated)
-	if err != nil {
-		return 0, refusef(StepPostcheck, "%s's source: %v", row.Name, err)
-	}
+	route := baseline.route
 	var copies uint64
 	for seq := baseline.destination.LastSeq; seq < last; {
 		seq++
@@ -339,7 +339,7 @@ func countSourceCopies(ctx context.Context, nc *nats.Conn, row streamset.Stream,
 				break
 			}
 		}
-		if subject == "" || subject != record.Subject {
+		if subject != record.Subject {
 			return 0, refusef(StepPostcheck, "%s's destination sequence %d has original subject %s, which the declared transforms do not map to its subject %s",
 				row.Name, seq, fields[4], record.Subject)
 		}
