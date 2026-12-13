@@ -2,179 +2,92 @@ name: Scratch capture
 on:
   push:
     branches: [scratch/capture]
-env:
-  HEAD_SHA: c90cbd4b5c37196b33011631c391f2077e4e2d08
-  ARCHIVES: //packages/envoy:smoke_image_archive //packages/envoy/infra/host/heldportwrapper:heldport_image_archive
-  CANARY: //tools/runtimeids:runtimeids_lib
 jobs:
-  archives-amd64:
+  network:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-          ref: ${{ env.HEAD_SHA }}
-          path: head
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: head/tools/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      - uses: ./.github/actions/setup-bazel
-        with:
-          restore-cache: 'false'
-      - uses: ./.github/actions/setup-bun
-      - name: Check the merged module metadata lock
-        working-directory: head
+      - name: Capture the network audit's host fixtures
         run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/capture"
-          go version | tee "$RUNNER_TEMP/capture/go-version.txt"
-          TMPDIR="$RUNNER_TEMP" go run ./tools/proxyreplay/cmd/proxy-info-lock "$PWD/packages/daemon/docker/go-proxy-info.lock"
-          git diff --binary -- packages/daemon/docker/go-proxy-info.lock > "$RUNNER_TEMP/capture/go-proxy-info.patch"
-          git diff --exit-code -- packages/daemon/docker/go-proxy-info.lock
-      - name: Query host_test's archive edges under the default and pulumilive configurations
-        if: ${{ !cancelled() }}
-        working-directory: head
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/capture"
+          set -uo pipefail
+          out="$RUNNER_TEMP/capture/network-${{ matrix.arch }}"
           mkdir -p "$out"
-          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
-          for config in default pulumilive; do
-            flags=(--config=ci)
-            [ "$config" = default ] || flags+=(--config=pulumilive)
-            bazel cquery "${flags[@]}" --output=label 'deps(//packages/envoy/infra/host:host_test)' > "$out/host-$config.cquery" 2> "$out/host-$config.cquery.stderr"
-            grep -E 'heldport-image\.|smoke-image\.|_image_archive|:heldport_image |:smoke_image ' "$out/host-$config.cquery" > "$out/host-$config.edges" || true
-            echo "== $config"; cat "$out/host-$config.edges"
-          done
-          test ! -s "$out/host-default.edges"
-          grep -q '^//packages/envoy/infra/host:live_heldport_image ' "$out/host-default.cquery"
-          grep -q 'heldport-image.oci.tar' "$out/host-pulumilive.edges"
-          grep -q 'heldport-image.metadata.json' "$out/host-pulumilive.edges"
-          grep -q 'heldport_image_archive' "$out/host-pulumilive.edges"
-          grep -q 'smoke_image_archive' "$out/host-pulumilive.edges"
-          if grep -q ':heldport_image ' "$out/host-pulumilive.edges"; then exit 1; fi
-          bazel cquery --config=ci --output=label 'deps(//packages/envoy/internal/smoke:smoke_test)' 2>/dev/null \
-            | grep -E 'smoke-image|smoke_image' | tee "$out/smoke-test.edges"
-          if grep -q ':smoke_image ' "$out/smoke-test.edges"; then exit 1; fi
-      - name: Analyse the producers with no, one and another set of build values
-        if: ${{ !cancelled() }}
-        working-directory: head
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/capture"
-          analyse() {
-            name=$1; shift
-            env "$@" bazel build --config=ci --lockfile_mode=error --nobuild \
-              --repo_env=SOURCE_DATE_EPOCH --repo_env=DISPATCH_BUILD --repo_env=LEGION_ID_DOCKER_SERVER \
-              --repo_env=LEGION_ID_BUILDX --repo_env=LEGION_ID_BUILDKIT $ARCHIVES > "$out/$name.analysis" 2>&1
-            git diff --exit-code -- MODULE.bazel.lock
-            cat "$(bazel info output_base)"/external/*image_runtime_inputs/identity.json > "$out/$name.identity.json"
-            cat "$(bazel info output_base)"/external/*image_runtime_inputs/builder.json > "$out/$name.builder.json"
-            env "$@" bazel aquery --config=ci --output=text \
-              --repo_env=SOURCE_DATE_EPOCH --repo_env=DISPATCH_BUILD --repo_env=LEGION_ID_DOCKER_SERVER \
-              --repo_env=LEGION_ID_BUILDX --repo_env=LEGION_ID_BUILDKIT \
-              "mnemonic(\"OciArchive\", set($ARCHIVES))" > "$out/$name.archives.aquery" 2> "$out/$name.archives.aquery.stderr"
-            env "$@" bazel aquery --config=ci --output=text \
-              --repo_env=SOURCE_DATE_EPOCH --repo_env=DISPATCH_BUILD --repo_env=LEGION_ID_DOCKER_SERVER \
-              --repo_env=LEGION_ID_BUILDX --repo_env=LEGION_ID_BUILDKIT \
-              "mnemonic(\"GoCompilePkg\", $CANARY)" > "$out/$name.canary.aquery" 2> "$out/$name.canary.aquery.stderr"
-            grep 'ActionKey:' "$out/$name.archives.aquery" > "$out/$name.archives.keys"
-            grep 'ActionKey:' "$out/$name.canary.aquery" > "$out/$name.canary.keys"
-            echo "== $name"; cat "$out/$name.identity.json" "$out/$name.builder.json" "$out/$name.archives.keys" "$out/$name.canary.keys"
+          cap() {
+            label=$1; shift
+            line='# command:'
+            for arg in "$@"; do line+=" '${arg//\'/\'\\\'\'}'"; done
+            printf '%s\n' "$line" > "$out/$label.txt"
+            "$@" >> "$out/$label.txt" 2> "$out/$label.stderr"
+            printf '%s\n' "$?" > "$out/$label.status"
+            echo "== $label $(cat "$out/$label.status")"
           }
-          unset SOURCE_DATE_EPOCH DISPATCH_BUILD LEGION_ID_DOCKER_SERVER LEGION_ID_BUILDX LEGION_ID_BUILDKIT
-          analyse empty
-          analyse first SOURCE_DATE_EPOCH=1765584000 DISPATCH_BUILD=1111111111111111111111111111111111111111 \
-            LEGION_ID_DOCKER_SERVER=v1:sha256:1111 LEGION_ID_BUILDX=v1:sha256:2222 LEGION_ID_BUILDKIT=v1:sha256:3333
-          analyse second SOURCE_DATE_EPOCH=1765670400 DISPATCH_BUILD=2222222222222222222222222222222222222222 \
-            LEGION_ID_DOCKER_SERVER=v1:sha256:4444 LEGION_ID_BUILDX=v1:sha256:5555 LEGION_ID_BUILDKIT=v1:sha256:6666
-          test "$(wc -l < "$out/empty.archives.keys")" -eq 2
-          cmp "$out/empty.canary.keys" "$out/first.canary.keys"
-          cmp "$out/first.canary.keys" "$out/second.canary.keys"
-          jq -e 'to_entries | all(.value == "")' "$out/empty.identity.json"
-          jq -e '.SOURCE_DATE_EPOCH == "1765584000" and .DISPATCH_BUILD == "1111111111111111111111111111111111111111" and .LEGION_ID_BUILDKIT == "v1:sha256:3333"' "$out/first.identity.json"
-          jq -e '.SOURCE_DATE_EPOCH == "1765670400" and .DISPATCH_BUILD == "2222222222222222222222222222222222222222" and .LEGION_ID_BUILDKIT == "v1:sha256:6666"' "$out/second.identity.json"
-          jq -e '.builder == "legion-oci" and (.docker | startswith("/"))' "$out/first.builder.json"
-      - name: Run the archive tools' Go tests
-        if: ${{ !cancelled() }}
-        working-directory: head
-        run: |
-          bazel test --config=ci //tools/oci/cmd/build-oci-archive:build-oci-archive_test \
-            //tools/oci/cmd/load-oci-archive:load-oci-archive_test //packages/envoy/internal/testimage:testimage_test \
-            2>&1 | tee "$RUNNER_TEMP/capture/go-tests.log"
-      - name: Install the workspace
-        if: ${{ !cancelled() }}
-        working-directory: head
-        run: bun install --frozen-lockfile
-      - name: Check image triggers against the image targets
-        if: ${{ !cancelled() }}
-        working-directory: head
-        run: .github/scripts/check-image-trigger-paths.sh 2>&1 | tee "$RUNNER_TEMP/capture/check-image-trigger-paths.log"
-      - name: Generate the Bazel declarations
-        if: ${{ !cancelled() }}
-        working-directory: head
-        run: |
-          bazel --output_user_root="$RUNNER_TEMP/gazelle-bazel" --host_jvm_args=-Xmx1536m run --jobs=2 --local_resources=cpu=2 --local_resources=memory=2048 //:gazelle
-          git diff --binary -- '*BUILD.bazel' > "$RUNNER_TEMP/capture/gazelle.patch"
-          bazel --output_user_root="$RUNNER_TEMP/gazelle-bazel" shutdown
-          git diff --exit-code -- '*BUILD.bazel'
+          cap sudo-n-true sudo -n true
+          cap cgroup-fs-type stat -f -c %T /sys/fs/cgroup
+          cap cgroup-controllers cat /sys/fs/cgroup/cgroup.controllers
+          cap self-cgroup cat /proc/self/cgroup
+          cap init-cgroup cat /proc/1/cgroup
+          cap systemctl-version systemctl --version
+          cap systemd-run-version systemd-run --version
+          cap docker-control-group systemctl show docker -p ControlGroup
+          cap containerd-control-group systemctl show containerd -p ControlGroup
+          cap iptables-version iptables --version
+          cap ip6tables-version ip6tables --version
+          cap iptables-path readlink -f /usr/sbin/iptables
+          cap iptables-save sudo -n iptables-save
+          cap ip6tables-save sudo -n ip6tables-save
+          cap iptables-rules sudo -n iptables -S
+          cap ip6tables-rules sudo -n ip6tables -S
+          cap iptables-docker-user sudo -n iptables -S DOCKER-USER
+          cap ip6tables-docker-user sudo -n ip6tables -S DOCKER-USER
+          cap iptables-output-counters sudo -n iptables -L OUTPUT -v -x -n --line-numbers
+          cap resolv-conf cat /etc/resolv.conf
+          cap resolvectl-status resolvectl status
+          cap resolvectl-dns resolvectl dns
+          cap docker-info docker info --format '{{json .}}'
+          cap docker-networks docker network ls --format '{{json .}}'
+          cap ip-addresses ip -o addr show
+          cap ghcr-ipv4 getent ahostsv4 ghcr.io
+          cap ghcr-ipv6 getent ahostsv6 ghcr.io
+          cap holder-start sudo -n systemd-run --unit=legion-netaudit-holder --slice=legion-netaudit.slice -p Delegate=yes --collect sleep 600
+          cap holder-show systemctl show legion-netaudit-holder.service -p ControlGroup -p MainPID -p Delegate -p Slice
+          cap slice-show systemctl show legion-netaudit.slice -p ControlGroup
+          cap slice-tree find /sys/fs/cgroup/legion.slice -maxdepth 2 -name cgroup.procs
+          for t in iptables ip6tables; do
+            cap "$t-new-chain" sudo -n "$t" -N LEGION-NETAUDIT-CAPTURE
+            cap "$t-cgroup-rule" sudo -n "$t" -A LEGION-NETAUDIT-CAPTURE -m cgroup --path legion.slice/legion-netaudit.slice -j REJECT
+            cap "$t-missing-cgroup-rule" sudo -n "$t" -A LEGION-NETAUDIT-CAPTURE -m cgroup --path legion.slice/no-such.slice -j REJECT
+            cap "$t-jump" sudo -n "$t" -I OUTPUT 1 -j LEGION-NETAUDIT-CAPTURE
+            cap "$t-check-jump" sudo -n "$t" -C OUTPUT -j LEGION-NETAUDIT-CAPTURE
+            cap "$t-chain-rules" sudo -n "$t" -S LEGION-NETAUDIT-CAPTURE
+            cap "$t-output-rules" sudo -n "$t" -S OUTPUT
+          done
+          cap probe-ipv4-in-slice sudo -n systemd-run --quiet --wait --pipe --collect --slice=legion-netaudit.slice --uid="$(id -u)" bash -c 'exec 3<>/dev/tcp/ghcr.io/443'
+          cap probe-ipv6-in-slice sudo -n systemd-run --quiet --wait --pipe --collect --slice=legion-netaudit.slice --uid="$(id -u)" bash -c 'a=$(getent ahostsv6 ghcr.io | head -1 | cut -d" " -f1); exec 3<>"/dev/tcp/$a/443"'
+          cap probe-ipv4-outside bash -c 'exec 3<>/dev/tcp/ghcr.io/443'
+          for t in iptables ip6tables; do
+            cap "$t-chain-counters" sudo -n "$t" -L LEGION-NETAUDIT-CAPTURE -v -x -n
+            cap "$t-delete-jump" sudo -n "$t" -D OUTPUT -j LEGION-NETAUDIT-CAPTURE
+            cap "$t-flush-chain" sudo -n "$t" -F LEGION-NETAUDIT-CAPTURE
+            cap "$t-delete-chain" sudo -n "$t" -X LEGION-NETAUDIT-CAPTURE
+            cap "$t-save-restored" sudo -n "$t-save"
+          done
+          cap holder-stop sudo -n systemctl stop legion-netaudit-holder.service
+          cap slice-after systemctl show legion-netaudit.slice -p ActiveState
       - name: Keep the capture
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: archives-amd64
-          path: ${{ runner.temp }}/capture
-          if-no-files-found: error
-          include-hidden-files: true
-          retention-days: 7
-  archives-race-arm64:
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-          ref: ${{ env.HEAD_SHA }}
-          path: head
-      - uses: ./.github/actions/setup-bazel
-        with:
-          restore-cache: 'false'
-      - name: Query host_test's archive edges under the race configuration
-        working-directory: head
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/capture"
-          mkdir -p "$out"
-          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
-          bazel cquery --config=ci --config=race --output=label 'deps(//packages/envoy/infra/host:host_test)' > "$out/host-race.cquery" 2> "$out/host-race.cquery.stderr"
-          grep -E 'heldport-image\.|smoke-image\.|_image_archive|:heldport_image |:smoke_image ' "$out/host-race.cquery" > "$out/host-race.edges" || true
-          cat "$out/host-race.edges"
-          test -s "$out/host-race.cquery"
-          test ! -s "$out/host-race.edges"
-          grep -q '^//packages/envoy/infra/host:live_heldport_image ' "$out/host-race.cquery"
-      - name: Keep the capture
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: archives-race-arm64
+          name: network-${{ matrix.arch }}
           path: ${{ runner.temp }}/capture
           if-no-files-found: error
           include-hidden-files: true
