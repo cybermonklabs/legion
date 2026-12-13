@@ -546,13 +546,26 @@ test.each([640, 2_560])(
     await nextTurn();
     Bun.gc(true);
     let retained = 0;
+    const serializers = new Set<TokenizeContext["sliceSerialize"]>();
+    const slicers = new Set<TokenizeContext["sliceStream"]>();
+    const points = new Set<TokenizeContext["now"]>();
+    const finalOffsets = new Set<number>();
     for (const [context, { effects, start }] of contexts) {
       if (effects.deref() !== undefined) retained++;
+      serializers.add(context.sliceSerialize);
+      slicers.add(context.sliceStream);
+      points.add(context.now);
+      finalOffsets.add(context.now().offset);
       const end = { ...start, _bufferIndex: start._bufferIndex + 1 };
       expect(context.sliceSerialize({ start, end })).toBe("x");
       expect(context.sliceStream({ start, end })).toEqual(["x"]);
       expect(context.now().offset).toBeGreaterThanOrEqual(start.offset + 1);
+      expect(context.now()).not.toBe(context.now());
     }
+    expect(serializers.size).toBe(1);
+    expect(slicers.size).toBe(1);
+    expect(points.size).toBe(items);
+    expect(finalOffsets.size).toBe(items);
     console.log(
       `micromark: ${items} retained contexts keep ${retained} effects; heap ${process.memoryUsage().heapUsed} bytes`
     );
