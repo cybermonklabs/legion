@@ -13,6 +13,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -22,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/held"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/proctest"
-	"github.com/sjawhar/envoy/internal/intake/stores"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,26 +47,11 @@ func receiverProcess(t *testing.T, url string) (*cmdtest.Process, string, string
 	return cmdtest.Start(t, receiverName, command), "http://" + public, "http://" + metrics
 }
 
-// Neither program makes a durable consumer, nor any consumer on the delivery stream (R3): the
-// built receiver and the built processor run on the stores the test made from the declaration,
-// the receiver storing a GitHub delivery whose body goes to the body store and a Slack event, the
-// processor processing both, listing a held record its timer tries, reclaiming and restarting.
-// The test reads every consumer-created advisory of the account, and fails on any consumer of the
-// delivery stream, any consumer on a stream that keeps its messages other than by its limits, and
-// any durable left on the account but the three the test made.
+// Canonical provisioning can add unrelated fixed consumers, so fixture counts cannot attribute creation.
 func TestNeitherProgramMakesADurableOrAConsumerOnTheDeliveryStream(t *testing.T) {
 	t.Parallel()
 	rig := proctest.NewRig(t)
-	var made []string
-	for _, store := range stores.Declared(1) {
-		if store.Stream != nil {
-			for _, durable := range store.Consumers {
-				made = append(made, store.Name+" "+durable.Durable)
-			}
-		}
-	}
-	slices.Sort(made)
-	require.Len(t, made, 3, "the declaration's durables: %q", made)
+	provisioned := accountDurables(t, rig.Conn)
 	advisories, err := rig.Conn.SubscribeSync(consumerCreated + ">")
 	require.NoError(t, err)
 	defer func() { _ = advisories.Unsubscribe() }()
@@ -130,19 +116,33 @@ func TestNeitherProgramMakesADurableOrAConsumerOnTheDeliveryStream(t *testing.T)
 	require.NotEmpty(t, created, "the programs made no consumer at all: the advisories were not read")
 	t.Logf("consumers the programs made: %q", created)
 
+	require.Equal(t, provisioned, accountDurables(t, rig.Conn), "the account's durables are other than those the rig made before the programs started")
+}
+
+// The legacy listings hide request errors, so two incomplete snapshots could otherwise match.
+func accountDurables(t *testing.T, conn *natsgo.Conn) []string {
+	t.Helper()
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	ctx := testnats.Context(t)
+	names := js.StreamNames(ctx)
+	var streams []string
+	for name := range names.Name() {
+		streams = append(streams, name)
+	}
+	require.NoError(t, names.Err(), "list the account's streams")
 	var durables []string
-	for stream := range rig.JS.StreamNames() {
-		for name := range rig.JS.ConsumerNames(stream) {
-			info, err := rig.JS.ConsumerInfo(stream, name)
-			if errors.Is(err, natsgo.ErrConsumerNotFound) {
-				continue
-			}
-			require.NoError(t, err)
+	for _, name := range streams {
+		stream, err := js.Stream(ctx, name)
+		require.NoError(t, err, "read the stream %s", name)
+		consumers := stream.ListConsumers(ctx)
+		for info := range consumers.Info() {
 			if info.Config.Durable != "" {
-				durables = append(durables, stream+" "+name)
+				durables = append(durables, name+" "+info.Name)
 			}
 		}
+		require.NoError(t, consumers.Err(), "list the consumers of %s", name)
 	}
 	slices.Sort(durables)
-	require.Equal(t, made, durables, "the account's durables are other than the three the test made")
+	return durables
 }
