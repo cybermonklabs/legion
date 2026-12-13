@@ -140,7 +140,21 @@ For sequential derivation pages, the previous page's acknowledged done line iden
 The executable's stdout and stderr are discarded.
 A command that cannot start, exits non-zero, times out or exits on a signal logs only fixed `checkpoint_failed` metadata and fails the test immediately, so that attempt is incomplete even if its stage already ran.
 With the variable unset or empty, the helper runs no checkpoint command and keeps the same stage log lines.
-The helper changes no statement, order, transaction, bound or assertion: the tenfold history load that was one multi-statement `Exec` is now one `Exec` for each statement in the same transaction and the same order, and only placeholder numbers changed.
+The stage helper itself changes no statement, order, transaction, bound or assertion.
+
+Only `accountingObstructions`'s `large && factor == 10` `history_requests` INSERT uses adjacent ascending 128-block CTID ranges of the immutable temporary `accounting_grants` heap, with an open final range.
+Its one `SetupStages.Run` counts the whole staging population once before processing ranges, independently of their predicates, and includes ordinary non-ANALYZE EXPLAIN validation and all INSERTs.
+Its stage count and start/completion checkpoints do not grow with the number of ranges.
+Every INSERT plan must use TID-range access for a multi-range heap; one range over a small heap may use a single sequential scan.
+There is no per-range population count or count EXPLAIN.
+`history_request_batch event=start` records each range's physical bounds before EXPLAIN and INSERT, without a command tag or affected count.
+Its `event=done` line retains the native command tag and affected count; a native error records `event=failed` with SQLSTATE only beside the bounds.
+A range without a returned native result has no recorded tag or affected count.
+The separate `history_request_batches` line reports the independently counted actual staging population and the sum of native affected counts, which must agree; it has no aggregate command tag.
+There is no per-range clock, context, deadline or checkpoint subprocess.
+The target expressions, staged identities, constraints, indexes, trigger state, outer transaction, later ANALYZE/derive/reconciliation order and measured read windows are unchanged.
+`TestAccountingHistoryRequestBatches` uses small real-Postgres correctness heaps to check empty, exact-boundary and partial-final coverage and rollback after a late foreign-key refusal.
+This fixture method establishes no runtime, physical-preservation or full-corpus result.
 
 ## What the no-index collection observer records
 
