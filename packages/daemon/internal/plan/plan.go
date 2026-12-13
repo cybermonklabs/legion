@@ -268,8 +268,11 @@ func BuiltinRoleNames() []string {
 
 // BuiltinRolesInOrder is BuiltinRoles in the order of today's line, the order an architect is told
 // them in. The answer is a fresh slice, so a caller that changes it leaves the next caller's answer
-// whole.
-func BuiltinRolesInOrder() []RoleDef { return slices.Clone(builtinRoles) }
+// whole. It copies with append, not slices.Clone: the daemon's claim-read inventory runs it inside
+// pods' step-role SQL and runs no call outside the daemon's own packages (textcheck/claimwalk).
+func BuiltinRolesInOrder() []RoleDef {
+	return append(make([]RoleDef, 0, len(builtinRoles)), builtinRoles...)
+}
 
 // builtinRoles is BuiltinRoles, listed in the order of today's line (BuiltinRolesInOrder). No
 // check reads the order: a task names its steps in any order (Supported).

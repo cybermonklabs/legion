@@ -70,7 +70,8 @@ func seed() error {
 		// The move out of admitted writes the default plan and the run's row of run_retros, and this
 		// seed makes no move: a run with neither walks retro then merge on today's line, not the retro
 		// beside the merge. These rows are the release's own default plan (workflow's defaultRows),
-		// with its one task running at the implementer's step.
+		// with its one task running at the implementer's step. PutPlan writes the task's state and
+		// place as given; MoveTask, which the first start uses, takes other arguments in other builds.
 		defaults := config.Project{}.RunsByDefault()
 		steps := make([]record.PlanStep, len(defaults))
 		implementer := 0
@@ -86,12 +87,8 @@ func seed() error {
 		}
 		version := record.PlanVersion{Issue: input.Issue, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: time.Now()}
 		task := record.PlanTask{Issue: input.Issue, Generation: issue.Generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
-			StepsByDefault: true, State: record.TaskWaiting}
+			StepsByDefault: true, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: implementer}}
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
-			return err
-		}
-		if err := records.MoveTask(ctx, tx, input.Issue, issue.Generation, plan.DefaultTask,
-			record.TaskPlace{Kind: record.PlaceStep, Position: implementer}, record.TaskRunning); err != nil {
 			return err
 		}
 		if err := records.MarkRunStarted(ctx, tx, input.Issue, issue.Generation, input.Issue, time.Now(), true); err != nil {

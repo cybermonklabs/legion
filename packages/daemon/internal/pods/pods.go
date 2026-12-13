@@ -343,9 +343,9 @@ func RunPhase(kind string, role claim.Role) (phase.Phase, bool) {
 // role definitions. An unknown, nonempty role runs as step.
 var stepRolePhasesSQL = builtSQL(func() string {
 	cases := " when '' then null when '" + string(claim.RoleArchitect) + "' then '" + string(phase.Accepting) + "'"
-	for _, name := range plan.BuiltinRoleNames() {
-		at, _ := RunPhase("step", claim.Role(name))
-		cases += " when '" + name + "' then '" + string(at) + "'"
+	for _, role := range plan.BuiltinRolesInOrder() {
+		at, _ := RunPhase("step", claim.Role(role.Name))
+		cases += " when '" + role.Name + "' then '" + string(at) + "'"
 	}
 	return cases + " else '" + string(phase.Step) + "' end"
 }())

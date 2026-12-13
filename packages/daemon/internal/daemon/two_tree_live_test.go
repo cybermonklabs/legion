@@ -317,6 +317,16 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		env = append(env, "LEGION_CLAUDE_PATH="+h.claudeLauncher, "LEGION_BUN_PATH="+h.claude.Bun,
 			"LEGION_CLAUDE_PLUGIN_DIR="+filepath.Join(h.work, "claude-active"))
 	}
+	// The selected build's own `legion config check` reads the file start reads, in start's
+	// environment, so the build names a refusal of the file this harness writes before it runs.
+	check := exec.Command(path, "config", "check", "--config", cfg)
+	check.Dir, check.Env = h.home, env
+	check.ExtraFiles = []*os.File{h.socket}
+	checked, err := check.CombinedOutput()
+	if err != nil {
+		h.t.Fatalf("config-check: %s refused the harness's legion.yaml: %v\n%s", server.Commit, err, checked)
+	}
+	h.observe("config-check", map[string]any{"commit": server.Commit, "output": string(checked)})
 	cmd := exec.Command(path, "start", "--config", cfg)
 	cmd.Dir, cmd.Env = h.home, env
 	cmd.ExtraFiles = []*os.File{h.socket}
