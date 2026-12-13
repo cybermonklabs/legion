@@ -146,15 +146,15 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
     await expect(cards).toHaveCount(askCount);
     await expect.poll(() => starts).toEqual([true]);
     await expect.poll(() => pending.size).toBe(0);
-    const hidden = await page.evaluate(() => {
+    const beforeShow = await page.evaluate(() => {
       const record = window as Window & {
         __hiddenState: () => { hidden: boolean; reports: number; queued: number };
       };
       return record.__hiddenState();
     });
-    expect(hidden.hidden).toBe(true);
-    expect(hidden.reports).toBe(0);
-    expect(hidden.queued).toBeGreaterThanOrEqual(askCount);
+    expect(beforeShow.hidden).toBe(true);
+    expect(beforeShow.reports).toBe(0);
+    expect(beforeShow.queued).toBeGreaterThanOrEqual(askCount);
 
     forceGap = true;
     await disconnectLiveSockets();
@@ -175,6 +175,8 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
       const record = window as Window & { __show: () => void };
       record.__show();
     });
+    // The reads the show starts must not exceed the cards near the screen: the refresh it owes
+    // starts at once and the browser reports each card a frame later, so 5 s holds every read of it.
     await sleep(Math.max(0, shownAt + 5_000 - Date.now()));
     collecting = false;
     const geometry = await cards.evaluateAll((elements) =>
