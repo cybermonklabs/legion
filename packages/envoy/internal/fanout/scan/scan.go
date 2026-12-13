@@ -51,7 +51,8 @@
 // each context's state from envoy_fanout, its topics by digest, and reads its scope and texts again
 // from the bucket. The epoch of the bucket's source the adapter knows comes from the arm's
 // configuration (Config.ContextEpoch), 0 being the first epoch, and a head of an epoch past it
-// holds its source.
+// holds its source. A registration the core would apply with no position is confirmed first; a
+// confirmation the head key does not settle yet holds its source too.
 package scan
 
 import (

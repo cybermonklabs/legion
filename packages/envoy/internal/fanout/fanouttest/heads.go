@@ -278,7 +278,37 @@ func (c *HeadContext) register(transfer *listenerwire.CatchupHeadTransfer, topic
 	cut := c.Write(head)
 	confirmed := head
 	confirmed.Registration.Seq, confirmed.Registration.Stream = &cut, c.h.stream
-	c.Write(confirmed)
+	key, err := native.ContextHeadKey(c.SID, c.Ctx)
+	if err != nil {
+		c.h.t.Fatalf("the head key of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	value, err := listenerwire.EncodeCatchup(confirmed)
+	if err != nil {
+		c.h.t.Fatalf("encode the confirmation of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	revision, err := c.h.kv.Update(testnats.Context(c.h.t), key, value, c.revision)
+	if errors.Is(err, jetstream.ErrKeyExists) {
+		// The real owner can confirm while this writer waits for the commit to be sourced.
+		subject, err := native.ContextHeadKeySubject(c.SID, c.Ctx)
+		if err != nil {
+			c.h.t.Fatalf("the head-key subject of %s/%s: %v", c.SID, c.Ctx, err)
+		}
+		msg, err := c.h.leader.LastBySubject(testnats.Context(c.h.t), store.ContextRecordsStream, subject)
+		if err != nil {
+			c.h.t.Fatalf("read the refused confirmation of %s/%s at the leader: %v", c.SID, c.Ctx, err)
+		}
+		stored, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
+		if err != nil || stored.Registration.ID != id || stored.Change.ID != id ||
+			stored.Registration.Seq == nil || *stored.Registration.Seq != cut || stored.Registration.Stream != c.h.stream {
+			c.h.t.Fatalf("the head of %s/%s after a refused confirmation does not confirm registration %s at %d in %s: %s, %v",
+				c.SID, c.Ctx, id, cut, c.h.stream, msg.Data, err)
+		}
+		revision, confirmed = msg.Sequence, stored
+	} else if err != nil {
+		c.h.t.Fatalf("confirm the registration of %s/%s on revision %d: %v", c.SID, c.Ctx, c.revision, err)
+	}
+	c.revision, c.head = revision, &confirmed
+	c.landed(revision)
 	return cut
 }
 
@@ -381,16 +411,22 @@ func (c *HeadContext) landed(revision uint64) uint64 {
 		c.h.t.Fatalf("the head subject of %s/%s: %v", c.SID, c.Ctx, err)
 	}
 	want := strconv.FormatUint(revision, 10)
+	next := uint64(0)
 	return testwait.Until(c.h.t, fmt.Sprintf("the sourced head of %s at revision %d", subject, revision), func() (uint64, bool) {
-		msg, err := c.h.leader.LastBySubject(testnats.Context(c.h.t), bus.Stream, subject)
-		if errors.Is(err, bus.ErrNoMessage) {
-			return 0, false
+		for {
+			msg, err := c.h.leader.NextBySubject(testnats.Context(c.h.t), bus.Stream, subject, next)
+			if errors.Is(err, bus.ErrNoMessage) {
+				return 0, false
+			}
+			if err != nil {
+				c.h.t.Fatalf("read %s at the leader: %v", subject, err)
+			}
+			fields := strings.Fields(natsgo.Header(msg.Header).Get("Nats-Stream-Source"))
+			if len(fields) > 1 && fields[1] == want {
+				return msg.Sequence, true
+			}
+			next = msg.Sequence + 1
 		}
-		if err != nil {
-			c.h.t.Fatalf("read %s at the leader: %v", subject, err)
-		}
-		fields := strings.Fields(natsgo.Header(msg.Header).Get("Nats-Stream-Source"))
-		return msg.Sequence, len(fields) > 1 && fields[1] == want
 	})
 }
 

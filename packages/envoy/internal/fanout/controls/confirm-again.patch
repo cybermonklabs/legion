@@ -1,0 +1,23 @@
+Control confirm-again of fanout-v-eligibility, case (f2): the owner writes its confirmation
+again on the head key's newest revision after the refusal on the registration's revision, so a
+second confirmation head lands over a catch-up reader's.
+It must fail TestARefusedConfirmationReadsTheHeadKeyAgainAndAppliesOnce:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestARefusedConfirmationReadsTheHeadKeyAgainAndAppliesOnce$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/confirm.go
++++ b/packages/envoy/internal/fanout/store/confirm.go
+@@ -76,6 +76,14 @@
+ 		switch {
+ 		case err == nil:
+ 			return &atOwn, nil
++		case errors.Is(err, bus.ErrWrongLastSequence):
++			// Control confirm-again: a refused confirmation is written again on the newest revision.
++			msg, readErr := o.h.client.LastBySubject(ctx, ContextRecordsStream, subject)
++			if readErr != nil {
++				return nil, readErr
++			}
++			rec.Revision = msg.Sequence
++			continue
+ 		case !errors.Is(err, bus.ErrWrongLastSequence) && !errors.Is(err, bus.ErrUnacknowledged):
+ 			return nil, fmt.Errorf("store: confirm the registration on %s at revision %d: %w", subject, rec.Revision, err)
+ 		}

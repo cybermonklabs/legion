@@ -1,0 +1,21 @@
+Control apply-at-later-pair of fanout-v-eligibility: a superseded registration applies at
+the later registration's pair read from the head key, instead of its own sourced position.
+It must fail TestARegistrationALaterRegistrationReplacedAppliesOnceAtItsOwnPosition:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestARegistrationALaterRegistrationReplacedAppliesOnceAtItsOwnPosition$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/confirm.go
++++ b/packages/envoy/internal/fanout/store/confirm.go
+@@ -146,6 +146,13 @@
+ 		rec.Head = &stored
+ 		return &rec, false, nil
+ 	case head.Registration.ID != id || head.Collect != nil:
++		if head.Registration.Seq != nil {
++			// Control apply-at-later-pair: the registration applies at the position the head names.
++			stored := *rec.Head
++			stored.Registration.Seq, stored.Registration.Stream = head.Registration.Seq, head.Registration.Stream
++			rec.Head = &stored
++			return &rec, false, nil
++		}
+ 		return superseded(head.Registration.ID)
+ 	}
+ 	return nil, false, fmt.Errorf("%w: %s moved past revision %d without the position of registration %s", ErrUnconfirmed, subject, rec.Revision, id)

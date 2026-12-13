@@ -82,6 +82,8 @@
 //
 // A context's state reaches the protocol core only through the head-record adapter (HeadRecords),
 // from the heads of envoy_context_records that the bucket's source stores in ENVOY_NOTIFICATIONS.
+// Before the core applies a registration whose head names no position, the owner confirms it on the
+// registration's revision (Owner.ConfirmRegistration), the one write it makes to the bucket.
 // A message on a head subject is a record only when its Nats-Stream-Source names the bucket's
 // stream through an epoch's consumer and the head key it came from; a delete or purge marker is
 // none. The epoch a head belongs to is the one whose consumer its header names, and the owner

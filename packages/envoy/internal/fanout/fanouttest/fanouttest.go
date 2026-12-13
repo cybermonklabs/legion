@@ -214,7 +214,9 @@ func (r *Rig) ConnectFanout(t testing.TB, member int, opts ...natsgo.Option) (*n
 //   - session copies and markers, and mailbox fences, into ENVOY_MAILBOXES, and copy fences,
 //     retirement requests, authority changes and pass records into ENVOY_NOTIFICATIONS;
 //   - the stored-message reads of envoy_context_records' stream at its leader, by which the
-//     head-record adapter reads a context's authority parts and topic texts;
+//     head-record adapter reads a context's authority parts and topic texts, the stream's
+//     information, and the conditional writes of its head keys, which fan-out makes for a
+//     registration's confirmation alone;
 //   - its readiness report on the shared wake lane (bus.LegionWakeTopic), and a project's wake on
 //     its public lane, notifications.legion.<token>.wake, and its private one, privateWakeLane;
 //   - deletes of single messages of both streams, by sequence, for the fence versions it replaces,
@@ -250,6 +252,8 @@ func fanoutGrant(durables []string) (publish, subscribe []string) {
 		jetStreamAPI + "STREAM.MSG.GET." + notifications,
 		jetStreamAPI + "STREAM.MSG.GET." + mailboxes,
 		jetStreamAPI + "STREAM.MSG.GET.KV_" + native.ContextRecordsBucket,
+		jetStreamAPI + "STREAM.INFO.KV_" + native.ContextRecordsBucket,
+		"$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".>",
 	}
 	for _, durable := range durables {
 		publish = append(publish,

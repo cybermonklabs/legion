@@ -734,11 +734,13 @@ func changesState(class protocol.Class) bool {
 }
 
 // decide gives src, the partition's next source, to the core: a head's value through the
-// head-record adapter (store.HeadRecords), and, where src may change the core's state while an
-// earlier source is unsettled or src may itself be left unsettled, the state before it first,
-// which a checkpoint at the source before it carries. A head whose reads the bucket does not
-// answer yet, and a source the core holds for a read, are held until resolve resolves them; every
-// other is queued with the copies and markers it owes.
+// head-record adapter (store.HeadRecords), confirmed first where the core would apply it as a
+// registration whose position the head records do not hold (store.Owner.ConfirmRegistration), and,
+// where src may change the core's state while an earlier source is unsettled or src may itself be
+// left unsettled, the state before it first, which a checkpoint at the source before it carries. A
+// head whose reads the bucket does not answer yet or whose confirmation is not settled, and a
+// source the core holds for a read, are held until resolve resolves them; every other is queued
+// with the copies and markers it owes.
 func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	cls := protocol.Classify(src.Subject)
 	registration := false
@@ -759,8 +761,22 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 			p.held = &heldSource{src: src, head: true}
 			return nil
 		case rec != nil:
-			src.Context = rec
-			registration = rec.IsRegistration()
+			if p.confirms(cls, known, *rec, src.Seq) {
+				confirmed, err := p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
+				if err != nil {
+					if stop := p.stopped(ctx); stop != nil {
+						return stop
+					}
+					p.log.Warn("the owner could not settle a registration's confirmation; the source is held and confirmed again on the same revision", "seq", src.Seq, "subject", src.Subject, "revision", rec.Revision, "error", err)
+					p.held = &heldSource{src: src, head: true}
+					return nil
+				}
+				rec = confirmed
+			}
+			if rec != nil {
+				src.Context = rec
+				registration = rec.IsRegistration()
+			}
 		}
 	}
 	var before *protocol.State
@@ -781,6 +797,23 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	}
 	p.enqueue(p.owedOf(src, result, before, nil))
 	return nil
+}
+
+// confirms reports whether the core would apply rec, src's head at seq of the context cls names,
+// as a registration whose position its head does not hold: a registration of a session of this
+// partition that carries no loss mark and takes effect by the rule in force (protocol.ApplyHead),
+// which the owner confirms before the core applies it. A loss mark takes effect only as the
+// context's loss, so the owner confirms nothing over one.
+func (p *Partition) confirms(cls protocol.Classification, known *protocol.ContextState, rec protocol.ContextRecord, seq uint64) bool {
+	if !rec.IsRegistration() || rec.Head.Registration.Seq != nil || rec.Head.Lost != "" || native.FanoutPartition(cls.Session, p.cfg.Partitions) != p.partition {
+		return false
+	}
+	var before protocol.ContextState
+	if known != nil {
+		before = *known
+	}
+	_, applied := protocol.ApplyHead(before, known != nil, rec, seq)
+	return applied
 }
 
 // owedOf is what result, src's, owes: its copies and markers, in order. A wake and a retirement

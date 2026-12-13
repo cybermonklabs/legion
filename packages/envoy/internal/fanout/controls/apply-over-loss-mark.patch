@@ -1,0 +1,19 @@
+Control apply-over-loss-mark of fanout-v-eligibility: after a refused confirmation, a head
+carrying a loss mark lets the registration apply at its own position, instead of applying
+nothing to the lost context, regardless of the current registration id and stored pair.
+It must fail TestARefusedConfirmationOverALossMarkAppliesNothing:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestARefusedConfirmationOverALossMarkAppliesNothing$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/confirm.go
++++ b/packages/envoy/internal/fanout/store/confirm.go
+@@ -137,9 +137,7 @@
+ 	case err != nil:
+ 		return nil, false, fmt.Errorf("%w: %s holds a value the head codec refuses: %w", ErrUnconfirmed, subject, err)
+ 	case head.Lost != "":
+-		o.log.Info("a loss mark replaced an unconfirmed registration; the owner applies nothing of it",
+-			"partition", o.cfg.Partition, "subject", subject, "registration", id, "head_registration", head.Registration.ID, "lost", head.Lost)
+-		return nil, false, nil
++		return superseded(head.Registration.ID)
+ 	case head.Registration.ID == id && head.Registration.Seq != nil:
+ 		stored := *rec.Head
+ 		stored.Registration.Seq, stored.Registration.Stream = head.Registration.Seq, head.Registration.Stream

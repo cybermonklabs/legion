@@ -85,7 +85,9 @@ func (b LeaderBucket) Value(ctx context.Context, key string) ([]byte, bool, erro
 // before it.
 type HeadRecords struct {
 	bucket ContextBucket
-	// epochs is each epoch up to the current one, by the server's hash of its consumer's name.
+	// epoch is the current epoch, and epochs each epoch up to it, by the server's hash of its
+	// consumer's name.
+	epoch  uint64
 	epochs map[string]uint64
 }
 
@@ -93,12 +95,15 @@ type HeadRecords struct {
 // bucket never restored and 0 taken as 1.
 func NewHeadRecords(bucket ContextBucket, epoch uint64) *HeadRecords {
 	epoch = max(epoch, 1)
-	h := &HeadRecords{bucket: bucket, epochs: make(map[string]uint64, epoch)}
+	h := &HeadRecords{bucket: bucket, epoch: epoch, epochs: make(map[string]uint64, epoch)}
 	for n := uint64(1); n <= epoch; n++ {
 		h.epochs[ConsumerHash(ContextHeadsConsumer(n))] = n
 	}
 	return h
 }
+
+// Epoch is the current epoch of the bucket's source the adapter knows.
+func (h *HeadRecords) Epoch() uint64 { return h.epoch }
 
 // ContextHeadsConsumer is the name of epoch's durable consumer of the bucket's stream.
 func ContextHeadsConsumer(epoch uint64) string {

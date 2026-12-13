@@ -1,0 +1,18 @@
+Control apply-twice of fanout-v-eligibility: a confirmation that repeats the registration's
+change takes effect again, so the registration applies twice at distinct source positions.
+It must fail TestARegistrationALaterRegistrationReplacedAppliesOnceAtItsOwnPosition,
+TestACollectedRegistrationAppliesOnceAtItsOwnPosition and
+TestARegistrationWhoseKeyEndedAppliesOnceAtItsOwnPosition:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^(TestARegistrationALaterRegistrationReplacedAppliesOnceAtItsOwnPosition|TestACollectedRegistrationAppliesOnceAtItsOwnPosition|TestARegistrationWhoseKeyEndedAppliesOnceAtItsOwnPosition)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/protocol/heads.go
++++ b/packages/envoy/internal/fanout/protocol/heads.go
+@@ -51,8 +51,6 @@
+ 		}
+ 		st.Status = StatusUnknown
+ 		return st, true
+-	case known && head.Change.ID == before.Change:
+-		return st, false
+ 	}
+ 	return headState(before, rec, seq), true
+ }

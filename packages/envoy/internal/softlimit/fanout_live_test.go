@@ -1,32 +1,38 @@
 //go:build natslive
 
 // The tests of fan-out's writes through the admitter, on the rig of rig_live_test.go: each write
-// kind's admission class, cases 1 and 6 of the soft-limit check, and the rows of the "Ordinary
+// kind's admission class, cases 1, 6 and 7 of the soft-limit check, and the rows of the "Ordinary
 // admission" table that run through a driver of fan-out's protocol core and copy writer.
 
 package softlimit_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -190,8 +196,6 @@ type classRow struct {
 	class softlimit.Class
 	write func(t *testing.T) error
 	held  func(t *testing.T) bool
-	// heldBack says why no code writes the kind, where the plan holds its writer.
-	heldBack string
 }
 
 // cipherAnswers stands in for Cipher's GET /v1/project-repositories, answering each project's
@@ -225,12 +229,13 @@ func (b bearer) Read() (string, error) { return string(b), nil }
 // owner's soft limits, is admitted as that class says: a session copy, each marker kind and the
 // authority writer's change and pass records and the retirement request are ordinary writes,
 // refused with nothing stored; each fence record is a settling write from its stream's reserve,
-// stored; and a sender notice's copy, the one session copy the protocol core marks settling, is
-// stored. The registration confirmation, a settling row on the reservation catch-up's admission
-// of the registration made, is a row whose writer waits for the shared builders of its key; it is
-// skipped naming why.
+// stored; a sender notice's copy, the one session copy the protocol core marks settling, is
+// stored; and a registration's confirmation, a settling write on the reservation catch-up's
+// admission of the registration made, is stored in envoy_context_records, and its head in
+// ENVOY_NOTIFICATIONS.
 func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 	w := startWorld(t)
+	heads := fanouttest.ContextHeads(t, w.operator.Conn())
 	const p = 0
 	r := w.replica(t, 0, adapterSettings)
 	a := r.acquire(t, p, "replica-a")
@@ -295,7 +300,7 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 			},
 		}
 	}
-	const confirmationHeld = "its writer, which writes the head key again with the registration's position before the owner applies the registration, is not written yet"
+	var confirmed protocol.Source
 	rows := map[string]classRow{
 		"session copy": {
 			class: softlimit.Ordinary,
@@ -326,7 +331,23 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 				return len(w.messagesOn(t, bus.Stream, native.RetirePrefix+">")) > 0
 			},
 		},
-		"registration confirmation": {class: softlimit.Settling, heldBack: confirmationHeld},
+		"registration confirmation": {
+			class: softlimit.Settling,
+			write: func(t *testing.T) error {
+				h := w.createHead(t, heads, "ses_kinds_registered")
+				confirmed = h.commit(t, w)
+				rec, err := store.NewHeadRecords(store.LeaderBucket{Client: w.leader}, 1).Record(testnats.Context(t), confirmed, nil)
+				if err != nil || rec == nil {
+					t.Fatalf("the head-record adapter's record of the registration's commit: %v, %v", rec, err)
+				}
+				_, err = a.ConfirmRegistration(testnats.Context(t), confirmed, *rec, 1)
+				return err
+			},
+			held: func(t *testing.T) bool {
+				_, _, ok := w.confirmation(t, confirmed)
+				return ok
+			},
+		},
 	}
 
 	for _, kind := range fanouttest.WriteKinds() {
@@ -334,9 +355,6 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 			row, ok := rows[kind]
 			if !ok || row.class == "" {
 				t.Fatalf("the write kind %q has no admission class", kind)
-			}
-			if row.heldBack != "" {
-				t.Skipf("the kind %q, of class %s, is held: %s", kind, row.class, row.heldBack)
 			}
 			err := row.write(t)
 			switch row.class {
@@ -561,4 +579,247 @@ func TestATakeoverAtBothSoftLimitsInstallsBothFencesWithinFifteenSeconds(t *test
 	if got := w.checkpoint(t, p); got != waiting.src.Seq {
 		t.Fatalf("once capacity returned the checkpoint is at %d, want %d", got, waiting.src.Seq)
 	}
+}
+
+// headStoredMaxBytes is the most a context's head takes in ENVOY_NOTIFICATIONS as the bucket's
+// source stores it: its body, the source's headers, its subject and the record's overhead. Catch-up
+// reserves a registration's confirmation at that head's size, so no confirmation passes it.
+const headStoredMaxBytes = 91_250
+
+// Case 7 of the soft-limit check, on a partition owner of the scan arm handed its sources as the
+// router arm hands them (scan.ActivateRouted): a catch-up stand-in, catch-up's declared writer of
+// ENVOY_NOTIFICATIONS, admits a registration with one call, for the head of its commit and the
+// head of one confirmation, each at the size the bucket's source stores it with in
+// ENVOY_NOTIFICATIONS, and commits it; then ENVOY_NOTIFICATIONS fills past the owner's soft limit
+// before the owner meets the commit. The owner stores the confirmation with no reading and no
+// further charge, its head lands within the reservation, the registration applies only after it,
+// and an owner's ordinary control write is still refused.
+func TestACommittedRegistrationIsConfirmedAtTheSoftLimitThenApplied(t *testing.T) {
+	w := startWorld(t)
+	heads := fanouttest.ContextHeads(t, w.operator.Conn())
+	const partition, partitions = 1, 2
+	conn, _ := w.rig.ConnectFanout(t, 0)
+	owner, err := scan.ActivateRouted(testnats.Context(t), conn, scan.Config{
+		Partitions: partitions, Holder: "replica-a", Mailboxes: adapterSettings, Notifications: adapterSettings,
+		ContextCap: contextCap, ScopePermits: native.ScopePermits, Visibility: privateProjects{},
+	}, partition)
+	if err != nil {
+		t.Fatalf("activate the owner of partition %d: %v", partition, err)
+	}
+	t.Cleanup(owner.Close)
+	sid := sessionIn(t, "ses_confirmed", partition, partitions)
+	h := w.createHead(t, heads, sid)
+
+	stream, err := native.RegistrationStream(w.notifications)
+	if err != nil {
+		t.Fatalf("the registration_stream of %s's identity: %v", bus.Stream, err)
+	}
+	committed, err := listenerwire.EncodeCatchup(h.head)
+	if err != nil {
+		t.Fatalf("encode the registration's commit: %v", err)
+	}
+	// The confirmation names a sequence the stand-in cannot know before its commit lands, so it is
+	// sized with the longest one the codec takes.
+	largest := uint64(native.JSONSequenceMax)
+	confirmation := h.head
+	confirmation.Registration.Seq, confirmation.Registration.Stream = &largest, stream
+	confirmed, err := listenerwire.EncodeCatchup(confirmation)
+	if err != nil {
+		t.Fatalf("encode the registration's confirmation: %v", err)
+	}
+	commitSize := h.storedSize(h.revision+1, committed, map[string]string{jetstream.ExpectedLastSubjSeqHeader: strconv.FormatUint(h.revision, 10)})
+	confirmationSize := h.storedSize(h.revision+2, confirmed, map[string]string{
+		jetstream.ExpectedStreamHeader:      store.ContextRecordsStream,
+		jetstream.ExpectedLastSubjSeqHeader: strconv.FormatUint(h.revision+1, 10),
+	})
+	if confirmationSize > headStoredMaxBytes {
+		t.Fatalf("the confirmation's head takes %d bytes in %s, past the %d a reservation holds", confirmationSize, bus.Stream, headStoredMaxBytes)
+	}
+	catchup, err := softlimit.New(bus.Stream, adapterSettings, store.LeaderBytes(w.operator, bus.Stream))
+	if err != nil {
+		t.Fatalf("catch-up's writer of %s: %v", bus.Stream, err)
+	}
+	if err := catchup.Read(testnats.Context(t)); err != nil {
+		t.Fatalf("catch-up's reading of %s: %v", bus.Stream, err)
+	}
+	reservation, err := catchup.Admit(softlimit.Ordinary, "", commitSize+confirmationSize)
+	if err != nil {
+		t.Fatalf("catch-up's one admission of the registration's commit and confirmation below the soft limit: %v", err)
+	}
+	commit := h.commit(t, w)
+	reservation.Stored()
+
+	w.fill(t, bus.Stream, 96<<10)
+	testwait.Until(t, "the owner's reading of "+bus.Stream+" to reach its soft limit", func() (softlimit.Fill, bool) {
+		_, notifications := owner.Fill()
+		return notifications, notifications.AtAlert()
+	})
+	if err := owner.Offer(commit); err != nil {
+		t.Fatalf("hand the owner the registration's commit: %v", err)
+	}
+	if err := owner.Turn(testnats.Context(t)); err != nil {
+		t.Fatalf("the owner's turn at the registration's commit: %v", err)
+	}
+	if owner.Settled() != commit.Seq {
+		t.Fatalf("past the soft limit the owner holds the registration's commit at %d unsettled, settled through %d: its confirmation did not store", commit.Seq, owner.Settled())
+	}
+	stored, sourced, ok := w.confirmation(t, commit)
+	if !ok {
+		t.Fatalf("the head key holds no confirmation of the registration at %d", commit.Seq)
+	}
+	if size := softlimit.StoredSize(sourced.Subject, sourced.Header, sourced.Data); size > confirmationSize {
+		t.Fatalf("the confirmation's head takes %d bytes in %s, past the %d catch-up's admission reserved", size, bus.Stream, confirmationSize)
+	}
+	if stored := w.streamBytes(t, bus.Stream); stored <= softLimit || stored > hardLimit {
+		t.Fatalf("%s holds %d bytes with the confirmation's head, want it past the soft limit %d and within the hard limit %d", bus.Stream, stored, softLimit, hardLimit)
+	}
+	markers := w.messagesOn(t, native.MailboxStream, mailboxOf(t, sid, h.ctx))
+	if len(markers) != 1 || natsgo.Header(markers[0].Header).Get(native.HeaderSourceSeq) != native.FormatSequence(commit.Seq) {
+		t.Fatalf("the context's mailbox holds %d messages, want the registration's marker at %d alone", len(markers), commit.Seq)
+	}
+	if markers[0].Time.Before(stored.Time) {
+		t.Fatalf("the registration's marker stored at %s, before its confirmation at %s", markers[0].Time, stored.Time)
+	}
+
+	r := w.replica(t, 1, adapterSettings)
+	o := r.acquire(t, 0, "replica-b")
+	awaitAlert(t, r.notifications)
+	if _, err := o.RequestRetirement(testnats.Context(t), sid, h.ctx, stored.Sequence); !errors.Is(err, softlimit.ErrSoftLimit) {
+		t.Fatalf("an ordinary control write after the confirmation: %v; want it refused at the soft limit", err)
+	}
+}
+
+// registrationHead is the head key of one context of a session under the scope person of the
+// project, holding the creation record step 2 of catch-up stores before it commits, and the first
+// registration of that context, following nothing, which commit stores unconfirmed.
+type registrationHead struct {
+	ctx, key, subject string
+	// created is the creation record's head in ENVOY_NOTIFICATIONS, as the bucket's source stored
+	// it, at the head key's revision.
+	created  bus.SubjectMessage
+	revision uint64
+	head     listenerwire.CatchupContextHead
+}
+
+// createHead stores the creation record of session sid's context, as the operator, and waits until
+// the bucket's source has stored it in ENVOY_NOTIFICATIONS: the bucket keeps one value of a key, so
+// the source stores no value its successor replaced before the source read it.
+func (w *world) createHead(t *testing.T, heads *fanouttest.Heads, sid string) *registrationHead {
+	t.Helper()
+	c := heads.Context(sid, native.ProjectScopePerson, false, project)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, native.ProjectScopePerson, false, []string{project})
+	if err != nil {
+		t.Fatalf("the authority parts of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	h := &registrationHead{ctx: c.Ctx}
+	if h.key, err = native.ContextHeadKey(c.SID, c.Ctx); err != nil {
+		t.Fatalf("the head key of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	if h.subject, err = native.ContextSubject(c.SID, c.Ctx); err != nil {
+		t.Fatalf("the head subject of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	creation, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextCreation{Create: true})
+	if err != nil {
+		t.Fatalf("encode a creation record: %v", err)
+	}
+	if h.revision, err = w.contextRecords(t).Create(testnats.Context(t), h.key, creation); err != nil {
+		t.Fatalf("create the head key of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	h.created = w.sourcedHead(t, h.subject, creation)
+	id := fmt.Sprintf("%032x", h.created.Sequence)
+	h.head = listenerwire.CatchupContextHead{
+		Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
+		Registration: listenerwire.CatchupHeadRegistration{ID: id, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{At: time.Now().UTC()}},
+		Follows:      []string{},
+		Change:       listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}},
+		Parts:        uint64(len(parts)),
+	}
+	return h
+}
+
+// commit stores h's registration on the creation record's revision, as step 2 of catch-up commits
+// one before its confirmation, and answers its head as the bucket's source stored it in
+// ENVOY_NOTIFICATIONS, as an owner takes it.
+func (h *registrationHead) commit(t *testing.T, w *world) protocol.Source {
+	t.Helper()
+	value, err := listenerwire.EncodeCatchup(h.head)
+	if err != nil {
+		t.Fatalf("encode the registration's commit: %v", err)
+	}
+	if _, err := w.contextRecords(t).Update(testnats.Context(t), h.key, value, h.revision); err != nil {
+		t.Fatalf("commit the registration on revision %d: %v", h.revision, err)
+	}
+	msg := w.sourcedHead(t, h.subject, value)
+	return protocol.Source{StreamID: w.notifications, Seq: msg.Sequence, Subject: msg.Subject, StoredAt: msg.Time, Header: msg.Header, Data: msg.Data}
+}
+
+// storedSize is the size ENVOY_NOTIFICATIONS stores a head of h's key with, whose body is data,
+// sourced from the head key at revision: the creation record's sourced head's subject and headers,
+// with that revision in its Nats-Stream-Source and the headers of the write that stores it.
+func (h *registrationHead) storedSize(revision uint64, data []byte, written map[string]string) uint64 {
+	header := maps.Clone(h.created.Header)
+	fields := strings.Split(natsgo.Header(header).Get("Nats-Stream-Source"), " ")
+	fields[1] = strconv.FormatUint(revision, 10)
+	natsgo.Header(header).Set("Nats-Stream-Source", strings.Join(fields, " "))
+	for key, value := range written {
+		natsgo.Header(header).Set(key, value)
+	}
+	return softlimit.StoredSize(h.created.Subject, header, data)
+}
+
+// contextRecords is envoy_context_records as the operator writes it.
+func (w *world) contextRecords(t *testing.T) jetstream.KeyValue {
+	t.Helper()
+	kv, err := w.operator.KeyValue(testnats.Context(t), native.ContextRecordsBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", native.ContextRecordsBucket, err)
+	}
+	return kv
+}
+
+// sourcedHead waits until the newest head on subject in ENVOY_NOTIFICATIONS, read at the stream's
+// leader, is value, as the bucket's source stores it, and returns it.
+func (w *world) sourcedHead(t *testing.T, subject string, value []byte) bus.SubjectMessage {
+	t.Helper()
+	return testwait.Until(t, "the bucket's source to store a head on "+subject, func() (bus.SubjectMessage, bool) {
+		msg, err := w.leader.LastBySubject(testnats.Context(t), bus.Stream, subject)
+		if errors.Is(err, bus.ErrNoMessage) {
+			return msg, false
+		}
+		if err != nil {
+			t.Fatalf("read the newest head on %s at the leader: %v", subject, err)
+		}
+		return msg, bytes.Equal(msg.Data, value)
+	})
+}
+
+// confirmation is the confirmation of the registration whose commit is commit: the head key's value
+// read at its bucket stream's leader where it is commit's head with commit's own position, and that
+// value's head once the bucket's source stored it in ENVOY_NOTIFICATIONS; false where the head key
+// holds no such confirmation.
+func (w *world) confirmation(t *testing.T, commit protocol.Source) (stored, sourced bus.SubjectMessage, ok bool) {
+	t.Helper()
+	cls := protocol.Classify(commit.Subject)
+	subject, err := native.ContextHeadKeySubject(cls.Session, cls.Context)
+	if err != nil {
+		t.Fatalf("the head key subject of %s: %v", commit.Subject, err)
+	}
+	stream, err := native.RegistrationStream(commit.StreamID)
+	if err != nil {
+		t.Fatalf("the registration_stream of %s: %v", commit.StreamID, err)
+	}
+	head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](commit.Data)
+	if err != nil {
+		t.Fatalf("decode the registration's commit: %v", err)
+	}
+	head.Registration.Seq, head.Registration.Stream = &commit.Seq, stream
+	value, err := listenerwire.EncodeCatchup(head)
+	if err != nil {
+		t.Fatalf("encode the registration's confirmation: %v", err)
+	}
+	stored, err = w.leader.LastBySubject(testnats.Context(t), store.ContextRecordsStream, subject)
+	if err != nil || !bytes.Equal(stored.Data, value) {
+		return stored, sourced, false
+	}
+	return stored, w.sourcedHead(t, commit.Subject, value), true
 }
