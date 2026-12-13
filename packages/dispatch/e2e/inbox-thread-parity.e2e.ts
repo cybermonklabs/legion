@@ -4,9 +4,10 @@ import { setTimeout as pause } from "node:timers/promises";
 import type { LiveServerFrame } from "../web/src/api/types";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import type { Json, ParityRecord } from "./acceptance/inbox-thread-parity-compare";
-import { setLiveSessions } from "./agents";
+import { pollAgentListEvery, setLiveSessions } from "./agents";
 import {
   baseUrl,
+  createAgentMessage,
   createArtifactComment,
   createComment,
   createMessage,
@@ -702,6 +703,122 @@ test("a stopped turn withdraws exactly its reported messages live; no-answer and
         live: normalizedJson([...live.values()], seed.aliases),
         reloads,
       },
+    },
+  ]);
+});
+
+// SLOW(>=2s): fifty newer conversations push the unread root past the conversation read's newest fifty before its real dwell, withdrawal refresh and registry poll.
+test("an unread agent root outside the newest fifty: read, withdrawal refresh and registry change while selected", async ({
+  page,
+  context,
+}, info) => {
+  await pollAgentListEvery(context, 1_000);
+  const seed = await seedThreadParity(context, baseUrl);
+  const thread = seed.threads.agent;
+  for (let start = 0; start < 50; start += 10) {
+    await Promise.all(
+      Array.from({ length: 10 }, (_, offset) =>
+        createAgentMessage(THREAD_SESSION.session_id, {
+          body: `Newer conversation ${start + offset + 1}.`,
+          delivery: "aside",
+        })
+      )
+    );
+  }
+  const conversationWindow = async () => {
+    const conversations = await listAgentMessages(THREAD_SESSION.session_id);
+    const position = conversations.findIndex((read) => read.message.id === thread.id);
+    return {
+      count: conversations.length,
+      position,
+      unread: position < 0 ? null : conversations[position]?.unread === true,
+    };
+  };
+  const initial = await conversationWindow();
+  expect(initial.position).toBeGreaterThanOrEqual(50);
+  expect(initial.unread).toBe(true);
+  const statePath = `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
+  const transitions: Json[] = [];
+  const record = async (key: string, surface = readThreadSurface(page)) => {
+    await expect(page.locator(`[data-inbox-row="${thread.row}"]`)).toHaveAttribute(
+      "data-inbox-selected",
+      "true"
+    );
+    transitions.push({
+      key,
+      conversationWindow: await conversationWindow(),
+      drawn: await inboxPane(page).locator(threadSelector(thread)).count(),
+      surface: normalizedJson(await surface, seed.aliases),
+    });
+  };
+  const marked = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v1/me/agents/${THREAD_SESSION.session_id}/state`
+  );
+  await page.goto("/?assignee=everyone");
+  const first = openParityThread(page, seed, thread);
+  await record("selected", first);
+  await inboxPane(page)
+    .locator("[data-inbox-thread-turn], [data-reply]")
+    .last()
+    .scrollIntoViewIfNeeded();
+  const mark = await marked;
+  expect(mark.ok()).toBe(true);
+  const marks = normalizedJson(mark.request().postDataJSON(), seed.aliases);
+  expect([...mark.request().postDataJSON().read_replies].sort()).toEqual(
+    thread.members.slice(6).sort()
+  );
+  await record("read");
+  const edited = await context.request.patch(`/api/v1/messages/${thread.id}`, {
+    headers: { Origin: new URL(baseUrl).origin, "Idempotency-Key": randomUUID() },
+    data: { body: "An attempted edit of the selected old conversation." },
+  });
+  expect(edited.status()).toBe(409);
+  const editRefusal = await edited.json();
+  expect(editRefusal.code).toBe("NOT_AN_ISSUE_MESSAGE");
+  await record("edit-refused");
+  const refreshed = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      [statePath, `${statePath}/${thread.id}`].includes(new URL(response.url()).pathname)
+  );
+  const origin = new URL(baseUrl).origin;
+  const answer = await context.request.post(
+    `/api/v1/agents/${THREAD_SESSION.session_id}/stream/_test/publish?as=interrupt`,
+    {
+      headers: { Origin: origin, "Idempotency-Key": randomUUID() },
+      data: { v: 1, outcome: "stopped", withdrawn: [thread.id] },
+    }
+  );
+  expect(answer.ok()).toBe(true);
+  const stopped = await context.request.post(
+    `/api/v2/agents/${THREAD_SESSION.session_id}/interrupts`,
+    {
+      headers: { Origin: origin, "Idempotency-Key": randomUUID() },
+      data: { turn_id: "parity/old-window" },
+    }
+  );
+  expect(stopped.status()).toBe(200);
+  expect(await stopped.json()).toMatchObject({ outcome: "stopped", withdrawn: [thread.id] });
+  const refresh = await refreshed;
+  expect(refresh.ok()).toBe(true);
+  await refresh.finished();
+  await record("withdrawn");
+  const renamed = "Release bot after registry update";
+  const registry = page.waitForResponse(
+    async (response) =>
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === "/api/v1/agents" &&
+      JSON.stringify(await response.json()).includes(renamed)
+  );
+  await setLiveSessions([{ ...THREAD_SESSION, title: renamed }]);
+  await registry;
+  await record("registry-updated");
+  await writeParity(info, [
+    {
+      key: "agent/old-window",
+      evidence: { initial, marks, editRefusal: editRefusal.code, refreshed: true, transitions },
     },
   ]);
 });

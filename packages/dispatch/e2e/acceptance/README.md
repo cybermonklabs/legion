@@ -480,6 +480,12 @@ A stop with no responder and a `nothing_to_stop` answer must change no delivery 
 `message.withdrawn` event. A `stopped` answer must withdraw exactly its reported messages,
 append one event per message, deliver those events on the open page's live socket and mark
 each turn withdrawn without a reload.
+The old-window row opens an unread agent root outside the newest fifty conversations.
+It records the response window and selected surface after the real read mark, an edit
+refusal, withdrawal-driven refresh and a registry update. An empty surface is recorded as
+empty, not called a complete thread.
+The reader rows attach redacted owner-list and focused-read responses, and fresh Inbox
+admission results, before asserting that a reader without project access sees no thread.
 SQL deletion fixtures establish read parity, not live propagation.
 Run the document-stage check beside this driver for Verification v4's readiness, failed
 document/facts reads, missing blocks/anchors, placement and interaction continuity.
