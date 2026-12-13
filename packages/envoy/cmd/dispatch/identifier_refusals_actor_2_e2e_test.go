@@ -1,0 +1,847 @@
+//go:build e2e
+
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"testing"
+)
+
+func init() {
+	actorRowRegister([]actorRowSpec{
+		// Asks: open, resolve, v2 state, reword.
+		{
+			id:      "r01-post-api-v1-asks-id-resolve-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/asks/{id}/resolve",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAskResolveV1() },
+		},
+		{
+			id:      "r01-put-api-v2-asks-id-state-actor-id-state-resolved",
+			method:  http.MethodPut,
+			pattern: "/api/v2/asks/{id}/state",
+			field:   "actor.id",
+			branch:  "state:resolved",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAskStateV2("resolved") },
+		},
+		{
+			id:      "r01-put-api-v2-asks-id-state-actor-id-state-retracted",
+			method:  http.MethodPut,
+			pattern: "/api/v2/asks/{id}/state",
+			field:   "actor.id",
+			branch:  "state:retracted",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAskStateV2("retracted") },
+		},
+		{
+			id:      "r01-post-api-v1-issues-key-asks-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/issues/{key}/asks",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueAskCreate("/api/v1") },
+		},
+		{
+			id:      "r01-post-api-v1-artifacts-id-asks-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/artifacts/{id}/asks",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildArtifactAskCreate("/api/v1") },
+		},
+		{
+			id:      "r01-post-api-v2-issues-key-asks-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v2/issues/{key}/asks",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueAskCreate("/api/v2") },
+		},
+		{
+			id:      "r01-post-api-v2-artifacts-id-asks-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v2/artifacts/{id}/asks",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildArtifactAskCreate("/api/v2") },
+		},
+		{
+			id:      "r01-patch-api-v1-asks-id-actor-id-session-writer",
+			method:  http.MethodPatch,
+			pattern: "/api/v1/asks/{id}",
+			field:   "actor.id",
+			branch:  "session-writer",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAskReword("/api/v1") },
+		},
+		{
+			id:      "r01-patch-api-v2-asks-id-actor-id-reword-session-writer",
+			method:  http.MethodPatch,
+			pattern: "/api/v2/asks/{id}",
+			field:   "actor.id",
+			branch:  "reword/session-writer",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAskReword("/api/v2") },
+		},
+
+		// Comment and message corrections.
+		{
+			id:      "r01-patch-api-v1-comments-id-actor-id",
+			method:  http.MethodPatch,
+			pattern: "/api/v1/comments/{id}",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentEdit("/api/v1") },
+		},
+		{
+			id:      "r01-delete-api-v1-comments-id-actor-id",
+			method:  http.MethodDelete,
+			pattern: "/api/v1/comments/{id}",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentDelete("/api/v1") },
+		},
+		{
+			id:      "r01-patch-api-v1-messages-id-actor-id",
+			method:  http.MethodPatch,
+			pattern: "/api/v1/messages/{id}",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildMessageEdit("/api/v1") },
+		},
+		{
+			id:      "r01-delete-api-v1-messages-id-actor-id",
+			method:  http.MethodDelete,
+			pattern: "/api/v1/messages/{id}",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildMessageDelete("/api/v1") },
+		},
+		{
+			id:      "r01-patch-api-v2-comments-id-actor-id",
+			method:  http.MethodPatch,
+			pattern: "/api/v2/comments/{id}",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentEdit("/api/v2") },
+		},
+		{
+			id:      "r01-delete-api-v2-comments-id-actor-id",
+			method:  http.MethodDelete,
+			pattern: "/api/v2/comments/{id}",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentDelete("/api/v2") },
+		},
+		{
+			id:      "r01-patch-api-v2-messages-id-actor-id",
+			method:  http.MethodPatch,
+			pattern: "/api/v2/messages/{id}",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildMessageEdit("/api/v2") },
+		},
+		{
+			id:      "r01-delete-api-v2-messages-id-actor-id",
+			method:  http.MethodDelete,
+			pattern: "/api/v2/messages/{id}",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildMessageDelete("/api/v2") },
+		},
+		{
+			id:      "r01-put-api-v2-comments-id-body-actor-id",
+			method:  http.MethodPut,
+			pattern: "/api/v2/comments/{id}/body",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentBodyPutV2() },
+		},
+
+		// Comment state transitions.
+		{
+			id:      "r01-post-api-v1-comments-id-resolve-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/comments/{id}/resolve",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentActionV1("resolve") },
+		},
+		{
+			id:      "r01-post-api-v1-comments-id-accept-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/comments/{id}/accept",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentActionV1("accept") },
+		},
+		{
+			id:      "r01-post-api-v1-comments-id-reject-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/comments/{id}/reject",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentActionV1("reject") },
+		},
+		{
+			id:      "r01-post-api-v1-comments-id-reopen-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/comments/{id}/reopen",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentActionV1("reopen") },
+		},
+		{
+			id:      "r01-put-api-v2-comments-id-state-actor-id-state-resolved",
+			method:  http.MethodPut,
+			pattern: "/api/v2/comments/{id}/state",
+			field:   "actor.id",
+			branch:  "state:resolved",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentStateV2("resolved") },
+		},
+		{
+			id:      "r01-put-api-v2-comments-id-state-actor-id-state-open",
+			method:  http.MethodPut,
+			pattern: "/api/v2/comments/{id}/state",
+			field:   "actor.id",
+			branch:  "state:open",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentStateV2("open") },
+		},
+		{
+			id:      "r01-put-api-v2-comments-id-state-actor-id-state-accepted",
+			method:  http.MethodPut,
+			pattern: "/api/v2/comments/{id}/state",
+			field:   "actor.id",
+			branch:  "state:accepted",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentStateV2("accepted") },
+		},
+		{
+			id:      "r01-put-api-v2-comments-id-state-actor-id-state-rejected",
+			method:  http.MethodPut,
+			pattern: "/api/v2/comments/{id}/state",
+			field:   "actor.id",
+			branch:  "state:rejected",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentStateV2("rejected") },
+		},
+
+		// Comment creation, replies and deliveries.
+		{
+			id:      "r01-post-api-v1-issues-key-comments-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/issues/{key}/comments",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueCommentCreate("/api/v1") },
+		},
+		{
+			id:      "r01-post-api-v1-artifacts-id-comments-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/artifacts/{id}/comments",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildArtifactCommentCreate("/api/v1") },
+		},
+		{
+			id:      "r01-post-api-v2-issues-key-comments-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v2/issues/{key}/comments",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueCommentCreate("/api/v2") },
+		},
+		{
+			id:      "r01-post-api-v2-artifacts-id-comments-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v2/artifacts/{id}/comments",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildArtifactCommentCreate("/api/v2") },
+		},
+		{
+			id:      "r01-post-api-v1-comments-id-reply-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/comments/{id}/reply",
+			field:   "actor.id",
+			branch:  "default",
+			build: func(c *actorRowCase) identifierBuiltRequest {
+				return c.buildCommentReply("/api/v1/comments/", "/reply")
+			},
+		},
+		{
+			id:      "r01-post-api-v2-comments-id-replies-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v2/comments/{id}/replies",
+			field:   "actor.id",
+			branch:  "default",
+			build: func(c *actorRowCase) identifierBuiltRequest {
+				return c.buildCommentReply("/api/v2/comments/", "/replies")
+			},
+		},
+		{
+			id:      "r01-post-api-v1-comments-id-deliveries-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/comments/{id}/deliveries",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentDelivery("/api/v1") },
+		},
+		{
+			id:      "r01-post-api-v2-comments-id-deliveries-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v2/comments/{id}/deliveries",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentDelivery("/api/v2") },
+		},
+
+		// Issue messages, deliveries, accept and replies.
+		{
+			id:      "r01-post-api-v1-issues-key-messages-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/issues/{key}/messages",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueMessageCreate("/api/v1") },
+		},
+		{
+			id:      "r01-post-api-v2-issues-key-messages-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v2/issues/{key}/messages",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueMessageCreate("/api/v2") },
+		},
+		{
+			id:      "r01-post-api-v1-messages-id-deliveries-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/messages/{id}/deliveries",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildMessageDelivery("/api/v1") },
+		},
+		{
+			id:      "r01-post-api-v2-messages-id-deliveries-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v2/messages/{id}/deliveries",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildMessageDelivery("/api/v2") },
+		},
+		{
+			id:      "r01-post-api-v1-messages-id-deliveries-attempt-accept-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
+			field:   "actor.id",
+			branch:  "default",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildMessageAcceptV1() },
+		},
+		{
+			id:      "r01-put-api-v2-messages-id-deliveries-attempt-state-actor-id-state-accepted",
+			method:  http.MethodPut,
+			pattern: "/api/v2/messages/{id}/deliveries/{attempt}/state",
+			field:   "actor.id",
+			branch:  "state:accepted",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildMessageAcceptV2() },
+		},
+		{
+			id:      "r01-post-api-v1-messages-id-reply-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v1/messages/{id}/reply",
+			field:   "actor.id",
+			branch:  "default",
+			build: func(c *actorRowCase) identifierBuiltRequest {
+				return c.buildMessageReply("/api/v1/messages/", "/reply")
+			},
+		},
+		{
+			id:      "r01-post-api-v2-messages-id-replies-actor-id",
+			method:  http.MethodPost,
+			pattern: "/api/v2/messages/{id}/replies",
+			field:   "actor.id",
+			branch:  "default",
+			build: func(c *actorRowCase) identifierBuiltRequest {
+				return c.buildMessageReply("/api/v2/messages/", "/replies")
+			},
+		},
+
+		// Ask and comment-thread followers (own-session and other-session-no-person).
+		{
+			id:      "r01-put-api-v1-asks-id-followers-session-id-actor-id-own-session",
+			method:  http.MethodPut,
+			pattern: "/api/v1/asks/{id}/followers/{session_id}",
+			field:   "actor.id",
+			branch:  "own-session",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAskFollower("/api/v1", true, false) },
+		},
+		{
+			id:      "r01-put-api-v1-asks-id-followers-session-id-actor-id-other-session-no-person",
+			method:  http.MethodPut,
+			pattern: "/api/v1/asks/{id}/followers/{session_id}",
+			field:   "actor.id",
+			branch:  "other-session-no-person",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAskFollower("/api/v1", false, false) },
+		},
+		{
+			id:      "r01-delete-api-v1-asks-id-followers-session-id-actor-id-own-session",
+			method:  http.MethodDelete,
+			pattern: "/api/v1/asks/{id}/followers/{session_id}",
+			field:   "actor.id",
+			branch:  "own-session",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAskFollower("/api/v1", true, true) },
+		},
+		{
+			id:      "r01-delete-api-v1-asks-id-followers-session-id-actor-id-other-session-no-person",
+			method:  http.MethodDelete,
+			pattern: "/api/v1/asks/{id}/followers/{session_id}",
+			field:   "actor.id",
+			branch:  "other-session-no-person",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAskFollower("/api/v1", false, true) },
+		},
+		{
+			id:      "r01-put-api-v2-asks-id-followers-session-id-actor-id-own-session",
+			method:  http.MethodPut,
+			pattern: "/api/v2/asks/{id}/followers/{session_id}",
+			field:   "actor.id",
+			branch:  "own-session",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAskFollower("/api/v2", true, false) },
+		},
+		{
+			id:      "r01-put-api-v2-asks-id-followers-session-id-actor-id-other-session-no-person",
+			method:  http.MethodPut,
+			pattern: "/api/v2/asks/{id}/followers/{session_id}",
+			field:   "actor.id",
+			branch:  "other-session-no-person",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAskFollower("/api/v2", false, false) },
+		},
+		{
+			id:      "r01-delete-api-v2-asks-id-followers-session-id-actor-id-own-session",
+			method:  http.MethodDelete,
+			pattern: "/api/v2/asks/{id}/followers/{session_id}",
+			field:   "actor.id",
+			branch:  "own-session",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAskFollower("/api/v2", true, true) },
+		},
+		{
+			id:      "r01-delete-api-v2-asks-id-followers-session-id-actor-id-other-session-no-person",
+			method:  http.MethodDelete,
+			pattern: "/api/v2/asks/{id}/followers/{session_id}",
+			field:   "actor.id",
+			branch:  "other-session-no-person",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAskFollower("/api/v2", false, true) },
+		},
+		{
+			id:      "r01-put-api-v1-comments-id-followers-session-id-actor-id-own-session",
+			method:  http.MethodPut,
+			pattern: "/api/v1/comments/{id}/followers/{session_id}",
+			field:   "actor.id",
+			branch:  "own-session",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentFollower(true, false) },
+		},
+		{
+			id:      "r01-put-api-v1-comments-id-followers-session-id-actor-id-other-session-no-person",
+			method:  http.MethodPut,
+			pattern: "/api/v1/comments/{id}/followers/{session_id}",
+			field:   "actor.id",
+			branch:  "other-session-no-person",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentFollower(false, false) },
+		},
+		{
+			id:      "r01-delete-api-v1-comments-id-followers-session-id-actor-id-own-session",
+			method:  http.MethodDelete,
+			pattern: "/api/v1/comments/{id}/followers/{session_id}",
+			field:   "actor.id",
+			branch:  "own-session",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentFollower(true, true) },
+		},
+		{
+			id:      "r01-delete-api-v1-comments-id-followers-session-id-actor-id-other-session-no-person",
+			method:  http.MethodDelete,
+			pattern: "/api/v1/comments/{id}/followers/{session_id}",
+			field:   "actor.id",
+			branch:  "other-session-no-person",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentFollower(false, true) },
+		},
+
+		// Issue and artifact subscriber removals (own-session and other-session-no-person).
+		{
+			id:      "r01-delete-api-v1-issues-key-subscribers-session-id-actor-id-own-session",
+			method:  http.MethodDelete,
+			pattern: "/api/v1/issues/{key}/subscribers/{session_id}",
+			field:   "actor.id",
+			branch:  "own-session",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueSubscriberDelete("/api/v1", true) },
+		},
+		{
+			id:      "r01-delete-api-v1-issues-key-subscribers-session-id-actor-id-other-session-no-person",
+			method:  http.MethodDelete,
+			pattern: "/api/v1/issues/{key}/subscribers/{session_id}",
+			field:   "actor.id",
+			branch:  "other-session-no-person",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueSubscriberDelete("/api/v1", false) },
+		},
+		{
+			id:      "r01-delete-api-v2-issues-key-subscribers-session-id-actor-id-own-session",
+			method:  http.MethodDelete,
+			pattern: "/api/v2/issues/{key}/subscribers/{session_id}",
+			field:   "actor.id",
+			branch:  "own-session",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueSubscriberDelete("/api/v2", true) },
+		},
+		{
+			id:      "r01-delete-api-v2-issues-key-subscribers-session-id-actor-id-other-session-no-person",
+			method:  http.MethodDelete,
+			pattern: "/api/v2/issues/{key}/subscribers/{session_id}",
+			field:   "actor.id",
+			branch:  "other-session-no-person",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueSubscriberDelete("/api/v2", false) },
+		},
+		{
+			id:      "r01-delete-api-v1-artifacts-id-subscribers-session-id-actor-id-own-session",
+			method:  http.MethodDelete,
+			pattern: "/api/v1/artifacts/{id}/subscribers/{session_id}",
+			field:   "actor.id",
+			branch:  "own-session",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildArtifactSubscriberDelete("/api/v1", true) },
+		},
+		{
+			id:      "r01-delete-api-v1-artifacts-id-subscribers-session-id-actor-id-other-session-no-person",
+			method:  http.MethodDelete,
+			pattern: "/api/v1/artifacts/{id}/subscribers/{session_id}",
+			field:   "actor.id",
+			branch:  "other-session-no-person",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildArtifactSubscriberDelete("/api/v1", false) },
+		},
+		{
+			id:      "r01-delete-api-v2-artifacts-id-subscribers-session-id-actor-id-own-session",
+			method:  http.MethodDelete,
+			pattern: "/api/v2/artifacts/{id}/subscribers/{session_id}",
+			field:   "actor.id",
+			branch:  "own-session",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildArtifactSubscriberDelete("/api/v2", true) },
+		},
+		{
+			id:      "r01-delete-api-v2-artifacts-id-subscribers-session-id-actor-id-other-session-no-person",
+			method:  http.MethodDelete,
+			pattern: "/api/v2/artifacts/{id}/subscribers/{session_id}",
+			field:   "actor.id",
+			branch:  "other-session-no-person",
+			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildArtifactSubscriberDelete("/api/v2", false) },
+		},
+	})
+}
+
+func (c *actorRowCase) buildAskResolveV1() identifierBuiltRequest {
+	issue := c.seedIssue()
+	askID := c.seedAsk(issue.Key, true)
+	return c.built(actorRowReq{
+		path:    "/api/v1/asks/" + askID + "/resolve",
+		body:    map[string]any{"kind": "resolved", "reason": "Settled.", "actor": c.actorMap()},
+		sources: actorRowAskSources,
+	})
+}
+
+func (c *actorRowCase) buildAskStateV2(state string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	askID := c.seedAsk(issue.Key, true)
+	return c.built(actorRowReq{
+		path:    "/api/v2/asks/" + askID + "/state",
+		body:    map[string]any{"state": state, "reason": "Settled.", "actor": c.actorMap()},
+		sources: actorRowAskSources,
+	})
+}
+
+func (c *actorRowCase) buildIssueAskCreate(prefix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	return c.built(actorRowReq{
+		path:    prefix + "/issues/" + issue.Key + "/asks",
+		body:    map[string]any{"question": "Ready to cut this release?", "actor": c.actorMap()},
+		sources: actorRowAskSources,
+	})
+}
+
+func (c *actorRowCase) buildArtifactAskCreate(prefix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	doc := c.seedIssueDoc(issue.Key, c.docName("ask"))
+	return c.built(actorRowReq{
+		path:    prefix + "/artifacts/" + doc.ID + "/asks",
+		body:    map[string]any{"question": "Does this section hold?", "actor": c.actorMap()},
+		sources: actorRowAskSources,
+	})
+}
+
+func (c *actorRowCase) buildAskReword(prefix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	askID := c.seedAsk(issue.Key, true)
+	return c.built(actorRowReq{
+		path:    prefix + "/asks/" + askID,
+		body:    map[string]any{"question": "Should this batch ship tonight?", "actor": c.actorMap()},
+		sources: actorRowAskSources,
+	})
+}
+
+func (c *actorRowCase) buildCommentEdit(prefix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	id := c.seedComment(issue.Key, true)
+	return c.built(actorRowReq{
+		path:    prefix + "/comments/" + id,
+		body:    map[string]any{"body": "Edited comment body.", "actor": c.actorMap()},
+		sources: actorRowCommentSources,
+	})
+}
+
+func (c *actorRowCase) buildCommentDelete(prefix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	id := c.seedComment(issue.Key, true)
+	return c.built(actorRowReq{
+		path:    prefix + "/comments/" + id,
+		body:    map[string]any{"actor": c.actorMap()},
+		sources: actorRowCommentSources,
+	})
+}
+
+func (c *actorRowCase) buildMessageEdit(prefix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	id := c.seedMessage(issue.Key, true)
+	return c.built(actorRowReq{
+		path:    prefix + "/messages/" + id,
+		body:    map[string]any{"body": "Edited message body.", "actor": c.actorMap()},
+		sources: actorRowMessageSources,
+	})
+}
+
+func (c *actorRowCase) buildMessageDelete(prefix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	id := c.seedMessage(issue.Key, true)
+	return c.built(actorRowReq{
+		path:    prefix + "/messages/" + id,
+		body:    map[string]any{"actor": c.actorMap()},
+		sources: actorRowMessageSources,
+	})
+}
+
+func (c *actorRowCase) buildCommentBodyPutV2() identifierBuiltRequest {
+	issue := c.seedIssue()
+	id := c.seedComment(issue.Key, true)
+	read := c.seedCall(http.MethodGet, "/api/v2/comments/"+id+"/body", nil, credSharedAgent, http.StatusOK)
+	etag := read.header.Get("ETag")
+	if etag == "" {
+		c.t.Fatalf("GET /api/v2/comments/%s/body returned no ETag", id)
+	}
+	return c.built(actorRowReq{
+		path:    "/api/v2/comments/" + id + "/body",
+		body:    map[string]any{"body": "Replaced comment body.", "actor": c.actorMap()},
+		headers: http.Header{"If-Match": {etag}},
+		sources: actorRowCommentSources,
+	})
+}
+
+func (c *actorRowCase) buildCommentActionV1(action string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	var id string
+	switch action {
+	case "accept", "reject":
+		id = c.seedSuggestion(issue.Key)
+	case "reopen":
+		id = c.seedResolvedComment(issue.Key)
+	default:
+		id = c.seedComment(issue.Key, false)
+	}
+	return c.built(actorRowReq{
+		path:    "/api/v1/comments/" + id + "/" + action,
+		body:    map[string]any{"actor": c.actorMap()},
+		sources: actorRowCommentSources,
+	})
+}
+
+func (c *actorRowCase) buildCommentStateV2(state string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	var id string
+	switch state {
+	case "accepted", "rejected":
+		id = c.seedSuggestion(issue.Key)
+	case "open":
+		id = c.seedResolvedComment(issue.Key)
+	default:
+		id = c.seedComment(issue.Key, false)
+	}
+	return c.built(actorRowReq{
+		path:    "/api/v2/comments/" + id + "/state",
+		body:    map[string]any{"state": state, "actor": c.actorMap()},
+		sources: actorRowCommentSources,
+	})
+}
+
+func (c *actorRowCase) buildIssueCommentCreate(prefix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	return c.built(actorRowReq{
+		path:    prefix + "/issues/" + issue.Key + "/comments",
+		body:    map[string]any{"body": "New comment on issue.", "actor": c.actorMap()},
+		sources: actorRowCommentSources,
+	})
+}
+
+func (c *actorRowCase) buildArtifactCommentCreate(prefix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	doc := c.seedIssueDoc(issue.Key, c.docName("cmt"))
+	return c.built(actorRowReq{
+		path:    prefix + "/artifacts/" + doc.ID + "/comments",
+		body:    map[string]any{"body": "New comment on artifact.", "actor": c.actorMap()},
+		sources: actorRowCommentSources,
+	})
+}
+
+func (c *actorRowCase) buildCommentReply(prefix, suffix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	commentID, target := c.seedMentionedComment(issue.Key)
+	bodyText := "Answer to the mention."
+	return c.built(actorRowReq{
+		path:    prefix + commentID + suffix,
+		body:    map[string]any{"target": target, "attempt": 1, "body": bodyText, "actor": c.actorMap()},
+		sources: actorRowCommentSources,
+	})
+}
+
+func (c *actorRowCase) buildCommentDelivery(prefix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	commentID, target := c.seedMentionedComment(issue.Key)
+	return c.built(actorRowReq{
+		path:    prefix + "/comments/" + commentID + "/deliveries",
+		body:    map[string]any{"target": target, "delivery": "steer", "actor": c.actorMap()},
+		sources: actorRowCommentSources,
+	})
+}
+
+func (c *actorRowCase) buildIssueMessageCreate(prefix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	return c.built(actorRowReq{
+		path:    prefix + "/issues/" + issue.Key + "/messages",
+		body:    map[string]any{"body": "New issue message.", "actor": c.actorMap()},
+		sources: actorRowMessageSources,
+	})
+}
+
+func (c *actorRowCase) buildMessageDelivery(prefix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	msgID := c.seedTargetedMessage(issue.Key)
+	return c.built(actorRowReq{
+		path:    prefix + "/messages/" + msgID + "/deliveries",
+		body:    map[string]any{"delivery": "steer", "actor": c.actorMap()},
+		sources: actorRowMessageSources,
+	})
+}
+
+func (c *actorRowCase) buildMessageAcceptV1() identifierBuiltRequest {
+	msgID := c.seedDirectMessage()
+	return c.built(actorRowReq{
+		path:    "/api/v1/messages/" + msgID + "/deliveries/1/accept",
+		body:    map[string]any{"actor": c.actorMap()},
+		sources: actorRowMessageSources,
+	})
+}
+
+func (c *actorRowCase) buildMessageAcceptV2() identifierBuiltRequest {
+	msgID := c.seedDirectMessage()
+	return c.built(actorRowReq{
+		path:    "/api/v2/messages/" + msgID + "/deliveries/1/state",
+		body:    map[string]any{"state": "accepted", "actor": c.actorMap()},
+		sources: actorRowMessageSources,
+	})
+}
+
+func (c *actorRowCase) buildMessageReply(prefix, suffix string) identifierBuiltRequest {
+	issue := c.seedIssue()
+	msgID := c.seedTargetedMessage(issue.Key)
+	return c.built(actorRowReq{
+		path:    prefix + msgID + suffix,
+		body:    map[string]any{"attempt": 1, "body": "Answer to the message.", "actor": c.actorMap()},
+		sources: actorRowMessageSources,
+	})
+}
+
+func (c *actorRowCase) buildAskFollower(prefix string, ownSession, isDelete bool) identifierBuiltRequest {
+	issue := c.seedIssue()
+	askID := c.seedAsk(issue.Key, false)
+	pathSession := actorRowOtherSession
+	if ownSession {
+		if c.form == "only" {
+			pathSession = actorRowOtherSession
+		} else {
+			pathSession = c.actorID
+		}
+		if isDelete && c.form != "only" {
+			c.seedSQL(`INSERT INTO ask_followers (ask_id, session_id) VALUES ($1::uuid, $2) ON CONFLICT DO NOTHING`, askID, pathSession)
+		}
+	}
+	return c.built(actorRowReq{
+		path:    prefix + "/asks/" + askID + "/followers/" + url.PathEscape(pathSession),
+		body:    map[string]any{"actor": c.actorMap()},
+		sources: actorRowAskSources,
+	})
+}
+
+func (c *actorRowCase) buildCommentFollower(ownSession, isDelete bool) identifierBuiltRequest {
+	issue := c.seedIssue()
+	commentID := c.seedComment(issue.Key, false)
+	pathSession := actorRowOtherSession
+	if ownSession {
+		if c.form == "only" {
+			pathSession = actorRowOtherSession
+		} else {
+			pathSession = c.actorID
+		}
+		if isDelete && c.form != "only" {
+			c.seedSQL(`INSERT INTO comment_thread_follows (comment_id, session_id) VALUES ($1::uuid, $2) ON CONFLICT DO NOTHING`, commentID, pathSession)
+		}
+	}
+	return c.built(actorRowReq{
+		path:    "/api/v1/comments/" + commentID + "/followers/" + url.PathEscape(pathSession),
+		body:    map[string]any{"actor": c.actorMap()},
+		sources: actorRowCommentSources,
+	})
+}
+
+func (c *actorRowCase) buildIssueSubscriberDelete(prefix string, ownSession bool) identifierBuiltRequest {
+	issue := c.seedIssue()
+	pathSession := actorRowOtherSession
+	if ownSession && c.form != "only" {
+		pathSession = c.actorID
+	}
+	return c.built(actorRowReq{
+		path:    prefix + "/issues/" + issue.Key + "/subscribers/" + url.PathEscape(pathSession),
+		body:    map[string]any{"actor": c.actorMap()},
+		sources: actorRowIssueSources,
+		stored:  c.verifySubscriberEvent(),
+	})
+}
+
+func (c *actorRowCase) buildArtifactSubscriberDelete(prefix string, ownSession bool) identifierBuiltRequest {
+	issue := c.seedIssue()
+	doc := c.seedIssueDoc(issue.Key, c.docName("sub"))
+	pathSession := actorRowOtherSession
+	if ownSession && c.form != "only" {
+		pathSession = c.actorID
+	}
+	return c.built(actorRowReq{
+		path:    prefix + "/artifacts/" + doc.ID + "/subscribers/" + url.PathEscape(pathSession),
+		body:    map[string]any{"actor": c.actorMap()},
+		sources: actorRowArtifactSources,
+		stored:  c.verifySubscriberEvent(),
+	})
+}
+
+func (c *actorRowCase) verifySubscriberEvent() func(*testing.T, *identifierRoleStack, httpAnswer) {
+	want := c.actorID
+	id := c.entry.ID
+	return func(t *testing.T, stack *identifierRoleStack, _ httpAnswer) {
+		t.Helper()
+		var n int
+		if err := stack.Pool.QueryRow(context.Background(),
+			`SELECT count(*) FROM events WHERE type IN ('subscription.removed', 'subscription.remove_requested') AND actor->>'id' = $1`, want).Scan(&n); err != nil {
+			t.Fatalf("read %s subscriber events for %s: %v", stack.Role, id, err)
+		}
+		if n == 0 {
+			t.Fatalf("%s recorded no subscription removal event holding exact actor.id for %s", stack.Role, id)
+		}
+	}
+}
