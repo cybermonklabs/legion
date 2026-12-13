@@ -1892,10 +1892,12 @@ type batchTree struct {
 // recorded in seen, or, where final is set, the writer of the document the batch leaves, which
 // holds a formula where final says so. The renderer writes only the batch's last document, so a run
 // that weighed a replace by another answer than that document's is run again by its answer
-// (runBatch).
+// (runBatch). reached is the index of the last operation the run reached, the one it was refused
+// at where it was refused.
 type formulaWeighing struct {
-	final *bool
-	seen  [2]bool
+	final   *bool
+	seen    [2]bool
+	reached int
 }
 
 // weigh is at in the document the run weighs its replaces by: the batch's last, where it is known.
@@ -1906,9 +1908,10 @@ func (w *formulaWeighing) weigh(at pmdoc.TextblockAt) pmdoc.TextblockAt {
 	return at.WithFormula(*w.final)
 }
 
-// saw records the answer a replace was weighed by, where the batch's last document is not known.
+// saw records the answer a replace was weighed by, where the batch's last document is not known and
+// the writer decided it (pmdoc.Written.Weighed).
 func (w *formulaWeighing) saw(written pmdoc.Written) {
-	if w == nil || w.final != nil {
+	if w == nil || w.final != nil || !written.Weighed() {
 		return
 	}
 	if written.HoldsFormula() {
@@ -1916,6 +1919,15 @@ func (w *formulaWeighing) saw(written pmdoc.Written) {
 	} else {
 		w.seen[0] = true
 	}
+}
+
+// weighedBy reports whether the run weighed some replace by the writer of a document that holds a
+// formula where holds says so.
+func (w *formulaWeighing) weighedBy(holds bool) bool {
+	if holds {
+		return w.seen[1]
+	}
+	return w.seen[0]
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
@@ -2003,28 +2015,15 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 // (formulaWeighing), but the renderer writes only the batch's last document, whose formula a later
 // operation can remove or write. Where a run weighed a replace by another writer than that
 // document's, the batch runs again weighing every replace by that one, which refuses what it would
-// write with character references and takes what it would not.
+// write with character references and takes what it would not. Where a run is refused for a
+// space, the batch runs by each writer it weighed some replace by another than, and is taken where
+// such a run completes with a last document that writer writes; a document that holds no formula
+// in a build that creates none can leave none, so no run weighs by the writer of one. Of the
+// refused runs, the batch answers the refusal of the one that reached the latest operation: the
+// operations before it pass under that run's writer.
 func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks) (editBatch, error) {
-	weighing := &formulaWeighing{}
-	batch, err := runBatchWeighing(start, ops, validate, before, backs, weighing)
-	if err != nil || weighing.seen == [2]bool{} {
-		return batch, err
-	}
-	final := pmdoc.HoldsFormula(batch.tree)
-	if final && !weighing.seen[0] || !final && !weighing.seen[1] {
-		return batch, nil
-	}
-	return runBatchWeighing(start, ops, validate, before, backs, &formulaWeighing{final: &final})
-}
-
-func runBatchWeighing(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks, weighing *formulaWeighing) (editBatch, error) {
-	first := *start
-	first.formula = weighing
-	tree := &first
-	beforeTree := start.node
-	budget := pmdoc.NewWriteBudget()
 	if before == "" {
-		valid, err := tree.validated("EncodeTokenJSON")
+		valid, err := start.validated("EncodeTokenJSON")
 		if err != nil {
 			return editBatch{}, err
 		}
@@ -2032,6 +2031,52 @@ func runBatchWeighing(start *batchTree, ops []model.EditOp, validate operationVa
 			return editBatch{}, err
 		}
 	}
+	weighing := &formulaWeighing{}
+	validated := make(map[int]struct{})
+	batch, err := runBatchWeighing(start, ops, validate, validated, before, backs, weighing)
+	if weighing.seen == [2]bool{} {
+		return batch, err
+	}
+	if err == nil {
+		final := pmdoc.HoldsFormula(batch.tree)
+		if !weighing.weighedBy(!final) {
+			return batch, nil
+		}
+		return runBatchWeighing(start, ops, validate, validated, before, backs, &formulaWeighing{final: &final})
+	}
+	var crossed *ErrFindCrossesSpan
+	if !errors.As(err, &crossed) || crossed.Crossing != pmdoc.LeavesEdgeOnSpace && crossed.Crossing != pmdoc.SplitsOnSpace {
+		return batch, err
+	}
+	reached := weighing.reached
+	for _, final := range []bool{false, true} {
+		if !weighing.weighedBy(!final) || final && !pmdoc.WritesMath(start.node) {
+			continue
+		}
+		retry := &formulaWeighing{final: &final}
+		retried, retryErr := runBatchWeighing(start, ops, validate, validated, before, backs, retry)
+		switch {
+		case retryErr == nil && pmdoc.HoldsFormula(retried.tree) == final:
+			return retried, nil
+		case retryErr != nil && retry.reached > reached:
+			batch, err, reached = retried, retryErr, retry.reached
+		}
+	}
+	return batch, err
+}
+
+// runBatchWeighing is one run of a batch from start, weighing its replaces as weighing says. The
+// run sets start's weighing for its length, so the caches start fills, its validation and its
+// quote finder, serve every run of the batch. Every run reaches an operation over the same tree,
+// since no write depends on the weighing, so validate checks each operation once in the batch, in
+// the first run that reaches it, which validated records: a later run's check would repeat its
+// reads and what it records.
+func runBatchWeighing(start *batchTree, ops []model.EditOp, validate operationValidator, validated map[int]struct{}, before string, backs blockReadBacks, weighing *formulaWeighing) (editBatch, error) {
+	start.formula = weighing
+	defer func() { start.formula = nil }()
+	tree := start
+	beforeTree := start.node
+	budget := pmdoc.NewWriteBudget()
 	removed := make(map[string]batchRemoval)
 	var unchanged []int
 	written := make([]operationWrite, len(ops))
@@ -2046,6 +2091,7 @@ func runBatchWeighing(start *batchTree, ops []model.EditOp, validate operationVa
 		blockText = pmdoc.BlockText(tree.node)
 	}
 	for index, sent := range ops {
+		weighing.reached = index
 		// Normalize structural Markdown line endings before validation. applyOperation keeps
 		// a literal math-block replacement's source bytes as sent: validation reads its target,
 		// and the checks after the write inspect the resulting tree.
@@ -2056,10 +2102,11 @@ func runBatchWeighing(start *batchTree, ops []model.EditOp, validate operationVa
 		if removal, alreadyRemoved := removed[op.Block]; op.Block != "" && alreadyRemoved {
 			return editBatch{}, stampOperation(index, removedBlockError(op.Block, removal))
 		}
-		if validate != nil {
+		if _, checked := validated[index]; validate != nil && !checked {
 			if err := validate(tree, op); err != nil {
 				return editBatch{}, stampOperation(index, err)
 			}
+			validated[index] = struct{}{}
 		}
 		// A delete is resolved once, and both the write and the blocks this batch records as
 		// removed are read from that one resolution (deleteOperation).
@@ -3113,11 +3160,14 @@ func findEditQuote(tree *batchTree, op model.EditOp) (r pmdoc.Range, at pmdoc.Te
 	at, _ = pmdoc.ContainingTextblock(tree.node, r.From)
 	// A find that takes in part of an inline formula's source and text outside it is refused
 	// naming the formula (formulaReach) before the spans it crosses are weighed: the find a
-	// crossing refusal would name could only cut that formula too.
-	if _, formula, _, inside := formulaReach(at, r); formula != nil && !inside {
+	// crossing refusal would name could only cut that formula too. A find that holds a formula's
+	// whole source removes or writes over the whole formula, so its spans are weighed over that
+	// match, the range the write takes (formulaSourceSplice).
+	match, formula, _, inside := formulaReach(at, r)
+	if formula != nil && !inside {
 		return pmdoc.Range{}, pmdoc.TextblockAt{}, pmdoc.Spelling{}, false, partialFormulaRefusal(op.Find, formula)
 	}
-	if err := refuseCrossing(tree, at, op, r, removedText(at, r, op.Op == "replace", byMarker), spelled, byMarker); err != nil {
+	if err := refuseCrossing(tree, at, op, match, removedText(at, match, op.Op == "replace", byMarker), spelled, byMarker); err != nil {
 		return pmdoc.Range{}, pmdoc.TextblockAt{}, pmdoc.Spelling{}, false, err
 	}
 	return r, at, spelled, byMarker, nil

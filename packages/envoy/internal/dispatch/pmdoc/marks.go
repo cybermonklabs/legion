@@ -302,6 +302,13 @@ func (written Written) HoldsFormula() bool {
 	return written.formula.holdsOne()
 }
 
+// Weighed reports whether the writer of the document written leaves decides whether written joins
+// a part (joinsPart): only inline text that writes a character can. Text written empty or as
+// blocks, and the zero value, join no part under either writer.
+func (written Written) Weighed() bool {
+	return len(written.inline) > 0
+}
+
 // BlocksOver is the text a write of blocks writes where it removes removed from the textblock: the
 // match, and the whitespace beside it that the write drops where it drops any. The blocks stand
 // outside the textblock, which the write splits at removed's edges, so no part of a span meets a
@@ -767,7 +774,9 @@ func (at TextblockAt) FindOver(mark Mark, r, quoted Range, spelled Spelling) (st
 // do. Blocks written over r meet no part, and split the textblock where they remove written.Removed
 // (BlocksOver), so the parts are what that split leaves, at its edges: `**said**` written as blocks
 // in `See **Sami said bold** now.` leaves `Sami` and `bold` where the split drops the spaces beside
-// the find, and `Sami ` and ` bold` where it drops none.
+// the find, and `Sami ` and ` bold` where it drops none. A part that cannot be cut where r starts
+// or ends, as inside an inline formula, is kept and named by the span's whole text: the weighing
+// refuses what it cannot read rather than take it.
 func (at TextblockAt) KeptOnSpace(mark Mark, span, r Range, written Written) []string {
 	if (mark.Type != "strong" && mark.Type != "emphasis") || written.Empty {
 		return nil
@@ -776,23 +785,72 @@ func (at TextblockAt) KeptOnSpace(mark Mark, span, r Range, written Written) []s
 		r = written.Removed
 	}
 	var kept []string
-	if span.From < r.From && r.From < span.To {
-		if runs, err := inlineRange(at.Node, at.Content.From-1, span.From, r.From); err == nil && len(runs) > 0 {
-			text := TextContent(&Node{Type: "paragraph", Children: runs})
-			if edge, _ := utf8.DecodeLastRuneInString(text); unicode.IsSpace(edge) && !at.joinsPart(mark, r, written, runs[len(runs)-1], false) {
-				kept = append(kept, text)
-			}
+	keep := func(part Range, after bool) {
+		runs, err := inlineRange(at.Node, at.Content.From-1, part.From, part.To)
+		if err != nil {
+			whole, _ := at.TextOver(span)
+			kept = append(kept, whole)
+			return
 		}
+		next := written.inline
+		if after {
+			next = nil
+		}
+		if edge, node := writtenEdge(runs, !after, next); unicode.IsSpace(edge) && !at.joinsPart(mark, r, written, node, after) {
+			kept = append(kept, TextContent(&Node{Type: "paragraph", Children: runs}))
+		}
+	}
+	if span.From < r.From && r.From < span.To {
+		keep(Range{From: span.From, To: r.From}, false)
 	}
 	if span.From < r.To && r.To < span.To {
-		if runs, err := inlineRange(at.Node, at.Content.From-1, r.To, span.To); err == nil && len(runs) > 0 {
-			text := TextContent(&Node{Type: "paragraph", Children: runs})
-			if edge, _ := utf8.DecodeRuneInString(text); unicode.IsSpace(edge) && !at.joinsPart(mark, r, written, runs[0], true) {
-				kept = append(kept, text)
-			}
-		}
+		keep(Range{From: r.To, To: span.To}, true)
 	}
 	return kept
+}
+
+// writtenEdge is the node the renderer writes at one end of runs, a part of a span, and the
+// character it writes there: the last where last holds, else the first, with next the nodes
+// written after the last. The renderer drops an empty formula (asWritten), and writes a line feed
+// in text outside code as a hard break where more than whitespace follows it (writtenLineBreaks),
+// closing every mark there, so a part that ends or starts at that line feed does so on no space.
+// Where only whitespace may follow, the line feed is read as the space it is, so the part is
+// weighed rather than taken. A formula or another node that is not text ends the part on no space.
+func writtenEdge(runs []*Node, last bool, next []*Node) (rune, *Node) {
+	for step := range runs {
+		index := step
+		if last {
+			index = len(runs) - 1 - step
+		}
+		run := runs[index]
+		switch {
+		case emptyMathInline(run) || run.Type == "text" && run.Text == "":
+			continue
+		case run.Type != "text":
+			return utf8.RuneError, run
+		}
+		if last {
+			edge, _ := utf8.DecodeLastRuneInString(run.Text)
+			if edge == '\n' && !HasMark(run, "inlineCode") && writesText(next) {
+				return utf8.RuneError, run
+			}
+			return edge, run
+		}
+		edge, size := utf8.DecodeRuneInString(run.Text)
+		if edge == '\n' && !HasMark(run, "inlineCode") && (strings.TrimSpace(run.Text[size:]) != "" || writesText(runs[index+1:])) {
+			return utf8.RuneError, run
+		}
+		return edge, run
+	}
+	return utf8.RuneError, nil
+}
+
+// writesText reports whether nodes hold more than whitespace, as writtenLineBreaks reads what
+// follows a line feed: any node that is not text holding only whitespace.
+func writesText(nodes []*Node) bool {
+	return slices.ContainsFunc(nodes, func(node *Node) bool {
+		return node.Type != "text" || strings.TrimSpace(node.Text) != ""
+	})
 }
 
 // joinsPart reports whether the text written over r joins the part of mark's span beside it whose
