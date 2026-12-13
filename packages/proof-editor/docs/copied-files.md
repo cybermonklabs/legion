@@ -119,7 +119,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib-headless.ts`'s `parseMarkdown` takes a `softBreaks` policy (`SoftBreaks`, `'space'` by default), whose `'line'` installs it through the parse list's soft-break step (59), and whose `'inline'`, the live editor's paste and suggestion accept (85), reads a soft break as the commonmark preset's hard break drawn as a space, with a processor built for each policy (`buildProcessor`).
     `src/tests/soft-break-import.test.ts` has the case for `'line'`.
 
-39. A reference-style link reads as the inline link its definition gives: `remark-inline-links` runs after `remarkHtmlBlockParagraphs` in `src/lib-headless.ts`'s parse, which the live editor reads through (85), as a plugin of the parse list (59), in place of the commonmark preset's own registration of it.
+39. A reference-style link reads as the inline link its definition gives: `remarkInlineLinksWithSource` from legion's own `./reference-source` runs after `remarkHtmlBlockParagraphs` in `src/lib-headless.ts`'s parse, which the live editor reads through (85), as a plugin of the parse list (59), in place of the commonmark preset's own registration.
+    It runs the unchanged `remark-inline-links` transform, then restores the parsed reference's position and data onto its replacement by sibling-array identity and replacement order, so syntax readers keep source facts without changing the dependency's output contract.
 
 40. Raw HTML.
     `remarkStrictHtmlFlow` after the directive plugin and `remarkHtmlBlockParagraphs` after the mark plugins, both from `./html-blocks`, run in `src/lib-headless.ts`'s parse, which the live editor reads through (85), as plugins of the parse list (59): a complete HTML tag opens no block while it interrupts (`src/html-flow.ts`), and a block of HTML reads as a paragraph of its characters.

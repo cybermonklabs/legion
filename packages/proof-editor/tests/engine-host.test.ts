@@ -650,7 +650,10 @@ test("syntax source facts after an astral character use UTF-8 byte offsets", asy
     host.call({ op: "read", markdown: "😀 \\*", policy: strict, syntax: true }),
     "doc"
   );
-  expect(escaped.syntax?.data).toEqual({ escapes: [5] });
+  expect(escaped.syntax?.data).toEqual({
+    escapes: [5],
+    paragraphContinuation: { start: 0, end: 7, lineEnded: false },
+  });
 });
 
 // The parse drops the one U+FEFF a text starts with before it counts its places (micromark's

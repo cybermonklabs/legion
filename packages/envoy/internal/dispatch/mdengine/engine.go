@@ -270,8 +270,9 @@ type SyntaxFacts struct {
 	Directive  *DirectiveFacts  `json:"directive,omitempty"`
 	Label      *SyntaxSpan      `json:"label,omitempty"`
 	// Escapes is each character escape's backslash, recorded on the root by the tokenizer.
-	Escapes      []int              `json:"escapes,omitempty"`
-	InlineSource []InlineSourceFact `json:"inlineSource,omitempty"`
+	Escapes               []int                       `json:"escapes,omitempty"`
+	InlineSource          []InlineSourceFact          `json:"inlineSource,omitempty"`
+	ParagraphContinuation *ParagraphContinuationFacts `json:"paragraphContinuation,omitempty"`
 	// CellDelimiters is where each `|` of a table row's line stands that the parser reads as a
 	// delimiter of the row's cells, in order: the header row's and each body row's, none for a row
 	// whose line holds no such `|`. The row's own place is the node's From and To.
@@ -305,6 +306,13 @@ type SyntaxFacts struct {
 type ValueLeadFacts struct {
 	Lead int `json:"lead"`
 	Rest int `json:"rest"`
+}
+
+// ParagraphContinuationFacts retains the paragraph scope EOF would otherwise erase.
+type ParagraphContinuationFacts struct {
+	Start     int  `json:"start"`
+	End       int  `json:"end"`
+	LineEnded bool `json:"lineEnded"`
 }
 
 // ResourceFacts place an inline link's or picture's syntax: LabelEnd is the `]` its words end at,
@@ -479,6 +487,9 @@ func (facts *SyntaxFacts) movePlaces(move func(int) int) {
 		span(facts.Label)
 	}
 	each(facts.Escapes)
+	if paragraph := facts.ParagraphContinuation; paragraph != nil {
+		paragraph.Start, paragraph.End = move(paragraph.Start), move(paragraph.End)
+	}
 	for index := range facts.InlineSource {
 		source := &facts.InlineSource[index]
 		source.Start, source.End = move(source.Start), move(source.End)

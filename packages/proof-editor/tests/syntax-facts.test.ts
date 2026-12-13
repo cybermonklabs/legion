@@ -618,3 +618,61 @@ test("each container under a deep list keeps a start and a column for every blan
   ]);
   expect(spaced?.facts?.contentColumns).toEqual([2, ...Array(20).fill(1), 0]);
 });
+
+test("the root records only its last paragraph's native EOF continuation scope", async () => {
+  const { parseSyntax } = await createHeadlessProof({ blockId: null, readOnly: true });
+  const rows = [
+    ["One `tick", { start: 0, end: 9, lineEnded: false }],
+    ["One `tick\n", { start: 0, end: 10, lineEnded: true }],
+    ["One `tick\n ", { start: 0, end: 11, lineEnded: false }],
+    ["One `tick\r\n ", { start: 0, end: 12, lineEnded: false }],
+    ["\ufeff😀 `tick\n ", { start: 0, end: 10, lineEnded: false }],
+    ["One `tick\n\n", undefined],
+    ["One `tick\n\nnext", { start: 11, end: 15, lineEnded: false }],
+    ["> One `tick\n>", { start: 2, end: 13, lineEnded: false }],
+    ["- One `tick\n  ", { start: 2, end: 14, lineEnded: false }],
+    [":::note\nOne `tick\n:::\n", undefined],
+    [":::note\nOne `tick\n:::", undefined],
+    ["[r]: x", undefined],
+    ["| a |\n| - |\n", undefined],
+    ["One `tick\n\n-", undefined],
+    ["One `tick\n> ", undefined],
+    ["One `tick\n# h", undefined],
+    ["\tOne `tick", undefined],
+    ["", undefined],
+  ] as const;
+  for (const [source, expected] of rows) {
+    expect(nodesOf(parseSyntax(source))[0]?.facts?.paragraphContinuation, source).toEqual(expected);
+  }
+});
+
+test("recording a paragraph continuation changes no existing syntax fact", () => {
+  const enabled = unified().use(remarkParse).use(remarkSyntaxFacts).freeze();
+  const disabled = unified().use(remarkParse).use(remarkSyntaxFacts).freeze();
+  type FactHook = (type: string, fact: object) => void;
+  for (const extension of disabled.data().micromarkExtensions ?? []) {
+    // Micromark's public extension type omits this engine's native fact hook.
+    const facts = extension as { inlineSourceFact?: { null: FactHook[] } };
+    const hooks = facts.inlineSourceFact?.null;
+    if (hooks === undefined) continue;
+    for (const [index, hook] of hooks.entries()) {
+      hooks[index] = (type, fact) => {
+        if (type !== "paragraphContinuation") hook(type, fact);
+      };
+    }
+  }
+  for (const source of [
+    "a *b* `c` and `open\n ",
+    "> [a](b) \\* and `open\n>",
+    "- [r][x]\n\n[x]: z",
+    "a `open\n\n# h",
+    "😀 `open\r\n ",
+  ]) {
+    const observed = JSON.parse(JSON.stringify(enabled.parse(source)));
+    if (observed.data !== undefined) {
+      delete observed.data.paragraphContinuation;
+      if (Object.keys(observed.data).length === 0) delete observed.data;
+    }
+    expect(observed, source).toEqual(JSON.parse(JSON.stringify(disabled.parse(source))));
+  }
+});

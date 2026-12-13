@@ -127,6 +127,12 @@ export interface DirectiveAttributesFacts extends SpanFacts {
   readonly attributes: readonly DirectiveAttributeFacts[];
 }
 
+/** EOF closes the parser's events even where appended text could still continue its paragraph.
+ *  These places retain that native flow scope without asking a caller to reconstruct it. */
+export interface ParagraphContinuationFacts extends SpanFacts {
+  readonly lineEnded: boolean;
+}
+
 /** The facts a node of the syntax tree may carry in its `data`: `resource` on a `link` or an
  *  `image`, `fence` and `fenceLines` on a fenced `code`, `codeSpan` on an `inlineCode`, `marker` on
  *  a `listItem`, `directive` and `directiveAttributes` on a `containerDirective`, `label` on a
@@ -162,6 +168,7 @@ export interface SyntaxFacts {
   /** Where each character escape's backslash stands, on the root, in parse order. */
   readonly escapes?: readonly number[];
   readonly inlineSource?: readonly InlineSourceFact[];
+  readonly paragraphContinuation?: ParagraphContinuationFacts;
 }
 
 /** How a run of a code block's or a code span's characters starts, beside its place in
@@ -178,6 +185,7 @@ export interface ValueLeadFacts {
 interface FactNode {
   type: string;
   data?: object;
+  position?: { end: { offset?: number } };
 }
 
 /** A place of the parsed text as micromark's points give it. */
@@ -619,22 +627,36 @@ export function remarkSyntaxFacts(this: Processor): void {
   const data = this.data();
   recordExtensionContentStarts(data.micromarkExtensions ?? []);
   let inlineSource: InlineSourceFact[] | undefined;
+  let paragraphContinuation: ParagraphContinuationFacts | undefined;
   const parser = this.parser;
   if (parser === undefined) throw new Error("syntax facts require the Markdown parser");
   this.parser = (document, file) => {
     const previous = inlineSource;
+    const previousContinuation = paragraphContinuation;
     inlineSource = [];
+    paragraphContinuation = undefined;
     try {
       return parser(document, file);
     } finally {
       inlineSource = previous;
+      paragraphContinuation = previousContinuation;
     }
   };
   data.micromarkExtensions ??= [];
   data.micromarkExtensions.push({
     inlineSourceFact: {
       null: [
-        (type: string, fact: Omit<InlineSourceFact, "type">) => {
+        (type: string, fact: Omit<InlineSourceFact, "type"> & { lineEnded?: boolean }) => {
+          if (type === "paragraphContinuation") {
+            if (paragraphContinuation === undefined || fact.end >= paragraphContinuation.end) {
+              paragraphContinuation = {
+                start: fact.start,
+                end: fact.end,
+                lineEnded: fact.lineEnded === true,
+              };
+            }
+            return;
+          }
           inlineSource?.push({ type, ...fact });
         },
       ],
@@ -648,6 +670,12 @@ export function remarkSyntaxFacts(this: Processor): void {
       (tree: FactNode) => {
         if (inlineSource !== undefined && inlineSource.length > 0) {
           record(tree, { inlineSource });
+        }
+        if (
+          paragraphContinuation !== undefined &&
+          paragraphContinuation.end === tree.position?.end.offset
+        ) {
+          record(tree, { paragraphContinuation });
         }
       },
     ],
