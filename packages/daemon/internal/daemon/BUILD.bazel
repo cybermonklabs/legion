@@ -1044,7 +1044,12 @@ go_test(
     env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],  # keep
     race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
+    # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
+    # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
+    # machine and its Postgres. daemon_group1_test and daemon_group2_test inherit the tag.
     tags = [
+        "exclusive",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -1264,6 +1269,12 @@ go_test_part(
     data = _PLUGIN_PACK_DATA,
     deadline = 900,
     env_inherit = ["HOME"],
+    # daemon_test's tags but exclusive: no wall-clock bound of a race leg runs here.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
 )
 
 # The step-models chain's live tests, which only the e2e build tag compiles
@@ -1290,15 +1301,15 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # them (no-sandbox and requires-network for the host go its tests run in the checkout, x86_64 for
 # the pinned Oh My Pi, built for linux-x64 alone), and the inner's data
 # (bazel/test-inventory.sh); GO_TEST_RUN_FROM_BAZEL=1 is what rules_go gives a go_test so that it
-# changes to its package's directory. The inner's -test.timeout is a minute inside the deadline,
-# for the goroutine dump Go prints at it, as bazel/go/defs.bzl gives a wrapper's inner.
+# changes to its package's directory. The inner gets no -test.timeout: rules_go sets its Go
+# timeout from the TEST_TIMEOUT deadline.sh exports, the whole deadline, as bazel/go/defs.bzl
+# leaves a wrapper's inner.
 # keep
 deadline_test(
     name = "daemon_step_models_chain_test",
     src = "step-models-chain-run.sh",
     args = [
         "$(rootpath :daemon_step_models_chain_test_inner)",
-        "-test.timeout=%ds" % (_STEP_MODELS_CHAIN_DEADLINE - 60),
         "-test.run",
         anchored(STEP_MODELS_CHAIN),
         "-test.v",
