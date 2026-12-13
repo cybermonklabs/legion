@@ -747,7 +747,7 @@ job_steps_test(
 
 # envoy-e2e-local: .github/workflows/ci-job-envoy-e2e-local.yaml. Its step "Local end-to-end
 # acceptance" runs packages/envoy/scripts/e2e-local.sh, which sends its GitHub fixtures, builds the
-# listener and natsd with the host go (their sources, the workspace and module files) and runs
+# listener, natsd and fixturebuckets with the host go (their sources, the workspace and module files) and runs
 # bun -e over nats from the install (//:bun_install_inputs) and @legion/envoy-client's modules. No
 # test target of the job holds them: this one does, so a change to any of them runs the job.
 job_steps_test(
