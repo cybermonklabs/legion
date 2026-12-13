@@ -461,8 +461,6 @@ func (w hiddenParentWorld) eventPagesGet(t *testing.T, login string) func(string
 	}
 }
 
-// childAddedSeq is the seq of the child.added that filing child under parent appended on parent,
-// as alice's GET /api/v2/issues/{parent}/events reads it.
 func (w hiddenParentWorld) childAddedSeq(t *testing.T, parent, child string) int {
 	t.Helper()
 	events := decodeBody[struct {
@@ -498,19 +496,13 @@ func pageHoldsSeq(t *testing.T, page eventPagesTestPage, seq int) bool {
 	return false
 }
 
-// TestEventPagesAnswerAHiddenIssueAsAMissingOne: bob, who does not see PRIV, reads PUBA-1, PRIV-1
-// and NOPE-9, a key no issue holds, in one GET /api/v2/events/pages. PRIV-1's page is NOPE-9's,
-// byte for byte but for the key. PUBA-1's page is the same page bob reads alone, and that is his
-// GET /api/v2/issues/PUBA-1/events projected: it leaves out the child.added that filing PRIV-2 under
-// PUBA-1 appended, which alice's page of PUBA-1 keeps. alice, who owns PRIV, reads PRIV-1's and
-// PUBA-1's pages as her own per-issue reads give them.
-//
-// A server that reads the pages past the request's row security (the system store) answers bob
-// PRIV-1's events and no error, and one that does not run the per-issue reader's masks over the
-// pages gives bob the child.added of PRIV-2.
 func TestEventPagesAnswerAHiddenIssueAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	w := newHiddenParentWorld(t, true)
+	w := newHiddenParentWorldThen(t, true, func(w hiddenParentWorld) {
+		// Creation records the parent on the child; a move appends the parent's child.added.
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PRIV-2", map[string]any{"parent": nil}, http.StatusOK)
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PRIV-2", map[string]any{"parent": "PUBA-1"}, http.StatusOK)
+	})
 	mixed := w.ok(t, "bob", http.MethodGet, "/api/v2/events/pages?issue=PUBA-1&issue=PRIV-1&issue=NOPE-9", nil, http.StatusOK)
 	var raw struct {
 		Pages []json.RawMessage `json:"pages"`
@@ -545,13 +537,13 @@ func TestEventPagesAnswerAHiddenIssueAsAMissingOne(t *testing.T) {
 	}
 }
 
-// TestWithEveryProjectPublicEventPagesAnswerAsOnMain: with every project public nothing is
-// hidden, and bob's GET /api/v2/events/pages of PUBA-1 and PRIV-1 is alice's byte for byte, each
-// page the per-issue route's projected, as on main: PUBA-1's holds the child.added of PRIV-2, and a
-// key no issue holds still answers ISSUE_NOT_FOUND.
 func TestWithEveryProjectPublicEventPagesAnswerAsOnMain(t *testing.T) {
 	t.Parallel()
-	w := newHiddenParentWorld(t, false)
+	w := newHiddenParentWorldThen(t, false, func(w hiddenParentWorld) {
+		// Creation records the parent on the child; a move appends the parent's child.added.
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PRIV-2", map[string]any{"parent": nil}, http.StatusOK)
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PRIV-2", map[string]any{"parent": "PUBA-1"}, http.StatusOK)
+	})
 	target := "/api/v2/events/pages?issue=PUBA-1&issue=PRIV-1"
 	bob := w.ok(t, "bob", http.MethodGet, target, nil, http.StatusOK).Body.String()
 	if alice := w.ok(t, "alice", http.MethodGet, target, nil, http.StatusOK).Body.String(); bob != alice {
@@ -1659,6 +1651,28 @@ func legionObservationPlanHasBackwardPointRead(node any) bool {
 	return false
 }
 
+func legionObservationPlanHasRowSecurity(node any) bool {
+	switch node := node.(type) {
+	case map[string]any:
+		filter, _ := node["Filter"].(string)
+		if node["Relation Name"] == "legion_observations" && strings.Contains(filter, "dispatch_sees_project(") {
+			return true
+		}
+		for _, child := range node {
+			if legionObservationPlanHasRowSecurity(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range node {
+			if legionObservationPlanHasRowSecurity(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func TestLegionObservationStreamingWindowHasAKeyedPredecessorPlan(t *testing.T) {
 	// Not parallel: this records the restricted route's wall-clock time over 10,000 rows.
 	w, now := legionPopulationWorld(t)
@@ -1672,14 +1686,15 @@ func TestLegionObservationStreamingWindowHasAKeyedPredecessorPlan(t *testing.T) 
 	`, now)
 	legionExec(t, w.database, `analyze legion_observations`)
 	arguments := []any{"PUBA", now, now.Add(time.Minute), nil, legion.FieldPhase, nil, nil, legionObservationReferenceFields, legionObservationReferencePaths, legionObservationReferenceKinds}
-	for _, statement := range []struct {
+	statements := []struct {
 		name string
 		sql  string
 		args []any
 	}{
 		{"metadata", LegionObservationsMetadataQuery, arguments},
 		{"stream", LegionObservationsStreamQuery, arguments[:7]},
-	} {
+	}
+	for _, statement := range statements {
 		var raw json.RawMessage
 		if err := w.database.Pool.QueryRow(t.Context(), "explain (format json) "+statement.sql, statement.args...).Scan(&raw); err != nil {
 			t.Fatal(err)
@@ -1694,6 +1709,41 @@ func TestLegionObservationStreamingWindowHasAKeyedPredecessorPlan(t *testing.T) 
 		}
 	}
 	makeRLSPrivate(t, w.database, w.served.deps.Events, "PRIV")
+	ctx := store.WithTransactionTracking(store.WithViewer(t.Context(), personViewer(t, w.database, "bob")))
+	for _, statement := range statements {
+		for _, kind := range []string{"custom", "generic"} {
+			t.Run(statement.name+" "+kind, func(t *testing.T) {
+				tx, err := w.served.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				var raw json.RawMessage
+				if kind == "custom" {
+					if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_custom_plan`); err != nil {
+						t.Fatal(err)
+					}
+					err = tx.QueryRow(ctx, "explain (analyze, format json) "+statement.sql, statement.args...).Scan(&raw)
+				} else {
+					err = tx.QueryRow(ctx, "explain (generic_plan, format json) "+statement.sql, pgx.QueryExecModeSimpleProtocol).Scan(&raw)
+				}
+				if err != nil {
+					t.Fatalf("%s %s request-role predecessor plan: %v", statement.name, kind, err)
+				}
+				t.Logf("%s %s request-role predecessor plan: %s", statement.name, kind, raw)
+				var plan any
+				if err := json.Unmarshal(raw, &plan); err != nil {
+					t.Fatal(err)
+				}
+				if !legionObservationPlanHasBackwardPointRead(plan) {
+					t.Errorf("%s %s has no backward keyed read through legion_observations_point: %s", statement.name, kind, raw)
+				}
+				if !legionObservationPlanHasRowSecurity(plan) {
+					t.Errorf("%s %s has no legion_observations row-security filter: %s", statement.name, kind, raw)
+				}
+			})
+		}
+	}
 	query := legionHistoryQuery(legion.FieldPhase, now, now.Add(time.Minute), "&limit=1")
 	for _, version := range []string{"v1", "v2"} {
 		started := time.Now()
@@ -2495,7 +2545,8 @@ type agentWorld struct {
 func newAgentWorld(t *testing.T) *agentWorld {
 	t.Helper()
 	envoyURL, listener := newFakeListener(t, nil, []map[string]any{
-		{"session_id": agentPrivSession, "title": sessionTitle(agentPrivSession), "last_seen": 200},
+		{"session_id": agentPrivSession, "title": sessionTitle(agentPrivSession), "last_seen": 200, "projects": []string{"PRIV"}},
+		{"session_id": agentPubSession, "title": sessionTitle(agentPubSession), "last_seen": 100, "projects": []string{"PUBA"}},
 	})
 	world := &agentWorld{listener: listener, ids: map[string]string{}, public: map[string]string{}}
 	world.hiddenParentWorld = newHiddenParentWorldOn(t, true, testServerOptions{envoyURL: envoyURL}, func(w hiddenParentWorld) {
@@ -2572,6 +2623,9 @@ func (w *agentWorld) seed(t *testing.T) {
 		}
 	}
 	w.listener.mu.Unlock()
+	// Known-session reads do not refresh the registry copy that supplies titles and session
+	// visibility, so populate it through the live list before saving the all-public answers.
+	w.read(t, "alice", "/api/v1/agents")
 	for _, targets := range w.agentReads() {
 		for _, target := range targets {
 			w.public["shared "+target] = w.read(t, "", target)
@@ -2770,10 +2824,6 @@ func (w *agentWorld) writeRows() []agentWriteRow {
 	return rows
 }
 
-// requireWriteAsMissing fails t unless row's write of its PRIV target answers exactly what its
-// write of a target no row holds answers, with the missing target read as the PRIV one, and the
-// two change no row, read on the system store, and ask the listener to unsubscribe nothing; and
-// unless its write of its PUBA target answers row.status.
 func (w *agentWorld) requireWriteAsMissing(t *testing.T, row agentWriteRow) {
 	t.Helper()
 	hidden, visible := w.target(t, row.hidden), w.target(t, row.visible)
@@ -2781,7 +2831,39 @@ func (w *agentWorld) requireWriteAsMissing(t *testing.T, row agentWriteRow) {
 	awaitSettledDocuments(t, w.database)
 	before := agentWrittenRows(t, w.served)
 	removals := len(w.listener.unsubscribeCalls())
-	refused, absent := row.send(t, hidden), row.send(t, row.missing)
+	asked := w.listener.requestCount()
+	refused := row.send(t, hidden)
+	requests := w.listener.requestSnapshot()
+	hiddenRequests := requests[asked:]
+	asked = len(requests)
+	absent := row.send(t, row.missing)
+	requests = w.listener.requestSnapshot()
+	missingRequests := requests[asked:]
+	t.Logf("%s listener baseline: hidden=%+v missing=%+v", row.name, hiddenRequests, missingRequests)
+	if !slices.EqualFunc(hiddenRequests, missingRequests, func(hidden, missing fakeListenerRequest) bool {
+		return hidden.method == missing.method && hidden.path == missing.path
+	}) {
+		t.Errorf("%s listener requests differ: hidden=%+v missing=%+v", row.name, hiddenRequests, missingRequests)
+	}
+	hiddenNames := []string{"PRIV", documentSubscriberBase("PRIV", w.ids["priv slug"])}
+	for name, id := range w.ids {
+		if strings.HasPrefix(name, "priv ") && name != "priv slug" {
+			hiddenNames = append(hiddenNames, id)
+		}
+	}
+	for _, calls := range [][]fakeListenerRequest{hiddenRequests, missingRequests} {
+		for _, request := range calls {
+			if (request.method != http.MethodGet && request.method != http.MethodHead && request.method != http.MethodOptions) ||
+				strings.Contains(request.path, "/unsubscribe") {
+				t.Errorf("%s sent a listener write for a hidden or missing target: %+v", row.name, request)
+			}
+			for _, name := range hiddenNames {
+				if strings.Contains(request.path, name) || strings.Contains(request.body, name) {
+					t.Errorf("%s listener request names hidden target %q: %+v", row.name, name, request)
+				}
+			}
+		}
+	}
 	assertUnchanged(t, row.name+" of "+hidden+" and of "+row.missing, before, agentWrittenRows(t, w.served))
 	if got := len(w.listener.unsubscribeCalls()); got != removals {
 		t.Errorf("%s of %s and of %s asked the listener to unsubscribe %d times, want none", row.name, hidden, row.missing, got-removals)
@@ -2794,10 +2876,9 @@ func (w *agentWorld) requireWriteAsMissing(t *testing.T, row agentWriteRow) {
 	}
 }
 
-// agentWrittenRows is every table's rows read on the system store (databaseFingerprint), but the
-// stored listener record (route_roster and route_roster_session_projects): a write refreshes it
-// from the listener before it judges a session's sight, whatever it then writes
-// (refreshBeforeSightInTransaction).
+// An expired listener record may be refreshed before a sight judgement even when the write is
+// later refused. storeRouteRoster upserts route_roster and its trigger upserts
+// route_roster_session_projects: those cache writes are not changes to the target.
 func agentWrittenRows(t *testing.T, served *server) map[string]string {
 	t.Helper()
 	rows := databaseFingerprint(t, served.deps.System)

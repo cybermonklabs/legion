@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -78,15 +79,20 @@ type fakeListener struct {
 	interests map[string][]string
 	// lastSeen is the last_seen each interest row carries, as the listener answers it from its
 	// session cache; a row for a session missing here carries none, as an older listener's does.
-	lastSeen map[string]int64
-	sessions []map[string]any
-	calls    []unsubscribeCall
-	// requests is the method and path of every request the stand-in received, in order.
-	requests        []string
+	lastSeen        map[string]int64
+	sessions        []map[string]any
+	calls           []unsubscribeCall
+	requests        []fakeListenerRequest
 	failUnsubscribe bool
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
 	// place of the rows when it returns true.
 	refuseList func(w http.ResponseWriter, path string) bool
+}
+
+type fakeListenerRequest struct {
+	method string
+	path   string
+	body   string
 }
 
 type unsubscribeCall struct {
@@ -171,9 +177,16 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		WriteJSON(w, http.StatusOK, state.sessions)
 	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
 		state.mu.Lock()
-		state.requests = append(state.requests, r.Method+" "+r.URL.Path)
+		state.requests = append(state.requests, fakeListenerRequest{method: r.Method, path: r.URL.RequestURI(), body: string(body)})
 		state.mu.Unlock()
+		if err != nil {
+			t.Errorf("read the listener request %s %s: %v", r.Method, r.URL.Path, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		mux.ServeHTTP(w, r)
 	}))
 	testcleanup.Add(t, server.Close)
@@ -186,11 +199,16 @@ func (f *fakeListener) unsubscribeCalls() []unsubscribeCall {
 	return append([]unsubscribeCall(nil), f.calls...)
 }
 
-// requestCount is how many requests the stand-in has received.
 func (f *fakeListener) requestCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.requests)
+}
+
+func (f *fakeListener) requestSnapshot() []fakeListenerRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.requests)
 }
 
 // newSubscribersHandler registers a fresh API mux against database, optionally
