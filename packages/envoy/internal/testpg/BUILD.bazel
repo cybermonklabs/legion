@@ -32,7 +32,6 @@ go_test(
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],  # keep
     # Its tests start Postgres containers through testcontainers (testpg.go).
     tags = [
-        "daily-compare",
         "no-sandbox",
         "requires-network",
     ],  # keep
