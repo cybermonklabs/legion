@@ -370,6 +370,7 @@ async function storage(issue: string) {
       name: row.name,
       versions: row.versions?.length,
     })),
+    raw_asks: asks,
     asks: asks.map((row) => ({
       id: row.id,
       block_id: row.block_id,
@@ -392,6 +393,7 @@ async function runCell(
   const created = await request("/api/v1/issues", "POST", {
     project: "INLN",
     title: `${label} ${client.label} ${input.id}`,
+    force: true,
     actor: { kind: "session", id: "inline-client-proof" },
   });
   need(
@@ -436,17 +438,30 @@ async function runCell(
     new Response(child.stderr).text(),
   ]).finally(() => clearTimeout(timer));
   const wire = [...proxy.wire];
-  const after = await storage(issue);
+  let after = await storage(issue);
   const artifact = after.artifacts.find((row) => row.name === "probe.md");
   let stored: string | null = null;
   let live: z.infer<typeof textSchema> | null = null;
   let metadata: z.infer<typeof artifactSchema> | null = null;
   let storedVersion: number | null = null;
   if (artifact) {
-    metadata = await get(`/api/v1/artifacts/${artifact.id}`, artifactSchema);
     live = await get(`/api/v1/artifacts/${artifact.id}/text?blocks=true`, textSchema, {
       "Dispatch-Asks": "1",
     });
+    // An upload queues settlement after its transaction commits; that settlement indexes its
+    // ask blocks. Read the completed effect, not whichever side of that two-second timer won.
+    const askBlocks = (live.blocks ?? []).filter((block) => block.type === "ask");
+    const indexed = () =>
+      askBlocks.every((block) => after.asks.some((ask) => ask.block_id === block.id));
+    const until = Date.now() + 30_000;
+    while (!indexed() && Date.now() < until) {
+      await Bun.sleep(250);
+      after = await storage(issue);
+    }
+    live = await get(`/api/v1/artifacts/${artifact.id}/text?blocks=true`, textSchema, {
+      "Dispatch-Asks": "1",
+    });
+    metadata = await get(`/api/v1/artifacts/${artifact.id}`, artifactSchema);
     const numbers = (metadata.versions ?? []).map((row) => row.number);
     const version = numbers.length > 0 ? Math.max(...numbers) : null;
     need(
@@ -462,7 +477,8 @@ async function runCell(
     await writeFile(join(evidence, dir, "stored.md"), stored);
   } else {
     need(
-      JSON.stringify(before) === JSON.stringify(after),
+      JSON.stringify({ artifacts: before.artifacts, asks: before.asks }) ===
+        JSON.stringify({ artifacts: after.artifacts, asks: after.asks }),
       `${dir}: a call that stored no document changed the issue's documents or asks`
     );
   }
@@ -487,7 +503,7 @@ async function runCell(
     stored_length: stored === null ? 0 : Buffer.byteLength(stored),
     stored_equals_input: stored === null ? null : stored === markdown,
     live_equals_stored: stored === null ? null : liveMarkdown === stored,
-    asks: after.asks,
+    asks: after.raw_asks,
     text_asks: live?.asks ?? [],
     blocks: (live?.blocks ?? []).map((block) => ({
       id: block.id,
@@ -650,6 +666,11 @@ async function report(): Promise<void> {
   need(
     lf.artifact !== null && lf.stored_length === lf.input_length + 1,
     "the final-line-feed control was not stored with its one line feed added"
+  );
+  const lfBytes = await readFile(join(evidence, lf.evidence, "stored.md"), "utf8");
+  need(
+    lfBytes === `${await readFile(join(evidence, "inputs/missing-final-lf.md"), "utf8")}\n`,
+    "the final-line-feed control changed more than its final line feed"
   );
   const order = base("predecessor", "attribute-order");
   need(
