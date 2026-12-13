@@ -175,6 +175,16 @@ const suggestion = /* @__PURE__ */ lazySchema("suggestion", () =>
   writeObject({ id: commentFields.id })
 );
 
+/** A comment as `commentOwnerResult` reads it after a write on that one comment: its id and its
+ *  owner, the issue or the document. */
+const commentOwner = /* @__PURE__ */ lazySchema("commentOwner", () =>
+  writeObject({
+    id: commentFields.id,
+    issue_key: commentFields.issue_key,
+    artifact_id: commentFields.artifact_id,
+  })
+);
+
 /** One architecture source as `architectureSyncLines` reads it; the payload's declaration is the
  *  route's form. */
 const architectureSource = /* @__PURE__ */ lazySchema("architectureSource", () => {
@@ -474,21 +484,14 @@ export const WRITE_ROWS = {
   ),
   suggest: suggestion,
   artifactSuggest: suggestion,
-  resolveComment: /* @__PURE__ */ lazySchema("WRITE_ROWS.resolveComment", () =>
-    writeObject({
-      id: commentFields.id,
-      issue_key: commentFields.issue_key,
-      artifact_id: commentFields.artifact_id,
-    })
+  resolveComment: commentOwner,
+  reopenComment: commentOwner,
+  /** `acceptSuggestionCommand` also reads `lost`, which it says nothing of where it is absent. */
+  acceptSuggestion: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptSuggestion", () =>
+    commentOwner.extend({ lost: z.boolean().nullish() })
   ),
-  /** `editCommentCommand` reads what `resolveCommentCommand` reads of its answer. */
-  editComment: /* @__PURE__ */ lazySchema("WRITE_ROWS.editComment", () =>
-    writeObject({
-      id: commentFields.id,
-      issue_key: commentFields.issue_key,
-      artifact_id: commentFields.artifact_id,
-    })
-  ),
+  rejectSuggestion: commentOwner,
+  editComment: commentOwner,
   message: /* @__PURE__ */ lazySchema("WRITE_ROWS.message", () =>
     writeObject({ id: messageFields.id, advice })
   ),
@@ -538,6 +541,14 @@ export const WRITE_ROWS = {
   /** No caller of `nameArtifactVersion` reads its answer: any object Dispatch answers is the row. */
   nameArtifactVersion: /* @__PURE__ */ lazySchema("WRITE_ROWS.nameArtifactVersion", () =>
     writeObject({})
+  ),
+  /** `artifactRenameCommand` names the document by its id, its slug and its new name. */
+  renameArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.renameArtifact", () =>
+    writeObject({
+      id: artifactFields.id,
+      slug: artifactFields.slug,
+      name: artifactFields.name,
+    })
   ),
   writeHandoff: /* @__PURE__ */ lazySchema("WRITE_ROWS.writeHandoff", () =>
     writeObject({
