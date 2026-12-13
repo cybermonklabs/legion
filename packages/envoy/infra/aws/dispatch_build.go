@@ -44,7 +44,7 @@ type dispatchBuild struct {
 	signInClient                                    *cognito.UserPoolClient
 	files, assets, migration, backupBucket          *s3.Bucket
 	backupKey                                       *kms.Key
-	bootstrap, census, assetCopy                    *local.Command
+	bootstrap, assetCopy                            *local.Command
 	targetGroup                                     *dispatchTargetGroup
 	service                                         *ecs.Service
 	backfillTask, restoreTask, backupTask           *ecs.TaskDefinition

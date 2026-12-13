@@ -153,10 +153,15 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The added-key threshold", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "lowestPluginContract", "c.PluginContract < lowest"),
 	}},
+	// VerifyBootGate's guard is the same reading on the other side of the pane user's switch: the
+	// gate it runs as that user is sent the contract the plugin must declare, and a request that
+	// names none states no contract at all (internal/daemon's bootgate.go, run by `legion
+	// worker-shim host gate`).
 	{row: "No contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "statedContract", "contract <= 0"),
 		comparedIn("internal/api/shaping.go", "recordsContract", "c.PluginContract != 0"),
 		comparedIn("internal/runtime/sandbox/probe.go", "Runtime.ProbeImage", "p.Contract < 1"),
+		comparedIn("internal/daemon/bootgate.go", "VerifyBootGate", "asked.Contract <= 0"),
 	}},
 	// readDeclaredContract is the one equality of a manifest with the gate's contract, which the
 	// pane's and the pod's lanes run on pi-legion; the claude-envoy root's row below is its call
@@ -177,7 +182,7 @@ var contractComparisonRows = []contractComparisonRow{
 	// The 409 STALE_PLUGIN_CONTRACT is written where StaleRefusesCalls says the claim is stale
 	// (internal/api's staleClaim), and compares nothing of its own.
 	{row: "Stale claims", compares: []comparisonSite{
-		comparedIn("internal/supervise/plugin.go", "StaleRefusesCalls", "c.PluginContract != daemonContract"),
+		comparedIn("internal/supervise/plugin.go", "StaleRefusesCalls", "c.PluginContract == daemonContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshPlugin", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
