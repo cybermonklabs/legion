@@ -52,9 +52,15 @@ if [ -n "${LEGION_GO_MODULE_PROXY:-}" ]; then
     # version rather than its directory, so the job's fill, built with -trimpath from another
     # module cache, matches this test's own; -count=1 runs every nested go test.
     export GOFLAGS="$GOFLAGS -trimpath -count=1"
+    go_build_cache=job
   else
     export GOCACHE="$TEST_TMPDIR/go/cache"
+    go_build_cache=private
   fi
+  # One line of the test's log names the build cache this run used, which the daily run's
+  # record reads for each half: its uncached half passes an empty GOCACHE, so a job-cache target
+  # takes the private one there.
+  echo "with-tools.sh: Go build cache $go_build_cache $GOCACHE" >&2
   # A go command that sets GOPROXY=off itself (legion-carry's build in
   # tools/moves/internal/carry/split_test.go, .github/scripts/go_build_tags.py's listing) reads
   # its module cache's download directory and nothing else. That directory gets every file of the
