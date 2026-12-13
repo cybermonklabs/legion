@@ -884,6 +884,8 @@ The helpers are `e2e/task-drawing/`:
   A function the maps do not place fails the row, and so does a chunk served with bytes other than the dist's, which is served unprobed.
 
 - `excerpt-seeds.ts`: the graph excerpt sources and their stored cuts, which the authenticated `_test/block-cut` hook writes through the same `processHook`, and the wait for each edge to be indexed.
+  A citing document is created on Dispatch A, and its cuts are hooked only once no index pass, block-index or reference forms, will index it again; each row reads every hooked cut back before each build reads it (`expectCutsHeld`).
+  Its cuts include c-drawing's over-wide-table, weighed-limit and guard-stopped texts, and the picker's ask holder lists its question's block as an ask's part.
 
 - `excerpts.ts`: the Referenced by list's and the picker's reads, each excerpt's tree checks, the log lines each read owes, and what decided each callout mention's comment as the database holds it at the read (`expectCalloutProvenance`).
 
@@ -891,7 +893,7 @@ The helpers are `e2e/task-drawing/`:
 
 - `builds.ts`, `keys.ts`: the pinned build and its reference answers, and the caret placement and the comparison after each step.
 
-- `drawing-editor-rows.ts`, `drawing-source-rows.ts`, `drawing-excerpt-rows.ts`: the one-process rows' editor reads (the live editor, the current document read-only, a stored version drawn from its tree and from its Markdown, a definition's browser parse and the read-access selection), source-output reads and graph-excerpt reads.
+- `drawing-editor-rows.ts`, `drawing-source-rows.ts`, `drawing-excerpt-rows.ts`: the one-process rows' editor reads (the live editor, the current document read-only, a stored version drawn from its tree and from its Markdown, a definition's browser parse and the read-access selection), source-output reads and graph-excerpt reads, and the pending and failed fallbacks that the pinned-build file drives on both builds.
 
 - `fleets.ts`, `pinned-builds.ts`, `pinned-rows.ts`, `pinned-transitions.ts`: the keyed rows' isolated fleets, the contexts and page reads of the pinned-build comparison, its shared row drivers, and its keyboard, input-method and selection steps.
 

@@ -49,6 +49,7 @@ import {
   notPinned,
   ordinalAtom,
 } from "./task-drawing/builds";
+import { pinnedSourceFallbacksRow } from "./task-drawing/drawing-source-rows";
 import {
   expectCutsHeld,
   seedKeptExcerpts,
@@ -58,7 +59,6 @@ import {
   answerHead,
   answerPreview,
   answerTreeOf,
-  commentParts,
   documentParts,
   drawnExcerpts,
   expectCalloutProvenance,
@@ -101,7 +101,13 @@ import {
   pageAt,
   watchedPageAt,
 } from "./task-drawing/pinned-builds";
-import { askRow, editorRow, type SearchCases, searchRow } from "./task-drawing/pinned-rows";
+import {
+  askRow,
+  editorRow,
+  pickerBlockPinnedRow,
+  type SearchCases,
+  searchRow,
+} from "./task-drawing/pinned-rows";
 import {
   COMPOSITIONS,
   comparedAfter,
@@ -500,6 +506,15 @@ test("task drawing/headline against pinned main: the picker's ask row projects w
   await evidence.attach();
 });
 
+// SLOW(>=2s): two asks, and on each build a context that holds the parse worker and one that
+// refuses the drawing engine, each reading a short row.
+test("task drawing/source-fallbacks against pinned main: a preview whose parse is owed, and one whose drawing module failed to load, hold the same bytes as pinned main's, the exact source with its comment", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(300_000);
+  await pinnedSourceFallbacksRow(browser, testInfo);
+});
+
 // SLOW(>=2s): a comment, a message and a broadcast written, and each drawn on both builds.
 test("task drawing/body-controls against pinned main: bodies whose display read drops comments draw the same on both builds", async ({
   browser,
@@ -673,6 +688,7 @@ test("task drawing/referenced-by against pinned main: each Referenced by excerpt
         const theirs = main[index];
         const ours = referred[index];
         const entry: Record<string, unknown> = {
+          clause: excerpt.clause,
           excerpt: excerpt.name,
           head: mine.text,
           presentation: mine.presentation,
@@ -715,6 +731,7 @@ test("task drawing/referenced-by against pinned main: each Referenced by excerpt
       carried.push({ label: excerpt.name, tree: found[0].tree });
       if (excerpt.clamped) clamped.push({ label: excerpt.name, tree: found[0].tree });
       evidence.add({
+        clause: excerpt.clause,
         excerpt: excerpt.name,
         owed_log: owedExcerptLog(excerpt, found),
         tree: found[0].tree,
@@ -748,68 +765,7 @@ test("task drawing/picker-block against pinned main: each block row of the [[ pi
   browser,
 }, testInfo) => {
   test.setTimeout(300_000);
-  const seeded = await seedReferencedExcerpts();
-  const evidence = new RowEvidence(testInfo, "task drawing/picker-block (pinned)");
-  const builds = await openBuilds(browser, [EXCERPT_REFERENCE], REFERENCED_WORDS);
-  try {
-    const path = `/issues/${seeded.host}/conversation`;
-    const head = await watchedPageAt(builds.head, "a", path);
-    const pinned = await watchedPageAt(builds.pinned, "b", path);
-    const reference = await watchedPageAt(builds.reference, "b", path);
-    const carried: Carried[] = [];
-    let hidden = 0;
-    for (const holder of [documentParts(seeded.citing), commentParts(seeded.comment)]) {
-      await expectCutsHeld(seeded.citing, "the head");
-      const drawn = await pickerParts(head.page, holder, "the head");
-      await expectCutsHeld(seeded.citing, "pinned main");
-      const main = await pickerParts(pinned.page, holder, "pinned main");
-      await expectCutsHeld(seeded.citing, "the reference");
-      const referred = await pickerParts(reference.page, holder, "the reference");
-      for (const [index, { excerpt, label }] of drawn.entries()) {
-        const theirs = main[index].label;
-        const ours = referred[index].label;
-        if (excerpt.source === "comment block") {
-          expect(label, `${excerpt.name}: the body mode projects as pinned main`).toBe(theirs);
-        } else {
-          expect(
-            commentsShown(theirs),
-            `${excerpt.name}: pinned main projects the comment of the original cut`
-          ).toBeGreaterThan(0);
-          expect(
-            label,
-            `${excerpt.name}: the head projects what pinned main projects of the reference`
-          ).toBe(ours);
-          hidden += 1;
-        }
-        const found = await foundExcerpts(head.answers, excerpt, holder.read);
-        for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
-        for (const each of await foundExcerpts(pinned.answers, excerpt, holder.read)) {
-          expectExcerptTree(each.tree, excerpt, "pinned main", `${excerpt.name} on pinned main`);
-        }
-        carried.push({ label: excerpt.name, tree: found[0].tree });
-        evidence.add({
-          excerpt: excerpt.name,
-          head: label,
-          owed_log: owedExcerptLog(excerpt, found),
-          pinned: theirs,
-          reference: ours,
-        });
-      }
-    }
-    expect(
-      builds.taken.filter(({ path: taken }) => taken === "/api/v1/references").length,
-      "the reference answers took the comment out of each cut that hides it"
-    ).toBeGreaterThanOrEqual(hidden);
-    evidence.add({
-      input: {
-        plainLines: await expectDrawnUnderEmptyCut(head.page, "plainLines", head.answers, carried),
-      },
-      references: builds.taken,
-    });
-  } finally {
-    await closeBuilds(builds);
-  }
-  await evidence.attach();
+  await pickerBlockPinnedRow(browser, testInfo);
 });
 
 // SLOW(>=2s): the kept excerpts seeded, two callout mentions saved by real writes and each awaited
@@ -855,6 +811,7 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
         tree: found[0].tree,
       });
       evidence.add({
+        clause: excerpt.clause,
         excerpt: excerpt.name,
         head: drawn.map(({ text }) => text),
         owed_log: owedExcerptLog(excerpt, found),
@@ -929,6 +886,7 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
       for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
       pickedTrees.push({ label: excerpt.name, tree: found[0].tree });
       evidence.add({
+        clause: excerpt.clause,
         excerpt: excerpt.name,
         head: label,
         owed_log: owedExcerptLog(excerpt, found),

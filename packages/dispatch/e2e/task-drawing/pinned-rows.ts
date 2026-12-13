@@ -1,6 +1,7 @@
 /** The row bodies `task-comment-drawing.multiprocess.e2e.ts` runs on several mounts: an editor's
  *  drawing of each fixture on both builds, an ask's drawing on the head, on pinned main and on the
- *  reference, and a search hit's drawing on the same three contexts. */
+ *  reference, a search hit's drawing on the same three contexts, and the `[[` picker's block rows
+ *  on the same three. */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
@@ -23,10 +24,30 @@ import {
   ordinalAtom,
   type ReferenceTarget,
 } from "./builds";
-import { answerStartShown, expectAnswerStart } from "./excerpts";
+import { expectCutsHeld, seedReferencedExcerpts } from "./excerpt-seeds";
+import {
+  answerStartShown,
+  askParts,
+  commentParts,
+  documentParts,
+  expectAnswerStart,
+  expectDrawnUnderEmptyCut,
+  expectExcerptTree,
+  expectPickedBlock,
+  foundExcerpts,
+  owedExcerptLog,
+  pickerParts,
+} from "./excerpts";
 import { type DrawingFixture, originCase } from "./fixtures";
 import { openSearch, searchOption } from "./mounts";
-import { closeBuilds, expectPinnedShowsComment, openBuilds, pageAt } from "./pinned-builds";
+import {
+  closeBuilds,
+  EXCERPT_REFERENCE,
+  expectPinnedShowsComment,
+  openBuilds,
+  pageAt,
+  watchedPageAt,
+} from "./pinned-builds";
 import {
   answerTrees,
   type Carried,
@@ -42,6 +63,7 @@ import {
   ORIGIN_QUERY,
   PROJECT,
   paintInputs,
+  REFERENCED_WORDS,
   type SeededAsk,
   type SeededOrigin,
   searchHit,
@@ -52,6 +74,7 @@ import {
   type EditorState,
   expectBoxAndBlock,
   formOf,
+  markerAbsence,
   RowEvidence,
   shownText,
   watchAnswers,
@@ -362,6 +385,84 @@ export async function searchRow(
     }
     expect(builds.taken.length, "the reference answers each took one atom out").toBeGreaterThan(0);
     expectConsumed(await paintInputs(head.page), "paintInlineMarkdown", carried, snippets);
+  } finally {
+    await closeBuilds(builds);
+  }
+  await evidence.attach();
+}
+
+/** The `[[` picker's block rows of each holder, the citing document, the comment and the ask, on
+ *  the head, on pinned main and on the reference: each block row the head projects is what pinned
+ *  main projects of the reference cut, where pinned main projects the comment of the original,
+ *  and a comment's block, read in the body mode, projects as pinned main projects it. */
+export async function pickerBlockPinnedRow(browser: Browser, testInfo: TestInfo): Promise<void> {
+  const seeded = await seedReferencedExcerpts();
+  const evidence = new RowEvidence(testInfo, "task drawing/picker-block (pinned)");
+  const builds = await openBuilds(browser, [EXCERPT_REFERENCE], REFERENCED_WORDS);
+  try {
+    const path = `/issues/${seeded.host}/conversation`;
+    const head = await watchedPageAt(builds.head, "a", path);
+    const pinned = await watchedPageAt(builds.pinned, "b", path);
+    const reference = await watchedPageAt(builds.reference, "b", path);
+    const carried: Carried[] = [];
+    let hidden = 0;
+    for (const holder of [
+      documentParts(seeded.citing),
+      commentParts(seeded.comment),
+      askParts(seeded.askPart),
+    ]) {
+      await expectCutsHeld(seeded.citing, "the head");
+      const drawn = await pickerParts(head.page, holder, "the head");
+      await expectCutsHeld(seeded.citing, "pinned main");
+      const main = await pickerParts(pinned.page, holder, "pinned main");
+      await expectCutsHeld(seeded.citing, "the reference");
+      const referred = await pickerParts(reference.page, holder, "the reference");
+      for (const [index, picked] of drawn.entries()) {
+        const { excerpt, label } = picked;
+        const theirs = main[index].label;
+        const ours = referred[index].label;
+        let failures: string[] = [];
+        if (excerpt.source === "comment block") {
+          expect(label, `${excerpt.name}: the body mode projects as pinned main`).toBe(theirs);
+        } else {
+          failures = markerAbsence(theirs, excerpt.form);
+          expect(
+            failures.length,
+            `${excerpt.name}: pinned main's projection of the original cut fails the head's check`
+          ).toBeGreaterThan(0);
+          expect(
+            label,
+            `${excerpt.name}: the head projects what pinned main projects of the reference`
+          ).toBe(ours);
+          hidden += 1;
+        }
+        const found = await foundExcerpts(head.answers, excerpt, holder.read);
+        for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
+        for (const each of await foundExcerpts(pinned.answers, excerpt, holder.read)) {
+          expectExcerptTree(each.tree, excerpt, "pinned main", `${excerpt.name} on pinned main`);
+        }
+        carried.push({ label: excerpt.name, tree: found[0].tree });
+        evidence.add({
+          block: { id: expectPickedBlock(picked, found), owner: found[0].node.parent ?? null },
+          clause: excerpt.clause,
+          excerpt: excerpt.name,
+          head: label,
+          owed_log: owedExcerptLog(excerpt, found),
+          pinned: { failures, shown: theirs },
+          reference: ours,
+        });
+      }
+    }
+    expect(
+      builds.taken.filter(({ path: taken }) => taken === "/api/v1/references").length,
+      "the reference answers took the comment out of each cut that hides it"
+    ).toBeGreaterThanOrEqual(hidden);
+    evidence.add({
+      input: {
+        plainLines: await expectDrawnUnderEmptyCut(head.page, "plainLines", head.answers, carried),
+      },
+      references: builds.taken,
+    });
   } finally {
     await closeBuilds(builds);
   }

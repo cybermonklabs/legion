@@ -3,12 +3,21 @@
  *  drives its production mount, checks the response tree and the drawing functions' inputs, and
  *  attaches the reads in the row's evidence. */
 
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
+
 import { type Browser, expect, type TestInfo } from "../test";
-import { expectCutsHeld, seedKeptExcerpts, seedReferencedExcerpts } from "./excerpt-seeds";
+import { textOf } from "../witness/step-edits";
+import {
+  expectCutsHeld,
+  type ReferencedExcerpts,
+  seedKeptExcerpts,
+  seedReferencedExcerpts,
+} from "./excerpt-seeds";
 import {
   answerHead,
   answerPreview,
   answerTreeOf,
+  askParts,
   commentParts,
   documentParts,
   drawnExcerpts,
@@ -17,6 +26,7 @@ import {
   expectExcerptTree,
   expectMentionExcerpt,
   expectNoCommentWords,
+  expectPickedBlock,
   foundExcerpts,
   type GraphReadOf,
   openedExcerpt,
@@ -34,8 +44,44 @@ import {
   REFERENCED_WORDS,
   searchHit,
 } from "./rows";
+import { storedVersion } from "./seed";
 import { expectBoxAndBlock, markerAbsence, RowEvidence, shownText, watchAnswers } from "./surfaces";
 import { COMMENT, htmlOccurrences } from "./trees";
+
+/** Every node type `tree` holds, the tree's own first. */
+function nodeTypes(tree: DocumentJSON): string[] {
+  return [tree.type ?? "", ...(tree.content ?? []).flatMap(nodeTypes)];
+}
+
+/** The display read (`DisplayVersion`) of each of c-drawing's over-wide-table and weighed-limit
+ *  texts stored whole as a version. The read refuses the list, whose table has a row wider than
+ *  its header, or the whole parse, which the weighed element limit refuses, so its first block is
+ *  one paragraph of the list's literal text, the form's first line and comment included, and
+ *  nothing in the tree is a list. */
+async function literalDisplayReads(
+  literal: ReferencedExcerpts["literal"]
+): Promise<Record<string, unknown>[]> {
+  const reads: Record<string, unknown>[] = [];
+  for (const { form, id, name, version } of literal) {
+    const { tree } = await storedVersion(id, version);
+    const first = tree.content?.[0];
+    const shown = textOf(first);
+    const line = form.slice(0, form.indexOf("\n"));
+    expect(first?.type, `${name}: the display read's first block`).toBe("paragraph");
+    expect(shown.startsWith(line), `${name}: the list's literal text, from ${line}`).toBe(true);
+    expect(
+      nodeTypes(tree).filter((type) => type.endsWith("list") || type === "list_item"),
+      `${name}: no list is drawn`
+    ).toEqual([]);
+    reads.push({
+      clause: `c-drawing: ${name}'s whole text's display read shows the list as literal text`,
+      document: id,
+      first: { shown: shown.slice(0, 200), type: first?.type },
+      version,
+    });
+  }
+  return reads;
+}
 
 /** Reads the target's Referenced by list, opens each clamped excerpt, and checks the drawing
  *  against its response tree and the inputs consumed by the production drawing functions. */
@@ -64,6 +110,7 @@ export async function referencedByRow(browser: Browser, testInfo: TestInfo): Pro
           expectNoCommentWords(each.projected, what);
           if (each.presentation === "full") await expectBoxAndBlock(each.root, excerpt.form);
           evidence.add({
+            clause: excerpt.clause,
             excerpt: excerpt.name,
             mount: "the target document's Referenced by, ReferencedBy's Excerpt",
             presentation: each.presentation,
@@ -79,12 +126,14 @@ export async function referencedByRow(browser: Browser, testInfo: TestInfo): Pro
       carried.push({ label: excerpt.name, tree: found[0].tree });
       if (excerpt.clamped) clamped.push({ label: excerpt.name, tree: found[0].tree });
       evidence.add({
+        clause: excerpt.clause,
         excerpt: excerpt.name,
         input: { mode: "graph excerpt text_tree, empty cut", text: found[0].text },
         owed_log: owedExcerptLog(excerpt, found),
         tree: found[0].tree,
       });
     }
+    evidence.add({ display: await literalDisplayReads(seeded.literal) });
     evidence.add({
       input: {
         paintBlock: await expectDrawnUnderEmptyCut(page, "paintBlock", answers, carried),
@@ -102,7 +151,8 @@ export async function referencedByRow(browser: Browser, testInfo: TestInfo): Pro
   await evidence.attach();
 }
 
-/** Reads the `[[` picker's document and comment block rows and the trees each projected. */
+/** Reads the `[[` picker's document, comment and ask-part block rows and the trees each
+ *  projected. */
 export async function pickerBlockRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   const seeded = await seedReferencedExcerpts();
   const evidence = new RowEvidence(testInfo, "task drawing/picker-block");
@@ -112,15 +162,22 @@ export async function pickerBlockRow(browser: Browser, testInfo: TestInfo): Prom
     const answers = watchAnswers(page, (path) => path.startsWith("/api/v1/"));
     await page.goto(`/issues/${seeded.host}/conversation`);
     const carried: Carried[] = [];
-    for (const holder of [documentParts(seeded.citing), commentParts(seeded.comment)]) {
+    for (const holder of [
+      documentParts(seeded.citing),
+      commentParts(seeded.comment),
+      askParts(seeded.askPart),
+    ]) {
       await expectCutsHeld(seeded.citing, "the head");
-      for (const { excerpt, label, row } of await pickerParts(page, holder, "the head")) {
+      for (const picked of await pickerParts(page, holder, "the head")) {
+        const { excerpt, label, row } = picked;
         expect(markerAbsence(label, excerpt.form), `${excerpt.name}'s label`).toEqual([]);
         expect(markerAbsence(row, excerpt.form), `${excerpt.name}'s row`).toEqual([]);
         const found = await foundExcerpts(answers, excerpt, holder.read);
         for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
         carried.push({ label: excerpt.name, tree: found[0].tree });
         evidence.add({
+          block: { id: expectPickedBlock(picked, found), owner: found[0].node.parent ?? null },
+          clause: excerpt.clause,
           excerpt: excerpt.name,
           input: { mode: "graph excerpt text_tree (part_of), empty cut", text: found[0].text },
           mount: "[[ reference picker block row, RefRowLabel through PlainText",
@@ -169,6 +226,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
         // lines, with no box, on main as on the head: only a whole drawing holds the box and block.
         if (drawn.presentation === "full") await expectBoxAndBlock(drawn.root, excerpt.form);
         evidence.add({
+          clause: excerpt.clause,
           excerpt: excerpt.name,
           mount: "the target document's Referenced by, ReferencedBy's Excerpt",
           presentation: drawn.presentation,
@@ -182,6 +240,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
         tree: found[0].tree,
       });
       evidence.add({
+        clause: excerpt.clause,
         excerpt: excerpt.name,
         owed_log: owedExcerptLog(excerpt, found),
         tree: found[0].tree,
@@ -249,6 +308,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
       );
       pickedTrees.push({ label: excerpt.name, tree: found[0].tree });
       evidence.add({
+        clause: excerpt.clause,
         excerpt: excerpt.name,
         mount: "[[ reference picker block row, RefRowLabel through PlainText",
         owed_log: owedExcerptLog(excerpt, found),
