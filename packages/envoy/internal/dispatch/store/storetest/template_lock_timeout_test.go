@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -326,15 +325,8 @@ func (*indexBoundsReader) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQue
 func traceIndexBounds(t testing.TB, database *store.Store) (*store.Store, *indexBoundsReader) {
 	t.Helper()
 	reader := &indexBoundsReader{}
-	config := database.Pool.Config()
-	config.ConnConfig.Tracer = reader
-	pool, err := pgxpool.NewWithConfig(testwait.Context(t), config)
-	if err != nil {
-		t.Fatalf("open the pool that reads index build settings: %v", err)
-	}
 	traced := *database
-	traced.Pool = store.NewPool(pool)
-	testcleanup.Add(t, traced.Pool.Close)
+	traced.Pool = Traced(t, database.Pool, reader, nil)
 	return &traced, reader
 }
 

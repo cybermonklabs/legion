@@ -51,9 +51,10 @@ type Store struct {
 	// index build and drop lock waits. RetryBudget bounds time spent in timed-out attempts and
 	// pauses. Deadline bounds holder diagnosis and the restore of build or drop session settings.
 	// Clock drives the runner's timers, watch, diagnosis and build settings restore, the
-	// advisory-key polling, the search index watch's pool wait and the fill timers. closeAndDrop
-	// instead uses the wall clock. A store returned by Open uses pgmigrate's zero Locking:
-	// LockTimeout, IndexBuildLockTimeout, retries within LockTimeoutRetryBudget and the real clock.
+	// advisory-key polling and its unlock in freeKeyThenClose, the search index watch's pool wait
+	// and the fill timers. closeAndDrop instead uses the wall clock. A store returned by Open uses
+	// pgmigrate's zero Locking: LockTimeout, IndexBuildLockTimeout, retries within
+	// LockTimeoutRetryBudget and the real clock.
 	// Only a test changes the bounds or runs the
 	// timers on a clocktest.Fake that it moves past the timer it waits out, so how long the machine
 	// takes decides nothing. MigrateOn and BuildSearchIndexesOn set the bounds and Clock on a copy

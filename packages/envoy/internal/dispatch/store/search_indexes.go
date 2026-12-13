@@ -210,9 +210,9 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
 }
 
 // BuildSearchIndexesOn runs BuildSearchIndexes on c and onBounds' copy of the store, without
-// changing s. lockTimeout bounds the builds' lock waits and their lock watch's pool wait;
-// statementTimeout is the bound shared with MigrateOn. The concurrent build path still disables
-// statement_timeout and transaction_timeout for the build itself (pgmigrate's indexBuildSettings).
+// changing s. lockTimeout bounds the builds' lock waits and their lock watch's pool wait.
+// statementTimeout is checked as a valid bound but does not bound the concurrent build:
+// that path sets statement_timeout and transaction_timeout to 0 (pgmigrate's indexBuildSettings).
 // Only storetest's template build calls it, under the same clock and bounds as its migrations.
 // Deployments call BuildSearchIndexes with the real clock and pgmigrate.IndexBuildLockTimeout.
 func (s *Store) BuildSearchIndexesOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) ([]string, error) {
