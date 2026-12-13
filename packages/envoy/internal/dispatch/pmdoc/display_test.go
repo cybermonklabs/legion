@@ -214,6 +214,41 @@ func TestReadForDisplayShowsATextTheEngineRefusesAsItsLiteralText(t *testing.T) 
 	}
 }
 
+func TestReadForDisplaySettlesShortAndLongTableRowsInEveryMode(t *testing.T) {
+	t.Parallel()
+	markdown := "| h1 | h2 | h3 |\n| --- | --- | --- |\n| x |\n| a | b | c | | |\n\n| p | q |\n| --- | --- |\n| 1 | 2 |\n"
+	cell := func(kind, text string) string {
+		content := `{"type":"paragraph"}`
+		if text != "" {
+			content = `{"type":"paragraph","content":[{"type":"text","text":"` + text + `"}]}`
+		}
+		return `{"type":"` + kind + `","attrs":{"alignment":null},"content":[` + content + `]}`
+	}
+	row := func(kind string, cells ...string) string {
+		return `{"type":"` + kind + `","content":[` + strings.Join(cells, ",") + `]}`
+	}
+	want := json.RawMessage(`{"type":"doc","content":[` +
+		`{"type":"table","content":[` +
+		row("table_header_row", cell("table_header", "h1"), cell("table_header", "h2"), cell("table_header", "h3")) + `,` +
+		row("table_row", cell("table_cell", "x"), cell("table_cell", ""), cell("table_cell", "")) + `,` +
+		row("table_row", cell("table_cell", "a"), cell("table_cell", "b"), cell("table_cell", "c")) +
+		`]},` +
+		`{"type":"table","content":[` +
+		row("table_header_row", cell("table_header", "p"), cell("table_header", "q")) + `,` +
+		row("table_row", cell("table_cell", "1"), cell("table_cell", "2")) +
+		`]}]}`)
+	for _, mode := range []struct {
+		name string
+		mode DisplayMode
+	}{{"latest", DisplayLatest}, {"version", DisplayVersion}, {"body", DisplayBody}} {
+		t.Run(mode.name, func(t *testing.T) {
+			if got := displayReading(t, markdown, mode.mode); !sameDisplayJSON(t, got, want) {
+				t.Errorf("the display read is %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 // An unknown record-mark kind is raw HTML, not a node the parser has no mark for. Reading it
 // must not make the display fall back to literal text or change the document's root blocks.
 func TestDisplayJSONKeepsUnknownRecordMarkSpansAsHTML(t *testing.T) {

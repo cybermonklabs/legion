@@ -55,6 +55,9 @@ type readOptions struct {
 	at origin
 	// syntax asks the engine for the syntax tree with its places.
 	syntax bool
+	// settleTables gives display reads the service's table shape; other drawn reads need the
+	// browser's unpadded rows.
+	settleTables bool
 	// measure asks the engine what the markdown's elements weigh (engineReading.elements),
 	// against no limit, where budget counts none.
 	measure bool
@@ -271,10 +274,10 @@ func readEngineSource(markdown string, options readOptions, placeholder byte) (e
 	if options.within != "" {
 		dropFilledFirstParagraph(doc, result.Blocks)
 	}
-	// The service pads short rows in what it stores; a read of what the browser draws keeps the
-	// rows as the engine read them.
+	// The service pads short rows in what it stores and displays; other reads of what the browser
+	// draws keep the rows as the engine read them.
 	var padded []paddedRow
-	if policy.TypedBlocks == mdengine.TypedBlocksStrict {
+	if policy.TypedBlocks == mdengine.TypedBlocksStrict || options.settleTables {
 		padded = settleTables(doc, result.Blocks)
 	}
 	elements := result.Elements
