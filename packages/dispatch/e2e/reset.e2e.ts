@@ -41,8 +41,9 @@ import { expect, test } from "./test";
 // in ROW EXCLUSIVE): the reset has to finish, empty the partition, and leave the build to finish
 // with a valid index. Its control runs ACCESS EXCLUSIVE on meaning_vectors from a DO block beside
 // another such build, and one of the two has to fail with "deadlock detected". The index
-// expression sleeps for each row, so each build's two passes over the partition take seconds, and
-// the lock comes while the build holds the partition, before it waits for older snapshots.
+// expression sleeps for each row, so each build's first pass over the partition takes seconds (its
+// validating pass forms the expression only for a row the first pass did not index), and the lock
+// comes while the build holds the partition, before it waits for older snapshots.
 //
 // The holder of the advisory lock is a psql under another name, as a server process or a person's
 // session is: the reset may not end it, and it holds no table the reset locks, so it is what keeps
@@ -111,7 +112,7 @@ const probeStatements = [
   "create function reset_row_slow(text) returns text language plpgsql immutable as $$ begin perform pg_sleep(0.05); return $1; end $$",
 ];
 
-/** The 40 vectors that make each pass of a build over the partition take 2 s. */
+/** The 40 vectors that make a build's first pass over the partition take 2 s. */
 const probeRows = `insert into ${probe} (project_key, kind, id, owner_id, model, embedding)
   select 'reset-row', 'issue', 'RROW-' || g, 'RROW-' || g, 'reset-row', array_fill(0::real, array[1536])::halfvec(1536)
     from generate_series(1, 40) g`;

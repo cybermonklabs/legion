@@ -179,9 +179,7 @@ func (l Locking) ExecNonTransactionalOutlivingCancel(ctx context.Context, conn *
 // these parts, CREATE INDEX CONCURRENTLY IF NOT EXISTS Index ON Schema.Table Definition, so it
 // knows the index and the table without reading the text with libpg_query. The parser's first call
 // in a process compiles its WebAssembly module, and the process then holds that module, about
-// 60 MiB of heap, for the rest of its life: a serving Dispatch held it after its first meaning
-// vector index build, which put 80 MiB on its idle and the dispatch-memory job's uploads over their
-// bound (INFRA-8556).
+// 60 MiB of heap, for the rest of its life.
 type IndexBuild struct {
 	// Name names the build in its errors and log lines, as a migration's file name does.
 	Name string
