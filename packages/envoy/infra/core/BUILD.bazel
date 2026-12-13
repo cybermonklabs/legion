@@ -55,11 +55,14 @@ go_test(
         "retired_hold_bucket_test.go",
         "seedinputs_test.go",
         "task_bucket_grants_test.go",
+        "topology_permissions_live_test.go",
+        "webhook_listener_permissions_live_test.go",
     ],
     data = glob(["testdata/**"]) + [
         ":core",  # keep
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
         "//packages/envoy/internal/testnats:all_files",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":core"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -71,6 +74,8 @@ go_test(
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
@@ -79,15 +84,19 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
         "//packages/envoy/legiontasks",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
+        "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",

@@ -176,13 +176,24 @@ func TestListenerHostPermissions(t *testing.T) {
 	}, core.ListenerHostPermissions("example-host-a"))
 }
 
-// The webhook listener's set is the listener-host set with GitHub's lane taken off its deny: the
-// listener that receives GitHub's webhook publishes every GitHub event, and still no Dispatch event.
+// The webhook listener's set takes GitHub's lane off the listener-host set's deny, then adds the
+// CI evidence reader's calls and reply prefix. No shared host user receives that private prefix,
+// though every listener-based set keeps _INBOX.> for its other connections.
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish:   core.Rules{Allow: listenerPublish, Deny: []string{"notifications.dispatch.>"}},
-		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>")},
+		Publish: core.Rules{Allow: slices.Concat(listenerPublish, []string{
+			"$JS.API.STREAM.INFO.KV_envoy_ci_evidence",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_ci_evidence",
+			"$KV.envoy_ci_evidence.>",
+			"$JS.API.DIRECT.GET.KV_envoy_ci_evidence.>",
+			"$JS.API.CONSUMER.CREATE.KV_envoy_ci_evidence.>",
+			"$JS.API.CONSUMER.DELETE.KV_envoy_ci_evidence.*",
+			"$JS.FC.KV_envoy_ci_evidence.>",
+		}), Deny: []string{"notifications.dispatch.>"}},
+		Subscribe: core.Rules{Allow: slices.Concat(listenerSubscribe, []string{
+			"notifications.>", "_INBOX_envoy._listener_ci_evidence.>",
+		})},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
 }
 
@@ -394,12 +405,16 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.FC.KV_envoy_webhook_redelivery.>",
 		"agentstream.*.control",
 		"dispatch.rooms.>",
+		"$JS.API.STREAM.INFO.KV_envoy_ci_evidence",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_ci_evidence",
+		"$KV.envoy_ci_evidence.>",
 	)
 	want := core.Permissions{
 		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.resume.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
 			"agentstream.*.frames",
 			"dispatch.rooms.>",
+			"_INBOX_envoy._dispatch_ci_evidence.>",
 		)},
 	}
 	got := core.DispatchPermissions("example-host-a")

@@ -45,20 +45,22 @@ const (
 
 // WebhookListener is the grant of the listener that receives GitHub's webhook (its ENVOY_WEBHOOKS
 // names github), as machine machineID: Listener with GitHub's lane (githubLane) taken off its
-// publish deny. That listener's webhook route and CI summary loop publish every GitHub event, and
-// no other listener may. The set still denies Dispatch's lane. The auth service answers a service
-// of the kind webhook-listener with it (internal/cipher/natscallout).
+// publish deny, then the CI evidence reader's calls and reply prefix (webhookCIEvidence). That
+// listener's webhook route and CI summary loop publish every GitHub event, and no other listener
+// may. The set still denies Dispatch's lane. The auth service answers a service of the kind
+// webhook-listener with it (internal/cipher/natscallout).
 func WebhookListener(machineID string) Permissions {
-	return publishing(Listener(machineID), githubLane)
+	return webhookCIEvidence.grantedTo(publishing(Listener(machineID), githubLane))
 }
 
 // WebhookListenerHost is the grant of the user of the listener that receives GitHub's webhook, as
 // machine machineID, when that user is the listener's own static user, one no session shares:
-// ListenerHost with GitHub's lane taken off its publish deny. The set still denies Dispatch's lane.
+// ListenerHost with GitHub's lane taken off its publish deny, then the CI evidence reader's calls
+// and reply prefix (webhookCIEvidence). The set still denies Dispatch's lane.
 // A gcp:NatsHub user with listenerMachineId and githubWebhook holds it
 // (packages/envoy/infra/core, WebhookListenerHostPermissions).
 func WebhookListenerHost(machineID string) Permissions {
-	return publishing(ListenerHost(machineID), githubLane)
+	return webhookCIEvidence.grantedTo(publishing(ListenerHost(machineID), githubLane))
 }
 
 // publishing is grant with lane taken off its publish deny: the grant of lane's one publisher.
