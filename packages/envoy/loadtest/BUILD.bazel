@@ -24,6 +24,7 @@ go_library(
         "editors.go",
         "enginelimits.go",
         "enginelimits_routes.go",
+        "enginelimits_writes.go",
         "events.go",
         "guard.go",
         "live.go",

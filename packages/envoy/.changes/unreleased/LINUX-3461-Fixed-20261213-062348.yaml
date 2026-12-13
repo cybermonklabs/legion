@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The load-test sampler reads Dispatch's `/metrics` on its HTTP listener and keeps the
+  `envoy_dispatch_*` families in `samples.json`. The separate metrics port, `-metrics` flag and
+  test-stack Service are removed. The Pools and admission table is removed because the tested
+  builds expose none of its series; missing measurements are not reported as zeroes.
+time: 2026-12-13T06:23:48Z
+custom:
+  Issue: LINUX-3461

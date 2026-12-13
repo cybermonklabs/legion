@@ -9,6 +9,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // elRouteComments is how many comments the route drive writes on its issue before it reads: a busy
@@ -19,43 +24,105 @@ const elRouteComments = 20
 // answer poll reads.
 const elRouteSession = "ses-engine-limits"
 
-// elRouteCost is one route driven as a batch on one seeded issue: after one first request, n
-// requests sent one after another, with Dispatch's CPU from quiet before the first of them to
-// quiet after the last, divided by n, so work a request leaves behind its answer is counted too.
+const elRouteVerification = ":::check{#engine-limits surface=\"cli\" run=\"loadgen engine-limits\" negative_control=\"Stop Dispatch before the request.\"}\n" +
+	"The server reads the generated document.\n:::\n"
+
+const elRouteCommit = "0123456789abcdef0123456789abcdef01234567"
+
+// liveOpen opens the page's live socket as person, subscribes to the event feed and waits for the
+// feed to start, as a dashboard tab does on load.
+func (r *elRun) liveOpen(ctx context.Context, person string) elAnswer {
+	target, err := liveSocketURL(r.base)
+	if err != nil {
+		return elAnswer{err: err}
+	}
+	started := time.Now()
+	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+	conn, resp, err := dialer.DialContext(ctx, target, http.Header{"X-Dispatch-User": {person}})
+	if err != nil {
+		answer := elAnswer{err: err, elapsed: time.Since(started)}
+		if resp != nil {
+			answer.status = resp.StatusCode
+			_ = resp.Body.Close()
+		}
+		return answer
+	}
+	defer conn.Close()
+	opened := elAnswer{status: http.StatusSwitchingProtocols}
+	if err := conn.WriteJSON(liveSubscribe(0)); err != nil {
+		opened.code, opened.err, opened.elapsed = "SUBSCRIBE_FAILED", err, time.Since(started)
+		return opened
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			opened.code, opened.err, opened.elapsed = "NO_EVENTS_START", err, time.Since(started)
+			return opened
+		}
+		var message liveMessage
+		if json.Unmarshal(data, &message) == nil && message.Sub == liveSub && message.Type == "events_start" {
+			opened.elapsed = time.Since(started)
+			return opened
+		}
+	}
+}
+
+// elRouteCost is one route driven on one seeded issue: one first request, then repeats batches of
+// n requests sent one after another, each batch with Dispatch's CPU from quiet before its first
+// request to quiet after its last, divided by n, so work a request leaves behind its answer is
+// counted too. A periodic background pass (the block index's, every 30 s) that lands in a batch
+// adds its CPU and its engine calls to that batch alone, so the route's own figure is the least
+// batch's; Batches keeps each batch's figures and the median stands beside the least.
 type elRouteCost struct {
-	Route      string         `json:"route"`
-	Variant    string         `json:"variant,omitempty"`
-	Doc        string         `json:"doc"`
-	Bytes      int            `json:"bytes"`
+	Route   string `json:"route"`
+	Variant string `json:"variant,omitempty"`
+	Doc     string `json:"doc"`
+	Bytes   int    `json:"bytes"`
+	// N is the requests of each batch; Statuses and the elapsed percentiles cover every batch.
 	N          int            `json:"n"`
+	Repeats    int            `json:"repeats"`
 	Statuses   map[string]int `json:"statuses"`
 	ElapsedP50 float64        `json:"elapsed_ms_p50"`
 	ElapsedP95 float64        `json:"elapsed_ms_p95"`
-	// CPUPerRequestMs is null where Dispatch was not quiet within elQuietMax after the batch.
-	CPUPerRequestMs *float64 `json:"cpu_ms_per_request"`
-	// FirstEngineCalls and EngineCallsPerRequest are the rise of Dispatch's engine call count
-	// (envoy_dispatch_markdown_engine_calls) across the first request and across the batch divided
-	// by n, each read once Dispatch was quiet; null where /metrics holds no sample of it, as a build
-	// with no engine (B) writes none.
-	FirstEngineCalls      *float64   `json:"first_engine_calls"`
-	EngineCallsPerRequest *float64   `json:"engine_calls_per_request"`
-	EngineCalls           []*float64 `json:"engine_calls"`
-	First                 elRecord   `json:"first"`
+	// CPUPerRequestMs and CPUPerRequestMedianMs are the least and the median of the batches' CPU
+	// per request, over the batches that reached quiet within elQuietMax; null where none did.
+	CPUPerRequestMs       *float64 `json:"cpu_ms_per_request"`
+	CPUPerRequestMedianMs *float64 `json:"cpu_ms_per_request_median"`
+	// FirstEngineCalls is the rise of Dispatch's engine call count
+	// (envoy_dispatch_markdown_engine_calls) across the first request, EngineCallsPerRequest the
+	// least batch's rise divided by n, a route's own calls being in every batch, and EngineCalls
+	// each request's rise, every batch in order; null where /metrics holds no sample of it, as a
+	// build with no engine (B) writes none.
+	FirstEngineCalls      *float64       `json:"first_engine_calls"`
+	EngineCallsPerRequest *float64       `json:"engine_calls_per_request"`
+	EngineCalls           []*float64     `json:"engine_calls"`
+	Batches               []elRouteBatch `json:"batches"`
+	First                 elRecord       `json:"first"`
 }
 
-// elRoute is one request the route drive sends: send makes the i-th request of its batch, 0 for the
-// first request, which is measured alone.
+// elRouteBatch is one batch of a route's n requests: its CPU per request to quiet and its engine
+// calls per request, each null where it was not read.
+type elRouteBatch struct {
+	CPUPerRequestMs       *float64 `json:"cpu_ms_per_request"`
+	EngineCallsPerRequest *float64 `json:"engine_calls_per_request"`
+}
+
+// elRoute is one request the route drive sends: send makes the i-th request, 0 for the first
+// request, which is measured alone, and the batches' requests numbered on from 1 across every
+// batch, so a write that needs a fresh fixture per request gets one in each batch.
 type elRoute struct {
 	route, variant string
 	send           func(ctx context.Context, i int) elAnswer
 }
 
-// routes seeds one issue for each of sizes, its spec a generated document of that size, and times a
-// batch of n requests of each route the production busiest hour sends most, and of the writes
-// beside them.
-func (r *elRun) routes(ctx context.Context, sizes []int, n int) error {
+// routes seeds one issue for each of sizes, its spec a generated document of that size, and times
+// repeats batches of n requests of each read the engine-call census found, the Markdown round trip
+// and a new comment, then repeats batches of writeN of each other write of production's busiest
+// hour.
+func (r *elRun) routes(ctx context.Context, sizes []int, n, writeN, repeats int) error {
 	for _, size := range sizes {
-		if err := r.routeDocument(ctx, size, n); err != nil {
+		if err := r.routeDocument(ctx, size, n, writeN, repeats); err != nil {
 			return err
 		}
 	}
@@ -67,7 +134,23 @@ func elCommentBody(key string, i int) string {
 		"**Bold** and _emphasis_ beside %s.\n\n```\nfenced %d\n```\n", i, i, i, key, key, i)
 }
 
-func (r *elRun) routeDocument(ctx context.Context, size, n int) error {
+func (r *elRun) routeUpload(ctx context.Context, owner, name, content string) (string, string, error) {
+	answer := r.request(ctx, http.MethodPost, owner+"/artifacts", "", map[string]any{
+		"name": name, "content": content, "actor": sessionActor(elRouteSession),
+	}, nil)
+	var uploaded struct {
+		Artifact struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"artifact"`
+	}
+	if answer.status/100 != 2 || json.Unmarshal(answer.body, &uploaded) != nil || uploaded.Artifact.ID == "" || uploaded.Artifact.Slug == "" {
+		return "", "", fmt.Errorf("upload %s to %s: %s", name, owner, answer)
+	}
+	return uploaded.Artifact.ID, uploaded.Artifact.Slug, nil
+}
+
+func (r *elRun) routeDocument(ctx context.Context, size, n, writeN, repeats int) error {
 	text, err := elGenerate(size)
 	if err != nil {
 		return err
@@ -124,6 +207,88 @@ func (r *elRun) routeDocument(ctx context.Context, size, n int) error {
 		return fmt.Errorf("answer the ask of %s: %s", name, answered)
 	}
 
+	issuePath := "/api/v1/issues/" + made.Key
+	// The results and coverage reads parse the issue's verification document, and a result of its
+	// check gives the results read a row to answer.
+	if _, _, err := r.routeUpload(ctx, issuePath, "verification.md", elRouteVerification); err != nil {
+		return err
+	}
+	result := r.request(ctx, http.MethodPost, issuePath+"/results", "", map[string]any{
+		"check": "engine-limits", "verdict": "pass", "commit": elRouteCommit,
+		"negative_control": "Stopped Dispatch before the request, and the drive failed.", "actor": sessionActor(elRouteSession),
+	}, nil)
+	if result.status/100 != 2 {
+		return fmt.Errorf("seed the result of %s: %s", name, result)
+	}
+	guideID, guideSlug, err := r.routeUpload(ctx, "/api/v1/projects/"+r.project, "engine-limits-"+name+".md", text)
+	if err != nil {
+		return err
+	}
+	priority := r.request(ctx, http.MethodPost, "/api/v1/priorities", "person-0", map[string]any{
+		"id": "engine-limits-" + name, "title": "Engine limits " + name, "description": text,
+	}, nil)
+	if priority.status/100 != 2 {
+		return fmt.Errorf("seed the priority of %s: %s", name, priority)
+	}
+	// A handoff body is one JSON object of at most contracts.DispatchHandoffBodyMax bytes, so the
+	// generated text rides in it as a string, cut to leave room for its escapes.
+	handoffNote, err := elGenerate(min(size, contracts.DispatchHandoffBodyMax*9/10))
+	if err != nil {
+		return err
+	}
+	handoffBody, err := json.Marshal(map[string]string{"note": handoffNote})
+	if err != nil {
+		return err
+	}
+	if len(handoffBody) > contracts.DispatchHandoffBodyMax {
+		return fmt.Errorf("the handoff of %s is %d bytes, over the %d-byte limit", name, len(handoffBody), contracts.DispatchHandoffBodyMax)
+	}
+	handoff := r.request(ctx, http.MethodPost, issuePath+"/handoffs/implement", "", map[string]any{
+		"body": string(handoffBody), "actor": sessionActor(elRouteSession),
+	}, nil)
+	var handed struct {
+		ID string `json:"id"`
+	}
+	if handoff.status/100 != 2 || json.Unmarshal(handoff.body, &handed) != nil || handed.ID == "" {
+		return fmt.Errorf("seed the handoff of %s: %s", name, handoff)
+	}
+	edited := r.request(ctx, http.MethodPost, "/api/v1/artifacts/"+doc.ID+"/edits", "", map[string]any{
+		"ops":   []map[string]any{{"op": "replace", "find": revisionToken(0), "with": revisionToken(1)}},
+		"actor": sessionActor(elRouteSession),
+	}, nil)
+	if edited.status/100 != 2 {
+		return fmt.Errorf("seed the second rendering of %s: %s", name, edited)
+	}
+	snapshot := r.request(ctx, http.MethodPost, "/api/v1/artifacts/"+doc.ID+"/versions", "", map[string]any{
+		"summary": "engine-limits route version", "actor": sessionActor(elRouteSession),
+	}, nil)
+	var version struct {
+		Number int `json:"number"`
+	}
+	if snapshot.status/100 != 2 || json.Unmarshal(snapshot.body, &version) != nil || version.Number < 2 {
+		return fmt.Errorf("seed the second version of %s: %s", name, snapshot)
+	}
+	spec := r.request(ctx, http.MethodGet, "/api/v1/artifacts/"+doc.ID, "", nil, nil)
+	var artifact struct {
+		Slug string `json:"slug"`
+	}
+	if spec.status != http.StatusOK || json.Unmarshal(spec.body, &artifact) != nil || artifact.Slug == "" {
+		return fmt.Errorf("read the slug of %s: %s", name, spec)
+	}
+	issueMessage := r.request(ctx, http.MethodPost, issuePath+"/messages", "person-0", map[string]any{"body": elCommentBody(made.Key, 0)}, nil)
+	directMessage := r.request(ctx, http.MethodPost, "/api/v1/agents/"+elRouteSession+"/messages", "person-0", map[string]any{
+		"body": elCommentBody(made.Key, 0), "delivery": "aside",
+	}, nil)
+	var issueSent, directSent struct {
+		ID string `json:"id"`
+	}
+	if issueMessage.status/100 != 2 || json.Unmarshal(issueMessage.body, &issueSent) != nil || issueSent.ID == "" {
+		return fmt.Errorf("seed the issue message of %s: %s", name, issueMessage)
+	}
+	if directMessage.status/100 != 2 || json.Unmarshal(directMessage.body, &directSent) != nil || directSent.ID == "" {
+		return fmt.Errorf("seed the agent message of %s: %s", name, directMessage)
+	}
+
 	trees := map[string]string{"Dispatch-Trees": "1"}
 	get := func(path, person string, headers map[string]string) func(context.Context, int) elAnswer {
 		return func(ctx context.Context, _ int) elAnswer {
@@ -133,7 +298,6 @@ func (r *elRun) routeDocument(ctx context.Context, size, n int) error {
 	questions := func(kind, id string) string {
 		return "/api/v1/references/questions?kind=" + kind + "&id=" + id
 	}
-	issuePath := "/api/v1/issues/" + made.Key
 	specRef := url.QueryEscape("dispatch://" + made.Key + "/spec")
 	routes := []elRoute{
 		{"GET /api/v1/references/questions", "kind=artifact", get(questions("artifact", doc.ID), "person-0", trees)},
@@ -148,6 +312,33 @@ func (r *elRun) routeDocument(ctx context.Context, size, n int) error {
 		{"GET /api/v1/issues/{key}/events", "Dispatch-Trees", get(issuePath+"/events", "person-0", trees)},
 		{"GET /api/v1/whoami", "", get("/api/v1/whoami", "", nil)},
 		{"GET /api/v1/artifacts/{id}/text", "", get("/api/v1/artifacts/"+doc.ID+"/text", "", nil)},
+		{"GET /api/v1/issues/{key}/coverage", "", get(issuePath+"/coverage", "", nil)},
+		{"GET /api/v1/artifacts/{id}/versions/{number}", "Dispatch-Trees", get("/api/v1/artifacts/"+doc.ID+"/versions/1", "person-0", trees)},
+		{"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}", "Dispatch-Trees", get(issuePath+"/artifacts/"+artifact.Slug+"/versions/"+strconv.Itoa(version.Number), "person-0", trees)},
+		{"GET /api/v1/priorities", "Dispatch-Trees", get("/api/v1/priorities", "person-0", trees)},
+		{"GET /api/v1/search", "q=engine", get("/api/v1/search?q=engine", "person-0", trees)},
+		{"GET /api/v1/artifacts/{id}/blocks", "", get("/api/v1/artifacts/"+doc.ID+"/blocks", "", nil)},
+		{"GET /api/v1/issues/{key}/results", "", get(issuePath+"/results", "", nil)},
+		{"GET /api/v1/handoffs/{id}", "Dispatch-Trees", get("/api/v1/handoffs/"+handed.ID, "person-0", trees)},
+		{"GET /api/v1/search/results", "q=engine", get("/api/v1/search/results?q=engine", "person-0", trees)},
+		{"GET /api/v1/projects/{key}/artifacts/{slug}/blocks", "", get("/api/v1/projects/"+r.project+"/artifacts/"+guideSlug+"/blocks", "", nil)},
+		{"GET /api/v1/schema/blocks", "", get("/api/v1/schema/blocks", "", nil)},
+		{"GET /api/v1/artifacts/{id}/changes", "from=1,to=latest", get("/api/v1/artifacts/"+doc.ID+"/changes?from=1&to="+strconv.Itoa(version.Number), "", nil)},
+		{"GET /api/v1/me/replies", "Dispatch-Trees", get("/api/v1/me/replies", "person-0", trees)},
+		{"GET /api/v1/inbox", "Dispatch-Trees", get("/api/v1/inbox", "person-0", trees)},
+		{"GET /api/v1/issues/{key}/asks", "Dispatch-Trees", get(issuePath+"/asks", "person-0", trees)},
+		{"GET /api/v1/issues/{key}/messages", "Dispatch-Trees", get(issuePath+"/messages", "person-0", trees)},
+		{"GET /api/v1/issues/{key}/artifacts/{slug}/text", "", get(issuePath+"/artifacts/"+artifact.Slug+"/text", "", nil)},
+		{"GET /api/v1/issues/{key}/decisions", "Dispatch-Trees", get(issuePath+"/decisions", "person-0", trees)},
+		{"GET /api/v1/issues/{key}/handoffs/{phase}/latest", "Dispatch-Trees", get(issuePath+"/handoffs/implement/latest", "person-0", trees)},
+		{"GET /api/v1/issues/{key}/messages/{id}", "Dispatch-Trees", get(issuePath+"/messages/"+issueSent.ID, "person-0", trees)},
+		{"GET /api/v1/messages/{id}", "Dispatch-Trees", get("/api/v1/messages/"+directSent.ID, "person-0", trees)},
+		{"GET /api/v1/agents/{session_id}/messages", "Dispatch-Trees", get("/api/v1/agents/"+elRouteSession+"/messages", "person-0", trees)},
+		{"GET /api/v1/projects/{key}/artifacts/{slug}/text", "", get("/api/v1/projects/"+r.project+"/artifacts/"+guideSlug+"/text", "", nil)},
+		{"GET /auth/whoami", "", get("/auth/whoami", "person-0", nil)},
+		{"GET unmatched", "a path no route serves", get("/api/v1/engine-limits/unmatched", "person-0", nil)},
+		{"GET /api/v1/settings/repo-projects", "a route this build does not serve", get("/api/v1/settings/repo-projects", "person-0", nil)},
+		{"GET /ws/live", "events subscription start", func(ctx context.Context, _ int) elAnswer { return r.liveOpen(ctx, "person-0") }},
 		{"POST /api/v1/markdown/round-trip", "a comment body", func(ctx context.Context, i int) elAnswer {
 			return r.request(ctx, http.MethodPost, "/api/v1/markdown/round-trip", "", map[string]any{"markdown": elCommentBody(made.Key, i)}, nil)
 		}},
@@ -157,22 +348,22 @@ func (r *elRun) routeDocument(ctx context.Context, size, n int) error {
 		}},
 	}
 	for _, route := range routes {
-		r.routeCost(ctx, doc, route, n)
+		r.routeCost(ctx, doc, route, n, repeats)
 	}
 	// A browser polls the question map with the tag of its last answer, which a map nobody wrote
 	// since answers 304 with no body.
 	tagged := r.request(ctx, http.MethodGet, questions("artifact", doc.ID), "person-0", nil, trees)
 	if tagged.etag != "" {
 		match := map[string]string{"Dispatch-Trees": "1", "If-None-Match": tagged.etag}
-		r.routeCost(ctx, doc, elRoute{"GET /api/v1/references/questions", "kind=artifact, If-None-Match", get(questions("artifact", doc.ID), "person-0", match)}, n)
+		r.routeCost(ctx, doc, elRoute{"GET /api/v1/references/questions", "kind=artifact, If-None-Match", get(questions("artifact", doc.ID), "person-0", match)}, n, repeats)
 	} else {
 		r.lg.Printf("%s: the question map answered %d with no ETag, so its 304 is not driven", name, tagged.status)
 	}
-	return nil
+	return r.routeWrites(ctx, doc, text, commentID, directSent.ID, guideID, writeN, repeats)
 }
 
-// routeCost measures route's first request alone, then its batch of n.
-func (r *elRun) routeCost(ctx context.Context, doc elDocument, route elRoute, n int) {
+// routeCost measures route's first request alone, then its repeats batches of n.
+func (r *elRun) routeCost(ctx context.Context, doc elDocument, route elRoute, n, repeats int) {
 	label := route.route
 	if route.variant != "" {
 		label += " (" + route.variant + ")"
@@ -180,53 +371,86 @@ func (r *elRun) routeCost(ctx context.Context, doc elDocument, route elRoute, n 
 	r.quiet()
 	firstCalls, okFirst := r.engineCalls(ctx)
 	first := r.measure(ctx, label+", first", doc, 0, func(ctx context.Context) elAnswer { return route.send(ctx, 0) })
-	before, okBefore := r.ticks()
-	beforeCalls, okBeforeCalls := r.engineCalls(ctx)
-	cost := elRouteCost{Route: route.route, Variant: route.variant, Doc: doc.Name, Bytes: doc.Bytes, N: n,
+	cost := elRouteCost{Route: route.route, Variant: route.variant, Doc: doc.Name, Bytes: doc.Bytes, N: n, Repeats: repeats,
 		Statuses: map[string]int{}, First: first}
-	if okFirst && okBeforeCalls {
-		calls := beforeCalls - firstCalls
-		cost.FirstEngineCalls = &calls
-	}
-	elapsed := make([]float64, 0, n)
-	previousCalls, previousOK := beforeCalls, okBeforeCalls
-	for i := 1; i <= n; i++ {
-		answer := route.send(ctx, i)
-		elapsed = append(elapsed, float64(answer.elapsed)/1e6)
-		cost.Statuses[elAnswerLabel(answer.status, answer.code, answer.err)]++
-		currentCalls, currentOK := r.engineCalls(ctx)
-		var calls *float64
-		if previousOK && currentOK {
-			count := currentCalls - previousCalls
-			calls = &count
+	elapsed := make([]float64, 0, n*repeats)
+	var cpus, calls []*float64
+	for batch := range repeats {
+		before, okBefore := r.ticks()
+		beforeCalls, okBeforeCalls := r.engineCalls(ctx)
+		if batch == 0 && okFirst && okBeforeCalls {
+			rise := beforeCalls - firstCalls
+			cost.FirstEngineCalls = &rise
 		}
-		cost.EngineCalls = append(cost.EngineCalls, calls)
-		previousCalls, previousOK = currentCalls, currentOK
+		previousCalls, previousOK := beforeCalls, okBeforeCalls
+		for j := 1; j <= n; j++ {
+			answer := route.send(ctx, batch*n+j)
+			elapsed = append(elapsed, float64(answer.elapsed)/1e6)
+			cost.Statuses[elAnswerLabel(answer.status, answer.code, answer.err)]++
+			currentCalls, currentOK := r.engineCalls(ctx)
+			var rise *float64
+			if previousOK && currentOK {
+				count := currentCalls - previousCalls
+				rise = &count
+			}
+			cost.EngineCalls = append(cost.EngineCalls, rise)
+			previousCalls, previousOK = currentCalls, currentOK
+		}
+		quietAt, okQuiet := r.quiet()
+		afterCalls, okAfterCalls := r.engineCalls(ctx)
+		var b elRouteBatch
+		if okBefore && okQuiet {
+			perRequest := (quietAt - before) * 1000 / clkTck / float64(n)
+			b.CPUPerRequestMs = &perRequest
+		}
+		if okBeforeCalls && okAfterCalls {
+			perRequest := (afterCalls - beforeCalls) / float64(n)
+			b.EngineCallsPerRequest = &perRequest
+		}
+		cost.Batches = append(cost.Batches, b)
+		cpus, calls = append(cpus, b.CPUPerRequestMs), append(calls, b.EngineCallsPerRequest)
 	}
-	quietAt, okQuiet := r.quiet()
-	afterCalls, okAfterCalls := r.engineCalls(ctx)
 	slices.Sort(elapsed)
 	cost.ElapsedP50, cost.ElapsedP95 = elRank(elapsed, 50), elRank(elapsed, 95)
-	if okBefore && okQuiet {
-		perRequest := (quietAt - before) * 1000 / clkTck / float64(n)
-		cost.CPUPerRequestMs = &perRequest
-	}
-	if okBeforeCalls && okAfterCalls {
-		perRequest := (afterCalls - beforeCalls) / float64(n)
-		cost.EngineCallsPerRequest = &perRequest
-	}
+	cost.CPUPerRequestMs, cost.CPUPerRequestMedianMs = elLeastAndMedian(cpus)
+	cost.EngineCallsPerRequest, _ = elLeastAndMedian(calls)
 	r.file.Routes = append(r.file.Routes, cost)
-	r.lg.Printf("%s on %s: %d requests, p50 %.0f ms, p95 %.0f ms, CPU %s ms and %s engine calls per request", label, doc.Name, n,
-		cost.ElapsedP50, cost.ElapsedP95, elFloat(cost.CPUPerRequestMs), elCalls(cost.EngineCallsPerRequest))
+	r.lg.Printf("%s on %s: %d batches of %d requests, p50 %.0f ms, p95 %.0f ms, CPU %s ms (median %s, batches %s) and %s engine calls per request",
+		label, doc.Name, repeats, n, cost.ElapsedP50, cost.ElapsedP95, elFloat(cost.CPUPerRequestMs), elFloat(cost.CPUPerRequestMedianMs),
+		elBatchCPUs(cost.Batches), elCalls(cost.EngineCallsPerRequest))
 }
 
-// engineCalls is Dispatch's engine call count as its /metrics holds it, false where the stack
-// records no metrics port or the scrape holds no sample of it.
-func (r *elRun) engineCalls(ctx context.Context) (float64, bool) {
-	if r.metrics == "" {
-		return 0, false
+// elLeastAndMedian is the least and the nearest-rank median of the values that were read; both
+// null where none was.
+func elLeastAndMedian(values []*float64) (*float64, *float64) {
+	var read []float64
+	for _, v := range values {
+		if v != nil {
+			read = append(read, *v)
+		}
 	}
-	body, err := getOK(ctx, shortClient, r.metrics+"/metrics")
+	if len(read) == 0 {
+		return nil, nil
+	}
+	slices.Sort(read)
+	least, median := read[0], elRank(read, 50)
+	return &least, &median
+}
+
+func elBatchCPUs(batches []elRouteBatch) string {
+	cells := make([]string, 0, len(batches))
+	for _, b := range batches {
+		if b.CPUPerRequestMs == nil {
+			cells = append(cells, "-")
+			continue
+		}
+		cells = append(cells, strconv.FormatFloat(*b.CPUPerRequestMs, 'f', 2, 64))
+	}
+	return strings.Join(cells, ", ")
+}
+
+func (r *elRun) engineCalls(ctx context.Context) (float64, bool) {
+	body, err := getOK(ctx, shortClient, r.base+"/metrics")
 	if err != nil {
 		r.lg.Printf("read the engine call count: %v", err)
 		return 0, false
@@ -265,20 +489,24 @@ func elAnswerLabel(status int, code string, err error) string {
 
 func elRoutesMarkdown(b *strings.Builder, routes []elRouteCost) {
 	b.WriteString("\n## CPU per request by route\n\n")
-	b.WriteString("| route | variant | document | bytes | n | answers | p50 ms | p95 ms | CPU ms per request, to quiet | engine calls per request | first ms | first CPU to quiet ms | first engine calls |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("Each route runs repeats batches of n requests; its CPU and engine calls per request are the least batch's, beside the median and every batch's CPU.\n\n")
+	b.WriteString("| route | variant | document | bytes | n | repeats | answers | p50 ms | p95 ms | CPU ms per request, least batch | median | each batch | engine calls per request | first ms | first CPU to quiet ms | first engine calls |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, c := range routes {
 		var answers []string
 		for label, count := range c.Statuses {
 			answers = append(answers, fmt.Sprintf("%s ×%d", label, count))
 		}
 		slices.Sort(answers)
-		perRequest := "-"
+		least, median := "-", "-"
 		if c.CPUPerRequestMs != nil {
-			perRequest = strconv.FormatFloat(*c.CPUPerRequestMs, 'f', 2, 64)
+			least = strconv.FormatFloat(*c.CPUPerRequestMs, 'f', 2, 64)
 		}
-		fmt.Fprintf(b, "| %s | %s | %s | %d | %d | %s | %.1f | %.1f | %s | %s | %.0f | %s | %s |\n", c.Route, c.Variant, c.Doc, c.Bytes, c.N,
-			strings.Join(answers, ", "), c.ElapsedP50, c.ElapsedP95, perRequest, elCalls(c.EngineCallsPerRequest), c.First.ElapsedMs,
-			elFloat(c.First.CPUToQuietMs), elCalls(c.FirstEngineCalls))
+		if c.CPUPerRequestMedianMs != nil {
+			median = strconv.FormatFloat(*c.CPUPerRequestMedianMs, 'f', 2, 64)
+		}
+		fmt.Fprintf(b, "| %s | %s | %s | %d | %d | %d | %s | %.1f | %.1f | %s | %s | %s | %s | %.0f | %s | %s |\n", c.Route, c.Variant, c.Doc, c.Bytes, c.N,
+			c.Repeats, strings.Join(answers, ", "), c.ElapsedP50, c.ElapsedP95, least, median, elBatchCPUs(c.Batches),
+			elCalls(c.EngineCallsPerRequest), c.First.ElapsedMs, elFloat(c.First.CPUToQuietMs), elCalls(c.FirstEngineCalls))
 	}
 }

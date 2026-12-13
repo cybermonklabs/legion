@@ -250,7 +250,7 @@ func TestReplayTable(t *testing.T) {
 	}
 	md := renderTables(steps)
 	// The Replay table alone: a step that replayed nothing has a row in every other table, the
-	// Pools and admission table's `| routes | 0 / 0 | ...` among them.
+	// Resources table's `| routes | ...` among them.
 	replay := ""
 	if at := strings.Index(md, "## Replay"); at >= 0 {
 		replay = md[at:]

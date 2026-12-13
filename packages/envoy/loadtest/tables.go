@@ -251,7 +251,6 @@ func renderTables(steps []stepData) string {
 	populationsTable(&md, steps)
 	kindsTable(&md, steps)
 	resourcesTable(&md, steps)
-	poolsTable(&md, steps)
 	sessionDeliveryTable(&md, steps)
 	commitOrderLockTable(&md, steps)
 	liveTable(&md, steps)
@@ -1009,90 +1008,6 @@ func routesTable(md *markdown, steps []stepData) {
 			cells = append(cells, fmt.Sprintf("%s (%s)", pair(r.LatencyMs, p50, p99, 0), counts))
 		}
 		md.row(cells...)
-	}
-}
-
-// poolNames is the pools of a step's metrics in table order: requests first, then by name.
-func poolNames(pools map[string]poolMetrics) []string {
-	names := slices.Sorted(maps.Keys(pools))
-	slices.SortStableFunc(names, func(a, b string) int {
-		switch {
-		case a == b:
-			return 0
-		case a == "requests":
-			return -1
-		case b == "requests":
-			return 1
-		}
-		return 0
-	})
-	return names
-}
-
-// optNum is *v with d decimals, "-" when v is nil.
-func optNum(v *float64, d int) string {
-	if v == nil {
-		return "-"
-	}
-	return num(*v, d)
-}
-
-// keyedPair is "m[a] / m[b]", each "-" when absent, or "-" alone when m is empty.
-func keyedPair(m map[string]float64, a, b string, d int) string {
-	if len(m) == 0 {
-		return "-"
-	}
-	cell := func(k string) string {
-		if v, ok := m[k]; ok {
-			return num(v, d)
-		}
-		return "-"
-	}
-	return cell(a) + " / " + cell(b)
-}
-
-func poolsTable(md *markdown, steps []stepData) {
-	md.line("\n## Pools and admission\n")
-	md.line("From Dispatch's /metrics, scraped with each 5 s sample in the window: maxima over the samples, deltas from the first to the last. A step whose Dispatch serves no /metrics has every metrics sample skipped.\n")
-	columns := []string{"step", "metrics samples scraped / skipped", "pool waiting max", "pool in use max", "pool acquire p99 ms",
-		"checkouts per request", "HTTP queued max read / write", "HTTP in flight max read / write",
-		"HTTP refused queue_full / wait_exceeded", "doc writer queued max", "settlements running / waiting max", "log records dropped"}
-	md.header(columns...)
-	for _, s := range steps {
-		m := s.sum.Metrics
-		scraped := num(float64(m.Scraped), 0) + " / " + num(float64(m.Skipped), 0)
-		if m.Scraped == 0 {
-			cells := []string{s.label(), scraped}
-			for range len(columns) - 2 {
-				cells = append(cells, "-")
-			}
-			md.row(cells...)
-			continue
-		}
-		var waiting, inUse, acquire []string
-		for _, p := range poolNames(m.Pools) {
-			pm := m.Pools[p]
-			waiting = append(waiting, p+" "+optNum(pm.WaitingMax, 0))
-			inUse = append(inUse, p+" "+optNum(pm.InUseMax, 0))
-			p99 := optNum(pm.AcquireP99Ms, 0)
-			if pm.AcquireP99AboveMs != nil {
-				p99 = ">" + num(*pm.AcquireP99AboveMs, 0)
-			}
-			acquire = append(acquire, p+" "+p99)
-		}
-		list := func(xs []string) string {
-			if len(xs) == 0 {
-				return "-"
-			}
-			return strings.Join(xs, ", ")
-		}
-		settlements := "-"
-		if m.SettlementsRunningMax != nil || m.SettlementsWaitingMax != nil {
-			settlements = optNum(m.SettlementsRunningMax, 0) + " / " + optNum(m.SettlementsWaitingMax, 0)
-		}
-		md.row(s.label(), scraped, list(waiting), list(inUse), list(acquire), optNum(m.CheckoutsPerRequest, 2),
-			keyedPair(m.HTTPQueuedMax, "read", "write", 0), keyedPair(m.HTTPInFlightMax, "read", "write", 0),
-			keyedPair(m.HTTPRefused, "queue_full", "wait_exceeded", 0), optNum(m.DocWriterQueuedMax, 0), settlements, optNum(m.LogDropped, 0))
 	}
 }
 

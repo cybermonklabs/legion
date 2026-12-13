@@ -51,7 +51,7 @@ type sample struct {
 	MemStatsHeapInuse float64   `json:"heap_inuse,omitzero"`
 	HeapAt            time.Time `json:"heap_at,omitzero"`
 	HeapInWindow      bool      `json:"heap_in_window,omitempty"`
-	// Metrics is Dispatch's /metrics: every dispatch_* series, by metricKey; absent when the
+	// Metrics is Dispatch's /metrics: every envoy_dispatch_* series, by metricKey; absent when the
 	// scrape failed.
 	Metrics  map[string]float64 `json:"metrics,omitempty"`
 	NATS     map[string]float64 `json:"nats"`
@@ -63,9 +63,7 @@ type sample struct {
 }
 
 // The sampler's reads that can fail, as sample.FailedReads names them: pg_stat_activity (a failed
-// connect included), Dispatch's goroutine and heap profiles, its /metrics, and NATS /varz. A failed
-// metrics scrape is a skipped metrics sample (summarizeMetrics), not one of the failed reads that
-// mark a Resources row: a Dispatch build without the endpoint fails every one.
+// connect included), Dispatch's goroutine and heap profiles, its /metrics, and NATS /varz.
 const (
 	readPostgres   = "postgres"
 	readGoroutines = "goroutines"
@@ -94,7 +92,7 @@ type sampler struct {
 	pids      map[string]int // by name; "postgres" is the postmaster
 	stackPath string         // stack.json, read again at each sample; empty under -allow-foreign
 	pprof     string
-	metrics   string // Dispatch's metrics base URL; empty under -allow-foreign without -metrics
+	dispatch  string // Dispatch's base URL, whose GET /metrics the sampler scrapes
 	natsMon   string
 	pgURL     string
 	stitch    map[string]*cpuStitch // by name
@@ -135,7 +133,7 @@ type stackExit struct {
 }
 
 func newSampler(ep endpoints) *sampler {
-	s := &sampler{pids: maps.Clone(ep.pids), pprof: ep.pprof, metrics: ep.metrics, natsMon: ep.natsMon, pgURL: ep.pg,
+	s := &sampler{pids: maps.Clone(ep.pids), pprof: ep.pprof, dispatch: ep.dispatch, natsMon: ep.natsMon, pgURL: ep.pg,
 		stitch: map[string]*cpuStitch{}, kick: make(chan struct{}, 1), exits: map[string]stackExit{}}
 	if len(ep.pids) > 0 {
 		s.stackPath = ep.stack
@@ -412,13 +410,12 @@ func boxBusy(ctx context.Context, window time.Duration) (float64, bool) {
 // loop samples every sampleInterval on the sampler's clock until ctx ends: the first sample at
 // once, and each after it on a clock.Ticker, which arms the next tick only once the sample before
 // it is stored. A failed read is marked in its sample and logged as readErrors does, one count
-// each for the Postgres, the pprof, the metrics and the NATS reads. Without a metrics endpoint
-// every sample's scrape is marked failed, unlogged. A read that failed once ctx had ended is
-// neither marked nor counted, as poll does. Under heapSamples the heap reads run in readHeaps;
-// each sample takes the one that has ended since the last sample, if any, in place of reading the
-// heap itself. A heap read that ends once the last sample is taken is lost. Without heapSamples
-// readHeaps never starts, so the window holds no request to /debug/pprof/heap and no sample
-// carries a heap read.
+// each for the Postgres, the pprof, the metrics and the NATS reads. A read that failed once ctx
+// had ended is neither marked nor counted, as poll does. Under heapSamples the heap reads run in
+// readHeaps; each sample takes the one that has ended since the last sample, if any, in place of
+// reading the heap itself. A heap read that ends once the last sample is taken is lost. Without
+// heapSamples readHeaps never starts, so the window holds no request to /debug/pprof/heap and no
+// sample carries a heap read.
 func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.Logger) {
 	var pg *pgx.Conn
 	pgErrs := readErrors{name: "sampler: postgres", lg: lg}
@@ -523,9 +520,7 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 			}
 		default:
 		}
-		if s.metrics == "" {
-			sm.FailedReads = append(sm.FailedReads, readMetrics)
-		} else if sm.Metrics, err = scrapeMetrics(s.metrics); err != nil {
+		if sm.Metrics, err = scrapeMetrics(s.dispatch); err != nil {
 			failed(readMetrics, &metricsErrs, err)
 		}
 		if v, err := natsVarz(s.natsMon); err != nil {
@@ -1086,11 +1081,7 @@ func trends(win []sample) map[string]trend {
 }
 
 func logSamplerStart(lg *log.Logger, ep endpoints) {
-	if ep.metrics == "" {
-		lg.Printf("sampler: no -metrics endpoint (-allow-foreign): every metrics sample is skipped, so the Pools and admission columns stay empty")
-	} else {
-		lg.Printf("sampler: metrics %s/metrics", redactURL(ep.metrics))
-	}
+	lg.Printf("sampler: metrics %s/metrics", redactURL(ep.dispatch))
 	names := make([]string, 0, len(ep.pids))
 	for name, pid := range ep.pids {
 		names = append(names, fmt.Sprintf("%s=%d", name, pid))
