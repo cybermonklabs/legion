@@ -62,7 +62,7 @@ func wantScopes() map[string][]scopeCase {
 		// other branch is a linked head's, which takes every tree with a pull request on it and
 		// allows the read of the open pull requests based on it.
 		"Push": {
-			{name: "an issue's branch", fact: Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue}, want: treelock.ForIssueIfRecorded(scopeIssue)},
+			{name: "an issue's branch", fact: Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue}, want: treelock.ForOwnIssueIfRecorded(scopeIssue)},
 			{name: "a linked head", fact: Push{Repo: scopeRepo, Branch: "fix/foo"}, want: treelock.ForPullRequestHead(scopeRepo, "fix/foo", scopeRepo)},
 			{name: "a linked head sent in another repository", fact: Push{Repo: scopeRepo, Branch: "fix/foo", BaseRepo: "acme/old-widgets"},
 				want: treelock.ForPullRequestHead(scopeRepo, "fix/foo", "acme/old-widgets")},
@@ -264,7 +264,7 @@ func TestAScopeOverrideAnswersOnlyTheFactsItAccepts(t *testing.T) {
 		t.Errorf("ScopeOf(DispatchIssue) under the override = %+v, want its own rule", got)
 	}
 	restore()
-	if got := ScopeOf(Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue}); !reflect.DeepEqual(got, treelock.ForIssueIfRecorded(scopeIssue)) {
+	if got := ScopeOf(Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue}); !reflect.DeepEqual(got, treelock.ForOwnIssueIfRecorded(scopeIssue)) {
 		t.Errorf("ScopeOf(Push) after the restore = %+v, want its own rule", got)
 	}
 }
