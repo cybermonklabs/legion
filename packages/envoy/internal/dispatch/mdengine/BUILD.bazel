@@ -52,6 +52,7 @@ go_test(
         "engine_nocgo_test.go",
         "engine_test.go",
         "inline_source_test.go",
+        "write_after_refusal_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":mdengine"],
