@@ -65,6 +65,14 @@ type SessionEntry struct {
 	Capabilities   []string `json:"capabilities"`
 	UpdatedAt      int64    `json:"updated_at"`
 	SelfSubscribed bool     `json:"self_subscribed,omitempty"`
+	// AdmissionToken changes only when registerPass admits a registration, unlike UpdatedAt,
+	// which a role claim or a refused edge heartbeat can renew.
+	AdmissionToken string `json:"admission_token,omitempty"`
+	// WrittenAt is the UpdatedAt each write of this build that sets UpdatedAt sets beside it. A
+	// write that keeps UpdatedAt keeps it too. A build before the field moves UpdatedAt alone and
+	// keeps the field as an unknown key or drops it, so on a record such a build wrote last it is
+	// absent or differs from UpdatedAt, which is how the absence census tells that build ran.
+	WrittenAt int64 `json:"written_at,omitempty"`
 	// Host is the machine the client-reported `machineID()` (envoy-client's
 	// os.hostname()/ENVOY_MACHINE_ID) names as where the session process actually runs, as
 	// opposed to MachineID, which is the registering listener's own ENVOY_MACHINE_ID, whether
@@ -1381,6 +1389,7 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		}
 		entry.SessionID = sessionID
 		entry.UpdatedAt = r.now().UnixMilli()
+		entry.WrittenAt = entry.UpdatedAt
 		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision)
 		if err != nil {
 			return SessionEntry{}, false, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
@@ -1483,6 +1492,7 @@ func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, own
 			return false
 		}
 		entry.UpdatedAt = r.now().UnixMilli()
+		entry.WrittenAt = entry.UpdatedAt
 		return true
 	})
 }

@@ -175,6 +175,8 @@ type knownSessionsOpts struct {
 	// bucketWrap wraps the bucket's handle (WithKnownSessionBucketWrap), nil unless a test sets
 	// it.
 	bucketWrap func(bus.KeyValue) bus.KeyValue
+	// censusView keeps the census's rows (WithKnownSessionCensusView).
+	censusView bool
 }
 
 // WithKnownSessionReplicas sets the copies the bucket is created with, as the deployment's replica
@@ -255,6 +257,14 @@ func WithKnownSessionCounters(counters KnownSessionCounters) KnownSessionsOption
 // listener passes none.
 func WithKnownSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.bucketWrap = wrap }
+}
+
+// WithKnownSessionCensusView keeps the absence census's rows (CensusKeyPrefix) in a view of their
+// own, for a listener whose census is enabled. Without it the watcher drops every census key at
+// its prefix and holds nothing of it: Dispatch, a host listener and a listener with the census
+// off pay no memory for the census.
+func WithKnownSessionCensusView(enabled bool) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.censusView = enabled }
 }
 
 // WithKnownSessionOpenWait sets the wait of each attempt's one request for the bucket
@@ -363,6 +373,12 @@ type KnownSessions struct {
 	// TestKnownSessionsMemoryForAHundredThousandRecords holds. A value is never modified once
 	// decoded, so a write may carry it as it stands.
 	unknown map[string]map[string]json.RawMessage
+	// census is the copy of the absence census's rows (CensusKeyPrefix), which the watcher's
+	// decode sends here instead of to records, so no known-session read and no sweep sees them.
+	census kvwatch.Copy[CensusRow]
+	// censusView says census keys go to census; without it they are dropped
+	// (WithKnownSessionCensusView).
+	censusView bool
 	// markerPurgeFailed is set once a marker pass that failed has been logged, so a NATS user
 	// without STREAM.PURGE on the bucket says so once per process rather than every pass, and
 	// cleared by a pass that purged.
@@ -434,6 +450,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		touches:      opts.touches,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
+		censusView:   opts.censusView,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
 		markers:      kvchunk.NewMarkers(),
@@ -448,6 +465,11 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		Removed: func(key string, _ knownRow) {
 			s.topics.Remove(key)
 			delete(s.unknown, key)
+		},
+	})
+	s.census = kvwatch.NewCopy(kvwatch.Rows[CensusRow]{
+		Decode: func(entry kvwatch.Entry) (CensusRow, bool, error) {
+			return CensusRow{Value: entry.Value, Written: entry.Created}, true, nil
 		},
 	})
 	return s

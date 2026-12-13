@@ -18,8 +18,9 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 ## Components
 
-- `cmd/listener` with `internal/{webhook,bus,store,session,kvwatch,routing}`:
+- `cmd/listener` with `internal/{webhook,bus,store,session,kvwatch,routing,census}`:
   the per-machine listener, its webhooks, its `/v1` API and each session's delivery; `deploy/README.md` has its settings and operations.
+  `internal/census` counts the known sessions absent less than 72 hours of observed clock, under one listener's clock lease, from the caches the listener already keeps.
 
 - `cmd/dispatch` with `internal/dispatch`: the Dispatch server, on Postgres with pgvector; `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` describe it.
 

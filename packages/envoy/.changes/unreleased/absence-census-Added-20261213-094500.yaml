@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Each admitted registration now writes a new random admission token on its session's record, which a role claim, an edge renewal and a gap mark keep but never renew. Every write of this build that sets a session record's `updated_at` also stamps `written_at` equal to it, and a gap mark keeps both as it read them.
+  The listener can run an absence census of its known sessions, off unless `ENVOY_ABSENCE_CENSUS` names the two listener machines that may register sessions: one listener at a time holds a clock lease, counts the known sessions absent less than 72 hours of observed clock, and exports `envoy_absence_census_*` on `/metrics`.
+  The census keeps its clock and one state record for each session under `census.` keys of `envoy_known_sessions`, every write conditional on the clock's last sequence, and never deletes or purges one. The known-session watcher of a listener whose census runs sends those keys to a census view no session read reaches; every other watcher drops them. A registry record written in the window with `written_at` absent or not equal to its `updated_at`, which a build before the stamp writes, starts the window again, and so does a clock its owner did not write last, read in its own name or within its lease in another's.
+  The census's `method` label says that no program but the census writes a `census.` key, and names the users that can write one: the listener users, the host users, Dispatch's user, the rendered edge listener user and the held operator.
+time: 2026-12-13T09:45:00Z
+custom:
+  Issue: absence-census

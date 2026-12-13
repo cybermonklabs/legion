@@ -13,6 +13,7 @@ go_library(
         "known_chunks.go",
         "known_jetstream.go",
         "known_principal.go",
+        "observation.go",
         "reaper.go",
         "registry.go",
         "session.go",
@@ -39,8 +40,10 @@ go_library(
 go_test(
     name = "session_test",
     srcs = [
+        "admission_test.go",
         "bucket_age_test.go",
         "cache_test.go",
+        "census_rows_test.go",
         "change_test.go",
         "claim_refresh_one_read_test.go",
         "claim_test.go",
