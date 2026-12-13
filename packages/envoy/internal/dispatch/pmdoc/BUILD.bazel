@@ -137,6 +137,7 @@ go_test(
         "elements_test.go",
         "email_readback_test.go",
         "engine_answers_test.go",
+        "engine_calls_own_document_test.go",
         "engine_shared_read_test.go",
         "escape_test.go",
         "fenced_code_test.go",

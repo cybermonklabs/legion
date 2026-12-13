@@ -129,7 +129,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Each document that `src/lib-headless.ts`'s `parseMarkdown` answers, the live editor's `parserCtx` and `setMarkdown` among them (85), and each that `src/lib.ts`'s `setDocumentJSON` reads, goes through `withoutLeafMarks` from `./editor/schema/leaf-marks`, so no inline leaf carries a mark.
     `remarkHoistNestedLinks` from `./nested-links` runs in `src/lib-headless.ts`'s parse, which the live editor reads through (85), as a plugin of the parse list (59), so a link inside a link label stands beside the runs around it.
 
-42. A refused parse leaves no broken parser behind: `src/lib-headless.ts`'s `parseMarkdown` drops the parser of a policy whose parse threw, and its doc comment says why; the live editor's `parserCtx` and `setMarkdown` parse through it (85).
+42. A refused parse or write leaves no broken parser or writer behind: `src/lib-headless.ts`'s `parseMarkdown` drops the parser of a policy whose parse threw, and its doc comment says why; its `serializeMarkdown` builds its writer at its first write and drops it after a write that threw, so the next write builds a fresh one, with a comment saying why; the live editor's `parserCtx` and `setMarkdown` parse, and its `serializerCtx` writes, through them (85).
+    `tests/writer-after-refusal.test.ts` holds the write's half, in the headless engine and in the live editor's save.
 
 43. `src/lib-headless.ts`'s `milkdownMarkOpens` counts the marks its parse has opened, through `countMarkOpens` and `withCountedRunner` on each node and mark spec of its schema, for `tests/dispatch-marks.test.ts`.
 

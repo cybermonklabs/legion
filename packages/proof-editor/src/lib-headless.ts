@@ -370,13 +370,22 @@ export async function createHeadlessProof(
     // A letter outside the Basic Multilingual Plane beside a run is one character reference
     // (./whole-character-references.ts).
     .use(remarkWholeCharacterReferences);
-  const serializer = SerializerState.create(
-    schema as never,
-    serializeProcessor as never
-  ) as unknown as (doc: ProseMirrorNode) => string;
+  let serializer: ((doc: ProseMirrorNode) => string) | undefined;
   const serializeMarkdown = (doc: ProseMirrorNode): string => {
     currentDoc = doc;
-    return serializer(doc);
+    serializer ??= SerializerState.create(
+      schema as never,
+      serializeProcessor as never
+    ) as unknown as (doc: ProseMirrorNode) => string;
+    try {
+      return serializer(doc);
+    } catch (error) {
+      // A throw leaves this SerializerState's stack holding the document's root and the blocks
+      // written before it, and Milkdown's `run` clears only its open marks, so its next write would
+      // answer those blocks ahead of its own document. Drop it; the next write builds a fresh one.
+      serializer = undefined;
+      throw error;
+    }
   };
 
   // A browser check reads which assembly the live editor's parse and write belong to
