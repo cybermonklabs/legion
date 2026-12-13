@@ -1026,7 +1026,7 @@ internal/daemon on the real Oh My Pi, off the go-daemon cache family
 Its step joins `-tags e2e` with `-run`, so it runs the tests that
 packages/daemon/internal/daemon/test_groups.bzl's STEP_MODELS_CHAIN names and none of
 internal/daemon's untagged tests. Its untagged companion is `daemon-go-race-legs`. The one run of
-the package untagged is that matrix's step "Test internal/daemon under the race detector", whose
+the package untagged is that matrix's step "Test internal/daemon and cmd/legion under the race detector", whose
 legs ci-ok reads through ci.yaml's daemon-go
 ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
 Both `step-models-chain` and `daemon-go` declare configured targets from `//packages/daemon/internal/daemon`.

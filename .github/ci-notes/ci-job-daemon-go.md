@@ -90,10 +90,11 @@ measurements:
   440.4 s and internal/api 244.3 s; with cmd/legion alone beside three packages that need neither
   cores nor Postgres, it took 194.5 s, but the other leg then held every Postgres package, and
   internal/store took 407.4 s there and the leg 611 s of job.
-- **The race step takes four legs.** internal/daemon takes three, a group of its tests each
-  ([below](#why-internaldaemons-tests-run-in-three-legs)), and the other race packages one, whose
-  time is internal/launcher's: 292 s, where internal/intake took 134 s with its tests beside each
-  other.
+- **The race step takes five legs.** internal/daemon takes three, a group of its tests each
+  ([below](#why-internaldaemons-tests-run-in-three-legs)), cmd/legion a fourth of the same unit
+  ([below](#why-cmdlegion-and-internalrolefile-run-under-the-race-detector)), and the other race
+  packages one, whose time is internal/launcher's: 292 s, where internal/intake took 134 s with
+  its tests beside each other.
 
 The rules the legs keep under Bazel:
 
@@ -189,19 +190,22 @@ kind while the read was recorded (`packages/daemon/cmd/legion/gh_visibility.go#g
 `TestARequestTheRelayObservesWhileTheReadIsRecordedIsNoDataRace` reproduces the race in every run
 under the detector, and in none without it. The memory bound failed only under the detector at the
 walk before `walk`, and catches a buffer made for every directory with or without it. So both
-packages moved from the plain unit to the race unit
-(`.github/ci/configurations.json#daemon-go/race`), and run once, there, as every race package
-does. Neither package carries a `!race` test, so nothing of either is left to the plain legs.
+packages left the plain unit, and each runs once, under the detector, as every race package does.
+Neither carries a `!race` test, so nothing of either is left to the plain legs.
 
 cmd/legion ran in plain leg 1, which `.github/ci/pull-request-held-back.json` holds for the merge
 group, so a pull request ran none of its tests before the move either.
 
-What the move costs, measured on GitHub's runner in the first run with both packages in the unit
+internal/rolefile joined `.github/ci/configurations.json#daemon-go/race`, run by
+`daemon-go-race-rest`. cmd/legion first joined it too, and in the first run with both
 (dispatched run [49050196560](https://github.com/cybermonklabs/legion/actions/runs/49050196560),
-job 150878515503): the race step took 654 s, with legion_test 421.2 s, rolefile_test 6.0 s and
-launcher_test 572.4 s, where launcher_test took 292 s before the move (above): the step's longest
-target now shares the runner's four cores with legion_test. The workflow's limit derivation for
-`daemon-go-race-rest` uses that run.
+job 150878515503) the race step took 654 s: legion_test 421.2 s, rolefile_test 6.0 s, and
+launcher_test 572.4 s, where it took 292 s alone (above). That left the job 0.6 of its 45 minutes
+by the workflow's limit derivation, and a merge group that ran past it would hold the queue. So
+cmd/legion runs instead in a leg of its own of `.github/ci/configurations.json#daemon-go/race-daemon`,
+whose job, `daemon-go-race-legs`, has the setup its tests need and a 75-minute limit: its label sorts
+before internal/daemon's three, and `bazel-shards plan` gives each of the unit's four labels a leg
+of its own (`tools/bazelci/cmd/bazel-shards/plan.go#share`). It costs one more runner a merge group.
 
 The step can fail for both defects: in dispatched run
 [49047795209](https://github.com/cybermonklabs/legion/actions/runs/49047795209) (job

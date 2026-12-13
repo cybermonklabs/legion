@@ -646,7 +646,7 @@ class RetainedStepGates(unittest.TestCase):
         rest_steps = [step for step in document["jobs"]["daemon-go-race-rest"]["steps"] if FAIL_OPEN in str(step.get("if", ""))]
         self.assertGreaterEqual(len(rest_steps), 5)
         failed = self.daemon_go(document, "merge_group", changes_input("failure"))
-        self.assertEqual(failed, {"daemon-go-legs": (1, 2, 3), "daemon-go-race-legs": (1, 2, 3),
+        self.assertEqual(failed, {"daemon-go-legs": (1, 2, 3), "daemon-go-race-legs": (1, 2, 3, 4),
                                   "daemon-go-race-rest": (True,) * len(rest_steps)})
         no_units = self.daemon_go(document, "merge_group", changes_input("success", {}))
         self.assertEqual(no_units, {"daemon-go-legs": None, "daemon-go-race-legs": None, "daemon-go-race-rest": None})

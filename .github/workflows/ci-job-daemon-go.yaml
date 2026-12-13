@@ -27,9 +27,9 @@ name: CI job daemon-go
 #
 # The jobs run at the same time, two of them in legs: daemon-go-legs runs the plain tests, the
 # race-impossible ones, the session client's left-setting test, the forced-order tests and
-# Stage 1; daemon-go-race-legs runs internal/daemon's race tests; and daemon-go-race-rest runs
-# the race tests of the other four packages, cmd/legion, internal/rolefile and the admission
-# operation tests, plus the stamped
+# Stage 1; daemon-go-race-legs runs internal/daemon's race tests in three legs and cmd/legion's in
+# a fourth of its own; and daemon-go-race-rest runs the race tests of the other four packages,
+# internal/rolefile and the admission operation tests, plus the stamped
 # shape gate. Each leg runs its share of its configured group's targets, which bazel-shards splits
 # across the legs in contiguous runs with no target dropped, so every leg uses one Bazel configuration.
 # A new test lands in its package's last group without an edit. No two of the job's four
@@ -308,12 +308,16 @@ jobs:
           result: ${{ needs.daemon-go-legs.result }}
 
   # The race unit's legs, each over its share of the unit's reached targets, beside the plain
-  # legs: three, each running a group of internal/daemon's tests (its test_groups.bzl, one
-  # go_test_part a group). That package alone took 616 s on this runner where the four
+  # legs: four. Three each run a group of internal/daemon's tests (its test_groups.bzl, one
+  # go_test_part a group): that package alone took 616 s on this runner where the four
   # other packages, which daemon-go-race-rest runs, took 290 s together, and its tests wait rather
   # than compute (the step's CPU was 60.4% busy of four cores), so its legs are more test slots
-  # and not more cores.
+  # and not more cores. The first runs cmd/legion's tests alone: its label sorts before
+  # internal/daemon's, and bazel-shards gives each of the unit's four labels a leg of its own.
+  # Beside internal/launcher's tests in daemon-go-race-rest it left that job 0.6 of its 45 minutes,
+  # and launcher's tests went from 292 s to 572.4 s (run 49050196560).
   # why: .github/ci-notes/ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs
+  # why: .github/ci-notes/ci-job-daemon-go.md#why-cmdlegion-and-internalrolefile-run-under-the-race-detector
   # Its setup is the plain legs', less what only the plain step and Stage 1 read: no uv
   # (internal/runtime/sandbox's), no LEGION_E2E_PG_DSN (Stage 1's) and no LEGION_RUN_FUZZ_ITERS
   # (internal/classify's). The comment on each step of daemon-go-legs' says why it is there.
@@ -324,7 +328,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] }}
+        leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3, 4]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] }}
     # A step's worst case is its largest measured green duration plus its own -timeout, as
     # daemon-go's says: over the same 158 green daemon-go jobs, the setup's 1.7 min
     # at most, then the Postgres ceiling step's 19 s (its cold build of the connections command
@@ -449,8 +453,9 @@ jobs:
 
       - *setup_bazel
 
-      # Runs this leg's share of internal/daemon's three race-test groups under --config=race.
-      - name: Test internal/daemon under the race detector
+      # Runs this leg's share under --config=race: cmd/legion's tests in leg 1, one of
+      # internal/daemon's three race-test groups in each other leg.
+      - name: Test internal/daemon and cmd/legion under the race detector
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -483,7 +488,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The other four race-tested packages (intake, launcher, sessionproxy, shimwire), cmd/legion,
+  # The other four race-tested packages (intake, launcher, sessionproxy, shimwire),
   # internal/rolefile, the admission operation race tests, and internal/api's stamped merge-order
   # shape gate.
   # PostgreSQL 18 and pgvector serve the launcher's TestPGDisk tests.
@@ -620,7 +625,7 @@ jobs:
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
       - *setup_bazel
-      - name: Test legion, intake, launcher, rolefile, sessionproxy, shimwire and admission's operation tests under the race detector
+      - name: Test intake, launcher, rolefile, sessionproxy, shimwire and admission's operation tests under the race detector
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/bazel-test
         with:
