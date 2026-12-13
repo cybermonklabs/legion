@@ -189,6 +189,17 @@ cut_reached() {
 }
 report_fill() { note "the last search at the cut answered $answer_status: $(cat "$answer_file" 2>/dev/null)"; }
 
+# A search of the present reads the search engine, which indexes a new comment after its write.
+late_comment=''
+present_finds_late() {
+  fetch "$head_url/api/v1/search/results?q=quasar%20drift&kind=comment&keywords_only=true&limit=50" present
+  [ "$answer_status" = 200 ] || return 1
+  # shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
+  bun -e 'const answer = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (!answer.results.some((result) => result.id === process.argv[2])) process.exit(1);' \
+    "$answer_file" "$late_comment"
+}
+report_present() { note "the last search of the present answered $answer_status: $(cat "$answer_file" 2>/dev/null)"; }
+
 # shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
 answer_judge='
 const fs = require("fs");
@@ -416,11 +427,9 @@ begin historical-cut
 target_url=$head_url
 late_comment=$(call POST "/api/v1/issues/$lexical_key/comments" "{\"body\":\"Quasar drift.\",$actor}" |
   json_field id) || fail "the head build refused the comment written after the cut"
-fetch "$head_url/api/v1/search/results?q=quasar%20drift&kind=comment&keywords_only=true&limit=50" present
-[ "$answer_status" = 200 ] || fail "the head build answered $answer_status to its search of the present: $(cat "$answer_file")"
-# shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
-bun -e 'const answer = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (!answer.results.some((result) => result.id === process.argv[2])) process.exit(1);' \
-  "$answer_file" "$late_comment" || fail "the head build's search of the present misses the comment $late_comment written after the cut"
+timeout_hook=report_present
+until_true 60 "the head build's search of the present to find the comment $late_comment written after the cut" present_finds_late
+timeout_hook=''
 note "the present finds the comment $late_comment written after the cut"
 base_reads
 head_reads
