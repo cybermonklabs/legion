@@ -885,5 +885,309 @@ class LookupChildControls(unittest.TestCase):
             self.assertEqual(closed.exception.errno, errno.EBADF)
 
 
+class DNSFirewall:
+    def __init__(self, fail=None):
+        self.chains = {4: {"OUTPUT": [], "FORWARD": []}, 6: {"OUTPUT": [], "FORWARD": []}}
+        self.counters, self.fail = {}, fail
+
+    def __call__(self, family, arguments, check=True):
+        operation = arguments[0]
+        chains = self.chains[family]
+        if arguments == ["-S"]:
+            return "\n".join(shlex.join(["-N", name]) for name in chains)
+        chain = arguments[1]
+        if operation == "-N":
+            if chain in chains:
+                raise tiny.Refusal("collision")
+            chains[chain] = []
+        elif operation == "-A":
+            chains[chain].append(arguments[2:])
+        elif operation == "-I":
+            chains[chain].insert(int(arguments[2]) - 1, arguments[3:])
+        elif operation == "-C":
+            if arguments[2:] not in chains[chain]:
+                raise tiny.Refusal("missing-jump")
+        elif operation == "-S":
+            rows = [["-N", chain]]
+            for rule in chains[chain]:
+                printed = list(rule)
+                if "--ctorigdst" in printed:
+                    index = printed.index("--ctorigdst") + 1
+                    address = ipaddress.ip_address(printed[index])
+                    printed[index] += "/" + str(address.max_prefixlen)
+                    index = printed.index("--ctdir")
+                    printed = [*printed[:index], *printed[index + 2:], *printed[index:index + 2]]
+                rows.append(["-A", chain, *printed])
+            return "\n".join(shlex.join(row) for row in rows)
+        elif operation == "-L":
+            references = sum(rule[-1] == chain for rules in chains.values() for rule in rules)
+            return "Chain " + chain + " (" + str(references) + " references)\nnum pkts bytes target\n" + "\n".join(
+                f"{index} {self.counters.get((family, chain, index), 0)} "
+                f"{self.counters.get((family, chain, index), 0) * 60} {rule[rule.index('-j') + 1]}"
+                for index, rule in enumerate(chains[chain], 1))
+        elif operation == "-D":
+            chains[chain].remove(arguments[2:])
+        elif operation == "-F":
+            chains[chain].clear()
+        elif operation == "-X":
+            if chains[chain]:
+                raise AssertionError("nonempty-chain")
+            del chains[chain]
+        else:
+            raise AssertionError("unexpected-operation")
+        if self.fail is not None and self.fail(family, arguments):
+            self.fail = None
+            raise TimeoutError("accepted-operation-result-lost")
+        return ""
+
+    def packet(self, family, destination, port, protocol, *, original_destination=None, original_port=None):
+        original_destination = original_destination or destination
+        original_port = port if original_port is None else original_port
+        for jump in self.chains[family]["OUTPUT"]:
+            chain = jump[-1]
+            for index, rule in enumerate(self.chains[family][chain], 1):
+                if "-p" in rule and protocol != rule[rule.index("-p") + 1]:
+                    continue
+                if "--ctorigdst" in rule and original_destination != rule[rule.index("--ctorigdst") + 1]:
+                    continue
+                if "--ctorigdstport" in rule and original_port != int(rule[rule.index("--ctorigdstport") + 1]):
+                    continue
+                if "-d" in rule and ipaddress.ip_address(destination) not in ipaddress.ip_network(rule[rule.index("-d") + 1]):
+                    continue
+                if "--dport" in rule and port != int(rule[rule.index("--dport") + 1]):
+                    continue
+                self.counters[family, chain, index] = self.counters.get((family, chain, index), 0) + 1
+                return rule[rule.index("-j") + 1]
+        return "ACCEPT"
+
+
+class DNSRuleControls(unittest.TestCase):
+    def setUp(self):
+        self.servers = ["127.0.0.11", "192.0.2.53", "2001:db8::53"]
+        self.rules = tiny.dns_rule_spec(self.servers, "a" * 64)
+        self.firewall = DNSFirewall()
+        self.owned = tiny.OwnedRules(self.rules, self.firewall)
+
+    def test_every_nameserver_rejects_both_transports_including_embedded_resolver_dnat(self):
+        self.owned.install()
+        for address in self.servers:
+            family = ipaddress.ip_address(address).version
+            for protocol in ("udp", "tcp"):
+                self.assertEqual(self.firewall.packet(family, address, 53, protocol), "REJECT")
+                if address == "127.0.0.11":
+                    self.assertEqual(self.firewall.packet(4, address, 41023, protocol, original_port=53), "REJECT")
+        self.owned.remove()
+        self.assertEqual(self.firewall.packet(4, "127.0.0.11", 53, "udp"), "ACCEPT")
+        self.assertEqual(self.firewall.chains, {4: {"OUTPUT": [], "FORWARD": []}, 6: {"OUTPUT": [], "FORWARD": []}})
+
+    def test_unrelated_loopback_and_non_dns_traffic_stay_open(self):
+        self.owned.install()
+        for family, address in ((4, "127.0.0.1"), (4, "127.0.0.2"), (6, "::1")):
+            for protocol in ("udp", "tcp"):
+                for port in (53, 8000):
+                    self.assertEqual(self.firewall.packet(family, address, port, protocol), "ACCEPT")
+        for address in self.servers:
+            self.assertEqual(self.firewall.packet(ipaddress.ip_address(address).version, address, 443, "tcp"), "ACCEPT")
+
+    def test_partial_create_append_and_uncertain_attach_cleanup_restore_only_owned_state(self):
+        for operation in ("-N", "-A", "-I"):
+            with self.subTest(operation=operation):
+                firewall = DNSFirewall(fail=lambda family, args: args[0] == operation)
+                firewall.chains[4]["OUTPUT"].append(["-j", "ACCEPT"])
+                before = copy.deepcopy(firewall.chains)
+                owned = tiny.OwnedRules(self.rules, firewall)
+                with self.assertRaises(TimeoutError):
+                    owned.install()
+                owned.remove()
+                self.assertEqual(firewall.chains, before)
+                self.assertFalse(owned.created or owned.attached or owned.attachment_pending)
+
+    def test_foreign_rule_change_prevents_cleanup_deletion(self):
+        self.owned.install()
+        chain = self.rules[4]["chain"]
+        self.firewall.chains[4][chain].append(["-j", "ACCEPT"])
+        before = copy.deepcopy(self.firewall.chains)
+        with self.assertRaises(tiny.Refusal):
+            self.owned.remove()
+        self.assertEqual(self.firewall.chains, before)
+
+    def test_preexisting_nonce_chain_is_not_adopted_or_deleted(self):
+        self.firewall.chains[4][self.rules[4]["chain"]] = []
+        before = copy.deepcopy(self.firewall.chains)
+        with self.assertRaises(tiny.Refusal):
+            self.owned.install()
+        self.owned.remove()
+        self.assertEqual(self.firewall.chains, before)
+
+    def test_resolver_parser_rejects_missing_or_invalid_servers_and_omits_other_contents(self):
+        self.assertEqual(tiny.nameservers("search private.example\nnameserver 192.0.2.53 # private\n"
+                                        "nameserver 2001:db8::53\nnameserver 192.0.2.53\n"),
+                         ["192.0.2.53", "2001:db8::53"])
+        for text in ("", "search private.example", "nameserver not-an-address", "nameserver 192.0.2.53 extra"):
+            with self.subTest(text=text), self.assertRaises(tiny.Refusal):
+                tiny.nameservers(text)
+        for addresses in ([], ["not-an-address"], ["0.0.0.0"], ["224.0.0.53"]):
+            with self.subTest(addresses=addresses), self.assertRaises((tiny.Refusal, ValueError)):
+                tiny.dns_rule_spec(addresses, "a" * 64)
+
+
+class DNSCounterControls(unittest.TestCase):
+    def setUp(self):
+        self.firewall = DNSFirewall()
+        self.owned = tiny.OwnedRules(tiny.dns_rule_spec(["127.0.0.11"], "a" * 64), self.firewall)
+        self.owned.install()
+
+    def snapshot(self):
+        return json.loads(json.dumps(tiny.public_rules(self.owned.snapshot())))
+
+    def test_lookup_increment_is_attributed_to_its_own_window_not_hosts_or_later_packets(self):
+        before = self.snapshot()
+        self.assertTrue(tiny.dns_counter_window(before, self.snapshot())["unchanged"])
+        self.firewall.packet(4, "127.0.0.11", 41023, "udp", original_port=53)
+        during = self.snapshot()
+        proof = tiny.dns_counter_proof(before, during, self.snapshot())
+        self.assertTrue(proof["counted"])
+        self.assertEqual(proof["lookup_window"]["packets_delta"], 1)
+        self.assertFalse(tiny.dns_counter_proof(before, before, during)["counted"])
+        self.assertFalse(tiny.dns_counter_proof(during, during, during)["counted"])
+
+    def test_missing_replaced_reset_or_wrong_target_counter_never_proves_dns(self):
+        before = self.snapshot()
+        self.firewall.packet(4, "127.0.0.11", 53, "udp")
+        during = self.snapshot()
+        changes = [
+            lambda row: row.clear(),
+            lambda row: row["4"].update(references=0),
+            lambda row: row["4"].update(rules_sha256="b" * 64),
+            lambda row: row["4"]["counters"].pop(),
+            lambda row: row["4"]["counters"][0].update(target_sha256=tiny.probe.hashed("ACCEPT")),
+            lambda row: row["4"]["counters"][0].update(packets=-1),
+            lambda row: row["4"]["counters"][0].update(index=7),
+        ]
+        for change in changes:
+            broken = copy.deepcopy(during)
+            change(broken)
+            self.assertFalse(tiny.dns_counter_proof(before, broken, during)["counted"])
+        self.assertFalse(tiny.dns_counter_proof(before, during, before)["counted"])
+
+    def test_lookup_classifier_rejects_timeout_child_failure_and_still_successful_lookup(self):
+        success = {"name_sha256": tiny.probe.hashed(tiny.OUTSIDE_NAME), "outcome": "success",
+                   "child_reaped": True, "exception": None, "errno": 0, "result_count": 1}
+        denied = {**success, "outcome": "failure", "exception": "gaierror",
+                  "errno": socket.EAI_AGAIN, "result_count": None}
+        self.assertTrue(tiny.lookup_transition(success, denied, success))
+        for broken in (success, {**denied, "outcome": "timeout"}, {**denied, "exception": "ChildProcessError"},
+                       {**denied, "child_reaped": False}, {**denied, "errno": errno.EACCES}, {}):
+            self.assertFalse(tiny.lookup_transition(success, broken, success))
+        self.assertFalse(tiny.lookup_transition({**success, "result_count": 0}, denied, success))
+        self.assertFalse(tiny.lookup_transition(success, denied, {**success, "child_reaped": False}))
+
+
+class HostsProvenanceControls(unittest.TestCase):
+    def test_files_first_matching_entries_and_actual_lookup_answers_are_required(self):
+        hosts = "127.0.0.1 localhost\n::1 localhost\n192.0.2.9 job-fixture\n192.0.2.20 private-name\n"
+        expected, evidence = tiny.hosts_configuration(hosts, "hosts: files dns\npasswd: private\n", "job-fixture")
+        self.assertEqual(expected, {"localhost": ["127.0.0.1", "::1"], "hostname": ["192.0.2.9"]})
+        self.assertTrue(evidence["files_first"])
+        self.assertNotIn("private", json.dumps(evidence))
+        self.assertNotIn("192.0.2.9", json.dumps(evidence))
+        def numeric(name, port, **kwargs):
+            address = "127.0.0.1" if name == "localhost" else "192.0.2.9"
+            return socket.getaddrinfo(address, port, flags=socket.AI_NUMERICHOST, **kwargs)
+        result = tiny.hosts_resolution(hosts, "hosts: files dns\n", "job-fixture", resolve=numeric)
+        self.assertTrue(result["proven"])
+        self.assertTrue(all(row["lookup"]["child_reaped"] for row in result["names"].values()))
+        def wrong(name, port, **kwargs):
+            return socket.getaddrinfo("192.0.2.99", port, flags=socket.AI_NUMERICHOST, **kwargs)
+        self.assertFalse(tiny.hosts_resolution(hosts, "hosts: files dns\n", "job-fixture", resolve=wrong)["proven"])
+        for text, policy in ((hosts, "hosts: dns files\n"), (hosts, "hosts: files [SUCCESS=continue] dns\n"),
+                             (hosts.replace("job-fixture", "other"), "hosts: files dns\n"),
+                             (hosts + "192.0.2.1 example.com\n", "hosts: files dns\n")):
+            with self.assertRaises(tiny.Refusal):
+                tiny.hosts_configuration(text, policy, "job-fixture")
+
+
+class JobNamespaceControls(unittest.TestCase):
+    def test_namespace_descriptor_is_closed_on_identity_refusal(self):
+        descriptors = []
+        real_open = os.open
+        def opened(*args, **kwargs):
+            descriptor = real_open(*args, **kwargs)
+            descriptors.append(descriptor)
+            return descriptor
+        identity = tiny.process_identity(os.getpid())
+        with mock.patch.object(tiny.os, "open", side_effect=opened):
+            with self.assertRaises(tiny.Refusal):
+                tiny.JobNetwork(os.getpid(), identity, [0, 0])
+        self.assertEqual(len(descriptors), 1)
+        with self.assertRaises(OSError):
+            os.fstat(descriptors[0])
+
+    def test_pid_reuse_or_namespace_change_refuses_before_any_command(self):
+        identity, expected = tiny.process_identity(os.getpid()), tiny.namespace("self")
+        network = tiny.JobNetwork(os.getpid(), identity, expected)
+        descriptor = network.fd
+        try:
+            with mock.patch.object(tiny, "process_identity", return_value={**identity, "start_ticks": -1}), \
+                    mock.patch.object(tiny, "host", side_effect=AssertionError("reused PID entered")):
+                with self.assertRaises(tiny.Refusal):
+                    network.run(["/usr/sbin/iptables", "-S"])
+            with mock.patch.object(tiny, "namespace", return_value=[0, 0]), \
+                    mock.patch.object(tiny, "host", side_effect=AssertionError("changed namespace entered")):
+                with self.assertRaises(tiny.Refusal):
+                    network.run(["/usr/sbin/iptables", "-S"])
+        finally:
+            network.close()
+        with self.assertRaises(OSError):
+            os.fstat(descriptor)
+
+    def test_exact_configuration_ignores_only_timestamps_and_chain_counters(self):
+        before = "# Generated at before\n*filter\n:OUTPUT ACCEPT [3:180]\n-A OUTPUT -j ACCEPT\nCOMMIT\n"
+        after = "# Generated at after\n*filter\n:OUTPUT ACCEPT [7:420]\n-A OUTPUT -j ACCEPT\nCOMMIT\n"
+        self.assertEqual(tiny.firewall_configuration(before), tiny.firewall_configuration(after))
+        for changed in (after.replace("ACCEPT", "DROP", 1), after.replace("-j ACCEPT", "-j DROP"),
+                        after + "*nat\n:OUTPUT ACCEPT [0:0]\nCOMMIT\n"):
+            self.assertNotEqual(tiny.firewall_configuration(before), tiny.firewall_configuration(changed))
+
+
+class DNSLookupLifecycleControls(unittest.TestCase):
+    def test_actual_helper_lifecycle_accepts_only_a_real_resolution_failure_between_successes(self):
+        def numeric(name, port, **kwargs):
+            return socket.getaddrinfo("192.0.2.10", port, flags=socket.AI_NUMERICHOST, **kwargs)
+        def invalid(name, port, **kwargs):
+            return socket.getaddrinfo("not-numeric", port, flags=socket.AI_NUMERICHOST, **kwargs)
+        before = tiny.outside_name_lookup(resolve=numeric)
+        during = tiny.outside_name_lookup(resolve=invalid)
+        after = tiny.outside_name_lookup(resolve=numeric)
+        self.assertTrue(tiny.lookup_transition(before, during, after))
+        self.assertFalse(tiny.lookup_transition(before, tiny.outside_name_lookup(resolve=numeric), after))
+        def crashed(name, port, **kwargs):
+            os._exit(3)
+        self.assertFalse(tiny.lookup_transition(before, tiny.outside_name_lookup(resolve=crashed), after))
+
+    def test_helper_closes_pipe_descriptors_after_success_failure_and_timeout(self):
+        for outcome in ("success", "failure", "timeout"):
+            with self.subTest(outcome=outcome):
+                descriptors = []
+                real_pipe = os.pipe
+                def pipe():
+                    result = real_pipe()
+                    descriptors.extend(result)
+                    return result
+                def resolve(name, port, **kwargs):
+                    if outcome == "timeout":
+                        time.sleep(2)
+                    address = "not-numeric" if outcome == "failure" else "192.0.2.10"
+                    return socket.getaddrinfo(address, port, flags=socket.AI_NUMERICHOST, **kwargs)
+                with mock.patch.object(tiny.os, "pipe", side_effect=pipe):
+                    result = tiny.outside_name_lookup(resolve=resolve, seconds=0.2 if outcome == "timeout" else 2)
+                self.assertEqual(result["outcome"], outcome)
+                self.assertTrue(result["child_reaped"])
+                for descriptor in descriptors:
+                    with self.assertRaises(OSError) as closed:
+                        os.fstat(descriptor)
+                    self.assertEqual(closed.exception.errno, errno.EBADF)
+
+
 if __name__ == "__main__":
     unittest.main()

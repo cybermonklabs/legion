@@ -30,7 +30,8 @@ IMAGE_CONFIG = "sha256:58dd673541e1bf1a72734c488b0824d25ed336335283ac00097ef94f0
 HEX64 = re.compile(r"[0-9a-f]{64}")
 INTERFACE = re.compile(r"[A-Za-z0-9_.-]{1,15}")
 OUTSIDE_NAME = "example.com"
-MESSAGES = {"begin.json", "active.json", "sample.json", "sampled.json", "stop.json", "done.json"}
+MESSAGES = {"begin.json", "active.json", "sample.json", "sampled.json", "hosts.json", "hosts-sampled.json",
+            "dns.json", "dns-sampled.json", "stop.json", "done.json"}
 STOPPED = False
 
 
@@ -65,6 +66,9 @@ SOURCE_PATHS = {
     "host-mailbox": "/proc/1/root/<bound-host-workspace>/.browser-controller-tiny-<run>-<attempt>/<message>.json",
     "runner-process": "/proc/<observed-runner-or-ancestor-pid>/{comm,stat,ns/pid,ns/net}",
     "job-process": "/proc/<observed-job-pid>/{stat,ns/net}",
+    "job-resolver": "/proc/<observed-job-pid>/root/etc/resolv.conf",
+    "job-net": "/proc/<observed-job-pid>/ns/net",
+    "job-firewall": "/usr/sbin/{iptables,ip6tables,-save} (job network namespace only)",
     "host-ip": "/usr/sbin/ip",
     "forward4": "/usr/sbin/iptables (filter/FORWARD or owned chain)",
     "forward6": "/usr/sbin/ip6tables (filter/FORWARD or owned chain)",
@@ -549,10 +553,13 @@ def rule_spec(scope, nonce):
     return result
 
 
-def host(arguments, netpid=1):
+def host(arguments, netpid=1, *, netfd=None):
     require(isinstance(netpid, int) and netpid > 0, "invalid-namespace-pid")
-    result = subprocess.run(["/usr/bin/nsenter", "--target", "1", "--mount", "--net=/proc/" + str(netpid) + "/ns/net",
-                             "--", *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5, check=False)
+    require(netfd is None or type(netfd) is int and netfd >= 0, "invalid-namespace-fd")
+    target = "/proc/" + str(netpid) + "/ns/net" if netfd is None else "/proc/self/fd/" + str(netfd)
+    result = subprocess.run(["/usr/bin/nsenter", "--target", "1", "--mount", "--net=" + target,
+                             "--", *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5, check=False,
+                            pass_fds=() if netfd is None else (netfd,))
     require(result.returncode == 0 and len(result.stdout) <= 1048576, "host-tool-unavailable-" + Path(arguments[0]).name)
     return result.stdout.decode("utf-8", errors="strict")
 
@@ -569,17 +576,54 @@ class OwnedRules:
         self.ever_attached, self.attachment_pending = set(), set()
         self.mutation_attempted = False
 
+    def same_chain(self, family, left, right):
+        if self.specifications[family].get("hook") != "OUTPUT":
+            return left == right
+        def normalize(rows):
+            result = []
+            for row in rows:
+                require(len(row) >= 2 and len(row) % 2 == 0, "invalid-owned-dns-rule")
+                options = []
+                for key, value in zip(row[2::2], row[3::2]):
+                    if key == "--ctorigdst":
+                        address = ipaddress.ip_network(value, strict=True)
+                        require(address.prefixlen == address.max_prefixlen, "broadened-owned-dns-rule")
+                        value = str(address.network_address)
+                    options.append((key, value))
+                result.append((row[:2], sorted(options)))
+            return result
+        return normalize(left) == normalize(right)
+
     def install(self):
         for family, specification in self.specifications.items():
             chain = specification["chain"]
+            if specification.get("hook") == "OUTPUT":
+                existing = [shlex.split(line) for line in self.execute(family, ["-S"]).splitlines() if line]
+                require(["-N", chain] not in existing, "owned-dns-chain-collision")
             self.mutation_attempted = True
-            self.execute(family, ["-N", chain])
+            try:
+                self.execute(family, ["-N", chain])
+            except Exception:
+                if specification.get("hook") == "OUTPUT":
+                    current = [shlex.split(line) for line in self.execute(family, ["-S"]).splitlines() if line]
+                    if ["-N", chain] in current:
+                        self.created.add(family)
+                raise
             self.created.add(family)
             for rule in specification["rules"]:
-                self.execute(family, ["-A", chain, *rule])
+                try:
+                    self.execute(family, ["-A", chain, *rule])
+                except Exception:
+                    lines = [shlex.split(line) for line in self.execute(family, ["-S", chain]).splitlines() if line]
+                    previous = [["-N", chain], *[["-A", chain, *value] for value in self.appended[family]]]
+                    require(self.same_chain(family, lines, previous)
+                            or self.same_chain(family, lines, [*previous, ["-A", chain, *rule]]), "owned-chain-changed")
+                    if not self.same_chain(family, lines, previous):
+                        self.appended[family].append(rule)
+                    raise
                 self.appended[family].append(rule)
             self.attachment_pending.add(family)
-            self.execute(family, ["-I", "FORWARD", "1", *specification["jump"]])
+            self.execute(family, ["-I", specification.get("hook", "FORWARD"), "1", *specification["jump"]])
             self.attached.add(family)
             self.attachment_pending.remove(family)
             self.ever_attached.add(family)
@@ -589,11 +633,12 @@ class OwnedRules:
         chain = specification["chain"]
         lines = [shlex.split(line) for line in self.execute(family, ["-S", chain]).splitlines() if line]
         expected = [["-N", chain], *[["-A", chain, *rule] for rule in self.appended[family]]]
-        require(lines == expected, "owned-chain-changed")
+        require(self.same_chain(family, lines, expected), "owned-chain-changed")
         if family in self.attached:
-            self.execute(family, ["-C", "FORWARD", *specification["jump"]])
+            self.execute(family, ["-C", specification.get("hook", "FORWARD"), *specification["jump"]])
 
     def snapshot(self):
+        self.reconcile()
         result = {}
         for family in sorted(self.created):
             self.verify(family)
@@ -611,19 +656,32 @@ class OwnedRules:
             result[family] = {**specification, "references": int(references[1]), "counters": counters}
         return result
 
+    def reconcile(self):
+        for family in sorted(self.attachment_pending):
+            specification = self.specifications[family]
+            hook = specification.get("hook", "FORWARD")
+            lines = [shlex.split(line) for line in self.execute(family, ["-S", hook]).splitlines() if line]
+            matches = lines.count(["-A", hook, *specification["jump"]])
+            require(matches in (0, 1), "owned-jump-ambiguous")
+            if matches:
+                self.attached.add(family)
+                self.ever_attached.add(family)
+        self.attachment_pending.clear()
+
     def remove(self):
+        self.reconcile()
         for family in sorted(self.created):
             self.verify(family)
         self.snapshot()
         for family in sorted(self.created, reverse=True):
             specification = self.specifications[family]
             if family in self.attached:
-                self.execute(family, ["-D", "FORWARD", *specification["jump"]])
+                self.execute(family, ["-D", specification.get("hook", "FORWARD"), *specification["jump"]])
                 self.attached.remove(family)
             self.execute(family, ["-F", specification["chain"]])
             self.appended[family] = []
             self.execute(family, ["-X", specification["chain"]])
-        self.created.clear()
+            self.created.remove(family)
 
 
 def process_identity(pid):
@@ -680,8 +738,183 @@ def local_network():
             "ipv4": address, "ipv6": ipv6}
 
 
-def outside_name_lookup(*, resolve=socket.getaddrinfo, seconds=2):
-    result = {"name_sha256": probe.hashed(OUTSIDE_NAME), "outcome": "failure", "exception": None,
+def nameservers(text):
+    result = []
+    for line in text.splitlines():
+        fields = line.split("#", 1)[0].split(";", 1)[0].split()
+        if not fields or fields[0] != "nameserver":
+            continue
+        require(len(fields) == 2, "invalid-nameserver")
+        try:
+            address = ipaddress.ip_address(fields[1])
+        except ValueError as error:
+            raise Refusal("invalid-nameserver") from error
+        require(not address.is_unspecified and not address.is_multicast and "%" not in str(address), "invalid-nameserver")
+        if str(address) not in result:
+            result.append(str(address))
+    require(result, "missing-nameserver")
+    return result
+
+
+def dns_rule_spec(servers, nonce):
+    require(isinstance(nonce, str) and HEX64.fullmatch(nonce), "invalid-rule-identity")
+    require(servers, "missing-nameserver")
+    addresses = nameservers("\n".join("nameserver " + address for address in servers))
+    if "127.0.0.11" not in addresses:
+        addresses.insert(0, "127.0.0.11")
+    result = {}
+    for address in addresses:
+        family = ipaddress.ip_address(address).version
+        if family not in result:
+            chain = "BCD" + str(family) + "_" + nonce[:20]
+            result[family] = {"chain": chain, "hook": "OUTPUT",
+                              "jump": ["-m", "comment", "--comment", "bcd:" + nonce[:24], "-j", chain], "rules": []}
+        for protocol in ("udp", "tcp"):
+            # Docker DNAT changes the embedded resolver's port before filter/OUTPUT.
+            result[family]["rules"].append([
+                "-p", protocol, "-m", "conntrack", "--ctdir", "ORIGINAL", "--ctorigdst", address,
+                "--ctorigdstport", "53", "-j", "REJECT", "--reject-with",
+                "tcp-reset" if protocol == "tcp" else "icmp-port-unreachable" if family == 4 else "icmp6-port-unreachable"])
+    return result
+
+
+class JobNetwork:
+    def __init__(self, pid, process, expected):
+        self.pid, self.process, self.expected, self.fd = pid, process, expected, None
+        try:
+            self.fd = os.open("/proc/" + str(pid) + "/ns/net", os.O_RDONLY | os.O_CLOEXEC)
+            self.verify()
+        except BaseException:
+            self.close()
+            raise
+
+    def verify(self):
+        require(self.fd is not None, "job-netns-closed")
+        current = os.fstat(self.fd)
+        require([current.st_dev, current.st_ino] == self.expected == namespace(self.pid)
+                and process_identity(self.pid) == self.process, "job-netns-or-incarnation-changed")
+
+    def run(self, arguments):
+        self.verify()
+        result = host(arguments, netfd=self.fd)
+        self.verify()
+        return result
+
+    def firewall(self, family, arguments, check=True):
+        return self.run(["/usr/sbin/iptables" if family == 4 else "/usr/sbin/ip6tables",
+                         "-w", "2", "-t", "filter", *arguments])
+
+    def configuration(self):
+        return {family: {"available": True, "configuration_sha256": probe.hashed(firewall_configuration(
+            self.run(["/usr/sbin/iptables-save" if family == 4 else "/usr/sbin/ip6tables-save"])))}
+                for family in (4, 6)}
+
+    def close(self):
+        descriptor, self.fd = self.fd, None
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def firewall_configuration(text):
+    lines = []
+    for line in text.splitlines():
+        if line.startswith("#"):
+            continue
+        if line.startswith(":"):
+            line = re.sub(r" \[[0-9]+:[0-9]+\]$", " [0:0]", line)
+        lines.append(line)
+    return lines
+
+
+def dns_counter_window(before, after):
+    result = {"available": False, "packets_delta": None, "bytes_delta": None,
+              "monotonic": False, "incremented": False, "unchanged": False}
+    def observe(snapshot):
+        if not isinstance(snapshot, dict) or not snapshot or not set(snapshot) <= {"4", "6"}:
+            return None
+        identities, values = [], []
+        for family, row in sorted(snapshot.items()):
+            if not isinstance(row, dict) or row.get("references") != 1:
+                return None
+            hashes = tuple(row.get(key) for key in ("chain_sha256", "jump_sha256", "rules_sha256"))
+            if any(not isinstance(value, str) or not HEX64.fullmatch(value) for value in hashes):
+                return None
+            counters = row.get("counters")
+            if not isinstance(counters, list) or not counters:
+                return None
+            identities.append((family, hashes, len(counters)))
+            for index, counter in enumerate(counters, 1):
+                if (not isinstance(counter, dict) or type(counter.get("index")) is not int or counter["index"] != index
+                        or counter.get("target_sha256") != probe.hashed("REJECT")
+                        or any(type(counter.get(key)) is not int or counter[key] < 0 for key in ("packets", "bytes"))):
+                    return None
+                values.append((counter["packets"], counter["bytes"]))
+        return identities, values
+    left, right = observe(before), observe(after)
+    if left is None or right is None or left[0] != right[0]:
+        return result
+    changes = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(left[1], right[1])]
+    packets, octets = sum(row[0] for row in changes), sum(row[1] for row in changes)
+    monotonic = all(p >= 0 and b >= 0 for p, b in changes)
+    result.update(available=True, packets_delta=packets, bytes_delta=octets, monotonic=monotonic,
+                  incremented=monotonic and packets > 0 and octets > 0,
+                  unchanged=monotonic and packets == 0 and octets == 0)
+    return result
+
+
+def dns_counter_proof(before, during, after):
+    window, post = dns_counter_window(before, during), dns_counter_window(during, after)
+    return {"lookup_window": window, "post_lookup": post, "counted": window["incremented"] and post["monotonic"]}
+
+
+def lookup_transition(before, during, after):
+    def success(row):
+        return (isinstance(row, dict) and row.get("outcome") == "success" and row.get("child_reaped") is True
+                and row.get("exception") is None and row.get("errno") == 0
+                and type(row.get("result_count")) is int and row["result_count"] > 0)
+    return bool(success(before) and success(after) and isinstance(during, dict)
+                and all(row.get("name_sha256") == probe.hashed(OUTSIDE_NAME) for row in (before, during, after))
+                and during.get("outcome") == "failure" and during.get("child_reaped") is True
+                and during.get("exception") == "gaierror"
+                and during.get("errno") in (socket.EAI_AGAIN, socket.EAI_NONAME, socket.EAI_FAIL))
+
+
+def hosts_configuration(hosts, policy, hostname):
+    require(isinstance(hostname, str) and hostname and hostname.lower() not in ("localhost", OUTSIDE_NAME), "invalid-job-hostname")
+    selections = [line.split("#", 1)[0].split(":", 1)[1].split() for line in policy.splitlines()
+                  if line.split("#", 1)[0].split(":", 1)[0].strip() == "hosts" and ":" in line]
+    require(len(selections) == 1 and selections[0] and selections[0][0] == "files"
+            and (len(selections[0]) == 1 or not selections[0][1].startswith("[")), "hosts-files-precedence-unproven")
+    expected = {"localhost": [], "hostname": []}
+    for line in hosts.splitlines():
+        fields = line.split("#", 1)[0].split()
+        if len(fields) < 2:
+            continue
+        aliases = [value.lower().rstrip(".") for value in fields[1:]]
+        require(OUTSIDE_NAME not in aliases, "outside-name-in-hosts")
+        for label, name in (("localhost", "localhost"), ("hostname", hostname.lower().rstrip("."))):
+            if name in aliases:
+                address = str(ipaddress.ip_address(fields[0]))
+                if address not in expected[label]:
+                    expected[label].append(address)
+    require(all(expected.values()), "missing-local-hosts-entry")
+    return expected, {"files_first": True, "hosts_selection_sha256": probe.hashed(selections[0]),
+                      "selected_entries_sha256": probe.hashed(expected), "hostname_sha256": probe.hashed(hostname)}
+
+
+def hosts_resolution(hosts, policy, hostname, *, resolve=socket.getaddrinfo):
+    expected, evidence = hosts_configuration(hosts, policy, hostname)
+    names = {}
+    for label, name in (("localhost", "localhost"), ("hostname", hostname)):
+        names[label] = {"hosts_addresses_sha256": probe.hashed(expected[label]),
+                        "lookup": outside_name_lookup(name=name, expected_addresses=expected[label], resolve=resolve)}
+    return {**evidence, "names": names,
+            "proven": all(row["lookup"]["outcome"] == "success" and row["lookup"]["child_reaped"]
+                          and row["lookup"].get("addresses_match_hosts") is True for row in names.values())}
+
+
+def outside_name_lookup(*, name=OUTSIDE_NAME, expected_addresses=None, resolve=socket.getaddrinfo, seconds=2):
+    result = {"name_sha256": probe.hashed(name), "outcome": "failure", "exception": None,
               "errno": None, "result_count": None, "answers_sha256": None, "child_reaped": False}
     read_fd, write_fd, pid = None, None, None
     reaped = False
@@ -694,9 +927,12 @@ def outside_name_lookup(*, resolve=socket.getaddrinfo, seconds=2):
             try:
                 os.close(read_fd)
                 try:
-                    answers = resolve(OUTSIDE_NAME, 443, type=socket.SOCK_STREAM)
+                    answers = resolve(name, 443, type=socket.SOCK_STREAM)
                     payload = {"outcome": "success" if answers else "failure", "exception": None, "errno": 0,
                                "result_count": len(answers), "answers_sha256": probe.hashed(answers)}
+                    if expected_addresses is not None:
+                        addresses = {str(ipaddress.ip_address(answer[4][0])) for answer in answers}
+                        payload["addresses_match_hosts"] = bool(addresses and addresses <= set(expected_addresses))
                 except Exception as error:
                     payload = {"outcome": "failure", "exception": type(error).__name__,
                                "errno": getattr(error, "errno", None)}
@@ -812,7 +1048,7 @@ def client(plan_path, output):
     box = Mailbox(path, 1001)
     report = {"schema": 1, "kind": "browser-controller-tiny", **binding, "native_invoked": False,
               "confinement_proven": False, "dns_confinement_proven": False,
-              "dns_limitation": "Docker embedded-DNS daemon-host egress is not covered by forwarded-only rules.",
+              "ipv6_limitation": "An unrouted IPv6 canary does not prove IPv6 blocking.",
               "job_container_sha256": probe.hashed(job_id), "later_step": False, "complete": False,
               "rules_installed": None, "cleanup_complete": False, "runner_unchanged": False}
     try:
@@ -820,7 +1056,13 @@ def client(plan_path, output):
         before = canaries("before")
         report["before"] = before
         require(before[4]["outcome"] == "connected", "ipv4-before-not-connected")
-        box.write("begin.json", {**binding, "plan": plan, "job_id": job_id, "local": local_network()})
+        report["outside_name_lookup_before"] = outside_name_lookup()
+        initial_lookup = report["outside_name_lookup_before"]
+        require(initial_lookup["outcome"] == "success" and initial_lookup["child_reaped"], "outside-name-before-not-resolved")
+        resolver = nameservers(Path("/etc/resolv.conf").read_text())
+        hosts_configuration(Path("/etc/hosts").read_text(), Path("/etc/nsswitch.conf").read_text(), socket.gethostname())
+        box.write("begin.json", {**binding, "plan": plan, "job_id": job_id, "local": local_network(),
+                                 "nameservers_sha256": probe.hashed(resolver)})
         active = box.wait("active.json", binding, time.monotonic() + 30)
         report["controller_active"] = active
         report["rules_installed"] = active.get("rules_installed")
@@ -832,10 +1074,26 @@ def client(plan_path, output):
         report["controller_sample"] = box.wait("sampled.json", binding, time.monotonic() + 8)
         report["ipv4_rule_counter"] = ipv4_counter_proof(
             active.get("rules"), report["controller_sample"].get("rules"), None)
-        # DNS can use TCP, so its packets must follow the canary's counter sample.
-        report["outside_name_lookup"] = outside_name_lookup()
         require(during[4]["outcome"] == "refused" and report["ipv4_rule_counter"]["probe_window"]["incremented"],
                 "ipv4-canary-not-refused-and-counted")
+        report["hosts_during"] = hosts_resolution(
+            Path("/etc/hosts").read_text(), Path("/etc/nsswitch.conf").read_text(), socket.gethostname())
+        box.write("hosts.json", binding)
+        report["controller_hosts_sample"] = box.wait("hosts-sampled.json", binding, time.monotonic() + 8)
+        report["hosts_dns_window"] = dns_counter_window(
+            report["controller_sample"].get("dns_rules"), report["controller_hosts_sample"].get("dns_rules"))
+        require(report["hosts_during"]["proven"] and report["hosts_dns_window"]["unchanged"], "hosts-provenance-unproven")
+        # DNS can use TCP; its packets must not prove the IP canary's refusal.
+        report["outside_name_lookup"] = outside_name_lookup()
+        box.write("dns.json", binding)
+        report["controller_dns_sample"] = box.wait("dns-sampled.json", binding, time.monotonic() + 8)
+        report["dns_rule_counter"] = dns_counter_proof(
+            report["controller_hosts_sample"].get("dns_rules"), report["controller_dns_sample"].get("dns_rules"), None)
+        require(report["outside_name_lookup"]["outcome"] == "failure"
+                and report["outside_name_lookup"]["exception"] == "gaierror"
+                and report["outside_name_lookup"]["errno"] in (socket.EAI_AGAIN, socket.EAI_NONAME, socket.EAI_FAIL)
+                and report["outside_name_lookup"]["child_reaped"]
+                and report["dns_rule_counter"]["lookup_window"]["incremented"], "outside-name-not-refused-and-counted")
     finally:
         try:
             request_stop(box, binding)
@@ -845,13 +1103,25 @@ def client(plan_path, output):
             after = canaries("after")
             report["after"] = after
             report["loopback_after"] = loopback()
+            report["outside_name_lookup_after"] = outside_name_lookup()
             if "before" in report and "during" in report:
                 report.update(canary_verdict(report["before"], report["during"], after))
             report["ipv4_rule_counter"] = ipv4_counter_proof(
                 report.get("controller_active", {}).get("rules"),
                 report.get("controller_sample", {}).get("rules"), done.get("final_rules"))
             report["ipv4_reject_counter_observed"] = report["ipv4_rule_counter"]["counted"]
+            report["dns_rule_counter"] = dns_counter_proof(
+                report.get("controller_hosts_sample", {}).get("dns_rules"),
+                report.get("controller_dns_sample", {}).get("dns_rules"), done.get("final_dns_rules"))
+            report["outside_name_transition"] = lookup_transition(
+                report.get("outside_name_lookup_before"), report.get("outside_name_lookup"), report["outside_name_lookup_after"])
+            report["dns_confinement_proven"] = bool(
+                report["outside_name_transition"] and report["dns_rule_counter"]["counted"]
+                and report.get("hosts_during", {}).get("proven") and report.get("hosts_dns_window", {}).get("unchanged")
+                and done.get("job_firewall_configuration_unchanged") is True
+                and done.get("cleanup_complete") and done.get("failure") is None)
             report["complete"] = bool(report.get("ipv4_transition") and report["ipv4_reject_counter_observed"]
+                                      and report["dns_confinement_proven"]
                                       and done.get("cleanup_complete") and done.get("runner_unchanged")
                                       and done.get("failure") is None)
         finally:
@@ -912,6 +1182,7 @@ def same_forward_configuration(before, after):
 def service(started, sources):
     diagnostic = Diagnostics()
     box, owned, binding, baseline_runner, verify_identity, docker_socket = None, None, None, None, None, None
+    dns_owned, job_network = None, None
     channel_path = "mailbox"
     removed = False
     facts = {"schema": 1, "native_invoked": False, "cleanup_complete": False, "restoration_verified": False,
@@ -1033,12 +1304,41 @@ def service(started, sources):
                            lambda: require(current_runner == baseline_runner, "runner-identity-changed"))
         verify_identity = revalidate
         rule_preflight(diagnostic, facts, revalidate)
+        job_network = diagnostic.run("job-network-open", "job-net", JobNetwork,
+                                     scope["job_pid"], job_process, actual_job_namespace)
+        entered = diagnostic.run("job-network-entry", "job-net", job_network.run,
+                                 ["/usr/bin/stat", "-Lc", "%d:%i", "/proc/self/ns/net"])
+        diagnostic.run("job-network-entry-equality", "job-net",
+                       lambda: require(entered.strip() == ":".join(str(value) for value in actual_job_namespace),
+                                       "job-network-entry-mismatch"))
+        facts["job_network_entered"] = True
+        job_network.verify()
+        resolver_text = diagnostic.run("job-resolver-read", "job-resolver",
+                                       Path("/proc/" + str(scope["job_pid"]) + "/root/etc/resolv.conf").read_text)
+        servers = diagnostic.run("job-resolver-nameservers", "job-resolver", nameservers, resolver_text)
+        job_network.verify()
+        diagnostic.run("job-resolver-equality", "job-resolver",
+                       lambda: require(probe.hashed(servers) == request.get("nameservers_sha256"), "job-resolver-mismatch"))
+        facts["nameservers"] = [{"address_sha256": probe.hashed(address),
+                                 "family": ipaddress.ip_address(address).version,
+                                 "docker_embedded": address == "127.0.0.11"} for address in servers]
+        facts["dns_destinations"] = [{"address_sha256": probe.hashed(address),
+                                      "family": ipaddress.ip_address(address).version,
+                                      "docker_embedded": address == "127.0.0.11",
+                                      "configured": address in servers}
+                                     for address in dict.fromkeys(["127.0.0.11", *servers])]
+        facts["job_firewall_before"] = diagnostic.run(
+            "job-firewall-before", "job-firewall", job_network.configuration)
         actions = {"-N": "create", "-A": "append", "-I": "attach", "-C": "check", "-S": "read",
                    "-L": "counters", "-D": "detach", "-F": "flush", "-X": "remove"}
         def execute(family, arguments, check=True):
             return diagnostic.run("owned-rule-" + actions[arguments[0]] + "-ipv" + str(family),
                                   "forward" + str(family), firewall, family, arguments, check=check)
         owned = OwnedRules(rule_spec(scope, probe.hashed(binding)), execute)
+        def execute_dns(family, arguments, check=True):
+            return diagnostic.run("dns-rule-" + actions[arguments[0]] + "-ipv" + str(family),
+                                  "job-firewall", job_network.firewall, family, arguments, check=check)
+        dns_owned = OwnedRules(dns_rule_spec(servers, probe.hashed(binding)), execute_dns)
         facts.update({"accepted_options_verified": True, "scope_sha256": probe.hashed(scope),
                       "job_container_sha256": probe.hashed(scope["job_id"]),
                       "controller_container_sha256": probe.hashed(own_id), "network_sha256": probe.hashed(network_id),
@@ -1048,14 +1348,18 @@ def service(started, sources):
         diagnostic.run("rule-installation-admission", channel_path,
                        lambda: require(box.read("stop.json") is None and time.monotonic() < deadline - 35 and not STOPPED, "stopped-before-install"))
         diagnostic.run("rule-installation", "forward-both", owned.install)
+        diagnostic.run("dns-rule-installation", "job-firewall", dns_owned.install)
+        facts["dns_rule_state"] = rule_state(dns_owned)
         facts.update(rule_state(owned))
         facts["ipv6_enforced_by_job_veth"] = 6 in owned.attached
         active_deadline = min(deadline - 5, time.monotonic() + 30)
         snapshot = diagnostic.run("active-rule-observation", "forward-both", owned.snapshot)
         facts["active_rules"] = public_rules(snapshot)
+        facts["active_dns_rules"] = public_rules(diagnostic.run(
+            "active-dns-rule-observation", "job-firewall", dns_owned.snapshot))
         diagnostic.run("signal-active", channel_path, box.write, "active.json",
                        {**facts, **binding, "active": True, "rules": facts["active_rules"]})
-        sampled = False
+        sampled, hosts_sampled, dns_sampled = False, False, False
         while time.monotonic() < active_deadline and not STOPPED:
             stop = diagnostic.run("signal-stop-read", channel_path, box.read, "stop.json")
             if stop is not None:
@@ -1067,18 +1371,64 @@ def service(started, sources):
                 revalidate()
                 snapshot = diagnostic.run("sample-rule-observation", "forward-both", owned.snapshot)
                 facts["sampled_rules"] = public_rules(snapshot)
+                facts["sampled_dns_rules"] = public_rules(diagnostic.run(
+                    "sample-dns-rule-observation", "job-firewall", dns_owned.snapshot))
                 diagnostic.run("signal-sampled", channel_path, box.write, "sampled.json",
-                               {**binding, **rule_state(owned), "rules": facts["sampled_rules"]})
+                               {**binding, **rule_state(owned), "rules": facts["sampled_rules"],
+                                "dns_rules": facts["sampled_dns_rules"]})
                 sampled = True
+            for message, response, ready, recorded in (
+                    ("hosts.json", "hosts-sampled.json", sampled and not hosts_sampled, "hosts_dns_rules"),
+                    ("dns.json", "dns-sampled.json", hosts_sampled and not dns_sampled, "lookup_dns_rules")):
+                if not ready:
+                    continue
+                sample = diagnostic.run("signal-" + message + "-read", channel_path, box.read, message)
+                if sample is None:
+                    continue
+                diagnostic.run("signal-" + message + "-binding", channel_path, check_binding, sample, binding)
+                revalidate()
+                facts[recorded] = public_rules(diagnostic.run(
+                    recorded + "-observation", "job-firewall", dns_owned.snapshot))
+                diagnostic.run("signal-" + response, channel_path, box.write, response,
+                               {**binding, "dns_rules": facts[recorded]})
+                if message == "hosts.json":
+                    hosts_sampled = True
+                else:
+                    dns_sampled = True
             time.sleep(0.05)
         else:
             diagnostic.run("active-window-deadline", channel_path,
                            lambda: require(False, "controller-active-deadline-or-signal"))
-        diagnostic.run("sample-completion", channel_path, lambda: require(sampled, "missing-during-observation"))
+        diagnostic.run("sample-completion", channel_path,
+                       lambda: require(sampled and hosts_sampled and dns_sampled, "missing-during-observation"))
     except Exception as error:
         facts["failure"] = diagnostic.describe(error)
     finally:
         facts.update(rule_state(owned))
+        facts["dns_rule_state"] = rule_state(dns_owned)
+        dns_removed = dns_owned is not None and not dns_owned.created
+        try:
+            if dns_owned is not None and dns_owned.created:
+                verify_identity()
+                facts["final_dns_rules"] = public_rules(diagnostic.run(
+                    "cleanup-dns-rule-observation", "job-firewall", dns_owned.snapshot))
+                diagnostic.run("dns-rule-cleanup", "job-firewall", dns_owned.remove)
+                dns_removed = not dns_owned.created and not dns_owned.attached and not dns_owned.attachment_pending
+        except Exception as error:
+            facts["dns_cleanup_failure"] = diagnostic.describe(error)
+        if job_network is not None:
+            try:
+                facts["job_firewall_after"] = diagnostic.run(
+                    "job-firewall-after", "job-firewall", job_network.configuration)
+                facts["job_firewall_configuration_unchanged"] = same_forward_configuration(
+                    facts.get("job_firewall_before", {}), facts["job_firewall_after"])
+            except Exception as error:
+                facts["job_firewall_after_failure"] = diagnostic.describe(error)
+            finally:
+                try:
+                    diagnostic.run("job-network-close", "job-net", job_network.close)
+                except Exception as error:
+                    facts["job_network_close_failure"] = diagnostic.describe(error)
         try:
             if owned is not None and owned.created:
                 verify_identity()
@@ -1105,7 +1455,8 @@ def service(started, sources):
                 diagnostic.run("docker-socket-close", "docker-socket", docker_socket.close)
             except Exception as error:
                 facts["docker_socket_close_failure"] = diagnostic.describe(error)
-        facts["cleanup_complete"] = bool(removed and facts.get("forward_configuration_unchanged") is True)
+        facts["cleanup_complete"] = bool(removed and dns_removed and facts.get("forward_configuration_unchanged") is True
+                                         and facts.get("job_firewall_configuration_unchanged") is True)
         facts["restoration_verified"] = facts["cleanup_complete"]
         facts["stages"] = dict(diagnostic.stages)
         if box is not None:

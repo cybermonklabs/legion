@@ -57,7 +57,7 @@ jobs:
           started = time.monotonic()
           manifest = {
               'browser_container_probe': 'e506c16c13827dc69efddff216fc310127cb3bbac4f29586022024fb5747c19e',
-              'browser_controller_tiny': '57a56663bf83836beeaed2bf3239683d58f7c4de5d8cda09d605ed8746b65c8f',
+              'browser_controller_tiny': '2ee24f530aeff59c3fef089b0c55af190ed67fa92ae59246f0b43d9225ab247d',
           }
           payloads = {}
           while time.monotonic() < started + 180:
