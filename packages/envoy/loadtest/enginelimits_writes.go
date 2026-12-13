@@ -16,7 +16,7 @@ func elRouteRecordID(kind, size, i int) string {
 	return fmt.Sprintf("%08x-%04x-4000-8000-%012x", size, kind, i)
 }
 
-func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, commentID, messageID, projectDocID string, n int) error {
+func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, commentID, messageID, projectDocID string, n, repeats int) error {
 	issuePath := "/api/v1/issues/" + doc.Issue
 	actor := sessionActor(elRouteSession)
 	daemon := sessionActor("legion-daemon:" + r.project)
@@ -30,7 +30,7 @@ func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, commentID
 		EditedAt json.RawMessage `json:"edited_at"`
 	}, 3)
 	for set := range askSets {
-		for i := 0; i <= n; i++ {
+		for i := 0; i <= n*repeats; i++ {
 			answer := r.request(ctx, http.MethodPost, issuePath+"/asks", "", map[string]any{
 				"question": fmt.Sprintf("Engine limits %d/%d: ship **this**?", set, i),
 				"options":  []map[string]string{{"label": "Ship"}, {"label": "Hold"}}, "actor": actor,
@@ -52,7 +52,7 @@ func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, commentID
 	if err != nil {
 		return err
 	}
-	resultIDs := make([]string, n+1)
+	resultIDs := make([]string, n*repeats+1)
 	resultBody := func(i int) any {
 		return map[string]any{"check": "engine-limits", "verdict": "pass", "commit": elRouteCommit,
 			"observed":         fmt.Sprintf("The generated document answered at sample %d.", i),
@@ -191,7 +191,7 @@ func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, commentID
 		})},
 	}
 	for _, route := range routes {
-		r.routeCost(ctx, doc, route, n)
+		r.routeCost(ctx, doc, route, n, repeats)
 	}
 	return nil
 }

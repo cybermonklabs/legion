@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `loadgen engine-limits -route-samples N` measures Dispatch's CPU per request and its Markdown
+  engine calls per request for every route of production's busiest hour that the engine-call
+  census found, on a generated document of each `-route-sizes` size. Each route runs
+  `-route-repeats` batches (default 3); the row records each batch, the median, and the least
+  batch, so a periodic background pass that lands in one batch does not count as the route's cost.
+time: 2026-12-13T08:15:00Z
+custom:
+  Issue: LINUX-3461

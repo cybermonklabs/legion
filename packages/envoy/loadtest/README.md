@@ -1028,10 +1028,12 @@ A write that takes a fresh object, such as an answer or a decline, takes one the
 A write of the generated document (an upload, a new issue, a project document, a file round trip) sends the whole document each time, and ten such writes of 1 MiB already take minutes.
 The person routes send `Dispatch-Trees: 1`, as the web app does.
 Each route's first request is measured alone, as the rows above are.
-Then `N` requests go one after another, and the CPU from quiet before the first to quiet after the last is divided by `N`.
+Then `-route-repeats` batches (default 3) of `N` requests each go one after another, the requests numbered on across the batches, and each batch's CPU from quiet before its first request to quiet after its last is divided by `N`.
 That reading counts the work a request leaves behind its answer, and the caches the first request filled stay warm.
-The drive also reads `envoy_dispatch_markdown_engine_calls` from Dispatch's own `GET /metrics`, around the first request and after each request of the batch.
-It records the first request's engine calls, each later request's calls, and the batch's mean.
+Dispatch's periodic passes, such as the block index's every 30 s, run on their own clock, and one that lands in a batch adds its CPU and its engine calls to that batch alone.
+So a route's CPU per request is the least batch's, beside the median and each batch's figure, which the row keeps.
+The drive also reads `envoy_dispatch_markdown_engine_calls` from Dispatch's own `GET /metrics`, around the first request and after each request of every batch.
+It records the first request's engine calls, each later request's calls, each batch's mean, and the least batch's mean, which holds a route's own calls since they are in every batch.
 A build with no engine writes no sample, so its counts are absent rather than 0.
 `-writes=false` skips the document requests above, for a run of the routes alone.
 `ENGINE-LIMITS.md` adds the table "CPU per request by route", and `engine-limits.json` adds `routes`.
