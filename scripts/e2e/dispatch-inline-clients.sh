@@ -38,7 +38,13 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/released-cli.sh
 . "$root/scripts/e2e/lib/released-cli.sh"
 
-[ $# -eq 0 ] || fail "this script takes no argument"
+continuation=false
+case "${1:-}" in
+  '') ;;
+  --continuation) continuation=true; shift ;;
+  *) fail "the only argument is --continuation" ;;
+esac
+[ $# -eq 0 ] || fail "the only argument is --continuation"
 predecessor=6cece6d2631cdcae657df24b08c873a9acc6e08d
 comparison=9e78cb990a2efe948a5a6f99921e11fcb0d1f243
 producer=c77946ca9f96311f1aa8a8563257c6586ae4c682
@@ -47,7 +53,9 @@ released_cli_tgz=${RELEASED_CLI_TGZ:-}
 base_port=${INLINE_CLIENTS_SERVER_PORT:-19181}
 head_port=${INLINE_CLIENTS_UNUSED_PORT:-19182}
 envoy_port=${INLINE_CLIENTS_ENVOY_PORT:-19183}
-two_builds_setup 'dispatch inline clients' --base-commit "$producer"
+base=$producer
+[ "$continuation" = false ] || base=$predecessor
+two_builds_setup 'dispatch inline clients' --base-commit "$base"
 
 check=prerequisites
 [ -n "$results" ] || fail "INLINE_CLIENTS_EVIDENCE_DIR is required: it keeps every input, stored byte and answer"
@@ -55,38 +63,6 @@ two_builds_prerequisites "the producer candidate's commit is required"
 mkdir -p "$results"
 results=$(cd "$results" && pwd -P)
 [ -z "$(ls -A "$results")" ] || fail "INLINE_CLIENTS_EVIDENCE_DIR must be empty: $results"
-
-# The unmerged producer candidate is no ancestor of this checkout, which build-dispatch-build.sh
-# refuses, so it is the shared harness's base build, beside this checkout's own server.
-check=build-candidate-and-switch
-two_builds_build dispatch-inline-clients
-check=build-serving-predecessor
-bash "$root/packages/envoy/scripts/build-dispatch-build.sh" --commit "$predecessor" --out "$work/predecessor" ||
-  fail "build-dispatch-build.sh did not build $predecessor"
-check=build-comparison-main
-bash "$root/packages/envoy/scripts/build-dispatch-build.sh" --commit "$comparison" --out "$work/comparison" ||
-  fail "build-dispatch-build.sh did not build $comparison"
-check=build-switch-client
-mkdir -p "$work/switch-client" "$work/released" "$work/homes"
-bash "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" "$work/switch-client" ||
-  fail "build-dispatch-cli.sh did not bundle this checkout's dispatch command"
-check=released-client
-released_cli "$work/released" "$released_cli_tgz"
-
-check=fake-envoy
-two_builds_fake_envoy
-two_builds_identity
-printf '%s\n' "$agent_token" >"$work/agent-token"
-export INLINE_CLIENTS_EVIDENCE_DIR=$results INLINE_CLIENTS_PRIVATE=$work/homes INLINE_CLIENTS_TOKEN_FILE=$work/agent-token
-export INLINE_CLIENTS_HEAD
-INLINE_CLIENTS_HEAD=$(git -C "$root" rev-parse HEAD)
-export INLINE_CLIENTS_RELEASED=$old_cli INLINE_CLIENTS_RELEASE_INTEGRITY=$integrity
-export INLINE_CLIENTS_PREDECESSOR_CLI=$work/predecessor/dispatch.js INLINE_CLIENTS_COMPARISON_CLI=$work/comparison/dispatch.js
-export INLINE_CLIENTS_SWITCH_CLI=$work/switch-client/dispatch.js
-export INLINE_CLIENTS_PREDECESSOR_BIN=$work/predecessor/envoy-dispatch INLINE_CLIENTS_COMPARISON_BIN=$work/comparison/envoy-dispatch
-export INLINE_CLIENTS_CANDIDATE_BIN=$work/bin/dispatch-base INLINE_CLIENTS_SWITCH_BIN=$work/bin/dispatch-head
-check=record-builds
-bun "$root/scripts/e2e/dispatch-inline-clients.ts" builds
 
 # serve LABEL BINARY MODE empties the database, starts BINARY alone on it, seeds the project the
 # cells write in as a signed-in person (every project names one), runs the driver's MODE against
@@ -107,6 +83,49 @@ serve() {
   stop_pid "$base_pid"
   base_pid=''
 }
+# The unmerged producer candidate is no ancestor of this checkout, which build-dispatch-build.sh
+# refuses, so it is the shared harness's base build, beside this checkout's own server.
+check=build-candidate-and-switch
+two_builds_build dispatch-inline-clients
+check=fake-envoy
+two_builds_fake_envoy
+two_builds_identity
+printf '%s\n' "$agent_token" >"$work/agent-token"
+export INLINE_CLIENTS_EVIDENCE_DIR=$results INLINE_CLIENTS_PRIVATE=$work/homes INLINE_CLIENTS_TOKEN_FILE=$work/agent-token
+export INLINE_CLIENTS_HEAD
+INLINE_CLIENTS_HEAD=$(git -C "$root" rev-parse HEAD)
+if [ "$continuation" = true ]; then
+  {
+    printf 'P0=%s\nH=%s\n' "$predecessor" "$INLINE_CLIENTS_HEAD"
+    sha256sum "$work/bin/dispatch-base" "$work/bin/dispatch-head"
+  } >"$results/continuation-builds.txt"
+  serve serving-predecessor "$work/bin/dispatch-base" continuation
+  serve switch "$work/bin/dispatch-head" continuation
+  cp "$work/logs/base.log" "$results/continuation-servers.log"
+  run_end
+  exit 0
+fi
+check=build-serving-predecessor
+bash "$root/packages/envoy/scripts/build-dispatch-build.sh" --commit "$predecessor" --out "$work/predecessor" ||
+  fail "build-dispatch-build.sh did not build $predecessor"
+check=build-comparison-main
+bash "$root/packages/envoy/scripts/build-dispatch-build.sh" --commit "$comparison" --out "$work/comparison" ||
+  fail "build-dispatch-build.sh did not build $comparison"
+check=build-switch-client
+mkdir -p "$work/switch-client" "$work/released" "$work/homes"
+bash "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" "$work/switch-client" ||
+  fail "build-dispatch-cli.sh did not bundle this checkout's dispatch command"
+check=released-client
+released_cli "$work/released" "$released_cli_tgz"
+
+export INLINE_CLIENTS_RELEASED=$old_cli INLINE_CLIENTS_RELEASE_INTEGRITY=$integrity
+export INLINE_CLIENTS_PREDECESSOR_CLI=$work/predecessor/dispatch.js INLINE_CLIENTS_COMPARISON_CLI=$work/comparison/dispatch.js
+export INLINE_CLIENTS_SWITCH_CLI=$work/switch-client/dispatch.js
+export INLINE_CLIENTS_PREDECESSOR_BIN=$work/predecessor/envoy-dispatch INLINE_CLIENTS_COMPARISON_BIN=$work/comparison/envoy-dispatch
+export INLINE_CLIENTS_CANDIDATE_BIN=$work/bin/dispatch-base INLINE_CLIENTS_SWITCH_BIN=$work/bin/dispatch-head
+check=record-builds
+bun "$root/scripts/e2e/dispatch-inline-clients.ts" builds
+
 serve serving-predecessor "$work/predecessor/envoy-dispatch" generate
 serve comparison-main "$work/comparison/envoy-dispatch" generate
 serve unmerged-producer-candidate "$work/bin/dispatch-base" generate
