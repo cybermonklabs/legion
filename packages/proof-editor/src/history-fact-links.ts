@@ -62,6 +62,10 @@ export function captureHistoryEvents<T>(
   events: ReadonlySet<T>,
   previous: HistoryEventLinks<T>
 ): HistoryEventLinks<T> {
+  // Native history bounds events, not the items one event holds, so the scans below grow with
+  // every adjacent edit inside its group delay; with no link to keep and no event to link they
+  // could only answer an empty map.
+  if (previous.size === 0 && events.size === 0) return previous;
   const oldHistory = nativeHistory(before);
   const history = nativeHistory(after);
   if (!oldHistory || !history) return new Map();
@@ -219,6 +223,9 @@ export function captureHistoryFacts(
   snapshots: readonly (readonly FactAt[])[],
   previous: HistoryFactLinks
 ): HistoryFactLinks {
+  // No link to keep and no fact before any step: the scans below could only answer an empty map
+  // (`captureHistoryEvents` says what they cost).
+  if (previous.size === 0 && snapshots.every((facts) => facts.length === 0)) return previous;
   const oldHistory = nativeHistory(before);
   const history = nativeHistory(after);
   if (!history || !oldHistory) return new Map();

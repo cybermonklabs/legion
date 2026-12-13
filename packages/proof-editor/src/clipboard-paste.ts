@@ -84,7 +84,7 @@ interface ClipboardSource {
 // Only the most recent copy operation can own the system clipboard in this session.
 let clipboardSource: ClipboardSource | undefined;
 
-function copyHtmlSeeds(state: EditorState, source: Slice): readonly Seed[] | undefined {
+function selectedHtml(state: EditorState): { node: ProseMirrorNode; pos: number }[] {
   const originals: { node: ProseMirrorNode; pos: number }[] = [];
   const { selection } = state;
   if (selection instanceof CellSelection) {
@@ -104,6 +104,14 @@ function copyHtmlSeeds(state: EditorState, source: Slice): readonly Seed[] | und
       }
     });
   }
+  return originals;
+}
+
+function copyHtmlSeeds(
+  state: EditorState,
+  originals: readonly { node: ProseMirrorNode; pos: number }[],
+  source: Slice
+): readonly Seed[] | undefined {
   const selected: ProseMirrorNode[] = [];
   source.content.descendants((node) => {
     if (node.type.name === "html") selected.push(node);
@@ -114,11 +122,10 @@ function copyHtmlSeeds(state: EditorState, source: Slice): readonly Seed[] | und
     originals.some(({ node }, index) => node !== selected[index])
   )
     return;
-  const seeds = selected.map((node, index): Seed => {
+  return selected.map((node, index): Seed => {
     const fact = factAt(state, originals[index]!.pos);
     return { node, fact: fact ? { role: fact.role, token: {} } : null };
   });
-  return seeds.some(({ fact }) => fact !== null) ? seeds : undefined;
 }
 
 function copyHtmlSource(view: EditorView, event: ClipboardEvent): boolean {
@@ -127,16 +134,20 @@ function copyHtmlSource(view: EditorView, event: ClipboardEvent): boolean {
   clipboardSource = undefined;
   const data = event.clipboardData;
   if (!data) return false;
+  const originals = selectedHtml(view.state);
+  // Without a fact to carry, prosemirror-view's own copy takes the selection's slice, once.
+  if (!originals.some(({ pos }) => factAt(view.state, pos))) return false;
   const selected = view.state.selection.content();
-  const seeds = copyHtmlSeeds(view.state, selected);
-  if (!seeds) return false;
+  const seeds = copyHtmlSeeds(view.state, originals, selected);
   const serialized = view.serializeForClipboard(selected);
   const emitted: ProseMirrorNode[] = [];
   serialized.slice.content.descendants((node) => {
     if (node.type.name === "html") emitted.push(node);
   });
   const corresponds =
-    emitted.length === seeds.length && emitted.every((node, index) => node === seeds[index]!.node);
+    seeds !== undefined &&
+    emitted.length === seeds.length &&
+    emitted.every((node, index) => node === seeds[index]!.node);
   const html = serialized.dom.innerHTML;
   const text = serialized.text;
   event.preventDefault();

@@ -63,7 +63,7 @@ export const htmlAtomFactsKey = new PluginKey<AtomFactsState>("html-atom-facts")
 export const atomTransfersKey = new PluginKey<readonly AtomTransfer[]>("html-atom-transfers");
 export const incomingAtomsKey = new PluginKey<readonly IncomingAtoms[]>("incoming-html-atoms");
 const parsedSources = new WeakMap<Node, readonly Seed[]>();
-const parsedLeaves = new WeakMap<Node, { source: object; pos: number; seed: Seed }>();
+const parsedLeaves = new WeakMap<Node, { pos: number; seed: Seed }>();
 const sliceSources = new WeakMap<Slice, readonly Seed[]>();
 const tombstonesKey = Symbol("html-occurrence-tombstones");
 const roleSeedsKey = new PluginKey<readonly FactAt[]>("html-role-seeds");
@@ -114,7 +114,6 @@ export function recordParsedHtml(doc: Node, source: string, context: HtmlReading
   const atoms = htmlAtoms(doc.content);
   if (atoms.length === 0) return doc;
   const occurrences = readHtmlOccurrences(source, context);
-  const sourceRecord = {};
   const roles: Seed[] = [];
   for (let index = 0; index < atoms.length; index++) {
     const atom = atoms[index]!;
@@ -128,7 +127,6 @@ export function recordParsedHtml(doc: Node, source: string, context: HtmlReading
       fact: role === "flow" || role === "inline" ? { role, token: {} } : null,
     });
     parsedLeaves.set(atom.node, {
-      source: sourceRecord,
       pos: atom.pos,
       seed: roles[roles.length - 1]!,
     });

@@ -89,6 +89,11 @@ interface SharedEventLink {
   readonly preparations: ReadonlySet<PreparationWitness>;
 }
 
+function linksSharedWitness(item: StackItem, witness: PreparationWitness): boolean {
+  const inserted = witness.separator?.inserted;
+  return item === witness.sharedItem || !!(inserted && Y.isDeleted(item.insertions, inserted.id));
+}
+
 interface CompositionState {
   readonly links: HistoryEventLinks<NativeEvent>;
   readonly events: ReadonlySet<NativeEvent>;
@@ -402,14 +407,65 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
     });
   };
 
+  const pruneWitnesses = (manager: Y.UndoManager, state: CompositionState | undefined) => {
+    const liveItems = new Set(manager.undoStack);
+    for (const item of manager.redoStack) liveItems.add(item);
+    const retained = new Set<PreparationWitness>();
+    const spreadItems = new Set<string>();
+    const retainEvents = (events: ReadonlySet<NativeEvent>) => {
+      for (const event of events) {
+        if (event.kind === "composition") retained.add(event);
+        else spreadItems.add(event.itemId);
+      }
+    };
+    if (state) {
+      retainEvents(state.events);
+      for (const events of state.links.values()) retainEvents(events);
+    }
+    for (const [item, link] of sharedLinks) {
+      if (!liveItems.has(item)) {
+        sharedLinks.delete(item);
+        continue;
+      }
+      for (const witness of link.events) retained.add(witness);
+      for (const witness of link.preparations) retained.add(witness);
+    }
+    for (const witness of witnesses) {
+      if (witness === host.session?.preparation || retained.has(witness)) continue;
+      const separator = witness.separator;
+      if (
+        witness.dependency.needed &&
+        separator &&
+        !separator.retired &&
+        spreadItems.has(separator.itemId)
+      )
+        continue;
+      // Re-homing drops B's own entry before E's first replay has acquired a shared link.
+      let rehomed = false;
+      for (const item of liveItems) {
+        if (linksSharedWitness(item, witness)) {
+          rehomed = true;
+          break;
+        }
+      }
+      if (!rehomed) witnesses.delete(witness);
+    }
+  };
+
   const refresh = () => {
     if (!view) return;
     const manager = yUndoPluginKey.getState(view.state)?.undoManager as Y.UndoManager | undefined;
-    if (manager && !manager.undoing && !manager.redoing && host.session?.phase !== "settling") {
-      for (const item of sharedLinks.keys()) {
-        if (!manager.undoStack.includes(item) && !manager.redoStack.includes(item))
-          sharedLinks.delete(item);
-      }
+    if (
+      witnesses.size &&
+      manager &&
+      !manager.undoing &&
+      !manager.redoing &&
+      !manager.currStackItem &&
+      !sharedReplay.size &&
+      !sharedPreparationReplay.size &&
+      host.session?.phase !== "settling"
+    ) {
+      pruneWitnesses(manager, compositionKey.getState(view.state));
     }
     for (const witness of witnesses) {
       const html = htmlOf(view.state.doc, witness);
@@ -454,14 +510,8 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
     sharedPreparationReplay = new Set(link?.preparations);
     if (source)
       for (const witness of witnesses) {
-        const inserted = witness.separator?.inserted;
         if (source === witness.sharedItem) sharedPreparationReplay.add(witness);
-        if (
-          source === witness.sharedItem ||
-          (inserted && Y.isDeleted(source.insertions, inserted.id))
-        ) {
-          sharedReplay.add(witness);
-        }
+        if (linksSharedWitness(source, witness)) sharedReplay.add(witness);
       }
     if (source && sharedReplay.size)
       sharedLinks.set(source, {

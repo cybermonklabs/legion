@@ -1630,6 +1630,27 @@ for (const intervening of [false, true]) {
           };
           assertBoundary();
           expect(list().child(1).textContent).toBe("OtherF");
+          released.resolve();
+          const handle = await building;
+          historyKey(view);
+          relay();
+          assertBoundary();
+          expect(list().child(1).textContent).toBe("OtherF");
+          expect(list().child(2).textContent).toBe(intervening ? "LaterG" : "Later");
+          // A new edit drops the cancelled composition's Redo, but E still needs its boundary
+          // witness when it is replayed later.
+          view.dispatch(
+            view.state.tr.insertText(
+              "X",
+              endOfText(view.state.doc, intervening ? "LaterG" : "Later")
+            )
+          );
+          relay();
+          expect(list().child(2).textContent).toBe(intervening ? "LaterGX" : "LaterX");
+          historyKey(view);
+          relay();
+          assertBoundary();
+          expect(list().child(2).textContent).toBe(intervening ? "LaterG" : "Later");
           let reachedG = !intervening;
           let reachedF = false;
           for (let action = 0; action < 5 && !reachedF; action++) {
@@ -1656,13 +1677,19 @@ for (const intervening of [false, true]) {
           relay();
           assertBoundary();
           expect(list().child(1).textContent).toBe("OtherF");
+          historyKey(view, true);
+          relay();
+          assertBoundary();
+          expect(list().child(1).textContent).toBe("OtherF");
+          expect(list().child(2).textContent).toBe("Later");
+          historyKey(view);
+          relay();
+          assertBoundary();
           historyKey(view);
           relay();
           assertBoundary();
           expect(list().child(1).textContent).toBe("Other");
           expect(list().child(2).textContent).toBe("Later");
-          released.resolve();
-          const handle = await building;
           expect(itemBlocks(handle.getMarkdown())[0]).toMatchObject([
             { type: "paragraph", children: [{ type: "text", value: "Peer" }] },
             { type: "html", value: COMPOSITION_HTML },
