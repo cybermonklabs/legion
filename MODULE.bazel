@@ -101,6 +101,20 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
 
+# The recorded answers the shfmt install of //scripts/e2e/lib:bun_test reads from the Go module
+# proxy and the checksum database, which the shfmt_proxy tool replays (bazel/tools/defs.bzl).
+go_module_proxy = use_repo_rule("//bazel/tools:repositories.bzl", "go_module_proxy")
+
+go_module_proxy(
+    name = "shfmt_proxy",
+    lock = "//scripts/e2e/lib:shfmt/proxy.lock.json",
+)
+
+go_module_proxy(
+    name = "shfmt_sumdb",
+    lock = "//scripts/e2e/lib:shfmt/sumdb.lock.json",
+)
+
 # Pinned PostgreSQL 18 clients and matching libpq, without a host apt install.
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
 
