@@ -957,8 +957,7 @@ func (s *Service) reconcileAskBlocks(
 				continue
 			}
 			var opening openedFollow
-			id, blockActor, insertedAt := s.chosenBlockAsk(ctx, artifactID, block.id, blockActor)
-			ask, opening, err = createAskBlock(ctx, tx, artifactID, owner, block, blockActor, id, insertedAt)
+			ask, opening, err = createAskBlock(ctx, tx, artifactID, owner, block, blockActor, "", nil)
 			if err != nil {
 				return settlementReconciliation{}, err
 			}
@@ -970,7 +969,7 @@ func (s *Service) reconcileAskBlocks(
 			// fields that row will hold rather than read from the row, and read only if the
 			// question names a block (refs.PendingAskDocument).
 			reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.origins, refs.PendingAskDocument(ask))
-			changes, index, err := planAskReferences(ctx, tx, reader, ask.ID, ask.Question, insertedAt)
+			changes, index, err := planAskReferences(ctx, tx, reader, ask.ID, ask.Question, nil)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index new ask block: %w", err)
 			}
@@ -1547,19 +1546,14 @@ func recordAskBlock(ctx context.Context, tx pgx.Tx, artifactID string, ask model
 	ledger.askBlocks[artifactID][*ask.BlockID] = ask
 }
 
-// createAskBlock opens the ask of block, a new ask block of artifactID: its id and its created_at,
-// the transaction's now() its column's default would give it, are taken where it is called, and
-// its node, its insert and its author's follow go through write, so the ask it returns is the row
-// as the insert leaves it before the insert has run. The node goes in first, in the project of the
-// document that holds the block: the owner's where the caller read it with the document's own row
-// (lockArtifactOwner), so the node costs no read of its own, and otherwise read off the document
-// here (graphstore.ScopeOf). The node and its relations are dated by that created_at, as
-// graph_edges' old arm dates the row (graphstore.AskFacts), by the database's clock, never a
-// host's. The ask.opened that records this ask is appended with the settlement's other events,
-// after this, so the ask's node and the author's node are made at the sentinel and learn it then
-// (causedByEvent). id is the ask's id where its caller chose one - a fixture import's, which
-// gives the copy its allocated identity and source creation time (ImportFixture, SettleImported).
-// Every ordinary call supplies an empty id and nil createdAt, taking the database clock.
+// createAskBlock opens the ask of block, a new ask block of artifactID. An empty id mints an
+// identity; nil createdAt takes the transaction's now(). The fixture importer supplies both before
+// writing the text. The node, row insert and author's follow go through write, so the returned ask
+// describes the row before its insert has run. The node goes in first, in the document's project:
+// the owner's where lockArtifactOwner loaded it, otherwise read here through graphstore.ScopeOf.
+// The node and its relations are dated by the ask's created_at (graphstore.AskFacts).
+// The caller appends ask.opened afterward, so the node and follow start at the sentinel and receive
+// their event cause then (causedByEvent).
 func createAskBlock(
 	ctx context.Context,
 	tx pgx.Tx,

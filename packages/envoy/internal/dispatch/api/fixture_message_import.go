@@ -117,7 +117,7 @@ func (input fixtureMessageInput) request(origins text.Origins) (fixtureMessageWr
 	if strings.TrimSpace(input.Issue) == "" {
 		return fixtureMessageWrite{}, errorf(apicode.ArtifactInput, "a message import names its issue")
 	}
-	item, err := readFixtureItem("message", row.SourceID, row.ID, row.Author, row.CreatedAt, row.SourceBody, &row.SourceSHA256)
+	item, err := readFixtureItem("message", row.SourceID, row.ID, row.Author, row.CreatedAt, row.SourceBody, row.SourceSHA256)
 	if err != nil {
 		return fixtureMessageWrite{}, err
 	}

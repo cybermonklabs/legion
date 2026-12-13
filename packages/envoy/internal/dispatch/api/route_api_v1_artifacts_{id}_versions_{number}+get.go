@@ -14,8 +14,9 @@ var _ = declareRoute(routeDecl{
 		"\n\n" +
 		"For a version stored in the bucket, a failed bucket read gives 502 FILE_STORE_UNAVAILABLE. With no " +
 		"configured bucket the v1 route gives 503 FILE_STORE_UNAVAILABLE for a file-era version with a " +
-		"retained hash, including one of a converted document. A version whose row records text/markdown " +
-		"but no Markdown, bytes or hash gives 409 DOCUMENT_BODY_ABSENT. This applies to numbered reads and downloads alike.\n\n" +
+		"retained hash, including one of a converted document. A doc version with a retained size, " +
+		"NULL or text/markdown MIME, and no Markdown, bytes or hash gives 409 DOCUMENT_BODY_ABSENT. " +
+		"This applies to numbered reads and downloads alike.\n\n" +
 		"File and image versions use Content-Disposition: attachment with the artifact's stored name. For an " +
 		"older version, Dispatch adds -v<number> before the last extension, as in report-v2.pdf. If the name " +
 		"has no period after its first character, Dispatch adds the suffix at the end, as in Makefile-v1 or " +

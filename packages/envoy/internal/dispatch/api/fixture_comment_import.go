@@ -88,7 +88,7 @@ func (s *server) importCommentFixture(w http.ResponseWriter, r *http.Request) {
 
 func (input fixtureCommentInput) request(origins text.Origins) (commentInput, *fixtureCommentWrite, error) {
 	row := input.Comment
-	item, err := readFixtureItem("comment", row.SourceID, row.ID, row.Author, row.CreatedAt, row.SourceBody, &row.SourceSHA256)
+	item, err := readFixtureItem("comment", row.SourceID, row.ID, row.Author, row.CreatedAt, row.SourceBody, row.SourceSHA256)
 	if err != nil {
 		return commentInput{}, nil, err
 	}

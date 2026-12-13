@@ -91,7 +91,7 @@ func selectedText(number int, body string, at time.Time, authors ...model.Actor)
 
 // unselectedText is a Markdown version whose body the import does not select: its metadata alone.
 func unselectedText(number, size int, at time.Time, authors ...model.Actor) fixtureImportVersion {
-	return fixtureImportVersion{Number: number, Authors: authors, MIME: new("text/markdown"), Size: &size, CreatedAt: at}
+	return fixtureImportVersion{Number: number, Authors: authors, Size: &size, CreatedAt: at}
 }
 
 // fileVersion is a file's version holding content's hash; a selected one carries the bytes.
@@ -1451,8 +1451,9 @@ func TestFixtureArtifactImportExcludesEveryHistoricalEventFromTheOutbox(t *testi
 	}
 }
 
-// Controls: bypass answer/reason digest derivation, keep target text
-// unchecked, omit unresolved references, or accept selections the parsed block does not offer.
+// Controls: bypass answer/reason digest derivation, keep target text unchecked, omit unresolved
+// references, accept selections the parsed block does not offer, or accept a resolved block ask
+// that names a current answer.
 func TestFixtureBlockAskDecisionsVerifyAndMapTheirSourceText(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{asks.StateAnswered, asks.StateResolved} {
@@ -1481,6 +1482,9 @@ func TestFixtureBlockAskDecisionsVerifyAndMapTheirSourceText(t *testing.T) {
 				input.BlockAsks[0].Resolution.Actor.Kind = "invented"
 				requireFixtureRefusal(t, handler, database, fixtureImportPath, input, http.StatusBadRequest, apicode.ArtifactInput)
 				input.BlockAsks[0].Resolution.Actor = fixtureAlice
+				input.BlockAsks[0].Answer = &fixtureAskAnswer{User: "alice", Selected: []string{"REST"}, At: importTime(2, 30)}
+				requireFixtureRefusal(t, handler, database, fixtureImportPath, input, http.StatusBadRequest, apicode.ArtifactInput)
+				input.BlockAsks[0].Answer = nil
 			}
 			receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 			ask := readBlockAsk(t, handler, input.BlockAsks[0].ID)
@@ -1681,7 +1685,7 @@ func TestFixtureImportKeepsOpenBlockAsksWhenPostCommitSettlementIsCancelled(t *t
 		t.Fatal(err)
 	}
 	cancel()
-	if _, err := documents.SettleImported(ctx, imported.Artifact.ID, request.BlockAsks); !errors.Is(err, context.Canceled) {
+	if _, err := documents.SettleImported(ctx, imported.Artifact.ID); !errors.Is(err, context.Canceled) {
 		t.Fatalf("settlement after cancellation = %v, want context cancellation", err)
 	}
 	var pending bool
@@ -1711,20 +1715,117 @@ func TestFixtureImportKeepsOpenBlockAsksWhenPostCommitSettlementIsCancelled(t *t
 	requireVersionsAsImported(t, handler, input.Artifact.ID, input.Versions)
 }
 
-// Control: accept a hash on an unselected Markdown version without a file MIME type.
-func TestFixtureImportRefusesUnselectedMarkdownWithAFileHashAndNoMIME(t *testing.T) {
+// Control: accept a hash on an unselected doc version with NULL or text/markdown MIME.
+func TestFixtureImportRefusesUnselectedMarkdownWithAFileHash(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := fixtureImportServer(t)
-	issue := createArtifactIssue(t, handler)
-	version := unselectedText(1, 80, importTime(2, 0), fixtureAlice)
-	version.MIME = nil
-	version.SHA256 = new(strings.Repeat("a", 64))
-	input := fixtureArtifact(issue.Key, "doc", "absent.md", "absent-md", version)
-	requireRefusedImport(t, handler, database, input, http.StatusBadRequest, apicode.ArtifactInput, "sha256", "mime")
-	input.Versions[0].SHA256 = nil
-	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
-	var mime string
-	if err := database.Pool.QueryRow(t.Context(), `select mime from artifact_versions where artifact_id = $1::uuid and number = 1`, input.Artifact.ID).Scan(&mime); err != nil || mime != "text/markdown" {
-		t.Fatalf("sparse Markdown MIME = %q (%v), want text/markdown", mime, err)
+	for _, mime := range []*string{nil, new("text/markdown")} {
+		t.Run(importedOptional(mime), func(t *testing.T) {
+			handler, database, _ := fixtureImportServer(t)
+			issue := createArtifactIssue(t, handler)
+			version := unselectedText(1, 80, importTime(2, 0), fixtureAlice)
+			version.MIME, version.SHA256 = mime, new(strings.Repeat("a", 64))
+			input := fixtureArtifact(issue.Key, "doc", "absent.md", "absent-md", version)
+			requireRefusedImport(t, handler, database, input, http.StatusBadRequest, apicode.ArtifactInput, "sha256", "mime")
+			input.Versions[0].SHA256 = nil
+			requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
+			requireVersionsAsImported(t, handler, input.Artifact.ID, input.Versions)
+			var storedMIME *string
+			if err := database.Pool.QueryRow(t.Context(), `select mime from artifact_versions where artifact_id = $1::uuid and number = 1`, input.Artifact.ID).Scan(&storedMIME); err != nil || importedOptional(storedMIME) != importedOptional(mime) {
+				t.Fatalf("sparse Markdown MIME = %v (%v), want source %v", storedMIME, err, mime)
+			}
+		})
+	}
+}
+
+// Control: reject every hash on a doc's unselected version, including its non-Markdown file era.
+func TestFixtureImportKeepsAnUnselectedFileEraVersionOfADocument(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{fixtureImportPath, "/api/v2/_test/artifacts/import"} {
+		t.Run(path, func(t *testing.T) {
+			handler, _, _ := fixtureImportServer(t)
+			issue := createArtifactIssue(t, handler)
+			markdown := storedSource(t, handler, "# Converted notes\n")
+			input := fixtureArtifact(issue.Key, "doc", "converted.md", "converted-md",
+				fileVersion(1, []byte("the source's file-era bytes"), importTime(2, 0), false),
+				selectedText(2, markdown, importTime(3, 0), fixtureAlice))
+			requireFixtureItem[fixtureImportReceipt](t, handler, path, input)
+			requireVersionsAsImported(t, handler, input.Artifact.ID, input.Versions)
+			requireVersionRefused(t, handler, input.Artifact.ID, 1, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
+			requireVersionMarkdown(t, handler, input.Artifact.ID, 2, markdown)
+		})
+	}
+}
+
+// Control: substitute text/markdown for a source NULL MIME before importedVersionInsert stores it.
+func TestFixtureImportPreservesNullMIMEInVersionAndReferenceMetadata(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{fixtureImportPath, "/api/v2/_test/artifacts/import"} {
+		t.Run(path, func(t *testing.T) {
+			handler, _, _ := fixtureImportServer(t)
+			issue := createArtifactIssue(t, handler)
+			input := fixtureArtifact(issue.Key, "doc", "null-mime.md", "null-mime-md",
+				unselectedText(1, 80, importTime(2, 0), fixtureAlice),
+				selectedText(2, storedSource(t, handler, "# Selected notes\n"), importTime(3, 0), fixtureAlice))
+			requireFixtureItem[fixtureImportReceipt](t, handler, path, input)
+			requireVersionsAsImported(t, handler, input.Artifact.ID, input.Versions)
+
+			type versionMetadata struct {
+				Number int             `json:"number"`
+				Size   *int            `json:"size"`
+				MIME   json.RawMessage `json:"mime"`
+			}
+			requireMetadata := func(what string, versions []versionMetadata) {
+				t.Helper()
+				if len(versions) != len(input.Versions) {
+					t.Fatalf("%s lists %d versions, want %d", what, len(versions), len(input.Versions))
+				}
+				for index, version := range versions {
+					source := input.Versions[index]
+					if version.Number != source.Number || importedOptional(version.Size) != importedOptional(source.Size) || version.MIME != nil {
+						t.Errorf("%s version %d: number=%d size=%v mime=%s, want source number/size and no MIME member",
+							what, index, version.Number, version.Size, version.MIME)
+					}
+				}
+			}
+			for _, target := range []string{
+				"/api/v1/artifacts/" + input.Artifact.ID,
+				"/api/v2/artifacts/" + input.Artifact.ID + "/versions",
+			} {
+				response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
+				}
+				if strings.HasPrefix(target, "/api/v1/") {
+					requireMetadata(target, decodeBody[struct {
+						Versions []versionMetadata `json:"versions"`
+					}](t, response).Versions)
+				} else {
+					requireMetadata(target, decodeBody[struct {
+						Items []versionMetadata `json:"items"`
+					}](t, response).Items)
+				}
+			}
+
+			citer := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "citer.md",
+				"See dispatch://"+issue.Key+"/artifact/"+input.Artifact.Slug+".\n").Artifact
+			target := "/api/v1/artifacts/" + citer.ID + "/references"
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
+			}
+			references := decodeBody[struct {
+				Outgoing []struct {
+					Artifact *struct {
+						ID       string            `json:"id"`
+						Versions []versionMetadata `json:"versions"`
+					} `json:"artifact"`
+				} `json:"outgoing"`
+			}](t, response)
+			if len(references.Outgoing) != 1 || references.Outgoing[0].Artifact == nil || references.Outgoing[0].Artifact.ID != input.Artifact.ID {
+				t.Fatalf("reference metadata = %+v, want the cited imported document", references)
+			}
+			requireMetadata(target, references.Outgoing[0].Artifact.Versions)
+			requireVersionRefused(t, handler, input.Artifact.ID, 1, apicode.DocumentBodyAbsent, apicode.DocumentBodyAbsent)
+		})
 	}
 }

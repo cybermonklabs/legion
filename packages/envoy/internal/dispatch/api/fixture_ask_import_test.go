@@ -5,14 +5,17 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -668,6 +671,19 @@ func TestFixtureAskImportRefusalsWriteNothing(t *testing.T) {
 	badResDigest.Ask.Resolution = &fixtureAskResolution{Kind: "resolved", SourceReason: "Real reason.", SourceSHA256: &wrongResSHA, Actor: fixtureBob, At: importTime(4, 1)}
 	requireFixtureRefusal(t, handler, database, fixtureAskPaths[0], badResDigest, http.StatusBadRequest, apicode.ArtifactInput)
 
+	// A resolved source ask holds no current answer: one that names one is refused before any
+	// write, and the same earlier answer imports as answer_history (the paired case).
+	for _, path := range fixtureAskPaths {
+		resolvedAnswer := fixtureAskBody(issue.Key, "Resolved with a current answer?")
+		resolvedAnswer.Ask.Options = []model.AskOption{{Label: "Yes"}, {Label: "No"}}
+		resolvedAnswer.Ask.State = asks.StateResolved
+		resolvedAnswer.Ask.Answer = &fixtureAskAnswer{User: "alice", Selected: []string{"Yes"}, At: importTime(4, 1)}
+		resolvedAnswer.Ask.Resolution = &fixtureAskResolution{Kind: "resolved", SourceReason: "Settled.", SourceSHA256: new(fixtureDigest([]byte("Settled."))), Actor: fixtureBob, At: importTime(4, 2)}
+		requireFixtureRefusal(t, handler, database, path, resolvedAnswer, http.StatusBadRequest, apicode.ArtifactInput)
+		resolvedAnswer.Ask.AnswerHistory, resolvedAnswer.Ask.Answer = []fixtureAskAnswer{*resolvedAnswer.Ask.Answer}, nil
+		requireFixtureItem[fixtureAskReceipt](t, handler, path, resolvedAnswer)
+	}
+
 	// 5. Missing/mismatched owners: both owners, issue-linked artifact passed as artifact, unknown issue.
 	bothOwners := fixtureAskBody(issue.Key, "Both owners?")
 	bothOwners.Artifact = &issue.PrimaryArtifactID
@@ -859,5 +875,169 @@ func TestFixtureAskImportLeavesOrdinaryAsksAndApprovalsUnchanged(t *testing.T) {
 	}
 	if total != len(ordinaryIDs) || unpublished != total {
 		t.Fatalf("ordinary asks have %d events, %d unpublished; want all %d pending for the outbox", total, unpublished, len(ordinaryIDs))
+	}
+}
+
+// Controls: omit FinishImportedAsk's refs.QueueStamp (the answered subtests' source_seq and
+// incremental reads fail), or omit the block_artifact prepared by openImportedAsks (every block
+// subtest fails). A resolved source ask holds no current answer: a standalone import keeps its
+// earlier answer as answer_history, which indexes no answer part, and a block import has no
+// history member. So the resolved subtests hold the decision event's mapped resolution, its
+// metadata and the node; the held clock makes each answered incremental read final.
+func TestFixtureImportedDecisionsStampMappedReferencesAndKeepBlockMetadata(t *testing.T) {
+	t.Parallel()
+	for alias, askPath := range fixtureAskPaths {
+		for _, block := range []bool{false, true} {
+			for _, state := range []string{asks.StateAnswered, asks.StateResolved} {
+				t.Run(fmt.Sprintf("%s block=%t %s", askPath, block, state), func(t *testing.T) {
+					handler, database, _ := newTestServer(t, testServerOptions{
+						testHooks: true, documentTestHooks: true, settle: time.Hour, clock: clocktest.Held(),
+					})
+					issue := createArtifactIssue(t, handler)
+					cited := fixtureAskBody(issue.Key, "The mapped reference destination.")
+					requireFixtureItem[fixtureAskReceipt](t, handler, askPath, cited)
+					sourceText := "Use dispatch://" + issue.Key + "/ask/" + cited.Ask.SourceID + "."
+					decision := &fixtureAskAnswer{
+						User: "alice", Selected: []string{"REST"}, SourceText: &sourceText,
+						SourceSHA256: new(fixtureDigest([]byte(sourceText))), At: importTime(4, 1),
+					}
+					answer, earlier := decision, []fixtureAskAnswer(nil)
+					var resolution *fixtureAskResolution
+					if state == asks.StateResolved {
+						answer, earlier = nil, []fixtureAskAnswer{*decision}
+						resolution = &fixtureAskResolution{
+							Kind: "resolved", Actor: fixtureAlice, At: importTime(4, 2),
+							SourceReason: sourceText, SourceSHA256: new(fixtureDigest([]byte(sourceText))),
+						}
+					}
+					mapping := fixtureImportIdentity{Kind: "ask", Source: cited.Ask.SourceID, Target: cited.Ask.ID}
+					var askID string
+					var wantBlock *model.AskBlockArtifact
+					scope := issue.PrimaryArtifactID
+					before := eventHead(t, database)
+					if block {
+						input := fixtureBlockDocument(t, handler, issue.Key, state)
+						input.BlockAsks[0].Answer, input.BlockAsks[0].Resolution = answer, resolution
+						input.IDs = []fixtureImportIdentity{mapping}
+						askID, scope = input.BlockAsks[0].ID, input.Artifact.ID
+						wantBlock = &model.AskBlockArtifact{ID: input.Artifact.ID, Slug: input.Artifact.Slug, Primary: input.Artifact.Primary}
+						importPath := []string{fixtureImportPath, "/api/v2/_test/artifacts/import"}[alias]
+						requireFixtureItem[fixtureImportReceipt](t, handler, importPath, input)
+					} else {
+						input := fixtureAskBody(issue.Key, "Which transport should the copy retain?")
+						input.Ask.Options = []model.AskOption{{Label: "REST"}, {Label: "gRPC"}}
+						input.Ask.State, input.Ask.Answer, input.Ask.Resolution = state, answer, resolution
+						input.Ask.AnswerHistory = earlier
+						input.IDs = append(input.IDs, mapping)
+						askID = input.Ask.ID
+						requireFixtureItem[fixtureAskReceipt](t, handler, askPath, input)
+					}
+					ask := readBlockAsk(t, handler, askID)
+					mappedText := strings.ReplaceAll(sourceText, cited.Ask.SourceID, cited.Ask.ID)
+					if ask.State != state {
+						t.Fatalf("imported decision state = %q, want %q", ask.State, state)
+					}
+					if state == asks.StateAnswered {
+						if ask.Answer == nil || deref(ask.Answer.Text) != mappedText {
+							t.Fatalf("imported answer = %+v, want the mapped source text", ask.Answer)
+						}
+					} else if ask.Answer != nil || ask.Resolution == nil || ask.Resolution.Reason != mappedText {
+						t.Fatalf("imported resolution = %+v with answer %+v, want only the mapped source resolution on the consumer read", ask.Resolution, ask.Answer)
+					}
+					eventType := "ask.answered"
+					if state == asks.StateResolved {
+						eventType = "ask.resolved"
+					}
+					var eventID int64
+					var body []byte
+					var published bool
+					if err := database.Pool.QueryRow(t.Context(), `
+						select id, payload, published_at is not null from events
+						where type = $2 and payload->>'id' = $1
+					`, askID, eventType).Scan(&eventID, &body, &published); err != nil {
+						t.Fatal(err)
+					}
+					var payload model.AskEventPayload
+					if err := json.Unmarshal(body, &payload); err != nil {
+						t.Fatal(err)
+					}
+					decided := payload.Answer != nil && deref(payload.Answer.Text) == mappedText
+					if state == asks.StateResolved {
+						decided = payload.Answer == nil && payload.Resolution != nil && payload.Resolution.Reason == mappedText
+					}
+					if !published || payload.ScopeArtifactID != scope || !reflect.DeepEqual(payload.BlockArtifact, wantBlock) ||
+						!decided || !slices.Contains(payload.ThreadLogins, "bob") {
+						t.Fatalf("%s payload=%s published=%t, want the mapped decision, source scope/block metadata, thread logins and historical publication", eventType, body, published)
+					}
+					requireTheAnswerOnTheNode(t, database, "the imported decision", askID, eventType)
+					if state == asks.StateResolved {
+						return
+					}
+					var sourceSeq *int64
+					var partID string
+					if err := database.Pool.QueryRow(t.Context(), `
+						select source_seq, block_id from ask_block_refs
+						where ask_id = $1::uuid and to_kind = 'ask' and to_id = $2
+					`, askID, cited.Ask.ID).Scan(&sourceSeq, &partID); err != nil {
+						t.Fatal(err)
+					}
+					if sourceSeq == nil || *sourceSeq != eventID {
+						t.Fatalf("mapped answer reference source_seq=%v, want decision event %d", sourceSeq, eventID)
+					}
+					askRef := "dispatch://" + issue.Key + "/ask/" + askID
+					wholeSinceRead(t, "the imported decision's mapped answer reference", handler,
+						func(bounded http.Handler) model.GraphReferences {
+							return readGraph(t, bounded, url.Values{"from": {askRef}, "since": {strconv.FormatInt(before, 10)}})
+						},
+						func(read model.GraphReferences) bool {
+							if len(read.Edges) != 1 {
+								return false
+							}
+							edge := read.Edges[0]
+							return edge.Kind == "mentions" && edge.Node.ID == cited.Ask.ID && edge.Block != nil &&
+								edge.Block.BlockID == partID && edge.SourceSeq != nil && *edge.SourceSeq == eventID
+						})
+					wholeSinceRead(t, "references after the imported decision's own event", handler,
+						func(bounded http.Handler) model.GraphReferences {
+							return readGraph(t, bounded, url.Values{"from": {askRef}, "since": {strconv.FormatInt(eventID, 10)}})
+						},
+						func(read model.GraphReferences) bool { return len(read.Edges) == 0 })
+				})
+			}
+		}
+	}
+}
+
+// Control: return a selection refusal without the failing current/history member and index.
+func TestFixtureAskImportSelectionRefusalNamesTheAnswerMember(t *testing.T) {
+	t.Parallel()
+	for _, path := range fixtureAskPaths {
+		for _, member := range []string{"ask.answer", "ask.answer_history[1]"} {
+			t.Run(path+" "+member, func(t *testing.T) {
+				handler, database, _ := fixtureImportServer(t)
+				issue := createArtifactIssue(t, handler)
+				input := fixtureAskBody(issue.Key, "Choose exactly one transport.")
+				input.Ask.Options = []model.AskOption{{Label: "REST"}, {Label: "gRPC"}}
+				input.Ask.State = asks.StateAnswered
+				input.Ask.Answer = &fixtureAskAnswer{User: "alice", Selected: []string{"REST"}, At: importTime(4, 3)}
+				if member == "ask.answer" {
+					input.Ask.Answer.Selected = []string{"REST", "gRPC"}
+				} else {
+					input.Ask.AnswerHistory = []fixtureAskAnswer{
+						{User: "alice", Selected: []string{"REST"}, At: importTime(4, 1)},
+						{User: "alice", Selected: []string{"REST", "gRPC"}, At: importTime(4, 2)},
+					}
+				}
+				before := fixtureState(t, database)
+				response := dispatchRequest(t, handler, http.MethodPost, path, input, "alice")
+				requireRefused(t, response, http.StatusBadRequest, apicode.InvalidAnswer.Name())
+				if refusal := decodeBody[refusedAnswer](t, response); !strings.Contains(refusal.Error, member+".selected: ") {
+					t.Fatalf("selection refusal = %q, want %s.selected", refusal.Error, member)
+				}
+				if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
+					t.Fatalf("selection refusal changed state: before %v after %v", before, after)
+				}
+			})
+		}
 	}
 }

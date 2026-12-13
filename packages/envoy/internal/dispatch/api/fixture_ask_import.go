@@ -184,7 +184,7 @@ func (input fixtureAskInput) request(origins text.Origins) (fixtureAskWrite, err
 	if row.BlockID != nil {
 		return fixtureAskWrite{}, errorf(apicode.ArtifactInput, "block asks belong to artifact import; omit ask.block_id for standalone ask import")
 	}
-	item, err := readFixtureItem("ask", row.SourceID, row.ID, row.Author, row.CreatedAt, row.SourceQuestion, &row.SourceSHA256)
+	item, err := readFixtureItem("ask", row.SourceID, row.ID, row.Author, row.CreatedAt, row.SourceQuestion, row.SourceSHA256)
 	if err != nil {
 		return fixtureAskWrite{}, err
 	}
@@ -280,14 +280,20 @@ func (input fixtureAskInput) request(origins text.Origins) (fixtureAskWrite, err
 	if err != nil {
 		return fixtureAskWrite{}, err
 	}
-	if answer != nil {
-		if err := asks.ValidateSelection(options, multiple, answer.Selected); err != nil {
-			return fixtureAskWrite{}, errorf(apicode.InvalidAnswer, "%v", err)
+	for index := -1; index < len(priorAnswers); index++ {
+		candidate := answer
+		if index >= 0 {
+			candidate = &priorAnswers[index]
 		}
-	}
-	for _, prior := range priorAnswers {
-		if err := asks.ValidateSelection(options, multiple, prior.Selected); err != nil {
-			return fixtureAskWrite{}, errorf(apicode.InvalidAnswer, "%v", err)
+		if candidate == nil {
+			continue
+		}
+		if err := asks.ValidateSelection(options, multiple, candidate.Selected); err != nil {
+			member := "ask.answer"
+			if index >= 0 {
+				member = fmt.Sprintf("ask.answer_history[%d]", index)
+			}
+			return fixtureAskWrite{}, errorf(apicode.InvalidAnswer, "%s.selected: %v", member, err)
 		}
 	}
 	unresolved = append(unresolved, decisionUnresolved...)
@@ -631,8 +637,8 @@ func validateFixtureAskState(
 			return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "an answered ask carries an answer and no resolution")
 		}
 	case asks.StateResolved:
-		if rawResolution == nil {
-			return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "a resolved ask carries a resolution")
+		if rawResolution == nil || rawAnswer != nil {
+			return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "a resolved ask carries a resolution and no current answer")
 		}
 	default:
 		return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.state must be open, answered or resolved")
@@ -726,18 +732,8 @@ func validateFixtureAskState(
 		At:            rawResolution.At.UTC(),
 	}
 
-	// Preserve any historical answers supplied alongside a resolved ask, ending with answer if not
-	// already the final entry.
-	priorAnswers = history
-	if answer != nil {
-		if len(priorAnswers) == 0 || !sameAskAnswer(priorAnswers[len(priorAnswers)-1], *answer) {
-			if len(priorAnswers) > 0 && !answer.At.After(priorAnswers[len(priorAnswers)-1].At) {
-				return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.answer.at must follow earlier ask.answer_history entries")
-			}
-			priorAnswers = append(priorAnswers, *answer)
-		}
-	}
-	return answer, priorAnswers, resolution, unresolved, nil
+	// A resolved ask holds no current answer; its earlier answers stay its history.
+	return nil, history, resolution, unresolved, nil
 }
 
 // writeFixtureAsk stores one standalone question or approval request in a single transaction under

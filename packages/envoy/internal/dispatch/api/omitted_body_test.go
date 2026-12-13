@@ -165,26 +165,44 @@ func TestOmittedBodyNoStoreConditionalFileReadDoesNotReturn304(t *testing.T) {
 	}
 }
 
-// Controls: omit the all-NULL document refusal, treat a retained file hash as absent Markdown,
-// or handle a conditional request before refusing bytes that cannot be read.
+// Controls: omit the row-backed document refusal, drop its sha == nil guard, or handle a
+// conditional request before refusing bytes that cannot be read.
 func TestOmittedBodyNumberedReadsRefuseBeforeConditionalRead(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"doc", "file"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, row := range []struct {
+		name, kind           string
+		retainedMarkdownHash bool
+	}{
+		{name: "absent document", kind: "doc"},
+		{name: "object-backed file", kind: "file"},
+		{name: "Markdown MIME with retained hash", kind: "doc", retainedMarkdownHash: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, _ := fixtureImportServer(t)
 			issue := createArtifactIssue(t, handler)
-			input := fixtureArtifact(issue.Key, kind, "absent", "absent", unselectedText(1, 80, importTime(2, 0), fixtureAlice))
+			input := fixtureArtifact(issue.Key, row.kind, "absent", "absent", unselectedText(1, 80, importTime(2, 0), fixtureAlice))
 			code := apicode.DocumentBodyAbsent
-			if kind == "file" {
+			if row.kind == "file" {
 				input.Versions[0].SHA256 = new(strings.Repeat("a", 64))
 				input.Versions[0].MIME = new("application/octet-stream")
 				code = apicode.FileStoreUnconfigured
 			}
 			requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
+			wantHash := input.Versions[0].SHA256
+			if row.retainedMarkdownHash {
+				// The importer refuses this impossible Markdown shape. Seed the ordinary row
+				// directly to protect its retained-hash file-store refusal independently.
+				wantHash = new(strings.Repeat("a", 64))
+				seedExec(t, database, "a Markdown-typed row naming its retained object", `
+					update artifact_versions set mime = 'text/markdown', sha256 = $2
+					where artifact_id = $1 and number = 1
+				`, input.Artifact.ID, *wantHash)
+				code = apicode.FileStoreUnconfigured
+			}
 			for api, blocks := range map[string]string{"/api/v1": "?blocks=true", "/api/v2": "?include=blocks"} {
 				suffixes := []string{"", "?download=true"}
-				if kind == "doc" {
+				if row.kind == "doc" {
 					suffixes = append(suffixes, blocks)
 				}
 				for _, suffix := range suffixes {
@@ -198,8 +216,8 @@ func TestOmittedBodyNumberedReadsRefuseBeforeConditionalRead(t *testing.T) {
 				}
 			}
 			var storedHash *string
-			if err := database.Pool.QueryRow(t.Context(), `select sha256 from artifact_versions where artifact_id = $1::uuid and number = 1`, input.Artifact.ID).Scan(&storedHash); err != nil || deref(storedHash) != deref(input.Versions[0].SHA256) {
-				t.Fatalf("absent body hash = %v (%v), want unchanged source metadata", storedHash, err)
+			if err := database.Pool.QueryRow(t.Context(), `select sha256 from artifact_versions where artifact_id = $1::uuid and number = 1`, input.Artifact.ID).Scan(&storedHash); err != nil || deref(storedHash) != deref(wantHash) {
+				t.Fatalf("absent body hash = %v (%v), want retained metadata %v", storedHash, err, wantHash)
 			}
 		})
 	}

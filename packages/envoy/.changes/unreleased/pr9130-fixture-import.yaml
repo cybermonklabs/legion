@@ -3,11 +3,12 @@ body: |-
   Authenticated test hooks can copy artifact fixtures with mapped identities, source creators and
   creation times, version metadata and verified selected bodies. Unselected bodies remain absent.
   Existing text/block routes and issue/ask/artifact reads that require an omitted latest document
-  body now return 409 DOCUMENT_BODY_ABSENT instead of empty text. Row-backed numbered document
-  reads and downloads return the same refusal when Markdown and bytes are absent, even when a
-  metadata hash remains. Document sockets refuse admission with HTTP 409 before upgrading.
-  Metadata and recorded-empty bodies remain readable; byte-less non-document files retain their
-  existing file-store errors.
+  body now return 409 DOCUMENT_BODY_ABSENT instead of empty text. Row-backed numbered doc reads and
+  downloads return the same refusal for a version with a retained size, NULL or text/markdown MIME,
+  and no Markdown, bytes or hash. Source MIME stays unchanged, including NULL. Hash-bearing and
+  file-era versions retain their file-store refusals. Document sockets refuse admission with HTTP
+  409 before upgrading. Metadata and recorded-empty bodies remain readable. A byte-less file with
+  no configured store is refused before conditional handling, even with a matching If-None-Match.
   A fixture issue-create hook creates an empty primary scaffold with its mapped UUID and source
   provenance at its first graph node insertion; the existing artifact importer then replaces only
   its pristine version history. The issue retains the caller's attribution and ordinary creation
@@ -38,12 +39,16 @@ body: |-
   history, and real artifact_reviews standing through QueueReview in one transaction, verifying
   source digests before deriving references, using historical reference timestamps, adding no
   document version and marking every imported event, including reviews, already published so the
-  outbox never delivers it.
+  outbox never delivers it. A resolved ask, standalone or block, that names a current answer is
+  refused with 400 ARTIFACT_INPUT before any write; a standalone ask's earlier answers are answer
+  history.
   Prior-approved snapshots keep their source version, carries_version, timestamp and approver.
   Artifact-import events, including block-ask settlement and historical reference publication,
-  also start published so the outbox never delivers them. Live event-log subscribers can still
-  read committed import events. Block asks preserve source creation and decision times, verify and
-  map answer/reason source text, and refuse occupied identities before any artifact write.
+  also start published so the outbox never delivers them. Decision events stamp an imported
+  answer's new reference edges for incremental reads and retain block_artifact for block decisions.
+  Live event-log subscribers can still read committed import events. Block asks preserve source
+  creation and decision times, verify and map answer/reason source text, and refuse occupied
+  identities before any artifact write.
   Copied ask blocks keep copied_from and the source decision without inventing a new ask.
   New documents and primary scaffolds write that prepared live tree without parsing its
   server-owned attributes away again, so settlement adds no version. Source version bodies,

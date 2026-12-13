@@ -96,8 +96,8 @@ func fixtureMessageDrives(t *testing.T) []graphcensus.StoreDrive {
 		// counts as it counts an ordinary message's.
 		Counts: objectNodeCounted(graphstore.KindMessage),
 	}, {
-		Name: "api/fixture_ask_import.go#writeFixtureAsk", Database: database,
-		Sites: []string{"api/asks.go#queueNewAsk", "docs/settlement.go#appendEvents"},
+		Name: "docs/fixture_import.go#FinishImportedAsk", Database: database,
+		Sites: []string{"api/asks.go#queueNewAsk", "docs/fixture_import.go#FinishImportedAsk"},
 		Drive: func(t *testing.T) {
 			hooked.request(t, http.MethodPost, "/api/v1/asks/_test/import", map[string]any{
 				"issue": issue,

@@ -53,7 +53,7 @@ var errFixtureImportTooLarge = errorf(apicode.RequestTooLarge, "a fixture import
 type fixtureImportHooks interface {
 	RequireTestHooks() error
 	ImportFixture(ctx context.Context, request docs.FixtureImport) (docs.FixtureImported, error)
-	SettleImported(ctx context.Context, artifactID string, blockAsks []docs.ImportedBlockAsk) ([]docs.ImportedBlockAskState, error)
+	SettleImported(ctx context.Context, artifactID string) ([]docs.ImportedBlockAskState, error)
 }
 
 func (s *server) requireFixtureHooks(w http.ResponseWriter, r *http.Request) bool {
@@ -189,7 +189,7 @@ type fixtureImportedArtifact struct {
 // holds a file store (Deps.Files), before it reads the body, which the hook reads strictly, every
 // member at every depth declared. It then takes the owner's lock, holds the request's shape
 // (fixtureImportInput.request), writes the import (docs.Service.ImportFixture) and commits,
-// settles the document with the asks' chosen ids (docs.Service.SettleImported), and answers 201
+// settles the document with its already-imported asks (docs.Service.SettleImported), and answers 201
 // with the receipt (fixtureImportReceiptOf). A refusal of the request's content is 400
 // ARTIFACT_INPUT naming it, a refusal of the text is the refusal an ordinary write of it answers,
 // and a settlement that opened another ask than the one the request chose, after the commit, is
@@ -257,7 +257,7 @@ func (s *server) importArtifactFixture(w http.ResponseWriter, r *http.Request) {
 		s.writeFixtureImportError(w, r, err)
 		return
 	}
-	opened, err := hooks.SettleImported(ctx, imported.Artifact.ID, request.BlockAsks)
+	opened, err := hooks.SettleImported(ctx, imported.Artifact.ID)
 	if err != nil {
 		writeDocumentTestHookError(w, r, err)
 		return

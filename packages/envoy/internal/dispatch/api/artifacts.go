@@ -1763,9 +1763,12 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The version's own Markdown MIME distinguishes a sparse text version from a file-era or
-	// untyped row. A retained hash still names a file and keeps its file-store refusals.
-	if markdownAbsent && contentType != nil && *contentType == "text/markdown" && content == nil && sha == nil {
+	// Ordinary Markdown inserts leave size NULL and derive it from markdown (model.VersionSize).
+	// An imported omitted body retains that source size, without changing its nullable MIME.
+	// Require the same body facts as docs' absentDocumentBodySQL; file-era and unknown rows keep
+	// their file-store refusals, and a retained hash still identifies an object-backed version.
+	if artifact.Kind == "doc" && (contentType == nil || *contentType == "text/markdown") && size != nil &&
+		markdownAbsent && content == nil && sha == nil {
 		s.writeHandlerError(w, r, &docs.DocumentBodyAbsentError{ArtifactID: artifact.ID, Version: number})
 		return
 	}

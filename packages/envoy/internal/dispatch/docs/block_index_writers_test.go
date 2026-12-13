@@ -548,6 +548,9 @@ var indexPasses = map[string]string{
 	// it sets no column the store projects (censustest.ProjectedColumns' anchor) and reads no
 	// side of a projection to write the other.
 	"api/comment_actions.go#recordOrphanedCommentAnchor": "the comment its caller locked and the document write that found its anchor's mark gone",
+	// The resolution of a comment: one update of the comment's own row with resolved and the
+	// resolver and time its caller names, which may be null for an imported comment.
+	"api/comment_actions.go#queueCommentResolution": "the comment its caller locked and the resolution its caller names: the resolve request's actor and the ledger's time, or the imported comment's source resolution state, actor and time",
 	// The clear a delete of a comment or a message makes: one update of the post's own row, with
 	// an empty body, no suggestion and the delete's mark - the transaction's now() its caller
 	// read and the caller the delete is recorded under - and, where an insert suggestion's quote
@@ -624,8 +627,8 @@ var indexPasses = map[string]string{
 	// The fixture import of a historical issue message: its node before its row, in its issue's
 	// project, made by its source's author at its source's time, and caused by no event.
 	"api/fixture_message_import.go#writeFixtureMessage": "the message the import stores, with its source's author and creation time",
-	// The standalone fixture decision's held state facts, caused by its historical decision event.
-	"api/fixture_ask_import.go#writeFixtureAsk": "the source decision the import stored and the event it appended for that decision",
+	// The shared fixture decision writer causes the standalone or block ask's held state facts.
+	"docs/fixture_import.go#FinishImportedAsk": "the source decision the import stored and the historical event it appended for that decision",
 	// The nodes of the reasoning kinds - a lens, its findings, a risk and a
 	// constraint - written with their tuples and their author in one store write (graphstore.Write)
 	// from the request alone: they have no projection row, so there is no side of one to read. It

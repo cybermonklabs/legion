@@ -378,10 +378,10 @@
 // A selected body is checked against its fixed digest before anything parses it, and a selected
 // Markdown text is derived on the server from that source and the map, keeping its length. An
 // unselected version keeps NULL Markdown and bytes. Current text/block reads refuse an absent
-// document body with 409 DOCUMENT_BODY_ABSENT. An omitted Markdown version records text/markdown
-// in mime when the source names no type. Numbered reads and downloads return that refusal only
-// for a Markdown-typed row with no Markdown, bytes or hash, before conditional handling.
-// File-era, untyped and hash-bearing rows keep their file-store refusals; cut reads and change
+// document body with 409 DOCUMENT_BODY_ABSENT. Source MIME, including NULL, stays unchanged.
+// Numbered reads and downloads return that refusal for a doc version with a retained size,
+// NULL or text/markdown MIME, and no Markdown, bytes or hash, before conditional handling.
+// File-era, unknown and hash-bearing rows keep their file-store refusals. Cut reads and change
 // sets keep their existing refusals. Selected historical Markdown remains readable even where
 // the latest body is unselected; the import indexes and windows the newest stored Markdown without
 // seeding a current body. Each block ask names its source created_at. Its answer.source_text and
@@ -465,7 +465,8 @@
 // id, kind, author, created_at, source_question, source_sha256, state} with optional options,
 // multiple, urgency, anchor, edited_at, asked_of/asked_of_by/asked_of_at, answer, answer_history,
 // resolution and approval metadata, and the whole preassigned ids map. Block asks (block_id != nil)
-// are refused here and belong to POST /api/v1/artifacts/_test/import.
+// are refused here and belong to POST /api/v1/artifacts/_test/import. A resolved ask names no
+// current answer: a source resolved ask holds none, and its earlier answers are answer_history.
 //
 // Source question text and any supplied answer text, resolution reason or review reason are checked
 // against their fixed SHA-256 digests before deriving mapped references from the whole map. The

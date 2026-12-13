@@ -23,7 +23,7 @@ type fixtureItem struct {
 	CreatedAt                  time.Time
 }
 
-func readFixtureItem(field, sourceID, id string, actor model.Actor, at time.Time, source *string, digest *string) (fixtureItem, error) {
+func readFixtureItem(field, sourceID, id string, actor model.Actor, at time.Time, source *string, digest string) (fixtureItem, error) {
 	var item fixtureItem
 	var err error
 	if item.SourceID, err = importedUUID(field+".source_id", sourceID); err != nil {
@@ -39,11 +39,9 @@ func readFixtureItem(field, sourceID, id string, actor model.Actor, at time.Time
 		return item, err
 	}
 	item.CreatedAt = at.UTC()
-	if digest != nil {
-		item.SourceSHA256 = strings.ToLower(*digest)
-		if err := readFixtureSource(field, source, item.SourceSHA256); err != nil {
-			return item, err
-		}
+	item.SourceSHA256 = strings.ToLower(digest)
+	if err := readFixtureSource(field, source, item.SourceSHA256); err != nil {
+		return item, err
 	}
 	return item, nil
 }

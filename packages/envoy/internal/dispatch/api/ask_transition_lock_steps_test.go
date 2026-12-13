@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,6 +29,9 @@ import (
 //   - a person's answer of an open ask (closeAskTx, through the answer route): the issue's owner
 //     lock, then in the write phase the answerer's node, which the settle writes before the row it
 //     settles, the ask's row written, the ask.answered, and the answer's facts under it;
+//   - a historical fixture decision on an already-open ask (DecideImportedAsk and
+//     FinishImportedAsk), with the same node, row, event and caused-facts steps. The hook's
+//     creation phase is driven separately by TestEveryObjectNodeWriterTakesTheStoreLockOrder;
 //   - the close of an issue that holds an open ask (recordWithdrawnAsksTx, through the issue's
 //     PATCH): the issue's owner lock, then the ask's row written withdrawn, the ask.resolved, and
 //     the withdrawal's facts under it, which come before the issue.closed;
@@ -52,7 +57,7 @@ func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 	ctx := context.Background()
 	rig := newStoreWriterRig(t)
 	for _, writer := range []storeWriter{
-		rig.askAnswer(), rig.issueCloseWithdrawing(), rig.issueReopenRestoring(), rig.decisionKeep(t, ctx),
+		rig.askAnswer(), rig.importedAskDecision(), rig.issueCloseWithdrawing(), rig.issueReopenRestoring(), rig.decisionKeep(t, ctx),
 	} {
 		t.Run(writer.name, func(t *testing.T) {
 			requireTheWrittenOrderAdmits(t, writer)
@@ -120,6 +125,46 @@ func (r *storeWriterRig) askAnswer() storeWriter {
 			}
 		},
 	}
+}
+
+// importedAskDecision isolates the shared historical decision step from the hook's creation
+// phase. Its caller holds the owner lock and joins the same queued transaction as the hook.
+func (r *storeWriterRig) importedAskDecision() storeWriter {
+	writer := r.askAnswer()
+	writer.name = "FinishImportedAsk"
+	writer.ready = func(t *testing.T, ctx context.Context) storeWriterRun {
+		askID := decodeBody[model.Ask](t, created(t, "open the ask the import decision settles", dispatchRequest(t, r.handler, http.MethodPost,
+			"/api/v1/issues/"+r.issue+"/asks", map[string]any{"question": r.fresh("The imported decision's lock steps") + "?"}, "alice"))).ID
+		ask := readBlockAsk(t, r.handler, askID)
+		login := r.fresh("imported-answerer")
+		answer := model.AskAnswer{User: login, Text: new("This way."), At: ask.CreatedAt.Add(time.Second)}
+		return storeWriterRun{
+			made: graphstore.PersonNode(login, model.Actor{Kind: "user", ID: login}, answer.At, graphstore.NoEvent),
+			write: func() error {
+				historical := store.WithHistoricalEvents(ctx)
+				tx, err := r.direct.begin(historical)
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback(historical)
+				joined, ledger := r.direct.deps.Docs.Join(historical, tx)
+				defer ledger.Discard()
+				if _, err := r.direct.requireOpenOwnerStatus(historical, tx, issueOwner(r.issue)); err != nil {
+					return err
+				}
+				var held graphstore.Uncaused
+				decided, change, err := docs.DecideImportedAsk(joined, tx, ask, asks.StateAnswered, &answer, nil, &held)
+				if err != nil {
+					return err
+				}
+				if err := docs.FinishImportedAsk(joined, tx, decided, change, r.spec, &held); err != nil {
+					return err
+				}
+				return ledger.Commit(historical)
+			},
+		}
+	}
+	return writer
 }
 
 // plainIssueWithAsk creates an issue of the rig's project with no spec, which gives it an empty
