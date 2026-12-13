@@ -8,6 +8,8 @@ body: |-
   Held source payload rights require an explicit origin-bucket marker and the exact
   declared head/sync transform pair; an ordinary consumer source keeps only its existing
   consumer-call rights.
+  Restores of declared consumer-source destinations send a configuration with no sources,
+  so the restored stream sources nothing until the next epoch's source is added.
 time: 2026-12-13T01:46:52Z
 custom:
     Issue: INFRA-7052

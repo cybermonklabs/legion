@@ -77,9 +77,13 @@ type Restored struct {
 // (clearTarget). The restore request carries the archive's configuration with a new
 // StreamIDMetadataKey in place of the archive's (bus.OwnMetadata drops the keys nats-server sets
 // itself, which it sets again), so the restored stream starts a new epoch with no update after
-// it: a resume that names the archive's id is answered as a gap. A restore JetStream refuses to
-// place, as it does for a while after a hold's restart, stores nothing and is sent again
-// (writerhold.RetryPlacement, as `envoy-infra buckets` sends its creates and restores). A
+// it: a resume that names the archive's id is answered as a gap. For the destination of a declared
+// consumer source (topology.Store.ConsumerSource), the request also carries no source: the server
+// takes the restored stream's configuration from the request, not from the snapshot, so the
+// restored stream sources nothing until the step that adds the new epoch's source (decision 84 of
+// dispatch://INFRA-7052). The archive's own configuration stays as it is. A restore JetStream
+// refuses to place, as it does for a while after a hold's restart, stores nothing and is sent
+// again (writerhold.RetryPlacement, as `envoy-infra buckets` sends its creates and restores). A
 // restored stream whose last sequence is not the archive's is an error. When the restore returns,
 // the verification of the restored stream's records against the archive begins
 // (restoreverify.Start, its settle limit running from then) and runs once (Verify). A failure after
@@ -109,6 +113,12 @@ func restoreUnpacked(ctx context.Context, nc *nats.Conn, archive unpacked, opts 
 	}
 	config.Metadata = bus.OwnMetadata(config.Metadata, 1)
 	config.Metadata[bus.StreamIDMetadataKey] = id
+	for _, row := range declaredStores(ctx) {
+		if row.ConsumerSource != nil && row.Name() == store {
+			config.Sources = nil
+			break
+		}
+	}
 	var state *api.StreamState
 	var verifier *restoreverify.Verifier
 	err = writerhold.RetryPlacement(ctx, opts.placementBound, "restore "+store, stdout, func() error {

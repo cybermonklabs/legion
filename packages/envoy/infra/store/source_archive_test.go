@@ -140,6 +140,43 @@ func TestBackupOfDeclaredSourceOmitsConsumers(t *testing.T) {
 	require.Len(t, run.stores, 2)
 }
 
+// The destination's archive holds the declared source, since the fixture snapshots it after Apply
+// added that source, and its restore sends a configuration that names none: the restored stream
+// sources nothing until a later step adds the new epoch's source. Both targets are fresh empty
+// streams, which the replace-empty rule deletes before each restore.
+func TestARestoredSourceDestinationNamesNoSource(t *testing.T) {
+	t.Parallel()
+	h := newSourceArchiveHub(t)
+	opts := h.backup(t, "")
+	run, err := stageNewestRun(h.ctx, h.storage.storage(), opts, t.TempDir())
+	require.NoError(t, err)
+	var destination unpacked
+	for _, store := range run.stores {
+		if store.entry.Store == testnats.SourceDestination {
+			destination = store.archive
+			break
+		}
+	}
+	require.Equal(t, testnats.SourceDestination, destination.meta.Store, "the staged run holds no archive of the destination")
+	declared := h.rows[1].ConsumerSource
+	if sources := destination.request.Config.Sources; len(sources) != 1 || sources[0].Name != declared.Origin ||
+		sources[0].Consumer == nil || sources[0].Consumer.Name != declared.ConsumerName(1) {
+		t.Fatalf("the staged archive of %s carries no source: its configuration names %d sources, want %s's through %s",
+			testnats.SourceDestination, len(sources), declared.Origin, declared.ConsumerName(1))
+	}
+	// Fresh empty targets, as TestSourceArchiveConsumersAreRefusedBeforeAnyTargetDeletion makes.
+	for _, row := range h.rows {
+		require.NoError(t, h.js.DeleteStream(row.Name()))
+		testnats.CreateStreamOn(t, h.admin, row.Config())
+	}
+	_, err = RestoreRun(h.ctx, h.held, h.storage.storage(), opts, io.Discard)
+	require.NoError(t, err)
+	restored, err := h.js.StreamInfo(testnats.SourceDestination)
+	require.NoError(t, err)
+	require.Empty(t, restored.Config.Sources, "the restored destination names a source")
+	require.Equal(t, destination.meta.LastSeq, restored.State.LastSeq)
+}
+
 // Both real operator commands refuse consumer-bearing archives during staging, before opening
 // any hold connection. This is the actual command's archive-admission boundary, not a completed
 // held restore. The narrower RestoreRun row below exercises the before-delete invariant on NATS.
