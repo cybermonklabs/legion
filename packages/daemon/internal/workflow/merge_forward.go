@@ -334,9 +334,11 @@ const mergerAskedAtEntryLine = "workflow: a merge forward still owed is asked ag
 // to it, and the row's end sends the ask to a later launch the row did not reach
 // (MergeForwardAskEnded). Where the launch read is behind the live one - a relaunch in flight, or
 // a claim write still owed - the row waits for the later launch's session and is credited to the
-// launch it reaches. A claim the store holds failed or retired, and one it holds none of, read as
-// launch 0, as the executor reads them (the daemon's claimEnded), so nothing is sent and the ready
-// of the next launch asks; a released claim reads as its launch, and the row wakes it.
+// launch it reaches. A claim the store holds failed or retired, and one it holds none of, is no
+// launch, as the executor reads them (the daemon's claimEnded), so nothing is sent and the ready
+// of the next launch asks; a launch whose current role, the role the store holds for the claim,
+// the deployment lost is sent nothing either (launchAskable); a released claim reads as its
+// launch, and the row wakes it.
 //
 // As with every row of a merge-forward ask (the daemon's deliverHeld), a launch may be told
 // twice, never zero times. For example, where the launch read before the publish is behind a
@@ -361,16 +363,16 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 	if err != nil {
 		return err
 	}
-	var launch uint64
-	if merger := held[token]; merger != nil && !supervise.FailedOrRetired(merger.State) && !lostRole(merger.Role, e.cfg.Deployment) {
-		launch = merger.Launch
+	merger := held[token]
+	if merger == nil || supervise.FailedOrRetired(merger.State) || !launchAskable(merger.Launch, merger.Role, e.cfg.Deployment) {
+		return nil
 	}
-	pr, err := askAgain(ctx, e.store, tx, e.cfg.Deployment, issue, s.plan, claim.RoleMerger, token, launch, e.now(), runs)
+	pr, err := askAgain(ctx, e.store, tx, e.cfg.Deployment, issue, s.plan, claim.RoleMerger, token, merger.Launch, e.now(), runs)
 	if err != nil || pr == nil {
 		return err
 	}
 	e.logOnCommit(ctx, mergerAskedAtEntryLine, "issue", issue.Key, "tree", issue.Tree, "role", claim.RoleMerger,
-		"launch", launch, "sentLaunch", pr.MergeForward.SentLaunch, "phase", s.standsAt(), "pullRequest", pr.Number,
+		"launch", merger.Launch, "sentLaunch", pr.MergeForward.SentLaunch, "phase", s.standsAt(), "pullRequest", pr.Number,
 		"head", pr.MergeForward.Head, "askedIn", pr.MergeForward.Phase)
 	return nil
 }
@@ -438,8 +440,10 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, rol
 // names it (record.Store.PullRequestRowOfRun), none where it names none, and for a claim that runs
 // none the first row of the task agentRun answers among each task's
 // (record.Store.TaskPullRequestRows): its row alone, which no caller writes back, nil where it
-// sent nothing. Launch 0 is no launch: a claim that failed or retired, or one the daemon holds
-// none of, is asked at the ready of its next launch. A pull request that is not open and a tree
+// sent nothing. It sends nothing to a launch no new ask can go to (launchAskable), judged by role:
+// a ready names the role its claim's step has now. The move into merging and the end of a row
+// pass the role asked, one of Legion's own, which no deployment loses, and judge the launch by the
+// claim's current role themselves (launchAskable). A pull request that is not open and a tree
 // that lingers tell nobody. Its callers are a launch's ready (askAgainAtLaunch) and the move into
 // merging (askMergerAtEntry), each with the claim of the worker on role's step (RoleWorker) and
 // the issue's open runs that claim was read from (runs), which the asked role's worker is read
@@ -447,12 +451,9 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, rol
 // claim the executor's row reached and no runs, which askAgain then reads where it needs them; the
 // executor makes that end without an engine, so askAgain writes the row through store (queueAsk,
 // queuedRow).
-// A ready supplies its current launch role. An ask's end supplies the asked role only after
-// judging the current launch role separately. A retained launch role can provision its own slot,
-// even when the claim's fixed agent name came from a role the deployment removed.
 func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
 	launch uint64, now time.Time, runs []record.Run) (*record.PullRequest, error) {
-	if launch == 0 || !record.InWorkflow(issue) || lostRole(role, deployment) {
+	if !launchAskable(launch, role, deployment) || !record.InWorkflow(issue) {
 		return nil, nil
 	}
 	task, run, ran, err := agentRun(ctx, store, tx, issue, stored, role, token)
@@ -497,6 +498,15 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, deployment pla
 		return nil, err
 	}
 	return pr, nil
+}
+
+// launchAskable says whether a new merge-forward ask can go to launch, a launch of a claim whose
+// current role is role, never the role its agent name came from. Launch 0 is no launch: a claim
+// that failed or retired, or one the daemon holds none of, is asked at its next launch's ready. A
+// launch whose current role the deployment lost is asked nothing, and a claim named for a removed
+// role that now runs as a role the deployment defines is asked.
+func launchAskable(launch uint64, role claim.Role, deployment plan.Deployment) bool {
+	return launch != 0 && !lostRole(role, deployment)
 }
 
 // queueAsk queues a row of asked, the record's ask of pr's head, to its asked role
@@ -594,7 +604,8 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 // of the same head and role takes the row's delivery as its own, since the row tells the same merge
 // of the same head.
 //
-// Then, delivered or not, the ask is sent again at launch (askAgain): a launch whose ready came
+// Then, delivered or not, the ask is sent again at launch (askAgain) where a new ask can go to that
+// launch, judged by launchRole (launchAskable): a launch whose ready came
 // while the row was still queued sent nothing and left the ask to the row, which reached an earlier
 // launch or none. So each launch is told the ask once, whichever of the row's end and the launch's
 // ready comes first. told is the launch the executor read before the publish: the listener stored
@@ -613,7 +624,7 @@ func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, de
 	if err := recordAskEnd(ctx, store, tx, *issue, ask, delivered, told); err != nil {
 		return false, err
 	}
-	if lostRole(launchRole, deployment) {
+	if !launchAskable(launch, launchRole, deployment) {
 		return false, nil
 	}
 	stored, err := store.Plan(ctx, tx, key, issue.Generation)
