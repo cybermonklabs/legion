@@ -188,7 +188,7 @@ type liveWrite struct {
 	// addedAskBlockIDs is every ask block id a readable operation of this transaction introduced,
 	// over its own before/after trees (applyLive), credited to actor at commit (Ledger.creditRooms,
 	// registerAskAuthors) rather than guessed from whichever update's observer happens to render
-	// this write's publish first (LEGION-503). renamedAskBlockIDs is every id one of those
+	// this write's publish first. renamedAskBlockIDs is every id one of those
 	// operations' own block-id repair re-minted (registerStampedAskBlocks), excluded from
 	// addedAskBlockIDs: a rename is never a genuinely new block, whether or not an author could be
 	// carried forward for it, and must not be claimed for this write's actor just because

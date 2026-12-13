@@ -100,7 +100,7 @@ func TestCodeAtOffsetsAllocatesItsAnswerAlone(t *testing.T) {
 	offsets := []int{len(held) - 1}
 	allocated := testing.AllocsPerRun(5, func() { CodeAtOffsets(held, offsets) })
 	if allocated > 2 {
-		t.Errorf("CodeAtOffsets made %.0f allocations over 500 code blocks, want its answer alone", allocated)
+		t.Errorf("CodeAtOffsets made %.0f allocations over 500 code blocks, want only its answer and sink (two allocations)", allocated)
 	}
 }
 

@@ -236,7 +236,7 @@ func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID strin
 // from the stored text, so its tree stands in for no block. It hands sink the events it appends,
 // as carryApproval does.
 func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
-	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered, s.carryBlockReader(ctx, artifactID, rendered.tree), newest, s.origins, steps, sink)
+	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered, nil, newest, s.origins, steps, sink)
 }
 
 // carryBlockReader answers owned top-level blocks the edit never read, which tree represents

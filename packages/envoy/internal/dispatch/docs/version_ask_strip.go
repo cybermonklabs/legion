@@ -346,8 +346,8 @@ func topLevelBlocksOf(offsets []pmdoc.BlockOffset, wanted []renderedAskBlock) (m
 func askBlockNodeOf(node *pmdoc.Node, id string) *pmdoc.Node {
 	var found *pmdoc.Node
 	pmdoc.Walk(node, func(child *pmdoc.Node) bool {
-		if found != nil || child.Type != askBlockType {
-			return found == nil
+		if child.Type != askBlockType {
+			return true
 		}
 		if held := child.ID(); held == id {
 			found = child

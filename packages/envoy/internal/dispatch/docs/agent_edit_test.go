@@ -60,7 +60,7 @@ func editCostRoom(t *testing.T, markdown string) (*Service, string) {
 
 // editCostApply runs ops as the edits route runs them: ApplyOps and, where the batch changed the
 // document, the version the route names after it, in one joined transaction (api/artifacts.go's
-// documentEdits).
+// applyEdits).
 func editCostApply(service *Service, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition) (EditOutcome, error) {
 	var outcome EditOutcome
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
@@ -321,7 +321,7 @@ func editCostGuardedRows() []editCostGuardedRow {
 			ops:      []model.EditOp{{Op: "delete", Find: "Alpha paragraph holds the words the edit rewrites."}},
 		},
 	}
-	// The seventh case: a document holding a node whose text other blocks are read with, which a
+	// The writer-rule cases: a document holding a node whose text other blocks are read with, which a
 	// browser writes and markdown cannot always spell - a front-matter node that is not the
 	// document's first block, a code block whose language holds a line feed, a link title or a
 	// code span holding a fence opener. Each row's document is built as nodes and stored as the

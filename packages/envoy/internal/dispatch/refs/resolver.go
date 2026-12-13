@@ -198,6 +198,10 @@ type issueCandidates struct {
 	keys map[string]bool
 }
 
+// Issues assumes each key exists during CollectMentions' collection pass and records it without
+// a database read. The returned map aliases r.keys and includes keys from every call.
+// Later calls update that same map. CollectMentions resolves actual existence after the scan
+// and scans again if any key is absent.
 func (r *issueCandidates) Issues(keys []string) (map[string]bool, error) {
 	if r.keys == nil {
 		r.keys = make(map[string]bool, len(keys))

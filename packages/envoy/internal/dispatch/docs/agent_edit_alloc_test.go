@@ -498,7 +498,6 @@ func TestADecodableStatePastTheClockThresholdIsNotCopied(t *testing.T) {
 	ops := []model.EditOp{{Op: "replace", Find: "Paragraph 4 holds", With: "Paragraph 4 firmly holds"}}
 
 	var outcome EditOutcome
-	err = nil
 	allocated := editCostAllocated(1, func() { outcome, err = editCostApply(service, artifactID, ops, nil) })
 	if err != nil {
 		t.Fatalf("the edit answered %v, want it taken", err)

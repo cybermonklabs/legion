@@ -31,14 +31,14 @@ const (
 	agentEditClockSkew = 2 * time.Second
 	// agentEditVersionBound is how far before a request a version that commits after it can be
 	// dated: a version takes its transaction's start, a keyed write runs at most
-	// keyedHandlerLimit (10 minutes) and keyedBookkeeping (10 s) past its client, so the state
+	// keyedRunLimit (10 minutes) and keyedBookkeeping (10 s) past its client, so the state
 	// the request read is at or after the last version this far before its span.
 	agentEditVersionBound = 10*time.Minute + 10*time.Second
 	// agentEditStoreBound is how long after a request an update a room held unstored can be
 	// written, the collection's margin: a no-op edit stores none of the updates it saw, and
 	// another process can write a version at an older cursor before they are stored.
 	agentEditStoreBound = 15 * time.Minute
-	// agentEditLineBound is the server's bound on a keyed write (keyedHandlerLimit and
+	// agentEditLineBound is the server's bound on a keyed write (keyedRunLimit and
 	// keyedBookkeeping), which is how far outside the window a line of a request that meets it
 	// can lie, and how long a write line may run before the run says so: a write without a key
 	// has no server bound, so a line that ran longer makes an unseen longer one plausible.
@@ -566,8 +566,8 @@ type agentEditState struct {
 	fromMarkdown bool
 	flagged      bool
 	causes       []string
-	// writers are the writers of R1's seventh case the flagged state holds, each once
-	// (pmdoc.VerbatimTextWriters).
+	// writers names each writer the flagged state holds once (pmdoc.VerbatimTextWriters),
+	// for text the renderer writes as it stands.
 	writers []string
 }
 
@@ -1016,7 +1016,7 @@ func (r *agentEditRequest) settleNarrowed(markdownStands bool) {
 	unflagged := r.narrowed.states.exact - r.narrowed.states.exactFlagged
 	// A markdown state whose re-rendered parse changes a block the writer rule does not mark
 	// is flagged for the high share alone, whatever the run's table says of the markdown that
-	// reads back (v37's `c-edit-cost`).
+	// reads back (the `c-edit-cost` constraint).
 	unknown := r.narrowed.states.unread + r.narrowed.states.markdownUnmarked
 	stood := r.narrowed.states.markdown - r.narrowed.states.markdownFlagged - r.narrowed.states.markdownUnmarked
 	if markdownStands {
@@ -1329,9 +1329,8 @@ func (m *agentEditMeasurement) narrowedTotals(agentEdits int) agentEditNarrowedT
 		default:
 			notFlagged++
 		}
-		// The folded labels alone count in no share of the seventh case, and a request whose
-		// states hold both a marked block and two labels read as one counts in both, each
-		// independently.
+		// Folded labels alone do not count toward the writer-rule share. A request whose states
+		// hold both a marked block and two labels read as one counts in both independently.
 		if request.narrowed.folded {
 			foldedRequests++
 		}
@@ -1603,7 +1602,7 @@ type agentEditNarrowedRun struct {
 	// document's cursor once, and the ones the narrowed flag holds; markdownStates and
 	// markdownFlagged the same of the states read only as a version's stored markdown;
 	// markdownUnmarked those of them whose re-rendered parse changes a block the writer rule
-	// does not mark, which are flagged for the high share alone (v37's `c-edit-cost`); and
+	// does not mark, which are flagged for the high share alone (the `c-edit-cost` constraint); and
 	// unreadStates the states no reading classed.
 	exactStates, exactFlagged       int
 	markdownStates, markdownFlagged int
@@ -1614,10 +1613,9 @@ type agentEditNarrowedRun struct {
 	// this build does with no misread behind it, so it counts as flagged, which can only
 	// raise the high share.
 	otherRendererFlagged int
-	// htmlBlockStarts counts the flagged states by the kind of block of HTML outliving a
-	// blank line their inline html values open, under the kind's own index: the count the gap
-	// in the narrowed seventh case asks for. Each state counts
-	// once (agentEditHTMLBlockStart), so the counts of kinds 1, 2, 3 and 5 sum to the states
+	// htmlBlockStarts counts flagged states by the kind of HTML block their inline html values
+	// open across a blank line, under the kind's own index. Each state counts once
+	// (agentEditHTMLBlockStart), so the counts of kinds 1, 2, 3 and 5 sum to the states
 	// `c-edit-cost` names and kind 4 stands beside that sum.
 	htmlBlockStarts [agentEditHTMLStartKindCount]int
 	// agentEditTable is the 2x2 of a state's exact narrowed class against the class of the
@@ -1626,8 +1624,7 @@ type agentEditNarrowedRun struct {
 	agentEditTable
 	// current is the class of each edited document's current stored tree at the narrowed
 	// flag, one count per document, and currentEdits the window's agent edits counted by the
-	// class of their own document's tree, which the share by those trees is per (v37's
-	// `c-edit-cost`).
+	// class of their own document's tree, which the share by those trees uses (`c-edit-cost`).
 	current, currentEdits [agentEditClasses]int
 	// currentFolded and currentUnfolded are those documents' current stored trees whose
 	// blocks' own parses do, and do not, spell two labels the parser reads as one, which is

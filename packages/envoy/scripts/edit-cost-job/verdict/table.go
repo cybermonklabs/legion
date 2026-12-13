@@ -106,6 +106,8 @@ var plannedTests = []plannedTest{
 	{"TestAgentEditsTouchOnlyTheirBlocks", docsPkg, headOnly, "", nil},
 	{"TestAnEditsIndexWritesWhatTheWholeIndexWrites", docsPkg, parity, "", nil},
 	{"TestAnEditsIndexAllocatesInProportion", docsPkg, newBehaviour, "the index allocation the warm edit's index", nil},
+	{"TestADerivedMentionScanKeepsLaterLeadingContentMarks", docsPkg, headOnly, "", nil},
+	{"TestAnIndexResolvesAllScannedIssueKeysInOneRead", docsPkg, headOnly, "", nil},
 	// These rows require the head's owed-index accounting and deferral rules.
 	{"TestAnOwedIndexIsPaidInsideTheEditsTransaction", docsPkg, headOnly, "", nil},
 	{"TestAnOwedIndexAboveTheWriteBoundIsReconciled", docsPkg, headOnly, "", nil},
@@ -155,6 +157,11 @@ var plannedTests = []plannedTest{
 	{"TestTheNarrowedVerbatimRuleIsSound", pmdocPkg, headOnly, "", nil},
 	{"TestEveryReadingRefusalIsClassed", pmdocPkg, headOnly, "", nil},
 	{"TestNarrowedVerbatimBlocksMarksWhatDoesNotReadBack", pmdocPkg, headOnly, "", nil},
+	{"TestBlockReadsRespectTheLeadingMarkPosition", pmdocPkg, headOnly, "", nil},
+	{"TestBlockRecordsKeepLeadingContentMarks", pmdocPkg, headOnly, "", nil},
+	{"TestCarryStreamSpellsContentMarksAtItsNewStart", pmdocPkg, headOnly, "", nil},
+	{"TestCarryInputsAccountForLeadingMarkVariants", pmdocPkg, headOnly, "", nil},
+	{"TestBlockScansRespectTheLeadingMarkPosition", pmdocPkg, headOnly, "", nil},
 	// Routes and the measurement command.
 	{"BenchmarkAgentEditRoute", apiPkg, benchmark, "", nil},
 	{"TestDocumentEditReadBackNamesEachTopLevelChange", apiPkg, parity, "", nil},

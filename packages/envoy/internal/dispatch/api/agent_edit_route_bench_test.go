@@ -498,7 +498,8 @@ func (f *agentEditRouteFixture) holdRoom(b *testing.B, artifactID string) *agent
 // connection loads, and fails the row naming when it waited where it never does.
 func (f *agentEditRouteFixture) awaitResidentRoom(b *testing.B, artifactID, when string) {
 	b.Helper()
-	for waited := time.Duration(0); waited < agentEditRouteWait; waited += time.Millisecond {
+	deadline := time.Now().Add(agentEditRouteWait)
+	for time.Now().Before(deadline) {
 		if slices.Contains(f.documents.ResidentRooms(), artifactID) {
 			return
 		}

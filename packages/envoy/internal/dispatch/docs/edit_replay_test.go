@@ -485,7 +485,7 @@ func (r *replayRun) write(t *testing.T, row replayRow) {
 
 // replayApply runs one edit as the edits route runs it: ApplyOps and, where the batch changed the
 // document, the version the route names after it - a named version for a request carrying a
-// summary, the unnamed snapshot for one carrying none (api/artifacts.go's documentEdits).
+// summary, the unnamed snapshot for one carrying none (api/artifacts.go's applyEdits).
 func replayApply(service *Service, artifactID string, ops []model.EditOp, summary string, precondition *model.EditPrecondition) (EditOutcome, error) {
 	var outcome EditOutcome
 	err := joinedWrite(service, func(ctx context.Context) (err error) {

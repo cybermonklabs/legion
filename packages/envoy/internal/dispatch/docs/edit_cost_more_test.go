@@ -282,9 +282,8 @@ func editCostMoreLeadingEmptyParagraph() *pmdoc.Node {
 	}}
 }
 
-// editCostMoreTypedBlock is a paragraph and a typed block after it carrying id: the paragraph's
-// own id where the row is the repeated-id one, and the empty string where the browser left the
-// block with none.
+// editCostMoreTypedBlock is a paragraph followed by a typed block carrying id when nonempty.
+// The rows seed an id. The no-id row removes it in prepare after storage.
 func editCostMoreTypedBlock(id string) *pmdoc.Node {
 	callout := &pmdoc.Node{
 		Type:  "callout",

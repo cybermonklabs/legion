@@ -210,7 +210,6 @@ func editWorkRows() []editWorkRow {
 func editWorkGuardedRows() []editWorkRow {
 	var rows []editWorkRow
 	for _, guarded := range editCostGuardedRows() {
-		guarded := guarded
 		rows = append(rows, editWorkRow{
 			name: "TestAGuardedEditRendersWholeAndSaysSo/" + guarded.name,
 			room: func(t *testing.T) (*Service, string) {
@@ -226,7 +225,7 @@ func editWorkGuardedRows() []editWorkRow {
 				t.Helper()
 				if guarded.splices {
 					// Text written as it stands that reads back at its place takes the splice
-					// (the narrowed seventh case): no whole read or render.
+					// (the contained-verbatim rule): no whole read or render.
 					editWorkNoWhole(t, "the edit beside "+guarded.name, work)
 					return
 				}
@@ -470,7 +469,6 @@ func editWorkHeadingIDs(t *testing.T, service *Service, artifactID, title string
 func editWorkIndexRows() []editWorkRow {
 	var rows []editWorkRow
 	for _, indexed := range editIndexRows() {
-		indexed := indexed
 		if indexed.ops == nil {
 			continue
 		}

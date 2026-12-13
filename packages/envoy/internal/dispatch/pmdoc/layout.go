@@ -96,15 +96,15 @@ type Layout struct {
 	// (Layout.QuestionBlocks), kept in place of a read of the whole markdown. A document that
 	// declares none holds none.
 	questions []blockQuestion
-	// askAttributes is, for each top-level block holding an ask block that carries an attribute
-	// its type declares, which of those attributes its ask blocks carry
-	// (Layout.AskAttributeBlocks), in document order: the blocks an approval carry re-renders
-	// with the server-owned ones taken off. A document holding no ask block holds none.
+	// askAttributes records, for each top-level block, the attributes its ask blocks carry
+	// that their type declares (Layout.AskAttributeBlocks), in document order. This metadata
+	// stays available to callers. Approval carry compares recorded variants through
+	// Layout.CarryStream rather than re-rendering these blocks. A document with no ask holds none.
 	askAttributes []askBlockAttributes
-	// checkMarks is, for each top-level block holding a check block that carries a mark, the
-	// block ids of those checks (Layout.MarkedCheckIDs), in document order: the blocks an
-	// approval carry re-renders with the marks they gained taken off. Almost every document
-	// holds none.
+	// checkMarks records marked check block ids by top-level block (Layout.MarkedCheckIDs),
+	// in document order. This metadata stays available to callers. Approval carry uses
+	// Layout.CarryStream's recorded variants with gained marks removed, without re-rendering.
+	// Almost every document holds none.
 	checkMarks []checkBlockMarks
 	// carryUnits retain static variants and compact agreement facts only for sensitive blocks.
 	carryUnits         []blockCarryUnit

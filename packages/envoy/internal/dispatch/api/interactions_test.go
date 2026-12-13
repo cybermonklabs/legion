@@ -2613,9 +2613,6 @@ func TestANamedVersionsDiffIsFromTheStoredSpellingOfTheVersionBefore(t *testing.
 	}
 	for _, event := range log {
 		var payload struct {
-			Version struct {
-				Number int `json:"number"`
-			} `json:"version"`
 			Diff *string `json:"diff"`
 		}
 		if event.Type != "artifact.version" {

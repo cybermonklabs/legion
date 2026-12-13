@@ -123,6 +123,7 @@ func (w *liveWrite) newShadow(service *Service) *roomShadow {
 // so it measures nothing and retains no update prefix once the write ends.
 // The caller holds state.mu.
 func (s *Service) installShadowLocked(room string, state *roomState, shadow *roomShadow) {
+	// This shadow is not installed yet and is shared with no one, so these writes need no shadow.mu.
 	if state.released || state.failed != nil {
 		shadow.released = true
 		shadow.prefix, shadow.parked, shadow.updates, shadow.measured = 0, nil, nil, nil

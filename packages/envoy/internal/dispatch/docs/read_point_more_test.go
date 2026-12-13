@@ -443,7 +443,7 @@ func readPointAbandonRotatedClientRow(t *testing.T) {
 	}
 
 	if authored == opened {
-		t.Errorf("the write still authors as %d after its abandon replay, want the client that replay takes (rebuildFork)", opened)
+		t.Errorf("the write still authors as %d after its abandon replay, want the client that writeStoredState takes", opened)
 	}
 	live := documentText(t, service, artifactID)
 	if !strings.Contains(live, inserted) {

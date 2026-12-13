@@ -53,7 +53,7 @@ func TestAReleasedWriteAnswersServiceUnavailable(t *testing.T) {
 		t.Fatalf("the released write's refusal = %#v, want DOC_SERVICE_UNAVAILABLE", refusal)
 	}
 	if ran := released.applied.Load() - applied; ran != 1 {
-		t.Fatalf("the edits route made %d live edit operations, want the one ApplyOps of artifacts.go:1985-1987", ran)
+		t.Fatalf("the edits route made %d live edit operations, want the one ApplyOps call in applyEdits", ran)
 	}
 	if after := liveDocumentText(t, documentService, issue.PrimaryArtifactID); after != before {
 		t.Fatalf("the room after the released write = %q, want the text it held, %q", after, before)

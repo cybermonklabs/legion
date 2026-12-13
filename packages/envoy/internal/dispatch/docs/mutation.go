@@ -381,7 +381,8 @@ type liveWriteOptions struct {
 	// decisionsStep grants the decisions step's own writes the same rebuild permission.
 	// kept for one release: decisions-step
 	decisionsStep bool
-	// refuse records the batch's table-anchor checks, dropped asks and stored-text judgement.
+	// refuse holds the batch's dropped asks and stored-text judgement. Current callers
+	// prevalidate table deletions separately, leaving its table-anchor collector empty.
 	refuse *batchWrite
 }
 
@@ -484,8 +485,8 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 			return startErr
 		}
 	}
-	// A batch records these checks before its tail, in operation order. Even if that tail
-	// failed, an earlier database refusal must win. No update has been appended or published.
+	// Any recorded table-anchor refusal must precede later batch errors, before append or
+	// publish. Current callers collect those checks in prevalidateLiveOperations, not this list.
 	if refusal := opts.refuse; refusal != nil {
 		for _, check := range refusal.tableChecks {
 			if err := s.rejectLiveTableAnchors(ctx, artifactID, check.snapshot.axis, check.snapshot.index, check.marks); err != nil {
@@ -2398,9 +2399,10 @@ func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number i
 	return stored, stamp, nil
 }
 
-// prevalidateLiveOperations performs database-backed table-anchor checks
-// before the Yjs transaction, retaining the table-mark snapshots the
-// transaction re-derives before it writes.
+// prevalidateLiveOperations checks table anchors before the actual edit. A cold document
+// supplies a whole tree. Otherwise speculation collects table-mark snapshots, then database
+// checks run after the document is restored. The write transaction re-derives those snapshots
+// before it writes.
 func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID string, ops []model.EditOp) ([]tableAnchorSnapshot, error) {
 	write := joinedLiveWrite(ctx, artifactID)
 	if write == nil {
@@ -3310,7 +3312,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 // and captureWrite), as a version stores it: once the fleet is one build (anotherBuildServes), each
 // ask block that has no ask row and is no copy of an ask has every attribute a version can store
 // taken off (withoutStoredAskAttributes), as settlement takes them off it
-// (unindexedAskResolution): it keeps none of the eight (R10), whatever state its live tree gives
+// (unindexedAskResolution): it keeps none of the eight attributes, whatever state its live tree gives
 // it, the state="resolved" a closed issue's settlement or the close's sweep wrote while another
 // build served among them. Each ask block that has an ask (keptAskBlocks) has only what no version
 // written then holds taken off, the answer's words and selection and an open state
@@ -3323,8 +3325,8 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 // build serves, whose pages read the attributes, which settlement keeps in step with each ask
 // meanwhile. The fleet is read only for a tree holding one (holdsStoredAskAttribute).
 //
-// The strip is R10's and stays. The roll window's read of the fleet goes with it, and the lighter
-// strip of a block that has an ask goes with the form a version keeps.
+// The full strip remains when roll-window handling is removed. The fleet read belongs to that
+// handling. The lighter strip of a block that has an ask follows the form a version keeps.
 func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {
 	// kept for one release: roll-window-attributes
 	if !holdsStoredAskAttribute(tree) {

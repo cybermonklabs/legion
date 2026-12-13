@@ -90,7 +90,7 @@ type agentEditRow struct {
 // BenchmarkAgentEdit measures one committed agent edit of one paragraph in the middle of a
 // document of 100 KiB and of 1 MiB of prose (proseMarkdown), through the sequence the edits route
 // runs: Service.Join, ApplyOps with one replace and no summary, SnapshotVersion, Ledger.Commit
-// (api/artifacts.go's documentEdits). An edit whose cost grows with the document, rather than
+// (api/artifacts.go's applyEdits). An edit whose cost grows with the document, rather than
 // with what it changes, is what these rows measure.
 //
 // Each iteration's setup runs outside the timer on a fresh document of the same shape and
@@ -399,7 +399,7 @@ func (f *agentEditFixture) runRead(b *testing.B, anchors int, render bool) {
 // commitAgentEdit is one committed agent edit through the sequence the edits route runs: the
 // transaction, Service.Join, ApplyOps with one replace and no summary, SnapshotVersion for the
 // edit that changed the document, and Ledger.Commit, which publishes (api/artifacts.go's
-// documentEdits).
+// applyEdits).
 func (f *agentEditFixture) commitAgentEdit(b *testing.B, artifactID, find, with string) {
 	b.Helper()
 	ctx := context.Background()

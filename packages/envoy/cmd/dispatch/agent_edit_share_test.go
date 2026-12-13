@@ -193,7 +193,7 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 	versionsAfterTheNoOp := editCostVersions(t, ctx, database, id("html"))
 
 	// The plain document's edit, which is not flagged, and the edit of each document holding
-	// text a writer the seventh case of R1 names wrote, each of them flagged.
+	// text a writer pmdoc.VerbatimTextWriters names wrote, each of them flagged.
 	plainLine := request("plain", idRoute, editPath("plain"), replace(marker("plain"), edited))
 	keep(plainLine, true)
 	for _, name := range editCostFlaggedDocuments {

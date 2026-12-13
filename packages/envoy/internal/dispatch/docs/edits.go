@@ -1461,8 +1461,8 @@ type batchWrite struct {
 	stored    pmdoc.StoredVerdict
 	cause     string
 	prepared  bool
-	// Database-backed checks are collected inside speculation and run after it restores the
-	// document, before any later refusal or append.
+	// Current callers collect table-deletion checks in prevalidateLiveOperations,
+	// so this embedded collector receives none.
 	tableAnchorChecks
 	dropped   map[string]struct{}
 	dropAfter *pmdoc.Node
@@ -2718,17 +2718,15 @@ func tableAnchorCheck(tree *batchTree, op model.EditOp) (tableAnchorSnapshot, []
 	}, marks, true, nil
 }
 
-// prevalidateOperations is prevalidateTableOperations over a tree read whole, which is how this
-// package's own tests hold the check (edits_test.go): a batch that runs on a whole tree takes
-// its token from that tree.
+// prevalidateOperations is prevalidateTableOperations over a tree read whole, used for a cold
+// document and by this package's tests (edits_test.go). The batch takes its token from that tree.
 func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp) ([]tableAnchorSnapshot, error) {
 	return s.prevalidateTableOperations(ctx, artifactID, newBatchTree(tree), ops, "")
 }
 
 // prevalidateTableOperations runs ops in order over start, refusing each table deletion whose
 // anchors a live ask or comment still holds, and answers the mark snapshots the write's own
-// transaction re-derives before it writes (verifyTableAnchors). An agent edit runs it over the
-// sparse document its blocks are read into (prevalidateLiveOperations).
+// transaction re-derives before it writes (verifyTableAnchors).
 func (s *Service) prevalidateTableOperations(ctx context.Context, artifactID string, start *batchTree, ops []model.EditOp, before string) ([]tableAnchorSnapshot, error) {
 	checks := &tableAnchorChecks{}
 	_, batchErr := applyBatch(start, ops, checks.collectTableAnchor, before)
