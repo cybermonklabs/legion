@@ -6,6 +6,7 @@ only its scope shell, with source-owned synthetic event values.
 """
 import copy
 import errno
+import hashlib
 import importlib.util
 import json
 import os
@@ -367,6 +368,7 @@ class LifecycleControls(unittest.TestCase):
         self.assertLess(self.calls.index(("start", "containerd.service")), self.calls.index(("start", "docker.service")))
         self.assertLess(self.calls.index("exact-restoration"), self.calls.index("keeper-release"))
         self.assertEqual(self.p.report["restoration"], "verified")
+        self.assertEqual(self.p.report["keeper_release"], "released-last")
         before = self.calls.copy()
         self.p.cleanup()
         self.assertEqual(self.calls, before)
@@ -376,6 +378,7 @@ class LifecycleControls(unittest.TestCase):
         with self.assertRaises(protocol.Unsupported):
             self.perform()
         self.assertEqual(self.p.report["restoration"], "failed-or-unknown")
+        self.assertEqual(self.p.report["keeper_release"], "retained-restoration-unproven")
         self.assertNotIn("keeper-release", self.calls)
         self.assertNotIn("exact-restoration", self.calls)
         self.assertEqual(self.p.keeper_pipe, 14)
@@ -475,6 +478,230 @@ class LifecycleControls(unittest.TestCase):
                 self.assertFalse(self.p.restored)
                 if replacement == "symlink":
                     self.assertEqual((target / "unrelated").read_bytes(), b"unrelated")
+
+    def without_keeper(self):
+        p = self.p
+        p.mutated, p.bazel_private_started = False, False
+        p.nsfd = p.keeper_pipe = p.keeper_pid = p.keeper = None
+        p.owned = {}
+
+    def preload_input(self, resource):
+        p = self.p
+        p.root, p.env, p.words = p.directory, {"GITHUB_OUTPUT": "original-output"}, authority()[1]
+        expected = {"images": {"judge": "source@sha256:" + "1" * 64}, "settings": {}}
+        image = {"Id": "sha256:source", "Config": {"Env": ["PUBLIC=value"]}}
+        p.document = mock.Mock(side_effect=[expected, [image]])
+        p.images = lambda: {image["Id"]: "image-hash"}
+        missing = p.directory / ("judge-inputs" if resource == "judge-inputs" else "private-" + resource)
+        missing.write_bytes(b"owned")
+        missing.unlink()
+
+        def run(argv, **kw):
+            if argv == ["bash", str(supervisor.HERE / "pi-legion-runtime-inputs.sh")]:
+                self.assertEqual(p.env["GITHUB_OUTPUT"], str(p.directory / "judge-inputs"))
+                if resource != "judge-inputs":
+                    (p.directory / "judge-inputs").write_text(
+                        "images=" + json.dumps(expected["images"]) + "\nsettings={}\n")
+            return 0, b""
+
+        p.run = run
+        p.text = mock.Mock(side_effect=[str(p.directory), missing.name])
+        return missing
+
+    def test_missing_preload_bytes_reraise_original_with_hashed_input(self):
+        missing = self.preload_input("declared-output")
+        original, seen = supervisor.file_hash, []
+
+        def read(path):
+            try:
+                return original(path)
+            except OSError as error:
+                seen.append(error)
+                raise
+
+        with mock.patch.object(supervisor, "file_hash", side_effect=read):
+            with self.assertRaises(FileNotFoundError) as raised:
+                self.p.preload()
+        self.assertIs(raised.exception, seen[0])
+        self.assertEqual(raised.exception.filename, str(missing))
+        self.assertEqual(self.p.report["failed_input"], {
+            "operation": "file-hash", "resource": "declared-output",
+            "path_sha256": hashlib.sha256(os.fsencode(missing)).hexdigest(), "errno": errno.ENOENT})
+        self.assertEqual(self.p.env["GITHUB_OUTPUT"], "original-output")
+        self.assertNotIn("preloaded", self.calls)
+        self.assertNotIn(str(missing), json.dumps(self.p.report))
+        self.assertNotIn(missing.name, json.dumps(self.p.report))
+
+    def test_primary_missing_input_survives_separate_cleanup_error(self):
+        self.without_keeper()
+        missing = self.preload_input("declared-output")
+        self.p.cancelled = None
+        self.p.preflight = lambda: None
+        self.p.snapshot = lambda: dict(self.p.before, store="changed-private-store")
+        self.p.out = self.p.directory / "published"
+        self.p.out.mkdir()
+        self.p.uid, self.p.gid = os.getuid(), os.getgid()
+        self.p.save = supervisor.Prototype.save.__get__(self.p)
+        self.assertEqual(self.p.execute(), 2)
+        report = json.loads((self.p.out / "namespace-prototype.json").read_text())
+        self.assertEqual(report["failure_class"], "FileNotFoundError")
+        self.assertEqual(report["failure_site"]["exception_class"], "FileNotFoundError")
+        self.assertEqual(report["failure_site"]["errno"], errno.ENOENT)
+        self.assertEqual([frame["function"] for frame in report["failure_site"]["frames"]],
+                         ["execute", "preload", "file_hash"])
+        self.assertFalse(report["failure_site"]["frames_truncated"])
+        self.assertEqual(report["failure_site"]["omitted_own_frames"], 0)
+        self.assertEqual(report["cleanup_failures"][0]["exception_class"], "Unsupported")
+        self.assertIsNone(report["cleanup_failures"][0]["errno"])
+        self.assertEqual([frame["function"] for frame in report["cleanup_failures"][0]["frames"]],
+                         ["attempt", "verify", "require"])
+        self.assertEqual(report["cleanup_failure"]["exception_class"], "Unsupported")
+        self.assertEqual(report["disposition"], "restoration-failed")
+        self.assertEqual(report["restoration"], "failed-or-unknown")
+        self.assertEqual(report["keeper_release"], "not-created")
+        self.assertIn(str(missing), (self.p.directory / "failure").read_text())
+        self.assertIn("existing-state-not-restored", (self.p.directory / "restoration-diagnostics").read_text())
+        for private in (str(missing), missing.name, "No such file", "changed-private-store",
+                        "existing-state-not-restored", str(self.p.directory)):
+            self.assertNotIn(private, json.dumps(report))
+
+    def test_missing_judge_inputs_retains_preload_site_without_file_hash_site(self):
+        self.without_keeper()
+        missing = self.preload_input("judge-inputs")
+        self.p.cancelled, self.p.before = None, None
+        self.p.preflight = lambda: None
+        self.assertEqual(self.p.execute(), 2)
+        site = self.p.report["failure_site"]
+        self.assertEqual((site["exception_class"], site["errno"]), ("FileNotFoundError", errno.ENOENT))
+        self.assertEqual([frame["function"] for frame in site["frames"]], ["execute", "preload"])
+        self.assertNotIn("failed_input", self.p.report)
+        self.assertNotIn(str(missing), json.dumps(self.p.report))
+        self.assertEqual(self.p.env["GITHUB_OUTPUT"], "original-output")
+        self.assertEqual(self.p.report["disposition"], "unsupported-or-incomplete")
+        self.assertEqual(self.p.report["keeper_release"], "not-created")
+
+    def test_exception_sites_filter_foreign_frames_and_report_truncation(self):
+        self.without_keeper()
+        self.p.cancelled, self.p.before = None, None
+        missing = self.p.directory / "private-missing-bytes"
+        missing.write_bytes(b"owned")
+        missing.unlink()
+        external_path = self.p.directory / "pi-netns-prototype.py"
+        external_path.write_text("def invoke(read, path):\n    return read(path)\n")
+        spec = importlib.util.spec_from_file_location("private_foreign_module", external_path)
+        external = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(external)
+        try:
+            external.invoke(supervisor.file_hash, missing)
+        except FileNotFoundError as error:
+            original = error
+        trace = original.__traceback__
+        while trace.tb_frame.f_code is not supervisor.file_hash.__code__:
+            trace = trace.tb_next
+        own_line = trace.tb_lineno
+
+        def fail():
+            raise original
+
+        self.p.preflight = fail
+        for _ in range(10):
+            self.assertEqual(self.p.execute(), 2)
+        site = self.p.report["failure_site"]
+        self.assertEqual((site["exception_class"], site["errno"]), ("FileNotFoundError", errno.ENOENT))
+        self.assertEqual(len(site["frames"]), 8)
+        self.assertTrue(site["frames_truncated"])
+        self.assertEqual(site["omitted_own_frames"], 3)
+        self.assertEqual(site["frames"][-1], {
+            "module": "pi-netns-prototype.py", "function": "file_hash", "line": own_line})
+        self.assertTrue(all(set(frame) == {"module", "function", "line"} and
+                            frame["module"] == "pi-netns-prototype.py" and
+                            frame["function"] in ("execute", "file_hash") and type(frame["line"]) is int
+                            for frame in site["frames"]))
+        self.assertNotIn(str(missing), json.dumps(site))
+        self.assertNotIn("private-missing-bytes", json.dumps(site))
+        self.assertNotIn("No such file", json.dumps(site))
+
+    def test_keeper_not_created_is_reported_despite_restoration_failure(self):
+        self.without_keeper()
+        self.p.snapshot = lambda: dict(self.p.before, store="different")
+        with self.assertRaisesRegex(protocol.Unsupported, "restoration-failed"):
+            self.p.cleanup()
+        self.assertEqual(self.p.report["keeper_release"], "not-created")
+        self.assertEqual(self.p.report["restoration"], "failed-or-unknown")
+        self.assertFalse(self.p.restored)
+
+    def test_cleanup_oserror_retains_errno_site_and_owned_bytes_privately(self):
+        directory = self.p.directory / "private-nonempty-owned-directory"
+        directory.mkdir()
+        child = directory / "private-retained-bytes"
+        child.write_bytes(b"retained")
+        self.p.created_dirs = [(directory, directory.lstat())]
+        with self.assertRaisesRegex(protocol.Unsupported, "restoration-failed"):
+            self.perform()
+        site, = self.p.report["cleanup_failures"]
+        self.assertEqual((site["exception_class"], site["errno"]), ("OSError", errno.ENOTEMPTY))
+        self.assertEqual([frame["function"] for frame in site["frames"]], ["attempt", "remove_directory"])
+        self.assertEqual(child.read_bytes(), b"retained")
+        self.assertEqual(self.p.report["keeper_release"], "retained-restoration-unproven")
+        self.assertEqual(self.p.report["restoration"], "failed-or-unknown")
+        self.assertNotIn(str(directory), json.dumps(self.p.report))
+        self.assertNotIn(directory.name, json.dumps(self.p.report))
+        self.assertNotIn("Directory not empty", json.dumps(self.p.report))
+
+    def test_real_keeper_is_released_after_existing_gate_passes(self):
+        self.real_keeper_state(True)
+
+    def test_real_keeper_is_retained_when_service_restoration_is_unproven(self):
+        self.real_keeper_state(False)
+
+    def real_keeper_state(self, restored):
+        self.without_keeper()
+        p = self.p
+        reader, writer = os.pipe()
+        try:
+            child = subprocess.Popen([
+                sys.executable, "-c",
+                "import os,sys; sys.exit(0 if os.read(int(sys.argv[1]),7)==b'release' else 2)",
+                str(reader)], pass_fds=(reader,), stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except BaseException:
+            os.close(writer)
+            raise
+        finally:
+            os.close(reader)
+        held = None
+        try:
+            held = protocol.HeldProcess(child.pid)
+            p.keeper, p.keeper_pid, p.keeper_pipe = held, child.pid, writer
+            if restored:
+                p.before = None
+                p.cleanup()
+                self.assertEqual(p.report["keeper_release"], "released-last")
+                self.assertIsNone(p.keeper_pid)
+                self.assertIsNone(p.keeper_pipe)
+                self.assertIsNone(held.fd)
+            else:
+                p.mutated = True
+                changed = copy.deepcopy(p.before)
+                changed["services"]["docker.service"]["config"] = {"changed": True}
+                p.snapshot = lambda: changed
+                with self.assertRaisesRegex(protocol.Unsupported, "restoration-failed"):
+                    p.cleanup()
+                self.assertEqual(p.report["keeper_release"], "retained-restoration-unproven")
+                self.assertEqual((p.keeper_pid, p.keeper_pipe), (child.pid, writer))
+                self.assertTrue(protocol.live(held.fd))
+                self.assertFalse(p.services_restored)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+            if p.keeper_pipe is not None:
+                os.close(p.keeper_pipe)
+                p.keeper_pipe = None
+            elif held is None:
+                os.close(writer)
+            if held is not None:
+                held.close()
 
 
 class EntryWitnessControls(unittest.TestCase):

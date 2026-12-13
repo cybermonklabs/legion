@@ -28,6 +28,8 @@ from pi_netns_protocol import (CONTROLS, ENDPOINTS, LABEL, REF, HeldProcess, Uns
                                hashed, lifecycle_rows, live, loopback, native_command, process, require, tcp)
 
 HERE = Path(__file__).resolve().parent
+FAILURE_SOURCES = {__file__: "pi-netns-prototype.py",
+                   require.__code__.co_filename: "pi_netns_protocol.py"}
 CLONE_NEWNET = 0x40000000
 LIBC = ctypes.CDLL(None, use_errno=True)
 UNIT_CONFIG = ("ExecStart", "Environment", "FragmentPath", "DropInPaths", "RootDirectory", "RootImage",
@@ -68,6 +70,23 @@ def file_hash(path):
                 return digest.hexdigest(), size
             digest.update(block)
             size += len(block)
+
+
+def failure_site(error):
+    frames, omitted = [], 0
+    trace = error.__traceback__
+    while trace is not None:
+        code = trace.tb_frame.f_code
+        module = FAILURE_SOURCES.get(code.co_filename)
+        if module is not None:
+            if len(frames) == 8:
+                frames.pop(0)
+                omitted += 1
+            frames.append({"module": module, "function": code.co_name, "line": trace.tb_lineno})
+        trace = trace.tb_next
+    number = error.errno if isinstance(error, OSError) else None
+    return {"exception_class": type(error).__name__, "errno": number if type(number) is int else None,
+            "frames": frames, "frames_truncated": omitted > 0, "omitted_own_frames": omitted}
 
 
 def syscall(name, *args):
@@ -526,7 +545,14 @@ class Prototype:
             for item in paths:
                 if item.is_dir():
                     continue
-                sha, length = file_hash(item)
+                try:
+                    sha, length = file_hash(item)
+                except OSError as error:
+                    self.report["failed_input"] = {
+                        "operation": "file-hash", "resource": "declared-output",
+                        "path_sha256": hashlib.sha256(os.fsencode(item)).hexdigest(),
+                        "errno": error.errno if type(error.errno) is int else None}
+                    raise
                 digest.update(json.dumps([hashed(str(item)), sha, length]).encode())
                 count += 1
                 size += length
@@ -851,8 +877,9 @@ class Prototype:
         def attempt(operation):
             try:
                 operation()
-            except BaseException:
+            except BaseException as error:
                 errors.append("restoration-operation-failed")
+                self.report.setdefault("cleanup_failures", []).append(failure_site(error))
                 with (self.directory / "restoration-diagnostics").open("a") as private:
                     traceback.print_exc(file=private)
         # Engine confinement is retained until all owned clients/tests/canaries end.
@@ -935,6 +962,7 @@ class Prototype:
                           images_sha256=hashed(after["images"]), objects_sha256=hashed(after["objects"]), runner=self.runner_before)
             attempt(verify)
         release = not self.mutated or self.services_restored
+        keeper_created = self.keeper_pid is not None
         if release and self.nsfd is not None:
             def no_leftovers():
                 for path in Path("/proc").iterdir():
@@ -961,7 +989,8 @@ class Prototype:
                 self.nsfd = None
             for held in self.owned.values():
                 held.close()
-        self.report["keeper_release"] = "released-last" if release else "retained-restoration-unproven"
+        self.report["keeper_release"] = ("not-created" if not keeper_created else
+                                         "released-last" if release else "retained-restoration-unproven")
         self.restored = not errors
         self.report["restoration"] = "verified" if not errors else "failed-or-unknown"
         self.save()
@@ -982,6 +1011,7 @@ class Prototype:
             self.native_evidence()
             self.report["disposition"] = "native-completed-prototype-only" if status == 0 else "native-failed"
         except BaseException as error:
+            self.report["failure_site"] = failure_site(error)
             with (self.directory / "failure").open("a") as private:
                 traceback.print_exc(file=private)
             self.report["disposition"] = "unsupported-or-incomplete"
@@ -992,7 +1022,8 @@ class Prototype:
         finally:
             try:
                 self.cleanup()
-            except BaseException:
+            except BaseException as error:
+                self.report["cleanup_failure"] = failure_site(error)
                 self.report["disposition"] = "restoration-failed"
                 status = 2
             self.save()
