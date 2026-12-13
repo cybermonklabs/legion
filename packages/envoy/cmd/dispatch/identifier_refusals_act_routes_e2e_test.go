@@ -3,12 +3,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 )
 
 type actRowMount struct {
@@ -164,7 +164,11 @@ func actRowSetInput(entry identifierInventoryEntry, path string, body map[string
 	} else {
 		body["actor"] = map[string]string{"kind": "session", "id": session}
 	}
-	return identifierBuiltRequest{Method: entry.Method, Path: path, Body: actRowJSON(body)}
+	raw := ""
+	if len(body) > 0 || entry.Method != http.MethodDelete {
+		raw = actRowJSON(body)
+	}
+	return identifierBuiltRequest{Method: entry.Method, Path: path, Body: raw}
 }
 
 func actRowJSON(v any) string {
@@ -201,7 +205,9 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		if entry.Method == http.MethodPost {
 			body["name"] = fmt.Sprintf("actrow-created-%d", env.Seq)
 		}
-		body["scopes"] = []string{"person"}
+		if entry.Method != http.MethodDelete {
+			body["scopes"] = []string{"person"}
+		}
 	case strings.Contains(pattern, "/stream/"):
 		path = strings.ReplaceAll(path, "{session_id}", idRefBrokerSession)
 		body = map[string]any{"v": 1, "type": "actrow"}
@@ -333,10 +339,26 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			}
 			path = strings.ReplaceAll(path, "{number}", "1")
 		case strings.HasSuffix(pattern, "/rebuild") || strings.HasSuffix(pattern, "/rebuilds"):
-			ans := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodPost, "/api/v1/artifacts/"+id+"/_test/outside-schema", "{}")
-			if ans.status != 204 {
-				t.Fatalf("seed document with invalid schema: status=%d", ans.status)
+			slug := fmt.Sprintf("rebuild-%d-md", env.Seq)
+			name := fmt.Sprintf("rebuild-%d.md", env.Seq)
+			ctx := context.Background()
+			if err := env.Stack.Pool.QueryRow(ctx, `
+				INSERT INTO artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+				VALUES ($1, $2, $3, $4, 'doc', false, '{"kind":"user","id":"`+idRefPersonEmail+`"}')
+				RETURNING id::text`, issue.Key, env.Project, slug, name).Scan(&id); err != nil {
+				t.Fatalf("seed non-live artifact for rebuild: %v", err)
 			}
+			if _, err := env.Stack.Pool.Exec(ctx, `
+				INSERT INTO artifact_versions (artifact_id, number, markdown, authors)
+				VALUES ($1, 1, 'Before rebuild.\n', '[{"kind":"user","id":"`+idRefPersonEmail+`"}]')`, id); err != nil {
+				t.Fatalf("seed non-live artifact version for rebuild: %v", err)
+			}
+			if _, err := env.Stack.Pool.Exec(ctx, `
+				INSERT INTO doc_updates (artifact_id, version, update, content_changed)
+				VALUES ($1, 1, '\xff'::bytea, true)`, id); err != nil {
+				t.Fatalf("seed corrupt non-live doc_updates for %s: %v", id, err)
+			}
+			actRowRecordSeed(env.Seq, env.Stack, "artifacts.id", id)
 			body["markdown"] = "Rebuilt document.\n"
 		case strings.HasSuffix(pattern, "/restores"):
 			if env.Stack.Role != "W" {
@@ -405,7 +427,9 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		case strings.Contains(pattern, "/me/asks/"):
 			id := actRowSeedAsk(t, env, issue.Key, "Which state should be snoozed?")
 			path = strings.ReplaceAll(path, "{id}", id)
-			body["snoozed_until"] = time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+			if entry.Method != http.MethodDelete {
+				body["snoozed_until"] = "2090-01-01T00:00:00Z"
+			}
 		case strings.Contains(pattern, "/me/threads/"):
 			id := actRowSeedPersonComment(t, env, issue.Key, "Read this thread.")
 			path = strings.ReplaceAll(path, "{id}", id)

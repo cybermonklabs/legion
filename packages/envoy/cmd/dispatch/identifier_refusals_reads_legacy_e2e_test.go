@@ -253,7 +253,7 @@ func actRowSeedLegacyReaders(t *testing.T, w *identifierRoleStack) {
 	w.Rig.broker.Says(daemonTok, ciphertoken.Introspection{
 		Active:       true,
 		Session:      daemonSess,
-		Service:      "system:serviceaccount:e2e:daemon",
+		Person:       idRefPersonEmail,
 		ProjectScope: ciphertoken.ProjectScopeNamed,
 		Projects:     []string{actRowLegacyProject},
 		Scope:        ciphertoken.ScopeLegionStatus,
@@ -373,8 +373,8 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 	t.Run("boundary-removed", func(t *testing.T) {
 		f := actRowEnsureReadFixtures(t, h.Head)
 		routes := []string{
-			"/api/v1/agents/known",
-			"/api/v2/known-sessions",
+			"/api/v1/agents/known?id=" + idRefBrokerSession,
+			"/api/v2/known-sessions?id=" + idRefBrokerSession,
 			"/api/v1/users",
 			"/api/v2/users",
 			"/api/v1/issues/" + f.IssueKey + "/subscribers",

@@ -374,16 +374,6 @@ func actRowSendAs(t *testing.T, stack *identifierRoleStack, cred identifierCrede
 	return doHTTPRequest(t, stack.DirectHTTP, method, stack.Process.url(path), idRefCanonicalHost, h, body)
 }
 
-func actRowSendApprove(t *testing.T, stack *identifierRoleStack, method, path, body string) httpAnswer {
-	t.Helper()
-	tok := actRowEnsurePersonalApproveToken(t, stack)
-	h := http.Header{
-		"Authorization": {"Bearer " + tok},
-		"User-Agent":    {"actrow-seed-approve-" + stack.Role},
-	}
-	return doHTTPRequest(t, stack.DirectHTTP, method, stack.Process.url(path), idRefCanonicalHost, h, body)
-}
-
 func actRowRegisterListenerSession(t *testing.T, stack *identifierRoleStack, sessionID, title string, topics []string) {
 	t.Helper()
 	if topics == nil {
@@ -394,6 +384,7 @@ func actRowRegisterListenerSession(t *testing.T, stack *identifierRoleStack, ses
 		"topics":          topics,
 		"dir":             "/work/actrow",
 		"title":           title,
+		"capabilities":    []string{"aside", "btw", "steer"},
 		"self_subscribed": true,
 		"delivery":        map[string]any{"consumer": true, "epoch": "e1"},
 	})
@@ -405,6 +396,21 @@ func actRowRegisterListenerSession(t *testing.T, stack *identifierRoleStack, ses
 	if ans.status != http.StatusOK {
 		t.Fatalf("%s register listener session %s: status=%d body=%s", stack.Role, sessionID, ans.status, string(ans.body))
 	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		list := doHTTPRequest(t, stack.DirectHTTP, http.MethodGet, stack.Listener.url("/v1/sessions"), "", http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, "")
+		if list.status == http.StatusOK {
+			if sessions, err := parseNativeListenerSessions(list.body); err == nil {
+				for _, sess := range sessions {
+					if sess.SessionID == sessionID {
+						return
+					}
+				}
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("%s listener never listed session %s within 15s", stack.Role, sessionID)
 }
 
 func actRowEnsureBroadcastSession(t *testing.T, stack *identifierRoleStack) string {
@@ -413,7 +419,7 @@ func actRowEnsureBroadcastSession(t *testing.T, stack *identifierRoleStack) stri
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if !st.broadcastRegistered {
-		actRowRegisterListenerSession(t, stack, actRowBroadcastTarget, "actrow-broadcast", []string{})
+		actRowRegisterListenerSession(t, stack, actRowBroadcastTarget, "actrow-broadcast", nil)
 		st.broadcastRegistered = true
 	}
 	return actRowBroadcastTarget
@@ -426,7 +432,7 @@ func actRowEnsureInterruptResponder(t *testing.T, stack *identifierRoleStack) st
 	defer st.mu.Unlock()
 	if !st.interruptSubscribed {
 		subject := contracts.AgentStreamControlSubject(actRowInterruptTarget)
-		sub, err := stack.Probes.NATSConn.Subscribe(subject, func(msg *natsgo.Msg) {
+		_, err := stack.Probes.NATSConn.Subscribe(subject, func(msg *natsgo.Msg) {
 			if msg.Reply == "" {
 				return
 			}
@@ -439,7 +445,6 @@ func actRowEnsureInterruptResponder(t *testing.T, stack *identifierRoleStack) st
 		if err := stack.Probes.NATSConn.Flush(); err != nil {
 			t.Fatalf("%s flush interrupt responder: %v", stack.Role, err)
 		}
-		t.Cleanup(func() { _ = sub.Unsubscribe() })
 		st.interruptSubscribed = true
 	}
 	return actRowInterruptTarget
@@ -822,6 +827,18 @@ func actRowBindWalk(
 							built.IDPaths[path] = "agent_tokens.prefix"
 						}
 						return
+					}
+				}
+				if strings.HasPrefix(lStr, "dispatch://") && strings.HasPrefix(rStr, "dispatch://") {
+					li, ri := strings.LastIndexByte(lStr, '/'), strings.LastIndexByte(rStr, '/')
+					if li > 0 && li == ri && lStr[:li+1] == rStr[:ri+1] {
+						lTail, rTail := lStr[li+1:], rStr[ri+1:]
+						if src, ok := binder.match(lTail, rTail); ok {
+							if err := binder.BindPair(lStr, rStr, src+":ref"); err == nil {
+								built.IDPaths[path] = src + ":ref"
+							}
+							return
+						}
 					}
 				}
 			}

@@ -129,7 +129,11 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 	path = strings.ReplaceAll(path, "{kind}", "issue")
 	if strings.ContainsAny(path, "{}") {
 		f := actRowEnsureReadFixtures(t, env.Stack)
-		path = strings.ReplaceAll(path, "{key}", f.IssueKey)
+		if strings.Contains(entry.Pattern, "/projects/{key}") {
+			path = strings.ReplaceAll(path, "{key}", "ARDR")
+		} else {
+			path = strings.ReplaceAll(path, "{key}", f.IssueKey)
+		}
 		switch {
 		case strings.Contains(entry.Pattern, "/broadcasts/{id}"):
 			if f.BroadcastID == "" {
