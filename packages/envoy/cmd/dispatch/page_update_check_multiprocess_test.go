@@ -325,6 +325,11 @@ func checkedPageRefusalRows() []checkedPageRefusalRow {
 			change: func(t *testing.T, doc *crdt.Doc) []byte { return checkedPageChild(t, doc, "check", "heading") }},
 		{name: "4-strong-mark-payload-true", cause: "strong",
 			change: func(t *testing.T, doc *crdt.Doc) []byte { return checkedPageMark(t, doc, "strong", true) }},
+		{name: "undeclared-attribute-on-a-requirement", cause: "stray",
+			change: func(t *testing.T, doc *crdt.Doc) []byte {
+				requirement := checkedPageElement(t, doc, "requirement")
+				return docspeer.Transact(doc, func(txn *crdt.Transaction) { requirement.SetAttributeValue(txn, "stray", true) })
+			}},
 		{name: "6-node-attribute-101-arrays-around-a-scalar", decoder: true,
 			change: func(t *testing.T, doc *crdt.Doc) []byte {
 				return checkedPageAttribute(t, doc, "nested", crafted.NestedValue(101))
@@ -354,15 +359,16 @@ func checkedPageRefusalRows() []checkedPageRefusalRow {
 
 // A page's update outside the schema, on two real processes: the sender, a page on A; a second
 // page on A and one on B. A list in a requirement, a heading in a check, a strong mark whose
-// payload is true, and an update past one of the read's bounds (a node attribute of 101 arrays
-// whose innermost is empty, a mark attribute nested 100 deep, a node 1,001 levels deep) are
-// refused with the message, SyncStatus 0, the close and one line naming the room, the connection
-// and the cause, and change nothing on either process, in the store or on the other pages. A node
-// attribute of 101 arrays around a scalar, which ygo's decoder fails on, is answered as every such
-// update is: SyncStatus 0, no refusal message, no close, no refusal log, socket still writable. An
-// update at each of the read's bounds applies and is stored. A list in a requirement that parks on
-// a predecessor the room lacks, alone or beside a valid edit in one frame, is refused when the
-// predecessor lands (checkParkedPage).
+// payload is true, an attribute a requirement does not declare set on a live requirement, and an
+// update past one of the read's bounds (a node attribute of 101 arrays whose innermost is empty,
+// a mark attribute nested 100 deep, a node 1,001 levels deep) are refused with the message,
+// SyncStatus 0, the close and one line naming the room, the connection and the cause, and change
+// nothing on either process, in the store or on the other pages. A node attribute of 101 arrays
+// around a scalar, which ygo's decoder fails on, is answered as every such update is: SyncStatus
+// 0, no refusal message, no close, no refusal log, socket still writable. An update at each of
+// the read's bounds applies and is stored. A list in a requirement that parks on a predecessor
+// the room lacks, alone or beside a valid edit in one frame, is refused when the predecessor
+// lands (checkParkedPage).
 func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
 	// Each subtest runs on a stack of its own, whose processes it starts and stops.
