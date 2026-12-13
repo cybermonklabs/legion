@@ -663,12 +663,7 @@ check "runs failed-inputs on the kept leg and part with the frozen rc and reposi
 check "passes the frozen startup flag" "$(contains "$calls" "--startup-flag=--bazelrc=$temp/runtime.bazelrc")"
 check "passes the lockfile query flag" "$(contains "$calls" "--query-flag=--lockfile_mode=error")"
 check "queries the repository inputs carrier" "$(contains "$calls" "--also=//bazel:repository_inputs")"
-for path in .github/scripts/ci-leg.sh .github/scripts/leg-evidence.sh \
-  .github/scripts/edited-migrations-base.sh .github/scripts/fetch-depth-if-shallow.sh \
-  .github/scripts/dispatch-e2e-prepare.sh .github/ci-images.yaml .github/ci-tools.yaml \
-  .github/actions/setup-bazel tools/bazelci/cmd/bazel-replay; do
-  check "includes $path in failed inputs" "$(contains "$calls" "--also-path=$path")"
-done
+check "passes no explicit paths to failed-inputs" "$(is "$(count "$calls" "--also-path")" 0)"
 check "runs failed-inputs once and no executed-targets on a merge group" \
   "$(is "$(count "$calls" "bazel-replay -- failed-inputs") $(count "$calls" "bazel-replay -- executed-targets")" "1 0")"
 check "attribute runs no second Bazel test" "$(is "$(count "$calls" " test --config=ci")" 0)"

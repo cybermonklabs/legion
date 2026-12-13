@@ -137,7 +137,7 @@ func TestFailedInputsWritesTheCapturedFailedTest(t *testing.T) {
 	got := f.requireRun(t)
 	target := requireFailure(t, got, "//:fail_test", "FAILED")
 	if got.Version != 1 || !got.Complete || !slices.Equal(target.Inputs, []string{"BUILD.bazel", "fail_test.sh"}) ||
-		!slices.Equal(got.GlobalDirs, []string{".github/workflows"}) || !slices.Equal(got.Packages, []string{""}) ||
+		len(got.GlobalDirs) != 0 || !slices.Equal(got.Packages, []string{""}) ||
 		!slices.Equal(got.GlobalNames, []string{"MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod", ".bazelversion", ".bazelrc", ".bazelignore", "go.work", "go.work.sum", "go.mod", "go.sum"}) ||
 		!slices.Equal(got.GlobalSuffixes, []string{".bzl"}) {
 		t.Fatalf("written %+v", got)
@@ -182,31 +182,72 @@ func TestFailedInputsCountsAFlakyTargetAsFailed(t *testing.T) {
 	}
 }
 
-func TestFailedInputsAddsEachAlsoPathToEveryTarget(t *testing.T) {
-	f := newWriterFixture(t, "failure", "//:fail_test\n")
-	fixtureWrite(t, filepath.Join(f.root, "runner", "first.sh"), nil)
-	fixtureWrite(t, filepath.Join(f.root, "runner", "nested", "second.sh"), nil)
-	got := f.requireRun(t, "--also-path=runner")
-	target := requireFailure(t, got, "//:fail_test", "FAILED")
-	if !got.Complete || !slices.Equal(target.Inputs, []string{"BUILD.bazel", "fail_test.sh", "runner/first.sh", "runner/nested/second.sh"}) {
-		t.Fatalf("inputs %+v", got)
+func TestFailedInputsAddsWhatCIExecutesToEveryTarget(t *testing.T) {
+	f := newWriterFixture(t, "", "//:a_test\n//:b_test\n")
+	fixtureWrite(t, filepath.Join(f.leg, "ordinary", "bep.json"), []byte(strings.Join([]string{
+		`{"id":{"started":{}},"started":{"command":"test"}}`,
+		`{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical"}}`,
+		`{"id":{"testSummary":{"label":"//:a_test","configuration":{"id":"c"}}},"testSummary":{"overallStatus":"FAILED"}}`,
+		`{"id":{"testSummary":{"label":"//:b_test","configuration":{"id":"c"}}},"testSummary":{"overallStatus":"FAILED"}}`,
+		`{"id":{"buildFinished":{}},"lastMessage":true,"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}}}`,
+	}, "\n")+"\n"))
+	fixtureWrite(t, filepath.Join(f.leg, "ordinary", "status"), []byte("3\n"))
+	for path, content := range map[string]string{
+		".github/workflows/ci.yaml":    "jobs:\n  test:\n    steps:\n      - uses: ./.github/actions/a\n",
+		".github/actions/a/action.yml": "runs:\n  using: composite\n  steps:\n    - run: .github/scripts/s.sh\n      shell: bash\n",
+		".github/scripts/s.sh":         "#!/bin/sh\nhere=$(dirname \"$0\")\n. \"$here/t.sh\"\nbazel run //tools/x:y\ncat .github/ci-tools.yaml\n",
+		".github/scripts/t.sh":         "#!/bin/sh\n",
+		".github/ci-tools.yaml":        "tools: {}\n",
+		"a_test.sh":                    "",
+		"b_test.sh":                    "",
+		"tools/x/BUILD.bazel":          "",
+		"tools/x/y.go":                 "",
+		"tools/lib/BUILD.bazel":        "",
+		"tools/lib/z.go":               "",
+	} {
+		fixtureWrite(t, filepath.Join(f.root, path), []byte(content))
 	}
-	unknown := f.requireRun(t, "--also-path=missing-runner")
-	if unknown.Complete || !strings.Contains(unknown.Reason, "missing-runner") || len(unknown.Targets) != 1 {
-		t.Fatalf("missing also-path: %+v", unknown)
+	writerGraph(t, f,
+		`{"type":"RULE","rule":{"name":"//:a_test","ruleClass":"sh_test","location":"/ws/BUILD.bazel:1:1","ruleInput":["//:a_test.sh"]}}`,
+		`{"type":"SOURCE_FILE","sourceFile":{"name":"//:a_test.sh"}}`,
+		`{"type":"RULE","rule":{"name":"//:b_test","ruleClass":"sh_test","location":"/ws/BUILD.bazel:2:1","ruleInput":["//:b_test.sh"]}}`,
+		`{"type":"SOURCE_FILE","sourceFile":{"name":"//:b_test.sh"}}`,
+		`{"type":"RULE","rule":{"name":"//tools/x:y","ruleClass":"go_binary","location":"/ws/tools/x/BUILD.bazel:1:1","ruleInput":["//tools/x:y.go","//tools/lib:lib"]}}`,
+		`{"type":"SOURCE_FILE","sourceFile":{"name":"//tools/x:y.go"}}`,
+		`{"type":"RULE","rule":{"name":"//tools/lib:lib","ruleClass":"go_library","location":"/ws/tools/lib/BUILD.bazel:1:1","ruleInput":["//tools/lib:z.go"]}}`,
+		`{"type":"SOURCE_FILE","sourceFile":{"name":"//tools/lib:z.go"}}`)
+	got := f.requireRun(t)
+	if !got.Complete || len(got.Targets) != 2 || len(got.GlobalDirs) != 0 ||
+		!slices.Equal(got.GlobalNames, repositoryinputs.GlobalNames) ||
+		!slices.Equal(got.GlobalSuffixes, repositoryinputs.GlobalSuffixes) {
+		t.Fatalf("CI execution evidence: %+v", got)
 	}
+	want := map[string][]string{
+		"//:a_test": {".github/actions/a/action.yml", ".github/ci-tools.yaml", ".github/scripts/s.sh", ".github/scripts/t.sh", ".github/workflows/ci.yaml", "BUILD.bazel", "a_test.sh", "tools/lib/BUILD.bazel", "tools/lib/z.go", "tools/x/BUILD.bazel", "tools/x/y.go"},
+		"//:b_test": {".github/actions/a/action.yml", ".github/ci-tools.yaml", ".github/scripts/s.sh", ".github/scripts/t.sh", ".github/workflows/ci.yaml", "BUILD.bazel", "b_test.sh", "tools/lib/BUILD.bazel", "tools/lib/z.go", "tools/x/BUILD.bazel", "tools/x/y.go"},
+	}
+	for _, target := range got.Targets {
+		expected, ok := want[target.Label]
+		if !ok || target.Status != "FAILED" || !slices.Equal(target.Inputs, expected) {
+			t.Errorf("%s inputs %q, want %q", target.Label, target.Inputs, expected)
+		}
+		delete(want, target.Label)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing targets: %v", want)
+	}
+	requireQuery(t, f, `"//:a_test" "//:b_test" "//tools/x:y"`)
 }
 
 func TestFailedInputsCommandWritesTheFile(t *testing.T) {
 	f := newWriterFixture(t, "failure", "//:fail_test\n")
-	fixtureWrite(t, filepath.Join(f.root, "wrapper.py"), nil)
-	status, output := f.run(t, "--startup-flag=--bazelrc=runtime.bazelrc", "--query-flag=--lockfile_mode=error", "--also=//:pass_test", "--also-path=wrapper.py")
+	status, output := f.run(t, "--startup-flag=--bazelrc=runtime.bazelrc", "--query-flag=--lockfile_mode=error", "--also=//:pass_test")
 	if status != 0 || !strings.Contains(output, "1 failed target") {
 		t.Fatalf("exit %d, output %s", status, output)
 	}
 	got := f.read(t)
 	target := requireFailure(t, got, "//:fail_test", "FAILED")
-	if !got.Complete || !slices.Equal(target.Inputs, []string{"BUILD.bazel", "fail_test.sh", "pass_test.sh", "wrapper.py"}) {
+	if !got.Complete || !slices.Equal(target.Inputs, []string{"BUILD.bazel", "fail_test.sh", "pass_test.sh"}) {
 		t.Fatalf("wrong combined inputs: %+v", got)
 	}
 	calls, err := os.ReadFile(f.calls)
@@ -967,18 +1008,5 @@ func TestFailedInputsResolvesADirectoryForEachTarget(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Fatalf("missing directory targets: %v", want)
-	}
-	fixtureWrite(t, filepath.Join(f.root, "runner", "first.sh"), nil)
-	fixtureWrite(t, filepath.Join(f.root, "runner", "nested", "second.sh"), nil)
-	got = f.requireRun(t, "--also-path=runner")
-	if !got.Complete || len(got.Targets) != 2 {
-		t.Fatalf("also-path targets: %+v", got)
-	}
-	for _, target := range got.Targets {
-		for _, input := range []string{"runner/first.sh", "runner/nested/second.sh"} {
-			if !slices.Contains(target.Inputs, input) {
-				t.Errorf("%s omits %s: %v", target.Label, input, target.Inputs)
-			}
-		}
 	}
 }

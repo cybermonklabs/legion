@@ -223,6 +223,42 @@ func TestFailedInputsRefusesARepositoryRuleRepositoryNoCarrierMaps(t *testing.T)
 	}
 }
 
+func TestFailedInputsRefusesAToolWhosePackageTheTreeLacks(t *testing.T) {
+	for _, present := range []bool{true, false} {
+		name := "missing"
+		if present {
+			name = "present"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newWriterFixture(t, "failure", "//:fail_test\n")
+			fixtureWrite(t, filepath.Join(f.root, ".github/workflows/ci.yaml"), []byte("jobs:\n  test:\n    steps:\n      - run: .github/scripts/tool.sh\n"))
+			fixtureWrite(t, filepath.Join(f.root, ".github/scripts/tool.sh"), []byte("#!/bin/sh\nbazel run //tools/missing:tool\n"))
+			if present {
+				fixtureWrite(t, filepath.Join(f.root, "tools/missing/BUILD.bazel"), nil)
+				fixtureWrite(t, filepath.Join(f.root, "tools/missing/tool.go"), nil)
+			}
+			writerGraph(t, f,
+				`{"type":"RULE","rule":{"name":"//:fail_test","ruleClass":"sh_test","location":"/ws/BUILD.bazel:1:1","ruleInput":["//:fail_test.sh"]}}`,
+				`{"type":"SOURCE_FILE","sourceFile":{"name":"//:fail_test.sh"}}`,
+				`{"type":"RULE","rule":{"name":"//tools/missing:tool","ruleClass":"go_binary","location":"/ws/tools/missing/BUILD.bazel:1:1","ruleInput":["//tools/missing:tool.go"]}}`,
+				`{"type":"SOURCE_FILE","sourceFile":{"name":"//tools/missing:tool.go"}}`)
+			if !present {
+				graph := filepath.Join(filepath.Dir(f.bazel), "graph.json")
+				fixtureWrite(t, f.bazel, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" >> '"+f.calls+"'\ncase \"$*\" in\n*//tools/missing:tool*) echo 'no such package tools/missing for //tools/missing:tool' >&2; exit 1;;\n*) cat '"+graph+"';;\nesac\n"))
+			}
+			got := f.requireRun(t)
+			target := requireFailure(t, got, "//:fail_test", "FAILED")
+			if present {
+				if !got.Complete || !slices.Contains(target.Inputs, "tools/missing/tool.go") {
+					t.Fatalf("present tool: %+v", got)
+				}
+			} else if got.Complete || !strings.Contains(got.Reason, "//tools/missing:tool") {
+				t.Fatalf("missing tool: %+v", got)
+			}
+		})
+	}
+}
+
 func overrideFixture(t *testing.T, mapped bool) writerFile {
 	t.Helper()
 	f := newWriterFixture(t, "failure", "//:fail_test\n")
