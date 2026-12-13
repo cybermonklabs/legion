@@ -43,18 +43,19 @@ entry; the other keys hold a Go version, that toolchain file's hash, a Dispatch 
 or, for go-envoy-infra, the hash of the infra workspace's module files, not a file list,
 so what the push touched decides nothing for them.
 
-A release is tagged minutes after its push to main (release-envoy-listener.yaml builds first), so
-the push's own fill resolves the release before it, and the pull requests and merge groups after the
-tag ask dispatch-two-builds for the new one. So that workflow's release_publish job, once it has
-tagged a release, dispatches ci-caches.yaml on main with `only: dispatch-builds`, which runs the
-dispatch-builds jobs alone: every other job's `if:` leaves that run out, since a release changes
-none of their keys.
+A release is tagged minutes after its push to main, after release-envoy-listener.yaml builds.
+The push's own fill resolves the preceding release.
+Pull requests and merge groups after the tag ask dispatch-two-builds for the new one.
+That workflow's release_publish job dispatches ci-caches.yaml on main with `only: dispatch-builds`.
+The dispatch runs the Dispatch build jobs and the prepush-strace lookup, which builds only on an exact-key miss.
 
 A dispatch with `only: bazel` runs the Bazel fill alone: the bazel-units, bazel-repository and bazel-superseded jobs, which save only the Bazel repository cache.
 It fills that cache on a branch other than main before a measured run of ci.yaml on that branch, such as a run that times the jobs Bazel selects on a scratch branch.
 Such a run must restore the go-* and elan entries from main, as a merge group does, so this fill saves none of them on the branch; saved there, they would also add their gigabytes to the repository's cache total, past which GitHub evicts main's entries.
 A push counts as `all`.
-Each job that runs on `all` alone carries `if: (inputs.only || 'all') == 'all'`, which a push's empty input meets; the Bazel jobs carry `inputs.only != 'dispatch-builds'`, and the Dispatch build jobs `inputs.only != 'bazel'` beside their `github.ref == 'refs/heads/main'`.
+Each job that runs on `all` alone carries `if: (inputs.only || 'all') == 'all'`, which a push's empty input meets.
+The Bazel jobs carry `inputs.only != 'dispatch-builds'`.
+The Dispatch build and prepush-strace jobs carry `inputs.only != 'bazel'` beside `github.ref == 'refs/heads/main'`.
 envoy-infra-superseded calls no status function and needs envoy-infra, so it is skipped with it.
 
 ## One fill at a time per ref, and no cancellation
@@ -68,11 +69,9 @@ It fills another branch, where no push fill runs; beside a push fill on main, ba
 
 ## Why the superseded jobs alone may delete entries
 
-Reading the tree and the caches is all ci-caches.yaml does but in four jobs: the cache scope needs
-no token scope of its own, and nothing in it reports a check or writes an artifact. The
-refill-superseded, envoy-infra-superseded, dispatch-builds-superseded and bazel-superseded jobs
-alone take `actions: write`, to delete the entries a fill replaced or this repository keeps no
-more, and build nothing.
+Reading the tree and the caches is all ci-caches.yaml does except in its five cleanup jobs.
+The cache scope needs no token scope of its own, and nothing in it reports a check or writes an artifact.
+Only `refill-superseded`, `envoy-infra-superseded`, `dispatch-builds-superseded`, `prepush-strace-superseded` and `bazel-superseded` take `actions: write`, to delete entries a fill replaced or this repository keeps no more, and build nothing.
 
 ## The Go families, their readers and their runners
 
@@ -715,6 +714,7 @@ seven to ten minutes a leg.
 The entries ci-caches.yaml fills outside the Go families include the elan home the formal-models
 job restores, keyed on the model's Lean toolchain pin, and the two earlier Dispatch builds
 dispatch-two-builds restores, each keyed on a release commit and the build script's hash.
+The prepush strace recorder (`prepush-strace`) is described in #the-prepush-strace-recorder.
 The Bazel repository cache is described in #the-bazel-caches.
 The `changes` job restores the shared Bazel repository cache and starts no remote cache: its setup-bazel call passes no cache input.
 
@@ -1184,3 +1184,43 @@ Who can raise the limit, and what it costs:
 
 - Each repository gets 10 GB of cache storage with its plan, and GitHub bills the storage past 10 GB at 0.07 USD per GB-month, metered on each hour's peak, whenever the limit is above 10 GB.
   So the 50 GB limit costs at most 2.80 USD a month.
+
+## The prepush strace recorder
+
+`prepush-strace` fills the exact recorder key restored by [the install-strace action](../actions/install-strace/action.yml).
+It runs on `ubuntu-24.04`, like its consumer `daemon-go-legs`.
+It runs only in main's cache scope, on a push or dispatch with `inputs.only != 'bazel'`.
+A `dispatch-builds` run therefore also performs this lookup.
+The job runs no test.
+Its 20-minute ceiling is a first-run allowance, not a measured duration.
+
+Both the action and the fill read the same platform and inputs hashes from `install.sh --identity`.
+Their key is `prepush-strace-<os>-<arch>-<platform-hash>-<inputs-hash>`.
+The inputs hash covers `source.json`, `next-event.patch` and `install.sh`.
+The platform includes `uname -s`, `uname -m`, the first GCC and libc version lines, and `ImageOS` and `ImageVersion` when set.
+The platform hash uses 32 hex digits of SHA-256.
+The inputs hash uses all 64.
+The shorter platform field keeps the existing `cache-superseded.sh hash` mode from treating a different runner image as a replaced input hash.
+
+The fill's `lookup-only: true` restore has no `restore-keys`.
+Only an exact miss runs the shared installer and saves its complete output directory under the lookup's `cache-primary-key`.
+The action also has no `restore-keys` and saves nothing on a pull request or merge group.
+A miss builds from the single verified Launchpad archive, including on a cold pull request before merge.
+A hit verifies the recorded inputs, platform and actual binary hash and fails on a mismatch.
+Version `6.8` alone is insufficient.
+Each image rollout builds from source until main fills that image's key.
+
+`prepush-strace-superseded` runs after a successful fill in a separate job, so the build holds no cache-delete token.
+It keeps the new key and deletes this ref's entries for the same OS, architecture and platform with other inputs hashes.
+Other image keys remain available during an image rollout and expire under GitHub's unread-entry eviction.
+The cache directory is `${{ runner.temp }}/prepush-strace` on both sides.
+No consumer runs in a container.
+The installer verifies the exact archive size and SHA-256 before extraction, applies only the upstream C correction with zero fuzz, and publishes a complete identity and binary through same-parent staging.
+See [the recorder guide](../../docs/testing/prepush-strace-recorder.md).
+
+The fill runs once per main push and once per non-Bazel dispatch on main.
+The cleanup runs at most once per fill, only when the fill saves a missing key.
+Cold build, warm lookup and consumer restore/check times are unmeasured before the first native run.
+The net hosted runner bill is $0/day for these standard public-repository runners.
+That does not make their runner minutes free in a gross-cost comparison.
+

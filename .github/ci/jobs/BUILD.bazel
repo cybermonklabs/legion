@@ -219,6 +219,14 @@ filegroup(
 )
 
 filegroup(
+    name = "action_install_strace",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-strace:all_files",
+    ],
+)
+
+filegroup(
     name = "action_install_tmux",
     srcs = [
         "//.github/actions/install-tmux:all_files",
@@ -560,6 +568,7 @@ job_steps_test(
         ":action_ci_unit_result",
         ":action_install_jj",
         ":action_install_omp",
+        ":action_install_strace",
         ":action_install_tmux",
         ":action_install_uv",
         ":action_pull_test_images",

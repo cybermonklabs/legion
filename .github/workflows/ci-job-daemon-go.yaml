@@ -240,6 +240,13 @@ jobs:
       - name: Ensure patch and jq are installed
         run: command -v patch >/dev/null && command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq; }
 
+      # internal/leakguard's recording push tests require LEGION_PREPUSH_STRACE, built from the
+      # pinned 6.8 archive with the upstream next_event fix; before setup-bazel so runtime-inputs
+      # hashes this exact strace into LEGION_RUNNER_TOOLS.
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-the-push-recorder-is-built-before-bazel-setup
+      - name: Install the prepush strace recorder
+        uses: ./.github/actions/install-strace
+
       - &setup_bazel
         name: Set up Bazel
         uses: ./.github/actions/setup-bazel
