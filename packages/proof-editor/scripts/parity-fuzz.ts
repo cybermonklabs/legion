@@ -16,23 +16,36 @@
  *   `patches/mdast-util-from-markdown@2.0.3.patch`,
  *   `patches/mdast-util-gfm-autolink-literal@2.0.1.patch`,
  *   `patches/mdast-util-find-and-replace@3.0.2.patch`,
- *   `patches/remark-inline-links@7.0.0.patch`), which claim the same output in less time.
- *   The HTML micromark writes, the events it tokenizes (each one's kind, type, start and end),
- *   the mdast tree mdast-util-from-markdown builds, positions included, and that tree as
- *   remark-inline-links leaves it must be identical to the unpatched packages', in plain, GFM
- *   and GFM + typed-block parses. Any difference is a defect in a patch. The GFM + typed-block
- *   parse sets the strict read's caps on nested marks (`strictCap` and `strictAttentionCap`) and
- *   an element count that never stops the parse (`strictElementCount`); the oracle has no hunk
- *   that reads them, so marks nested within those caps must produce the same events and tree,
- *   and the count must change neither, while some patched hunk calls it.
- * - **The bound** (../src/block-nesting.ts). The bound is the one change here that may alter a
- *   reading, and only for a document the document service refuses: a list or quote opener
+ *   `patches/remark-inline-links@7.0.0.patch`), which claim the same output in less time, save
+ *   one hunk of `micromark-core-commonmark`'s `html-text.js`, which keeps a `/` after the first
+ *   character of an unquoted attribute value in that value, as CommonMark 0.31.2 reads it.
+ *   This is the **dependency domain**. The HTML micromark writes, the events it tokenizes (each
+ *   one's kind, type, start and end), the mdast tree mdast-util-from-markdown builds, positions
+ *   included, and that tree as remark-inline-links leaves it must equal the unpatched packages'
+ *   complete expected reading, in plain, GFM and GFM + typed-block parses: their reading of the
+ *   document itself, or, where the document holds such a slash, of its corrected spelling
+ *   (`slashSpelling`), with upstream's own HTML block selection kept (`dependencyExpected`). Any
+ *   difference is a defect in a patch. The GFM + typed-block parse sets the strict read's caps on
+ *   nested marks (`strictCap` and `strictAttentionCap`) and an element count that never stops the
+ *   parse (`strictElementCount`); the oracle has no hunk that reads them, so marks nested within
+ *   those caps must produce the same events and tree, and the count must change neither, while
+ *   some patched hunk calls it.
+ * - **The bound** (../src/block-nesting.ts). The bound may alter a reading only for a document
+ *   the document service refuses: a list or quote opener
  *   standing past `maxBlockNesting` reads as the text it is. So the patched engine reads every
  *   document twice, once before `boundBlockNesting()` and once after, and every document whose
  *   reading changed is put to the service's own read: the engine's strict read with a write's
  *   element budget and pmdoc's block schema, the read `pmdoc.Parse` and `pmdoc.ParseForWrite`
  *   make of caller markdown, must refuse it; that read runs in this process, so the run needs no
  *   Go. Any other document the bound changed fails the run.
+ * - **The effective-engine domain**: the grammar the runtime registers, every syntax extension of
+ *   the parse list, `htmlFlowStrict` among them (`runtimeReading`), on the later-slash family
+ *   (`slashDocuments`). Each document's HTML, events and mdast must equal its complete expected
+ *   reading: the unpatched packages with the same runtime extensions reading its corrected
+ *   spelling. With `--before-merge`, N's checkout reads each document too: its own runtime must
+ *   give the uncorrected spelling's reading, and the head's must give N's reading of the corrected
+ *   spelling. The sentinels' HTML is written out by hand for each domain, and a changed word of
+ *   the fixed prefix before each construction must fail in both domains.
  *
  * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, and the
  * workspace's own `node_modules` is never written to. The run asserts that the oracle's sources
@@ -47,12 +60,15 @@
  * Flags: `--documents <n>` how many documents each of the mixed and inline families generates
  * (default 52,000),
  * `--deep <n>` how many the deep family generates (default 8,000), `--lazy <n>` how many the
- * lazy family generates (default 12,000), `--seed <n>` the first seed,
+ * lazy family generates (default 12,000), `--slash <n>` how many the later-slash family
+ * generates (default 12,000), `--seed <n>` the first seed,
  * `--oracle <dir>` where the unpatched packages live, `--phase patches|all` to stop after the
- * patch comparison (`patches` leaves the bound uninstalled, for a run against a mutated
- * dependency tree).
+ * patch comparison (`patches` leaves the bound uninstalled and reads no effective engine, for a
+ * run against a mutated dependency tree), `--before-merge <dir>` a checkout of N with its
+ * packages installed, whose runtime the effective-engine domain reads beside the head's.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -72,6 +88,8 @@ interface Settings {
   seed: number;
   oracle: string;
   phase: string;
+  slash: number;
+  beforeMerge?: string;
 }
 
 function options(): Settings {
@@ -87,6 +105,8 @@ function options(): Settings {
     seed: Number(read("--seed", "1")),
     oracle: read("--oracle", join(tmpdir(), "proof-editor-parity-oracle")),
     phase: read("--phase", "all"),
+    slash: Number(read("--slash", "12000")),
+    beforeMerge: read("--before-merge", "") || undefined,
   };
 }
 
@@ -121,6 +141,7 @@ const packages = [
       { file: "lib/attention.js", marker: "elementGuardMatch" },
       { file: "lib/html-text.js", marker: "inlineSourceFact" },
       { file: "lib/html-text.js", marker: "unclosedFrom" },
+      { file: "lib/html-text.js", marker: "if (code === 62 || markdownLineEndingOrSpace(code))" },
       { file: "lib/autolink.js", marker: "inlineSourceFact" },
       { file: "lib/label-start-image.js", marker: "inlineSourceFact" },
     ],
@@ -359,7 +380,7 @@ interface Reading {
   tree: (body: string) => string;
 }
 
-function readings(engine: Engine): Reading[] {
+function readings(engine: Engine, extra: unknown[] = []): Reading[] {
   const one = (
     name: string,
     extensions: unknown[],
@@ -368,10 +389,17 @@ function readings(engine: Engine): Reading[] {
   ): Reading => ({
     name,
     html: (body) =>
-      engine.micromark(body, { extensions, htmlExtensions, allowDangerousHtml: true }),
-    events: (body) => engine.events(body, { extensions }),
+      engine.micromark(body, {
+        extensions: [...extensions, ...extra],
+        htmlExtensions,
+        allowDangerousHtml: true,
+      }),
+    events: (body) => engine.events(body, { extensions: [...extensions, ...extra] }),
     tree: (body) => {
-      const tree = engine.fromMarkdown(body, { extensions, mdastExtensions });
+      const tree = engine.fromMarkdown(body, {
+        extensions: [...extensions, ...extra],
+        mdastExtensions,
+      });
       const built = JSON.stringify(tree);
       engine.inlineLinks(tree);
       return `${built}\u0001${JSON.stringify(tree)}`;
@@ -771,6 +799,323 @@ function heavyShapes(): [string, string][] {
   ]);
 }
 
+/** The unrelated paragraph before every later-slash construction, which no reading may change. */
+const fixedPrefix = "Fixed words and **steady**.\n\n";
+const fixedPrefixHtml = "<p>Fixed words and <strong>steady</strong>.</p>\n";
+
+/**
+ * One-word changes of a sentinel's reading that each comparison must refuse, wherever the word
+ * stands in that reading: in the fixed prefix, inside the tag, and in the text after the tag or
+ * after the block it opens.
+ */
+const sentinelMutations = [
+  ["Fixed words", "Fixed wards"],
+  ["img/a.png", "img/a.jpg"],
+  ["c=d/e", "c=d/f"],
+  ["/docs/x", "/docs/y"],
+  ["following", "followed"],
+  ["lazy", "lazily"],
+  ["After", "Later"],
+] as const;
+
+/**
+ * The constructions each domain must reach, with their whole HTML written out by hand after the
+ * fixed prefix: `dependency` keeps upstream block selection and corrects the inline tag,
+ * `corrected` is the effective engine at the head, and `uncorrected` is it before the correction.
+ * The last four hold the first-character and type-6 controls, which a prediction made with the
+ * runtime's own construct could not catch: a value that opens with `/` opens no block, with or
+ * without a later `/`, save `<kbd a=/>` on its `/>`, and a type-6 block opens on its name.
+ */
+const slashSentinels = [
+  {
+    label: "slash-sentinel/type-7",
+    body: "<img src=img/a.png>\nfollowing\n",
+    dependency: "<p><img src=img/a.png>\nfollowing</p>\n",
+    corrected: "<img src=img/a.png>\nfollowing\n",
+    uncorrected: "<p>&lt;img src=img/a.png&gt;\nfollowing</p>\n",
+  },
+  {
+    label: "slash-sentinel/lazy",
+    body: "> <img src=img/a.png>\nlazy",
+    dependency: "<blockquote>\n<p><img src=img/a.png>\nlazy</p>\n</blockquote>",
+    corrected: "<blockquote>\n<img src=img/a.png>\n</blockquote>\n<p>lazy</p>",
+    uncorrected: "<blockquote>\n<p>&lt;img src=img/a.png&gt;\nlazy</p>\n</blockquote>",
+  },
+  {
+    label: "slash-sentinel/quoted-paragraph",
+    body: "> a\n<b>",
+    dependency: "<blockquote>\n<p>a</p>\n</blockquote>\n<b>",
+    corrected: "<blockquote>\n<p>a\n<b></p>\n</blockquote>",
+    uncorrected: "<blockquote>\n<p>a\n<b></p>\n</blockquote>",
+  },
+  {
+    label: "slash-sentinel/attention",
+    body: "*a <b c=d/e f='*'> g*",
+    dependency: "<p><em>a <b c=d/e f='*'> g</em></p>",
+    corrected: "<p><em>a <b c=d/e f='*'> g</em></p>",
+    uncorrected: "<p><em>a &lt;b c=d/e f='</em>'&gt; g*</p>",
+  },
+  {
+    label: "slash-sentinel/fence",
+    body: "<img src=img/a.png>\n```\n\nAfter **marked**.",
+    dependency: "<p><img src=img/a.png></p>\n<pre><code>\nAfter **marked**.\n</code></pre>\n",
+    corrected: "<img src=img/a.png>\n```\n<p>After <strong>marked</strong>.</p>",
+    uncorrected:
+      "<p>&lt;img src=img/a.png&gt;</p>\n<pre><code>\nAfter **marked**.\n</code></pre>\n",
+  },
+  {
+    label: "slash-sentinel/slash-first-later",
+    body: "<a href=/docs/x>\nfollowing\n",
+    dependency: "<p><a href=/docs/x>\nfollowing</p>\n",
+    corrected: "<p><a href=/docs/x>\nfollowing</p>\n",
+    uncorrected: "<p>&lt;a href=/docs/x&gt;\nfollowing</p>\n",
+  },
+  {
+    label: "slash-sentinel/slash-first",
+    body: "<a href=/about>\nfollowing\n",
+    dependency: "<p><a href=/about>\nfollowing</p>\n",
+    corrected: "<p><a href=/about>\nfollowing</p>\n",
+    uncorrected: "<p><a href=/about>\nfollowing</p>\n",
+  },
+  {
+    label: "slash-sentinel/slash-only",
+    body: "<kbd a=/>\nfollowing\n",
+    dependency: "<kbd a=/>\nfollowing\n",
+    corrected: "<kbd a=/>\nfollowing\n",
+    uncorrected: "<kbd a=/>\nfollowing\n",
+  },
+  {
+    label: "slash-sentinel/type-6",
+    body: "<div class=a/b>\nfollowing\n",
+    dependency: "<div class=a/b>\nfollowing\n",
+    corrected: "<div class=a/b>\nfollowing\n",
+    uncorrected: "<div class=a/b>\nfollowing\n",
+  },
+] as const;
+
+/** Where a generated tag stands: mid-line, at a line's start, in a list item and a quote, on a
+ *  lazy or later paragraph line, before a fence and a blank line, and inside emphasis. */
+const slashPlacements = [
+  (tag: string) => `before ${tag} after *marked*`,
+  (tag: string) => `${tag}\nfollowing`,
+  (tag: string) => `${tag}\n- item`,
+  (tag: string) => `${tag} tail\n\nAfter **marked**.`,
+  (tag: string) => `- ${tag}\n  following`,
+  (tag: string) => `> ${tag}\n> following`,
+  (tag: string) => `> ${tag}\nlazy`,
+  (tag: string) => `before\n${tag} after`,
+  (tag: string) => `before\\\n${tag} after`,
+  (tag: string) => `${tag}\n\`\`\`\n\nAfter **marked**.`,
+  (tag: string) => `*a ${tag} g*`,
+  (tag: string) => `> before\n${tag}`,
+] as const;
+
+/**
+ * The later-slash family: the sentinels, the first-character, type-6 and quoted controls on a
+ * first line and mid-line, and `count` generated tags, each in one placement in turn so a short
+ * run still reaches every placement. No document holds `"`, the uncorrected oracle's marker.
+ */
+function* slashDocuments(count: number, seed: number): Generator<Document> {
+  for (const { label, body } of slashSentinels) yield { label, body: fixedPrefix + body };
+  const controls = [
+    "<a href=/about>",
+    "<img src=/logo.png>",
+    "<kbd a=/b>",
+    "<a href=/docs/x>",
+    "<kbd a=//b>",
+    "<kbd a=/>",
+    "<div class=a/b>",
+    "<DIV CLASS=A/B>",
+    "<link href=/css/a.css>",
+    "<iframe src=//x.test/e>",
+    "<kbd a='b/c'>",
+  ];
+  for (const [index, tag] of controls.entries()) {
+    yield { label: `slash-control/line-${index}`, body: `${fixedPrefix}${tag}\nfollowing\n` };
+    yield { label: `slash-control/mid-${index}`, body: `${fixedPrefix}before ${tag} after\n` };
+  }
+  for (let index = 0; index < count; index++) {
+    const next = random(seed + 4_000_000 + index);
+    const name = pick(next, ["img", "kbd", "a", "b", "DIV", "link", "iframe"]);
+    const value = pick(next, ["d/e", "img/a.png", "/docs/x", "//b", "a/b/c", "x/", "/", "abc"]);
+    const more = pick(next, ["", " f='*'", " b=c/d", " b='q/v'", " hidden"]);
+    const tag = `<${name} ${pick(next, ["src", "href", "class", "a"])}=${value}${more}${pick(next, ["", " /", "/"])}>`;
+    const place = slashPlacements[index % slashPlacements.length];
+    yield { label: `slash#${index}`, body: `${fixedPrefix}${place(tag)}${pick(next, ["", "\n"])}` };
+  }
+}
+
+/** CommonMark 0.31.2's open tag, with an unquoted, single-quoted or double-quoted value. */
+const OPEN_TAG =
+  /<[A-Za-z][A-Za-z0-9-]*(?:[ \t\r\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\r\n]*=[ \t\r\n]*(?:"[^"]*"|'[^']*'|[^ \t\r\n"'=<>`]+))?)*[ \t\r\n]*\/?>/g;
+const ATTRIBUTE_VALUE = /=[ \t\r\n]*("[^"]*"|'[^']*'|[^ \t\r\n"'=<>`]+)/g;
+const VALUE_MARK = "\uE000";
+
+/**
+ * The independent prediction of a later slash's reading. CommonMark 0.31.2 reads a `/` after the
+ * first character of an unquoted value as any other value character, so the corrected reading of
+ * a text is the reading of the same text with each such `/` replaced by U+E000 (`corrected`), and
+ * the uncorrected one, which ends the tag there unless `>` follows, the reading with each such
+ * `/` but that one replaced by `"`, which ends no tag either. Neither replacement moves a point,
+ * since each is one UTF-16 unit, and `restore` puts each `/` back into a reading, so the
+ * prediction is the whole reading: a tree's JSON holds the marker inside its string values, which
+ * are read and written again with each marker replaced, so a value that ends in a backslash keeps
+ * it; HTML holds the marker as itself in raw HTML, escaped (`&quot;`) in text, or percent-encoded
+ * in an address. The later-slash family holds no `"` of its own and no construct whose HTML the
+ * compiler quotes, so every `"` of its HTML and of its tree's values is a marker. A
+ * backslash-escaped `<` opens no tag and is left as it is; a text that holds its marker already
+ * cannot be predicted, and its prediction fails every comparison.
+ */
+function slashSpelling(
+  body: string,
+  corrected: boolean
+): { body: string; restore: (reading: string) => string } {
+  const marked = body.replace(OPEN_TAG, (tag: string, at: number) => {
+    let escapes = 0;
+    while (body[at - 1 - escapes] === "\\") escapes++;
+    if (escapes % 2 === 1) return tag;
+    return tag.replace(ATTRIBUTE_VALUE, (whole: string, value: string, offset: number) => {
+      if (value.startsWith('"') || value.startsWith("'")) return whole;
+      const start = whole.length - value.length;
+      const closes = tag[offset + whole.length] === ">";
+      let written = whole.slice(0, start);
+      for (const [index, character] of [...value].entries()) {
+        const later = character === "/" && index > 0;
+        const selfClosing = index === value.length - 1 && closes;
+        written += !later ? character : corrected ? VALUE_MARK : selfClosing ? "/" : '"';
+      }
+      return written;
+    });
+  });
+  if (marked === body) return { body, restore: (reading) => reading };
+  const mark = corrected ? VALUE_MARK : '"';
+  if (body.includes(mark)) {
+    return { body, restore: () => `UNPREDICTABLE: the text holds ${JSON.stringify(mark)}` };
+  }
+  return {
+    body: marked,
+    restore: corrected
+      ? (reading) => reading.replaceAll(VALUE_MARK, "/").replaceAll(/%EE%80%80/gi, "/")
+      : (reading) =>
+          reading.startsWith("{")
+            ? JSON.stringify(JSON.parse(reading), (_key, value) =>
+                typeof value === "string" ? value.replaceAll('"', "/") : value
+              )
+            : reading.replaceAll("&quot;", "/").replaceAll('"', "/"),
+  };
+}
+
+/** The HTML (flow) blocks `reading` opens in `body`, by their events. */
+function flowBlocks(reading: Reading, body: string): string {
+  return answer(reading, "events", body)
+    .split("\n")
+    .filter((line) => line.startsWith("enter htmlFlow "))
+    .join("\n");
+}
+
+/**
+ * The reading whose answers, given the corrected spelling, are the dependency domain's complete
+ * expected reading of `body`: the unpatched packages' own. Upstream block selection is not
+ * corrected, so where the spelling would open an HTML block the text itself does not, the
+ * spelling is read with upstream's HTML (flow) construct turned off; a text whose spelling changes
+ * a block the text itself opens cannot be predicted, and is answered with why.
+ */
+function dependencyOracle(
+  oracle: Reading,
+  oracleWithoutFlow: Reading,
+  body: string,
+  spelling: { body: string }
+): Reading | string {
+  if (spelling.body === body) return oracle;
+  const blocks = flowBlocks(oracle, body);
+  const spelledBlocks = flowBlocks(oracle, spelling.body);
+  if (blocks === spelledBlocks) return oracle;
+  if (blocks === "") return oracleWithoutFlow;
+  return `UNPREDICTABLE upstream blocks ${JSON.stringify(blocks)} beside ${JSON.stringify(spelledBlocks)}`;
+}
+
+function dependencyExpected(
+  oracle: Reading | string,
+  key: "html" | "events" | "tree",
+  spelling: { body: string; restore: (reading: string) => string }
+): string {
+  return typeof oracle === "string" ? oracle : spelling.restore(answer(oracle, key, spelling.body));
+}
+
+/** The micromark extension keys that change the grammar, as against a hook a patch reads. */
+const GRAMMAR_KEYS: Record<string, true> = {
+  document: true,
+  contentInitial: true,
+  flowInitial: true,
+  flow: true,
+  string: true,
+  text: true,
+  insideSpan: true,
+  attentionMarkers: true,
+  disable: true,
+};
+
+/**
+ * The effective engine's grammar as the runtime at `directory` registers it: every micromark and
+ * mdast extension of the parse list's remark plugins (`applyParseRemarkPlugins` of
+ * ../src/remark-plugins.ts), `htmlFlowStrict` among them, read with `engine`'s micromark and
+ * mdast-util-from-markdown before any transform or schema conversion. A node's `data` is left out
+ * of the tree: there the runtime's syntax-fact recorder keeps source facts, which no grammar
+ * reading holds.
+ */
+async function runtimeReading(directory: string, engine: Engine): Promise<Reading> {
+  // The runtime and its packages are N's or the head's checkout, chosen when the run starts.
+  const { unified } = await import(Bun.resolveSync("unified", directory));
+  const { default: remarkParse } = await import(Bun.resolveSync("remark-parse", directory));
+  const { applyParseRemarkPlugins } = await import(join(directory, "src", "remark-plugins.ts"));
+  const processor = unified().use(remarkParse);
+  applyParseRemarkPlugins(processor, {
+    rawHtml: "refuse",
+    softBreaks: "space",
+    typedBlocks: { mode: "none" },
+  });
+  processor.freeze();
+  const data = processor.data() as {
+    micromarkExtensions: Record<string, unknown>[];
+    fromMarkdownExtensions: unknown[];
+  };
+  const extensions = data.micromarkExtensions.filter((extension) =>
+    Object.keys(extension).some((key) => GRAMMAR_KEYS[key] === true)
+  );
+  return {
+    name: "effective-engine",
+    html: (body) =>
+      engine.micromark(body, {
+        extensions,
+        htmlExtensions: [engine.gfmHtml],
+        allowDangerousHtml: true,
+      }),
+    events: (body) => engine.events(body, { extensions }),
+    tree: (body) =>
+      JSON.stringify(
+        engine.fromMarkdown(body, { extensions, mdastExtensions: data.fromMarkdownExtensions }),
+        (key, value) => (key === "data" ? undefined : value)
+      ),
+  };
+}
+
+/** The SHA-256 of each source the later-slash correction lives in, under `at` and `directory`. */
+function printSourceHashes(name: string, at: Tree, directory?: string): void {
+  const core = at["micromark-core-commonmark"];
+  const files = [
+    join(core, "lib", "html-text.js"),
+    join(core, "dev", "lib", "html-text.js"),
+    join(core, "lib", "html-flow.js"),
+    ...(directory === undefined
+      ? []
+      : [join(directory, "src", "html-flow.ts"), join(directory, "src", "html-blocks.ts")]),
+  ];
+  for (const file of files) {
+    const digest = createHash("sha256").update(readFileSync(file)).digest("hex");
+    console.log(`  ${name} ${digest} ${file}`);
+  }
+}
+
 /** Every document of the run, in a fixed order, so the two passes read the same ones. */
 function* documents(settings: Settings): Generator<Document> {
   const spec = JSON.parse(readFileSync(specPath(), "utf8")) as {
@@ -824,6 +1169,7 @@ function* documents(settings: Settings): Generator<Document> {
     const seed = settings.seed + 2_000_000 + index;
     yield { label: `lazy#${seed}`, body: lazyDocument(seed) };
   }
+  yield* slashDocuments(settings.slash, settings.seed);
 }
 
 /**
@@ -881,7 +1227,11 @@ for (const { name } of packages) {
   console.log(`  ${name}@${version}`);
 }
 
-const oldReadings = readings(await load(oracleAt));
+printSourceHashes("H", patchedAt, packageDirectory);
+printSourceHashes("unpatched", oracleAt);
+const oracleEngine = await load(oracleAt);
+const oldReadings = readings(oracleEngine);
+const noFlowReadings = readings(oracleEngine, [{ disable: { null: ["htmlFlow"] } }]);
 // The patched readings record where each container's lines start their content: importing the
 // recorder wrapped this workspace's own quotes and lists, and here it wraps the footnote
 // definition of the patched GFM extension, so the comparison holds the recorder to changing no
@@ -905,10 +1255,12 @@ for (const { label, body } of documents(settings)) {
   group.read++;
   read++;
   let answers = "";
+  const spelling = slashSpelling(body, true);
   for (const [index, reading] of newReadings.entries()) {
+    const oracle = dependencyOracle(oldReadings[index], noFlowReadings[index], body, spelling);
     for (const key of ["html", "events", "tree"] as const) {
       const mine = answer(reading, key, body);
-      const theirs = answer(oldReadings[index], key, body);
+      const theirs = dependencyExpected(oracle, key, spelling);
       // The bound's pass below reads the HTML and the tree, so the record it compares with holds
       // those two alone.
       if (key !== "events") answers += `\u0000${mine}`;
@@ -928,7 +1280,9 @@ for (const { label, body } of documents(settings)) {
   unbounded.push(Bun.hash(answers) as bigint);
 }
 
-console.log(`\npatched against unpatched, ${((Date.now() - started) / 1000).toFixed(0)}s`);
+console.log(
+  `\ndependency: patched against complete unpatched predictions, ${((Date.now() - started) / 1000).toFixed(0)}s`
+);
 for (const [name, group] of [...counts].sort()) {
   console.log(`  ${name.padEnd(14)} ${group.read} documents, ${group.differences} differences`);
 }
@@ -938,6 +1292,40 @@ console.log(
 for (const line of shown) console.log(`----\n${line}`);
 
 let failed = differences > 0;
+// Each sentinel's patched reading and its prediction must both be the HTML written out by hand,
+// and each one-word change of its reading must fail against the prediction in each reading.
+let mutationsRefused = 0;
+for (const sentinel of slashSentinels) {
+  const body = fixedPrefix + sentinel.body;
+  const spelling = slashSpelling(body, true);
+  const want = fixedPrefixHtml + sentinel.dependency;
+  for (const [index, reading] of newReadings.entries()) {
+    const oracle = dependencyOracle(oldReadings[index], noFlowReadings[index], body, spelling);
+    const expected = (key: "html" | "events" | "tree") => dependencyExpected(oracle, key, spelling);
+    const got = answer(reading, "html", body);
+    if (got !== want || expected("html") !== want) {
+      console.log(
+        `\nthe dependency sentinel ${sentinel.label} [${reading.name}] is not its reading\n` +
+          `  written:   ${JSON.stringify(want)}\n  predicted: ${JSON.stringify(expected("html"))}\n` +
+          `  actual:    ${JSON.stringify(got)}`
+      );
+      failed = true;
+    }
+    for (const key of ["html", "tree"] as const) {
+      const actual = answer(reading, key, body);
+      for (const [from, to] of sentinelMutations) {
+        if (!actual.includes(from)) continue;
+        if (actual.replace(from, to) === expected(key)) {
+          console.log(`\nthe dependency domain accepted ${to} for ${from}: ${sentinel.label}`);
+          failed = true;
+        } else mutationsRefused++;
+      }
+    }
+  }
+}
+console.log(
+  `  ${slashSentinels.length} dependency sentinels reached, ${mutationsRefused} one-word mutations refused`
+);
 if (elementsCounted === 0) {
   console.log("\nno patched hunk called the element count's hook: it counted nothing");
   failed = true;
@@ -1003,6 +1391,112 @@ if (settings.phase !== "patches") {
     }
     failed ||= stored.length > 0 || broken.length > 0;
   }
+
+  // Loading a runtime reads ../src/remark-plugins.ts, which installs the nesting bound, so the
+  // effective-engine domain runs only once both unbounded passes above are done.
+  const effective = await runtimeReading(packageDirectory, patchedEngine);
+  const expectedEffective = await runtimeReading(packageDirectory, oracleEngine);
+  let previousEffective: Reading | undefined;
+  if (settings.beforeMerge !== undefined) {
+    const directory = join(settings.beforeMerge, "packages", "proof-editor");
+    const previousAt = locate(directory);
+    const commit = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: settings.beforeMerge });
+    if (commit.exitCode !== 0) throw new Error("--before-merge must name a Git checkout of N");
+    console.log(`\nN: ${commit.stdout.toString().trim()}`);
+    printSourceHashes("N", previousAt, directory);
+    previousEffective = await runtimeReading(directory, await load(previousAt));
+  }
+  const effectiveStarted = Date.now();
+  let effectiveComparisons = 0;
+  let effectiveDifferences = 0;
+  let effectiveMutationsRefused = 0;
+  const effectiveShown: string[] = [];
+  const differencesByKind = new Map<string, number>();
+  const reachedEffective = new Set<string>();
+  const placementsReached = new Set<number>();
+  const compare = (what: string, label: string, body: string, want: string, got: string) => {
+    effectiveComparisons++;
+    if (want === got) return;
+    effectiveDifferences++;
+    const seen = differencesByKind.get(what) ?? 0;
+    differencesByKind.set(what, seen + 1);
+    if (seen === 0 || effectiveShown.length < 10) {
+      effectiveShown.push(
+        `${label} [${what}]\n  in:       ${JSON.stringify(body)}\n` +
+          `  expected: ${JSON.stringify(want.slice(0, 600))}\n  actual:   ${JSON.stringify(got.slice(0, 600))}`
+      );
+    }
+  };
+  for (const { label, body } of slashDocuments(settings.slash, settings.seed)) {
+    if (label.startsWith("slash#")) {
+      placementsReached.add(Number(label.slice("slash#".length)) % slashPlacements.length);
+    }
+    const spelling = slashSpelling(body, true);
+    const uncorrected = slashSpelling(body, false);
+    for (const key of ["html", "events", "tree"] as const) {
+      const got = answer(effective, key, body);
+      compare(
+        `H/${key}`,
+        label,
+        body,
+        spelling.restore(answer(expectedEffective, key, spelling.body)),
+        got
+      );
+      if (previousEffective === undefined) continue;
+      compare(
+        `H by N/${key}`,
+        label,
+        body,
+        spelling.restore(answer(previousEffective, key, spelling.body)),
+        got
+      );
+      const before = uncorrected.restore(answer(expectedEffective, key, uncorrected.body));
+      compare(`N/${key}`, label, body, before, answer(previousEffective, key, body));
+    }
+    const sentinel = slashSentinels.find((one) => one.label === label);
+    if (sentinel === undefined) continue;
+    reachedEffective.add(label);
+    compare(
+      "H sentinel/html",
+      label,
+      body,
+      fixedPrefixHtml + sentinel.corrected,
+      answer(effective, "html", body)
+    );
+    if (previousEffective !== undefined) {
+      const old = answer(previousEffective, "html", body);
+      compare("N sentinel/html", label, body, fixedPrefixHtml + sentinel.uncorrected, old);
+    }
+    for (const key of ["html", "tree"] as const) {
+      const actual = answer(effective, key, body);
+      const predicted = spelling.restore(answer(expectedEffective, key, spelling.body));
+      for (const [from, to] of sentinelMutations) {
+        if (!actual.includes(from)) continue;
+        if (actual.replace(from, to) === predicted) {
+          console.log(`the effective-engine domain accepted ${to} for ${from}: ${label} [${key}]`);
+          failed = true;
+        } else effectiveMutationsRefused++;
+      }
+    }
+  }
+  console.log(
+    `\neffective-engine${previousEffective === undefined ? "" : " N/H"} against complete predictions, ` +
+      `${((Date.now() - effectiveStarted) / 1000).toFixed(0)}s`
+  );
+  console.log(
+    `  ${effectiveComparisons} comparisons, ${effectiveDifferences} differences, ` +
+      `${reachedEffective.size} of ${slashSentinels.length} sentinels, ` +
+      `${placementsReached.size} of ${slashPlacements.length} placements reached, ` +
+      `${effectiveMutationsRefused} one-word mutations refused`
+  );
+  for (const [what, count] of [...differencesByKind].sort()) {
+    console.log(`  ${what}: ${count} differences`);
+  }
+  for (const line of effectiveShown) console.log(`----\n${line}`);
+  failed ||=
+    effectiveDifferences > 0 ||
+    reachedEffective.size !== slashSentinels.length ||
+    placementsReached.size !== Math.min(settings.slash, slashPlacements.length);
 }
 
 console.log(`\n${failed ? "FAIL" : "ok"} in ${((Date.now() - started) / 1000).toFixed(0)}s`);

@@ -363,7 +363,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.
 Each function of `src/directive-factories.ts` differs from its source in micromark-extension-directive 4.0.0 (its snapshots under `copies/sources/micromark-extension-directive-4.0.0/`) by the join, the type annotations and casts, the order of its imports (33) and the marks around `valueUnquoted` (64) alone.
-`src/html-flow.ts` differs from micromark-core-commonmark 2.0.3's `dev/lib/html-flow.js` (`copies/sources/micromark-core-commonmark-2.0.3/`) by the construct's name, the one line its notice quotes and the comment above that line, the import of `blankLine` from the package rather than a copy of it, the type annotations, and the order of its imports (33) alone.
+`src/html-flow.ts` differs from micromark-core-commonmark 2.0.3's `dev/lib/html-flow.js` (`copies/sources/micromark-core-commonmark-2.0.3/`) by the construct's name, the one line in `tagName` its notice quotes and the comment above that line, the later-slash rule of a complete tag's unquoted attribute value its notice describes, the import of `blankLine` from the package rather than a copy of it, the type annotations, and the order of its imports (33) alone.
+The later-slash rule is one line removed from `completeAttributeValueUnquoted`'s list of characters that end a value, `code === codes.slash ||`, and three lines added to `completeAttributeValueBefore` with a comment of three lines above them: a `/` that opens the value goes where that list sent it, so a value that opens with `/` reads as upstream reads it, and only a later `/` stays in the value, as CommonMark 0.31.2 reads it and as the pinned inline construct reads it (`docs/upstream.md`).
 Both sources are the files the packages published, before the repository's patches: `patches/micromark-core-commonmark@2.0.3.patch` changes neither.
 
 ## The copies check
