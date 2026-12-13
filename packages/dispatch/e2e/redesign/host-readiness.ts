@@ -1,6 +1,6 @@
 import { expect, type Frame, type Page, type Request, type Response } from "@playwright/test";
 import { primarySpec, roleDocument } from "../../web/src/api/issue-cache";
-import type { IssueDetails } from "../../web/src/api/types";
+import type { IssueCoverage, IssueDetails } from "../../web/src/api/types";
 import {
   decodeOutlineResponse,
   type OutlineView,
@@ -45,12 +45,13 @@ function expectRecords(
 }
 
 /** The frozen slots share these queries. Document UUIDs come from the browser's issue answer,
- * not a filename, a slug, an independent fixture request or a second subscription. */
+ * not a filename, a slug, an independent fixture request or a second subscription.
+ * Where coverage is read, returns its validated requirements for the host witness. */
 async function readFrozenHost(
   fixture: ScenarioFixture,
   host: OutlineView,
   read: BrowserRead
-): Promise<void> {
+): Promise<IssueCoverage["requirements"] | undefined> {
   const issuePath = `/api/v1/issues/${encodeURIComponent(fixture.key)}`;
   const body = await read(issuePath);
   expect(body).toMatchObject({ key: fixture.key, artifacts: expect.any(Array) });
@@ -76,7 +77,7 @@ async function readFrozenHost(
   );
   if (spec === undefined) throw new Error("host readiness has no actual primary Spec");
 
-  const coverage = async (): Promise<void> => {
+  const coverage = async (): Promise<IssueCoverage["requirements"]> => {
     const answer = await read(`${issuePath}/coverage`);
     expect(answer).toMatchObject({
       issue: fixture.key,
@@ -89,11 +90,12 @@ async function readFrozenHost(
           expect.objectContaining({
             block_id: statement.block,
             ref: statement.reference,
-            text: statement.words,
+            text: expect.any(String),
           }),
         ]),
       });
     }
+    return (answer as IssueCoverage).requirements;
   };
   const results = async (): Promise<void> => {
     if (verification === undefined) {
@@ -160,8 +162,9 @@ async function readFrozenHost(
     }
   };
 
+  let requirements: IssueCoverage["requirements"] | undefined;
   if (host === "spec" || host === "verification" || host === "conversation") {
-    await coverage();
+    requirements = await coverage();
     await results();
   }
   if (host === "spec" || host === "decisions" || host === "conversation") {
@@ -189,12 +192,14 @@ async function readFrozenHost(
   }
   if ((host === "plan" || host === "conversation") && plan !== undefined) documents.add(plan.id);
   for (const id of documents) await blocks(id);
+  return requirements;
 }
 
 async function witnessHost(
   page: Page,
   fixture: ScenarioFixture,
-  host: OutlineView
+  host: OutlineView,
+  requirements: IssueCoverage["requirements"] | undefined
 ): Promise<object> {
   if (host === "plan") {
     // Canonical Plan returns this paragraph before its data-plan-body wrapper.
@@ -220,6 +225,16 @@ async function witnessHost(
   if (node === undefined || !node.id || !node.words) {
     throw new Error(`${host} readiness has no fixture identity and stored words`);
   }
+  const frozenRequirement = legacyBaseRenderer && (host === "spec" || host === "verification");
+  const { block, reference } = node;
+  const expectedWords = frozenRequirement
+    ? requirements?.find(
+        (requirement) => requirement.block_id === block && requirement.ref === reference
+      )?.text
+    : node.words;
+  if (!expectedWords) {
+    throw new Error(`${host} readiness has no browser coverage words for its fixture requirement`);
+  }
   const body = host === "conversation" ? "[data-issue-body]" : `[data-${host}-body]`;
   const target = nodeRow(page, node).and(root(page).locator(`${body} [data-node-row]`));
   await expect(target, `${host} draws its own fixture identity once`).toHaveCount(1);
@@ -229,9 +244,16 @@ async function witnessHost(
     await expect(target).toContainText(node.words);
   } else {
     await expect(words(target)).toBeVisible();
-    await expect(words(target)).toContainText(node.words);
+    if (frozenRequirement) await expect(words(target)).toHaveText(expectedWords);
+    else await expect(words(target)).toContainText(expectedWords);
   }
-  return { kind: "node", id: node.id, rendererId: rendererNodeId(node), words: node.words, body };
+  return {
+    kind: "node",
+    id: node.id,
+    rendererId: rendererNodeId(node),
+    words: expectedWords,
+    body,
+  };
 }
 
 /** LI-08 and RO-01 alone use this success gate before a host's absence assertion.
@@ -358,8 +380,9 @@ export async function checkHostNegative(
     // The old document's hash/pushState events during the Plan probe cannot arm this navigation.
     navigationTarget = viewPath(fixture.key, host);
     await openView(page, fixture, host);
+    let requirements: IssueCoverage["requirements"] | undefined;
     if (legacyBaseRenderer) {
-      await readFrozenHost(fixture, host, read);
+      requirements = await readFrozenHost(fixture, host, read);
     } else {
       const path = `/api/v2/issues/${encodeURIComponent(fixture.key)}/tree`;
       const body = await read(path, `view=${host}&frame=1`);
@@ -375,7 +398,7 @@ export async function checkHostNegative(
         `${host} browser response has the requested identity, scope and schema`
       ).toBe("loaded");
     }
-    const witness = await witnessHost(page, fixture, host);
+    const witness = await witnessHost(page, fixture, host, requirements);
     await source.record(`${name}-readiness`, {
       host,
       state: "ready",

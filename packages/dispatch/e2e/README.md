@@ -643,12 +643,19 @@ The remaining required reads are:
 
 | Host | Frozen-base browser reads | Positive fixture witness |
 | --- | --- | --- |
-| Spec | Coverage, results, decisions, `asks?state=all`, Spec blocks and Verification blocks | Unique mapped requirement row and its stored words inside `[data-spec-body]` |
-| Verification | Coverage, results and Verification blocks | Unique mapped requirement row and its stored words inside `[data-verification-body]`; the shared check need not be globally unique |
+| Spec | Coverage, results, decisions, `asks?state=all`, Spec blocks and Verification blocks | Unique mapped requirement row and its actual browser coverage text inside `[data-spec-body]` |
+| Verification | Coverage, results and Verification blocks | Unique mapped requirement row and its actual browser coverage text inside `[data-verification-body]`; the shared check need not be globally unique |
 | Conversation | Coverage, results, decisions, `asks?state=all`, unfiltered comments, unpaged messages and every actually selected Spec/Verification/Plan document's blocks | Open fixture ask UUID and question inside `[data-issue-body]` |
 | Decisions | Decisions and `asks?state=all` | Open fixture ask UUID and question inside `[data-decisions-body]` |
 | Plan | Spec blocks and any actual Plan document's blocks | Exact visible `This issue has no plan tasks yet.` line in the issue column; the base empty Plan tree must also have `aria-busy="false"` |
 | Graph | No base surface, as in the OR-17 comparison above | Current frontend only: unique canonical requirement row and its stored words inside `[data-graph-body]` |
+
+On Spec and Verification, the witness uses the browser coverage answer's requirement text.
+`spec_artifact_id` must equal the Spec UUID resolved from that browser's issue answer.
+The selected requirement's `block_id` and `ref` must match the witnessed fixture statement.
+The row's `[data-node-words]` must equal the returned `text`, with Playwright's `toHaveText` whitespace normalization.
+The helper does not use the multiline seed prose or add a text fallback.
+Missing or empty text, or a mismatched issue, Spec UUID or requirement entry, fails readiness.
 
 The open ask is chosen because Conversation keeps it on the tree's frontier and Decisions puts it outside the initially folded agent section.
 Those source-backed reasons explain the witness choice; the assertions require its unique visible row, ask type and stored question inside the selected host, not separate frontier or section predicates.
