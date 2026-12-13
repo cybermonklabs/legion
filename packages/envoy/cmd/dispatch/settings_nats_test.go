@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -163,12 +164,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 })
 
+// connectSettingsBus connects a client to the test bus at url, closed when t ends. The client
+// writes its lines to stderr through a logger of its own rather than following the default logger:
+// Close returns before the bus writes the close's lines (the disconnect, the close and the
+// recovery's cancellation) on goroutines of its own, so a client that followed the default would
+// write them into the logger a later case swaps in (logtest.SetDefault), inside the lines that case
+// reads as its own.
 func connectSettingsBus(t *testing.T, url string) *bus.Client {
 	t.Helper()
 	urls := []string{url}
 	env := bootEnvironment(nil)
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: env.lookup})
-	client, err := bus.Connect(urls, bus.WithEnvironment(env.lookup))
+	client, err := bus.Connect(urls, bus.WithEnvironment(env.lookup), bus.WithLogger(slog.New(slog.NewTextHandler(os.Stderr, nil))))
 	if err != nil {
 		t.Fatalf("connect to the provisioned test bus: %v", err)
 	}
