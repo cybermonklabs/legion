@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    The merge queue reference of `legion-pr-state` keeps a retained entry in the queue. A merger that finds its entry `UNMERGEABLE` with no merge group and a clean tree leaves it queued at its head, reports it to the architect and ends its turn, before and after the entries ahead leave; it no longer takes the entry out and enters the same head again. Withdrawal for a finding, repair at a new head, a further enqueue after a `merge_conflict` removal and the recovery after GitHub itself removed an entry for failed checks stay as they were.
+time: 2026-12-13T07:16:00Z
+custom:
+    Issue: queue-preserved

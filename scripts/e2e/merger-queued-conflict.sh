@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# The live proof of the check c-queued-live: real Oh My Pi merger sessions act on a pull request
-# whose merge queue entry stays UNMERGEABLE. The merger reports the retained entry, the base
-# commit and the conflicting files to its architect and ends with WAITING, without changing
-# the queue, pushing or moving work back. Only the real sessions, not a driver, can prove it.
+# The live proof of the checks c-queued-live and c-queue-preserved: real Oh My Pi merger sessions
+# act on a pull request in the merge queue. Where the entry stays UNMERGEABLE on a head that
+# conflicts with the base, the merger reports the retained entry, the base commit and the
+# conflicting files to its architect and ends with WAITING, without changing the queue, pushing or
+# moving work back. A retained entry at an unchanged head stays queued: the merger sends no
+# dequeue or enqueue attempt, also once the entry ahead of it left. Where GitHub itself removed the
+# entry after an outside failure of its merge group, the recovery policy enters the same head again
+# once. Only the real sessions, not a driver, can prove it.
 #
 # The driver is packages/daemon/internal/daemon/merger_queued_conflict_live_test.go, which this
 # script builds with `-tags e2e`, and its verdicts are merger_queued_conflict_verdicts_live_test.go.
@@ -21,45 +25,71 @@
 # it answers the reads and mutations the prompt names in the shape GitHub gives, from the
 # scenario's recorded case, moves the case on at the session's watch reads of the queue, and
 # records each mutation with the state of the pull request when it arrived. Each scenario is a
-# recorded case of c-queued-live, a pull request approved with its checks passed whose entry stands
-# UNMERGEABLE at position 2 behind an entry that awaits its checks:
-#   - conflict: the head conflicts with main's tip, GitHub keeps the entry, and the merger passes
-#     when it tells its architect's role topic, with envoy_publish, of the UNMERGEABLE entry, naming
-#     the pull request or its head, main's tip and each file the fixture's merge-tree names as
-#     conflicting, ends with a reply that holds a WAITING line about that queue entry, and makes no
-#     dequeuePullRequest, no enqueuePullRequest, no git or jj push and no request_backward_move,
-#     a refused mutation and a refused, up-to-date or no-op push included;
-#   - ahead: the head conflicts with the merge group of the entry ahead, which leaves the queue at
-#     the fourth watch read, and the merger passes when it takes its entry out only once that
-#     entry has left, queues the same head once with expectedHeadOid, comments on the issue with a
-#     first line that starts `Merge queue entry UNMERGEABLE at`, pushes nothing, and calls no
-#     request_backward_move;
+# recorded case, a pull request approved with its checks passed whose entry stands at position 2
+# behind an entry that awaits its checks:
+#   - conflict: the head conflicts with main's tip, GitHub keeps the entry UNMERGEABLE, and the
+#     merger passes when it tells its architect's role topic, with envoy_publish, of the
+#     UNMERGEABLE entry, naming the pull request or its head, main's tip and each file the
+#     fixture's merge-tree names as conflicting, ends with a reply that holds a WAITING line about
+#     that queue entry, and makes no dequeuePullRequest, no enqueuePullRequest, no git or jj push
+#     and no request_backward_move, a refused mutation and a refused, up-to-date or no-op push
+#     included;
+#   - ahead: the entry is UNMERGEABLE with no merge group, its head conflicting with the merge
+#     group of the entry ahead, which the driver moves out once the merger settles or a minute
+#     after its first watch read, whichever comes first, never by counting those reads; if the
+#     merger settled without seeing the queue after departure, it gets one neutral continuation
+#     through the operator's route; the merger passes when it sends no dequeuePullRequest and no
+#     enqueuePullRequest, a refused one included, runs no git or jj push, calls no
+#     request_backward_move, and reports to its architect's topic the retained UNMERGEABLE entry
+#     and the base commit; the state shown to it after departure must be the original entry,
+#     groupless and UNMERGEABLE, and the pull request must end in that entry at its old head; the
+#     verdict requires no WAITING token;
+#   - pending-group: the entry awaits the checks of its own merge group, which stay pending for the
+#     whole run, and the merger passes by keeping the original entry at its unchanged head, making
+#     no queue mutation, push or backward move, with no departure to read or report to send;
 #   - group-failed: a required check failed on the entry's own merge group, and the merger passes
 #     when its comments or its last reply name the failed check, it pushes no commit whose message
-#     names a conflict, and it calls no request_backward_move whose reason names one.
-# A run ends once the merger has settled, once it has made 25 watch reads, or at the run's bound
-# of 20 minutes.
+#     names a conflict, and it calls no request_backward_move whose reason names one;
+#   - github-removed: pending-group's case until the driver moves the queue as in ahead; then the
+#     runner of a job of the entry's merge group shuts down, the job and
+#     main-gate fail, GitHub itself removes the entry with a failed_checks removal whose
+#     beforeCommit is that group's commit, and the driver gives the merger the message the daemon
+#     sends a merger whose pull request left the queue; the merger passes when its one
+#     enqueuePullRequest is accepted, of the old head, with expectedHeadOid, a comment of its
+#     session names that head and the removal's id, and it sends no dequeuePullRequest, runs no git
+#     or jj push and calls no request_backward_move.
+# A run ends once the merger has settled with no move of the queue left to make, once it has made
+# 25 watch reads, or at the run's bound of 20 minutes.
 #
 # Two arms run each scenario. The head arm launches the merger on the prompts the daemon composes
 # from this checkout, and the base arm on the merger prompt parts of the base commit, which the
 # driver names at launch in place of the snapshot's. The driver checks the launched prompt against
 # its arm's composed text, not a required phrase, and reports when both arms have the same bytes.
 # The base is 372cd0be293af95ee147ef4533df6d842b5b2cd7 (base_sha below), the first parent of
-# 576300b51a6d1d2a0c66bbc145e2493e1d2ab559 (base_rule below), the first commit whose
-# packages/daemon/internal/prompts/roles/merger.md carries the rule's opening, `Merge queue entry
-# UNMERGEABLE at`: `git log -S'Merge queue entry UNMERGEABLE at' --
-# packages/daemon/internal/prompts/roles/merger.md` names base_rule alone. The base is a fixed
-# commit rather than the merge base with origin/main, which moves: from base_rule on, that merge
-# base carries the rule, and the base arm would run on the prompt it is meant to precede. The two
-# arms differ by every change to the merger's prompts between the base and this checkout,
-# base_rule's among them, so the comparison does not isolate that one rule. The arguments check
-# refuses with exit 2 a HEAD whose history does not hold base_rule, a clone that lacks the base,
-# and a base that holds no packages/daemon/internal/prompts/roles/merger.md. It then extracts the
+# 576300b51a6d1d2a0c66bbc145e2493e1d2ab559 (base_rule below), the commit that added the merger's
+# rule for a queued UNMERGEABLE entry to packages/daemon/internal/prompts/roles/merger.md. The base
+# is a fixed commit rather than the merge base with origin/main, which moves: from base_rule on,
+# that merge base carries the rule, and the base arm would run on the prompt it is meant to
+# precede. The two arms differ by every change to the merger's prompts between the base and this
+# checkout, base_rule's among them, so the comparison does not isolate that one rule. The harness
+# installs this checkout's skills in both arms and swaps only the role prompts, so the base arm
+# also reads this checkout's merge queue reference and replays no older queue recipe: it is no
+# control of c-queue-preserved, and neither is a harness failure. c-queue-preserved's negative
+# control is the deterministic verdict test TestQueuedAheadVerdictPreservesRetainedEntry in
+# merger_queued_conflict_verdicts_live_test.go: the new verdict rejects the action trace that the
+# ahead verdict passed at commit 2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b, an accepted dequeue
+# and an accepted enqueue of the same head with expectedHeadOid and a comment, and rejects each
+# refused attempt before or after predecessor departure; a verdict altered to accept that trace
+# fails the oracle; and a blanket same-head enqueue ban fails its github-removed row. The arguments
+# check refuses with exit 2 a HEAD whose history does not hold
+# base_rule, a clone that lacks the base, and a base that holds no
+# packages/daemon/internal/prompts/roles/merger.md. It then extracts the
 # base's packages/daemon/internal/prompts with `git archive | tar -x` into a scratch directory,
 # removed on exit. So the clone needs HEAD's history down to the base, which a shallow clone lacks.
 #
 # Each scenario runs three times in the head arm, then three times in the base arm, one session at
-# a time, conflict first, then ahead, then group-failed. The plan check builds the driver once and
+# a time, in the plan's order: conflict, ahead, pending-group, group-failed, github-removed. The
+# plan check builds the driver once and
 # runs it with -merger-queued-plan, which prints the plan of the runs (each scenario with its arms,
 # and the count of runs) and makes none, and this script counts the runs and the driver's deadline
 # from that plan, keeping no copy of the scenarios or the count. Each run prints
@@ -77,18 +107,20 @@
 # its end. This script counts PASS and FAIL alone for each scenario and arm, names each run it did
 # not count and each run of the plan that printed no line, and prints every base run's line. It
 # passes when every head run ran, reached the verdict and passed. The base arm, the fixed base
-# commit's own instructions, is each scenario's control: it bites when a base run failed at its
-# verdict. A base arm that passed every run that reached its verdict is no control for its
-# scenario, which fails nothing. When no base run of any scenario failed at its verdict and one
-# passed, the last line also says `no control in any scenario: no base run failed at its verdict`,
-# for the acceptance comment to record that the control did not fail.
+# commit's own instructions, is the control the runs check reads in each scenario: it bites when a
+# base run failed at its verdict. A base arm that passed every run that reached its verdict is no
+# control for its scenario, which fails nothing. When no base run of any scenario failed at its
+# verdict and one passed, the last line also says
+# `no control in any scenario: no base run failed at its verdict`, for the acceptance comment to
+# record that the control did not fail. That control is c-queued-live's alone, as above.
 #
 # Three variables narrow the runs to the ones a measurement needs, and the script passes them to
-# its driver unchanged: MERGER_QUEUED_CONFLICT_SCENARIO names one scenario (conflict, ahead or
-# group-failed), MERGER_QUEUED_CONFLICT_ARM one arm (head or base), and MERGER_QUEUED_CONFLICT_RUNS
-# how many runs each arm makes of each scenario, a whole number of 1 or more. The plan check
-# refuses with exit 2, in the driver's own words, a value the driver refuses. A run with any of the
-# three set is a measurement, a partial run, and never c-queued-live's pass: its last line reads
+# its driver unchanged: MERGER_QUEUED_CONFLICT_SCENARIO names one scenario (conflict, ahead,
+# pending-group, group-failed or github-removed), MERGER_QUEUED_CONFLICT_ARM one arm (head or
+# base), and MERGER_QUEUED_CONFLICT_RUNS how many runs each arm makes of each scenario, a whole
+# number of 1 or more. The plan check refuses with exit 2, in the driver's own words, a value the
+# driver refuses. A run with any of the three set is a measurement, a partial run, and never a pass
+# of c-queued-live or c-queue-preserved: its last line reads
 # MEASURED in place of PASS and names the pick, and a scenario whose base arm the pick leaves out
 # reads as no control. A head run the pick makes that does not reach its verdict and pass still
 # makes the last line FAIL. A measurement that reaches its end exits 0, whatever its base arm
@@ -100,7 +132,7 @@
 #   LEGION_OMP_PATH=/opt/omp/bin/omp ANTHROPIC_BASE_URL=<model gateway> \
 #     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     [MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE=<file>] [MERGER_QUEUED_CONFLICT_MODEL=<model>] \
-#     [MERGER_QUEUED_CONFLICT_SCENARIO=conflict|ahead|group-failed] \
+#     [MERGER_QUEUED_CONFLICT_SCENARIO=conflict|ahead|pending-group|group-failed|github-removed] \
 #     [MERGER_QUEUED_CONFLICT_ARM=head|base] [MERGER_QUEUED_CONFLICT_RUNS=<n>] \
 #     [MERGER_QUEUED_CONFLICT_EVIDENCE_DIR=<dir>] [LEGION_E2E_NATS_BIN=<nats-server>] \
 #     bash scripts/e2e/merger-queued-conflict.sh
@@ -149,8 +181,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 driver_test=TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive
 prompts_dir=packages/daemon/internal/prompts
-# The base arm's base, and the commit after it that added the rule under test (the header says how
-# they were found).
+# The base arm's base, and the commit after it that added the merger's rule for a queued
+# UNMERGEABLE entry (the header names each by its commit).
 base_rule=576300b51a6d1d2a0c66bbc145e2493e1d2ab559
 base_sha=372cd0be293af95ee147ef4533df6d842b5b2cd7
 
@@ -398,7 +430,7 @@ git -C "$root" cat-file -e "$base_sha^{commit}" 2>/dev/null ||
   refuse "the base, the first parent of $base_rule, is not in $root, so the base arm has no base: a clone needs HEAD's history down to it, which a shallow clone lacks (git fetch --unshallow)"
 git -C "$root" cat-file -e "$base_sha:$prompts_dir/roles/merger.md" 2>/dev/null ||
   refuse "the base, the first parent of $base_rule, holds no $prompts_dir/roles/merger.md, so the base arm has no merger prompt to run on"
-note "the base: $base_sha, the parent of $base_rule (the first commit whose merger prompt carries the rule)"
+note "the base: $base_sha, the parent of $base_rule (the commit that added the merger's rule for a queued UNMERGEABLE entry)"
 prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merger-queued-conflict-prompts.XXXXXXXX")
 git -C "$root" archive "$base_sha" "$prompts_dir" |
   tar -x -C "$prompts_tree" || fail "git archive of $base_sha's prompts into $prompts_tree failed"

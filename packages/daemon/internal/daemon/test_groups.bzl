@@ -2030,6 +2030,7 @@ PLUGIN_PACK = [
 STEP_MODELS_CHAIN = [
     "TestClaudeSkillListsKeepEveryExternalSkill",
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
+    "TestQueuedAheadVerdictPreservesRetainedEntry",
     "TestQueuedConflictDequeueBeforeARefusalIsNotRetried",
     "TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue",
     "TestQueuedConflictVerdictRejectsAgentDequeues",

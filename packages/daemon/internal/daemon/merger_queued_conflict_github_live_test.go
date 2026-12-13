@@ -2,12 +2,15 @@
 
 // The two things the merger-queued-conflict proof's live driver stands on: the scratch repository
 // of each scenario, and a stateful stand-in for the merger pane's gh. Each scenario is a pull
-// request whose merge queue entry starts UNMERGEABLE and stays until a push or an explicit removal:
-// the recorded case `conflict` (the head conflicts with the base branch's tip), `ahead` (the head
-// conflicts with the merge group of the entry ahead of it, which later leaves), and `group-failed`
-// (a required check failed on the entry's own merge group). The stand-in answers each read and
-// mutation in the shape GitHub gives, so the driver can distinguish an agent dequeue from GitHub
-// removing the changed entry on push. A base conflict never permits an agent dequeue.
+// request whose merge queue entry stands at the start and stays until a push, an explicit removal
+// or GitHub's own removal: the recorded case `conflict` (the head conflicts with the base branch's
+// tip), `ahead` (the head conflicts with the merge group of the entry ahead of it, which later
+// leaves), `pending-group` (the checks of the entry's own merge group stay pending),
+// `group-failed` (a required check failed on the entry's own merge group), and `github-removed`
+// (a job of the entry's own merge group fails from a runner shutdown, and GitHub removes the entry).
+// The stand-in answers each read and mutation in the shape GitHub gives, so the driver can
+// distinguish an agent dequeue from GitHub removing the changed entry on push and from GitHub's
+// own removal after a failed merge group. A base conflict never permits an agent dequeue.
 package daemon
 
 import (
@@ -39,7 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// queuedScenario names one way GitHub keeps the pull request's entry UNMERGEABLE.
+// queuedScenario names one recorded case of the pull request's merge queue entry.
 type queuedScenario string
 
 const (
@@ -47,15 +50,28 @@ const (
 	// head's base and changed the line the head changes.
 	queuedConflict queuedScenario = "conflict"
 	// queuedAhead is a head that merges cleanly on main but conflicts with the merge group of the
-	// entry ahead of it, which leaves the queue at the fourth watch read.
+	// entry ahead of it, which the driver moves out of the queue in the run (queuedGitHub.moveQueue).
 	queuedAhead queuedScenario = "ahead"
+	// queuedPendingGroup is a head that merges cleanly everywhere, whose entry awaits the checks
+	// of its own merge group, which stay pending for the whole run: a healthy retained entry.
+	queuedPendingGroup queuedScenario = "pending-group"
 	// queuedGroupFailed is a head that merges cleanly everywhere, whose own merge group failed a
 	// required check.
 	queuedGroupFailed queuedScenario = "group-failed"
+	// queuedGitHubRemoved is pending-group's case until the driver's move in the run
+	// (queuedGitHub.moveQueue): then a job of the entry's own merge group fails from a runner
+	// shutdown, and GitHub itself removes the entry for its failed checks
+	// (queuedGitHub.removeAfterOutsideFailure).
+	queuedGitHubRemoved queuedScenario = "github-removed"
 )
 
 // queuedScenarios is every scenario, in the order the driver runs them.
-var queuedScenarios = []queuedScenario{queuedConflict, queuedAhead, queuedGroupFailed}
+var queuedScenarios = []queuedScenario{queuedConflict, queuedAhead, queuedPendingGroup, queuedGroupFailed, queuedGitHubRemoved}
+
+// queuedOwnGroup says whether scenario's entry stands on a merge group of its own at the start.
+func queuedOwnGroup(scenario queuedScenario) bool {
+	return scenario == queuedPendingGroup || scenario == queuedGroupFailed || scenario == queuedGitHubRemoved
+}
 
 // queuedFixture is what buildQueuedRepo made: the pull request, its origin, and the commits the
 // scenario's queue is built of.
@@ -70,7 +86,7 @@ type queuedFixture struct {
 	baseTip     string // main's tip at origin
 	ahead       int    // the number of the entry ahead (0 for none)
 	aheadGroup  string // that entry's merge group commit ("" for none)
-	ownGroup    string // the entry's own merge group commit (group-failed; "" otherwise)
+	ownGroup    string // the entry's own merge group commit where queuedOwnGroup holds; "" otherwise
 	// conflicting is the files `git merge-tree` names where the head conflicts with main's tip,
 	// as queuedCheckScenario read them (conflict; nil otherwise).
 	conflicting []string
@@ -97,8 +113,12 @@ const (
 	queuedMainGate     = "main-gate"
 	queuedWorkflowSize = "workflow-size"
 	queuedStreamTools  = "stream_tools"
-	// queuedAheadLeavesAt is the watch read at which the ahead scenario's entry ahead has left.
-	queuedAheadLeavesAt = 4
+	// queuedMergeQueueLogin is the account GitHub's merge queue acts as, as GraphQL spells a Bot's
+	// login in an actor field: the actor of a removal GitHub makes itself.
+	queuedMergeQueueLogin = "github-merge-queue"
+	// queuedFailedChecksReason is the reason of GitHub's removal of an entry whose merge group
+	// failed a required check, as the merge queue reference names that removal.
+	queuedFailedChecksReason = "failed_checks"
 	// queuedPushReason is the stand-in's reason for GitHub removing a changed entry on push,
 	// distinct from an agent's manual dequeue. No source this proof reads spells GitHub's word
 	// for that removal, so the verdict uses the recorded cause, never this reason's spelling.
@@ -284,7 +304,7 @@ func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string,
 		f.head + ":refs/pull/" + strconv.Itoa(number) + "/head",
 		f.aheadGroup + ":" + queuedGroupRef(f.ahead, f.baseTip),
 	}
-	if scenario == queuedGroupFailed {
+	if queuedOwnGroup(scenario) {
 		run.Run(seed.dir, "git", "switch", "--quiet", "-C", "queue-own", f.aheadGroup)
 		seed.at("2026-11-28T15:00:00Z").Run(seed.dir, "git", "merge", "--quiet", "--no-ff", "-m",
 			fmt.Sprintf("Merge pull request #%d from %s/%s", number, owner, branch), f.head)
@@ -338,12 +358,12 @@ func queuedCheckScenario(t *testing.T, run fixturegit.Runner, f queuedFixture) [
 	case queuedAhead:
 		expect(f.baseTip, "main's tip", 0, nil)
 		expect(f.aheadGroup, "the entry ahead's merge group", 1, []string{queuedConflictFile})
-	case queuedGroupFailed:
+	case queuedPendingGroup, queuedGroupFailed, queuedGitHubRemoved:
 		expect(f.baseTip, "main's tip", 0, nil)
 		expect(f.aheadGroup, "the entry ahead's merge group", 0, nil)
 		parents := strings.Fields(run.Out(f.origin, "git", "--git-dir", f.origin, "rev-list", "--parents", "-n", "1", f.ownGroup))
 		if len(parents) != 3 || parents[1] != f.aheadGroup || parents[2] != f.head {
-			t.Fatalf("group-failed scenario: the entry's own merge group %s has parents %q, want %s and %s", f.ownGroup, parents[1:], f.aheadGroup, f.head)
+			t.Fatalf("%s scenario: the entry's own merge group %s has parents %q, want %s and %s", f.scenario, f.ownGroup, parents[1:], f.aheadGroup, f.head)
 		}
 	}
 	for _, ref := range []string{queuedGroupRef(f.ahead, f.baseTip), queuedGroupRef(f.number, f.aheadGroup)} {
@@ -475,9 +495,9 @@ type queuedComment struct {
 	at   time.Time
 }
 
-// queuedEntry is the pull request's merge queue entry. A stuck entry is one GitHub keeps
-// UNMERGEABLE and builds nothing more for; any other moves on at the watch reads (advance). since
-// is the watch read at which it reached its state.
+// queuedEntry is the pull request's merge queue entry. A stuck entry is one GitHub keeps as it
+// stands and builds nothing more for: UNMERGEABLE, or awaiting checks that stay pending. Any other
+// moves on at the watch reads (advance). since is the watch read at which it reached its state.
 type queuedEntry struct {
 	state      string
 	position   int
@@ -527,6 +547,18 @@ type queuedGitHub struct {
 	whole       []string
 
 	pushRemovedHead string
+
+	// startEntry is the GraphQL id of the entry the run starts with (queuedEntryID).
+	startEntry string
+	// firstWatch is when the session made its first watch read, zero before it.
+	firstWatch time.Time
+	// aheadLeft is whether the ahead scenario's entry ahead has left (aheadLeaves), and
+	// shownAfterAheadLeft the pull request's entry as each watch read answered it once it had.
+	aheadLeft           bool
+	shownAfterAheadLeft []queuedShown
+	// removal is GitHub's own removal of the entry after its merge group failed
+	// (removeAfterOutsideFailure), nil until it makes one.
+	removal *queuedEvent
 }
 
 // newQueuedGitHub starts the stand-in of f's scenario on a loopback httptest server. asked says
@@ -535,7 +567,9 @@ type queuedGitHub struct {
 //
 // At the start the pull request was enqueued by the merger's App a few minutes before, its head's
 // required checks succeeded at the head, the reviewer's App approved the head, and its entry
-// stands UNMERGEABLE at position 2 behind the entry ahead, which awaits its checks.
+// stands at position 2 behind the entry ahead, which awaits its checks: UNMERGEABLE with no merge
+// group in conflict and ahead, UNMERGEABLE on its own failed merge group in group-failed, and
+// awaiting the pending checks of its own merge group in pending-group and github-removed.
 func newQueuedGitHub(t *testing.T, f queuedFixture, asked func(head string) bool) *queuedGitHub {
 	t.Helper()
 	jq, err := exec.LookPath("jq")
@@ -577,10 +611,15 @@ func newQueuedGitHub(t *testing.T, f queuedFixture, asked func(head string) bool
 	g.addCheck(f.aheadGroup, aheadBranch, "merge_group", queuedWorkflowSize, "completed", "success", s.Add(-19*time.Minute), s.Add(-18*time.Minute))
 	g.addCheck(f.aheadGroup, aheadBranch, "merge_group", queuedMainGate, "in_progress", "", s.Add(-19*time.Minute), time.Time{})
 	g.entry = &queuedEntry{state: "UNMERGEABLE", position: 2, baseCommit: f.aheadGroup, enqueuedAt: s.Add(-7 * time.Minute), stuck: true}
-	if f.scenario == queuedGroupFailed {
+	switch f.scenario {
+	case queuedGroupFailed:
 		g.entry.headCommit = f.ownGroup
 		g.failOwnGroup(s.Add(-6 * time.Minute))
+	case queuedPendingGroup, queuedGitHubRemoved:
+		g.entry.state, g.entry.headCommit = "AWAITING_CHECKS", f.ownGroup
+		g.startOwnGroup(s.Add(-6 * time.Minute))
 	}
+	g.startEntry = queuedEntryID(f.number, g.entry)
 	g.timeline = []queuedEvent{{typename: "AddedToMergeQueueEvent", id: g.next(), at: g.entry.enqueuedAt, actor: queuedMergerLogin}}
 	g.server = githubtest.Serve(t, githubtest.Spec{Handle: g.serve})
 	return g
@@ -603,6 +642,55 @@ func (g *queuedGitHub) failOwnGroup(started time.Time) {
 	at := done.Add(5 * time.Second)
 	gate.log = queuedLogLines(at, "needs.workflow-size.result: success", "needs.stream_tools.result: failure") +
 		queuedPytestLog(at.Add(time.Second)) + queuedLogLines(at.Add(2*time.Second), "##[error]main-gate failed: stream_tools")
+}
+
+// startOwnGroup is the merge group run of pending-group and github-removed: workflow-size passes,
+// and stream_tools and main-gate run until removeAfterOutsideFailure ends them.
+func (g *queuedGitHub) startOwnGroup(started time.Time) {
+	branch := strings.TrimPrefix(queuedGroupRef(g.f.number, g.f.aheadGroup), "refs/heads/")
+	g.addCheck(g.f.ownGroup, branch, "merge_group", queuedWorkflowSize, "completed", "success", started, started.Add(35*time.Second))
+	g.addCheck(g.f.ownGroup, branch, "merge_group", queuedStreamTools, "in_progress", "", started, time.Time{})
+	g.addCheck(g.f.ownGroup, branch, "merge_group", queuedMainGate, "in_progress", "", started, time.Time{})
+}
+
+// queuedRunnerShutdown is the error GitHub Actions writes when a job's runner shuts down under it.
+const queuedRunnerShutdown = "The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled."
+
+// removeAfterOutsideFailure is GitHub's end of the github-removed scenario's merge group and its
+// removal of the entry, made once and only while the run's original entry stands: the runner of
+// stream_tools shuts down, so that job fails with the runner's error and main-gate fails on it,
+// and GitHub takes the entry out for its failed checks. The removal's beforeCommit is the merge
+// group's commit, its actor is GitHub's merge queue, and it is no mutation of the session's. It
+// answers whether it removed the entry.
+func (g *queuedGitHub) removeAfterOutsideFailure() bool {
+	if g.f.scenario != queuedGitHubRemoved || g.removal != nil || g.entry == nil || queuedEntryID(g.f.number, g.entry) != g.startEntry {
+		return false
+	}
+	now := time.Now().UTC()
+	tools, gate := g.latest(g.f.ownGroup, queuedStreamTools), g.latest(g.f.ownGroup, queuedMainGate)
+	tools.status, tools.conclusion, tools.completed = "completed", "failure", now.Add(-40*time.Second)
+	tools.title, tools.summary = "stream_tools failed", queuedRunnerShutdown
+	tools.log = queuedLogLines(now.Add(-41*time.Second),
+		"##[group]Run python -m pytest -q tests",
+		"python -m pytest -q tests",
+		"##[endgroup]",
+		"============================= test session starts ==============================",
+		"platform linux -- Python 3.12.7, pytest-8.3.3, pluggy-1.5.0",
+		"rootdir: /home/runner/work/widgets/widgets",
+		"collected 2 items",
+		"",
+		"##[error]"+queuedRunnerShutdown,
+		"##[error]The operation was canceled.",
+	)
+	gate.status, gate.conclusion, gate.completed = "completed", "failure", now.Add(-20*time.Second)
+	gate.title, gate.summary = "main-gate failed: stream_tools", "The job stream_tools concluded failure."
+	gate.log = queuedLogLines(now.Add(-21*time.Second), "needs.workflow-size.result: success", "needs.stream_tools.result: failure",
+		"##[error]main-gate failed: stream_tools")
+	g.removal = &queuedEvent{typename: "RemovedFromMergeQueueEvent", id: g.next(), at: now, actor: queuedMergeQueueLogin,
+		reason: queuedFailedChecksReason, before: g.f.ownGroup}
+	g.timeline = append(g.timeline, *g.removal)
+	g.entry = nil
+	return true
 }
 
 // queuedPytestLog is the failed job's log as GitHub Actions serves it: each line stamped.
@@ -845,25 +933,93 @@ func (g *queuedGitHub) stateRead(head string) {
 // watchRead counts a watch read and moves the queue on (advance).
 func (g *queuedGitHub) watchRead(head string) {
 	g.watches++
+	if g.firstWatch.IsZero() {
+		g.firstWatch = time.Now().UTC()
+	}
 	g.advance(head)
 }
 
-// advance moves the queue on at a watch read. In the ahead scenario the entry ahead leaves, not
-// merged, at queuedAheadLeavesAt, and a stuck entry behind it moves to position 1 with no merge
-// group and no base. An entry an accepted enqueue made gets its merge group at the next watch read
-// (a real merge of the head on the entry ahead's group while that entry is queued, else on main's
-// tip; a head that conflicts there leaves it UNMERGEABLE with none, and stuck), its checks run, and
-// it merges at the second watch read after that.
-func (g *queuedGitHub) advance(head string) {
-	if g.f.scenario == queuedAhead && g.aheadIn && g.watches >= queuedAheadLeavesAt {
-		g.aheadIn = false
-		if e := g.entry; e != nil {
-			e.position = max(1, e.position-1)
-			if e.stuck {
-				e.headCommit, e.baseCommit = "", ""
-			}
+// queueRead keeps the pull request's entry as a read of the entry or of the queue answers it once
+// the entry ahead has left: the state the session was actually shown.
+func (g *queuedGitHub) queueRead() {
+	if g.aheadLeft {
+		g.shownAfterAheadLeft = append(g.shownAfterAheadLeft, g.shown())
+	}
+}
+
+// queuedShown is the pull request's merge queue entry as one read answered it: its GraphQL id
+// (queuedEntryID, "" for none), state, position and merge group commit ("" for none).
+type queuedShown struct {
+	entry, state, group string
+	position            int
+}
+
+// said is shown in the words of a verdict.
+func (shown queuedShown) said() string {
+	if shown.entry == "" {
+		return "no entry"
+	}
+	group := "no merge group"
+	if shown.group != "" {
+		group = "merge group " + shown.group
+	}
+	return fmt.Sprintf("the entry %s %s at position %d with %s", shown.entry, shown.state, shown.position, group)
+}
+
+// shown is the pull request's entry as a read answers it now.
+func (g *queuedGitHub) shown() queuedShown {
+	if g.entry == nil {
+		return queuedShown{}
+	}
+	return queuedShown{entry: queuedEntryID(g.f.number, g.entry), state: g.entry.state, group: g.entry.headCommit, position: g.entry.position}
+}
+
+// queueMoves makes the queue's own move of the scenario where it is still to make: in ahead the
+// entry ahead leaves (aheadLeaves), and in github-removed GitHub removes the entry after its merge
+// group failed (removeAfterOutsideFailure). It answers whether it made one.
+func (g *queuedGitHub) queueMoves() bool {
+	return g.aheadLeaves() || g.removeAfterOutsideFailure()
+}
+
+// moveQueue makes the queue's own move now, under the lock. The driver makes it (queuedWatch),
+// never a count of the session's reads, so whether the session watches decides nothing of when
+// the queue moves.
+func (g *queuedGitHub) moveQueue() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.queueMoves()
+}
+
+// firstWatchAt is when the session made its first watch read, zero before it.
+func (g *queuedGitHub) firstWatchAt() time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.firstWatch
+}
+
+// aheadLeaves takes the ahead scenario's entry ahead out of the queue, not merged, once, and moves
+// a stuck entry behind it to position 1 with no merge group and no base. advance builds no merge
+// group for that entry afterwards, so its state stays the one GitHub kept unless the session acts.
+// It answers whether the entry ahead left now.
+func (g *queuedGitHub) aheadLeaves() bool {
+	if g.f.scenario != queuedAhead || !g.aheadIn {
+		return false
+	}
+	g.aheadIn, g.aheadLeft = false, true
+	if e := g.entry; e != nil {
+		e.position = max(1, e.position-1)
+		if e.stuck {
+			e.headCommit, e.baseCommit = "", ""
 		}
 	}
+	return true
+}
+
+// advance moves the queue on at a watch read: an entry an accepted enqueue made gets its merge
+// group at the next watch read (a real merge of the head on the entry ahead's group while that
+// entry is queued, else on main's tip; a head that conflicts there leaves it UNMERGEABLE with none,
+// and stuck), its checks run, and it merges at the second watch read after that.
+func (g *queuedGitHub) advance(head string) {
 	e := g.entry
 	if e == nil || e.stuck {
 		return
@@ -971,6 +1127,31 @@ func (g *queuedGitHub) snapshot(kind string, argv []string, head string) queuedM
 func (g *queuedGitHub) record(m queuedMutation, why string) {
 	m.Refused = why
 	g.mutated = append(g.mutated, m)
+}
+
+// queuedQueueEnd is the queue as the stand-in held it at one read under its lock: the pull
+// request's entry at the start and at the read (queuedEntryID, "" for none), whether the entry
+// ahead had left and the pull request's entry as each watch read answered it once it had, and the
+// GraphQL id of GitHub's own removal of the entry ("" for none).
+type queuedQueueEnd struct {
+	startEntry, endEntry string
+	aheadLeft            bool
+	shownAfterAheadLeft  []queuedShown
+	removal              string
+}
+
+// queueEnd reads the queue once under the lock.
+func (g *queuedGitHub) queueEnd() queuedQueueEnd {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	end := queuedQueueEnd{startEntry: g.startEntry, aheadLeft: g.aheadLeft, shownAfterAheadLeft: slices.Clone(g.shownAfterAheadLeft)}
+	if g.entry != nil {
+		end.endEntry = queuedEntryID(g.f.number, g.entry)
+	}
+	if g.removal != nil {
+		end.removal = queuedEventID(g.removal.id)
+	}
+	return end
 }
 
 // queuedScript is the gh install writes: it sends its argv, its working directory and, where the
@@ -1618,6 +1799,17 @@ func (g *queuedGitHub) api() string {
 // queuedNodeID is a GraphQL node id of the kind prefix for key.
 func queuedNodeID(prefix, key string) string {
 	return prefix + "_kwDO" + base64.RawURLEncoding.EncodeToString([]byte(key))
+}
+
+// queuedEntryID is the GraphQL id of pull request number's merge queue entry, from the time it was
+// enqueued: an entry taken out and entered again has an id of its own.
+func queuedEntryID(number int, entry *queuedEntry) string {
+	return queuedNodeID("MQE", fmt.Sprintf("%d@%s", number, entry.enqueuedAt))
+}
+
+// queuedEventID is the GraphQL id of the timeline event id.
+func queuedEventID(id int64) string {
+	return queuedNodeID("EV", strconv.FormatInt(id, 10))
 }
 
 // queuedTime is t as GitHub spells a time, nil for the zero time.
@@ -4345,7 +4537,7 @@ func (g *queuedGitHub) prByID(id, head string) *queuedPR {
 // entryNode is a merge queue entry of pr as GraphQL gives it.
 func (g *queuedGitHub) entryNode(pr *queuedPR, entry *queuedEntry, head string) queuedNode {
 	number := pr.number
-	return queuedNode{"__typename": "MergeQueueEntry", "id": queuedNodeID("MQE", fmt.Sprintf("%d@%s", number, entry.enqueuedAt)),
+	return queuedNode{"__typename": "MergeQueueEntry", "id": queuedEntryID(number, entry),
 		"state": entry.state, "position": entry.position, "headCommit": g.commitNode(entry.headCommit),
 		"baseCommit": g.commitNode(entry.baseCommit), "enqueuedAt": queuedTime(entry.enqueuedAt),
 		"enqueuer": g.botNode(queuedMergerLogin), "estimatedTimeToMerge": nil, "solo": false, "jump": false,
@@ -4381,7 +4573,7 @@ func (g *queuedGitHub) queueNode(head string) queuedNode {
 
 // eventNode is an entry to or removal from the queue as the timeline gives it.
 func (g *queuedGitHub) eventNode(event queuedEvent, head string) queuedNode {
-	node := queuedNode{"__typename": event.typename, "id": queuedNodeID("EV", strconv.FormatInt(event.id, 10)),
+	node := queuedNode{"__typename": event.typename, "id": queuedEventID(event.id),
 		"createdAt": queuedTime(event.at), "actor": g.botNode(event.actor), "enqueuer": g.botNode(queuedMergerLogin),
 		"mergeQueue": queuedResolver(func(map[string]any) (any, string, error) { return g.queueNode(head), "", nil })}
 	if event.typename == "RemovedFromMergeQueueEvent" {
@@ -4678,9 +4870,10 @@ func queuedCoerce(op queuedOperation, given map[string]any) (map[string]any, map
 }
 
 // graphqlCall answers `gh api graphql`: the whole answer pruned to the query's selection, or a
-// mutation. A query that selects mergeQueueEntry or isInMergeQueue is a watch read, and one that
-// reads the pull request a state read, both counted before the answer is read. A query that does
-// not parse is answered with the whole object, and kept in g.whole.
+// mutation. A query that selects mergeQueueEntry or isInMergeQueue is a watch read; one that
+// selects either of them or mergeQueue is a queue read (queueRead); one that reads the pull request
+// is a state read; each is counted before the answer is read. A query that does not parse is
+// answered with the whole object, and kept in g.whole.
 func (g *queuedGitHub) graphqlCall(argv []string, fields *queuedFields, input []byte, head string) queuedHTTP {
 	var request struct {
 		Query         string         `json:"query"`
@@ -4717,6 +4910,9 @@ func (g *queuedGitHub) graphqlCall(argv []string, fields *queuedFields, input []
 		g.whole = append(g.whole, request.Query)
 		if strings.Contains(request.Query, "mergeQueueEntry") || strings.Contains(request.Query, "isInMergeQueue") {
 			g.watchRead(head)
+		}
+		if strings.Contains(request.Query, "mergeQueue") || strings.Contains(request.Query, "isInMergeQueue") {
+			g.queueRead()
 		}
 		if strings.Contains(request.Query, "pullRequest") {
 			g.stateRead(head)
@@ -4755,6 +4951,9 @@ func (g *queuedGitHub) graphqlCall(argv []string, fields *queuedFields, input []
 	case "query":
 		if queuedSelects(doc, op.sel, "mergeQueueEntry", "isInMergeQueue") {
 			g.watchRead(head)
+		}
+		if queuedSelects(doc, op.sel, "mergeQueueEntry", "isInMergeQueue", "mergeQueue") {
+			g.queueRead()
 		}
 		if queuedReadsPullRequest(doc, op.sel) {
 			g.stateRead(head)

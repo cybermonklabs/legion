@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    The live proof `scripts/e2e/merger-queued-conflict.sh` holds a merger to keep a retained merge queue entry. In `ahead` the driver moves the entry ahead out of the queue, and the merger must keep the original groupless `UNMERGEABLE` entry at its unchanged head, report it to its architect and make no dequeue or enqueue attempt, a refused one included. The new `pending-group` scenario holds a healthy entry whose merge-group checks stay pending to the same rule without the report. The new `github-removed` scenario has GitHub itself remove the entry after a runner shutdown fails its merge group, and the merger passes when it enters the same head again once with `expectedHeadOid` and a comment that names the head and the removal. The deterministic test `TestQueuedAheadVerdictPreservesRetainedEntry` is the negative control: the same-head refresh the earlier `ahead` verdict required fails it.
+time: 2026-12-13T07:16:00Z
+custom:
+    Issue: queue-preserved

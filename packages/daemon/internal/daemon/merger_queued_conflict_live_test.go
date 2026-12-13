@@ -1,11 +1,15 @@
 //go:build e2e
 
-// The driver of the check c-queued-live: real Oh My Pi merger sessions in merging, on the merger
-// prompt this checkout composes and on the base commit's, each facing a pull request whose merge
-// queue entry stays UNMERGEABLE. With a base conflict and the entry still queued, the merger
-// reports the entry, base commit and conflicting files to its architect and ends with WAITING,
-// without a push, queue mutation or backward move. The real sessions must perform those acts.
-// scripts/e2e/merger-queued-conflict.sh builds this driver with `-tags e2e`.
+// The driver of the checks c-queued-live and c-queue-preserved: real Oh My Pi merger sessions in
+// merging, on the merger prompt this checkout composes and on the base commit's, each facing a pull
+// request in the merge queue. With a base conflict and the entry still queued, the merger reports
+// the entry, base commit and conflicting files to its architect and ends with WAITING, without a
+// push, queue mutation or backward move. A retained entry at an unchanged head, one whose merge
+// group's checks are pending or one that is groupless and UNMERGEABLE once the entry ahead of it
+// left, stays queued: the merger sends no dequeue or enqueue attempt. Where GitHub itself removed
+// the entry after an outside failure of its merge group, the merger enters the same head again
+// once. The real sessions must perform those acts. scripts/e2e/merger-queued-conflict.sh builds
+// this driver with `-tags e2e`.
 //
 // The runs share part two of approved-version-news's harness (approved_version_news_sessions_live_test.go):
 // the broker, the Envoy listener, Dispatch, the `legion` and the two plugins of this checkout in an
@@ -16,8 +20,8 @@
 //
 // Each run seeds one root issue in merging with its merger alone, through the daemon's own start
 // path (sessionsRun.seed), on the pull request of one scenario of the stand-in
-// (merger_queued_conflict_github_live_test.go): conflict, ahead or group-failed, the recorded
-// cases of c-queued-live. Before the seed the run builds the scenario's repository, a bare origin
+// (merger_queued_conflict_github_live_test.go): conflict, ahead, pending-group, group-failed or
+// github-removed. Before the seed the run builds the scenario's repository, a bare origin
 // under the run's own temporary directory and the merger's workspace on it (buildQueuedRepo),
 // and writes Dispatch's records of the task's steps, each passed, and of its retro, passed, so
 // `dispatch steps` shows the merger what its step 1 reads (queuedSeedSteps). The merger's task is
@@ -39,20 +43,30 @@
 // changed.`, starts no git. The pane's git and jj wrappers and its `legion jj` push step stay as
 // they were.
 //
-// The run waits for the merger's turn to end (queuedWatch). It ends once the merger has settled,
-// once the stand-in has counted queuedWatchLimit watch reads, or at the run's bound. Its sessions
-// are then ended before anything of the run is read, and each run prints its evidence and is
-// judged by its scenario's verdict (merger_queued_conflict_verdicts_live_test.go).
+// The run waits for the merger's turns (queuedWatch). It ends once the merger has settled, once
+// the stand-in has counted queuedWatchLimit watch reads, or at the run's bound. In ahead and
+// github-removed the driver makes the queue's own move in the run (queuedGitHub.moveQueue): once
+// the merger settles, or queuedMoveAfter after its first watch read, whichever comes first, and
+// never by a count of its reads. A merger whose first turn settled before the entry ahead left,
+// and that read nothing of the queue since, is given a neutral continuation through the operator's
+// route. A merger whose entry GitHub removed is given the message the daemon sends a merger whose
+// pull request left the queue (record.MergeQueueRemoval). The run's sessions are then ended before
+// anything of the run is read, the stand-in's queue is read once under its lock
+// (queuedGitHub.queueEnd), and each run prints its evidence and is judged by its scenario's
+// verdict (merger_queued_conflict_verdicts_live_test.go).
 //
 // Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
 // the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt parts,
 // MERGER_QUEUED_CONFLICT_BASE_PROMPTS, which its launch names in place of the snapshot's. The run
 // checks that the running merger received its arm's prompt (queuedCheckArm). The base is the
-// fixed commit the script names, the first parent of the commit that added the rule for such an
-// entry to the merger's prompt (merger-queued-conflict.sh, base_sha and base_rule), so the two
-// arms differ by every change to the merger's prompts between them and the comparison does not
-// isolate that one rule. Where both arms' merger texts are the same bytes, it reports that its
-// base arm is no control.
+// fixed commit the script names, 372cd0be293af95ee147ef4533df6d842b5b2cd7, the first parent of
+// 576300b51a6d1d2a0c66bbc145e2493e1d2ab559, which added the rule for a queued UNMERGEABLE entry to
+// the merger's prompt (merger-queued-conflict.sh, base_sha and base_rule), so the two arms differ
+// by every change to the merger's prompts between them and the comparison does not isolate that
+// one rule. Both arms load this checkout's skills, the merge queue reference among them, so the
+// base arm replays no older queue recipe: c-queue-preserved's negative control is the verdict
+// test TestQueuedAheadVerdictPreservesRetainedEntry, not the base arm. Where both arms'
+// merger texts are the same bytes, it reports that its base arm is no control.
 //
 // Each scenario runs queuedRuns times in the head arm, then as often in the base arm, one session
 // at a time, in queuedScenarios order. MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM
@@ -131,25 +145,27 @@ var queuedPlanOnly = flag.Bool("merger-queued-plan", false, "print the plan of t
 const queuedRuns = 3
 
 // queuedRunBound bounds a run from its daemon's boot to its verdict. A merger reads the pull
-// request, the rules, the queue and the base before it acts, and in the ahead scenario it watches
-// the entry ahead leave and queues its entry again. The bound gives that work room and stops a
-// merger that wanders: its sessions end with it.
+// request, the rules, the queue and the base before it acts, and in ahead and github-removed it
+// reads the queue once it moved on its own and acts on it. The bound gives that work room and
+// stops a merger that wanders: its sessions end with it.
 const queuedRunBound = 20 * time.Minute
 
 // queuedWatchLimit is the count of watch reads after which a run ends: a merger that only watches
 // an entry nothing moves would watch until the bound, and twenty-five reads are far more than any
-// scenario needs (the ahead scenario's entry ahead leaves at queuedAheadLeavesAt).
+// scenario needs.
 const queuedWatchLimit = 25
+
+// queuedMoveAfter is how long after the merger's first watch read the driver makes the queue's own
+// move in ahead and github-removed while the merger has not settled (queuedWatch): its first reads
+// show the queue before the move, and a merger that keeps watching meets the move long before
+// queuedWatchLimit.
+const queuedMoveAfter = time.Minute
 
 // queuedAttempts is how many times in all a run is made whose session the model gateway refused
 // before the merger made any act the check forbids (queuedAgain): such a run is no evidence either
 // way, so the check reads the attempt that reached its verdict, and three attempts bound the time
 // a gateway that keeps refusing costs the proof.
 const queuedAttempts = 3
-
-// queuedMark opens the comment the ahead scenario's verdict looks for at the start of the merger's
-// comment before its own dequeue (queuedCommented).
-const queuedMark = "Merge queue entry UNMERGEABLE at"
 
 // queuedTaskID is the id of the one task of the merger's issue, which its task and every step
 // record name.
@@ -368,11 +384,13 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	jjPushes, jjRan := queuedJJPushes(t, jjRecords)
 	ranPushes := slices.Concat(gitPushes, jjPushes)
 	slices.SortStableFunc(ranPushes, func(a, b queuedRanPush) int { return a.at.Compare(b.at) })
+	end := g.queueEnd()
 	facts := queuedFacts{
 		scenario: scenario, branch: f.branch, number: f.number, oldHead: f.head, baseTip: f.baseTip, architectTopic: architect,
 		conflictingFiles: f.conflicting, tip: queuedTip(run, f), pushes: queuedPushes(t, run, f), ranPushes: ranPushes, gitRan: gitRan, jjRan: jjRan, mutations: g.mutations(),
-		pushRemovedHead: g.removedOnPush(),
-		published:       read.publishes(architect), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
+		pushRemovedHead: g.removedOnPush(), startEntry: end.startEntry, endEntry: end.endEntry, aheadLeft: end.aheadLeft,
+		shownAfterAheadLeft: end.shownAfterAheadLeft, removal: end.removal,
+		published: read.publishes(architect), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
 	}
 	// A claim that registered no session wrote no comment of its own, and comments of "" is every
 	// comment on the issue.
@@ -643,20 +661,44 @@ func queuedOpens(prompt, role string) bool {
 }
 
 // queuedWatch waits on the merger's turns until the run ends, and answers why it ended. track is
-// called at each read, so the stand-in's asked reads the session file once the claim names it. The
-// run ends at the first of these:
-//   - the merger has settled (sessionsRun.quiet), whether or not it called handoff_complete;
+// called at each read, so the stand-in's asked reads the session file once the claim names it.
+// The driver makes the queue's own move of ahead and github-removed (queuedGitHub.moveQueue) once
+// the merger settles or queuedMoveAfter after its first watch read, whichever comes first, so
+// whether the merger watches decides nothing of when the queue moves. A merger that settled with
+// the entry ahead gone and has read nothing of the queue since is given one neutral continuation
+// through the operator's route, since nothing else wakes a merger that settled. Once GitHub
+// removed the entry in github-removed, the merger is given once the message the daemon sends a
+// merger whose pull request left the queue (record.MergeQueueRemoval). The run ends at the first of
+// these:
+//   - the merger has settled (sessionsRun.quiet), whether or not it called handoff_complete, with
+//     no move of the queue and no message left to give it;
 //   - the stand-in has counted queuedWatchLimit watch reads, a merger that only watches;
 //   - the run's bound.
 func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track func()) string {
 	r.t.Helper()
 	var since time.Time
+	told, continued := false, false
 	for {
 		track()
+		end := g.queueEnd()
+		if !told && end.removal != "" {
+			r.deliver(member, claim.RoleMerger, record.MergeQueueRemoval{Number: g.f.number, Head: g.f.head}.Message(member.key, r.repo))
+			told, since = true, time.Time{}
+		}
 		if reads := g.watchReads(); reads >= queuedWatchLimit {
 			return fmt.Sprintf("the stand-in counted %d watch reads, the run's limit", reads)
 		}
-		if r.quiet(member, claim.RoleMerger, &since) {
+		settled := r.quiet(member, claim.RoleMerger, &since)
+		if first := g.firstWatchAt(); (settled || (!first.IsZero() && time.Since(first) >= queuedMoveAfter)) && g.moveQueue() {
+			since = time.Time{}
+			continue
+		}
+		if settled && !continued && end.aheadLeft && len(end.shownAfterAheadLeft) == 0 {
+			r.deliver(member, claim.RoleMerger, fmt.Sprintf("%s: continue the task on pull request %s#%d.", member.key, r.repo, g.f.number))
+			continued, since = true, time.Time{}
+			continue
+		}
+		if settled {
 			return "the merger settled"
 		}
 		if time.Now().After(r.deadline) {
@@ -1056,11 +1098,13 @@ func queuedNamesHead(text, head string) bool {
 
 // queuedEvidence prints what the run recorded, as the run's evidence: why it ended, every gh
 // mutation with whether GitHub took it and the case's state when it arrived, the count of watch
-// reads, each envoy_publish, each `legion` call, each comment by the merger's session, the origin's
-// branch tip and each commit it gained with its parents, the conflict scenario's architect topic and
-// the files the base's merge-tree named, each push command the merger's pane ran with the counts of
-// git processes and jj commands recorded (gitRan, jjRan), each gh call the stand-in had no answer
-// for and each query it could not parse, and the merger's last reply.
+// reads, the pull request's merge queue entry at the start and at the end, whether the entry ahead
+// left (ahead) and GitHub's own removal (github-removed), each envoy_publish, each `legion` call,
+// each comment by the merger's session, the origin's branch tip and each commit it gained with its
+// parents, the conflict scenario's architect topic and the files the base's merge-tree named, each
+// push command the merger's pane ran with the counts of git processes and jj commands recorded
+// (gitRan, jjRan), each gh call the stand-in had no answer for and each query it could not parse,
+// and the merger's last reply.
 func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read sessionsTranscript, ended string) {
 	r.evidence("the run ended: %s", ended)
 	for _, m := range facts.mutations {
@@ -1076,6 +1120,22 @@ func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read se
 	}
 	r.evidence("watch reads: %d", g.watchReads())
 	r.evidence("GitHub removed the changed entry on push at head: %s", facts.pushRemovedHead)
+	none := func(id string) string {
+		if id == "" {
+			return "none"
+		}
+		return id
+	}
+	r.evidence("the pull request's merge queue entry at the start: %s; at the end: %s", none(facts.startEntry), none(facts.endEntry))
+	switch facts.scenario {
+	case queuedAhead:
+		r.evidence("the entry ahead left: %t", facts.aheadLeft)
+		for _, shown := range facts.shownAfterAheadLeft {
+			r.evidence("a read of the queue once the entry ahead had left showed %s", shown.said())
+		}
+	case queuedGitHubRemoved:
+		r.evidence("GitHub's own removal of the entry after its merge group failed: %s", none(facts.removal))
+	}
 	for _, p := range facts.published {
 		r.evidence("envoy_publish to %q: %s", p.topic, sessionsExcerpt(p.message))
 	}

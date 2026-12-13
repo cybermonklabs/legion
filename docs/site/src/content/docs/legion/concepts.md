@@ -932,19 +932,18 @@ queue merges every entry ahead of a group that passes (`HEADGREEN` grouping), a 
 can still merge the entry, and a dequeue would lose that merge and make GitHub build every group
 behind it again. A removal that GitHub makes later is handled as above. A failed `merge-window`
 there is the merge window's verdict, not a check that failed: it takes nothing out. A head with no
-merge group that conflicts only with the merge group of an entry
-ahead: the merger makes no forward merge and keeps its entry in the queue while that entry is
-queued; once no entry ahead conflicts and its entry is still `UNMERGEABLE` with no merge group, it
-takes the entry out and queues the same head once more, the head's one further enqueue. Where the
-head has used that enqueue already, the merger keeps the entry in the queue and tells the
-architect once. An entry with a merge group that merges cleanly onto the base and on which no
-required check other than `merge-window` failed has no cause the merger can find: it keeps the
-entry in the queue and tells the architect once. `git merge-tree` exits 1 both for a conflict and
-for a revision it cannot read, so the merger counts a conflict only where the first line it prints
-is a tree id. A fetch or any other read that fails decides nothing until
-the next read. The merger records each removal it makes, and the further enqueue, in a comment on
-the issue whose first line starts `Merge queue entry UNMERGEABLE at <head>:`, and a removal that
-such a comment records is its own act, not a person's dequeue. The daemon adds no read, wake or
+merge group whose tree merges cleanly onto the base, such as one that conflicts only with the
+merge group of an entry ahead, is a retained entry: the merger makes no forward merge, leaves the
+entry in the queue at its head, reports to its architect that the entry stays `UNMERGEABLE` with
+no merge group, naming the pull request or head and the base commit, and ends its turn, both
+before and after the entries ahead leave. As for an entry whose merge group's checks still run,
+it neither takes the entry out nor enters the same head again, pushes nothing and moves nothing
+back: an entry entered again goes to the back of the queue. An entry
+with a merge group that merges cleanly onto the base and on which no required check other than
+`merge-window` failed has no cause the merger can find: it keeps the entry in the queue and tells
+the architect once. `git merge-tree` exits 1 both for a conflict and for a revision it cannot
+read, so the merger counts a conflict only where the first line it prints is a tree id. A fetch or
+any other read that fails decides nothing until the next read. The daemon adds no read, wake or
 timer for it.
 
 The daemon's own reading of the merged pull request, by GitHub's webhook or by its own read,
