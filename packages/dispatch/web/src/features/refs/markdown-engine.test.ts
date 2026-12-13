@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import { refusalsWhileTextRefused } from "@legion/proof-editor/testing";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fixture, type PmdocFixture } from "../../__tests__/pmdoc-fixtures";
@@ -128,21 +129,27 @@ const unrelatedBodies = [
   "unicode",
 ].map(fixture);
 
-// LEGION-540. A body the schema has no node for throws, and that body falls back to its literal
-// text. The throw must stop there: the next bodies through the same engine, on the same page,
-// are unrelated text someone else wrote, and they render formatted. Before the headless editor
-// dropped its refused parser, the one or two parses after a throw threw too, so a numbered list
-// under a raw-HTML or mark-span turn in the live transcript read as `1. **Stop** …`. A span of a
-// mark kind this schema does not carry still throws (reference-style links now resolve, so they
-// no longer do), so it drives the recovery this test guards; removing the drop-on-throw in
-// `@legion/proof-editor`'s headless parser fails the assertions after the refused parse.
+// A body the parser refuses falls back to its literal text. The throw must stop there: the next
+// bodies through the same engine, on the same page, are unrelated text someone else wrote, and
+// they render formatted. A parse that throws once it has opened the document leaves its parser's
+// stack open, so `@legion/proof-editor`'s headless parser drops that parser and the next parse
+// builds a fresh one; removing that drop fails the assertions after the refused parse. The throw
+// comes from a text runner of the loaded engine's own schema, put back before the next bodies.
+const REFUSED = "The host refuses this body.";
+
 test("a parse the engine refuses leaves the next parses of unrelated text intact", async () => {
   const warm = fixture("emphasis");
   expect(await parseThroughSharedEngine(warm.markdown)).toBe(wholeText(warm));
-  // A span of a mark kind this schema has no parser for: the parser throws mid-paragraph.
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the shared engine did not load");
+  let refused: string | undefined = "";
   expect(
-    await parseThroughSharedEngine('see <span data-dispatch="bogus">this</span> now')
-  ).toBeUndefined();
+    await refusalsWhileTextRefused(engine.schema, REFUSED, async () => {
+      refused = await parseThroughSharedEngine(REFUSED);
+    }),
+    "the shared parse reaches the engine schema's refusing runner"
+  ).toBeGreaterThan(0);
+  expect(refused).toBeUndefined();
   for (const entry of unrelatedBodies) {
     expect(await parseThroughSharedEngine(entry.markdown), entry.name).toBe(wholeText(entry));
   }

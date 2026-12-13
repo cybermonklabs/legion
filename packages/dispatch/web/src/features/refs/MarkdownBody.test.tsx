@@ -2719,16 +2719,14 @@ describe("A long body parsed in the worker", () => {
   // `data-markdown-fallback` says: pending before it was interim, never a failure.
   test("ends as its literal text, marked as the fallback, where the parser refuses it", async () => {
     const worker = installFakeParseWorker();
-    const refused =
-      'A body with <span data-dispatch="bogus">a span</span> this schema has no node for';
-    const markdown = longBody(refused);
+    const markdown = longBody("A body the worker refuses");
     const view = render(<MarkdownBody markdown={markdown} />);
 
     try {
       await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
       expect(fallbackMark(view.container)).toBeNull();
 
-      await act(() => worker.answer(0));
+      await act(() => worker.refuse(0));
       await waitFor(() => expect(fallbackMark(view.container)).toBe("true"));
       expect(pendingMark(view.container)).toBeNull();
       expect(view.container.textContent).toBe(markdown);
