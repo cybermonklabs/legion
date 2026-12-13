@@ -54,6 +54,9 @@
 # PATH lookup - and is no part of what this script reads; it could not read it in any case, since
 # that export happens inside a later step's `run:`.
 #
+# A failed pg_ctl start prints the template's server log to stderr: the suite's record only
+# collects worker logs, so it cannot retain this failure's reason.
+#
 # Everything it writes goes under a directory of its own in $RUNNER_TEMP and is removed again,
 # so the checkout stays clean and nothing is left for the suite to find.
 #
@@ -83,7 +86,11 @@ start=$(date +%s.%N)
 initdb -D "$work/template/pgdata" -U postgres --auth=trust --no-sync -E UTF8 > /dev/null
 after_initdb=$(date +%s.%N)
 pg_ctl -D "$work/template/pgdata" -l "$work/template/postgres.log" \
-  -o "-p 55432 -h 127.0.0.1 -k $work/template -c pg_textsearch.compress_segments=off" -w start > /dev/null
+  -o "-p 55432 -h 127.0.0.1 -k $work/template -c pg_textsearch.compress_segments=off" -w start > /dev/null || {
+  status=$?
+  cat "$work/template/postgres.log" >&2 || :
+  exit "$status"
+}
 url="postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable"
 psql "$url" -v ON_ERROR_STOP=1 -c 'create database dispatch_e2e' > /dev/null
 database="postgres://postgres@127.0.0.1:55432/dispatch_e2e?sslmode=disable"
