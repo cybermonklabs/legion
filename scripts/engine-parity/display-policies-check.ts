@@ -1,17 +1,22 @@
 import { deepStrictEqual } from "node:assert";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { canonicalTree, dropMintedIds, stableJSON } from "./canonical.ts";
 import { createParityEngine, DISPLAY_POLICIES, type JSONNode } from "./engine.ts";
 import { records } from "./jsonl.ts";
 
-const [root, inputsPath, serverPath, control] = process.argv.slice(2);
+const [root, inputsPath, serverPath, kind, build, control] = process.argv.slice(2);
 if (
   !root ||
   !inputsPath ||
   !serverPath ||
+  !build ||
+  (kind !== "host" && kind !== "headless") ||
   (control !== undefined && control !== "without-misplaced" && control !== "strict-version")
 ) {
   throw new Error(
-    "usage: display-policies-check.ts <head> <inputs.jsonl> <server.jsonl> [without-misplaced|strict-version]"
+    "usage: display-policies-check.ts <head> <inputs.jsonl> <server.jsonl> <host|headless> <build> [without-misplaced|strict-version]"
   );
 }
 const inputs = [...records<{ id: string; md: string }>(inputsPath)];
@@ -24,7 +29,24 @@ deepStrictEqual(
   [...server.keys()],
   inputs.map(({ id }) => id)
 );
-const engine = await createParityEngine(root);
+const engine = await createParityEngine(root, kind);
+deepStrictEqual(engine.kind, kind);
+const sources = [
+  ["adapter", join(import.meta.dir, "engine.ts")],
+  ["headless", join(root, "packages/proof-editor/src/lib-headless.ts")],
+  ["display", join(root, "packages/proof-editor/src/display-read.ts")],
+  ...(kind === "host" ? [["host", join(root, "packages/proof-editor/src/engine-host.ts")]] : []),
+];
+console.log(
+  `identity\t${kind}\t${build}\t${JSON.stringify(
+    Object.fromEntries(
+      sources.map(([name, path]) => [
+        name,
+        createHash("sha256").update(readFileSync(path)).digest("hex"),
+      ])
+    )
+  )}`
+);
 let failed = false;
 for (const [mode, original] of Object.entries(DISPLAY_POLICIES)) {
   const policy = { ...original };
@@ -41,11 +63,17 @@ for (const [mode, original] of Object.entries(DISPLAY_POLICIES)) {
         ? stableJSON(canonicalTree(dropMintedIds(answer.doc, md), engine.schema))
         : stableJSON(answer);
     if (actual !== expected) {
-      console.error(`difference\t${mode}\t${id}\trun ${actual}\tserver ${expected}`);
+      console.error(
+        `difference\t${kind}\t${build}\t${mode}\t${id}\trun ${actual}\tserver ${expected}`
+      );
       mismatches++;
     }
   }
-  if (mismatches > 0) failed = true;
-  else console.log(`ok ${mode}: ${inputs.length} readings equal the server`);
+  if (mismatches > 0) {
+    console.error(
+      `FAIL ${kind} ${build} ${mode}: ${mismatches} of ${inputs.length} readings differ`
+    );
+    failed = true;
+  } else console.log(`ok ${kind} ${build} ${mode}: ${inputs.length} readings equal the server`);
 }
 process.exitCode = failed ? 1 : 0;

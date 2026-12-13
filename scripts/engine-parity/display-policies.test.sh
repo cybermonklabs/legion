@@ -25,34 +25,40 @@ bun -e '
   console.log(JSON.stringify({ id: "display:refused-directive", source: "fixture:display", md: ":::unknown\nWord.\n:::\n" }));
 ' "$head" "$tool" > "$out/inputs.jsonl"
 go_dump "$out/head.test" "$out/inputs.jsonl" "$out/server.jsonl"
+build=$(git -C "$head" rev-parse HEAD)
+printf 'server-build\t%s\t' "$build"
+sha256sum "$out/head.test"
 status=0
-bun "$tool/display-policies-check.ts" "$head" "$out/inputs.jsonl" "$out/server.jsonl" || status=1
-for control in without-misplaced strict-version; do
-  result=0
-  bun "$tool/display-policies-check.ts" "$head" "$out/inputs.jsonl" "$out/server.jsonl" "$control" \
-    > "$out/$control.log" 2>&1 || result=$?
-  if [ "$result" != 1 ]; then
-    echo "FAIL display policy control $control: exit $result" >&2
-    cat "$out/$control.log" >&2
-    status=1
-    continue
-  fi
-  if [ "$control" = without-misplaced ]; then
-    for mode in latest version body; do
-      if grep -q $'^difference\tdisplay_'"$mode"$'\texisting-placement-test:quote\t' "$out/$control.log"; then
-        echo "ok display_$mode: removing displayMisplaced changes the quoted reading"
-      else
-        echo "FAIL display_$mode: removing displayMisplaced changed no quoted reading" >&2
-        cat "$out/$control.log" >&2
-        status=1
-      fi
-    done
-  elif grep -q $'^difference\tdisplay_version\t' "$out/$control.log"; then
-    echo "ok display_version: strict typed blocks change the reading"
-  else
-    echo 'FAIL display_version: strict typed blocks changed no reading' >&2
-    cat "$out/$control.log" >&2
-    status=1
-  fi
+for kind in host headless; do
+  bun "$tool/display-policies-check.ts" "$head" "$out/inputs.jsonl" "$out/server.jsonl" "$kind" "$build" || status=1
+  for control in without-misplaced strict-version; do
+    result=0
+    log=$out/$kind-$control.log
+    bun "$tool/display-policies-check.ts" "$head" "$out/inputs.jsonl" "$out/server.jsonl" "$kind" "$build" "$control" \
+      > "$log" 2>&1 || result=$?
+    if [ "$result" != 1 ]; then
+      echo "FAIL $kind $build display policy control $control: exit $result" >&2
+      cat "$log" >&2
+      status=1
+      continue
+    fi
+    if [ "$control" = without-misplaced ]; then
+      for mode in latest version body; do
+        if grep -q $'^difference\t'"$kind"$'\t'"$build"$'\tdisplay_'"$mode"$'\texisting-placement-test:quote\t' "$log"; then
+          echo "ok $kind $build display_$mode: removing displayMisplaced changes the quoted reading"
+        else
+          echo "FAIL $kind $build display_$mode: removing displayMisplaced changed no quoted reading" >&2
+          cat "$log" >&2
+          status=1
+        fi
+      done
+    elif grep -q $'^difference\t'"$kind"$'\t'"$build"$'\tdisplay_version\t' "$log"; then
+      echo "ok $kind $build display_version: strict typed blocks change the reading"
+    else
+      echo "FAIL $kind $build display_version: strict typed blocks changed no reading" >&2
+      cat "$log" >&2
+      status=1
+    fi
+  done
 done
 exit "$status"
