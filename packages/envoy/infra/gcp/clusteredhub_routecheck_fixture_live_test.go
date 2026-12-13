@@ -821,7 +821,7 @@ func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 	logStraySocket(t, conn, port)
 	awaitAnswers(t, conn)
 	info, err := bufio.NewReader(conn).ReadString('\n')
-	require.NoError(t, err, "the listener at %s sent no whole line, so whether it is %s is unknown", stray, name)
+	require.NoError(t, err, "the listener at %s sent no whole line. Whether it is %s is unknown. Received bytes: %q", stray, name, info)
 	require.NotContains(t, info, named, "a client at %s reached %s, which listens at %s", stray, name, own)
 	t.Logf("a client at %s reaches another listener, not %s, which listens at %s", stray, name, own)
 }
