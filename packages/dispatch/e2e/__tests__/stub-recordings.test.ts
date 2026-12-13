@@ -40,7 +40,11 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { issueClaimEventPayloadFields } from "@legion/contracts";
+import {
+  DISPATCH_READING_SURFACES,
+  type DispatchReadingSurface,
+  issueClaimEventPayloadFields,
+} from "@legion/contracts";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
 import {
@@ -420,7 +424,9 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
  *  One field is read as words and not a text: an issue claim event's `reason`, while it holds
- *  one of the words `claimReasons` lists. */
+ *  one of the words `claimReasons` lists. And a field a row draws as the characters it is, never
+ *  as a stored text, demands no tree: `charactersFields` names each, with the reading surface
+ *  that declares it drawn that way. */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
@@ -431,6 +437,31 @@ function isClaimReason(event: RecordedEvent, at: string): boolean {
   const payload = event.payload;
   if (payload === null || typeof payload !== "object" || !("reason" in payload)) return false;
   return typeof payload.reason === "string" && claimReasons.has(payload.reason);
+}
+
+/** The event fields a row draws as characters - an attribution move's reason and a retraction's
+ *  reason - each with the `DISPATCH_READING_SURFACES` surface that says so (`rendered: false`).
+ *  A field is exempt only while its surface is listed and not rendered: a rendered surface takes
+ *  the field back under the display-tree rule, and an unlisted one fails the lookup. */
+const charactersFields: Readonly<Record<string, { at: string; surface: DispatchReadingSurface }>> =
+  {
+    "issue.pull_request_attribution_changed": {
+      at: "payload.reason",
+      surface: "attribution-move-reason",
+    },
+    "result.retracted": { at: "payload.reason", surface: "check-retraction-reason" },
+  };
+
+function isDrawnAsCharacters(event: RecordedEvent, at: string): boolean {
+  const field = charactersFields[event.type];
+  if (field?.at !== at) return false;
+  const declared = DISPATCH_READING_SURFACES.find((row) => row.surface === field.surface);
+  expect(
+    declared,
+    `${event.type}'s ${at} is drawn as characters by ${field.surface}, which ` +
+      `DISPATCH_READING_SURFACES does not list`
+  ).toBeDefined();
+  return declared?.rendered === false;
 }
 
 /** Whether this schema is an event's: one that declares a `payload` beside the `trees` map
@@ -541,17 +572,23 @@ function checkTrees(file: string): number {
     // declares; what it answers beside them is whatever the recorded server sent.
     for (const event of answered as RecordedEvent[]) {
       events += 1;
-      for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
-        if (isClaimReason(event, at)) continue;
-        expect(
-          holdsContent(event.trees?.[at]),
-          `${where}: event ${event.id} (${event.type}) answers ${at} without a display tree ` +
-            `to draw, so the row that reads it reads the browser's own parse`
-        ).toBe(true);
-      }
+      checkEventTrees(where, event);
     }
   }
   return events;
+}
+
+/** Every stored text of event's payload holds the display tree that draws it, but for a claim
+ *  reason word and a field a row draws as characters. */
+function checkEventTrees(where: string, event: RecordedEvent): void {
+  for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
+    if (isClaimReason(event, at) || isDrawnAsCharacters(event, at)) continue;
+    expect(
+      holdsContent(event.trees?.[at]),
+      `${where}: event ${event.id} (${event.type}) answers ${at} without a display tree ` +
+        `to draw, so the row that reads it reads the browser's own parse`
+    ).toBe(true);
+  }
 }
 
 describe("every committed recording answers what the generated contract declares", () => {
@@ -632,6 +669,16 @@ describe("every committed recording answers what the generated contract declares
       )
     ).toBe(false);
     expect(isClaimReason({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(false);
+  });
+
+  // No committed recording holds a retraction, so its reason's exemption is driven here; an
+  // attribution move's reason is driven by the recordings that hold one.
+  test("a retraction's reason is drawn as characters, and the same reason elsewhere needs its tree", () => {
+    const retracted = { id: 1, payload: { reason: "the run was wrong" }, type: "result.retracted" };
+    checkEventTrees("a recorded list", retracted);
+    expect(() =>
+      checkEventTrees("a recorded list", { ...retracted, type: "comment.created" })
+    ).toThrow("answers payload.reason without a display tree");
   });
 
   // A layout row reads what the page draws, and an answer whose body the recording never read
