@@ -2,29 +2,39 @@ package refs
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // indexVersion stores markdown as version number of document artifact, written by renderer
 // version stamp at at, indexes blocks for it, and answers how the plan answered the readings it
 // compared.
-func indexVersion(t *testing.T, tx pgx.Tx, artifact string, number, stamp int, at time.Time, markdown string, blocks []model.ArtifactBlock) ReadingCounts {
+func indexVersion(t *testing.T, tx pgx.Tx, artifact string, number, stamp int, at time.Time, markdown string, blocks []model.ArtifactBlock) readingCounts {
 	t.Helper()
-	ctx := context.Background()
+	counts, _ := indexVersionWithTargets(t, tx, artifact, number, stamp, at, markdown, blocks)
+	return counts
+}
+
+func indexVersionWithTargets(t *testing.T, tx pgx.Tx, artifact string, number, stamp int, at time.Time, markdown string, blocks []model.ArtifactBlock) (readingCounts, []Target) {
+	t.Helper()
 	insertRenderedVersion(t, tx, artifact, number, markdown, stamp, at)
-	counts := planVersion(t, tx, artifact, number, at, markdown, blocks).ReadingCounts()
-	if _, won, _, err := IndexBlocks(ctx, tx, artifact, number, at, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+	counts := planVersion(t, tx, artifact, number, at, markdown, blocks).readings
+	moved, won, _, err := IndexBlocks(context.Background(), tx, artifact, number, at, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{})
+	if err != nil || !won {
 		t.Fatalf("index version %d: won %t, %v", number, won, err)
 	}
-	return counts
+	return counts, moved
 }
 
 // planVersion plans the block index of version number of document artifact, stored already, as
@@ -49,10 +59,7 @@ func planVersion(t *testing.T, tx pgx.Tx, artifact string, number int, at time.T
 	return indexing
 }
 
-// A block whose earlier reading the plan cannot place keeps the byte rule, and the plan counts it
-// as unknown rather than as a comparison made: a pass over a version no pass indexed, and a block
-// whose row's parents leave it on two blocks of its sum, which read apart. A respelled block that
-// reads the same counts as the same, and a reworded one as different.
+// A missing reading and ambiguous candidates must not be counted as comparisons made.
 func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 	t.Parallel()
 	type cut = struct{ nodeType, text string }
@@ -62,7 +69,7 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 		cuts   []cut
 		after  func(tree *pmdoc.Node)
 		skip   bool
-		want   ReadingCounts
+		want   readingCounts
 	}{
 		{
 			name:   "a respelled list reads the same",
@@ -71,7 +78,7 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 			after: func(tree *pmdoc.Node) {
 				tree.Children[1].Children[0].Text = "Closing paragraph, reworded."
 			},
-			want: ReadingCounts{Same: 1, Different: 1},
+			want: readingCounts{Same: 1, Different: 1},
 		},
 		{
 			name:   "a block its parents leave on two blocks of its sum",
@@ -84,7 +91,7 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 			after: func(tree *pmdoc.Node) {
 				tree.Children = []*pmdoc.Node{tree.Children[0].Children[0].Children[1]}
 			},
-			want: ReadingCounts{Unknown: 2, Ambiguous: 2},
+			want: readingCounts{Ambiguous: 2},
 		},
 		{
 			name:   "a pass over a version no pass indexed",
@@ -92,7 +99,7 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 			cuts:   []cut{{"bullet_list", "* a\n* b"}, {"paragraph", "a"}, {"paragraph", "b"}},
 			after:  func(*pmdoc.Node) {},
 			skip:   true,
-			want:   ReadingCounts{Unknown: 1},
+			want:   readingCounts{Unknown: 1},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -108,7 +115,7 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 				number, at = 3, at.Add(time.Hour)
 			}
 			insertRenderedVersion(t, tx, artifact, number, markdown, pmdoc.RendererVersion, at)
-			if counts := planVersion(t, tx, artifact, number, at, markdown, blocks).ReadingCounts(); counts != row.want {
+			if counts := planVersion(t, tx, artifact, number, at, markdown, blocks).readings; counts != row.want {
 				t.Errorf("version %d of %q, written %q, counts the readings %+v, want %+v", number, row.before, markdown, counts, row.want)
 			}
 		})
@@ -124,9 +131,7 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 	type cut = struct{ nodeType, text string }
 	liftAndNest := func(tree *pmdoc.Node) *pmdoc.Node {
 		list := tree.Children[0].Children[0].Children[1]
-		itemB, itemC := list.Children[0], list.Children[1]
-		itemB.Children = append(itemB.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{itemC}})
-		list.Children = []*pmdoc.Node{itemB}
+		nestNextItem(list)
 		tree.Children = []*pmdoc.Node{list}
 		return list
 	}
@@ -182,9 +187,7 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 			move: func(tree *pmdoc.Node) *pmdoc.Node {
 				callout := tree.Children[0].Children[0].Children[1]
 				list := callout.Children[0]
-				itemB, itemC := list.Children[0], list.Children[1]
-				itemB.Children = append(itemB.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{itemC}})
-				list.Children = []*pmdoc.Node{itemB}
+				nestNextItem(list)
 				tree.Children = []*pmdoc.Node{callout}
 				return list
 			},
@@ -196,9 +199,7 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 			block:  0, changed: true,
 			move: func(tree *pmdoc.Node) *pmdoc.Node {
 				list := tree.Children[0]
-				itemA, itemB := list.Children[0], list.Children[1]
-				itemA.Children = append(itemA.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{itemB}})
-				list.Children = []*pmdoc.Node{itemA}
+				nestNextItem(list)
 				return list
 			},
 		},
@@ -252,16 +253,11 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 	}
 }
 
-// mixedDocument holds a block of each kind this build's writer and the editor's engine spell
-// differently - a link's bracketed words, a table's padding, bullet markers, a rule, a list in a
-// quote and a nested list - and a typed block holding a list, which both spell alike.
-const mixedDocument = "See [**RFC** [7231]](https://x.test) for details.\n\n| header |\n| --- |\n| cell |\n\n- a\n- b\n\nfirst\n\n---\n\n" +
-	"> - quoted\n> - list\n\n- outer\n  - inner one\n  - inner two\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n- in\n- callout\n:::\n\nClosing paragraph.\n"
-
-// engineRewordedDocument is mixedDocument with its closing paragraph reworded, as the editor's
-// engine writes it (pmdoc's testdata/engine-spelled-versions.json, "mixed v2").
-const engineRewordedDocument = "See [**RFC** \\[7231\\]](https://x.test) for details.\n\n| header |\n| ------ |\n| cell   |\n\n* a\n* b\n\nfirst\n\n***\n\n" +
-	"> * quoted\n> * list\n\n* outer\n  * inner one\n  * inner two\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n- in\n- callout\n:::\n\nClosing paragraph, reworded.\n"
+func nestNextItem(list *pmdoc.Node) {
+	first, next := list.Children[0], list.Children[1]
+	first.Children = append(first.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{next}})
+	list.Children = []*pmdoc.Node{first}
+}
 
 // While a release rolls, a build that writes with the editor's engine writes the next version in
 // its own spelling, rewording one paragraph, and then this build writes the one after, rewording
@@ -270,65 +266,78 @@ const engineRewordedDocument = "See [**RFC** \\[7231\\]](https://x.test) for det
 // reworded it. No block's reading is left unknown.
 func TestABlockAnotherBuildRespelledKeepsItsVersionAcrossTheNextWrites(t *testing.T) {
 	t.Parallel()
-	tx := windowFixture(t)
-	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "rolling-md")
-	tree, err := pmdoc.ParseRendering(mixedDocument)
+	mixed, engineReworded := refstest.EngineSpelling(t, "mixed v1"), refstest.EngineSpelling(t, "mixed v2")
+	mixedTree, err := pmdoc.ParseRendering(mixed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	markdown, blocks := renderedBlocks(t, tree)
-	if markdown != mixedDocument {
-		t.Fatalf("this build writes %q, the test needs %q", markdown, mixedDocument)
-	}
-	insertRenderedVersion(t, tx, artifact, 1, markdown, pmdoc.RendererVersion, versionOneAt)
-	if _, won, _, err := IndexBlocks(context.Background(), tx, artifact, 1, versionOneAt, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
-		t.Fatalf("index version 1: won %t, %v", won, err)
-	}
-	reword := func(was, now string) string {
-		id := ""
-		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if node.Type == "paragraph" && len(node.Children) == 1 && node.Children[0].Text == was {
-				node.Children[0].Text, id = now, node.ID()
+	mixedDocument, _ := renderedBlocks(t, mixedTree)
+	for _, row := range []struct{ name, before, respelled string }{
+		{"mixed", mixedDocument, engineReworded},
+		{"identical rules", "first\n\n---\n\nmiddle\n\n---\n\nClosing paragraph.\n",
+			"first\n\n***\n\nmiddle\n\n***\n\nClosing paragraph, reworded.\n"},
+		{"identical lists", "first\n\n- x\n- y\n\nmiddle\n\n- x\n- y\n\nClosing paragraph.\n",
+			"first\n\n* x\n* y\n\nmiddle\n\n* x\n* y\n\nClosing paragraph, reworded.\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tx := windowFixture(t)
+			artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "rolling-md")
+			tree, err := pmdoc.ParseRendering(row.before)
+			if err != nil {
+				t.Fatal(err)
 			}
-			return true
+			markdown, blocks := renderedBlocks(t, tree)
+			if markdown != row.before {
+				t.Fatalf("this build writes %q, the test needs %q", markdown, row.before)
+			}
+			indexVersion(t, tx, artifact, 1, pmdoc.RendererVersion, versionOneAt, markdown, blocks)
+			reword := func(was, now string) string {
+				id := ""
+				pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+					if node.Type == "paragraph" && len(node.Children) == 1 && node.Children[0].Text == was {
+						node.Children[0].Text, id = now, node.ID()
+					}
+					return true
+				})
+				if id == "" {
+					t.Fatalf("no paragraph reads %q", was)
+				}
+				return id
+			}
+
+			closing := reword("Closing paragraph.", "Closing paragraph, reworded.")
+			rendering, renderingBlocks := renderedBlocks(t, tree)
+			respelled, placed := pmdoc.PlacedIn(row.respelled, rendering, renderingBlocks)
+			if !placed {
+				t.Fatalf("the engine's %q is not placed as this build's %q", row.respelled, rendering)
+			}
+			versionTwoAt := versionOneAt.Add(time.Hour)
+			if counts := indexVersion(t, tx, artifact, 2, pmdoc.RendererVersion+1, versionTwoAt, row.respelled, respelled); counts.Unknown != 0 || counts.Ambiguous != 0 || counts.Same == 0 {
+				t.Errorf("version 2, the engine's spelling, counts the readings %+v; want no unknown or ambiguous and some the same", counts)
+			}
+
+			first := reword("first", "first, again")
+			thisBuild, thisBuildBlocks := renderedBlocks(t, tree)
+			versionThreeAt := versionTwoAt.Add(time.Hour)
+			if counts := indexVersion(t, tx, artifact, 3, pmdoc.RendererVersion, versionThreeAt, thisBuild, thisBuildBlocks); counts.Unknown != 0 || counts.Ambiguous != 0 || counts.Same == 0 {
+				t.Errorf("version 3, this build's spelling, counts the readings %+v; want no unknown or ambiguous and some the same", counts)
+			}
+			for _, block := range thisBuildBlocks {
+				body := thisBuild[block.From:block.To]
+				wantVersion, wantAt, wantTexts := 1, versionOneAt, []string{}
+				switch block.ID {
+				case closing:
+					wantVersion, wantAt = 2, versionTwoAt
+				case first:
+					wantVersion, wantAt, wantTexts = 3, versionThreeAt, []string{body}
+				}
+				version, changedAt, sum, texts := indexedChange(t, tx, artifact, block.ID, 3)
+				if version != wantVersion || !changedAt.Equal(wantAt) || sum != BlockTextSum(body) || !slices.Equal(texts, wantTexts) {
+					t.Errorf("%s written %q stands at version %d (%s), sum %s, texts at version 3 %q; want version %d (%s), its sum, texts %q",
+						block.Type, body, version, changedAt, sum, texts, wantVersion, wantAt, wantTexts)
+				}
+			}
 		})
-		if id == "" {
-			t.Fatalf("no paragraph reads %q", was)
-		}
-		return id
-	}
-
-	closing := reword("Closing paragraph.", "Closing paragraph, reworded.")
-	rendering, renderingBlocks := renderedBlocks(t, tree)
-	respelled, placed := pmdoc.PlacedIn(engineRewordedDocument, rendering, renderingBlocks)
-	if !placed {
-		t.Fatalf("the engine's %q is not placed as this build's %q", engineRewordedDocument, rendering)
-	}
-	versionTwoAt := versionOneAt.Add(time.Hour)
-	if counts := indexVersion(t, tx, artifact, 2, pmdoc.RendererVersion+1, versionTwoAt, engineRewordedDocument, respelled); counts.Unknown != 0 || counts.Same == 0 {
-		t.Errorf("version 2, the engine's spelling, counts the readings %+v; want no unknown and some the same", counts)
-	}
-
-	first := reword("first", "first, again")
-	thisBuild, thisBuildBlocks := renderedBlocks(t, tree)
-	versionThreeAt := versionTwoAt.Add(time.Hour)
-	if counts := indexVersion(t, tx, artifact, 3, pmdoc.RendererVersion, versionThreeAt, thisBuild, thisBuildBlocks); counts.Unknown != 0 || counts.Same == 0 {
-		t.Errorf("version 3, this build's spelling, counts the readings %+v; want no unknown and some the same", counts)
-	}
-	for _, block := range thisBuildBlocks {
-		body := thisBuild[block.From:block.To]
-		wantVersion, wantAt, wantTexts := 1, versionOneAt, []string{}
-		switch block.ID {
-		case closing:
-			wantVersion, wantAt = 2, versionTwoAt
-		case first:
-			wantVersion, wantAt, wantTexts = 3, versionThreeAt, []string{body}
-		}
-		version, changedAt, sum, texts := indexedChange(t, tx, artifact, block.ID, 3)
-		if version != wantVersion || !changedAt.Equal(wantAt) || sum != BlockTextSum(body) || !slices.Equal(texts, wantTexts) {
-			t.Errorf("%s written %q stands at version %d (%s), sum %s, texts at version 3 %q; want version %d (%s), its sum, texts %q",
-				block.Type, body, version, changedAt, sum, texts, wantVersion, wantAt, wantTexts)
-		}
 	}
 }
 
@@ -337,7 +346,6 @@ func TestABlockAnotherBuildRespelledKeepsItsVersionAcrossTheNextWrites(t *testin
 // reading of versions 1 and 3 alone would give it, and takes version 3, where its text stands.
 func TestAPassOverAnUnindexedVersionKeepsNoVersionByReading(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	tx := windowFixture(t)
 	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "skipped-md")
 	tree, err := pmdoc.ParseRendering("- a\n- b\n\nClosing paragraph.\n")
@@ -345,10 +353,7 @@ func TestAPassOverAnUnindexedVersionKeepsNoVersionByReading(t *testing.T) {
 		t.Fatal(err)
 	}
 	markdown, blocks := renderedBlocks(t, tree)
-	insertRenderedVersion(t, tx, artifact, 1, markdown, pmdoc.RendererVersion, versionOneAt)
-	if _, won, _, err := IndexBlocks(ctx, tx, artifact, 1, versionOneAt, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
-		t.Fatalf("index version 1: won %t, %v", won, err)
-	}
+	indexVersion(t, tx, artifact, 1, pmdoc.RendererVersion, versionOneAt, markdown, blocks)
 	itemB := tree.Children[0].Children[1].Children[0].Children[0]
 	itemB.Text = "c"
 	changed, _ := renderedBlocks(t, tree)
@@ -360,7 +365,7 @@ func TestAPassOverAnUnindexedVersionKeepsNoVersionByReading(t *testing.T) {
 		t.Fatalf("%q is not placed as %q", restored, markdown)
 	}
 	at := versionOneAt.Add(2 * time.Hour)
-	if counts := indexVersion(t, tx, artifact, 3, pmdoc.RendererVersion+1, at, restored, restoredBlocks); counts != (ReadingCounts{Unknown: 1}) {
+	if counts := indexVersion(t, tx, artifact, 3, pmdoc.RendererVersion+1, at, restored, restoredBlocks); counts != (readingCounts{Unknown: 1}) {
 		t.Errorf("version 3 counts the readings %+v, want the list unknown", counts)
 	}
 	list := restoredBlocks[0]
@@ -396,14 +401,10 @@ func TestAGenuineChangeTakesTheNewVersion(t *testing.T) {
 			tree.Children[0].Children[0].Attrs.BlockID = pmdoc.Some("c2")
 		}},
 		{"nesting", "- a\n- b\n", func(tree *pmdoc.Node) {
-			list := tree.Children[0]
-			itemA, itemB := list.Children[0], list.Children[1]
-			itemA.Children = append(itemA.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{itemB}})
-			list.Children = []*pmdoc.Node{itemA}
+			nestNextItem(tree.Children[0])
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			ctx := context.Background()
 			tx := windowFixture(t)
 			artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "genuine-md")
 			tree, err := pmdoc.ParseRendering(row.markdown)
@@ -411,10 +412,7 @@ func TestAGenuineChangeTakesTheNewVersion(t *testing.T) {
 				t.Fatal(err)
 			}
 			markdown, blocks := renderedBlocks(t, tree)
-			insertRenderedVersion(t, tx, artifact, 1, markdown, pmdoc.RendererVersion, versionOneAt)
-			if _, won, _, err := IndexBlocks(ctx, tx, artifact, 1, versionOneAt, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
-				t.Fatalf("index version 1: won %t, %v", won, err)
-			}
+			indexVersion(t, tx, artifact, 1, pmdoc.RendererVersion, versionOneAt, markdown, blocks)
 			block := blocks[0]
 			row.change(tree)
 			pmdoc.EnsureBlockIDs(tree)
@@ -429,7 +427,7 @@ func TestAGenuineChangeTakesTheNewVersion(t *testing.T) {
 				t.Fatalf("version 2 %q holds no block %s", later, block.ID)
 			}
 			at := versionOneAt.Add(time.Hour)
-			if counts := indexVersion(t, tx, artifact, 2, pmdoc.RendererVersion+1, at, later, laterBlocks); counts.Different == 0 || counts.Unknown != 0 {
+			if counts := indexVersion(t, tx, artifact, 2, pmdoc.RendererVersion+1, at, later, laterBlocks); counts.Different == 0 || counts.Unknown != 0 || counts.Ambiguous != 0 {
 				t.Errorf("version 2 %q counts the readings %+v, want the changed block different", later, counts)
 			}
 			if version, changedAt, _, texts := indexedChange(t, tx, artifact, block.ID, 2); version != 2 || !changedAt.Equal(at) ||
@@ -443,7 +441,7 @@ func TestAGenuineChangeTakesTheNewVersion(t *testing.T) {
 
 // The graph backfill can name a nested block's node without writing its parent column, so its row
 // says it stood at the top level. Where a top-level block held the same bytes, the row's place is
-// that block's too, and the plan answers Unknown and Ambiguous rather than reading the top-level
+// that block's too, and the plan counts it Ambiguous rather than reading the top-level
 // block as the nested one's earlier reading: here the nested list held b beside c, and the
 // top-level list with its bytes held c under b, as the lifted list now does.
 func TestARowWithoutItsParentCannotTakeATopLevelBlocksReading(t *testing.T) {
@@ -462,9 +460,7 @@ func TestARowWithoutItsParentCannotTakeATopLevelBlocksReading(t *testing.T) {
 		t.Fatal(err)
 	}
 	list := tree.Children[2].Children[0].Children[1]
-	itemB, itemC := list.Children[0], list.Children[1]
-	itemB.Children = append(itemB.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{itemC}})
-	list.Children = []*pmdoc.Node{itemB}
+	nestNextItem(list)
 	tree.Children = []*pmdoc.Node{list}
 	pmdoc.EnsureBlockIDs(tree)
 	markdown, later := renderedBlocks(t, tree)
@@ -473,8 +469,8 @@ func TestARowWithoutItsParentCannotTakeATopLevelBlocksReading(t *testing.T) {
 	}
 	at := versionOneAt.Add(time.Hour)
 	insertRenderedVersion(t, tx, artifact, 2, markdown, pmdoc.RendererVersion, at)
-	if counts := planVersion(t, tx, artifact, 2, at, markdown, later).ReadingCounts(); counts != (ReadingCounts{Unknown: 1, Ambiguous: 1}) {
-		t.Errorf("version 2 %q counts the readings %+v, want the unparented list Unknown and Ambiguous", markdown, counts)
+	if counts := planVersion(t, tx, artifact, 2, at, markdown, later).readings; counts != (readingCounts{Ambiguous: 1}) {
+		t.Errorf("version 2 %q counts the readings %+v, want the unparented list Ambiguous", markdown, counts)
 	}
 }
 
@@ -495,6 +491,72 @@ func TestASuppliedReadIsSharedOnlyForItsOwnBytes(t *testing.T) {
 		}
 		if whole := source.whole(); whole == nil || whole.Markdown != markdown {
 			t.Errorf("the version %q is read as %+v", markdown, whole)
+		}
+	}
+}
+
+// Eight times as many siblings permits 24 times the work, not the 64 times a scan per row costs.
+func TestPlacingEarlierBlocksIsLinearInTheSiblingCount(t *testing.T) {
+	// Not parallel: Growth measures CPU time on the calling thread.
+	fixture := func(size int) func() func() {
+		var markdown strings.Builder
+		for index := range size {
+			fmt.Fprintf(&markdown, "item %08d\ncontinued\n\n", index)
+		}
+		read, err := pmdoc.ReadVersion(markdown.String())
+		if err != nil || read == nil || len(read.Blocks) != size {
+			t.Fatalf("read %d siblings: %v", size, err)
+		}
+		source := newIndexedSource(1, markdown.String(), read)
+		rows := make(map[string]storedBlock, size)
+		chains := make([][]string, size)
+		for index := range size {
+			id := fmt.Sprint(index)
+			rows[id] = storedBlock{sum: source.sum(index), node: id}
+			chains[index] = []string{id}
+		}
+		claims := rowClaims(rows)
+		return func() func() {
+			earlier := &indexedSource{version: 1, markdown: source.markdown, read: read, sums: source.sums}
+			return func() {
+				for index, chain := range chains {
+					if got, ambiguous := placeEarlier(earlier, rows, claims, chain); ambiguous || got != index {
+						t.Fatalf("sibling %d placed at %d, ambiguous %t", index, got, ambiguous)
+					}
+				}
+			}
+		}
+	}
+	growth, small, large := cputest.Growth(3, 8, fixture(1_000), fixture(8_000))
+	t.Logf("placement CPU: 8 x 1,000 siblings %s; 8,000 siblings %s; growth %.2f (at most 24)", small, large, growth)
+	if growth > 24 {
+		t.Fatalf("placing eight times as many siblings costs %.2f times the work, past the linear allowance of 24", growth)
+	}
+}
+
+func TestSameSumSiblingsWithDifferentReadingsStayAmbiguous(t *testing.T) {
+	t.Parallel()
+	const markdown = "- a\n\n  * b\n    * c\n-   d\n\n    * b\n    * c\n"
+	read, err := pmdoc.ReadVersion(markdown)
+	if err != nil || read == nil {
+		t.Fatal(err)
+	}
+	const first, second = 2, 7
+	left, right := read.Blocks[first], read.Blocks[second]
+	if left.Parent != right.Parent || markdown[left.From:left.To] != markdown[right.From:right.To] ||
+		read.SameReading(first, read, second) {
+		t.Fatal("the two sibling lists must have identical bytes but different readings")
+	}
+	source := newIndexedSource(1, markdown, read)
+	rows := map[string]storedBlock{
+		"outer":  {sum: source.sum(0), node: "outer"},
+		"first":  {sum: source.sum(first), node: "first", parent: "outer"},
+		"second": {sum: source.sum(second), node: "second", parent: "outer"},
+	}
+	claims := rowClaims(rows)
+	for _, id := range []string{"first", "second"} {
+		if at, ambiguous := placeEarlier(source, rows, claims, []string{"outer", id}); at != -1 || !ambiguous {
+			t.Errorf("%s placed at %d, ambiguous %t; equal sums cannot replace the different readings", id, at, ambiguous)
 		}
 	}
 }

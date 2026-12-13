@@ -106,7 +106,7 @@ func ParseRendering(markdown string) (*Node, error) {
 // parseRenderingWithBlockIDs keeps the read-back budget while the caller supplies the block IDs,
 // under the same mint contract as ParseWithBlockIDs.
 func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, dropLeadingMark, readBackBudget(), mint)
+	return parseRendering(markdown, mint, nil)
 }
 
 // ParseRenderingWithBlockIDs is ParseRendering with mint, rather than the package-level generator
@@ -115,7 +115,22 @@ func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, err
 // from it without installing it for the whole process. mint must not be nil, and it must keep
 // returning ids that are new and not empty, as ParseWithBlockIDs' mint must.
 func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, dropLeadingMark, readBackBudget(), mint)
+	return parseRenderingWithBlockIDs(markdown, mint)
+}
+
+func parseRendering(markdown string, mint func() string, read *VersionRead) (*Node, error) {
+	var placed func(*Node, ast.Node, []byte, int, markdownOffsets)
+	if read != nil {
+		placed = read.placing(markdown)
+	}
+	doc, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), placed)
+	if err != nil {
+		return nil, err
+	}
+	if mint != nil {
+		ensureBlockIDs(doc, mint)
+	}
+	return doc, nil
 }
 
 // ParseWithSourceStarts parses markdown as Parse does, but for a U+FEFF it starts with, and also
@@ -651,14 +666,14 @@ func outlineOf(root ast.Node, source []byte, rest int, offsets markdownOffsets) 
 					addHeading(start, within, -1)
 				}
 			case *typedDirective:
-				closer, end := last, rest+len(source)
-				switch {
-				case block.Closed:
-					closer, end = block.closer, rest+block.end
-				case within >= 0:
-					// The closing line of the typed block holding it closes both.
-					end = outline.TypedBlocks[within].End
+				closer, enclosing := last, len(source)
+				if within >= 0 {
+					enclosing = outline.TypedBlocks[within].End - rest
 				}
+				if block.Closed {
+					closer = block.closer
+				}
+				end := rest + block.endWithin(enclosing)
 				outline.TypedBlocks = append(outline.TypedBlocks, OutlineTypedBlock{Start: rest + lineStart(source, start), End: end, Within: within})
 				walk(block, len(outline.TypedBlocks)-1, closer)
 			case *ast.List, *ast.Blockquote, *extensionast.Footnote:

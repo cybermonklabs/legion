@@ -1012,17 +1012,20 @@ func placeBlocks(nodes []model.ArtifactBlock, fits []bool) (placed, parents []in
 		if !fits[index] {
 			continue
 		}
-		parent := -1
-		for above := held[index]; above >= 0; above = held[above] {
-			if fits[above] {
-				parent = above
-				break
-			}
-		}
+		parent := placedParent(held, fits, index)
 		placed = append(placed, index)
 		parents = append(parents, parent)
 	}
 	return placed, parents
+}
+
+func placedParent(parents []int, fits []bool, index int) int {
+	for above := parents[index]; above >= 0; above = parents[above] {
+		if fits[above] {
+			return above
+		}
+	}
+	return -1
 }
 
 // parentTuple is one statement about the block that holds another: an assertion of the parent

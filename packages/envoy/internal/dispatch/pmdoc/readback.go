@@ -156,9 +156,10 @@ func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 
 // readStored reads the exact text a write stores, using the stored-markdown parser.
 func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
-	back, read, err := readVersion(markdown, markdown)
-	if err == nil {
-		EnsureBlockIDs(back)
+	read := &VersionRead{Markdown: markdown}
+	back, err := parseRendering(markdown, mintBlockID, read)
+	if err != nil {
+		read = nil
 	}
 	return WrittenReadBack{Markdown: markdown, Tree: back, Read: read}, renderedNesting(doc, err)
 }
