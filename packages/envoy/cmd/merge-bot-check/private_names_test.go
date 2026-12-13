@@ -35,6 +35,10 @@ func TestPrivateNamesFromFile(t *testing.T) {
 		{"stacked-left-out", 1, []string{"stacked heads: 0 staged, 1 left out for private-names, 0 UNKNOWN"}},
 		{"stacked-base-changed-bound", 0, []string{"main-based private-names left-outs: 1 read, 0 wrong, 0 UNKNOWN", "stacked heads: 1 staged, 0 left out for private-names, 0 UNKNOWN"}},
 		{"base-unbound", 3, []string{"UNKNOWN", "101", "102"}},
+		{"base-change-at-pass-second", 3, []string{"UNKNOWN", "101"}},
+		{"base-change-at-pass-subsecond", 3, []string{"UNKNOWN", "101"}},
+		{"run-started-in-pass-second", 3, []string{"UNKNOWN", "101"}},
+		{"success-margin-edge-subsecond", 0, []string{"1 read, 0 wrong"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
