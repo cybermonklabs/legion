@@ -109,8 +109,9 @@ var (
 	// DocumentOfConversation is a file of an agent's conversation on a route of a project
 	// document's comments, asks, events or subscribers, which a conversation has none of.
 	DocumentOfConversation = Condition{"file of an agent's conversation"}
-	// ProjectDocumentRemoved is a project's document on the removal of an untouched issue document.
-	ProjectDocumentRemoved = Condition{"removal of a project document"}
+	// DeletedNotDocument is the delete or the restore of an artifact that is a file or an image, or
+	// a file of an agent's conversation: only a document of an issue or a project is deleted.
+	DeletedNotDocument = Condition{"delete of an artifact that is no document"}
 	// SpecRenamed is the title correction of an issue's spec, whose name is fixed.
 	SpecRenamed = Condition{"title correction of the spec"}
 	// RenamedNotDocument is the title correction of an artifact that is a file or an image.
@@ -138,9 +139,12 @@ var (
 	OwnerIssueClosed = Condition{"issue closed"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
 	PostWithdrawn = Condition{"post deleted"}
-	// ArtifactTouched is the removal of an issue document that holds writing, a later version, an
-	// unsettled edit or anything that names it.
-	ArtifactTouched = Condition{"document touched"}
+	// DocumentDeleted is a request that reads or writes a document its delete marked, or that
+	// writes under the name or the slug a deleted document holds.
+	DocumentDeleted = Condition{"document deleted"}
+	// DocumentNotDeletable is the delete of an issue's primary document, or of a document that
+	// plays a role.
+	DocumentNotDeletable = Condition{"document not deletable"}
 	// NoSettledVersion is a review or an approval request of a document that has no settled
 	// version yet.
 	NoSettledVersion = Condition{"no settled version"}
@@ -281,8 +285,9 @@ var (
 	// setting is on, by a credential that does not prove the daemon's session.
 	RoleHolderSessionUnproven = Condition{"role holders on a credential that does not prove the daemon's session"}
 	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding
-	// neither person nor issue-create, independent of the actor the request body names.
-	IssueCreateWithoutScope = Condition{"issue creation without the person or issue-create scope"}
+	// neither person nor issue-create, or holding issue-create but not person and naming a project
+	// other than the create's, independent of the actor the request body names.
+	IssueCreateWithoutScope = Condition{"issue creation without the person or issue-create scope, or with issue-create bound to another project"}
 	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
 	// the form that names no slug, read by a credential that does not hold the person scope.
 	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}

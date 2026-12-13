@@ -308,7 +308,7 @@ func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the claims for the lane: %v", err)
 	}
-	rig.s.refreshStalePlugins(claims, "sweep")
+	rig.s.refreshStalePlugins(rig.ctx, claims, "sweep")
 	rig.sweepsSettled(1)
 	if c := rig.claimOf(claim.RoleImplementer); c.State != supervise.StateReady || len(rig.launchesOf(claim.RoleImplementer)) != 0 {
 		t.Fatalf("the ready stale implementer is %s with launches %+v after the pass, want it left ready until its next task", c.State, rig.launchesOf(claim.RoleImplementer))
@@ -349,7 +349,7 @@ func TestAClaudeCodeClaimOnAnotherContractKeepsItsPod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the claims for the lane: %v", err)
 	}
-	rig.s.refreshStalePlugins(claims, "sweep")
+	rig.s.refreshStalePlugins(rig.ctx, claims, "sweep")
 	rig.sweepsSettled(2)
 	rig.wantNoRound("the sweeps over a pod with a Claude Code claim on another contract")
 	if c := rig.claimOf(claim.RoleReviewer); c.State != supervise.StateReady {

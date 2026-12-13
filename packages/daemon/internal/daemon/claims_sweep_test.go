@@ -84,12 +84,12 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	}
 
 	live := slices.DeleteFunc(slices.Clone(claims), func(c supervise.Claim) bool { return c.Token == token })
-	s.refreshStalePlugins(live, "sweep")
+	s.refreshStalePlugins(ctx, live, "sweep")
 	decided("the claim's machine to decide what a refresh handed the live claims alone posted it")
 	if got := len(resumesOf(rt, token)); got != resumed {
 		t.Errorf("a refresh handed the live claims alone relaunched the retried claim (%d resumes, want %d): this case proves nothing", got, resumed)
 	}
-	s.refreshStalePlugins(claims, "sweep")
+	s.refreshStalePlugins(ctx, claims, "sweep")
 	decided("the claim's machine to decide what the sweep's refresh posted it")
 	testwait.Eventually(t, "the sweep's refresh to relaunch the claim retried during its reconciliation", func() bool {
 		return len(resumesOf(rt, token)) == resumed+1

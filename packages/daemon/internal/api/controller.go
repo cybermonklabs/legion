@@ -352,7 +352,7 @@ func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Reque
 		s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_TOKEN_FAILED", "GitHub token exchange failed")
 		return
 	}
-	app, err := appauth.AppRoleFor(claim.RoleController, nil)
+	app, err := appauth.AppRoleFor(claim.RoleController, nil, appauth.Planned{})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the controller's GitHub App")
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", err.Error())
@@ -566,7 +566,7 @@ func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request,
 		return false
 	}
 	c := m.Claim()
-	if !s.staleController(c) {
+	if !s.staleController(r.Context(), c) {
 		return false
 	}
 	s.logStaleRefusal(r, "session", stored.Session, c.PluginContract)
@@ -575,16 +575,22 @@ func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
-// staleController is whether the daemon-launched controller's claim c is refused as a stale
-// process: a relaunch onto this daemon's plugin replaces its process
-// (supervise.RelaunchReplacesStalePlugin) and it is in no turn. The daemon relaunches a stale
-// controller at once in every state that holds a process (supervise.RelaunchesWithoutATask), so a
-// ready or idle one is refused while that relaunch is under way; one in a turn is served so the
-// turn can end before the relaunch its machine holds for that end. The worker routes' rule serves
-// an idle claim instead, since no relaunch comes for it until its next task (staleClaim).
-func (s *server) staleController(c supervise.Claim) bool {
-	return supervise.RelaunchReplacesStalePlugin(c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall) &&
-		c.State != supervise.StateWorking
+// The daemon relaunches a stale controller without waiting for a task, so its ready and idle
+// calls are refused unlike a worker's. A working controller still needs its grants to push before
+// the relaunch held for its turn's end. A failed plan read establishes no relaunch to wait for.
+func (s *server) staleController(ctx context.Context, c supervise.Claim) bool {
+	if c.State == supervise.StateWorking {
+		return false
+	}
+	stale, err := supervise.RelaunchReplacesStalePlugin(ctx, c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so the call is not refused as one from a stale plugin",
+				"claim", c.Token, "pluginContract", c.PluginContract, "daemonApiVersion", DaemonAPIVersion(), "error", err)
+		}
+		return false
+	}
+	return stale
 }
 
 // refuseIfStaleControllerSession is readBody's identity check for the grants route's controller

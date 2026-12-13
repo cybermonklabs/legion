@@ -1397,7 +1397,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		if !sends {
 			return m.relaunchAfterDrop(ctx)
 		}
-		if m.raiseStaleTaskRelaunchFor(*p) {
+		if m.raiseStaleTaskRelaunchFor(ctx, *p) {
 			return nil
 		}
 		return m.startSend(ctx, conn)
@@ -1454,7 +1454,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// A task for a claim whose plugin is stale relaunches the claim instead of reaching the stale
 	// process (raiseStaleTaskRelaunchFor), once every drop, the reviewer's head and the restart's
 	// question have been decided: its ready sends the task, after adoption as every send.
-	if m.raiseStaleTaskRelaunchFor(*p) {
+	if m.raiseStaleTaskRelaunchFor(ctx, *p) {
 		return nil
 	}
 	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
