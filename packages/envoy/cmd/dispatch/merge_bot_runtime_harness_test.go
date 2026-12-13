@@ -807,6 +807,9 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		}
 		id := int64(800 + h.dispatches)
 		status, conclusion := "completed", "success"
+		if dispatch.Inputs["merge-bot-staging"] == "true" && h.scenario.Failure != "" {
+			conclusion = "failure"
+		}
 		if !h.ciComplete {
 			status, conclusion = "in_progress", ""
 		}
