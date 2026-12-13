@@ -16,7 +16,9 @@ body: |-
   the failed-socket fallback.
   A selected Agent conversation stays drawn when marking its replies read takes its root out of
   the session's newest-fifty-plus-unread list: the pane then reads that conversation by its root,
-  and a refresh, a withdrawal or a rename shows the server's current answer for it.
+  and a refresh, a withdrawal or a rename shows the server's current answer for it. Where the
+  Dispatch process that answers does not serve the session-state read yet, the conversation's pane
+  says a release is in progress rather than that the session left the live list.
   An ask thread with more than 40 shown replies draws its first 40 (and 40 past a reply a link
   names), then 40 more in each frame after, below the replies already drawn. A key that moves
   the view, finds or selects, a press, wheel or touch in the thread's scroller, a scroll that

@@ -11,7 +11,7 @@ import { onRealTurns } from "../../__tests__/fake-clock";
 import { elementPaint, mockFirstScreen } from "../../__tests__/first-screen-timing";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
@@ -332,7 +332,8 @@ test("an Agent row's card draws the message, the session's reply and the compose
 });
 
 test("a selected Agent root outside the list window reads fresh turns after reply marks, withdrawal and rename", async () => {
-  const registry = spy("listAgents", [session]);
+  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([session]));
+  restores.push(spyOn(api, "listAgents").mockResolvedValue([session]), states);
   const root = message("message-1", "The old question");
   const reply = message("reply-1", "Before reading", {
     author: { id: "planner", kind: "session" },
@@ -422,8 +423,11 @@ test("a selected Agent root outside the list window reads fresh turns after repl
   expect(box).toHaveValue("Keep this draft");
 
   stage = 3;
-  registry.mockResolvedValue([{ ...session, title: "Renamed planner" }]);
-  await act(() => client.invalidateQueries({ queryKey: ["agents"] }));
+  states.mockImplementation(statesOf([{ ...session, title: "Renamed planner" }]));
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["agent-states"] });
+    await client.invalidateQueries({ queryKey: ["agents"] });
+  });
   await screen.findByText("After rename");
   expect(turnHeads(screen.getByTestId("inbox-thread-agent"))[1]).toMatch(/^Renamed planner · /);
   expect(box).toHaveValue("Keep this draft");
@@ -438,7 +442,7 @@ const listedOnce = (body: string): MessageRead[] => [
 
 for (const outcome of ["paint", "refusal"] as const) {
   test(`an Agent conversation kept drawn during eviction keeps its open's paint watcher until ${outcome}`, async () => {
-    spy("listAgents", [session]);
+    listed([session]);
     const focused = Promise.withResolvers<AgentConversationRead[]>();
     spy("listAgentMessages", []).mockImplementation(async (_session, _press, root) =>
       root === undefined ? [] : focused.promise
@@ -561,7 +565,7 @@ for (const outcome of ["paint", "refusal"] as const) {
 }
 
 test("a selected Agent root the list holds draws from the list with no read by root", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   const reads = spyOn(api, "listAgentMessages").mockImplementation(async () =>
     listedOnce("Listed words")
   );
@@ -578,7 +582,7 @@ test("a selected Agent root the list holds draws from the list with no read by r
 
 for (const status of [403, 404, 500]) {
   test(`a selected Agent root out of the list whose read by root answers ${status} hides the cached turns`, async () => {
-    spy("listAgents", [session]);
+    listed([session]);
     let evicted = false;
     const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
       if (!evicted) return listedOnce("Old authorized words");
@@ -597,7 +601,7 @@ for (const status of [403, 404, 500]) {
 }
 
 test("a selected Agent root neither the list nor its read by root holds draws no cached turns or composer", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   let evicted = false;
   const reads = spyOn(api, "listAgentMessages").mockImplementation(async () =>
     evicted ? [] : listedOnce("Old authorized words")
@@ -614,7 +618,7 @@ test("a selected Agent root neither the list nor its read by root holds draws no
 });
 
 test("a selected Agent root out of the list draws its read by root's delete, not the list's old words", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   let evicted = false;
   const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
     if (!evicted) return listedOnce("Old authorized words");
@@ -646,7 +650,7 @@ test("a selected Agent root out of the list draws its read by root's delete, not
 // root, here a read of the list alone as another view of the session makes it. A second eviction
 // draws that list answer until its own read by root lands.
 test("a selected Agent root out of the list again never draws an answer older than the list that held it", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   let stage: "listed" | "evicted" | "listed again" | "evicted again" = "listed";
   const fresh = Promise.withResolvers<MessageRead[]>();
   const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
@@ -694,7 +698,7 @@ test("a selected Agent root out of the list again never draws an answer older th
 // it does not, never an absent conversation and never the line of a failed read.
 for (const served of ["holds", "lacks"] as const) {
   test(`a selected Agent root out of the list, read from an old server's window that ${served} it, never draws absence`, async () => {
-    spy("listAgents", [session]);
+    listed([session]);
     const row = (id: string, body: string) => ({
       message: message(id, body),
       replies: [],
@@ -803,6 +807,33 @@ test("a session the live list no longer holds says so and offers no composer", a
   expect(ended.textContent).toBe("Not in the live session list — it may have ended.");
   expect(document.querySelector("[data-inbox-agent-composer]")).toBeNull();
   // The thread is still there to read, whatever became of the session.
+  expect(screen.getByTestId("inbox-thread-agent").textContent).toContain("Looked at it.");
+});
+
+// While a release rolls, a build from before the states read answers it as a route it does not
+// serve. That says nothing of the session, so the pane says the release is under way and keeps
+// the thread, never the line of a session the list no longer holds.
+test("a session whose states read an older build does not serve is not called ended", async () => {
+  await warmMarkdownRenderer();
+  restores.push(
+    spyOn(api, "listAgents").mockResolvedValue([session]),
+    spyOn(api, "listAgentStates").mockRejectedValue(notOfferedYetError())
+  );
+  spy("listAgentMessages", [
+    {
+      message: message("message-1", "Have a look at the build"),
+      replies: [
+        message("reply-1", "Looked at it.", {
+          author: { id: "planner", kind: "session" },
+          in_reply_to: "message-1",
+        }),
+      ],
+    } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow());
+
+  await screen.findByText(NO_ROUTE_ROLLING_RELEASE_MESSAGE);
+  expect(screen.queryByTestId("agent-session-ended")).toBeNull();
   expect(screen.getByTestId("inbox-thread-agent").textContent).toContain("Looked at it.");
 });
 
