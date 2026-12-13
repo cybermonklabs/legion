@@ -106,6 +106,9 @@ func newTreesRig(t *testing.T, n int, at phase.Phase) *treesRig {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
+	// The fixture's writes are the rig daemon's project's, as that daemon's pool names it, so the
+	// cross-project fence refuses none of them (LGT04) and no fixture write counts as a fallback.
+	st.Pool().UseProject(cfg.Project)
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)

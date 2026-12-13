@@ -52,8 +52,9 @@ func waitsBehindTreeFacts(t *testing.T, pool store.TxPool, write func(context.Co
 	}
 	defer release()
 	var held []string
-	if err := holder.QueryRow(ctx, `select legion_take_trees($1, '{}'::text[], '{}'::text[],
-		(select coalesce(array_agg(distinct tree), array['TEST-1']) from issues), '{}'::text[], '{}'::int[], '{}'::text[], '{}'::text[], '{}'::text[])`,
+	if err := holder.QueryRow(ctx, `select roots from legion_take_trees($1, '{}'::text[], '{}'::text[],
+		(select coalesce(array_agg(distinct tree), array['TEST-1']) from issues), '{}'::text[], '{}'::int[], '{}'::text[], '{}'::text[], '{}'::text[],
+		'{}'::text[], '{}'::text[])`,
 		testpg.Project).Scan(&held); err != nil {
 		t.Fatalf("hold every tree's key: %v", err)
 	}
