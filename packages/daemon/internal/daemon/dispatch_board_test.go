@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -479,7 +480,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		text := cmp.Or(b.texts[document], b.markdown)
 		answer := map[string]any{"markdown": text, "number": number}
 		if req.Header.Get("Dispatch-Trees") == "1" {
-			version, err := dispatchtest.RecordedVersion(text)
+			version, err := dispatchtest.RecordedVersionInProject(text, b.project)
 			if err != nil {
 				b.t.Errorf("serve the version %s: %v", path, err)
 				http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -492,6 +493,18 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 	case req.Method == http.MethodPost && path == "/api/v2/body-checks":
 		_, _ = io.WriteString(w, "{}")
+	case req.Method == http.MethodPost && path == "/api/v2/markdown-writes":
+		var body struct {
+			Doc dispatchbody.Node `json:"doc"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			b.t.Errorf("decode the document to write: %v", err)
+			http.Error(w, "invalid document", http.StatusBadRequest)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(map[string]string{"markdown": body.Doc.PlainText()}); err != nil && !clientGone(req, err) {
+			b.t.Errorf("write the document's text: %v", err)
+		}
 	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts" && b.documents != "":
 		_, _ = io.WriteString(w, b.documents)
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.HasSuffix(path, "/reviews") &&

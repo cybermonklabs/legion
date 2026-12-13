@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/sjawhar/envoy/dispatchblocks"
 )
@@ -75,6 +76,34 @@ func RecordedVersion(markdown string) (VersionFixture, error) {
 	}
 	if fixture.Markdown != markdown {
 		return VersionFixture{}, fmt.Errorf("%s holds the answer for another markdown", path)
+	}
+	return fixture, nil
+}
+
+// RecordedVersionInProject binds a recorded project to the test's own project. Only the fixture
+// uses the fixed key: the answer's Markdown, tree and reference facts keep the test's real issue
+// keys, so a random project does not require another copy of the same parser answer.
+func RecordedVersionInProject(markdown, project string) (VersionFixture, error) {
+	const fixtureProject = "FIXTURE"
+	prefix := "dispatch://" + project + "-"
+	if !strings.Contains(markdown, prefix) {
+		return RecordedVersion(markdown)
+	}
+	template := strings.ReplaceAll(markdown, prefix, "dispatch://"+fixtureProject+"-")
+	fixture, err := RecordedVersion(template)
+	if err != nil {
+		return VersionFixture{}, err
+	}
+	encoded, err := json.Marshal(fixture)
+	if err != nil {
+		return VersionFixture{}, err
+	}
+	bound := strings.ReplaceAll(string(encoded), fixtureProject+"-", project+"-")
+	if err := json.Unmarshal([]byte(bound), &fixture); err != nil {
+		return VersionFixture{}, err
+	}
+	if fixture.Markdown != markdown {
+		return VersionFixture{}, fmt.Errorf("binding the version fixture to project %s changed its Markdown", project)
 	}
 	return fixture, nil
 }
