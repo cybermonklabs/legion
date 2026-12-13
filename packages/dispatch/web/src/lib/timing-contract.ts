@@ -45,6 +45,9 @@ export const RENDER_SOURCE = { element: "element", frameBound: "frame_bound" } a
 export type RenderSource = (typeof RENDER_SOURCE)[keyof typeof RENDER_SOURCE];
 export type ElementTimingSupport = "supported" | "unsupported" | "unknown";
 export const INBOX_OPEN_BODY_ATTRIBUTE = "data-inbox-open-body";
+/** Stands in the result for the part of it the page draws after its first frames, so an open is
+ *  not complete while it is in view. */
+export const INBOX_OPEN_LATER_ATTRIBUTE = "data-inbox-open-later";
 
 export function inboxOpenElementTiming(threadId: string, bodyOrControlId: string): string {
   return `inbox-open:${threadId}:${bodyOrControlId}`;

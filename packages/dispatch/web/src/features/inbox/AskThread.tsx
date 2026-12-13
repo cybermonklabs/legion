@@ -1,7 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useRef, useState } from "react";
+import { type ReactNode, startTransition, useContext, useEffect, useRef, useState } from "react";
 
 import type { ArtifactOwner, WriteMethod } from "../../api/client";
 import { holdReadThrough } from "../../api/read-bound";
@@ -12,6 +12,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
+import { INBOX_OPEN_LATER_ATTRIBUTE } from "../../lib/timing-contract";
 import { textPrimaryOnSurfaceMuted } from "../../theme/classes";
 import {
   borderDefault,
@@ -66,6 +67,39 @@ import { useQuestionLabel } from "./question-label";
 import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 import { UnsentText } from "./UnsentText";
+
+/** How many of a thread's shown replies its first draw holds, from the top of the drawn order:
+ *  more than a pane shows at once. */
+const FIRST_DRAWN_REPLIES = 12;
+/** How many more each later frame draws, so no frame lays out hundreds of replies at once. */
+const LATER_REPLIES_PER_FRAME = 40;
+
+/** The replies `shown` holds that are drawn so far: the first `FIRST_DRAWN_REPLIES`, through the
+ *  one a link names (`current`), then more on each frame after, until every one is. A thread of
+ *  hundreds of replies paints its first screen before it lays out the rest. */
+function useStagedReplies<Reply extends { readonly id: string }>(
+  shown: readonly Reply[],
+  current: string | undefined,
+  key: string
+): readonly Reply[] {
+  const first = Math.max(FIRST_DRAWN_REPLIES, shown.findIndex((reply) => reply.id === current) + 1);
+  const [later, setLater] = useState({ count: 0, key });
+  const count = first + (later.key === key ? later.count : 0);
+  const staged = count < shown.length;
+  useEffect(() => {
+    if (!staged) return;
+    const frame = requestAnimationFrame(() =>
+      startTransition(() =>
+        setLater((prior) => ({
+          count: (prior.key === key ? prior.count : 0) + LATER_REPLIES_PER_FRAME,
+          key,
+        }))
+      )
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [count, key, staged]);
+  return staged ? shown.slice(0, count) : shown;
+}
 
 function AskReply({
   comment,
@@ -627,21 +661,30 @@ export function AskThread({
   // rather than behind a control the reader must find. Seeding, not overriding: once the reader
   // uses the control, their choice wins.
   const showAll = showAllReplies ?? folded.some((comment) => comment.id === currentReplyId);
+  const drawn = useStagedReplies(shown, currentReplyId, ask.id);
 
   const replyList =
     shown.length === 0 ? null : (
-      <ul className="space-y-2">
-        {shown.map((comment) => (
-          <AskReply
-            comment={comment}
-            current={comment.id === currentReplyId}
-            key={comment.id}
-            markRef={comment === newestReply ? markNewest : undefined}
-            owner={owner}
-            threadOn={threadOn}
+      <>
+        <ul className="space-y-2">
+          {drawn.map((comment) => (
+            <AskReply
+              comment={comment}
+              current={comment.id === currentReplyId}
+              key={comment.id}
+              markRef={comment === newestReply ? markNewest : undefined}
+              owner={owner}
+              threadOn={threadOn}
+            />
+          ))}
+        </ul>
+        {drawn.length === shown.length ? null : (
+          <div
+            {...{ [INBOX_OPEN_LATER_ATTRIBUTE]: "" }}
+            style={{ height: `${(shown.length - drawn.length) * 4}rem` }}
           />
-        ))}
-      </ul>
+        )}
+      </>
     );
   // The fold and what it holds are one block, drawn furthest from the newest message: under the
   // question in Oldest first, at the foot of the thread in Newest first.
