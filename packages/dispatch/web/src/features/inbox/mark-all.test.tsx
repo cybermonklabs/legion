@@ -42,7 +42,6 @@ import {
   marksThread,
   useMarkAllRead,
 } from "./mark-all";
-import { useUnreadThreadCount } from "./useInboxCount";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -57,18 +56,14 @@ const AS_OF = ONE_READ_AS_OF;
 /**
  * The bar the Inbox draws **Mark all read** in (`Inbox.tsx`): an action of its **More**, kept
  * there at every width, with what a refused or stopped press says under the bar, and the one
- * number the sidebar's Inbox count and the compact header's Inbox link both read beside it
- * (`useUnreadThreadCount` over the one read's `meInboxCountQuery`, which is what `Sidebar.tsx`
- * and `app.tsx` each add their Needs-you count to). The list is the reader's Reply and Agent rows
- * of the one read, which the Inbox draws them from. The bar is the surface the action, its
- * refusal and the word of a press the reader stopped live on; the press itself is the Inbox's own
- * hook, which is what this file is about.
+ * unread-thread count beside it (`meInboxCountQuery`), one part of the production Inbox number.
+ * The list is the reader's Reply and Agent rows from the one read.
  */
 function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
   const threads = meInboxThreads(useQuery(meInboxQuery()).data);
   const rows: readonly InboxListRow[] = threads.map((thread) => ({ kind: "thread", thread }));
   const markAll = useMarkAllRead({ asOf: AS_OF, filters, rows });
-  const count = useUnreadThreadCount();
+  const count = useQuery(meInboxCountQuery()).data;
   return (
     <>
       <output data-testid="inbox-count">{count}</output>
