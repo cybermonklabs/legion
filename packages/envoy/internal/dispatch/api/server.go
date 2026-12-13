@@ -156,16 +156,12 @@ type Deps struct {
 	// fetches one project twice at once. The source row, not this sharing, orders every process's
 	// writes (architecture.Importer).
 	Architecture *architecture.Importer
-	// Renames is the rename pairs the boot read (store.ReadRepoRenames). The results routes name
-	// a check's repository by its canonical name under them, and GET /api/v1/issues/resolve finds
-	// a link stored under either name of a pair. The zero value holds no pairs.
-	Renames refs.Renames
 	// Attributor attributes the pull requests a results read or a recorded result reads through
 	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
 	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads), and
 	// marks their head rows after the write (delivery.Attributor.LeaveLinkedHeadsUnread). NewDeps
-	// builds it of Renames and MergeWindowRepos, so it attributes by the same pairs renamedRepo and
-	// resolveIssueRef read, and owes the merge window the reads the process's own Attributor does.
+	// builds it of MergeWindowRepos, so it owes the merge window the reads the process's own
+	// Attributor does.
 	Attributor *delivery.Attributor
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
@@ -453,9 +449,6 @@ type DepsInput struct {
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
-	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
-	// NewDeps builds Deps.Attributor of them.
-	Renames refs.Renames
 	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
 	// DISPATCH_MERGE_WINDOW_REPOS, and none where the window does not run (cmd/dispatch's main):
 	// Deps.Attributor owes the window a read of an open pull request of one of them whose link an
@@ -625,8 +618,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GitHub:                   github,
 		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
-		Renames:                  input.Renames,
-		Attributor:               delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
+		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:         input.MergeWindowRepos,
 		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
 		ConflictWorker:           input.ConflictWorker,
@@ -1328,9 +1320,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// than the path (withMountedRoute).
 	served := compressAnswers(handler)
 	if route.tagsItsAnswers() {
-		// Just outside compression, so the ETag of a /api/v2 read's JSON answer is the hash of the
-		// bytes sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the
-		// access-log line, so the line records the 304 a reader holding that tag is answered
+		// Just outside compression, so the ETag of a tagged read's JSON answer - each /api/v2
+		// read's, and each /api/v1 read's whose row names TaggedAtV1 - is the hash of the bytes
+		// sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the access-log
+		// line, so the line records the 304 a reader holding that tag is answered
 		// (conditional_reads.go).
 		served = tagAnswers(served)
 	}
@@ -1607,11 +1600,15 @@ func parseQueryInt(query url.Values, field string, min, max int) (value int, pre
 	return parsed, true, true
 }
 
-// parseQueryBool reads one query parameter as true or false. The route layer refuses repeated
-// scalar keys before it runs. trim preserves search's whitespace handling; related and plans
-// read an untrimmed value. readFirst retains their Get-style handling of a blank value as absent,
-// while strict mode refuses a blank value and keeps its defensive multiplicity check.
-// Single-value refusals keep each route's own code and message.
+// parseQueryBool reads one query parameter as true or false, as parseQueryInt reads one as an
+// integer: present is false when the request carried no value the route reads, and a value that
+// is neither "true" nor "false" is present with valid false, so each route writes its own code
+// and message around it. The route layer refuses a repeated scalar key before any handler runs.
+// trim cuts the value's surrounding whitespace before it is read, which search's ?keywords_only=
+// does and the other readers do not. readFirst keeps the related and plans routes' Get-style
+// reading of a blank value as no value; without it a blank value is refused, as search and the
+// document lists' ?include_deleted= (includeDeletedQuery) refuse it, and the defensive
+// multiplicity check stays.
 func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value, present, valid bool) {
 	values, ok := query[field]
 	if !ok {
