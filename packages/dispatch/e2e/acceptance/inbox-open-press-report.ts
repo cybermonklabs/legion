@@ -15,8 +15,14 @@
  *   session, the page's context, with the SDK's `web_build`). A copy the receiver never took
  *   fails, and so does a completed open the page made no mark for.
  * - `native`: a measured mark is Chromium's element paint of the whole result: at the mark the
- *   result was visible and held every turn of its thread, drawn or behind its fold. A frame
- *   estimate, or a mark the production reader reads no timing from, has no element paint.
+ *   result was visible and held every turn of its thread, drawn or behind its fold. An answered
+ *   ask's thread is held, at the mark, to the context's own read of the ask, the reply IDs the
+ *   seed read, and the base's fold for the reader's row of it as the driver last read that row
+ *   before the press (`expectedThread`, `threadViewProblems`): each reply drawn carries the read's
+ *   ID and words at its place, the fold is the base's, every reply not drawn has a stand-in that
+ *   is out of view and stands below the view, and no body in view waits on its Markdown or is
+ *   drawn as raw Markdown. A missing read, row, seed or thread is a failure. A frame estimate, or
+ *   a mark the production reader reads no timing from, has no element paint.
  * - `bound`: a run over the bound (a mark at the bound, or, with no copy the receiver took, the
  *   pane's state at the bound or a press that lasted the bound) is late content, a missing paint
  *   observation, or unknown from its evidence; an unknown one is unexplained and fails. Late
@@ -55,17 +61,20 @@ import {
 import { RENDER_SOURCE, TIMING_MARK } from "../../web/src/lib/timing-contract";
 import {
   BOUND_MS,
+  expectedThread,
   GATE_P90_MS,
   LAYOUT_NAMES,
   type Layout,
   type PressRecord,
   REQUIRED_PRESSES,
+  type RecordedSeed,
   type ResourceEntry,
   type RumActionEvent,
   type RunHead,
   type RunShape,
   SEQUENCES,
   type Sequence,
+  threadViewProblems,
 } from "../inbox-open-press-record";
 import {
   COMMENT_KINDS,
@@ -99,6 +108,14 @@ export interface PressJudgement {
   readonly ms: number | null;
   readonly boundClass: BoundClass | null;
   readonly native: Readiness | null;
+  /** An answered ask's native mark alone: where its thread at the mark departs from the read the
+   *  base draws it from, and how many replies the read held, the page drew and its fold held. */
+  readonly completeness: readonly string[];
+  readonly thread: {
+    readonly read: number;
+    readonly drawn: number;
+    readonly folded: number;
+  } | null;
   /** Each comment read that held the selected thread beside `foreign` other comments. */
   readonly membership: readonly { readonly url: string; readonly foreign: number }[];
 }
@@ -156,7 +173,8 @@ export interface Judgement {
 
 export interface RunInput {
   readonly run: Pick<RunShape, "layouts" | "kinds">;
-  readonly seed: Pick<PressSeed, "size" | "members" | "lists">;
+  readonly seed: Pick<PressSeed, "size" | "members" | "lists"> &
+    Partial<Pick<RecordedSeed, "askThreads">>;
   readonly rum: readonly RumActionEvent[];
   readonly presses: readonly PressRecord[];
 }
@@ -252,16 +270,45 @@ function boundClassOf({ atBound, inputAt, probe }: PressRecord): BoundClass {
 function readinessOf(
   { atMark }: PressRecord,
   markClass: MarkClass | null,
-  thread: readonly string[] | undefined
+  thread: readonly string[] | undefined,
+  completeness: readonly string[]
 ): Readiness | null {
   if (markClass === "estimate" || markClass === "invalid") return "no element paint";
   if (markClass !== "native") return null;
   const complete =
     atMark?.visible === true &&
+    completeness.length === 0 &&
     (thread === undefined ||
       (atMark.turns.every((turn) => thread.includes(turn)) &&
         atMark.turns.length + atMark.folded === thread.length));
   return complete ? "ready" : "mark before the complete result";
+}
+
+/** An answered ask's thread at its native mark, held to the thread its read gives
+ *  (`expectedThread`), with how many replies the read held, the page drew and its fold held. */
+function askThreadAtMark(
+  press: PressRecord,
+  askThreads: RunInput["seed"]["askThreads"]
+): Pick<PressJudgement, "completeness" | "thread"> {
+  const { expected, problems } = expectedThread(
+    press.askRead,
+    press.threadRow,
+    askThreads?.[press.row.row]
+  );
+  const view = press.atMark?.thread;
+  const thread =
+    view === undefined || view === null
+      ? null
+      : {
+          drawn: view.drawn,
+          folded: view.folds[0]?.count ?? 0,
+          read: press.askRead?.replies.length ?? 0,
+        };
+  if (expected === undefined) return { completeness: problems, thread };
+  if (view === undefined || view === null) {
+    return { completeness: ["no thread view at the mark"], thread };
+  }
+  return { completeness: threadViewProblems(expected, view), thread };
 }
 
 function membershipOf(
@@ -295,8 +342,13 @@ function judgePress(
     markClass === "bound" || (event === undefined && (press.atBound !== null || reachedBound));
   const boundClass = boundRun ? boundClassOf(press) : null;
   const driverError = press.landed !== press.row.row;
+  const { completeness, thread } =
+    press.kind === "answered-ask" && markClass === "native"
+      ? askThreadAtMark(press, seed.askThreads)
+      : { completeness: [], thread: null };
   return {
     boundClass,
+    completeness,
     index: press.index,
     kind: press.kind,
     landed: press.landed,
@@ -311,7 +363,7 @@ function judgePress(
         : markClass === "native"
           ? (mark?.elapsed ?? null)
           : null,
-    native: readinessOf(press, markClass, seed.members[press.row.row]),
+    native: readinessOf(press, markClass, seed.members[press.row.row], completeness),
     outcome: driverError
       ? "driver error"
       : boundRun
@@ -320,6 +372,7 @@ function judgePress(
           ? "no mark"
           : "completed",
     sequence: press.sequence,
+    thread,
   };
 }
 
@@ -348,7 +401,16 @@ function judgeSequence(
       ])
     ),
     native: counted.flatMap((press) =>
-      press.native !== null && press.native !== "ready" ? [[press, press.native]] : []
+      press.native !== null && press.native !== "ready"
+        ? [
+            [
+              press,
+              press.completeness.length === 0
+                ? press.native
+                : `${press.native}: ${press.completeness.join("; ")}`,
+            ],
+          ]
+        : []
     ),
   };
   const values = presses.flatMap((press) => (press.ms === null ? [] : [press.ms]));
@@ -479,7 +541,7 @@ export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
 interface StoredRun {
   readonly head: RunHead;
   readonly run: RunShape;
-  readonly seed: PressSeed;
+  readonly seed: PressSeed & Partial<Pick<RecordedSeed, "askThreads">>;
   readonly rum: readonly RumActionEvent[];
   readonly presses: readonly PressRecord[];
 }
@@ -1132,8 +1194,17 @@ function attemptLines(
           ? `keys ${record.input.keys.join(" ")}`
           : (record?.input.kind ?? "—");
       const mark = press.markClass === null ? press.mark : `${press.mark}, ${press.markClass}`;
+      const content = [
+        press.native ?? "—",
+        ...(press.thread === null
+          ? []
+          : [
+              `${press.thread.read} read, ${press.thread.drawn} drawn, ${press.thread.folded} folded`,
+            ]),
+        ...press.completeness,
+      ].join("; ");
       lines.push(
-        `| ${press.sequence}-${press.index} | ${input} | ${outcome} | ${mark} | ${shown(press.ms)} | ${press.native ?? "—"} | ${used?.requests ?? "—"} | ${used?.encodedBytes ?? "—"} | ${used?.decodedBytes ?? "—"} | ${used === undefined ? "—" : `${used.handlerMs.toFixed(0)} (${used.joined} of ${used.requests})`} |`
+        `| ${press.sequence}-${press.index} | ${input} | ${outcome} | ${mark} | ${shown(press.ms)} | ${content} | ${used?.requests ?? "—"} | ${used?.encodedBytes ?? "—"} | ${used?.decodedBytes ?? "—"} | ${used === undefined ? "—" : `${used.handlerMs.toFixed(0)} (${used.joined} of ${used.requests})`} |`
       );
     }
     lines.push("");

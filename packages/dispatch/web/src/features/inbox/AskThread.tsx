@@ -199,6 +199,7 @@ function AskReply({
     <li
       aria-current={current ? "true" : undefined}
       className={`rounded-lg p-2 text-sm [contain-intrinsic-size:auto_4rem] [content-visibility:auto] ${surfaceMutedBg}`}
+      data-inbox-ask-reply={comment.id}
       data-reply=""
       ref={markRef}
     >

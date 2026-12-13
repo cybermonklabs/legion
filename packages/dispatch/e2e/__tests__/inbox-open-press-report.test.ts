@@ -1,15 +1,19 @@
 import { expect, test } from "bun:test";
 import { type Judgement, judgeRun } from "../acceptance/inbox-open-press-report";
 import {
+  type AskReplySeen,
   BOUND_MS,
   type BoundEvidence,
   type Layout,
   type PressRecord,
   REQUIRED_PRESSES,
+  type RecordedSeed,
   type RumActionEvent,
   SEQUENCES,
   type SeedSize,
   type Sequence,
+  type ThreadRowSeen,
+  type ThreadView,
 } from "../inbox-open-press-record";
 import type { PressKind, PressSeed } from "../inbox-open-press-seed";
 
@@ -19,6 +23,10 @@ const startedAt = Date.parse("2026-01-02T00:00:00Z");
 
 const rows = {
   agent: { drawn: '#inbox-pane [data-inbox-thread="agent-row"]', row: "agent-row" },
+  "answered-ask": {
+    drawn: '#inbox-pane [data-inbox-thread="ask-1"]',
+    row: "reply:ask-1",
+  },
   "issue-comment": {
     drawn: '#inbox-pane [data-inbox-thread="issue-comment-row"]',
     row: "issue-comment-row",
@@ -34,6 +42,50 @@ const members: Readonly<Record<string, readonly string[]>> = {
   "agent-row": ["message-1", "message-2"],
   "issue-comment-row": ["root-1", "reply-1", "reply-2"],
 };
+
+/** The long answered ask's 335 replies, oldest first, as its read answers them. */
+const askReplies: readonly AskReplySeen[] = Array.from({ length: 335 }, (_, index) => ({
+  created_at: `2026-01-02T00:0${Math.floor(index / 60)}:${String(index % 60).padStart(2, "0")}.25Z`,
+  id: `ask-reply-${index + 1}`,
+  words: `Reply ${index + 1} of the long thread: it stays where the reader left it.`,
+}));
+const askThreads: RecordedSeed["askThreads"] = {
+  [rows["answered-ask"].row]: askReplies.map(({ id }) => id),
+};
+/** The reader's row of the ask before they read any reply of it, and after reading every one. */
+const unreadRow: ThreadRowSeen = {
+  read_through: "2026-01-01T23:59:59Z",
+  reply_at: "2026-01-02T00:05:34.25Z",
+  unread: true,
+};
+const readRow: ThreadRowSeen = { ...unreadRow, read_through: unreadRow.reply_at, unread: false };
+
+/** What the page draws of the ask's thread: the first `drawn` of `shown`, three of them in view,
+ *  each with its byline after its words, and a stand-in below the view for the rest. */
+function drawnThread(
+  drawn: number,
+  changes: Partial<ThreadView> = {},
+  shown: readonly AskReplySeen[] = askReplies
+): ThreadView {
+  return {
+    drawn,
+    folds: [],
+    pendingInView: 0,
+    rawInView: 0,
+    replies: shown.slice(0, drawn).map((reply, index) => ({
+      id: reply.id,
+      inView: index < 3,
+      index,
+      text: `${reply.words}Planner · 2 minutes ago`,
+    })),
+    scrollEnd: 30_000,
+    scrollTop: 0,
+    standIns: drawn < shown.length ? 1 : 0,
+    standInsInView: 0,
+    tailInView: false,
+    ...changes,
+  };
+}
 
 const native = (ms: number) => ({
   duration_ms: ms,
@@ -179,6 +231,7 @@ function judge(
     layouts?: readonly Layout[];
     kinds?: readonly PressKind[];
     lists?: PressSeed["lists"];
+    askThreads?: RecordedSeed["askThreads"];
   } = {}
 ): Judgement {
   const presses = opens.map(({ press }) => press);
@@ -189,7 +242,12 @@ function judge(
       kinds: options.kinds ?? [...new Set(presses.map((press) => press.kind))],
       layouts: options.layouts ?? [...new Set(presses.map((press) => press.layout))],
     },
-    seed: { lists: options.lists ?? grownLists, members, size: options.size ?? "production" },
+    seed: {
+      askThreads: options.askThreads ?? askThreads,
+      lists: options.lists ?? grownLists,
+      members,
+      size: options.size ?? "production",
+    },
   });
 }
 
@@ -553,4 +611,180 @@ test("a small seed is held to no production target", () => {
 
   expect(judgement.coverage).toEqual([]);
   expect(judgement.exitCode).toBe(3);
+});
+
+/** A press of the long answered ask whose mark found `view` of its thread, over the reader's
+ *  unread row, with the context's read of the ask holding all 335 replies. */
+function askOpen(
+  sequence: Sequence,
+  index: number,
+  view: ThreadView = drawnThread(40),
+  changes: Partial<PressRecord> = {}
+): Open {
+  const ms = 120 + index;
+  return open("desktop", "answered-ask", sequence, index, native(ms), {
+    askRead: { replies: askReplies },
+    atMark: { at: 1_000 + index * 2_000 + ms, folded: 0, thread: view, turns: [], visible: true },
+    threadRow: unreadRow,
+    ...changes,
+  });
+}
+
+/** Both sequences of the answered ask's case, each mark finding its first 40 replies drawn. */
+const askCase = () =>
+  SEQUENCES.flatMap((sequence) => steady().map((_, index) => askOpen(sequence, index)));
+
+test("an answered ask whose 335 replies drew their first 40 by the mark, the rest standing in below the view, is ready", () => {
+  const judgement = judge(askCase());
+
+  expect(failed(judgement)).toEqual([]);
+  expect(pressOf(judgement, "desktop", "answered-ask", "first", 0)).toMatchObject({
+    completeness: [],
+    native: "ready",
+    thread: { drawn: 40, folded: 0, read: 335 },
+  });
+  expect(judgement.verdict).toBe("pass");
+});
+
+test("an answered ask its reader has read is held to the base's fold over all but its newest two replies", () => {
+  const folded = drawnThread(2, { folds: [{ count: 333, open: false }] }, askReplies.slice(333));
+  const read = judge(replace(askCase(), askOpen("repeated", 2, folded, { threadRow: readRow })));
+  const unread = judge(replace(askCase(), askOpen("repeated", 2, folded)));
+
+  expect(failed(read)).toEqual([]);
+  expect(pressOf(read, "desktop", "answered-ask", "repeated", 2).thread).toEqual({
+    drawn: 2,
+    folded: 333,
+    read: 335,
+  });
+  expect(pressOf(unread, "desktop", "answered-ask", "repeated", 2).completeness).toEqual([
+    'fold differs from the base: [{"count":333,"open":false}] where the base folds 0',
+    "wrong reply drawn: 2 not the read's at their place, the first at 1 in view, where the read holds ask-reply-1",
+    "undrawn with no stand-in: 333",
+  ]);
+  expect(failed(unread)).toEqual([
+    { gate: "native", kind: "answered-ask", layout: "desktop", sequence: "repeated" },
+  ]);
+});
+
+const swapped = [...askReplies.slice(1, 2), ...askReplies.slice(0, 1), ...askReplies.slice(2)];
+const otherWords = askReplies.map((reply, index) =>
+  index === 5 ? { ...reply, words: askReplies[6]?.words ?? "" } : reply
+);
+const unnamed = drawnThread(40);
+
+/** Each way a mark can come before the thread its read gives: what the press holds in place of
+ *  the ready press (`view`, the thread at the mark), and the problems that names. */
+const NOT_READY: readonly (readonly [
+  string,
+  Partial<PressRecord> & { readonly view?: ThreadView },
+  readonly string[],
+])[] = [
+  [
+    "a stand-in for its undrawn replies in view",
+    { view: drawnThread(40, { standInsInView: 1 }) },
+    ["stand-in in view"],
+  ],
+  [
+    "a reply body in view still waiting on its Markdown",
+    { view: drawnThread(40, { pendingInView: 1 }) },
+    ["pending body in view: 1"],
+  ],
+  [
+    "two reply bodies in view drawn as raw Markdown",
+    { view: drawnThread(40, { rawInView: 2 }) },
+    ["raw Markdown in view: 2"],
+  ],
+  [
+    "the view reaching below its last drawn reply",
+    { view: drawnThread(40, { tailInView: true }) },
+    ["undrawn replies in view: 295"],
+  ],
+  [
+    "undrawn replies with no stand-in",
+    { view: drawnThread(40, { standIns: 0 }) },
+    ["undrawn with no stand-in: 295"],
+  ],
+  [
+    "two replies drawn in each other's place",
+    { view: drawnThread(40, {}, swapped) },
+    [
+      "wrong reply drawn: 2 not the read's at their place, the first at 1 in view, where the read holds ask-reply-1",
+    ],
+  ],
+  [
+    "a reply drawn under its own ID with another reply's words",
+    { view: drawnThread(40, {}, otherWords) },
+    [
+      "wrong reply drawn: 1 not the read's at their place, the first at 6, where the read holds ask-reply-6",
+    ],
+  ],
+  [
+    "a reply drawn with no ID",
+    {
+      view: {
+        ...unnamed,
+        replies: unnamed.replies.map((reply) =>
+          reply.index === 0 ? { ...reply, id: null } : reply
+        ),
+      },
+    },
+    [
+      "wrong reply drawn: 1 not the read's at their place, the first at 1 in view, where the read holds ask-reply-1",
+    ],
+  ],
+  [
+    "a fold the base draws over no unread thread",
+    { view: drawnThread(40, { folds: [{ count: 3, open: false }] }) },
+    ['fold differs from the base: [{"count":3,"open":false}] where the base folds 0'],
+  ],
+  [
+    "more replies drawn than its read holds",
+    { view: drawnThread(335, { drawn: 336 }) },
+    ["more replies drawn than the read shows: 336 of 335"],
+  ],
+  ["no read of the ask", { askRead: null }, ["no ask read"]],
+  [
+    "a read of the ask other than the seed's replies",
+    { askRead: { replies: askReplies.slice(1) } },
+    ["ask read differs from the seed: 334 replies read where the seed holds 335"],
+  ],
+  ["no read of the reader's row", { threadRow: null }, ["no Inbox row"]],
+  [
+    "an unread row with no read mark",
+    { threadRow: { ...unreadRow, read_through: null } },
+    ["no read mark on an unread row"],
+  ],
+  [
+    "no thread read at the mark",
+    { atMark: { at: 7_123, folded: 0, turns: [], visible: true } },
+    ["no thread view at the mark"],
+  ],
+];
+
+for (const [shape, { view, ...changes }, completeness] of NOT_READY) {
+  test(`an answered ask's mark with ${shape} fails native readiness`, () => {
+    const judgement = judge(replace(askCase(), askOpen("first", 3, view, changes)));
+
+    expect(pressOf(judgement, "desktop", "answered-ask", "first", 3)).toMatchObject({
+      completeness,
+      native: "mark before the complete result",
+    });
+    expect(failed(judgement)).toEqual([
+      { gate: "native", kind: "answered-ask", layout: "desktop", sequence: "first" },
+    ]);
+    expect(judgement.exitCode).toBe(1);
+  });
+}
+
+test("an answered ask the seed read no replies of fails every native mark of it", () => {
+  const judgement = judge(askCase(), { askThreads: {} });
+
+  expect(pressOf(judgement, "desktop", "answered-ask", "repeated", 7).completeness).toEqual([
+    "no seed replies",
+  ]);
+  expect(failed(judgement)).toEqual([
+    { gate: "native", kind: "answered-ask", layout: "desktop", sequence: "first" },
+    { gate: "native", kind: "answered-ask", layout: "desktop", sequence: "repeated" },
+  ]);
 });

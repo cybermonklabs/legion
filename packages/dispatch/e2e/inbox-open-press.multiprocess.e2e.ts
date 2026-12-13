@@ -32,8 +32,13 @@
  * found by it. The page keeps, from its first script on, each trusted input's event time, every
  * `/api/` Resource Timing entry, its long tasks, and each `dispatch.inbox.open` mark the page
  * makes, with what the selected result showed at that mark (the RUM SDK's `addAction` is wrapped
- * to note it, after the page computed the mark). The driver keeps the ID of every comment each
- * comment read answered. A press that reaches the bound keeps the pane's state and a screenshot.
+ * to note it, after the page computed the mark). Where the result holds an ask's thread, what it
+ * showed includes each reply drawn outside the fold with its ID and the start of its text, the
+ * fold, and the stand-ins, pending bodies and raw Markdown in view (`drawnThread`,
+ * `inbox-open-press-record.ts`). The driver keeps the ID of every comment each comment read
+ * answered, and for an answered ask the context's latest read of the ask and each read of the
+ * reader's row of it; `seed.json` holds the ask's reply IDs as the API read them once seeded. A
+ * press that reaches the bound keeps the pane's state and a screenshot.
  *
  * `INBOX_OPEN_PRESS_MODE=gate` adds nothing else to the page. `profile` adds a CPU profile and a
  * Chromium trace of each press, an Element Timing probe of the result (which tags its elements
@@ -51,10 +56,13 @@ import type {
   Response as PlaywrightResponse,
 } from "@playwright/test";
 
-import { baseUrl, createArtifactComment, createComment, createMessage } from "./api";
+import { baseUrl, createArtifactComment, createComment, createMessage, getAsk } from "./api";
 import {
+  type AskThreadSeen,
+  askThreadOf,
   BOUND_MS,
   type BoundEvidence,
+  DRAWN_THREAD_SCRIPT,
   LAYOUT_NAMES,
   LAYOUTS,
   type Layout,
@@ -63,12 +71,16 @@ import {
   type ProbeRecord,
   pressPath,
   REQUIRED_PRESSES,
+  type RecordedSeed,
   type ResourceEntry,
   type ResponseEntry,
   type ResultSnapshot,
   type RunShape,
   type SeedSize,
   type Sequence,
+  type ThreadRowSeen,
+  type ThreadView,
+  threadRowOf,
 } from "./inbox-open-press-record";
 import {
   PRESS_KINDS,
@@ -80,7 +92,7 @@ import {
   restoreReaderMarks,
   seedInboxOpenPress,
 } from "./inbox-open-press-seed";
-import { asSession } from "./inbox-threads";
+import { asSession, replyRowId } from "./inbox-threads";
 import { pause } from "./issue-layout-seed-support";
 import { test } from "./test";
 import { signIn } from "./users";
@@ -144,7 +156,8 @@ interface PageState {
 declare global {
   interface Window {
     __press: PageState;
-    __snapshot: (selector: string) => ResultSnapshot;
+    __snapshot: (selector: string, thread?: boolean) => ResultSnapshot;
+    __drawnThread: (result: Element, every: boolean) => ThreadView | null;
     __visible: (element: Element) => boolean;
     __probe:
       | {
@@ -232,7 +245,7 @@ function instrument(measureJson: boolean): void {
     return rect.bottom > clip.top && rect.top < clip.bottom;
   };
   window.__visible = visible;
-  window.__snapshot = (selector: string): ResultSnapshot => {
+  window.__snapshot = (selector: string, thread = false): ResultSnapshot => {
     const results = [...document.querySelectorAll(selector)];
     let folded = 0;
     for (const result of results) {
@@ -240,7 +253,7 @@ function instrument(measureJson: boolean): void {
         folded += Number(/\d+/.exec(fold.textContent ?? "")?.[0] ?? "0");
       }
     }
-    return {
+    const snapshot: ResultSnapshot = {
       at: performance.now(),
       folded,
       turns: results.flatMap((result) =>
@@ -250,6 +263,12 @@ function instrument(measureJson: boolean): void {
       ),
       visible: results.some(visible),
     };
+    if (!thread) return snapshot;
+    for (const result of results) {
+      const drawn = window.__drawnThread(result, true);
+      if (drawn !== null) return { ...snapshot, thread: drawn };
+    }
+    return { ...snapshot, thread: null };
   };
   // The RUM SDK sets `window.DD_RUM` once it loads (`defineGlobal`); its `addAction` is the call
   // every mark of the page makes (`rumMark`, `lib/rum.ts`), on that same object.
@@ -263,7 +282,7 @@ function instrument(measureJson: boolean): void {
         if (name === "dispatch.inbox.open") {
           state.marks.push({
             at: performance.now(),
-            atMark: state.target === null ? null : window.__snapshot(state.target),
+            atMark: state.target === null ? null : window.__snapshot(state.target, true),
             context: JSON.parse(JSON.stringify(context ?? {})),
           });
         }
@@ -427,7 +446,17 @@ interface Session {
     inputs: number;
   };
   rum: string | null;
+  /** The latest read of each ask the context made, by the ask's ID. */
+  readonly asks: Map<string, AskThreadSeen>;
+  /** Each read of the reader's row of each answered ask the context made, by the ask's ID, with
+   *  when its answer came (epoch milliseconds), on the clock `clickedAt` reads. */
+  readonly rows: Map<string, { readonly at: number; readonly row: ThreadRowSeen }[]>;
 }
+
+/** The prefix of an answered ask's Inbox row id, before the ask's own ID. */
+const REPLY_ROW = replyRowId("");
+/** An ask's own read, `GET /api/v1/asks/{id}`. */
+const ASK_READ = /^\/api\/v1\/asks\/([^/]+)$/;
 
 async function openSession(
   browser: Browser,
@@ -437,15 +466,23 @@ async function openSession(
 ): Promise<Session> {
   const context = await browser.newContext({ userAgent, viewport: LAYOUTS[layout] });
   await signIn(context, "alice");
+  await context.addInitScript({ content: DRAWN_THREAD_SCRIPT });
   await context.addInitScript(instrument, mode === "profile");
   const page = await context.newPage();
   const session: Session = {
+    asks: new Map(),
     context,
     from: { inputs: 0, longTasks: 0, marks: 0, resources: 0, responses: 0 },
     layout,
     page,
     pending: [],
     responses: [],
+    rows: new Map(
+      seed.rows["answered-ask"].map((row): [string, { at: number; row: ThreadRowSeen }[]] => [
+        row.row.slice(REPLY_ROW.length),
+        [],
+      ])
+    ),
     rum: null,
     userAgent,
   };
@@ -460,11 +497,39 @@ async function openSession(
       url,
     };
     session.responses.push(entry);
-    if (request.method() === "GET" && COMMENT_READ.test(new URL(url).pathname) && response.ok()) {
+    if (request.method() !== "GET" || !response.ok()) return;
+    const path = new URL(url).pathname;
+    if (COMMENT_READ.test(path)) {
       session.pending.push(
         response.json().then(
           (body: unknown) => {
             entry.commentIds = commentIdsOf(body);
+          },
+          () => undefined
+        )
+      );
+    }
+    const ask = ASK_READ.exec(path)?.[1];
+    if (ask !== undefined) {
+      session.pending.push(
+        response.json().then(
+          (body: unknown) => {
+            const thread = askThreadOf(body);
+            if (thread !== null) session.asks.set(ask, thread);
+          },
+          () => undefined
+        )
+      );
+    }
+    if (path === "/api/v1/me/replies") {
+      const at = Date.now();
+      session.pending.push(
+        response.json().then(
+          (body: unknown) => {
+            for (const [thread, reads] of session.rows) {
+              const row = threadRowOf(body, thread);
+              if (row !== null) reads.push({ at, row });
+            }
           },
           () => undefined
         )
@@ -731,7 +796,15 @@ async function press(
       .at(-1)?.t ??
     null;
   const fresh = state.resources.slice(session.from.resources);
+  const ask = where.kind === "answered-ask" ? row.row.slice(REPLY_ROW.length) : undefined;
   const record: PressRecord = {
+    ...(ask === undefined
+      ? {}
+      : {
+          askRead: session.asks.get(ask) ?? null,
+          threadRow:
+            (session.rows.get(ask) ?? []).filter((read) => read.at < clickedAt).at(-1)?.row ?? null,
+        }),
     ...where,
     atBound,
     atMark: mark?.atMark ?? null,
@@ -797,8 +870,23 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
   const seed = await seedInboxOpenPress(seedContext, baseUrl, seedSize);
   await seedContext.close();
   const marks: ReaderMarks = await readerMarks();
+  // Each answered ask's replies as the API reads them, which each press's own read of the ask is
+  // held to: the seed hands back the ask's ID alone (`seedAskThread`).
+  const recorded: RecordedSeed = {
+    ...seed,
+    askThreads: Object.fromEntries(
+      await Promise.all(
+        seed.rows["answered-ask"].map(
+          async ({ row }): Promise<[string, string[]]> => [
+            row,
+            ((await getAsk(row.slice(REPLY_ROW.length))).replies ?? []).map(({ id }) => id),
+          ]
+        )
+      )
+    ),
+  };
   mkdirSync(out, { recursive: true });
-  writeFileSync(join(out, "seed.json"), JSON.stringify(seed, null, 1));
+  writeFileSync(join(out, "seed.json"), JSON.stringify(recorded, null, 1));
   console.log(`inbox-open-press seed (${seedSize}): ${JSON.stringify(seed.lists)}`);
   const probe = await browser.newPage();
   const elementTiming = await probe.evaluate(() =>
