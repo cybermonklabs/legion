@@ -179,20 +179,22 @@ func (r *documentReads) removeLocked(element *list.Element) {
 // readEntryOverhead counts the documentRead struct with its cache list element and map slot.
 const readEntryOverhead = int64(unsafe.Sizeof(documentRead{})) + 128
 
-// measure is the bytes the rendering's strings and slices hold, and its fixed overheads. Block IDs
-// and node types are counted once in paths.HeapBytes (shared with blocks and DescendantIDs); shared
-// table positions (tablePositionsWeight) and table rows (blockTableWeight) are counted once too.
-// A kept tree is counted whole (treeWeight).
+// A string can have distinct backing storage in the rendering and in the tree's path index, so
+// each retained part is charged for the strings it carries. Shared table positions and rows are
+// charged once, and a kept tree is counted whole.
 func (read *documentRead) measure() int64 {
 	weight := readEntryOverhead + int64(len(read.artifactID)+len(read.stamp.Row)+len(read.markdown)+len(read.token))
 	weight += int64(cap(read.blocks)) * int64(unsafe.Sizeof(model.ArtifactBlock{}))
 	tables := make(map[*model.BlockTable]struct{})
 	for _, block := range read.blocks {
-		weight += int64(len(block.Token)) + int64(cap(block.DescendantIDs))*int64(unsafe.Sizeof(""))
+		weight += int64(len(block.ID)+len(block.Type)+len(block.Token)) + int64(cap(block.DescendantIDs))*int64(unsafe.Sizeof(""))
 		weight += int64(cap(block.Attributes)) * int64(unsafe.Sizeof(model.BlockAttributeValue{}))
 		for index := range block.Attributes {
 			attribute := &block.Attributes[index]
 			weight += int64(len(attribute.Name) + len(attribute.Value) + len(attribute.Kind))
+		}
+		for _, id := range block.DescendantIDs {
+			weight += int64(len(id))
 		}
 		if block.Table != nil {
 			if _, seen := tables[block.Table]; !seen {
