@@ -11,7 +11,7 @@
  */
 import { isDeepStrictEqual } from "node:util";
 import { issueProject } from "@legion/contracts";
-import { LEGION_PHASES } from "@legion/contracts/legion-api";
+import { LEGION_PHASES, type LegionClaimState } from "@legion/contracts/legion-api";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import { z } from "zod";
 import type { DispatchCapture, PresentAnswer } from "./dispatch-capture";
@@ -218,10 +218,7 @@ function memberOf(value: unknown, key: string): unknown {
     : undefined;
 }
 
-/** Gate entries use the same record shape in the card, bundle and world request. */
-type GateEntry = WorldGate;
-
-function catchUpGates(gates: unknown): GateEntry[] {
+function catchUpGates(gates: unknown): WorldGate[] {
   if (gates === undefined) throw new CatchUpRefusal("the catch-up's card holds no gates");
   const entries = WorldGate.array().safeParse(gates);
   if (!entries.success)
@@ -241,7 +238,7 @@ function catchUpGates(gates: unknown): GateEntry[] {
 export function readCatchUpCard(card: string): {
   summary: string | undefined;
   generation: number;
-  gates: GateEntry[];
+  gates: WorldGate[];
 } {
   const read = readInboundCard(card);
   const catchUp = memberOf(read?.structured, "catch_up");
@@ -255,6 +252,44 @@ export function readCatchUpCard(card: string): {
  * (packages/pi-legion/src/tools.ts). */
 const RegisterGateCall = z.looseObject({ op: z.literal("register_gate") });
 
+/** A `write` call's arguments, as far as a write to a tool's `xd://` device names them: the
+ * device's path, and the tool's arguments as JSON text. */
+const DeviceWrite = z.looseObject({ path: z.string(), content: z.string() });
+
+/** An `eval` call's arguments, as far as the stage reads its code. */
+const EvalCode = z.looseObject({ code: z.string() });
+
+/**
+ * How the session's call of the tool `name` with `args` calls the `legion` tool's
+ * `register_gate`, in words, or undefined where it does not: the tool by its name; a write to its
+ * device, whose path, trimmed, is `xd://legion` and whose content is JSON naming the op; or eval
+ * code that calls `tool.legion(` and names the op. A session calls a tool in each of these forms,
+ * and the daemon's reader of a session's transcript reads each as a call of the tool
+ * (internal/daemon's approved_version_news_transcript_test.go sessionsToolCall).
+ */
+function registerGateForm(name: string | undefined, args: unknown): string | undefined {
+  switch (name) {
+    case "legion":
+      return RegisterGateCall.safeParse(args).success ? "through the legion tool" : undefined;
+    case "write": {
+      const write = DeviceWrite.safeParse(args);
+      if (!write.success || write.data.path.trim() !== "xd://legion") return undefined;
+      return RegisterGateCall.safeParse(parsedJson(write.data.content)).success
+        ? "through a write to xd://legion"
+        : undefined;
+    }
+    case "eval": {
+      const code = EvalCode.safeParse(args);
+      if (!code.success || !code.data.code.includes("tool.legion(")) return undefined;
+      return code.data.code.includes("register_gate")
+        ? "in eval code that calls tool.legion"
+        : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
 /** A time a session entry names: as it is written, and in nanoseconds. */
 type EntryTime = { at: string; instant: bigint };
 
@@ -263,18 +298,21 @@ type EntryTime = { at: string; instant: bigint };
  * transcript.ts entriesUpTo walks it (each line parsed, each entry after `at` passed over), as
  * rebuild.ts readTask walks it too: the newest `envoy-message` entry whose card's summary is
  * `catch-up on <owner>`, with the entry's time and the card, its content's text (transcript.ts
- * contentText); and the time of each call of the `legion` tool with `op: "register_gate"` the
+ * contentText); and the time and form (registerGateForm) of each `register_gate` call the
  * session's assistant made.
  */
 async function sessionMarks(
   session: AsyncIterable<string>,
   owner: string,
   at: string
-): Promise<{ catchUp: (EntryTime & { card: string }) | undefined; registerGates: EntryTime[] }> {
+): Promise<{
+  catchUp: (EntryTime & { card: string }) | undefined;
+  registerGates: (EntryTime & { form: string })[];
+}> {
   const cut = instantOf(at, "the case's time");
   const summary = `catch-up on ${owner}`;
   let catchUp: (EntryTime & { card: string }) | undefined;
-  const registerGates: EntryTime[] = [];
+  const registerGates: (EntryTime & { form: string })[] = [];
   for await (const { entry, ...time } of entriesUpTo(session, cut, (entryTime) =>
     instantOf(entryTime, "a session entry's time")
   )) {
@@ -289,12 +327,9 @@ async function sessionMarks(
         catchUp = { ...time, card };
     } else if (entry.type === "message" && entry.message?.role === "assistant") {
       for (const part of entry.message.content ?? []) {
-        if (
-          part.type === "toolCall" &&
-          part.name === "legion" &&
-          RegisterGateCall.safeParse(part.arguments).success
-        )
-          registerGates.push(time);
+        if (part.type !== "toolCall") continue;
+        const form = registerGateForm(part.name, part.arguments);
+        if (form !== undefined) registerGates.push({ ...time, form });
       }
     }
   }
@@ -312,7 +347,7 @@ async function sessionMarks(
  * `queued` launches nothing yet, and `working`, `idle`, `suspended`, `failed` and `retired` are
  * each entered without a launch.
  */
-const LAUNCH_STATES: ReadonlySet<string> = new Set([
+const LAUNCH_STATES: ReadonlySet<string> = new Set<LegionClaimState>([
   "launch_uncertain",
   "launching",
   "shim_connected",
@@ -340,45 +375,145 @@ function newLaunch(rows: readonly Observation[]): Observation | undefined {
   return undefined;
 }
 
-/** A documents list at a cut (`GET /api/v1/issues/{key}/artifacts`) as far as the approval check
- * reads it: which document is the issue's spec (`primary`) and its approval at the cut. */
+/** A documents list at a cut (`GET /api/v1/issues/{key}/artifacts`) as far as the gate check
+ * reads it: each document's id, whether it is its issue's spec (`primary`), and its approval at
+ * the cut (model.Artifact and model.ArtifactApproval): its state, its latest version and the
+ * version a person approved. */
 const DocumentsAtCut = z.array(
   z.looseObject({
+    id: z.string(),
     primary: z.boolean().optional(),
-    approval: z.looseObject({ state: z.string(), version: z.number().int().nullish() }).nullish(),
+    approval: z
+      .looseObject({
+        state: z.string(),
+        latest_version: z.number().int(),
+        version: z.number().int().nullish(),
+      })
+      .nullish(),
   })
 );
 
-type SpecApproval = { state: string; version: number | null } | null;
+/** A document's approval at a cut as the gate check compares it, or null where its list gives
+ * none. Each version and review of a gated document moves the root's gate rows (workflow/gate.go
+ * dispatchArtifact, classify.ApplyGateFact), and those of the ancestor's document a step's basis
+ * rests on can open or end that step (workflow/gate_basis.go basisArtifact), so a change of any
+ * of the three is one the catch-up at T does not show. */
+type DocumentApproval = { state: string; approved: number | null; latest: number } | null;
 
-/** The approval of the spec of `root` at `cut`, as its documents list at that cut gives it: its
- * state and the version a person approved, or null where the root has no spec or its spec no
- * approval then. A list Dispatch does not answer 200 refuses the case, since the change it would
- * show is unknown. */
-async function specApproval(root: string, cut: string, atCut: CutRead): Promise<SpecApproval> {
-  const route = cliRoute(["api", "v1", "issues", root, "artifacts"]);
-  const read = (await atCut([route], cut)).answers.find((each) => each.path === route);
-  const documents = DocumentsAtCut.safeParse(capturedBody(read));
-  if (!documents.success)
-    throw new CatchUpRefusal(
-      `Dispatch's documents list of the root ${root} at ${cut} ${read === undefined ? "is not captured" : `answered ${read.status} with no list it reads`}, so its spec's approval then is unknown`
-    );
-  const approval = documents.data.find((document) => document.primary === true)?.approval;
-  return approval == null ? null : { state: approval.state, version: approval.version ?? null };
+/** The documents lists at a cut as the gate check reads them: each document's approval by its
+ * id, and the id of the root's spec. */
+type DocumentsAt = { approvals: ReadonlyMap<string, DocumentApproval>; spec: string | undefined };
+
+/**
+ * The documents the lists of `root` and of each issue of `keys` hold at `cut`, read in one capture
+ * at that cut, and the root's spec then, its `primary` document. A root's list Dispatch does not
+ * answer 200 refuses the case, since its spec then is unknown. Any other list that answers none
+ * holds no document here, and a gated document that no list holds refuses the case
+ * (unchangedDocuments).
+ */
+async function documentsAt(
+  root: string,
+  keys: readonly string[],
+  cut: string,
+  atCut: CutRead
+): Promise<DocumentsAt> {
+  const lists = [...new Set([root, ...keys])].map((key) => ({
+    key,
+    route: cliRoute(["api", "v1", "issues", key, "artifacts"]),
+  }));
+  const { answers } = await atCut(
+    lists.map(({ route }) => route),
+    cut
+  );
+  const approvals = new Map<string, DocumentApproval>();
+  let spec: string | undefined;
+  for (const { key, route } of lists) {
+    const read = answers.find((each) => each.path === route);
+    const documents = DocumentsAtCut.safeParse(capturedBody(read));
+    if (!documents.success) {
+      if (key !== root) continue;
+      throw new CatchUpRefusal(
+        `Dispatch's documents list of the root ${root} at ${cut} ${read === undefined ? "is not captured" : `answered ${read.status} with no list it reads`}, so its spec then is unknown`
+      );
+    }
+    for (const { id, primary, approval } of documents.data) {
+      approvals.set(
+        id,
+        approval == null
+          ? null
+          : {
+              state: approval.state,
+              approved: approval.version ?? null,
+              latest: approval.latest_version,
+            }
+      );
+      if (key === root && primary === true) spec = id;
+    }
+  }
+  return { approvals, spec };
 }
 
 /** `approval` in words. */
-function approvalText(approval: SpecApproval): string {
+function approvalText(approval: DocumentApproval): string {
   if (approval === null) return "no approval";
-  return approval.version === null
-    ? approval.state
-    : `${approval.state} of version ${approval.version}`;
+  const approved =
+    approval.approved === null ? "no version approved" : `version ${approval.approved} approved`;
+  return `${approval.state}, ${approved}, latest version ${approval.latest}`;
+}
+
+/**
+ * Refuses the case where a document the root's gate rows follow changed between `last`, the time
+ * of the owner's last catch-up, and `at`, the moment (DocumentApproval): the root's spec at
+ * either time; the document of each registered entry of `gates`, criteria and spec alike; and the
+ * ancestor's document each entry's basis rests on. Each is looked up on the documents lists of
+ * the root, of `members`, the issues of the recorded tree, and of each basis's issue
+ * (documentsAt); one that no list holds at either time refuses the case too, since its change is
+ * unknown.
+ */
+async function unchangedDocuments(
+  root: string,
+  members: readonly string[],
+  gates: readonly WorldGate[],
+  { last, at }: { last: string; at: string },
+  atCut: CutRead
+): Promise<void> {
+  const bases = gates.flatMap(({ basis }) => (basis === undefined ? [] : [basis.issue]));
+  const then = await documentsAt(root, [...members, ...bases], last, atCut);
+  const now = await documentsAt(root, [...members, ...bases], at, atCut);
+  // Each document by its id, under the first name it is given, which its refusal says.
+  const gated = new Map<string, string>();
+  const name = (id: string, what: string) => {
+    if (!gated.has(id)) gated.set(id, what);
+  };
+  for (const spec of [then.spec, now.spec])
+    if (spec !== undefined) name(spec, `the root's spec ${spec}`);
+  for (const { step, unregistered, artifact, basis } of gates) {
+    if (!unregistered && artifact !== undefined)
+      name(artifact, `the ${step} step's document ${artifact}`);
+    if (basis !== undefined)
+      name(
+        basis.artifact,
+        `${basis.issue}'s document ${basis.artifact}, the basis of the ${step} step`
+      );
+  }
+  for (const [id, what] of gated) {
+    const was = then.approvals.get(id);
+    const is = now.approvals.get(id);
+    if (was === undefined || is === undefined)
+      throw new CatchUpRefusal(
+        `${what} is in none of the documents lists the stage read at ${was === undefined ? last : at}, so whether it changed between the owner's last catch-up at ${last} and the moment ${at} is unknown`
+      );
+    if (!isDeepStrictEqual(was, is))
+      throw new CatchUpRefusal(
+        `a change of ${what} between the owner's last catch-up and the moment: ${approvalText(was)} at ${last}; ${approvalText(is)} at ${at}`
+      );
+  }
 }
 
 /** Keep every gate row the card states. Unregistered steps have no stored row; a registered
  * step needs its document and version, and a pending basis needs the request it waits on,
  * as record.Store.PutGate requires. The world's deployment steps follow the card's gated list. */
-function recordedGates(entries: readonly GateEntry[], owner: string, root: string): GateEntry[] {
+function recordedGates(entries: readonly WorldGate[], owner: string, root: string): WorldGate[] {
   if (owner !== root && entries.length > 0)
     throw new CatchUpRefusal(
       `the catch-up of ${owner}, an issue under ${root}, states gates, which a child's catch-up never does`
@@ -441,10 +576,11 @@ function memberIssue(
  *   card whose generation or gates the stage does not read (readCatchUpCard);
  * - a new launch of the owner, a change of the owner issue's `claim.architect` that Dispatch
  *   recorded in (T, `at`] and that starts a launch (newLaunch), refuses the case, since that launch's
- *   catch-up can state other values; so do the owner's own `register_gate` call in (T, `at`],
- *   since no record shows a gate's registration, and, where the owner is the root, a change of the
- *   root's spec approval between its documents list at T and at `at`;
- * - the gate (recordedGate) and the generation from that catch-up.
+ *   catch-up can state other values; so do the owner's own `register_gate` call in (T, `at`], in
+ *   any form a session calls the tool by (registerGateForm), since no record shows a gate's
+ *   registration, and, where the owner is the root, a change of a document the root's gate rows
+ *   follow between T and `at` (unchangedDocuments);
+ * - the gates (recordedGates) and the generation from that catch-up.
  */
 export async function catchUpRecord(
   { id, owner, at }: { id: string; owner: string; at: string },
@@ -506,15 +642,11 @@ export async function catchUpRecord(
   const registered = marks.registerGates.find((call) => call.instant > last.instant);
   if (registered !== undefined)
     throw new CatchUpRefusal(
-      `the owner's own register_gate call between its last catch-up and the moment: the session called it at ${registered.at}, after the catch-up of ${last.at}`
+      `the owner's own register_gate call between its last catch-up and the moment: the session called it at ${registered.at} ${registered.form}, after the catch-up of ${last.at} and by the moment ${at}`
     );
-  if (owner === root) {
-    const then = await specApproval(root, last.at, atCut);
-    const now = await specApproval(root, at, atCut);
-    if (!isDeepStrictEqual(then, now))
-      throw new CatchUpRefusal(
-        `a change of the root's spec approval between the owner's last catch-up and the moment: ${approvalText(then)} at ${last.at}, ${approvalText(now)} at ${at}`
-      );
-  }
-  return { issues, gates: recordedGates(card.gates, owner, root), generation: card.generation };
+  const gates = recordedGates(card.gates, owner, root);
+  // A child's catch-up states no gates (recordedGates), so no document change alters its record.
+  if (owner === root)
+    await unchangedDocuments(root, [...tree.members.keys()], gates, { last: last.at, at }, atCut);
+  return { issues, gates, generation: card.generation };
 }
