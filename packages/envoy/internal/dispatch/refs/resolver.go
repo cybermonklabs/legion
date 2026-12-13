@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -160,6 +161,15 @@ func (r *Reader) Mentions(body string) ([]text.Located, error) {
 		return nil, fmt.Errorf("read the references of the %s %s: %w", r.kind, r.id, err)
 	}
 	return located, nil
+}
+
+// SourceSyntax is the syntax tree a caller already read of a version's markdown, beside the exact
+// Markdown it read, under the policy a write reads its stored rendering by
+// (pmdoc.ParseRenderingWithSyntax). MentionsOf takes the tree only where Markdown is the text it
+// reads byte for byte, and never changes it.
+type SourceSyntax struct {
+	Markdown string
+	Tree     *pmdoc.SyntaxNode
 }
 
 // MentionsOf is Mentions taking body's code contexts and links from current, the syntax tree a

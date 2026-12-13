@@ -309,9 +309,8 @@ type VersionBlocks struct {
 	// PublicationSeq is set only by a late index: its own publication event, rather than the
 	// indexed version's cause, supplies the position of a previously unlisted mention.
 	PublicationSeq *int64
-	// Syntax is the syntax tree the caller already read of Markdown, where it has one; the plan
-	// reads what it needs itself where it is nil or of other bytes (SourceSyntax).
-	Syntax *SourceSyntax
+	// A write already read its rendering back; only these exact bytes share that read.
+	Read *pmdoc.VersionRead
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -535,7 +534,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
 	nodes, fits := indexing.indexedNodes(version.Blocks)
-	texts, err := indexing.planBlockTexts(ctx, q, index, version.Markdown, version.Syntax, version.Origins, nodes, fits, now)
+	texts, err := indexing.planBlockTexts(ctx, q, index, version.Markdown, version.Read, version.Origins, nodes, fits, now)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
@@ -592,7 +591,12 @@ func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.Arti
 // version changed, with their types, sums, excerpts (BlockExcerpt, around the dashboard URLs of
 // origins) and texts, and the blocks it deleted, and answers what the later steps read of them
 // (blockTexts). now is the transaction's now(), the time a row the pass inserts is dated by.
-func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, index BlockIndex, markdown string, current *SourceSyntax, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) (blockTexts, error) {
+//
+// A block whose bytes moved, or whose bytes stand in containers that moved, is compared by its
+// reading in place (movedReadings): one that reads the same keeps its changed version and takes
+// the new text's sum and excerpt, with no text recorded; one that reads otherwise takes this
+// version; one whose reading cannot be had keeps the byte rule.
+func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, index BlockIndex, markdown string, supplied *pmdoc.VersionRead, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) (blockTexts, error) {
 	stored, refKey := maps.Clone(index.blocks), b.refKey
 	b.firstIndexing = len(stored) == 0
 	// The blocks whose text this version changed (new, changed or restored), and those it
@@ -600,41 +604,50 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 	// document in this transaction plans against (Held): a row the pass writes names its node
 	// wherever its address fits, since the parents' projection names it on every placed row.
 	// A block the index holds whose changed version another renderer version stored, or none
-	// stamped, may hold its tree in that renderer's spelling, and is a candidate for
-	// KeepRespelled; every other block whose text moved takes this version, which this build
-	// renders, so the index holds it as respellable no longer.
+	// stamped, may hold its tree in that renderer's spelling, and where its reading cannot be had
+	// is a candidate for KeepRespelled; every other block whose text moved takes this version, or
+	// keeps its own where it reads the same, so the index holds it as respellable no longer.
 	held := make(map[string]storedBlock, len(nodes))
 	respellable := maps.Clone(index.respellable)
+	// A slice omits its first line's container prefix. A container move can change its reading
+	// without changing its bytes. Another renderer can also change the first line's indentation
+	// at the top level, so after that renderer's version every multi-line block is compared.
+	otherBefore := index.stand.latestOther && index.stand.latestIndexed != nil && *index.stand.latestIndexed == b.version-1
 	parents := blockParents(nodes)
 	sums := make([]blockSumHex, len(nodes))
+	containers := make([]string, len(nodes))
 	changedContexts := make([]bool, len(nodes))
-	var moved []movedBlock
+	var moved []int
 	for at, block := range nodes {
 		body := markdown[block.From:block.To]
 		blockTextSum(&sums[at], body)
-		previous, held := stored[block.ID]
-		parent := ""
+		previous, kept := stored[block.ID]
 		if above := parents[at]; above >= 0 {
-			parent = nodes[above].ID
-			ancestor, known := stored[parent]
+			ancestor, known := stored[nodes[above].ID]
 			changedContexts[at] = changedContexts[above] || !known || ancestor.sum != string(sums[above][:])
 		}
-		changedContexts[at] = changedContexts[at] || !held || previous.parent != parent
-		if held && fits[at] && previous.node != "" &&
-			(previous.sum != string(sums[at][:]) || changedContexts[at] && strings.Contains(body, "\n")) {
-			moved = append(moved, movedBlock{position: at, previous: previous})
+		for above := parents[at]; above >= 0; above = parents[above] {
+			if fits[above] {
+				containers[at] = nodes[above].ID
+				break
+			}
+		}
+		changedContexts[at] = changedContexts[at] || !kept || previous.parent != containers[at]
+		if kept && fits[at] && previous.node != "" &&
+			(previous.sum != string(sums[at][:]) || (changedContexts[at] || otherBefore) && strings.Contains(body, "\n")) {
+			moved = append(moved, at)
 		}
 	}
-	source := newIndexedSource(b.version, markdown, current)
+	source := newIndexedSource(b.version, markdown, supplied)
 	var readings []blockReading
 	if len(moved) > 0 {
-		answers, err := b.movedReadings(ctx, q, index, source, nodes, parents, moved)
+		answers, err := b.movedReadings(ctx, q, index, source, nodes, moved)
 		if err != nil {
 			return blockTexts{}, err
 		}
 		readings = make([]blockReading, len(nodes))
-		for at, block := range moved {
-			readings[block.position] = answers[at]
+		for at, position := range moved {
+			readings[position] = answers[at]
 		}
 	}
 	// The blocks of this version whose row names no node, each with the time that row was
@@ -645,15 +658,8 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 	// the pass inserts its row: such a block joins the document here and states its membership
 	// of it, dated as the insert dates the row, by its column's default, now.
 	var written []writtenBlock
-	// A block whose text no version moved needs no string of its sum: the comparison against
-	// the sum the index holds reads the hex out of one buffer this loop keeps, and only a
-	// block this version writes a row for takes a string of its own.
 	for position, block := range nodes {
 		body := markdown[block.From:block.To]
-		parent := ""
-		if above := parents[position]; above >= 0 {
-			parent = nodes[above].ID
-		}
 		sum := &sums[position]
 		previous, kept := stored[block.ID]
 		delete(stored, block.ID)
@@ -665,7 +671,7 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 			reading = readings[position]
 		}
 		if kept && previous.sum == string(sum[:]) && reading != readingDifferent {
-			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits[position]), parent: parent}
+			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits[position]), parent: containers[position]}
 			continue
 		}
 		hexSum := string(sum[:])
@@ -673,7 +679,7 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 		if kept {
 			joined = previous.joined
 		}
-		held[block.ID] = storedBlock{sum: hexSum, joined: joined, node: namedNode(refKey, block.ID, fits[position]), parent: parent}
+		held[block.ID] = storedBlock{sum: hexSum, joined: joined, node: namedNode(refKey, block.ID, fits[position]), parent: containers[position]}
 		excerpt, err := BlockExcerpt(body, origins)
 		if err != nil {
 			return blockTexts{}, err

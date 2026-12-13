@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
-	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,18 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// SourceSyntax is the syntax tree a caller already read of a version's markdown, beside the exact
-// Markdown it read, under the policy a write reads its stored rendering by
-// (pmdoc.ParseRenderingWithSyntax). PlanBlocks takes the tree only where Markdown is the version's
-// markdown byte for byte, and never changes it.
-type SourceSyntax struct {
-	Markdown string
-	Tree     *pmdoc.SyntaxNode
-}
-
 // ReadingCounts is how the plan answered the blocks whose reading in place it compared: Same and
-// Different are comparisons made, Unknown is a block it could not place or read in place, which
-// keeps the byte rule, and Ambiguous is a placement its parents left on more than one node.
+// Different are comparisons made, Unknown is a block it could not place or read, which keeps the
+// byte rule, and Ambiguous is a placement that found more than one block of the row's sum.
 type ReadingCounts struct {
 	Same, Different, Unknown, Ambiguous int
 }
@@ -36,41 +24,76 @@ func (b BlockIndexing) ReadingCounts() ReadingCounts {
 	return b.readings
 }
 
-// indexedSource is what an indexing read of the version it indexed: its markdown, its whole
-// syntax tree where it had one, and each top-level block it read alone by id. The next indexing
-// of the document in the same transaction reads its earlier version from it (BlockIndex.source).
-// definitions says the markdown may define a link (`]:`), which a bracketed text read alone
-// would lose (readsAloneAsInPlace).
+// indexedSource is what an indexing read of the version it indexed: its markdown and, once a plan
+// needed it, the whole read of it (pmdoc.ReadVersion). The next indexing of the document in the
+// same transaction reads its earlier version from it (BlockIndex.source) rather than again.
 type indexedSource struct {
-	version     int
-	markdown    string
-	syntax      *pmdoc.SyntaxNode
-	definitions bool
-	alone       map[string]aloneRead
+	version  int
+	markdown string
+	read     *pmdoc.VersionRead
+	refused  bool
+	// sums is the hex sum of each block of read's slice, and children each block's children by
+	// the index of the block holding them, -1 for the top level, filled as placement asks for
+	// them.
+	sums     []string
+	children map[int][]int
 }
 
-// newIndexedSource is the source an indexing of version number, markdown, reads: with current's
-// tree only where current was read of exactly these bytes.
-func newIndexedSource(number int, markdown string, current *SourceSyntax) *indexedSource {
-	source := &indexedSource{version: number, markdown: markdown, definitions: strings.Contains(markdown, "]:"), alone: map[string]aloneRead{}}
-	if current != nil && current.Tree != nil && current.Markdown == markdown {
-		source.syntax = current.Tree
+// The write's read-back belongs to its exact rendering, so a read of other bytes is not shared,
+// even where those bytes read the same.
+func newIndexedSource(number int, markdown string, supplied *pmdoc.VersionRead) *indexedSource {
+	source := &indexedSource{version: number, markdown: markdown}
+	if supplied != nil && supplied.Markdown == markdown {
+		source.read = supplied
 	}
 	return source
 }
 
-// aloneRead is a top-level block's text read alone (readAlone): source, the text after the blank
-// line it is read after, the sum of the text, the syntax tree of source, and whether nothing of
-// its reading depends on what stands outside it (readsAloneAsInPlace).
-type aloneRead struct {
-	source, sum string
-	tree        *pmdoc.SyntaxNode
-	safe        bool
+// whole is source's whole read, made on the first call, nil where the parser refuses the
+// markdown. An engine failure is the error.
+func (s *indexedSource) whole() (*pmdoc.VersionRead, error) {
+	if s.read == nil && !s.refused {
+		read, err := pmdoc.ReadVersion(s.markdown)
+		if err != nil {
+			if pmdoc.EngineFailed(err) {
+				return nil, err
+			}
+			s.refused = true
+			return nil, nil
+		}
+		if read == nil {
+			s.refused = true
+			return nil, nil
+		}
+		s.read = read
+	}
+	return s.read, nil
 }
 
-type movedBlock struct {
-	position int
-	previous storedBlock
+// sum is the hex sum of block index of source's read's slice (BlockTextSum).
+func (s *indexedSource) sum(index int) string {
+	if s.sums == nil {
+		s.sums = make([]string, len(s.read.Blocks))
+	}
+	if s.sums[index] == "" {
+		block := s.read.Blocks[index]
+		s.sums[index] = BlockTextSum(s.markdown[block.From:block.To])
+	}
+	return s.sums[index]
+}
+
+// childrenOf is the blocks of source's read that block above holds, -1 for the top level, each
+// that the bytes hold.
+func (s *indexedSource) childrenOf(above int) []int {
+	if s.children == nil {
+		s.children = make(map[int][]int)
+		for index, block := range s.read.Blocks {
+			if block.From >= 0 {
+				s.children[block.Parent] = append(s.children[block.Parent], index)
+			}
+		}
+	}
+	return s.children[above]
 }
 
 type blockReading uint8
@@ -81,96 +104,75 @@ const (
 	readingDifferent
 )
 
-// movedReadings answers, for each of moved, whether the block reads the same in its place now as
-// it read in its place at the version the index stands at. A block's bytes hold the prefix its
-// containers write on its later lines, so the same bytes in another container can split that
-// prefix otherwise, and other bytes can spell the same tree.
+// movedReadings answers, for the block at each position of moved among nodes, whether it reads
+// the same in its place now as it read in its place at the version the index stands at. A block's
+// bytes hold the prefix its containers write on its later lines, so the same bytes in another
+// container can read otherwise, and other bytes - another writer's spelling - can read as the
+// same tree.
 //
-// The earlier block is placed by identity: down its row's parents from the top-level block that
-// holds it, each step the one node under the step above whose bytes are the row's. A step its
-// bytes leave on nodes that read apart decides nothing. Its reading comes from the earlier
-// version's syntax tree that an indexing before this one in the transaction kept, else from that
-// top-level block's recorded text read alone, which is its slice of the version only where the
-// sum of the text is its row's. The block's reading now is the node spanning its bytes in this
-// version's syntax tree, the caller's (current) where it is of these bytes, else in its top-level
-// block's slice read alone. A text read alone counts only where nothing outside it bears on its
-// reading (readsAloneAsInPlace).
+// Each version is read whole, once (pmdoc.ReadVersion): the earlier one from the indexing before
+// this one in the transaction where it kept its read, else from the version's stored markdown;
+// this one from markdown. The earlier block is placed by identity: down its row's parents from the
+// top-level block that holds it, each step the one block under the step above whose slice of the
+// earlier version's markdown has the row's sum, which locates the row's own bytes. The answer
+// comes from the two readings alone (SameReading), never from the sums. The block now is the
+// block this version's read lists at the block's own type and range.
 //
 // Each block whose reading cannot be had keeps the byte rule and is counted Unknown: a pass that
-// covers a version no pass indexed, whose block no reading of the indexed version can stand for; a
-// row with no node or a broken chain of parents; a recorded text that is not the indexed slice; a
-// text the parser refuses; no node spanning the bytes. An engine failure is the error.
+// covers a version no pass indexed, whose block no read of the indexed version can stand for; a
+// row with no node or a broken chain of parents; a version the parser refuses; a step that finds
+// no block of the row's sum, or more than one, or whose row shares its parent and sum with another
+// row (both also counted Ambiguous); no block of the block's range now. An engine failure is the
+// error.
 func (b *BlockIndexing) movedReadings(ctx context.Context, q store.Queryer, index BlockIndex, source *indexedSource,
-	nodes []model.ArtifactBlock, parents []int, moved []movedBlock) ([]blockReading, error) {
+	nodes []model.ArtifactBlock, moved []int) ([]blockReading, error) {
 	answers := make([]blockReading, len(moved))
 	if index.stand.latestIndexed == nil || *index.stand.latestIndexed != b.version-1 {
 		b.readings.Unknown += len(moved)
 		return answers, nil
 	}
-	held := index.source
-	if held != nil && held.version != b.version-1 {
-		held = nil
-	}
-	chains := make([][]string, len(moved))
-	var cold []string
-	for at, block := range moved {
-		chain, ok := rowChain(index.blocks, nodes[block.position].ID)
-		if !ok {
-			continue
-		}
-		chains[at] = chain
-		top := chain[0]
-		if held != nil && (held.syntax != nil || held.alone[top].sum == index.blocks[top].sum) {
-			continue
-		}
-		if !slices.Contains(cold, top) {
-			cold = append(cold, top)
-		}
-	}
-	recorded, err := newestTexts(ctx, q, b.artifactID, cold)
-	if err != nil {
-		return nil, err
-	}
-	var earlierMarkdown string
-	if len(cold) > 0 {
-		if held != nil {
-			earlierMarkdown = held.markdown
-		} else if earlierMarkdown, err = versionMarkdown(ctx, q, b.artifactID, b.version-1); err != nil {
-			return nil, err
-		}
-	}
-	earlier := map[string]aloneRead{}
-	definitions := strings.Contains(earlierMarkdown, "]:")
-	for _, top := range cold {
-		text, found := recorded[top]
-		if !found || BlockTextSum(text) != index.blocks[top].sum || !standsAloneWherever(earlierMarkdown, text) {
-			continue
-		}
-		read, err := readAlone(text, definitions)
+	earlier := index.source
+	if earlier == nil || earlier.version != b.version-1 {
+		markdown, err := versionMarkdown(ctx, q, b.artifactID, b.version-1)
 		if err != nil {
 			return nil, err
 		}
-		earlier[top] = read
+		earlier = &indexedSource{version: b.version - 1, markdown: markdown}
 	}
-	for at, block := range moved {
-		var then, now *pmdoc.SyntaxNode
-		if chains[at] != nil {
-			var ambiguous bool
-			then, ambiguous = placeEarlier(held, earlier, index.blocks, chains[at])
-			if ambiguous {
-				b.readings.Ambiguous++
-			}
-		}
-		if then != nil {
-			now, err = readNow(source, nodes, parents, block.position)
-			if err != nil {
-				return nil, err
-			}
-		}
-		switch {
-		case then == nil || now == nil:
+	then, err := earlier.whole()
+	if err != nil {
+		return nil, err
+	}
+	now, err := source.whole()
+	if err != nil {
+		return nil, err
+	}
+	if then == nil || now == nil {
+		b.readings.Unknown += len(moved)
+		return answers, nil
+	}
+	placedNow := blocksByPlace(now)
+	claims := rowClaims(index.blocks)
+	for at, position := range moved {
+		node := nodes[position]
+		current, placed := placedNow[readPlace{typ: node.Type, from: node.From, to: node.To}]
+		if !placed || current < 0 {
 			b.readings.Unknown++
-		case sameReading(then, now):
+			continue
+		}
+		chain, ok := rowChain(index.blocks, node.ID)
+		if !ok {
+			b.readings.Unknown++
+			continue
+		}
+		previous, ambiguous := placeEarlier(earlier, index.blocks, claims, chain)
+		switch {
+		case ambiguous:
+			b.readings.Ambiguous++
+			b.readings.Unknown++
+		case previous < 0:
+			b.readings.Unknown++
+		case then.SameReading(previous, now, current):
 			answers[at] = readingSame
 			b.readings.Same++
 		default:
@@ -181,113 +183,74 @@ func (b *BlockIndexing) movedReadings(ctx context.Context, q store.Queryer, inde
 	return answers, nil
 }
 
-// readNow is the node spanning the block at position in this version: in the caller's syntax
-// tree where it is of these bytes, else in its top-level block's slice read alone, nil where no
-// node spans it, the slice does not stand alone in place (standsAlone) or it does not read alone
-// as in place.
-func readNow(source *indexedSource, nodes []model.ArtifactBlock, parents []int, position int) (*pmdoc.SyntaxNode, error) {
-	block := nodes[position]
-	if source.syntax != nil {
-		return spanningNode(source.syntax, block.From, block.To), nil
-	}
-	top := position
-	for parents[top] >= 0 {
-		top = parents[top]
-	}
-	container := nodes[top]
-	read, found := source.alone[container.ID]
-	if !found {
-		text := source.markdown[container.From:container.To]
-		read = aloneRead{sum: BlockTextSum(text)}
-		if standsAlone(source.markdown, container.From) {
-			var err error
-			if read, err = readAlone(text, source.definitions); err != nil {
-				return nil, err
-			}
-		}
-		source.alone[container.ID] = read
-	}
-	if !read.safe {
-		return nil, nil
-	}
-	return spanningNode(read.tree, block.From-container.From+1, block.To-container.From+1), nil
+// readPlace is a block's type and range in a version's markdown.
+type readPlace struct {
+	typ      string
+	from, to int
 }
 
-// placeEarlier places the earlier block chain names, its top-level block first, in the indexed
-// version: in held's whole syntax tree where it kept one, else in the top-level block's text read
-// alone (held's, or earlier's), the top-level block standing for the whole of that text. It
-// answers nil where any step finds no node, the text does not read alone as in place, or a step's
-// nodes read apart, which ambiguous then reports.
-func placeEarlier(held *indexedSource, earlier map[string]aloneRead, rows map[string]storedBlock, chain []string) (*pmdoc.SyntaxNode, bool) {
-	top := chain[0]
-	var text string
-	var node *pmdoc.SyntaxNode
-	switch read, alone := held.aloneOf(top, rows[top].sum); {
-	case held != nil && held.syntax != nil:
-		text, node = held.markdown, held.syntax
-	case alone:
-		if !read.safe {
-			return nil, false
+// blocksByPlace is each block of read by its type and range, -1 for a place two blocks share,
+// which names neither.
+func blocksByPlace(read *pmdoc.VersionRead) map[readPlace]int {
+	places := make(map[readPlace]int, len(read.Blocks))
+	for index, block := range read.Blocks {
+		if block.From < 0 {
+			continue
 		}
-		text, node = read.source, spanningNode(read.tree, 1, len(read.source))
-		chain = chain[1:]
-	default:
-		read, found := earlier[top]
-		if !found || !read.safe {
-			return nil, false
+		place := readPlace{typ: block.Type, from: block.From, to: block.To}
+		if _, taken := places[place]; taken {
+			places[place] = -1
+			continue
 		}
-		text, node = read.source, spanningNode(read.tree, 1, len(read.source))
-		chain = chain[1:]
+		places[place] = index
 	}
+	return places
+}
+
+// rowPlace is where a row says its block stood at the version it holds: under the block its parent
+// column names, with its slice's sum.
+type rowPlace struct {
+	parent, sum string
+}
+
+// rowClaims counts the index's rows at each place. Where two rows claim one place, a step cannot
+// tell which slice is whose; that includes a row whose parent column the graph backfill left empty
+// while a top-level block holds the same bytes.
+func rowClaims(rows map[string]storedBlock) map[rowPlace]int {
+	claims := make(map[rowPlace]int, len(rows))
+	for _, row := range rows {
+		claims[rowPlace{parent: row.parent, sum: row.sum}]++
+	}
+	return claims
+}
+
+// placeEarlier is the index in source's read of the block chain names, its top-level block first,
+// each step the one block under the step above whose slice has the row's sum (rows), -1 where a
+// step finds none; ambiguous reports a step that found more than one, or whose row shares its
+// place with another row (claims).
+func placeEarlier(source *indexedSource, rows map[string]storedBlock, claims map[rowPlace]int, chain []string) (int, bool) {
+	above := -1
 	for _, id := range chain {
-		if node == nil {
-			return nil, false
+		row := rows[id]
+		if claims[rowPlace{parent: row.parent, sum: row.sum}] > 1 {
+			return -1, true
 		}
-		matches := nodesHolding(node, text, rows[id].sum, node.Type == "root")
-		switch {
-		case len(matches) == 0:
-			return nil, false
-		case len(matches) > 1:
-			for _, match := range matches[1:] {
-				if !sameReading(matches[0], match) {
-					return nil, true
-				}
+		found := -1
+		for _, index := range source.childrenOf(above) {
+			if source.sum(index) != row.sum {
+				continue
 			}
-		}
-		node = matches[0]
-	}
-	return node, false
-}
-
-// aloneOf is the top-level block id held read alone, where it is held and its text's sum is sum.
-func (s *indexedSource) aloneOf(id, sum string) (aloneRead, bool) {
-	if s == nil {
-		return aloneRead{}, false
-	}
-	read, found := s.alone[id]
-	return read, found && read.sum == sum
-}
-
-// nodesHolding is each node under root, root itself aside, whose bytes in text have the sum sum,
-// the outermost of those that share their bytes, and only root's own children where children is
-// true. A list item is no block of the index, so a list is the node its bytes name.
-func nodesHolding(root *pmdoc.SyntaxNode, text, sum string, children bool) []*pmdoc.SyntaxNode {
-	var matches []*pmdoc.SyntaxNode
-	var hex blockSumHex
-	pmdoc.WalkSyntax(root, func(node *pmdoc.SyntaxNode) bool {
-		if node == root {
-			return true
-		}
-		if node.Type != "listItem" && node.From >= 0 && node.From <= node.To && node.To <= len(text) {
-			blockTextSum(&hex, text[node.From:node.To])
-			if string(hex[:]) == sum {
-				matches = append(matches, node)
-				return false
+			if found >= 0 {
+				return -1, true
 			}
+			found = index
 		}
-		return !children
-	})
-	return matches
+		if found < 0 {
+			return -1, false
+		}
+		above = found
+	}
+	return above, false
 }
 
 // rowChain is the ids from the top-level block that holds block down to block, by the parents the
@@ -305,37 +268,10 @@ func rowChain(rows map[string]storedBlock, block string) ([]string, bool) {
 		chain = append(chain, row.parent)
 		id = row.parent
 	}
-	slices.Reverse(chain)
+	for left, right := 0, len(chain)-1; left < right; left, right = left+1, right-1 {
+		chain[left], chain[right] = chain[right], chain[left]
+	}
 	return chain, true
-}
-
-// newestTexts is the newest text document_block_texts records of each of blocks of artifactID, by
-// id; a block whose newest row deletes it has none.
-func newestTexts(ctx context.Context, q store.Queryer, artifactID string, blocks []string) (map[string]string, error) {
-	texts := make(map[string]string, len(blocks))
-	if len(blocks) == 0 {
-		return texts, nil
-	}
-	rows, err := q.Query(ctx, `
-		select distinct on (t.block_id) t.block_id, t.text from document_block_texts t
-		where t.artifact_id = $1 and t.block_id = any($2::text[])
-		order by t.block_id, t.version desc
-	`, artifactID, blocks)
-	if err != nil {
-		return nil, fmt.Errorf("read the recorded texts of blocks of %s: %w", artifactID, err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var text *string
-		if err := rows.Scan(&id, &text); err != nil {
-			return nil, fmt.Errorf("read a recorded text of a block of %s: %w", artifactID, err)
-		}
-		if text != nil {
-			texts[id] = *text
-		}
-	}
-	return texts, rows.Err()
 }
 
 // versionMarkdown is the stored markdown of version number of artifactID, "" where the version
@@ -354,135 +290,4 @@ func versionMarkdown(ctx context.Context, q store.Queryer, artifactID string, nu
 		return "", nil
 	}
 	return *markdown, nil
-}
-
-// standsAlone reports whether a top-level block starting at offset at of markdown starts its line
-// at the document's start, or after a blank line where the last non-blank line before it is
-// indented less than four columns, in a document that opens no front matter. Only there does it
-// read as it reads alone after a blank line (readAlone): its line's indentation sets its content
-// columns, fence indentation and tab stops; a line right before it can take it as its own; after
-// indented code, even past blank lines, the engine reads an ordered list from 2 or an empty item
-// as a paragraph's text (the corpus files lists-after-code-after-a-quote.md and
-// empty-items-in-a-quote-after-indented-code.md);
-// and a `---` opening the document reads the whole document otherwise.
-func standsAlone(markdown string, at int) bool {
-	if strings.HasPrefix(strings.TrimPrefix(markdown, "\ufeff"), "---") {
-		return false
-	}
-	if at == 0 {
-		return true
-	}
-	if markdown[at-1] != '\n' {
-		return false
-	}
-	before := markdown[:at-1]
-	if strings.TrimRight(before[strings.LastIndexByte(before, '\n')+1:], " \t\r") != "" {
-		return false
-	}
-	before = strings.TrimRight(before, " \t\r\n")
-	column := 0
-	for _, c := range []byte(before[strings.LastIndexByte(before, '\n')+1:]) {
-		switch c {
-		case ' ':
-			column++
-		case '\t':
-			column += 4 - column%4
-		default:
-			return true
-		}
-		if column >= 4 {
-			return false
-		}
-	}
-	return true
-}
-
-// standsAloneWherever reports whether text stands in markdown and stands alone there (standsAlone)
-// wherever it stands, so that a block of those bytes stood alone wherever in markdown it stood.
-func standsAloneWherever(markdown, text string) bool {
-	found := false
-	for at := 0; text != "" && at < len(markdown); {
-		index := strings.Index(markdown[at:], text)
-		if index < 0 {
-			break
-		}
-		if !standsAlone(markdown, at+index) {
-			return false
-		}
-		found, at = true, at+index+1
-	}
-	return found
-}
-
-// readAlone reads text, a top-level block's bytes, alone after a blank line, under the policy the
-// write reads its stored rendering by (pmdoc.ParseRenderingWithSyntax), the one its syntax tree
-// was read under: after a blank line, as it stands in place (standsAlone), a thematic break `---`
-// reads as one rather than as front matter. definitions says its document may define a link. A
-// text the parser refuses reads as no tree; an engine failure is the error.
-func readAlone(text string, definitions bool) (aloneRead, error) {
-	read := aloneRead{source: "\n" + text, sum: BlockTextSum(text)}
-	_, tree, err := pmdoc.ParseRenderingWithSyntax(read.source)
-	if err != nil {
-		if pmdoc.EngineFailed(err) {
-			return aloneRead{}, err
-		}
-		return read, nil
-	}
-	read.tree, read.safe = tree, readsAloneAsInPlace(text, tree, definitions)
-	return read, nil
-}
-
-// readsAloneAsInPlace reports whether a top-level block's text read alone, tree, reads as it does
-// in its document, which may define a link where definitions is true. A footnote call reads as a
-// reference only beside its definition, and a reference link or picture only beside its link's;
-// either reads as text alone. So a text that holds a footnote's `[^`, or brackets in a document
-// that may define a link, reads alone as no evidence.
-func readsAloneAsInPlace(text string, tree *pmdoc.SyntaxNode, definitions bool) bool {
-	if tree == nil || strings.Contains(text, "[^") {
-		return false
-	}
-	safe := true
-	pmdoc.WalkSyntax(tree, func(node *pmdoc.SyntaxNode) bool {
-		switch node.Type {
-		case "definition", "linkReference", "imageReference", "footnoteReference", "footnoteDefinition", "yaml":
-			safe = false
-		case "text":
-			if definitions && node.Value != nil && strings.Contains(*node.Value, "[") && strings.Contains(*node.Value, "]") {
-				safe = false
-			}
-		}
-		return safe
-	})
-	return safe
-}
-
-// spanningNode is the outermost node below tree's root that spans from to to exactly, nil for
-// none: a list of one item spans the bytes its item does, and the list is the block.
-func spanningNode(tree *pmdoc.SyntaxNode, from, to int) *pmdoc.SyntaxNode {
-	if tree == nil {
-		return nil
-	}
-	var found *pmdoc.SyntaxNode
-	pmdoc.WalkSyntax(tree, func(node *pmdoc.SyntaxNode) bool {
-		if found != nil || node.From > to || node.To >= 0 && node.To < from {
-			return false
-		}
-		if node != tree && node.From == from && node.To == to {
-			found = node
-			return false
-		}
-		return true
-	})
-	return found
-}
-
-// sameReading reports whether two syntax nodes read as one tree: the same node with the same
-// fields and the same children, all the way down, wherever each stands.
-func sameReading(a, b *pmdoc.SyntaxNode) bool {
-	x, y := *a, *b
-	x.From, x.To, x.Data, x.Children = 0, 0, nil, nil
-	y.From, y.To, y.Data, y.Children = 0, 0, nil, nil
-	return reflect.DeepEqual(x, y) && slices.EqualFunc(a.Children, b.Children, func(c, d pmdoc.SyntaxNode) bool {
-		return sameReading(&c, &d)
-	})
 }

@@ -54,15 +54,24 @@ func readSyntax(markdown string, inline bool) (*SyntaxNode, error) {
 // under the block schema that holds the document's typed blocks: a reader that needs both the
 // document and where its syntax stands makes one engine call.
 func ParseRenderingWithSyntax(markdown string) (*Node, *SyntaxNode, error) {
-	reading, err := readMarkdown(markdown, readOptions{frontmatter: true, budget: readBackBudget(), at: fromStart, syntax: true})
+	reading, err := readRenderingWithSyntax(markdown)
 	if err != nil {
 		return nil, nil, err
 	}
-	if reading.syntax == nil {
-		return nil, nil, errors.New("pmdoc: the Markdown engine answered no syntax tree")
-	}
 	ensureBlockIDs(reading.doc, mintBlockID)
 	return reading.doc, reading.syntax, nil
+}
+
+// readRenderingWithSyntax is the read ParseRenderingWithSyntax makes, before any id is minted.
+func readRenderingWithSyntax(markdown string) (engineReading, error) {
+	reading, err := readMarkdown(markdown, readOptions{frontmatter: true, budget: readBackBudget(), at: fromStart, syntax: true})
+	if err != nil {
+		return engineReading{}, err
+	}
+	if reading.syntax == nil {
+		return engineReading{}, errors.New("pmdoc: the Markdown engine answered no syntax tree")
+	}
+	return reading, nil
 }
 
 // EngineFailed reports whether err is the Markdown engine failing to answer, rather than its

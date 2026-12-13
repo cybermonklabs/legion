@@ -8,9 +8,8 @@ import (
 )
 
 // An empty list item and the blank lines around it, in quotes, list items and footnote
-// definitions, which goldmark read otherwise than the browser editor's parser, so they were refused.
-// The server reads with that parser, so it reads each as the browser does: the empty item and the
-// blocks after it stay in the item, quote or definition that parser keeps them in.
+// definitions, read as the browser reads them: the empty item and the blocks after it stay in the
+// item, quote or definition that parser keeps them in.
 func TestBrowserListSpacingReadsAsTheBrowserReadsIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, want string }{

@@ -45,8 +45,7 @@ func TestHardBreaksWeighAsTheirTextAndABlock(t *testing.T) {
 
 // A caller's mebibyte of any shape that makes elements by the byte is refused before a document is
 // built of it: the engine weighs the syntax tree it parsed and refuses there, for every reader of
-// caller markdown, so the refusal allocates little here, where goldmark's reading of `)_` whole
-// took 2.6 GB. Each refusal logs the CPU time it took.
+// caller markdown, so the refusal allocates little here. Each refusal logs the CPU time it took.
 func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 	const mebibyte = 1 << 20
 	fill := func(unit string) string { return strings.Repeat(unit, mebibyte/len(unit)+1)[:mebibyte] }
@@ -232,7 +231,7 @@ func TestMeasureDocumentCountsWhatAnUploadCounts(t *testing.T) {
 	}
 }
 
-// A refusal at the guard names the line goldmark stopped reading at as that, never as where the
+// A refusal at the guard names the line the parse stopped reading at as that, never as where the
 // weight passed the limit, which a tree the guard left unbuilt cannot tell. A mebibyte of lines of
 // one character each passes the limit on its 65,534th line, a paragraph weighing three and each line
 // one, and the guard stops reading its blocks on line 131,073; 70,000 such lines it stops reading in

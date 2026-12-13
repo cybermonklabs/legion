@@ -68,8 +68,8 @@ func blockOutline(node *Node) string {
 	return node.Type + "(" + strings.Join(parts, ",") + ")"
 }
 
-// The server reads shapes goldmark could not store as the browser editor draws them: a lazy line
-// after a quoted table ends the quote, a list item after a table is a list, and indented code after
+// The server reads these shapes as the browser editor draws them: a lazy line after a quoted table
+// ends the quote, a list item after a table is a list, and indented code after
 // a list or quote ends at each line that list or quote holds open.
 func TestParseReadsWhatOnlyGoldmarkRefused(t *testing.T) {
 	t.Parallel()
@@ -139,16 +139,9 @@ func TestParseReadsACodeLanguageAsTheBrowserDecodesIt(t *testing.T) {
 	}
 }
 
-// A paragraph line the browser editor's parser opens a block of HTML on, where goldmark's own
-// patterns open none and read the line as text, is refused: the Proof schema holds no block of
-// HTML, and that parser drops the one it reads with the container around it, so nothing the
-// document could be stored as reads back as written. The two grammars part where micromark takes
-// a tab for the whitespace goldmark's patterns spell as a space - in the line's indentation,
-// inside the tag and after it - and over a closing tag of a raw text name, which goldmark's
-// patterns match nowhere. A declaration opening with a lower-case letter parted them until
-// PR #2518, which opens that block in this package's reader too (declarationBlockParser), so such
-// a line belongs to no paragraph now and is refused as goldmark's own block of HTML; only a tab
-// in its indentation, which that parser alone reads as a block, still parts the two.
+// A paragraph line the browser editor's parser opens a block of HTML on is refused: the Proof
+// schema holds no block of HTML, and that parser drops the one it reads with the container around
+// it, so nothing the document could be stored as reads back as written.
 func TestParseRefusesALineTheBrowserReadsAsBlockHTML(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, line string }{
@@ -182,11 +175,11 @@ func TestParseRefusesALineTheBrowserReadsAsBlockHTML(t *testing.T) {
 	}
 }
 
-// A line both parsers read on the same terms is read, not refused. A lone tag continuing a
-// paragraph opens a block of HTML in neither - CommonMark forbids a block of kind 7 from
-// interrupting a paragraph, and the browser editor's copy of the construct obeys that on a lazy
-// line as on any other (packages/proof-editor/src/html-flow.ts) - so the tab inside such a line
-// is no reason to refuse it either.
+// A lone tag continuing a paragraph opens no block of HTML, so the line is read, not refused:
+// CommonMark forbids a block of kind 7 from interrupting a paragraph, and the browser editor's copy
+// of the construct obeys that on a lazy line as on any other
+// (packages/proof-editor/src/html-flow.ts), so the tab inside such a line is no reason to refuse
+// it either.
 func TestParseReadsALineBothParsersReadAsText(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown string }{
@@ -212,10 +205,7 @@ func TestParseReadsALineBothParsersReadAsText(t *testing.T) {
 // The refusal of a line that opens a block of HTML is a document's, not an inline replacement's:
 // a textblock's inline markdown lands inside a paragraph the document already holds, where no
 // line opens a block, so ParseInline reads such a line as what it is - inline HTML, or the text of
-// a tag no `>` closes - where every reader of a document's markdown refuses it
-// (dropHTMLFlowLines). Goldmark opens a block of HTML on both lines below when it reads a
-// document, so the refusal that still stands on that path is its own (ErrBlockHTML), the one the
-// inline reader never reached.
+// a tag no `>` closes - where every reader of a document's markdown refuses it.
 func TestParseInlineReadsHTMLADocumentIsRefusedFor(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, kind, written string }{

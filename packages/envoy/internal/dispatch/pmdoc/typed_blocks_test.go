@@ -814,7 +814,7 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 		},
 		{
 			// The browser editor's parser continues no paragraph in a typed block lazily: the line
-			// ends the typed block, where goldmark reads it as the paragraph's.
+			// ends the typed block.
 			name:     "a line continuing a paragraph in a typed block in a list item",
 			markdown: "- :::callout{#block-1 kind=\"note\" title=\"T\"}\n  p\ntail\n",
 			want:     "a line continuing a paragraph in a typed block from outside the block's container",
@@ -831,9 +831,8 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a footnote definition whose label holds whitespace",
 		},
 		{
-			// Goldmark reads a line continuing a quote, a list item or a footnote definition lazily
-			// after a table as the table's row; the browser editor's parser ends the table, and
-			// every container the line does not continue, there.
+			// A line continuing a quote, a list item or a footnote definition lazily after a table ends
+			// the table, and every container the line does not continue, there.
 			name:     "a lazy line after a table in a quote",
 			markdown: "> | a |\n> | - |\n> | b |\ntail\n",
 			want:     "a table a line continuing its container lazily would be a row of",
@@ -844,8 +843,7 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     "a table a line continuing its container lazily would be a row of",
 		},
 		{
-			// Where text stands before the table in its paragraph, goldmark makes that text a
-			// heading after the table, underlined by the dash; the browser editor's parser reads
+			// Where text stands before the table in its paragraph, the browser editor's parser reads
 			// the paragraph, the table and an empty list item.
 			name:     "a lone dash under a table after text",
 			markdown: "text\n| a | b |\n| - | :-: |\n| 1 | 2 |\n-\n",
