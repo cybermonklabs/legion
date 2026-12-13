@@ -10,15 +10,16 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // BarrierWaitBound is how long WaitsBehindTheBarrier looks for a writer's wait, and
 // ReturnsUnheld for a writer's return: a writer reaches its take after reads of its own.
 const BarrierWaitBound = 10 * time.Second
 
-// WaitsBehindTheBarrier holds Project's barrier exclusive in a transaction of pool's own, as an
-// exclusive write takes it (legion_take_exclusive, which also takes the lock every project's
-// exclusive holders share), runs write on a goroutine of its own, and answers whether a
+// WaitsBehindTheBarrier holds Project's barrier exclusive in a transaction of pool's own, holding
+// what an exclusive write holds, with the key every project's exclusive holders share
+// (treelock.HoldExclusiveForTests), runs write on a goroutine of its own, and answers whether a
 // transaction of write's waited behind that holder's backend (pg_blocking_pids) within
 // BarrierWaitBound. Then it ends write's context and lets the barrier go, so write ends at its wait
 // or runs on and returns, and waits for that return. A writer that returned while the barrier was
@@ -38,8 +39,8 @@ func WaitsBehindTheBarrier(t testing.TB, pool store.TxPool, write func(context.C
 		}
 	}
 	defer release()
-	if _, err := holder.Exec(ctx, `select legion_take_exclusive($1)`, Project); err != nil {
-		t.Fatalf("hold the barrier exclusive: %v", err)
+	if err := treelock.HoldExclusiveForTests(ctx, holder, Project); err != nil {
+		t.Fatal(err)
 	}
 	var pid int32
 	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {

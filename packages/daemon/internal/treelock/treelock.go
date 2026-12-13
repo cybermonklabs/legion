@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -243,7 +244,7 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	var roots []string
 	if scope.Kind == KindExclusive {
 		waiting := beginExclusiveWait()
-		_, err := tx.Exec(ctx, "select legion_take_exclusive($1)", h.project)
+		_, err := tx.Exec(ctx, takeExclusive, h.project)
 		endExclusiveWait(waiting)
 		if err != nil {
 			return fmt.Errorf("take exclusive barrier: %w", err)
@@ -261,6 +262,24 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	h.taken = &hold{kind: scope.Kind, roots: roots}
 	startFlight(scope.Kind)
 	return runAfterTake(ctx, scope, roots)
+}
+
+// takeExclusive takes a project's barrier exclusive and then the key every project's exclusive
+// holders share (legion_take_exclusive). Go sends it only from this package.
+const takeExclusive = "select legion_take_exclusive($1)"
+
+// HoldExclusiveForTests takes in tx what an exclusive take takes, project's barrier exclusive and
+// the shared key, for a test's holder that a write under test must wait behind
+// (testpg.WaitsBehindTheBarrier). It needs no held record and marks none. Outside a test binary
+// it panics (testing.Testing), so production takes the barrier only through Take.
+func HoldExclusiveForTests(ctx context.Context, tx pgx.Tx, project string) error {
+	if !testing.Testing() {
+		panic("treelock: HoldExclusiveForTests outside a test binary")
+	}
+	if _, err := tx.Exec(ctx, takeExclusive, project); err != nil {
+		return fmt.Errorf("hold project %s's barrier exclusive for a test: %w", project, err)
+	}
+	return nil
 }
 
 func pullRequestArgs(refs []PullRequestRef) ([]string, []int32, error) {

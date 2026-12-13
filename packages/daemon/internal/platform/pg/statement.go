@@ -247,15 +247,13 @@ func placeholders(sql string) int {
 }
 
 // Batch is a list of statements a transaction sends in one round trip (Tx.SendBatch). It is a
-// Write when it holds a Write (Kind), and a read-only transaction then refuses it whole. A batch
-// that holds the fact lock is refused whole by a transaction whose connection does not count in
-// facts. A statement its constructor refused (Lock) is not queued, and the transaction refuses the
-// batch whole with that refusal, before it sends anything. Queue queues each statement's text on a
-// pgx batch at once, through the statement's sender, as a pgx batch's caller queues its text.
+// Write when it holds a Write (Kind), and a read-only transaction then refuses it whole. A
+// statement its constructor refused (Lock) is not queued, and the transaction refuses the batch
+// whole with that refusal, before it sends anything. Queue queues each statement's text on a pgx
+// batch at once, through the statement's sender, as a pgx batch's caller queues its text.
 type Batch struct {
 	queued pgx.Batch
 	write  bool
-	fact   bool
 	err    error
 }
 
