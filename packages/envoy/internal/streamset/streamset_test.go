@@ -111,6 +111,58 @@ func TestDriftJudgesADeclaredConsumerSource(t *testing.T) {
 		streamset.Drift(undeclared, sourced(undeclared, source.Source(2))), "control: a source on a stream whose row declares none")
 }
 
+// The writer hold admits the declared source at the second epoch beside the first epoch's leftover
+// delivering to its own epoch's deliver subject, and refuses it beside the same leftover delivering
+// to the second epoch's, into the source: a writer of the destination that no stream's subjects
+// show. JudgeConsumers names the leftover, its epoch and the setting. A leftover above the declared
+// MaxAckPending is still admitted: that rule is the streams commands' (JudgeSource), and the hold
+// gains none of it.
+func TestTheHoldRefusesALeftoverDeliveringIntoTheSource(t *testing.T) {
+	t.Parallel()
+	row := streamset.Row(testnats.SourceRows(1)[1], streamset.Settings{Replicas: 1})
+	source := *row.Source
+	info := sourced(row, source.Source(2))
+	current := source.Consumer(2, 5, 1)
+	beside := func(leftover nats.ConsumerConfig) []*nats.ConsumerInfo {
+		return []*nats.ConsumerInfo{{Name: source.ConsumerName(1), Config: leftover}, {Name: source.ConsumerName(2), Config: current}}
+	}
+	own := source.Consumer(1, 1, 1)
+	require.True(t, streamset.AdmitsSource(row, info, beside(own), 1), "the hold refused a leftover delivering to its own epoch's subject")
+
+	foreign := own
+	foreign.DeliverSubject = source.DeliverSubject(2)
+	require.False(t, streamset.AdmitsSource(row, info, beside(foreign), 1), "the hold admitted a leftover delivering into the second epoch's source")
+	require.Equal(t, []topology.SourceFinding{{
+		Consumer: source.ConsumerName(1), Leftover: 1, Setting: topology.SettingDeliverSubject,
+		Deployed: fmt.Sprintf("%q", source.DeliverSubject(2)), Declared: fmt.Sprintf("%q, its own epoch's deliver subject", source.DeliverSubject(1)),
+	}}, source.JudgeConsumers(2, map[string]nats.ConsumerConfig{source.ConsumerName(1): foreign, source.ConsumerName(2): current}, 1))
+
+	wide := own
+	wide.MaxAckPending = source.MaxAckPending + 1
+	require.True(t, streamset.AdmitsSource(row, info, beside(wide), 1), "the hold refused a leftover for a setting only the streams commands judge")
+}
+
+// Each consumer source's ConsumerPrefix, the table's and the test rows' (testnats.SourceRows), is
+// pinned to its literal. The census knows an earlier epoch's consumer by its prefix alone
+// (streamset.SourceFamily), so under a changed prefix it would delete the older epochs' consumers
+// as unknown, which decision 84 of dispatch://INFRA-7052 forbids. A changed prefix, a pinned source
+// that is gone and a source that is not pinned each fail here.
+func TestEveryConsumerSourcePrefixIsPinned(t *testing.T) {
+	t.Parallel()
+	pinned := map[string]string{
+		testnats.SourceDestination: "test_context_heads_",
+	}
+	prefixes := map[string]string{}
+	for _, store := range append(topology.Declared(), testnats.SourceRows(1)...) {
+		if store.ConsumerSource != nil {
+			prefixes[store.Name()] = store.ConsumerSource.ConsumerPrefix
+		}
+	}
+	require.Equal(t, pinned, prefixes, "a consumer source's ConsumerPrefix is not the literal pinned here. "+
+		"A changed prefix would make the census delete the older epochs' consumers as unknown, since streamset.SourceFamily knows them by the prefix alone, "+
+		"which decision 84 of dispatch://INFRA-7052 forbids: a change needs a migration decision first. A new source's prefix is pinned here before it ships.")
+}
+
 // An update of a stream keeps each source it holds whole, with the durable consumer it reads
 // through, which nats.go's StreamSource drops, from the info as nats-server answers it; an update
 // whose configuration holds no source sends none. The control is the configuration nats.go reads

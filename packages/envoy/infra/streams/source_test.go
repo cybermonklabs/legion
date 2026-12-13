@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -99,11 +100,35 @@ func (h *hub) sourceConsumers(t *testing.T) map[string]natsgo.ConsumerConfig {
 	return consumers
 }
 
+// sourceConfigs are the origin's consumers of the source's prefix by name, each one's
+// configuration as the server's CONSUMER.LIST answer holds it, key by key, read by the admin: the
+// keys nats.go's typed read drops (pause_until among them) stay.
+func (h *hub) sourceConfigs(t *testing.T) map[string]map[string]json.RawMessage {
+	t.Helper()
+	var page struct {
+		Total     int `json:"total"`
+		Consumers []struct {
+			Name   string                     `json:"name"`
+			Config map[string]json.RawMessage `json:"config"`
+		} `json:"consumers"`
+	}
+	require.NoError(t, streams.Request(t.Context(), h.admin, "$JS.API.CONSUMER.LIST."+testnats.SourceOrigin, map[string]int{"offset": 0}, &page))
+	require.Len(t, page.Consumers, page.Total, "one page of CONSUMER.LIST does not hold every consumer of the origin")
+	configs := map[string]map[string]json.RawMessage{}
+	for _, consumer := range page.Consumers {
+		if strings.HasPrefix(consumer.Name, testnats.SourceConsumerPrefix) {
+			configs[consumer.Name] = consumer.Config
+		}
+	}
+	return configs
+}
+
 // sourceState is what a command must leave of a consumer source: the destination's sources and
-// the origin's consumers of the source's prefix, as JSON.
+// the origin's consumers of the source's prefix, each as the server lists it (sourceConfigs), as
+// JSON.
 func (h *hub) sourceState(t *testing.T) string {
 	t.Helper()
-	state, err := json.Marshal(map[string]any{"sources": h.streamInfo(t, testnats.SourceDestination).ConfigSources, "consumers": h.sourceConsumers(t)})
+	state, err := json.Marshal(map[string]any{"sources": h.streamInfo(t, testnats.SourceDestination).ConfigSources, "consumers": h.sourceConfigs(t)})
 	require.NoError(t, err)
 	return string(state)
 }
@@ -259,7 +284,9 @@ func requireNoSourceChange(t *testing.T, report streams.Report) {
 // With the source at the second epoch and the first epoch's consumer left on the origin, the
 // census is clean and removes and updates nothing, update is clean, and lower, lowering the
 // destination's byte limit, sends that one update with the destination's source kept whole: the
-// source, the second epoch's consumer and the leftover stay as they were.
+// source, the second epoch's consumer and the leftover stay as they were. It is each command's
+// over-strict control: the leftover, made by update's own create and judged as the server lists
+// it, every key the server fills among it, is proved safe.
 func TestTheCensusUpdateAndLowerKeepADeclaredConsumerSource(t *testing.T) {
 	t.Parallel()
 	c, conn, declared := sourceCensus(t)
@@ -288,14 +315,60 @@ func TestTheCensusUpdateAndLowerKeepADeclaredConsumerSource(t *testing.T) {
 	require.Equal(t, before, c.sourceState(t), "lower changed the source")
 }
 
+// The first epoch's consumer as update's own raw durable create made it, read back from the linked
+// nats-server's CONSUMER.LIST answer key by key, is a leftover proved safe once the source moves to
+// the second epoch: every key the server lists for it, the ones it writes beside the request among
+// them, is one a leftover may hold, at the value it holds (topology.ConsumerSource.JudgeLeftover).
+// It is the create-and-read fixture of the leftover rules on the release the package links, 2.15.3,
+// or 2.15.1 through writerhold/run_2151_race.sh, and it logs the answer. The control is the same
+// answer with priority_groups beside it, a key no rule admits, which is unproved.
+func TestALeftoverAsTheServerListsItIsProvedSafe(t *testing.T) {
+	t.Parallel()
+	c, _, _ := sourceCensus(t)
+	source := testSource()
+	name := source.ConsumerName(1)
+	configs := c.sourceConfigs(t)
+	listed, ok := configs[name]
+	require.True(t, ok, "the origin holds no %s: %v", name, slices.Sorted(maps.Keys(configs)))
+	request, err := json.Marshal(source.Consumer(1, 1, 1))
+	require.NoError(t, err)
+	var requested map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(request, &requested))
+	var filled []string
+	for key := range listed {
+		if _, ok := requested[key]; !ok {
+			filled = append(filled, key)
+		}
+	}
+	slices.Sort(filled)
+	answer, err := json.Marshal(listed)
+	require.NoError(t, err)
+	t.Logf("nats-server %s lists %s as %s; the keys beside the request's: %v", c.admin.ConnectedServerVersion(), name, answer, filled)
+
+	sources := []topology.WireSource{source.Source(2)}
+	require.Empty(t, source.JudgeLeftover(1, name, listed, sources), "the declared consumer as the server lists it is not proved safe")
+
+	planted := maps.Clone(listed)
+	planted["priority_groups"] = json.RawMessage(`["planted"]`)
+	findings := source.JudgeLeftover(1, name, planted, sources)
+	require.Len(t, findings, 1, "%v", findings)
+	require.Equal(t, "priority_groups", findings[0].Setting, "%v", findings)
+	require.Equal(t, uint64(1), findings[0].Leftover, "%v", findings)
+}
+
 // Each row plants one wrong case of a consumer source at the second epoch, beside the first
 // epoch's leftover, on its own hub, and the census, update and lower each name it, by the
 // destination, or the origin and its consumer, and leave it: the census removes and updates
-// nothing of the source, update stops, and lower refuses before it sends any update. The rows:
-// another origin, consumer, deliver subject or transform, a source of its own filter subject or
-// start, a second source, the second epoch's consumer in another shape, a consumer above the epoch,
-// no consumer of the epoch, and no source, which update makes instead
-// (TestHeldStreamsUpdateMakesADeclaredConsumerSource) and lower leaves to it.
+// nothing of the source, update stops, and lower refuses before it sends any update; each reads the
+// source back as the server lists it whole. The rows: another origin, consumer, deliver subject or
+// transform, a source of its own filter subject or start, a second source, the second epoch's
+// consumer in another shape, a consumer above the epoch, no consumer of the epoch, and no source,
+// which update makes instead (TestHeldStreamsUpdateMakesADeclaredConsumerSource) and lower leaves
+// to it. Then the leftovers, each named with its epoch and the setting that keeps it from being
+// proved safe: the first epoch's consumer delivering to the second epoch's subject, with an
+// inactive threshold, above the declared MaxAckPending, with a positive MaxDeliver (made again with
+// explicit acks, since AckFlowControl refuses one), and paused, a key nats.go's typed read drops;
+// and, with no source, the second epoch's consumer with an inactive threshold, a leftover too.
 func TestTheCensusUpdateAndLowerReportEachWrongCaseOfAConsumerSource(t *testing.T) {
 	t.Parallel()
 	source := testSource()
@@ -304,6 +377,14 @@ func TestTheCensusUpdateAndLowerReportEachWrongCaseOfAConsumerSource(t *testing.
 			planted := source.Source(2)
 			change(&planted)
 			c.setSources(t, []topology.WireSource{planted})
+		}
+	}
+	leftoverWith := func(epoch uint64, change func(*natsgo.ConsumerConfig)) func(t *testing.T, c *census) {
+		return func(t *testing.T, c *census) {
+			config := c.sourceConsumers(t)[source.ConsumerName(epoch)]
+			change(&config)
+			_, err := c.js.UpdateConsumer(testnats.SourceOrigin, &config)
+			require.NoError(t, err)
 		}
 	}
 	other := "$KV." + testnats.SourceOriginBucket + ".other"
@@ -344,6 +425,26 @@ func TestTheCensusUpdateAndLowerReportEachWrongCaseOfAConsumerSource(t *testing.
 			require.NoError(t, c.js.DeleteConsumer(testnats.SourceOrigin, source.ConsumerName(2)))
 		}, testnats.SourceOrigin, source.ConsumerName(2), "missing", false},
 		{"no source", func(t *testing.T, c *census) { c.setSources(t, nil) }, testnats.SourceDestination, "", "sources is none", true},
+		{"a leftover delivering into the second epoch's source", leftoverWith(1, func(config *natsgo.ConsumerConfig) { config.DeliverSubject = source.DeliverSubject(2) }),
+			testnats.SourceOrigin, source.ConsumerName(1), fmt.Sprintf("leftover of epoch 1: deliver_subject is %q", source.DeliverSubject(2)), false},
+		{"a leftover with an inactive threshold", leftoverWith(1, func(config *natsgo.ConsumerConfig) { config.InactiveThreshold = time.Hour }),
+			testnats.SourceOrigin, source.ConsumerName(1), "leftover of epoch 1: inactive_threshold is 3600000000000", false},
+		{"a leftover above the declared MaxAckPending", leftoverWith(1, func(config *natsgo.ConsumerConfig) { config.MaxAckPending = source.MaxAckPending + 1 }),
+			testnats.SourceOrigin, source.ConsumerName(1), fmt.Sprintf("leftover of epoch 1: max_ack_pending is %d", source.MaxAckPending+1), false},
+		{"a leftover with a positive MaxDeliver", func(t *testing.T, c *census) {
+			config := source.Consumer(1, 1, 1)
+			config.AckPolicy, config.MaxDeliver = natsgo.AckExplicitPolicy, 5
+			require.NoError(t, c.js.DeleteConsumer(testnats.SourceOrigin, config.Durable))
+			require.NoError(t, makeOriginConsumer(t, c.admin, config))
+		}, testnats.SourceOrigin, source.ConsumerName(1), "leftover of epoch 1: max_deliver is 5", false},
+		{"a paused leftover", func(t *testing.T, c *census) {
+			pause := map[string]time.Time{"pause_until": time.Now().Add(time.Hour).UTC()}
+			require.NoError(t, streams.Request(t.Context(), c.admin, "$JS.API.CONSUMER.PAUSE."+testnats.SourceOrigin+"."+source.ConsumerName(1), pause, nil))
+		}, testnats.SourceOrigin, source.ConsumerName(1), "leftover of epoch 1: pause_until is ", false},
+		{"no source, and a leftover with an inactive threshold", func(t *testing.T, c *census) {
+			c.setSources(t, nil)
+			leftoverWith(2, func(config *natsgo.ConsumerConfig) { config.InactiveThreshold = time.Hour })(t, c)
+		}, testnats.SourceOrigin, source.ConsumerName(2), "leftover of epoch 2: inactive_threshold is 3600000000000", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

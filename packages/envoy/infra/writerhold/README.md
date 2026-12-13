@@ -288,6 +288,8 @@ Account blocks remain refused.
 A row may declare one `topology.ConsumerSource`.
 The writer hold admits only that source at the epoch its durable names, with the origin's consumer in the declared shape, its declared filters and an explicit positive start sequence.
 Another origin, consumer, filter, transform, start setting, second source, mirror or schedule remains refused.
+A leftover consumer of an earlier epoch on the origin must deliver to its own epoch's deliver subject, or the source is refused: delivering to the current epoch's subject, it would write into the destination through the source, a writer the stream-subject checks below do not see.
+That is the hold's one rule of a leftover; the streams commands judge the rest of its configuration (`infra/README.md`, "`envoy-infra streams`").
 Both the destination and origin enter the protected inventory, including the stream reads before and after a held change.
 The census still refuses every other push consumer delivering onto a protected subject.
 

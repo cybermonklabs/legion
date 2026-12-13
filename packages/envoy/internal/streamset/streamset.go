@@ -679,41 +679,119 @@ func bucketDrift(want, got nats.StreamConfig) []Difference {
 	return d
 }
 
+// SourceReading is the origin's side of a consumer source as a held command reads it, which
+// JudgeSource judges the source by: Origin, the origin's stream whole; Consumers, its consumers as
+// CONSUMER.LIST answers them, and Configs, each one's configuration from that same answer by name,
+// key by key as the server sent it, which nats.go's ConsumerConfig does not hold whole; and
+// Inventory, every stream of the account from a complete listing, which only a reading whose
+// consumers hold a leftover (Leftovers) needs.
+type SourceReading struct {
+	Origin    Info
+	Consumers []*nats.ConsumerInfo
+	Configs   map[string]map[string]json.RawMessage
+	Inventory []Info
+}
+
 // JudgeSource is how the hub differs from s's consumer source (Stream.Source), for a stream s
 // whose row declares one: info is s's deployed stream, read whole (Info.ConfigSources), and
-// consumers the origin's consumers as CONSUMER.LIST answers them, on an origin of originReplicas
-// copies. Its findings are the sources' (topology.ConsumerSource.JudgeSources) and, where the
-// sources name an epoch, the origin's consumers' at that epoch
-// (topology.ConsumerSource.JudgeConsumers): the declared source at that epoch, that epoch's
-// consumer in the declared shape and every leftover of an earlier epoch are no finding. A stream
-// that holds no source is one finding, Missing, and its consumers are not judged. The census, the
-// operator's update and its lower report each finding and replace, remove or make again nothing
-// it names; only update makes the source and its first epoch's consumer where the stream holds
-// none.
-func JudgeSource(s Stream, info Info, consumers []*nats.ConsumerInfo, originReplicas int) []topology.SourceFinding {
-	_, findings := judgeSource(s, info, consumers, originReplicas)
+// reading the origin's side. Its findings are the sources' (topology.ConsumerSource.JudgeSources);
+// where the sources name an epoch, the origin's consumers' of that epoch and above
+// (topology.ConsumerSource.JudgeConsumers); and each leftover's (Leftovers), by its configuration
+// as the server sent it and the sources (topology.ConsumerSource.JudgeLeftover) and by every
+// stream of reading.Inventory that stores its deliver subject (leftoverStored). The declared source
+// at that epoch, that epoch's consumer in the declared shape and every leftover proved safe are no
+// finding. A stream that holds no source is one finding, Missing, beside its leftovers' findings:
+// every epoch's consumer is a leftover then. The census, the operator's update and its lower
+// report each finding and replace, remove or make again nothing it names; only update makes the
+// source and its first epoch's consumer where the stream holds none.
+func JudgeSource(s Stream, info Info, reading SourceReading) []topology.SourceFinding {
+	sources := info.wireSources()
+	epoch, findings := s.Source.JudgeSources(sources)
+	if epoch > 0 {
+		later := consumerConfigs(reading.Consumers, func(name string) bool {
+			_, leftover := s.Source.Leftover(epoch, name)
+			return !leftover
+		})
+		findings = append(findings, s.Source.JudgeConsumers(epoch, later, reading.Origin.Config.Replicas)...)
+	}
+	for _, name := range leftovers(*s.Source, epoch, reading.Configs) {
+		n, _ := s.Source.Leftover(epoch, name)
+		config := reading.Configs[name]
+		findings = append(findings, s.Source.JudgeLeftover(n, name, config, sources)...)
+		findings = append(findings, leftoverStored(name, n, config[topology.SettingDeliverSubject], reading.Inventory)...)
+	}
 	return findings
 }
 
-// judgeSource is JudgeSource's findings with the epoch the sources name (0 for none), which
-// AdmitsSource reads its consumer's name from.
+// Leftovers are the consumers of configs, the origin's by name, that are leftovers of s's consumer
+// source at the epoch info's sources name (topology.ConsumerSource.Leftover), in name order: those
+// JudgeSource judges against a SourceReading's Inventory.
+func Leftovers(s Stream, info Info, configs map[string]map[string]json.RawMessage) []string {
+	epoch, _ := s.Source.JudgeSources(info.wireSources())
+	return leftovers(*s.Source, epoch, configs)
+}
+
+// leftovers are the consumers of configs that are leftovers of source at epoch, in name order.
+func leftovers(source topology.ConsumerSource, epoch uint64, configs map[string]map[string]json.RawMessage) []string {
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(configs)) {
+		if _, ok := source.Leftover(epoch, name); ok {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// leftoverStored are the findings of name, a leftover of epoch n, whose deliver subject, deliver as
+// JSON, a stream of inventory stores: one for each stream with a subject that could share a literal
+// subject with it (Overlapping). A deliver subject that is no string is JudgeLeftover's finding.
+func leftoverStored(name string, n uint64, deliver json.RawMessage, inventory []Info) []topology.SourceFinding {
+	var subject string
+	if deliver == nil || json.Unmarshal(deliver, &subject) != nil || subject == "" {
+		return nil
+	}
+	var findings []topology.SourceFinding
+	for _, stream := range inventory {
+		if overlapped, ok := Overlapping(subject, stream.Config.Subjects); ok {
+			findings = append(findings, topology.SourceFinding{
+				Consumer: name, Leftover: n, Setting: topology.SettingDeliverSubject, Deployed: string(deliver),
+				Declared: fmt.Sprintf("a subject no stream stores, where %s stores %q", stream.Config.Name, overlapped),
+			})
+		}
+	}
+	return findings
+}
+
+// judgeSource is the writer hold's judgment of s's consumer source (AdmitsSource), with the epoch
+// the sources name (0 for none), which AdmitsSource reads its consumer's name from: the sources'
+// findings and, where they name an epoch, every consumer's (topology.ConsumerSource.JudgeConsumers),
+// which holds the one rule of a leftover the hold applies, its own epoch's delivery.
 func judgeSource(s Stream, info Info, consumers []*nats.ConsumerInfo, originReplicas int) (uint64, []topology.SourceFinding) {
 	epoch, findings := s.Source.JudgeSources(info.wireSources())
 	if epoch == 0 {
 		return epoch, findings
 	}
+	every := consumerConfigs(consumers, func(string) bool { return true })
+	return epoch, append(findings, s.Source.JudgeConsumers(epoch, every, originReplicas)...)
+}
+
+// consumerConfigs are the configurations of consumers, by name, of each name keep keeps.
+func consumerConfigs(consumers []*nats.ConsumerInfo, keep func(name string) bool) map[string]nats.ConsumerConfig {
 	configs := make(map[string]nats.ConsumerConfig, len(consumers))
 	for _, consumer := range consumers {
-		if consumer != nil {
+		if consumer != nil && keep(consumer.Name) {
 			configs[consumer.Name] = consumer.Config
 		}
 	}
-	return epoch, append(findings, s.Source.JudgeConsumers(epoch, configs, originReplicas)...)
+	return configs
 }
 
 // SourceFamily reports whether consumer, of stream, is an epoch's consumer of a consumer source a
 // stream of declared reads from stream (topology.ConsumerSource.Epoch): the census removes none of
-// them, whatever its configuration, and reports through JudgeSource what is wrong with one.
+// them, whatever its configuration, and reports through JudgeSource what is wrong with one. It
+// knows them by ConsumerPrefix alone, so a changed prefix would leave the earlier epochs' consumers
+// outside the family, for the census to remove as matching no shape; a test pins each prefix
+// (TestEveryConsumerSourcePrefixIsPinned).
 func SourceFamily(declared []Stream, stream, consumer string) bool {
 	return slices.ContainsFunc(declared, func(s Stream) bool {
 		if s.Source == nil || s.Source.Origin != stream {
@@ -744,12 +822,14 @@ func SourceStreams(declared []Stream) []string {
 }
 
 // AdmitsSource reports whether info's sources are the one source the writer hold admits on
-// stream, a stream whose row declares a consumer source (Stream.Source): JudgeSource finds
+// stream, a stream whose row declares a consumer source (Stream.Source): judgeSource finds
 // nothing, with consumers the origin's consumers on an origin of originReplicas copies, so info
-// holds the declared source alone at the epoch its consumer names and that epoch's consumer has
-// the declared shape and filter subjects; and that consumer delivers from an explicit start
-// sequence of 1 or more. It proves no disjointness (SourceDisjoint) and no drain: ServerWrites
-// still names the sources, and each caller drops them by this answer.
+// holds the declared source alone at the epoch its consumer names, that epoch's consumer has the
+// declared shape and filter subjects, and every leftover of an earlier epoch delivers to its own
+// epoch's deliver subject, not into the source; and that consumer delivers from an explicit start
+// sequence of 1 or more. A leftover's other settings are the streams commands' (JudgeSource). It
+// proves no disjointness (SourceDisjoint) and no drain: ServerWrites still names the sources, and
+// each caller drops them by this answer.
 func AdmitsSource(stream Stream, info Info, consumers []*nats.ConsumerInfo, originReplicas int) bool {
 	if stream.Source == nil {
 		return false

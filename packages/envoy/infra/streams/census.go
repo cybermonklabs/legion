@@ -3,6 +3,7 @@ package streams
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -201,9 +202,15 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // consumer source (streamset.Stream.Source) are not a server write to remove: the census judges
 // them and the origin's consumers against that declaration (streamset.JudgeSource) and fails on
 // each finding, removing, replacing and making again nothing it names, and an update back to the
-// build's configuration keeps them. It removes no epoch's consumer of such a source
-// (streamset.SourceFamily), a leftover of an earlier epoch among them; every other consumer of the
-// origin that no shape takes it removes, as on every kept stream.
+// build's configuration keeps them. A leftover of an earlier epoch, or of any epoch where the
+// stream holds no source, is judged by its configuration as CONSUMER.LIST answered it, key by key,
+// and by the listing's streams (topology.ConsumerSource.JudgeLeftover), and fails, naming its epoch
+// and what is not proved safe, unless it delivers to its own epoch's subject, which no source of
+// the stream names and no stream stores, is durable, bounds its deliveries not yet acknowledged by
+// the declared MaxAckPending, has no inactive threshold and has the declared ack and flow
+// settings. It removes no epoch's consumer of such a source (streamset.SourceFamily), a leftover
+// among them, whatever its findings; every other consumer of the origin that no shape takes it
+// removes, as on every kept stream.
 func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error) {
 	return census(ctx, conn, in, streamset.Declared(in.Settings))
 }
@@ -246,22 +253,24 @@ func census(ctx context.Context, conn *nats.Conn, in CensusInput, declared []str
 
 	var streams []streamset.Info
 	var consumers map[string][]*nats.ConsumerInfo
+	var configs map[string]map[string]map[string]json.RawMessage
 	err = in.MetaBarrier(ctx, func(ctx context.Context) error {
 		listed, _, err := ListStreams(ctx, conn, nil)
 		if err != nil {
 			return err
 		}
 		listedConsumers := map[string][]*nats.ConsumerInfo{}
+		listedConfigs := map[string]map[string]map[string]json.RawMessage{}
 		for _, info := range listed {
 			name := info.Config.Name
 			if _, ok := keptStream(declared, name); !ok {
 				continue
 			}
-			if listedConsumers[name], err = ListConsumers(ctx, conn, name); err != nil {
+			if listedConsumers[name], listedConfigs[name], err = listConsumers(ctx, conn, name); err != nil {
 				return err
 			}
 		}
-		streams, consumers = listed, listedConsumers
+		streams, consumers, configs = listed, listedConsumers, listedConfigs
 		return nil
 	})
 	if err != nil {
@@ -331,8 +340,10 @@ func census(ctx context.Context, conn *nats.Conn, in CensusInput, declared []str
 		if stream.Source == nil || !ok {
 			continue
 		}
-		origin := keptInfo[stream.Source.Origin]
-		findings := streamset.JudgeSource(stream, info, consumers[stream.Source.Origin], origin.Config.Replicas)
+		origin := stream.Source.Origin
+		findings := streamset.JudgeSource(stream, info, streamset.SourceReading{
+			Origin: keptInfo[origin], Consumers: consumers[origin], Configs: configs[origin], Inventory: streams,
+		})
 		report.Failures = append(report.Failures, sourceFailures(stream, findings, "the census replaces, removes and makes again no source and no epoch's consumer")...)
 	}
 	for _, name := range kept {

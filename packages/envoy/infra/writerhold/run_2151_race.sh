@@ -36,7 +36,7 @@ test_flags=(-race -count=1 -v -timeout 12m)
 # Bazel starts the four shards at once. The lock lets one of them compile the shared race build
 # while the others wait, and then they reuse its cache.
 flock "${BASH_SOURCE[0]}" go test "${test_flags[@]}" -list . \
-  ./writerhold/ ./buckets/ ./internal/restoreverify/ > "$m/list.log" 2>&1 || {
+  ./writerhold/ ./buckets/ ./internal/restoreverify/ ./streams/ > "$m/list.log" 2>&1 || {
   cat "$m/list.log" >&2
   exit 1
 }
@@ -64,13 +64,13 @@ PY
 )
 status=0
 go test "${test_flags[@]}" -run="$pattern" \
-  ./writerhold/ ./buckets/ ./internal/restoreverify/ 2>&1 | tee "$m/tests.log" || status=$?
+  ./writerhold/ ./buckets/ ./internal/restoreverify/ ./streams/ 2>&1 | tee "$m/tests.log" || status=$?
 # These two storage controls run in every shard, with their required-run checks below.
 go test "${test_flags[@]}" \
   -run '^(TestRestoreVerificationFailureKeepsWritersHeld|TestRestoreVerificationFailureCannotBeClearedByWaiting)$' \
   ./writerhold/heldstore/ 2>&1 | tee -a "$m/tests.log" || status=$?
 if grep -q -- '--- SKIP:' "$m/tests.log"; then
-  echo 'run_2151_race.sh: a test skipped; every writerhold, buckets, restoreverify and heldstore verification-failure test must run on 2.15.1' >&2
+  echo 'run_2151_race.sh: a test skipped; every writerhold, buckets, restoreverify, streams and heldstore verification-failure test must run on 2.15.1' >&2
   exit 1
 fi
 for test_name in TestRestoreVerificationFailureKeepsWritersHeld TestRestoreVerificationFailureCannotBeClearedByWaiting; do

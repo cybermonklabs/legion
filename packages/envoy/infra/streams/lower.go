@@ -308,14 +308,15 @@ func lowerInfo(ctx context.Context, conn *nats.Conn, name string) (info streamse
 }
 
 // lowerSourceRefusals are lower's refusals of row's store, info as read, for its consumer source
-// (streamset.Stream.Source): it reads the origin and lists its consumers, and refuses each finding
-// of the source (streamset.JudgeSource) but a stream that holds none, whose source the final
-// `streams update` adds. Each names the stream, or the origin and its consumer.
+// (streamset.Stream.Source): it reads the origin's side (sourceReading), and refuses each finding
+// of the source (streamset.JudgeSource), a leftover epoch consumer not proved safe among them, but
+// a stream that holds none, whose source the final `streams update` adds. Each names the stream, or
+// the origin and its consumer.
 func lowerSourceRefusals(ctx context.Context, conn *nats.Conn, row streamset.Stream, info streamset.Info) ([]Finding, error) {
-	origin, consumers, _, err := sourceOrigin(ctx, conn, row.Source.Origin)
+	reading, _, err := sourceReading(ctx, conn, row, info)
 	if err != nil {
 		return nil, err
 	}
-	findings := slices.DeleteFunc(streamset.JudgeSource(row, info, consumers, origin.Config.Replicas), func(finding topology.SourceFinding) bool { return finding.Missing })
+	findings := slices.DeleteFunc(streamset.JudgeSource(row, info, reading), func(finding topology.SourceFinding) bool { return finding.Missing })
 	return sourceFailures(row, findings, lowerCommand+" judges a consumer source and changes none of it; a restore or a new epoch puts it right"), nil
 }

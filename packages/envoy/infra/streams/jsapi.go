@@ -243,8 +243,45 @@ func ListStreamNames(ctx context.Context, conn *nats.Conn) ([]string, error) {
 // ListConsumers is every consumer of stream on conn, from CONSUMER.LIST, page by page (listAll's
 // rules, accepting no `missing` name).
 func ListConsumers(ctx context.Context, conn *nats.Conn, stream string) ([]*nats.ConsumerInfo, error) {
-	consumers, _, err := listAll(ctx, conn, consumerListSubject+stream,
-		func(page *listPage[*nats.ConsumerInfo]) []*nats.ConsumerInfo { return page.Consumers },
-		func(consumer *nats.ConsumerInfo) string { return consumer.Name }, nil)
+	consumers, _, err := listConsumers(ctx, conn, stream)
 	return consumers, err
+}
+
+// listConsumers is ListConsumers with each consumer's configuration from the same answer, by name,
+// key by key as the server sent it (listedConsumer), which a leftover of a consumer source is
+// judged by (streamset.JudgeSource).
+func listConsumers(ctx context.Context, conn *nats.Conn, stream string) ([]*nats.ConsumerInfo, map[string]map[string]json.RawMessage, error) {
+	listed, _, err := listAll(ctx, conn, consumerListSubject+stream,
+		func(page *listPage[listedConsumer]) []listedConsumer { return page.Consumers },
+		func(consumer listedConsumer) string { return consumer.info.Name }, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	consumers := make([]*nats.ConsumerInfo, len(listed))
+	configs := make(map[string]map[string]json.RawMessage, len(listed))
+	for index := range listed {
+		consumers[index] = &listed[index].info
+		configs[listed[index].info.Name] = listed[index].config
+	}
+	return consumers, configs, nil
+}
+
+// listedConsumer is one consumer of a CONSUMER.LIST page: nats.go's ConsumerInfo, and its config
+// object as the server sent it, key by key, which keeps the keys nats.go's ConsumerConfig drops
+// (pause_until and priority_groups among them).
+type listedConsumer struct {
+	info   nats.ConsumerInfo
+	config map[string]json.RawMessage
+}
+
+// UnmarshalJSON reads raw, one consumer's info as CONSUMER.LIST answers it, into both forms.
+func (c *listedConsumer) UnmarshalJSON(raw []byte) error {
+	var whole struct {
+		Config map[string]json.RawMessage `json:"config"`
+	}
+	if err := json.Unmarshal(raw, &whole); err != nil {
+		return err
+	}
+	c.config = whole.Config
+	return json.Unmarshal(raw, &c.info)
 }

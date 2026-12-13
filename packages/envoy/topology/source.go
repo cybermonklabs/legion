@@ -28,7 +28,7 @@ import (
 // (Consumer). A row's Config renders no source, since the source names the epoch the hub holds:
 // internal/topology's Apply and envoy-infra streams update add it once its stream and the
 // first epoch's consumer are made, and every reader of a deployed source judges it against this
-// declaration (JudgeSources, JudgeConsumers).
+// declaration (JudgeSources, JudgeConsumers, JudgeLeftover).
 type ConsumerSource struct {
 	// Origin is the name of the stream the source reads, a declared row's (Store.Name).
 	Origin string
@@ -139,12 +139,18 @@ const SettingSources = "sources"
 // SettingEpoch is the setting a SourceFinding of a consumer above the source's epoch names.
 const SettingEpoch = "epoch"
 
+// SettingDeliverSubject is the deliver subject of a consumer's configuration, by its JSON key: the
+// setting a SourceFinding of a leftover that delivers elsewhere than its own epoch's subject, or
+// onto a stream's subject, names.
+const SettingDeliverSubject = "deliver_subject"
+
 // SourceFinding is one way the hub differs from a row's consumer source: a source of the row's
 // stream (Consumer "", Setting SettingSources), a setting of the origin's consumer of the source's
-// epoch, by its JSON key, or that consumer missing (Setting ""), or a consumer of a later epoch
-// (Setting SettingEpoch). Deployed and Declared are the hub's value and the declaration's, as a
-// person reads them: a source as nats-server holds it, in JSON, and a consumer's setting as its
-// JSON value.
+// epoch, by its JSON key, or that consumer missing (Setting ""), a consumer of a later epoch
+// (Setting SettingEpoch), or what keeps a leftover (Leftover) from being proved safe: a key of its
+// configuration, or SettingSources for a source of the row's stream that names its epoch. Deployed
+// and Declared are the hub's value and the declaration's, as a person reads them: a source as
+// nats-server holds it, in JSON, and a consumer's setting as its JSON value.
 type SourceFinding struct {
 	// Consumer is the origin's consumer the finding names, "" for the row's own stream.
 	Consumer string
@@ -154,6 +160,9 @@ type SourceFinding struct {
 	// Missing is a stream that holds no source at all, whose source Apply and envoy-infra streams
 	// update make with the first epoch's consumer.
 	Missing bool
+	// Leftover is the epoch of the leftover Consumer the finding is of (ConsumerSource.Leftover), 0
+	// for a finding of no leftover.
+	Leftover uint64
 }
 
 // MissingConsumer reports whether f is the origin holding no consumer of the epoch the source
@@ -162,12 +171,17 @@ func (f SourceFinding) MissingConsumer() bool {
 	return f.Consumer != "" && f.Setting == ""
 }
 
-// String is the finding as a line names it, after the stream and the consumer it is of.
+// String is the finding as a line names it, after the stream and the consumer it is of: a
+// leftover's names its epoch first.
 func (f SourceFinding) String() string {
 	if f.MissingConsumer() {
 		return "missing: the origin holds no consumer of the epoch the source names"
 	}
-	return fmt.Sprintf("%s is %s, declared %s", f.Setting, f.Deployed, f.Declared)
+	line := fmt.Sprintf("%s is %s, declared %s", f.Setting, f.Deployed, f.Declared)
+	if f.Leftover > 0 {
+		return fmt.Sprintf("leftover of epoch %d: %s", f.Leftover, line)
+	}
+	return line
 }
 
 // JudgeSources is how sources, a destination's sources as nats-server holds them, compare with c:
@@ -216,9 +230,12 @@ func (c ConsumerSource) JudgeSources(sources []WireSource) (uint64, []SourceFind
 // with c's consumers at epoch, the epoch the destination's source names, on an origin of
 // originReplicas copies: a consumer of no epoch of c's is not c's, and is not judged; a consumer of
 // an earlier epoch is a leftover, which a restore of the destination leaves and which goes only
-// with the origin, kept whatever its state; epoch's consumer differs in each setting in which it is
-// not Consumer at its own start sequence, the epoch's, which is not compared; a consumer of a later
-// epoch is a finding; and so is an origin that holds no consumer of epoch.
+// with the origin, kept whatever its state, and a finding only where it delivers elsewhere than to
+// its own epoch's deliver subject (ownDelivery); epoch's consumer differs in each setting in which
+// it is not Consumer at its own start sequence, the epoch's, which is not compared; a consumer of a
+// later epoch is a finding; and so is an origin that holds no consumer of epoch. The writer hold's
+// source admission reads it whole; the streams commands judge a leftover by JudgeLeftover instead,
+// which holds the same delivery rule.
 func (c ConsumerSource) JudgeConsumers(epoch uint64, consumers map[string]nats.ConsumerConfig, originReplicas int) []SourceFinding {
 	var findings []SourceFinding
 	current := false
@@ -228,7 +245,13 @@ func (c ConsumerSource) JudgeConsumers(epoch uint64, consumers map[string]nats.C
 		case !ok:
 			continue
 		case n < epoch:
-			continue
+			var deliver json.RawMessage
+			if subject := consumers[name].DeliverSubject; subject != "" {
+				deliver = jsonString(subject)
+			}
+			if declared, own := c.ownDelivery(n, deliver); !own {
+				findings = append(findings, SourceFinding{Consumer: name, Leftover: n, Setting: SettingDeliverSubject, Deployed: showValue(deliver), Declared: declared})
+			}
 		case n == epoch:
 			current = true
 			findings = append(findings, c.consumerDifferences(epoch, name, consumers[name], originReplicas)...)
@@ -243,6 +266,167 @@ func (c ConsumerSource) JudgeConsumers(epoch uint64, consumers map[string]nats.C
 		findings = append(findings, SourceFinding{Consumer: c.ConsumerName(epoch)})
 	}
 	return findings
+}
+
+// Leftover is the epoch of consumer, and whether it is a leftover at epoch, the epoch a
+// destination's sources name (JudgeSources): an epoch's consumer (Epoch) of an earlier epoch, or of
+// any epoch where they name none, as after a restore of the destination, which leaves the origin's
+// consumers.
+func (c ConsumerSource) Leftover(epoch uint64, consumer string) (uint64, bool) {
+	n, ok := c.Epoch(consumer)
+	return n, ok && (epoch == 0 || n < epoch)
+}
+
+// JudgeLeftover is what keeps name, a leftover of epoch n (Leftover), from being proved safe, each a
+// finding of n: config is its configuration as CONSUMER.LIST answers it, key by key, and sources the
+// destination's sources as nats-server holds them. No declaration that governed an earlier epoch is
+// kept, so a leftover is judged by a safety predicate rather than by today's shape: no source names
+// its epoch, by its consumer or by its deliver subject, and its configuration holds only keys of
+// leftoverRules, each as its rule admits: delivery to its own epoch's deliver subject, a durable
+// name, deliveries not yet acknowledged bounded by c's MaxAckPending, no inactive threshold, and c's
+// ack and flow settings. Any other key, one nats.go's ConsumerConfig does not hold among them
+// (pause_until, priority_groups), is unproved. Whether a stream stores its deliver subject needs
+// the account's streams, which streamset.JudgeSource judges.
+func (c ConsumerSource) JudgeLeftover(n uint64, name string, config map[string]json.RawMessage, sources []WireSource) []SourceFinding {
+	var findings []SourceFinding
+	for _, source := range sources {
+		if source.Consumer != nil && (source.Consumer.Name == c.ConsumerName(n) || source.Consumer.DeliverSubject == c.DeliverSubject(n)) {
+			findings = append(findings, SourceFinding{
+				Consumer: name, Leftover: n, Setting: SettingSources, Deployed: showSource(source),
+				Declared: "no source of the destination through epoch " + strconv.FormatUint(n, 10) + "'s consumer or deliver subject",
+			})
+		}
+	}
+	keys := make(map[string]json.RawMessage, len(config)+len(leftoverRules))
+	for key := range leftoverRules {
+		keys[key] = nil
+	}
+	maps.Copy(keys, config)
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		value := keys[key]
+		declared, ok := "absent: no rule proves a leftover that holds it safe, so it is unproved", false
+		if rule, known := leftoverRules[key]; known {
+			declared, ok = rule(c, n, name, value)
+		}
+		if !ok {
+			findings = append(findings, SourceFinding{Consumer: name, Leftover: n, Setting: key, Deployed: showValue(value), Declared: declared})
+		}
+	}
+	return findings
+}
+
+// leftoverRule is how a leftover of epoch n of c, named name, may hold a key of its configuration:
+// declared is what it may hold, as a finding names it, and ok whether value, the key's JSON value
+// (nil for none), is that.
+type leftoverRule func(c ConsumerSource, n uint64, name string, value json.RawMessage) (declared string, ok bool)
+
+// leftoverRules are the keys a leftover's configuration may hold (JudgeLeftover), each with its
+// rule; every key nats-server 2.15.1 and 2.15.3 list for an epoch's consumer (Consumer) is one. The
+// predicate's keys: its own epoch's delivery, its durable name, a bound by MaxAckPending, no
+// inactive threshold, and the ack and flow settings Consumer declares and AckFlowControl requires.
+// The epoch's own start, filters and copies, which neither a leftover's isolation nor its bound
+// reads, at any value. And the rest the server lists for an epoch's consumer, each at the value it
+// lists: name, which it sets to the durable's; replay_policy, instant, as Consumer declares it; and
+// metadata, nats-server's own keys alone (ServerMetadataPrefix: the _nats.req.level it stores, and
+// the _nats.ver and _nats.level its info answers add).
+var leftoverRules = map[string]leftoverRule{
+	SettingDeliverSubject: func(c ConsumerSource, n uint64, _ string, value json.RawMessage) (string, bool) {
+		return c.ownDelivery(n, value)
+	},
+	"durable_name": func(_ ConsumerSource, _ uint64, name string, value json.RawMessage) (string, bool) {
+		durable, ok := leftoverValue[string](value)
+		return showValue(jsonString(name)) + ", its name: a consumer with no durable name goes once it is inactive", ok && durable == name
+	},
+	"max_ack_pending": func(c ConsumerSource, _ uint64, _ string, value json.RawMessage) (string, bool) {
+		pending, ok := leftoverValue[int64](value)
+		return fmt.Sprintf("from 1 to %d, the declared MaxAckPending, by which sizing bounds a leftover", c.MaxAckPending), ok && pending >= 1 && pending <= int64(c.MaxAckPending)
+	},
+	"inactive_threshold": zeroLeftoverValue("absent: past it the server deletes the consumer"),
+	"ack_policy": func(_ ConsumerSource, _ uint64, _ string, value json.RawMessage) (string, bool) {
+		policy, ok := leftoverValue[nats.AckPolicy](value)
+		return `"flow_control"`, ok && policy == nats.AckFlowControlPolicy
+	},
+	"ack_wait": zeroLeftoverValue("absent"),
+	"backoff": func(_ ConsumerSource, _ uint64, _ string, value json.RawMessage) (string, bool) {
+		backoff, ok := leftoverValue[[]int64](value)
+		return "absent", ok && len(backoff) == 0
+	},
+	"max_deliver": func(_ ConsumerSource, _ uint64, _ string, value json.RawMessage) (string, bool) {
+		limit, ok := leftoverValue[int64](value)
+		return "-1: no positive redelivery limit", ok && limit <= 0
+	},
+	"flow_control": func(_ ConsumerSource, _ uint64, _ string, value json.RawMessage) (string, bool) {
+		on, ok := leftoverValue[bool](value)
+		return "true", ok && on
+	},
+	"idle_heartbeat": func(_ ConsumerSource, _ uint64, _ string, value json.RawMessage) (string, bool) {
+		heartbeat, ok := leftoverValue[int64](value)
+		return strconv.FormatInt(int64(SourceHeartbeat), 10) + ", SourceHeartbeat", ok && heartbeat == int64(SourceHeartbeat)
+	},
+	"deliver_policy":  anyLeftoverValue,
+	"opt_start_seq":   anyLeftoverValue,
+	"opt_start_time":  anyLeftoverValue,
+	"filter_subject":  anyLeftoverValue,
+	"filter_subjects": anyLeftoverValue,
+	"num_replicas":    anyLeftoverValue,
+	"name": func(_ ConsumerSource, _ uint64, name string, value json.RawMessage) (string, bool) {
+		listed, ok := leftoverValue[string](value)
+		return showValue(jsonString(name)) + ", the durable's", ok && (value == nil || listed == name)
+	},
+	"replay_policy": func(_ ConsumerSource, _ uint64, _ string, value json.RawMessage) (string, bool) {
+		policy, ok := leftoverValue[nats.ReplayPolicy](value)
+		return `"instant"`, ok && policy == nats.ReplayInstantPolicy
+	},
+	"metadata": func(_ ConsumerSource, _ uint64, _ string, value json.RawMessage) (string, bool) {
+		metadata, ok := leftoverValue[map[string]string](value)
+		for key := range metadata {
+			ok = ok && strings.HasPrefix(key, ServerMetadataPrefix)
+		}
+		return "nats-server's own keys (" + ServerMetadataPrefix + ") alone", ok
+	},
+}
+
+// anyLeftoverValue is the rule of a key a leftover may hold at any value: its epoch's own start,
+// filters or copies.
+func anyLeftoverValue(ConsumerSource, uint64, string, json.RawMessage) (string, bool) {
+	return "", true
+}
+
+// zeroLeftoverValue is the rule of a duration a leftover may hold only at none or 0, declared as a
+// finding names it.
+func zeroLeftoverValue(declared string) leftoverRule {
+	return func(_ ConsumerSource, _ uint64, _ string, value json.RawMessage) (string, bool) {
+		duration, ok := leftoverValue[int64](value)
+		return declared, ok && duration == 0
+	}
+}
+
+// leftoverValue is value, a key's JSON value in a leftover's configuration, decoded as T, T's zero
+// for none; false for a value that does not decode as T.
+func leftoverValue[T any](value json.RawMessage) (T, bool) {
+	var decoded T
+	if value == nil {
+		return decoded, true
+	}
+	return decoded, json.Unmarshal(value, &decoded) == nil
+}
+
+// ownDelivery is the deliver subject a leftover of epoch n may deliver to, its own epoch's
+// (DeliverSubject), as a finding names it, and whether value, the one it delivers to as JSON (nil
+// for none), is that one. Delivering to a later epoch's subject, it would deliver into that epoch's
+// source: a writer of the destination that no stream's subjects show.
+func (c ConsumerSource) ownDelivery(n uint64, value json.RawMessage) (string, bool) {
+	deliver, ok := leftoverValue[string](value)
+	return showValue(jsonString(c.DeliverSubject(n))) + ", its own epoch's deliver subject", ok && deliver == c.DeliverSubject(n)
+}
+
+// jsonString is s's JSON encoding.
+func jsonString(s string) json.RawMessage {
+	data, err := json.Marshal(s)
+	if err != nil {
+		panic("encode a string: " + err.Error())
+	}
+	return data
 }
 
 // consumerDifferences are the settings in which deployed, the origin's consumer name of epoch,

@@ -240,7 +240,7 @@ go_test(
     ],
 )
 
-# The same whole-package race tests as writerhold_test and buckets_test, linked to 2.15.1.
+# The whole-package tests of writerhold, buckets, internal/restoreverify and streams, raced and linked to 2.15.1.
 # The linked Bazel targets use 2.15.3. This host-Go run uses a temporary module file only.
 # keep
 step_test(

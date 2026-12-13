@@ -5048,6 +5048,14 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
   and each value no row holds, before it reads or removes anything.
   A stream whose row declares a consumer source keeps its sources: the census judges them and the origin's consumers against the declaration, prints `FAIL` for each difference, and replaces, removes or makes again none of them.
   It removes no epoch's consumer of such a source, a leftover of an earlier epoch among them, and removes every other consumer of the origin that matches no declared shape.
+  A leftover is an epoch's consumer below the epoch the destination's source names, or any epoch's consumer while the destination holds no source, as after its restore.
+  The census, `update` and `lower` each judge every leftover by its configuration as the server's `CONSUMER.LIST` answer holds it, key by key, since nats.go's typed configuration drops keys such as `pause_until` and `priority_groups`.
+  A leftover passes only when it delivers to its own epoch's deliver subject, no source of the destination names its epoch by consumer or deliver subject, no listed stream stores its deliver subject, it is durable, its `max_ack_pending` is from 1 to the declared `MaxAckPending`, it has no `inactive_threshold`, and it has the declared ack and flow settings: `ack_policy` `flow_control`, no `ack_wait`, no `backoff`, no positive `max_deliver`, `flow_control` on and the 1-second heartbeat.
+  Its own epoch's start, filters and copies take any value; `name`, `replay_policy` and nats-server's own `_nats.` metadata keys take the values the server lists for a declared epoch consumer.
+  Any other key is unproved.
+  Each failure is a `FAIL` line naming the origin, the consumer, `leftover of epoch <n>` and the setting: the census exits 1, `update` stops and `lower` refuses before any change, and none of them removes or repairs the leftover.
+  A census whose listing cannot be read stays `UNKNOWN`.
+  The census knows an epoch's consumer by the source's `ConsumerPrefix` alone, so a changed prefix would make it remove the older epochs' consumers as matching no declared shape; `streamset`'s `TestEveryConsumerSourcePrefixIsPinned` pins each prefix, and a change needs a migration decision first.
 
 The physical stream `KV_legion_tasks` is also explicitly retained outside the active declared set.
 While its declaration exists, the normal declared-stream checks and repairs above take precedence.
