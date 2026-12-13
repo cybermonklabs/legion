@@ -280,17 +280,12 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 }
 
 // keptDeliveryAttempts is what settleKeptDelivery needs of one post whose delivery to a role the
-// listener kept: the owner its receipts are appended on, the type of those receipts, the post's
-// owner read again under a lock of its row, and the update that settles the post's attempts to
-// the role, which differs between a comment's (comment_deliveries) and a message's
-// (message_deliveries).
+// listener kept: the owner its receipts are appended on, the type of those receipts, and the
+// update that settles the post's attempts to the role, which differs between a comment's
+// (comment_deliveries) and a message's (message_deliveries).
 type keptDeliveryAttempts struct {
 	owner       model.Event
 	receiptType string
-	pending     bool
-	// pin reads, in tx, the post's owner again, as owner names it, under a key share lock of the
-	// post's row (lockOwnerThenSource); a post gone since names none.
-	pin func(tx pgx.Tx) (model.Event, error)
 	// fail settles failed, with failure and no envelope, every attempt of the post to the role
 	// that is queued under envelopeID with no session pinned and no reply, and answers each one it
 	// settled.
@@ -310,29 +305,22 @@ type settledAttempt struct {
 // another. That is the check a notice's role is held to, which is what keeps a notice stored for
 // one role from settling, or recording an end for, the attempts of a post to another role - a
 // comment may mention several, and a person on any issue may mention any role. post.Kind is one of
-// the two bus.ParseDispatchPostEventID answers. pending is whether an attempt under envelopeID
-// would be settled (fail's own predicate), which decides whether a receipt is due; it is read
-// again under the advisory owner lock, since an attempt can be queued or answered before it
-// (settleKeptDelivery).
-func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target, envelopeID string) (keptDeliveryAttempts, bool, error) {
+// the two bus.ParseDispatchPostEventID answers.
+func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
 	if post.Kind == listenerwire.DispatchPostComment {
-		return keptCommentAttempts(ctx, tx, post, target, envelopeID)
+		return keptCommentAttempts(ctx, tx, post, target)
 	}
-	return keptMessageAttempts(ctx, tx, post, target, envelopeID)
+	return keptMessageAttempts(ctx, tx, post, target)
 }
 
 // keptCommentAttempts is keptDeliveryAttemptsOf for a comment, which a mention to target delivers.
-func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target, envelopeID string) (keptDeliveryAttempts, bool, error) {
+func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
 	var owner model.Event
 	var askID *string
-	var pending bool
 	err := tx.QueryRow(ctx, `
-		select issue_key, artifact_id::text, ask_id::text, exists (
-			select 1 from comment_deliveries
-			where comment_id = $1 and target = $2 and envelope_id = $3 and state = 'queued' and session_id is null and reply_id is null
-		) from comments
+		select issue_key, artifact_id::text, ask_id::text from comments
 		where id = $1 and exists (select 1 from comment_deliveries where comment_id = $1 and target = $2)
-	`, post.ID, target, envelopeID).Scan(&owner.IssueKey, &owner.ArtifactID, &askID, &pending)
+	`, post.ID, target).Scan(&owner.IssueKey, &owner.ArtifactID, &askID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return keptDeliveryAttempts{}, false, nil
 	}
@@ -342,16 +330,6 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 	return keptDeliveryAttempts{
 		owner:       owner,
 		receiptType: "comment.delivery",
-		pending:     pending,
-		pin: func(tx pgx.Tx) (model.Event, error) {
-			var held model.Event
-			err := tx.QueryRow(ctx, `select issue_key, artifact_id::text from comments where id = $1 for key share`, post.ID).
-				Scan(&held.IssueKey, &held.ArtifactID)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return model.Event{}, nil
-			}
-			return held, err
-		},
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
 				update comment_deliveries set state = 'failed', error = $4, envelope_id = null
@@ -374,15 +352,9 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 
 // keptMessageAttempts is keptDeliveryAttemptsOf for a message, whose own target is the role's
 // ("role:" and the role): every attempt of a message is to its target.
-func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target, envelopeID string) (keptDeliveryAttempts, bool, error) {
+func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
 	var issueKey *string
-	var pending bool
-	err := tx.QueryRow(ctx, `
-		select issue_key, exists (
-			select 1 from message_deliveries
-			where message_id = $1 and envelope_id = $3 and state = 'queued' and session_id = '' and reply_id is null
-		) from messages where id = $1 and target = $2
-	`, post.ID, target, envelopeID).Scan(&issueKey, &pending)
+	err := tx.QueryRow(ctx, `select issue_key from messages where id = $1 and target = $2`, post.ID, target).Scan(&issueKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return keptDeliveryAttempts{}, false, nil
 	}
@@ -399,15 +371,6 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 	return keptDeliveryAttempts{
 		owner:       owner,
 		receiptType: "message.delivery",
-		pending:     pending,
-		pin: func(tx pgx.Tx) (model.Event, error) {
-			var held model.Event
-			err := tx.QueryRow(ctx, `select issue_key from messages where id = $1 for key share`, post.ID).Scan(&held.IssueKey)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return model.Event{}, nil
-			}
-			return held, err
-		},
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
 				update message_deliveries set state = 'failed', error = $3, envelope_id = null
@@ -437,16 +400,7 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 // settled, nor recorded as ended, by a notice stored for this one. The post's owner is locked
 // first (events.Broker.LockOwners), then the end is recorded and the attempts are updated, the
 // order every writer of these rows that appends a receipt takes (settleAbandoned in mentions.go,
-// settleDeliveryAttempt in internal/dispatch/api). While copied projects act and a receipt is
-// due, the owner's row is taken before the post's row and the target writes (lockOwnerThenSource):
-// a source change holds that owner's row and cascades through the post to its attempts and end
-// record, so the reverse order would close a cycle. Eligibility is checked under the existing
-// advisory lock before taking the native owner row. The post's row is pinned even without a
-// receipt so an owner move cannot admit an attempt outside that advisory lock. A moved owner
-// releases the attempt's locks and retries from the plain read (keptDeliveryAttemptsOf). An owner
-// whose row is gone by then has the delivery and its eligible attempts read again
-// (redecideUnresolved): with none left to settle the notice goes on as it would have with no owner
-// row taken.
+// settleDeliveryAttempt in internal/dispatch/api).
 //
 // An attempt the copy carried records the copy's envelope, notice.EventID, which publishForRole
 // recorded on it - a second attempt that repeated the first's key records the same copy's id - so
@@ -473,64 +427,20 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 // order, and the pass moves its cursor past the notice instead of holding it for an attempt that
 // is not queued yet.
 func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry) ([]model.Event, bool, error) {
-	target := "role:" + notice.Role
-	attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, target, notice.EventID)
+	attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+notice.Role)
 	if err != nil || !held {
 		return nil, false, err
 	}
-	writing, err := copiedProjectsWriting(ctx, tx)
-	for err == nil && writing {
-		owner := attempts.owner
-		check := func(tx pgx.Tx) (model.Event, bool, error) {
-			attempts, held, err = keptDeliveryAttemptsOf(ctx, tx, post, target, notice.EventID)
-			return attempts.owner, attempts.pending, err
-		}
-		var stable bool
-		if _, stable, err = lockOwnerThenSource(ctx, deps, tx, owner, check, attempts.pin); err != nil {
-			if errors.As(err, new(unresolvedOwner)) {
-				err = fmt.Errorf("append the %s receipt of %s %s: %w", attempts.receiptType, post.Kind, post.ID, err)
-			}
-			err = redecideUnresolved(err, func() (bool, error) {
-				var again error
-				attempts, held, again = keptDeliveryAttemptsOf(ctx, tx, post, target, notice.EventID)
-				return held && attempts.pending, again
-			})
-			break
-		}
-		if stable {
-			break
-		}
-		if attempts, held, err = keptDeliveryAttemptsOf(ctx, tx, post, target, notice.EventID); err == nil && !held {
-			return nil, false, nil
-		}
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	if !held {
-		return nil, false, nil
-	}
-	receipts, err := settleKeptDeliveryAttempts(ctx, deps, tx, post, notice, attempts)
-	if err != nil {
-		return nil, false, err
-	}
-	return receipts, true, nil
-}
-
-// settleKeptDeliveryAttempts preserves the write order after owner admission: the advisory lock,
-// the end's record, the attempts' update and their receipts. A notice with no eligible attempt
-// still records the end, so an attempt queued later cannot reopen the expired copy.
-func settleKeptDeliveryAttempts(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry, attempts keptDeliveryAttempts) ([]model.Event, error) {
 	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	end := store.KeptDeliveryExpiry{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
 	if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, notice.ForwardUnconfirmed); err != nil {
-		return nil, fmt.Errorf("record the end of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
+		return nil, false, fmt.Errorf("record the end of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
 	}
 	settled, err := attempts.fail(ctx, tx, notice.EventID, model.KeptDeliveryExpiredError(notice.ForwardUnconfirmed))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var receipts []model.Event
 	for _, one := range settled {
@@ -538,14 +448,14 @@ func settleKeptDeliveryAttempts(ctx context.Context, deps Deps, tx pgx.Tx, post 
 		receipt.Type, receipt.Actor, receipt.Payload = attempts.receiptType, graphWriter, one.payload
 		appended, err := deps.Broker.Append(ctx, tx, receipt)
 		if err != nil {
-			return nil, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", attempts.receiptType, post.Kind, post.ID, one.attempt, err)
+			return nil, false, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", attempts.receiptType, post.Kind, post.ID, one.attempt, err)
 		}
 		receipts = append(receipts, appended)
 	}
 	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; its unanswered attempts are settled undelivered",
 		"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
 		"copy_sequence", notice.Sequence, "forward_unconfirmed", notice.ForwardUnconfirmed, "settled", len(receipts))
-	return receipts, nil
+	return receipts, true, nil
 }
 
 // noticedCopy reads the copy notice names back from reader, at the sequence it names on its role's
@@ -699,13 +609,9 @@ func routedToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (b
 // row of the pair still owed a keep is settled undelivered with it - two copies of one event, the
 // copy kept again and a takeover's copy of it, can reach the bound in one read, and the earlier one
 // must keep nothing more - and the event's role.undelivered record is appended on its own owner in
-// the same transaction (endRoleDelivery). While copied projects act, that owner's row is taken
-// before the expiry insert (lockUndeliveredOwner); repeated notices and already-ended pairs take
-// no append-owner lock, and an owner whose row is gone by then has the repeat, the end and the
-// insert's own conflict read again (redecideUnresolved). The caller publishes the record once the
-// transaction has committed.
-// The pass that keeps owed rows runs after this read in the same process (passKeptExpiries), and
-// only in the hold's holder, so no keep of a row this settles is in flight while it does.
+// the same transaction (endRoleDelivery), which the caller publishes once it has committed. The
+// pass that keeps owed rows runs after this read in the same process (passKeptExpiries), and only
+// in the hold's holder, so no keep of a row this settles is in flight while it does.
 func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, notice bus.KeptCopyExpiry) (*model.Event, error) {
 	keptAt, droppedAt := time.UnixMilli(notice.KeptAt).UTC(), time.UnixMilli(notice.DroppedAt).UTC()
 	attempts := slog.Group("expiry", "event_id", eventID, "role", notice.Role, "notice_attempt", notice.Attempt,
@@ -718,19 +624,6 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 		from outbox_role_copy_expiries where event_id = $1 and role = $2
 	`, eventID, notice.Role, int64(notice.Sequence), expiryUndelivered).Scan(&repeat, &ended, &attempt); err != nil {
 		return nil, err
-	}
-	if !repeat && !ended && attempt >= maxRoleKeeps {
-		if err := redecideUnresolved(lockUndeliveredOwner(ctx, deps, tx, eventID), func() (bool, error) {
-			var taken bool
-			err := tx.QueryRow(ctx, `
-				select coalesce(bool_or(copy_sequence = $3), false), coalesce(bool_or(outcome = $4), false),
-				       coalesce(bool_or(keep_attempt = $5), false)
-				from outbox_role_copy_expiries where event_id = $1 and role = $2
-			`, eventID, notice.Role, int64(notice.Sequence), expiryUndelivered, attempt).Scan(&repeat, &ended, &taken)
-			return !repeat && !ended && !taken, err
-		}); err != nil {
-			return nil, err
-		}
 	}
 	if repeat {
 		slog.Info("dispatch outbox: an expiry notice repeats one already recorded", attempts)

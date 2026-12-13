@@ -336,9 +336,8 @@ func TestExpiryClaimBlockingCandidateControl(t *testing.T) {
 	}
 }
 
-// expiryTerminalGate pauses, until release closes, the first statement of its kind a traced store
-// sends: the pass's project lookup, a matching statement, or an append's owner-row lock. issue
-// restricts the latter to one issue key; next can pause a later owner acquisition after a retry.
+// A relinked artifact's owner lookup fails without waiting, so no-op cases must observe attempted
+// acquisitions as well as blocked ones.
 type expiryTerminalGate struct {
 	backendPIDTrace
 	entered   chan struct{}
@@ -346,8 +345,6 @@ type expiryTerminalGate struct {
 	once      sync.Once
 	lookup    bool
 	statement string
-	issue     string
-	next      *expiryTerminalGate
 	pid       atomic.Uint32
 }
 
@@ -370,21 +367,15 @@ func (g *expiryTerminalGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn
 func (g *expiryTerminalGate) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	g.backendPIDTrace.TraceBatchStart(ctx, conn, data)
 	if g.lookup || g.statement != "" {
-		if g.next != nil {
-			g.next.TraceBatchStart(ctx, conn, data)
-		}
 		return ctx
 	}
 	for _, query := range data.Batch.QueuedQueries {
 		ownerRow := strings.Contains(query.SQL, "for no key update") &&
 			(strings.Contains(query.SQL, "from issues") || strings.Contains(query.SQL, "from artifacts") || strings.Contains(query.SQL, "from projects"))
-		if ownerRow && (g.issue == "" || len(query.Arguments) == 1 && query.Arguments[0] == g.issue) {
+		if ownerRow {
 			g.pause(conn)
 			break
 		}
-	}
-	if g.next != nil {
-		g.next.TraceBatchStart(ctx, conn, data)
 	}
 	return ctx
 }
@@ -397,25 +388,13 @@ func expiryClaimSQLState(err error) string {
 	return ""
 }
 
-// issueRowSchedule is a terminal transaction run against direct owner-issued SQL that holds issue
-// T-1's row, as a source change of the issue does, and then moves T-1 to project NEXT, which
-// cascades through T-1's events and posts to the rows the terminal transaction writes while copied
-// projects act. held locks one of those rows nowait; retained is whether the terminal transaction
-// holds it while it waits for the issue's row, and victims how many deadlock victims the schedule
-// ends with.
+// A source move cascades through events and posts to expiry and delivery rows while copied
+// projects act. Both it and the terminal transaction must complete without a deadlock.
 type issueRowSchedule struct {
 	database *store.Store
 	deps     Deps
-	held     string
-	heldArgs []any
-	retained bool
-	victims  int
 }
 
-// run runs terminal on deps traced to pause it at its first lock of an issue's row, opens the
-// source there unless source holds T-1 already, reads what terminal holds once it waits behind the
-// source, and moves T-1. It answers whether terminal took the publisher hold's final lock, and
-// terminal's error.
 func (s issueRowSchedule) run(t *testing.T, source pgx.Tx, terminal func(Deps) error) (bool, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -448,15 +427,6 @@ func (s issueRowSchedule) run(t *testing.T, source pgx.Tx, terminal func(Deps) e
 	`, source.Conn().PgConn().PID(), pid).Scan(&rowWait); err != nil || !rowWait {
 		t.Fatalf("the terminal wait was not the source-held issue row: %t, %v", rowWait, err)
 	}
-	probe := beginRecordHold(t, ctx, s.database, "a cascade row of the terminal transaction during its issue-row wait")
-	_, locked := probe.tx.Exec(ctx, s.held, s.heldArgs...)
-	probe.release()
-	retained := expiryClaimSQLState(locked) == "55P03"
-	if retained != s.retained || !retained && locked != nil {
-		t.Fatalf("the terminal transaction waiting on the issue row retained its cascade row: %t, want %t (%v)", retained, s.retained, locked)
-	}
-	t.Logf("terminal backend %d waits on source backend %d's issue row, not an advisory lock, retaining its cascade row: %t",
-		pid, source.Conn().PgConn().PID(), retained)
 	moved := make(chan error, 1)
 	go func() { moved <- expiryClaimMove(ctx, source, "T-1", 1) }()
 	recordErr := testwait.Receive(t, "the terminal transaction's completion", recorded)
@@ -469,8 +439,8 @@ func (s issueRowSchedule) run(t *testing.T, source pgx.Tx, terminal func(Deps) e
 			t.Fatalf("the schedule failed for a reason other than its lock cycle: record=%v source=%v", recordErr, moveErr)
 		}
 	}
-	if victims != s.victims {
-		t.Fatalf("the terminal/source schedule produced %d deadlock victims, want %d: record=%v source=%v", victims, s.victims, recordErr, moveErr)
+	if victims != 0 {
+		t.Fatalf("the terminal/source schedule produced %d deadlock victims, want 0: record=%v source=%v", victims, recordErr, moveErr)
 	}
 	t.Logf("direct issue-row source schedule: record=%v source=%v", recordErr, moveErr)
 	return finalHold.Load(), recordErr
@@ -489,18 +459,6 @@ func expiryTerminalRow(t *testing.T, w expiryClaimWorld) cannotKeep {
 	probe.release()
 	expiryClaimGone(t, w, claimed[0])
 	return cannotKeep{held: claimed[0], reason: model.RoleUndeliveredCopyGone}
-}
-
-// expiryTerminalSchedule is the issue-row schedule of row's terminal record, held to row's expiry.
-func expiryTerminalSchedule(w expiryClaimWorld, row cannotKeep, retained bool, victims int) issueRowSchedule {
-	return issueRowSchedule{
-		database: w.rig.database,
-		deps:     w.outbox.deps,
-		held:     `select from outbox_role_copy_expiries where event_id = $1 and role = $2 and keep_attempt = $3 for update nowait`,
-		heldArgs: []any{row.held.eventID, row.held.role, row.held.attempt},
-		retained: retained,
-		victims:  victims,
-	}
 }
 
 // expiryTerminalEnded fails t unless row's claim settled undelivered, and its event's one note and
@@ -522,14 +480,7 @@ func expiryTerminalEnded(t *testing.T, w expiryClaimWorld, row cannotKeep, issue
 	}
 }
 
-// The terminal record of a copy that cannot be kept again takes its event's issue row, and the
-// event's row under it, before it writes the expiry while copied projects act. Direct
-// owner-issued SQL that holds the issue's row, with no advisory lock, makes it wait holding no
-// expiry, the issue's move cascades through the event to that expiry and commits, and the record
-// then commits too: one record and one note on the issue, behind the late publisher-hold lock.
-// While copied projects do not act the record settles the expiry first and waits at its append
-// holding it, as before, and the move, which cascades nowhere, commits.
-func TestExpiryTerminalTakesTheIssueRowBeforeItsExpiry(t *testing.T) {
+func TestExpiryTerminalRecordAndIssueCascadeDependency(t *testing.T) {
 	for _, writing := range []bool{true, false} {
 		for _, sourceFirst := range []bool{true, false} {
 			t.Run(fmt.Sprintf("writing_%t/source_first_%t", writing, sourceFirst), func(t *testing.T) {
@@ -540,7 +491,8 @@ func TestExpiryTerminalTakesTheIssueRowBeforeItsExpiry(t *testing.T) {
 					source = expiryClaimSource(t, w.rig.database, "T-1")
 				}
 				row := expiryTerminalRow(t, w)
-				finalHold, err := expiryTerminalSchedule(w, row, !writing, 0).run(t, source, func(deps Deps) error {
+				schedule := issueRowSchedule{database: w.rig.database, deps: w.outbox.deps}
+				finalHold, err := schedule.run(t, source, func(deps Deps) error {
 					return recordCannotKeep(ctx, deps, w.outbox.instance, row)
 				})
 				if records := undeliveredCount(t, w.rig.database, w.events[0].ID); err != nil || !finalHold || records != 1 {
@@ -549,35 +501,6 @@ func TestExpiryTerminalTakesTheIssueRowBeforeItsExpiry(t *testing.T) {
 				expiryTerminalEnded(t, w, row, "T-1")
 			})
 		}
-	}
-}
-
-// The control takes the order away: the same holder transaction writing the expiry first and then
-// ending the pair (endRoleDelivery), with nothing taken before, waits for the source's issue row
-// at its append holding the expiry, and the issue's move cascades to that expiry: PostgreSQL
-// breaks the cycle with one victim.
-func TestExpiryTerminalExpiryBeforeIssueRowControl(t *testing.T) {
-	for _, sourceFirst := range []bool{true, false} {
-		t.Run(fmt.Sprintf("source_first_%t", sourceFirst), func(t *testing.T) {
-			ctx := testwait.Context(t)
-			w := newExpiryClaimWorld(t, 1, true)
-			var source pgx.Tx
-			if sourceFirst {
-				source = expiryClaimSource(t, w.rig.database, "T-1")
-			}
-			row := expiryTerminalRow(t, w)
-			held := row.held
-			expiryTerminalSchedule(w, row, true, 1).run(t, source, func(deps Deps) error {
-				return inHolderTransaction(ctx, deps, w.outbox.instance, func(tx pgx.Tx) ([]model.Event, error) {
-					if _, err := tx.Exec(ctx, expiryCannotKeepQuery, held.eventID, held.role, held.attempt, held.claim, expiryUndelivered); err != nil {
-						return nil, err
-					}
-					return oneEvent(endRoleDelivery(ctx, deps, tx, model.RoleUndeliveredEventPayload{
-						EventID: held.eventID, Role: held.role, Keeps: held.attempt, KeptAt: held.keptAt, DroppedAt: held.droppedAt, Reason: row.reason,
-					}))
-				})
-			})
-		})
 	}
 }
 
@@ -602,12 +525,7 @@ func expiryAtTerminalNotice(t *testing.T, w expiryClaimWorld) {
 	}
 }
 
-// The record of a terminal notice takes the event's issue row before it writes the bound's expiry
-// or ends the pair while copied projects act. An earlier attempt is left owed, as a takeover's
-// copy reaching the bound in the same read leaves it: the record waits for the source's issue row
-// holding neither that row nor its own, and both commit. While copied projects do not act it ends
-// the pair first and waits at its append holding the owed row, as before.
-func TestExpiryTerminalNoticeTakesTheIssueRowBeforeItsPair(t *testing.T) {
+func TestExpiryTerminalNoticeAndIssueCascadeDependency(t *testing.T) {
 	for _, writing := range []bool{true, false} {
 		t.Run(fmt.Sprintf("writing_%t", writing), func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -623,9 +541,6 @@ func TestExpiryTerminalNoticeTakesTheIssueRowBeforeItsPair(t *testing.T) {
 			schedule := issueRowSchedule{
 				database: w.rig.database,
 				deps:     w.outbox.deps,
-				held:     `select from outbox_role_copy_expiries where event_id = $1 and role = $2 and keep_attempt = $3 for update nowait`,
-				heldArgs: []any{w.events[0].ID, w.role, owed},
-				retained: !writing,
 			}
 			finalHold, err := schedule.run(t, nil, func(deps Deps) error {
 				w.outbox.deps = deps
@@ -656,7 +571,6 @@ type keptDeliveryOrderWorld struct {
 	rig    *roleRig
 	outbox *Outbox
 	post   listenerwire.DispatchPost
-	role   string
 	notice bus.KeptCopyExpiry
 	queued roleAttempt
 }
@@ -686,35 +600,17 @@ func newKeptDeliveryOrderWorld(t *testing.T, kind keptDeliveryKind, writing bool
 	if _, err := rig.database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('NEXT', 'Next', 'alice')`); err != nil {
 		t.Fatal(err)
 	}
-	return keptDeliveryOrderWorld{rig: rig, outbox: outbox, post: post, role: role, notice: notice, queued: queued}
+	return keptDeliveryOrderWorld{rig: rig, outbox: outbox, post: post, notice: notice, queued: queued}
 }
 
-// schedule is the issue-row schedule of d's notice's record, held to the post's one attempt.
-func (d keptDeliveryOrderWorld) schedule(retained bool, victims int) issueRowSchedule {
-	table, column := deliveryTable(d.post)
-	return issueRowSchedule{
-		database: d.rig.database,
-		deps:     d.outbox.deps,
-		held:     `select from ` + table + ` where ` + column + ` = $1 for update nowait`,
-		heldArgs: []any{d.post.ID},
-		retained: retained,
-		victims:  victims,
-	}
-}
-
-// The record of a kept delivery's notice takes the post's issue row, and the post's row under it,
-// before it records the copy's end or settles the attempts while copied projects act: it waits
-// for a source that holds the issue's row holding no attempt, the issue's move cascades through
-// the post to its attempt and commits, and the record then settles the attempt with one receipt
-// on the issue. While copied projects do not act it settles the attempt first and waits at the
-// receipt's append holding it, as before.
-func TestKeptDeliveryTerminalTakesTheIssueRowBeforeItsAttempts(t *testing.T) {
+func TestKeptDeliveryAndIssueCascadeDependency(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		for _, writing := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/writing_%t", kind.post, writing), func(t *testing.T) {
 				ctx := testwait.Context(t)
 				d := newKeptDeliveryOrderWorld(t, kind, writing)
-				finalHold, err := d.schedule(!writing, 0).run(t, nil, func(deps Deps) error {
+				schedule := issueRowSchedule{database: d.rig.database, deps: d.outbox.deps}
+				finalHold, err := schedule.run(t, nil, func(deps Deps) error {
 					d.outbox.deps = deps
 					if _, failed := d.outbox.readKeptExpiries(ctx, unfenced{}); failed {
 						return errors.New("the real kept delivery notice's record failed")
@@ -734,187 +630,6 @@ func TestKeptDeliveryTerminalTakesTheIssueRowBeforeItsAttempts(t *testing.T) {
 			})
 		}
 	}
-}
-
-// The control takes the order away: the same holder transaction settling the attempts with only
-// the owner's advisory lock taken first (settleKeptDeliveryAttempts) waits for the source's issue
-// row at the receipt's append holding the attempt, and the issue's move cascades through the
-// post to that attempt: PostgreSQL breaks the cycle with one victim.
-func TestKeptDeliveryAttemptsBeforeIssueRowControl(t *testing.T) {
-	for _, kind := range keptDeliveryKinds {
-		t.Run(kind.post, func(t *testing.T) {
-			ctx := testwait.Context(t)
-			d := newKeptDeliveryOrderWorld(t, kind, true)
-			d.schedule(true, 1).run(t, nil, func(deps Deps) error {
-				return inHolderTransaction(ctx, deps, d.outbox.instance, func(tx pgx.Tx) ([]model.Event, error) {
-					attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, d.post, "role:"+d.role, d.notice.EventID)
-					if err != nil || !held {
-						return nil, errors.Join(err, errors.New("the control found no delivery of the post to the role"))
-					}
-					return settleKeptDeliveryAttempts(ctx, deps, tx, d.post, d.notice, attempts)
-				})
-			})
-		})
-	}
-}
-
-// expiryOwnerMoveWorld is expiryTerminalRow's world with a second issue, T-2, to move the event to,
-// whose owner sequence starts past every sequence of T-1's events, so the event moved there and an
-// append on T-2 take different sequences.
-func expiryOwnerMoveWorld(t *testing.T) (expiryClaimWorld, cannotKeep) {
-	t.Helper()
-	w := newExpiryClaimWorld(t, 1, true)
-	if _, err := w.rig.database.Pool.Exec(testwait.Context(t), `
-		insert into issues (key, project_key, number, title, created_by, rank, last_seq)
-		values ('T-2', 'TT', (select count(*) + 1 from issues), 'Other', '{"kind":"user","id":"alice"}', 'V',
-			(select coalesce(max(seq), 0) + 100 from events where issue_key = 'T-1'))
-	`); err != nil {
-		t.Fatal(err)
-	}
-	return w, expiryTerminalRow(t, w)
-}
-
-// expiryEventMove is owner-issued SQL that moves w's event to issue T-2 and commits, cascading
-// through the event to its expiry and note.
-const expiryEventMove = `update events set issue_key = 'T-2' where id = $1`
-
-func expiryOldOwnerLocksAvailable(t *testing.T, w expiryClaimWorld, want bool) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	probe := beginRecordHold(t, ctx, w.rig.database, "both locks of the old owner")
-	defer probe.release()
-	var advisory bool
-	if err := probe.tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1, hashtext($2::text))`,
-		store.OwnerLockNamespace, store.IssueOwner("T-1").LockKey()).Scan(&advisory); err != nil || advisory != want {
-		t.Fatalf("the old owner's advisory lock is available: %t, want %t (%v)", advisory, want, err)
-	}
-	_, err := probe.tx.Exec(ctx, `select from issues where key = 'T-1' for no key update nowait`)
-	if want && err != nil || !want && expiryClaimSQLState(err) != "55P03" {
-		t.Fatalf("the old owner's native row lock is available: %t, want %t (%v)", err == nil, want, err)
-	}
-}
-
-// An owner move between the plain read and lock is retried with every stale lock released.
-// The probe first rejects an old owner whose locks are deliberately retained, then acquires
-// both of those same locks while the real record has rolled back its old savepoint and is
-// paused before taking T-2. The record and note are appended on T-2.
-func TestExpiryTerminalTakesTheOwnerItsEventMovedTo(t *testing.T) {
-	ctx := testwait.Context(t)
-	w, row := expiryOwnerMoveWorld(t)
-	control := beginRecordHold(t, ctx, w.rig.database, "the deliberately retained old owner locks")
-	if err := w.outbox.deps.Broker.LockAppendOwner(ctx, control.tx, model.Event{IssueKey: new("T-1")}); err != nil {
-		t.Fatal(err)
-	}
-	expiryOldOwnerLocksAvailable(t, w, false)
-	control.release()
-	retry := &expiryTerminalGate{entered: make(chan struct{}), release: make(chan struct{}), issue: "T-2"}
-	releaseRetry := sync.OnceFunc(func() { close(retry.release) })
-	defer releaseRetry()
-	gate := &expiryTerminalGate{entered: make(chan struct{}), release: make(chan struct{}), issue: "T-1", next: retry}
-	unblock := sync.OnceFunc(func() { close(gate.release) })
-	defer unblock()
-	deps := w.outbox.deps
-	deps.Store = tracedStore(t, w.rig.database, gate)
-	recorded := make(chan error, 1)
-	go func() { recorded <- recordCannotKeep(ctx, deps, w.outbox.instance, row) }()
-	testwait.Receive(t, "the terminal record locking the owner it read", gate.entered)
-	if _, err := w.rig.database.Pool.Exec(ctx, expiryEventMove, row.held.eventID); err != nil {
-		t.Fatalf("move the event before the record locks its owner: %v", err)
-	}
-	unblock()
-	testwait.Receive(t, "the terminal record retrying on the new owner", retry.entered)
-	expiryOldOwnerLocksAvailable(t, w, true)
-	releaseRetry()
-	if err := testwait.Receive(t, "the terminal record", recorded); err != nil {
-		t.Fatal(err)
-	}
-	expiryTerminalEnded(t, w, row, "T-2")
-}
-
-// A move of the event attempted once the terminal record holds the event's owner waits for the
-// record, which holds the event's row too: the record ends on T-1, the owner it held, and the move
-// commits after it.
-func TestExpiryTerminalHoldsItsEventsOwnerUntilItCommits(t *testing.T) {
-	ctx := testwait.Context(t)
-	w, row := expiryOwnerMoveWorld(t)
-	gate := &expiryTerminalGate{entered: make(chan struct{}), release: make(chan struct{}), statement: expiryCannotKeepQuery}
-	unblock := sync.OnceFunc(func() { close(gate.release) })
-	defer unblock()
-	deps := w.outbox.deps
-	deps.Store = tracedStore(t, w.rig.database, gate)
-	recorded := make(chan error, 1)
-	go func() { recorded <- recordCannotKeep(ctx, deps, w.outbox.instance, row) }()
-	testwait.Receive(t, "the terminal record reaching its expiry with its owner held", gate.entered)
-	mover := beginRecordHold(t, ctx, w.rig.database, "the owner-issued move of the event")
-	moved := make(chan error, 1)
-	go func() {
-		_, err := mover.tx.Exec(ctx, expiryEventMove, row.held.eventID)
-		if err == nil {
-			err = mover.tx.Commit(ctx)
-		}
-		moved <- err
-	}()
-	expiryClaimWait(t, w.rig.database, mover.tx.Conn().PgConn().PID(), gate.pid.Load(), moved)
-	unblock()
-	if err := testwait.Receive(t, "the terminal record", recorded); err != nil {
-		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the move after the record", moved); err != nil {
-		t.Fatal(err)
-	}
-	expiryTerminalEnded(t, w, row, "T-1")
-}
-
-// The control takes the event's row out of the record's locks: a transaction that holds T-1's
-// lock and row, as the record's owner lock takes them, but not the event's row, lets the move of
-// the event to T-2 commit, settles the expiry, and then appends on T-2, which it reads at its
-// append: it waits for a source holding T-2's row while it holds the expiry, and T-2's move
-// cascades through the event to that expiry, so PostgreSQL breaks the cycle with one victim.
-func TestExpiryTerminalUnpinnedOwnerMoveControl(t *testing.T) {
-	ctx := testwait.Context(t)
-	w, row := expiryOwnerMoveWorld(t)
-	held := row.held
-	record := beginRecordHold(t, ctx, w.rig.database, "the unpinned terminal control")
-	if mine, err := holdsPublisherHold(ctx, record.tx, w.outbox.instance); err != nil || !mine {
-		t.Fatalf("the control did not start under its publisher hold: %t, %v", mine, err)
-	}
-	if err := w.outbox.deps.Broker.LockAppendOwner(ctx, record.tx, model.Event{IssueKey: new("T-1")}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.rig.database.Pool.Exec(ctx, expiryEventMove, held.eventID); err != nil {
-		t.Fatalf("the move of an event whose row the control does not hold waited or failed: %v", err)
-	}
-	expiryClaimExec(t, record.tx, expiryCannotKeepQuery, held.eventID, held.role, held.attempt, held.claim, expiryUndelivered)
-	source := expiryClaimSource(t, w.rig.database, "T-2")
-	recorded := make(chan error, 1)
-	go func() {
-		_, err := endRoleDelivery(ctx, w.outbox.deps, record.tx, model.RoleUndeliveredEventPayload{
-			EventID: held.eventID, Role: held.role, Keeps: held.attempt, KeptAt: held.keptAt, DroppedAt: held.droppedAt, Reason: row.reason,
-		})
-		if err == nil {
-			err = record.tx.Commit(ctx)
-		}
-		recorded <- err
-	}()
-	if err, early := storetest.WaitForQueuedBehind(t, source, record.tx.Conn().PgConn().PID(), recorded); early {
-		t.Fatalf("the control's append did not wait for T-2's row: %v", err)
-	}
-	moved := make(chan error, 1)
-	go func() { moved <- expiryClaimMove(ctx, source, "T-2", 1) }()
-	recordErr := testwait.Receive(t, "the control's append", recorded)
-	moveErr := testwait.Receive(t, "T-2's move", moved)
-	victims := 0
-	for _, failure := range []error{recordErr, moveErr} {
-		if expiryClaimSQLState(failure) == "40P01" {
-			victims++
-		} else if failure != nil {
-			t.Fatalf("the control failed outside its cycle: record=%v source=%v", recordErr, moveErr)
-		}
-	}
-	if victims != 1 {
-		t.Fatalf("the unpinned owner move produced %d deadlock victims, want 1: record=%v source=%v", victims, recordErr, moveErr)
-	}
-	t.Logf("unpinned owner move rejected: record=%v source=%v", recordErr, moveErr)
 }
 
 func expiryClaimGone(t *testing.T, w expiryClaimWorld, held expiredCopy) {
@@ -1269,7 +984,10 @@ func expiryNoOpSnapshot(t *testing.T, database *store.Store) string {
 func expiryRelinkedOwnerControl(t *testing.T, database *store.Store, deps Deps, document string) {
 	t.Helper()
 	control := beginRecordHold(t, testwait.Context(t), database, "the relinked artifact's native owner lock")
-	err := deps.Broker.LockAppendOwner(testwait.Context(t), control.tx, model.Event{ArtifactID: new(document)})
+	_, err := deps.Broker.Append(testwait.Context(t), control.tx, model.Event{
+		ArtifactID: new(document), Type: model.RoleUndeliveredEventType, Actor: graphWriter,
+		Payload: model.RoleUndeliveredEventPayload{},
+	})
 	control.release()
 	if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("the relinked-artifact control returned %v, want the native owner lookup's no-row error", err)
@@ -1452,10 +1170,8 @@ func TestKeptDeliveryWithoutReceiptsSkipsTheOwnerRow(t *testing.T) {
 	}
 }
 
-// The first unlocked eligibility read is not admission: a receipt can become due or cease to be
-// due before the owner advisory lock. Only the reread under that lock decides whether the
-// native owner row is needed. Removing that reread either locks an owner for no receipt or
-// reaches the owner row holding the newly queued attempt.
+// An attempt can be queued or answered after the post's owner was read. Settlement must use the
+// attempts due when its write runs, not the state before it acquired the advisory owner lock.
 func TestKeptDeliveryRechecksReceiptsUnderItsOwnerLock(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		for _, pending := range []bool{false, true} {
@@ -1477,12 +1193,9 @@ func TestKeptDeliveryRechecksReceiptsUnderItsOwnerLock(t *testing.T) {
 					}
 				}
 				setPending(!pending)
-				source := expiryClaimSource(t, d.rig.database, "T-1")
-				native := &expiryTerminalGate{entered: make(chan struct{}), release: make(chan struct{})}
-				releaseNative := sync.OnceFunc(func() { close(native.release) })
 				admission := &expiryTerminalGate{
 					entered: make(chan struct{}), release: make(chan struct{}),
-					statement: store.OwnerLockStatement, next: native,
+					statement: store.OwnerLockStatement,
 				}
 				releaseAdmission := sync.OnceFunc(func() { close(admission.release) })
 				deps := d.outbox.deps
@@ -1492,7 +1205,6 @@ func TestKeptDeliveryRechecksReceiptsUnderItsOwnerLock(t *testing.T) {
 				defer func() {
 					cancel()
 					releaseAdmission()
-					releaseNative()
 					if !completed {
 						testwait.Receive(t, "the receipt admission transaction rolling back", done)
 					}
@@ -1508,43 +1220,21 @@ func TestKeptDeliveryRechecksReceiptsUnderItsOwnerLock(t *testing.T) {
 				}()
 				testwait.Receive(t, "the receipt transaction entering its advisory owner lock", admission.entered)
 				setPending(pending)
+				before := roleAttempts(t, d.rig.database, d.post)
 				releaseAdmission()
-				if pending {
-					testwait.Receive(t, "the newly queued attempt requiring the native owner row", native.entered)
-					releaseNative()
-					if err, early := storetest.WaitForQueuedBehind(t, source, native.pid.Load(), done); early {
-						completed = true
-						t.Fatalf("the receipt did not wait for its owner's row: %v", err)
-					}
-					probe := beginRecordHold(t, ctx, d.rig.database, "the newly queued attempt before the native owner lock")
-					expiryClaimExec(t, probe.tx, `select from `+table+` where `+column+` = $1 for update nowait`, d.post.ID)
-					probe.release()
-					if err := expiryClaimMove(ctx, source, "T-1", 1); err != nil {
-						t.Fatal(err)
-					}
-				} else {
-					select {
-					case <-native.entered:
-						t.Fatal("the receipt transaction acquired the native owner row after its attempt was answered")
-					case err := <-done:
-						completed = true
-						if err != nil {
-							t.Fatal(err)
-						}
-					case <-ctx.Done():
-						t.Fatal(ctx.Err())
-					}
-				}
-				if !completed {
-					err := testwait.Receive(t, "the admitted receipt transaction", done)
-					completed = true
-					if err != nil {
-						t.Fatal(err)
-					}
+				err := testwait.Receive(t, "the admitted receipt transaction", done)
+				completed = true
+				if err != nil {
+					t.Fatal(err)
 				}
 				want := 0
 				if pending {
 					want = 1
+					if got, expected := roleAttempts(t, d.rig.database, d.post), []roleAttempt{expiredAttempt(d.queued)}; !slices.Equal(got, expected) {
+						t.Fatalf("the newly queued attempt was not settled: got=%+v want=%+v", got, expected)
+					}
+				} else if after := roleAttempts(t, d.rig.database, d.post); !slices.Equal(after, before) {
+					t.Fatalf("the answered attempt changed: before=%+v after=%+v", before, after)
 				}
 				if receipts := deliveryReceipts(t, d.rig.database, d.post); len(receipts) != want {
 					t.Fatalf("the admission transaction appended %d receipts, want %d", len(receipts), want)
@@ -1554,12 +1244,11 @@ func TestKeptDeliveryRechecksReceiptsUnderItsOwnerLock(t *testing.T) {
 	}
 }
 
-// expiryOwnerLookupWindow pauses the terminal transaction run on deps at its first native owner
-// lookup, after its plain decision read, runs between in that window as direct owner-issued SQL,
-// and answers whether the transaction took the publisher hold's late lock, and its error.
-func expiryOwnerLookupWindow(t *testing.T, database *store.Store, deps Deps, run func(Deps) error, between func()) (bool, error) {
+// Without an append, a terminal write must still succeed when its earlier owner read names an
+// artifact that an issue took before that write.
+func expiryDecisionWindow(t *testing.T, database *store.Store, deps Deps, statement string, run func(Deps) error, between func()) (bool, error) {
 	t.Helper()
-	gate := &expiryTerminalGate{entered: make(chan struct{}), release: make(chan struct{})}
+	gate := &expiryTerminalGate{entered: make(chan struct{}), release: make(chan struct{}), statement: statement}
 	unblock := sync.OnceFunc(func() { close(gate.release) })
 	defer unblock()
 	deps.Store = tracedStore(t, database, gate)
@@ -1567,20 +1256,16 @@ func expiryOwnerLookupWindow(t *testing.T, database *store.Store, deps Deps, run
 	deps.holdLocked = func() { finalHold.Store(true) }
 	done := make(chan error, 1)
 	go func() { done <- run(deps) }()
-	testwait.Receive(t, "the terminal transaction reaching its native owner lookup", gate.entered)
+	testwait.Receive(t, "the terminal transaction reaching its write after the decision read", gate.entered)
 	between()
 	unblock()
-	err := testwait.Receive(t, "the terminal transaction after its owner lookup", done)
+	err := testwait.Receive(t, "the terminal transaction after the concurrent source change", done)
 	return finalHold.Load(), err
 }
 
-// An issue takes the event's document between the record's plain decision and its native owner
-// lookup, which then finds no unlinked document to lock. The lookup's savepoint is rolled back
-// and the decision read again. A claim settled in the same window appends nothing: the record
-// answers nil behind its late hold lock and writes nothing, as the base's fenced update would.
-// The control leaves the claim due: the record answers the lookup's no-row error, which its
-// append would have met, and writes nothing.
-func TestExpiryTerminalRedecidesAnOwnerItsDocumentLeft(t *testing.T) {
+// A concurrently settled claim needs no append even when the event's document is now linked to an
+// issue. The still-due control must retain the normal append's no-row error and roll back.
+func TestExpiryTerminalClaimSettledBeforeItsWriteNeedsNoOwner(t *testing.T) {
 	for _, settled := range []bool{true, false} {
 		t.Run(fmt.Sprintf("settled_in_window_%t", settled), func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -1591,7 +1276,7 @@ func TestExpiryTerminalRedecidesAnOwnerItsDocumentLeft(t *testing.T) {
 				t.Fatal(err)
 			}
 			var before string
-			finalHold, err := expiryOwnerLookupWindow(t, w.rig.database, w.outbox.deps, func(deps Deps) error {
+			finalHold, err := expiryDecisionWindow(t, w.rig.database, w.outbox.deps, expiryCannotKeepQuery, func(deps Deps) error {
 				return recordCannotKeep(ctx, deps, w.outbox.instance, row)
 			}, func() {
 				if settled {
@@ -1626,14 +1311,10 @@ func TestExpiryTerminalRedecidesAnOwnerItsDocumentLeft(t *testing.T) {
 	}
 }
 
-// An issue takes the comment's document between the notice's eligibility check, made under the
-// document's advisory lock, and its native owner lookup, which then finds no unlinked document.
-// The lookup's savepoint is rolled back and the delivery read again. An attempt answered in the
-// same window leaves nothing to settle: the notice records the copy's end with no receipt and
-// commits behind its late hold lock, as before. The control leaves the attempt queued: the
-// notice answers the lookup's no-row error, which its receipt's append would have met, and
-// writes nothing.
-func TestKeptDeliveryRedecidesAnOwnerItsDocumentLeft(t *testing.T) {
+// A concurrently answered attempt still records the copy's end without a receipt when the
+// comment's document became linked to an issue. A queued attempt must fail its append and roll
+// back both the settlement and the end record.
+func TestKeptDeliveryAnsweredBeforeItsWriteNeedsNoOwner(t *testing.T) {
 	kind := keptDeliveryKinds[slices.IndexFunc(keptDeliveryKinds, func(k keptDeliveryKind) bool {
 		return k.post == listenerwire.DispatchPostComment
 	})]
@@ -1646,7 +1327,7 @@ func TestKeptDeliveryRedecidesAnOwnerItsDocumentLeft(t *testing.T) {
 				t.Fatal(err)
 			}
 			var before []roleAttempt
-			finalHold, err := expiryOwnerLookupWindow(t, d.rig.database, d.outbox.deps, func(deps Deps) error {
+			finalHold, err := expiryDecisionWindow(t, d.rig.database, d.outbox.deps, store.OwnerLockStatement, func(deps Deps) error {
 				return inHolderTransaction(ctx, deps, d.outbox.instance, func(tx pgx.Tx) ([]model.Event, error) {
 					receipts, held, err := settleKeptDelivery(ctx, deps, tx, d.post, d.notice)
 					if err == nil && !held {
