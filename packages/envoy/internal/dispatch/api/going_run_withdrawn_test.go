@@ -881,6 +881,8 @@ var goingPostReads = map[string]goingPostCarryingRead{
 		arguments: func(withdrawnRouteFixture) map[string]any { return map[string]any{"session": goingPlanner} }},
 	"GET /api/v1/issues/{key}/proposed": {tool: "dispatch_proposed", carries: []string{"reply"},
 		arguments: func(f withdrawnRouteFixture) map[string]any { return map[string]any{"issue": f.rig.issue} }},
+	"GET /api/v2/comments/{id}/body": {tool: "dispatch_read_comment_body", carries: []string{"comment"},
+		arguments: func(f withdrawnRouteFixture) map[string]any { return map[string]any{"comment": f.ids["comment"]} }},
 }
 
 // goingPostlessRead is a read row whose answer carries no comment's or issue message's words: why,
@@ -1009,8 +1011,24 @@ var goingPostlessReads = map[string]goingPostlessRead{
 		tool: "dispatch_lenses", arguments: func(f withdrawnRouteFixture) map[string]any {
 			return map[string]any{"on": "dispatch://" + f.rig.issue + "/comment/" + f.ids["comment"]}
 		}},
-	"POST /api/v1/projects/{key}/delivery-rank": {reason: "a project's waiting line in delivery rank: its bands of issue keys, the first one waiting, each holder's place against it and the inputs its rank read, which name no post"},
-	"GET /api/v1/me/replies":                    {reason: goingFirstRowAlone},
+	"POST /api/v1/projects/{key}/delivery-rank":             {reason: "a project's waiting line in delivery rank: its bands of issue keys, the first one waiting, each holder's place against it and the inputs its rank read, which name no post"},
+	"GET /api/v1/me/replies":                                {reason: goingFirstRowAlone},
+	"GET /api/v1/agents/states":                             {reason: "the named sessions' listener states and registration metadata, with no conversation text"},
+	"GET /api/v1/me/asks/by-session":                        {reason: "open-ask counts and issue keys grouped by session, with no ask row or text"},
+	"GET /api/v1/me/asks/waiting-count":                     {reason: "the caller's count of waiting asks, with no ask row or text"},
+	"GET /api/v1/projects/{key}/asks/waiting-count":         {reason: "one project's count of asks waiting on the caller, with no ask row or text"},
+	"GET /api/v2/artifacts/{id}/versions":                   {reason: "a document's stored versions: numbers, names, authors and times, without their text"},
+	"GET /api/v2/events/pages":                              {reason: "each issue's events cut to their seq, type, time and actor, with no payload"},
+	"GET /api/v2/issues/{key}/role-holder-session-set":      {reason: "every session that holds a role of an issue, with its claim and step"},
+	"GET /api/v2/issues/{key}/steps":                        {reason: "an issue's workflow step runs, task by task"},
+	"GET /api/v2/legion/admission-blocks":                   {reason: "each project's newest stored Legion admission block and when it was observed"},
+	"GET /api/v2/lens-kinds":                                {reason: "the catalogue of lens kinds: ids, refs, words and sources"},
+	"GET /api/v2/merge-bot/groups":                          {reason: "the merge bot's stored groups: pull request numbers, heads, ranks and left-out reasons"},
+	"GET /api/v2/merge-bot/shadow":                          {reason: "the merge bot's groups beside GitHub's merge-group runs: numbers, heads, conclusions and causes"},
+	"GET /api/v2/openapi":                                   {reason: "the route table as an OpenAPI document"},
+	"GET /api/v2/projects/{key}/issues":                     {reason: "one project's issues: keys, titles, statuses, progress and open-ask counts"},
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {reason: "whether commits between two heads are forward merges, and the conflicting merges"},
+	"GET /api/v2/source-maps/{file}":                        {reason: "a dashboard chunk's source map: repository-relative paths and mappings, no source text"},
 }
 
 // goingEveryReadRow is every read row of goingReadTools, "<METHOD> <pattern>", each once: the rows

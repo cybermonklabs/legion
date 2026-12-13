@@ -70,6 +70,8 @@ var goingRuleBreaks = map[string]struct {
 		"Exactly one of issue and project is required; with project, artifact names the document. " +
 			"turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn. " +
 			"mention target must be role:<name> or session:<id>"},
+	"dispatch_edit_comment": {map[string]any{"comment": "01234567-0000-4000-8000-000000000001", "body": "New words.",
+		"etag": `"1-ab"`, "base_revision": 1}, ""},
 	"dispatch_suggest": {map[string]any{"issue": "DSP-1", "quote": "old wording", "replace_with": "new wording"}, ""},
 	"dispatch_message": {map[string]any{"body": "Where are we?"}, ""},
 	"dispatch_doc_edit": {map[string]any{"issue": "DSP-1", "ops": []any{map[string]any{"op": "replace", "find": "old", "markdown": "new"}}, "precondition": map[string]any{}},

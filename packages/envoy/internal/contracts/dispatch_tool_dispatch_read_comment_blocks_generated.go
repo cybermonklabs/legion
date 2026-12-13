@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_read_comment_blocks = dispatchToolEntry{
-	next: &tool_dispatch_reopen_comment,
+	next: &tool_dispatch_redeliver_comment,
 	tool: DispatchTool{
 		Name:        "dispatch_read_comment_blocks",
 		Description: "Read the blocks of one comment's body, each with its stable block id, which a reply names to answer one block.",

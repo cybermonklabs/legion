@@ -4,6 +4,7 @@ import { bearerCredential } from "../bearer";
 import { boundRoute } from "../dispatch-commands/route-tools";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
+import { DispatchClient } from "../dispatch-http";
 
 // A spec that binds its routes (`DispatchToolSpec.routes`) is served by one generic command: the
 // request it sends is built from the binding alone, and what it prints is the route's answer.
@@ -31,7 +32,10 @@ interface Sent {
 
 /** A fetch that records each request and answers `answer` as JSON, behind Dispatch's keyed layer:
  *  each 2xx to a bound POST or PATCH, a keyed write, names the write's key back. */
-function recording(answer: unknown): { readonly sent: Sent[]; readonly fetchImpl: typeof fetch } {
+function recording(
+  answer: unknown,
+  headers: Readonly<Record<string, string>> = {}
+): { readonly sent: Sent[]; readonly fetchImpl: typeof fetch } {
   const sent: Sent[] = [];
   const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -43,7 +47,7 @@ function recording(answer: unknown): { readonly sent: Sent[]; readonly fetchImpl
     });
     return new Response(JSON.stringify(answer), {
       status: 200,
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...headers },
     });
   }) as typeof fetch;
   return { sent, fetchImpl };
@@ -105,6 +109,67 @@ test("a bound read sends its query arguments, a list as one parameter per item, 
   expect(sent[0]?.search.has("project")).toBe(false);
   expect(sent[0]?.body).toBeUndefined();
   expect(result.text).toBe(JSON.stringify(answer));
+});
+
+test("a bound comment body read prints its response ETag after unchanged JSON", async () => {
+  const comment = "0190c7d2-1111-7222-8333-444444444444";
+  const answer = {
+    id: comment,
+    body: "Comment body.",
+    indexed: true,
+    blocks: [{ id: "b1", from: 0, to: 13, text: "Comment body." }],
+  };
+  const etag = '"7-body"';
+  const { sent, fetchImpl } = recording(answer, { ETag: etag });
+  const result = await run("dispatch_read_comment_body", { comment }, fetchImpl);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.method).toBe("GET");
+  expect(sent[0]?.pathname).toBe(`/api/v2/comments/${comment}/body`);
+  expect(result).toEqual({
+    text: `${JSON.stringify(answer)}\nETag: ${etag}`,
+    details: { route: "GET /api/v2/comments/{id}/body", answer, etag },
+  });
+});
+
+test("another tagged bound GET keeps its JSON text and puts ETag in details", async () => {
+  const answer = { openapi: "3.1.0", paths: {} };
+  const etag = '"openapi-tag"';
+  const { sent, fetchImpl } = recording(answer, { ETag: etag });
+  const result = await run("dispatch_read_openapi", {}, fetchImpl);
+  expect(sent[0]?.pathname).toBe("/api/v2/openapi");
+  expect(result).toEqual({
+    text: JSON.stringify(answer),
+    details: { route: "GET /api/v2/openapi", answer, etag },
+  });
+});
+
+test("a bound comment body read without an ETag keeps its JSON text", async () => {
+  const comment = "0190c7d2-1111-7222-8333-444444444444";
+  const answer = { id: comment, body: "", indexed: true, blocks: [] };
+  const { fetchImpl } = recording(answer);
+  const result = await run("dispatch_read_comment_body", { comment }, fetchImpl);
+  expect(result).toEqual({
+    text: JSON.stringify(answer),
+    details: { route: "GET /api/v2/comments/{id}/body", answer },
+  });
+});
+
+test("callRoute keeps response ETags outside JSON for reads and both write transports", async () => {
+  const answer = { id: "answer" };
+  const etag = '"route-tag"';
+  const { fetchImpl } = recording(answer, { ETag: etag });
+  const client = new DispatchClient(config.url, config.credential, fetchImpl);
+  for (const route of [
+    { method: "GET", path: "/api/v2/openapi" },
+    { method: "PUT", path: "/api/v1/asks/ask-1/followers/session-one" },
+    { method: "DELETE", path: "/api/v1/asks/ask-1/followers/session-one" },
+    { method: "POST", path: "/api/v1/priorities" },
+    { method: "PATCH", path: "/api/v1/priorities/priority-1" },
+    { method: "POST", path: "/api/v1/issues/{key}/results/dry-run" },
+  ] as const) {
+    const path = route.path.replace("{key}", "DSP-1").split("/").filter(Boolean);
+    expect(await client.callRoute(route, path)).toEqual({ answer, etag });
+  }
 });
 
 test("a bound read preserves omitted and explicitly empty issue and field query filters", async () => {

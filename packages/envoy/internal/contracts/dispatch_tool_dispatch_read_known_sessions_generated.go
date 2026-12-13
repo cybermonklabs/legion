@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_read_known_sessions = dispatchToolEntry{
-	next: &tool_dispatch_broadcast,
+	next: &tool_dispatch_read_agent_states,
 	tool: DispatchTool{
 		Name:        "dispatch_read_known_sessions",
 		Description: "Read which of the given agent session ids Dispatch holds any record of, an ended session's included: {sessions: [{session_id, title}]}, in the order asked, each once, and no row for an id with no record. Use it to tell whether a dispatch://agent/<session id> reference names a session that existed. A record is the stored copy of the agent list that names the session, whatever its age, an event the session wrote, a message to it, a delivery to it, a file or picture of its conversation, or an ask it follows; title is that stored copy's, null where it names the session with none or does not name it.",

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -738,33 +740,33 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 	})
 }
 
-// TestTheV2GoingTableIsTheSuccessorsOfTheV1Table: every tool the /api/v2 table names is a write
-// tool of the /api/v1 table (goingWriteTools, which holds more tools besides, with no /api/v2 row
-// yet), and each such tool's /api/v2 rows are the routes that answer its /api/v1 rows under
-// /api/v2 (each v1 row's Successor), no more and no fewer, but for a /api/v1 row whose path the
-// bar's plan fills (goingSendIssue): no call of the tool names that issue, so no /api/v2 row
-// binds it; a /api/v1 row that names no Successor has no /api/v2 route to answer it and must be on
-// the awaiting list (testdata/v1-awaiting-v2-routes.txt); the /api/v2 catalogue builds on the
-// served table, and a /api/v2 row naming a route of /api/v1, or fixing a body member the tool
-// takes as an argument, fails the build.
-func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
-	// Not parallel: its subtests add a tool's rows to goingToolRoutesV2, the table every server of
-	// the package reads at Register.
-	served := &server{}
-	routes := served.routes()
-	declared := map[string]bool{}
-	successors := map[string]string{}
+// goingV2SuccessorProblems is every way the /api/v2 table breaks the rule
+// TestTheV2GoingTableIsTheSuccessorsOfTheV1Table states, read against routes, the served table,
+// awaiting, the awaiting list, and v2Only, the rows that answer no /api/v1 row (goingV2OnlyRows),
+// one line each, so a control can hand it another v2Only and see the same check refuse it.
+// The served routes include both mounts of a dual-version row, each /api/v1 mount with its own
+// /api/v2 successor, including a document's restore.
+func goingV2SuccessorProblems(routes []apiRoute, awaiting []string, v2Only map[string][]string) []string {
+	var problems []string
+	report := func(format string, arguments ...any) {
+		problems = append(problems, fmt.Sprintf(format, arguments...))
+	}
+	declared, mountedV2 := map[string]bool{}, map[string]bool{}
+	successors, answering := map[string]string{}, map[string]bool{}
 	for _, row := range routes {
-		if row.Version != apiV1 {
-			continue
-		}
 		name := row.Method + " " + row.Pattern
-		declared[name] = true
-		if row.Successor.Method != "" {
-			successors[name] = row.Successor.Method + " /api/v2" + row.Successor.Pattern
+		switch {
+		case row.Version == apiV2:
+			mountedV2[name] = true
+		case row.Version == apiV1:
+			declared[name] = true
+			if row.Successor.Method != "" {
+				next := row.Successor.Method + " /api/v2" + row.Successor.Pattern
+				successors[name] = next
+				answering[next] = true
+			}
 		}
 	}
-	awaiting := readAwaitingV2Routes(t)
 	specs := make(map[string]contracts.DispatchTool, len(contracts.DispatchTools))
 	for _, spec := range contracts.DispatchTools {
 		specs[spec.Name] = spec
@@ -772,7 +774,7 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	for tool := range goingToolRoutesV2 {
 		written, writes := goingWriteTools[tool]
 		if !writes {
-			t.Errorf("the /api/v2 table names %s, which is no write tool of the /api/v1 table", tool)
+			report("the /api/v2 table names %s, which is no write tool of the /api/v1 table", tool)
 			continue
 		}
 		var want, got []string
@@ -780,7 +782,8 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 		for _, row := range rows {
 			name := row.Method + " " + row.Pattern
 			if !declared[name] {
-				t.Fatalf("%s: %s is no v1 row", tool, name)
+				report("%s: %s is no v1 row", tool, name)
+				continue
 			}
 			if slices.Contains(slices.Collect(maps.Values(row.Path)), goingSendIssue) {
 				continue
@@ -788,7 +791,7 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 			next, named := successors[name]
 			if !named {
 				if !slices.Contains(awaiting, name) {
-					t.Errorf("%s: %s names no Successor and is not on %s", tool, name, v1AwaitingV2List)
+					report("%s: %s names no Successor and is not on %s", tool, name, v1AwaitingV2List)
 				}
 				continue
 			}
@@ -796,10 +799,15 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 				want = append(want, next)
 			}
 		}
+		for _, name := range v2Only[tool] {
+			if !slices.Contains(want, name) {
+				want = append(want, name)
+			}
+		}
 		for _, row := range goingToolRoutesV2[tool] {
 			name := row.Method + " " + row.Pattern
 			if slices.Contains(slices.Collect(maps.Values(row.Path)), goingSendIssue) {
-				t.Errorf("%s: %s binds %s, the issue the bar's plan names, which no call of the tool fills", tool, name, goingSendIssue)
+				report("%s: %s binds %s, the issue the bar's plan names, which no call of the tool fills", tool, name, goingSendIssue)
 			}
 			if !slices.Contains(got, name) {
 				got = append(got, name)
@@ -808,12 +816,94 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 		sort.Strings(want)
 		sort.Strings(got)
 		if !slices.Equal(got, want) {
-			t.Errorf("%s names the /api/v2 rows %v, want the successors of its /api/v1 rows %v", tool, got, want)
+			report("%s names the /api/v2 rows %v, want the successors of its /api/v1 rows and the rows goingV2OnlyRows names, %v", tool, got, want)
 		}
+	}
+	for tool, names := range v2Only {
+		if _, named := goingToolRoutesV2[tool]; !named {
+			report("goingV2OnlyRows names rows of %s, which the /api/v2 table names no row of", tool)
+		}
+		for _, name := range names {
+			switch {
+			case !mountedV2[name]:
+				report("goingV2OnlyRows names %s for %s, which /api/v2 does not serve", name, tool)
+			case answering[name]:
+				report("goingV2OnlyRows names %s for %s, which a /api/v1 route names as its Successor", name, tool)
+			}
+		}
+	}
+	return problems
+}
+
+// TestTheV2GoingTableIsTheSuccessorsOfTheV1Table: every tool the /api/v2 table names is a write
+// tool of the /api/v1 table (goingWriteTools, which holds more tools besides, with no /api/v2 row
+// yet), and each such tool's /api/v2 rows are the routes that answer its /api/v1 rows under
+// /api/v2 (each v1 row's Successor) and the rows goingV2OnlyRows names for it, no more and no
+// fewer, but for a /api/v1 row whose path the bar's plan fills (goingSendIssue): no call of the
+// tool names that issue, so no /api/v2 row binds it; a row goingV2OnlyRows names is a route
+// /api/v2 serves that no /api/v1 route names as its Successor; a /api/v1 row that names no
+// Successor has no /api/v2 route to answer it and must be on the awaiting list
+// (testdata/v1-awaiting-v2-routes.txt); a row served at both versions, as a document's restore is,
+// names its own /api/v2 mount as its successor; the /api/v2 catalogue builds on the served table, and a
+// /api/v2 row naming a route of /api/v1, fixing a body member the tool takes as an argument, or
+// sending a header its call does not name, fails the build.
+func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
+	// Not parallel: its subtests add a tool's rows to goingToolRoutesV2, the table every server of
+	// the package reads at Register.
+	served := &server{}
+	routes := served.routes()
+	awaiting := readAwaitingV2Routes(t)
+	for _, problem := range goingV2SuccessorProblems(routes, awaiting, goingV2OnlyRows) {
+		t.Error(problem)
 	}
 	if _, err := buildGoingCatalogue(routes, apiV2); err != nil {
 		t.Fatalf("build the /api/v2 catalogue of the served table: %v", err)
 	}
+
+	t.Run("a v2 row that answers no v1 row and goingV2OnlyRows does not name fails", func(t *testing.T) {
+		v2Only := maps.Clone(goingV2OnlyRows)
+		delete(v2Only, "dispatch_edit_comment")
+		problems := goingV2SuccessorProblems(routes, awaiting, v2Only)
+		const want = "dispatch_edit_comment names the /api/v2 rows [PATCH /api/v2/comments/{id} PUT /api/v2/comments/{id}/body], " +
+			"want the successors of its /api/v1 rows and the rows goingV2OnlyRows names, [PATCH /api/v2/comments/{id}]"
+		if !slices.Contains(problems, want) {
+			t.Fatalf("leaving the body's PUT out of goingV2OnlyRows answered %q, want %q", problems, want)
+		}
+	})
+	t.Run("goingV2OnlyRows naming a successor fails", func(t *testing.T) {
+		v2Only := maps.Clone(goingV2OnlyRows)
+		v2Only["dispatch_edit_comment"] = []string{"PUT /api/v2/comments/{id}/body", "PATCH /api/v2/comments/{id}"}
+		problems := goingV2SuccessorProblems(routes, awaiting, v2Only)
+		const want = "goingV2OnlyRows names PATCH /api/v2/comments/{id} for dispatch_edit_comment, which a /api/v1 route names as its Successor"
+		if !slices.Contains(problems, want) {
+			t.Fatalf("naming the PATCH in goingV2OnlyRows answered %q, want %q", problems, want)
+		}
+	})
+	// withHeaders is the served table with row's GoingHeaders set to headers, on a copy.
+	withHeaders := func(t *testing.T, row string, headers map[string]string) []apiRoute {
+		t.Helper()
+		changed := slices.Clone(routes)
+		for index, route := range changed {
+			if route.Version == apiV2 && route.Method+" "+route.Pattern == row {
+				changed[index].GoingHeaders = headers
+				return changed
+			}
+		}
+		t.Fatalf("the served table holds no /api/v2 row %s", row)
+		return nil
+	}
+	t.Run("a header on the row a call takes without naming its argument fails the build", func(t *testing.T) {
+		_, err := buildGoingCatalogue(withHeaders(t, "PATCH /api/v2/comments/{id}", map[string]string{"If-Match": "etag"}), apiV2)
+		if err == nil || !strings.Contains(err.Error(), `dispatch_edit_comment: PATCH /api/v2/comments/{id} sends "etag" as If-Match, and the row is not the one a call takes by naming "etag"`) {
+			t.Fatalf("the build answered %v, want the PATCH's header refused", err)
+		}
+	})
+	t.Run("a header bound on a row the catalogue does not hold fails the build", func(t *testing.T) {
+		_, err := buildGoingCatalogue(withHeaders(t, "GET /api/v2/openapi", map[string]string{"If-Match": "etag"}), apiV2)
+		if err == nil || !strings.Contains(err.Error(), "GoingHeaders binds a header of GET /api/v2/openapi, which is no /api/v2 row of the catalogue") {
+			t.Fatalf("the build answered %v, want the binding of no row refused", err)
+		}
+	})
 
 	t.Run("a v2 row naming a route of /api/v1 fails the build", func(t *testing.T) {
 		goingToolRoutesV2["dispatch_whoami"] = []goingToolRoute{{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}}}
@@ -915,6 +1005,237 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	}
 	if kind != "retracted" {
 		t.Fatalf("the ask's resolution is %q, want retracted by the resolve sent with kind retracted", kind)
+	}
+}
+
+// TestTheV2CommentEditRoutesChooseByETagPresence holds the edit's two guards to every spelling
+// of presence: a named etag, even an empty or null one the action's schema will refuse, takes the
+// PUT alone and never the PATCH. Only an absent etag takes the PATCH.
+func TestTheV2CommentEditRoutesChooseByETagPresence(t *testing.T) {
+	t.Parallel()
+	catalogue, err := buildGoingCatalogue((&server{}).routes(), apiV2)
+	if err != nil {
+		t.Fatalf("build the /api/v2 catalogue: %v", err)
+	}
+	edit, held := catalogue.Lookup("dispatch_edit_comment")
+	if !held || len(edit.Routes) != 2 {
+		t.Fatalf("the /api/v2 catalogue holds the edit %+v, want its two rows", edit)
+	}
+	for _, test := range []struct {
+		name    string
+		etag    any
+		present bool
+	}{
+		{"absent", nil, false},
+		{"the ETag read", `"1-body"`, true},
+		{"empty", "", true},
+		{"null", nil, true},
+		{"false", false, true},
+		{"zero", 0, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			arguments := map[string]any{"comment": goingGuardUUID(1), "body": "The edited body."}
+			wantMethod, wantPattern := http.MethodPatch, "/api/v2/comments/{id}"
+			if test.present {
+				arguments["etag"] = test.etag
+				wantMethod, wantPattern = http.MethodPut, "/api/v2/comments/{id}/body"
+			}
+			taken := 0
+			for _, route := range edit.Routes {
+				if route.takes(arguments) {
+					taken++
+					if route.Method != wantMethod || route.Pattern != wantPattern {
+						t.Errorf("etag %s takes %s %s, want %s %s", test.name, route.Method, route.Pattern, wantMethod, wantPattern)
+					}
+				}
+			}
+			if taken != 1 {
+				t.Fatalf("etag %s takes %d rows, want exactly one", test.name, taken)
+			}
+			route, _, chosen := chooseGoingRoute(edit, arguments, "")
+			if !chosen || route.Method != wantMethod || route.Pattern != wantPattern {
+				t.Fatalf("etag %s chooses %s %s (%v), want %s %s", test.name, route.Method, route.Pattern, chosen, wantMethod, wantPattern)
+			}
+		})
+	}
+}
+
+// TestTheServedV2CommentEditRowsKeepTheETagPrecondition follows the served catalogue's own
+// guards and header bindings against the real routes. An etag names the body PUT: leaving its
+// If-Match out is 400 PRECONDITION_REQUIRED, a matching tag writes and a stale tag is 409
+// PRECONDITION_FAILED with nothing changed. GoingCaller sends that same header and no etag body
+// member or in-process condition, and a call naming no etag still sends the PATCH.
+func TestTheServedV2CommentEditRowsKeepTheETagPrecondition(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "TEST", "A catalogue edit held to its read", "Context\n")
+	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta.\n\nGamma."}, "alice")
+	response := dispatchRequest(t, handler, http.MethodGet, goingActionsPath, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the catalogue: %d %s", response.Code, response.Body.String())
+	}
+	actions := decodeBody[page[goingActionV2]](t, response)
+	at := slices.IndexFunc(actions.Items, func(action goingActionV2) bool { return action.Action == "dispatch_edit_comment" })
+	if at < 0 {
+		t.Fatalf("the served catalogue holds no dispatch_edit_comment: %s", response.Body.String())
+	}
+	edit := actions.Items[at]
+	if len(edit.Routes) != 2 {
+		t.Fatalf("the served edit names the rows %+v, want the PATCH and the body PUT", edit.Routes)
+	}
+	patch, put := edit.Routes[0], edit.Routes[1]
+	if patch.Method != http.MethodPatch || patch.Pattern != "/api/v2/comments/{id}" ||
+		patch.WhenArgument != "etag" || patch.WhenPresent == nil || *patch.WhenPresent || len(patch.Headers) != 0 || len(patch.Body) != 0 {
+		t.Fatalf("the first edit row is %+v, want the PATCH taken only when etag is absent, with no headers or fixed body", patch)
+	}
+	if put.Method != http.MethodPut || put.Pattern != "/api/v2/comments/{id}/body" ||
+		put.WhenArgument != "etag" || put.WhenPresent == nil || !*put.WhenPresent ||
+		!reflect.DeepEqual(put.Headers, map[string]string{"If-Match": "etag"}) || len(put.Body) != 0 ||
+		!strings.Contains(put.Description, "etag") || !strings.Contains(put.Description, "If-Match") {
+		t.Fatalf("the second edit row is %+v, want the body's PUT taken when etag is present, and etag sent as If-Match", put)
+	}
+	for _, field := range []string{"body", "blocks", "base_revision", "etag"} {
+		if !slices.ContainsFunc(edit.Request, func(argument contracts.ToolField) bool { return argument.Name == field }) {
+			t.Fatalf("the served edit's arguments hold no %s", field)
+		}
+	}
+	etagField := edit.Request[slices.IndexFunc(edit.Request, func(argument contracts.ToolField) bool { return argument.Name == "etag" })]
+	if etagField.Min == nil || *etagField.Min != 1 {
+		t.Fatalf("the served edit's etag field is %+v, want its minimum of one character", etagField)
+	}
+	selectRow := func(arguments map[string]any) goingRouteV2 {
+		t.Helper()
+		for _, row := range edit.Routes {
+			_, present := arguments[row.WhenArgument]
+			if row.WhenArgument == "" || row.WhenPresent != nil && *row.WhenPresent == present {
+				return row
+			}
+		}
+		t.Fatalf("the served rows %+v take no call %v", edit.Routes, arguments)
+		return goingRouteV2{}
+	}
+	follow := func(arguments map[string]any, headers bool) *httptest.ResponseRecorder {
+		t.Helper()
+		row := selectRow(arguments)
+		body := maps.Clone(arguments)
+		delete(body, "comment")
+		for _, pick := range edit.Routes {
+			delete(body, pick.WhenArgument)
+		}
+		for _, argument := range row.Headers {
+			delete(body, argument)
+		}
+		maps.Copy(body, row.Body)
+		request := newDispatchRequest(t, row.Method, strings.ReplaceAll(row.Pattern, "{id}", comment.ID), body, "alice")
+		if headers {
+			for header, argument := range row.Headers {
+				value, _ := arguments[argument].(string)
+				request.Header.Set(header, value)
+			}
+		}
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request)
+		return answer
+	}
+	_, etag := commentBodyRead(t, handler, comment.ID)
+	const edited = "Alpha.\n\nGamma.\n\nBeta, said otherwise."
+	arguments := map[string]any{"comment": comment.ID, "body": edited, "etag": etag,
+		"blocks": carriedBlocks("b1", 0, "b3", 8, "b2", 16)}
+	before := commentBodyState(t, handler, database, issue.Key, comment.ID)
+	requireBodyRefusal(t, "the catalogue's etag row without If-Match", follow(arguments, false), apicode.PreconditionRequired)
+	if after := commentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
+		t.Fatalf("following the etag row without its header changed the comment:\n%s\nwant:\n%s", after, before)
+	}
+	written, current, _ := commentBodyWriteAnswer(t, "the catalogue's etag row at the matching tag", follow(arguments, true))
+	if written.Body != edited || current == etag {
+		t.Fatalf("the matching catalogue edit answered %q under %s, want %q under a tag other than %s", written.Body, current, edited, etag)
+	}
+	requireCommentBlocks(t, database, comment.ID, "the catalogue's conditional edit", "b1@1 b3@1 b2@2", 2)
+	stale := map[string]any{"comment": comment.ID, "body": "Words at the old tag.", "etag": etag}
+	before = commentBodyState(t, handler, database, issue.Key, comment.ID)
+	requireBodyRefusal(t, "the catalogue's etag row at the stale tag", follow(stale, true), apicode.PreconditionFailed)
+	if after := commentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
+		t.Fatalf("following the etag row at the stale tag changed the comment:\n%s\nwant:\n%s", after, before)
+	}
+	unconditional := map[string]any{"comment": comment.ID, "body": "The PATCH without an etag."}
+	if row := selectRow(unconditional); row.Method != patch.Method || row.Pattern != patch.Pattern {
+		t.Fatalf("the served rows select %+v for a call without etag, want the PATCH", row)
+	}
+	if answer := follow(unconditional, true); answer.Code != http.StatusOK {
+		t.Fatalf("the catalogue's row without etag answered %d %s, want the PATCH's 200", answer.Code, answer.Body.String())
+	}
+	if read, _ := commentBodyRead(t, handler, comment.ID); read.Body != unconditional["body"] {
+		t.Fatalf("the catalogue's PATCH left the body %q, want %q", read.Body, unconditional["body"])
+	}
+
+	doer := &handlerDoer{handler: handler, login: "alice"}
+	caller := GoingCaller{Catalogue: served.goingV2, BaseURL: "https://dispatch.invalid", Doer: doer}
+	call := func(arguments map[string]any, status int, code string) {
+		t.Helper()
+		beforeSends := len(doer.sent)
+		answer, err := caller.Do(t.Context(), edit.Action, arguments)
+		if err != nil {
+			t.Fatalf("the /api/v2 caller's edit %v: %v", arguments, err)
+		}
+		body, err := io.ReadAll(answer.Body)
+		answer.Body.Close()
+		if err != nil || answer.StatusCode != status {
+			t.Fatalf("the /api/v2 caller's edit %v answered %d %s (%v), want %d", arguments, answer.StatusCode, body, err, status)
+		}
+		if code != "" {
+			var refusal errorBody
+			if err := json.Unmarshal(body, &refusal); err != nil || refusal.Code != code {
+				t.Fatalf("the /api/v2 caller's refusal is %s (%v), want %s", body, err, code)
+			}
+		}
+		row := selectRow(arguments)
+		if len(doer.sent) != beforeSends+1 || answer.Request.Method != row.Method ||
+			answer.Request.URL.Path != strings.ReplaceAll(row.Pattern, "{id}", comment.ID) {
+			t.Fatalf("the /api/v2 caller made %d requests, last %s %s, want one %s %s",
+				len(doer.sent)-beforeSends, answer.Request.Method, answer.Request.URL.Path, row.Method, row.Pattern)
+		}
+		wantTag, _ := arguments["etag"].(string)
+		if got := answer.Request.Header.Get("If-Match"); got != wantTag {
+			t.Fatalf("the /api/v2 caller sent If-Match %q, want %q", got, wantTag)
+		}
+		if condition := goingConditionOf(answer.Request); !reflect.DeepEqual(condition, goingCondition{}) {
+			t.Fatalf("the /api/v2 caller sent in-process condition %+v, want none", condition)
+		}
+		sent := doer.sent[len(doer.sent)-1]
+		if !reflect.DeepEqual(sent, map[string]any{"body": arguments["body"]}) {
+			t.Fatalf("the /api/v2 caller sent the body %v, want the new body alone", sent)
+		}
+	}
+	_, current = commentBodyRead(t, handler, comment.ID)
+	call(map[string]any{"comment": comment.ID, "body": "The caller's conditional PUT.", "etag": current}, http.StatusOK, "")
+	if read, _ := commentBodyRead(t, handler, comment.ID); read.Body != "The caller's conditional PUT." {
+		t.Fatalf("the /api/v2 caller's matching PUT left the body %q", read.Body)
+	}
+	before = commentBodyState(t, handler, database, issue.Key, comment.ID)
+	call(map[string]any{"comment": comment.ID, "body": "The caller at the stale tag.", "etag": current},
+		apicode.PreconditionFailed.Status(), apicode.PreconditionFailed.Name())
+	if after := commentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
+		t.Fatalf("the /api/v2 caller's stale edit changed the comment:\n%s\nwant:\n%s", after, before)
+	}
+	call(map[string]any{"comment": comment.ID, "body": "The caller's PATCH without an etag."}, http.StatusOK, "")
+	if read, _ := commentBodyRead(t, handler, comment.ID); read.Body != "The caller's PATCH without an etag." {
+		t.Fatalf("the /api/v2 caller's PATCH left the body %q", read.Body)
+	}
+	for _, arguments := range []map[string]any{
+		{"comment": comment.ID, "body": "An empty tag.", "etag": ""},
+		{"comment": comment.ID, "body": "A null tag.", "etag": nil},
+		{"comment": comment.ID, "body": "Two revision arguments.", "etag": current, "base_revision": 1},
+	} {
+		beforeSends := len(doer.sent)
+		before = commentBodyState(t, handler, database, issue.Key, comment.ID)
+		_, err := caller.Do(t.Context(), edit.Action, arguments)
+		var refused GoingArgumentError
+		if !errors.As(err, &refused) || len(doer.sent) != beforeSends {
+			t.Fatalf("the /api/v2 caller's invalid edit %v answered %v after %d request(s), want a GoingArgumentError before any", arguments, err, len(doer.sent)-beforeSends)
+		}
+		if after := commentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
+			t.Fatalf("the /api/v2 caller's invalid edit changed the comment:\n%s\nwant:\n%s", after, before)
+		}
 	}
 }
 

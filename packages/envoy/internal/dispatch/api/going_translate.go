@@ -95,6 +95,7 @@ type goingTranslator func(ctx context.Context, read goingReader, call goingCallI
 type goingCall struct {
 	path      map[string]string
 	query     url.Values
+	header    http.Header
 	body      map[string]any
 	form      *goingUpload
 	first     []goingSend
@@ -124,6 +125,7 @@ type goingSend struct {
 	method      string
 	path        string
 	query       url.Values
+	header      http.Header
 	contentType string
 	body        []byte
 	stable      []byte
@@ -150,6 +152,11 @@ func (s goingSend) digest() string {
 		condition, _ := json.Marshal(s.condition)
 		hash.Write([]byte{0})
 		hash.Write(condition)
+	}
+	if len(s.header) > 0 {
+		header, _ := json.Marshal(s.header)
+		hash.Write([]byte{0})
+		hash.Write(header)
 	}
 	return hex.EncodeToString(hash.Sum(nil))
 }
@@ -533,6 +540,9 @@ func (r goingSend) build(ctx context.Context, base string) (*http.Request, error
 	if err != nil {
 		return nil, err
 	}
+	for name, values := range r.header {
+		request.Header[name] = slices.Clone(values)
+	}
 	if r.contentType != "" {
 		request.Header.Set("Content-Type", r.contentType)
 	}
@@ -551,7 +561,7 @@ func goingJSONRequest(method, path string, body any) (goingSend, error) {
 // requests is every request the call sends: the writes that land first, then the row's own, which
 // carries the call's condition, the file it reads and whether it is the roster read.
 func (c goingCall) requests(route GoingRoute) ([]goingSend, error) {
-	own := goingSend{method: route.Method, path: goingPath(route.Pattern, c.path), query: c.query, condition: c.condition, file: c.file, roster: c.roster}
+	own := goingSend{method: route.Method, path: goingPath(route.Pattern, c.path), query: c.query, header: c.header, condition: c.condition, file: c.file, roster: c.roster}
 	switch {
 	case c.form != nil:
 		body, contentType, err := c.form.encode()
@@ -1714,10 +1724,16 @@ func goingTranslateMessageReply(_ context.Context, _ goingReader, call goingCall
 	return goingCall{path: map[string]string{"id": id}, query: url.Values{"follow_up": {"true"}}, body: body}, nil
 }
 
-// goingTranslateEditPost sends an edit of a comment or an issue message: the new body, to the
-// post the call names (goingCorrection).
+// goingTranslateEditPost sends an edit of a comment or an issue message: the new body and, for
+// a comment, any carried block ids and their base revision, to the post the call names
+// (goingCorrection). A comment's etag travels as an in-process condition, never a body field
+// or a network PATCH header another build could ignore.
 func goingTranslateEditPost(ctx context.Context, read goingReader, call goingCallInput) (goingCall, error) {
-	return goingCorrection(ctx, read, call, goingPick(call.arguments, "body"))
+	translated, err := goingCorrection(ctx, read, call, goingPick(call.arguments, "body", "blocks", "base_revision"))
+	if etag := goingText(call.arguments, "etag"); err == nil && etag != "" {
+		translated.condition = &goingCondition{CommentBodyETag: &etag}
+	}
+	return translated, err
 }
 
 // goingTranslateDeletePost sends a delete of a comment or an issue message, which takes nothing
@@ -1910,6 +1926,15 @@ func goingTranslateResultRecord(_ context.Context, _ goingReader, call goingCall
 // no member of the route's body: the row shows what the route answered.
 func goingTranslateDeploy(_ context.Context, _ goingReader, call goingCallInput) (goingCall, error) {
 	return goingCall{path: call.path, body: goingPick(call.arguments, "repo", "program", "commit", "deployed_at", "url")}, nil
+}
+
+// goingTranslateMergeBotShadow sends the repository and day the report reads. json selects the
+// hand-written CLI's text or JSON renderer; neither value changes the bar's raw wire answer.
+func goingTranslateMergeBotShadow(_ context.Context, _ goingReader, call goingCallInput) (goingCall, error) {
+	return goingCall{path: call.path, query: url.Values{
+		"repo": {goingText(call.arguments, "repo")},
+		"day":  {goingText(call.arguments, "day")},
+	}}, nil
 }
 
 // goingTranslateUpload uploads the call's own content as a document of the issue or the project,

@@ -158,7 +158,7 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   /** A command-bar run's plan (`goingPlanQuery`, `["going-plan", run]`): each row that edits or
    *  deletes the post, whose value now is the post's author and body as the plan read them. */
   "going-plan": (answer, post) => markedPlan(answer as GoingPlanAnswer, post),
-  /** The Inbox's ask rows (`inboxQuery`, `["inbox", project]`), each with its thread. */
+  /** The Inbox's ask rows (`inboxQuery`, `["inbox"]`), each with its thread. */
   inbox: ofKind("comment", markedAskRows),
   /** An issue's details (`["issue", key]`): the name of each version of each of its documents.
    *  Its references read (`["issue", key, "references"]`, the Artifacts tab's): each row of
@@ -268,6 +268,8 @@ export const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
  */
 export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "agent-artifacts": "a session's files and their names",
+  "agent-states":
+    "the state rows of the sessions and roles a page draws: titles, places, roles and capabilities",
   "agent-tokens": "the reader's agent tokens: names, scopes and times",
   "agents issue-picker": "the issues the Agents page's picker offers: keys and titles",
   architecture: "a project's architecture components",
@@ -320,6 +322,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "legion-issue":
     "an issue's Legion state: its phase, its roles' claims and the daemon's last read",
   "machine-logins": "the reader's machine logins",
+  "me asks":
+    "the reader's counts of asks: numbers, session ids and issue keys, no ask row and no text",
   "new-issue-settings": "the label and session a new issue from the bar takes",
   priorities: "the priorities and the work under them",
   "priorities full": "the priorities and the work under them",

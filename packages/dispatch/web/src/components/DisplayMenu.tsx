@@ -222,6 +222,7 @@ export function DisplayMenu({
       appearance={triggerAppearance}
       control={CONTROL.displayMenu}
       data-testid={testId}
+      handOffOnPress={!closeOnChoice}
       hint={triggerHint}
       label={trigger ?? label}
       onOpenChange={onOpenChange}

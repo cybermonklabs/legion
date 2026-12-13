@@ -908,11 +908,12 @@ func (w *worker) serverCall(ctx context.Context, call agentwire.CallRequest) (ag
 
 // What resultText writes around a call's answer, which ReadSavedResult reads back: the line that
 // names the call by its step and its number within the step, which a block names it by
-// (draw_block), with its status; the line that gives a list's total before its body
-// (resultCount); and the notes after a body the model was given only the first bytes of, or that
-// the server cut. callServer may write a mendNote or a legionNote after them.
+// (draw_block), with its status and, for a tool whose spec prints it (PrintsETag), the ETag its
+// route answered, which a later conditional write names; the line that gives a list's total
+// before its body (resultCount); and the notes after a body the model was given only the first
+// bytes of, or that the server cut. callServer may write a mendNote or a legionNote after them.
 const (
-	resultHead      = "step %d, call %d: status %d\n"
+	resultHead      = "step %d, call %d: status %d"
 	totalPrefix     = "[Total: "
 	listTotal       = totalPrefix + "%d %s in the list below.]\n"
 	pageTotal       = totalPrefix + "%d matching %s; the list below holds %d of them.]\n"
@@ -924,11 +925,16 @@ const (
 var serverCutNote = fmt.Sprintf("\n[The server cut this answer at %d bytes: what it holds past them is not here.]", agentwire.CallBodyLimit)
 
 // resultText is what the model is told of call's answer: that it is data, the call and its
-// status, how many items it lists where it is a list (resultCount), and at most modelResultLimit
-// bytes of its body, with a note that names the rest.
+// status, the ETag its route answered where the tool's spec prints it, how many items it lists
+// where it is a list (resultCount), and at most modelResultLimit bytes of its body, with a note
+// that names the rest.
 func resultText(call agentwire.CallRequest, answer agentwire.CallAnswer) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s\n"+resultHead, storedDataNote, call.Step, call.Call, answer.Status)
+	if spec, _ := dispatchTool(call.Tool); spec.PrintsETag && answer.ETag != "" {
+		fmt.Fprintf(&out, "; ETag: %s", answer.ETag)
+	}
+	out.WriteByte('\n')
 	out.WriteString(resultCount(call, answer))
 	body := answer.Body
 	if len(body) > modelResultLimit {
@@ -1018,7 +1024,7 @@ func countNoun(n int, noun string) string {
 // or pageTotal with its numbers (the total it states first, and pageTotal's count of the list),
 // and the start of shortenedNote.
 var (
-	resultHeadLine  = regexp.MustCompile(`^step (\d+), call (\d+): status (\d+)$`)
+	resultHeadLine  = regexp.MustCompile(`^step (\d+), call (\d+): status (\d+)(?:; ETag: (.+))?$`)
 	resultTotalLine = regexp.MustCompile(`^` + regexp.QuoteMeta(totalPrefix) + `(\d+) (?:matching )?[a-z ]+(?: in the list below|; the list below holds (\d+) of them)\.\]$`)
 	shortenedStart  = regexp.MustCompile(`^` + regexp.QuoteMeta(shortenedPrefix) + `(\d+) bytes and you were given the first (\d+):`)
 )
@@ -1043,7 +1049,7 @@ func cutShortened(rest string) (string, bool) {
 
 // SavedResult is what a saved tool step of a run holds of its call's answer: the tool it called
 // and the arguments it called it with (call_tool's own tool and arguments), the call's number
-// within its step, its status and its body, and whether that body is whole. Body is the body as
+// within its step, its status, ETag and its body, and whether that body is whole. Body is the body as
 // resultText told the model it, or the whole answer the server gave where the step keeps it beside
 // what the model was told (ReadWholeResult). Shortened says the model was given only the body's
 // first bytes and Body holds no more of it, and Cut that the server cut the answer at
@@ -1056,6 +1062,7 @@ type SavedResult struct {
 	Arguments json.RawMessage
 	Call      int
 	Status    int
+	ETag      string
 	Body      []byte
 	Shortened bool
 	Cut       bool
@@ -1164,9 +1171,9 @@ func parseResult(result string) (SavedResult, bool) {
 }
 
 // readResult is parseResult's reading of result, with where its body starts in it: after the
-// data note, the head line, and the line of the list's total where resultText wrote one
-// (resultCount), whose numbers it keeps (SavedResult.Counted). A step saved before resultText
-// wrote that line holds none.
+// data note, the head line, whose ETag it keeps where the head names one (SavedResult.ETag), and
+// the line of the list's total where resultText wrote one (resultCount), whose numbers it keeps
+// (SavedResult.Counted). A step saved before resultText wrote that line holds none.
 func readResult(result string) (SavedResult, int, bool) {
 	text, answered := strings.CutPrefix(result, storedDataNote+"\n")
 	head, rest, _ := strings.Cut(text, "\n")
@@ -1174,7 +1181,7 @@ func readResult(result string) (SavedResult, int, bool) {
 	if !answered || numbers == nil {
 		return SavedResult{}, 0, false
 	}
-	var saved SavedResult
+	saved := SavedResult{ETag: numbers[4]}
 	if strings.HasPrefix(rest, totalPrefix) {
 		if line, body, lined := strings.Cut(rest, "\n"); lined {
 			if counts := resultTotalLine.FindStringSubmatch(line); counts != nil {

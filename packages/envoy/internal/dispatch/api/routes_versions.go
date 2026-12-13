@@ -491,6 +491,18 @@ type routeRow struct {
 	// DataChecks names the checks the handler makes on the data, for clients that explain
 	// what can still refuse a call after the caller meets its authority requirements.
 	DataChecks []dataCheck
+	// GoingExcluded is why the command bar has no tool for this row's route, one a person's
+	// credential may call that no tool calls (goingExclusion), as goingExcludedRoutes says it for
+	// a route file's: the bar's route inventory reads both. Nil for every other row.
+	GoingExcluded *goingExclusion
+	// GoingHeaders is, for a row of the bar's /api/v2 catalogue (goingToolRoutesV2), each request
+	// header the row sends and the argument of its tool whose value the header carries. The row's
+	// translation sends that argument in the header and in no body (goingTranslateV2), GET
+	// /api/v2/going-actions serves the binding beside the row (goingRouteV2), and
+	// buildGoingCatalogue refuses a binding whose row the argument does not pick by naming it
+	// (goingArgumentPresent), so the header is sent on every call that takes the row and on no call
+	// that takes another. Nil for every other row.
+	GoingHeaders map[string]string
 
 	// BodyLimit is the largest body the route reads, where its Body is a JSON body larger than a
 	// JSON body's own bound; zero takes the bound of its Body (routeRow.bodyLimit). On an

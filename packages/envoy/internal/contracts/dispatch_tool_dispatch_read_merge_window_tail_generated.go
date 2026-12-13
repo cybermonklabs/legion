@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_read_merge_window_tail = dispatchToolEntry{
-	next: &tool_dispatch_read_delivery_rank,
+	next: &tool_dispatch_read_merge_bot_groups,
 	tool: DispatchTool{
 		Name:        "dispatch_read_merge_window_tail",
 		Description: "Read the tail-removal plan for a repository's merge queue when a queue cap first applies. This is the plan `envoy-dispatch merge-window-tail <owner/name>` prints. It uses the cap of the Dispatch server that answers. It changes no queue entry. A repository outside that server's merge window is 404 NOT_FOUND.",

@@ -51,6 +51,7 @@ test("a split entry retains narrowing, bounds, route bindings, validation and la
         body: ["limit"],
       },
     ],
+    printsETag: true,
     example: { issue: "DSP-1", limit: 1 },
     label: {
       kind: "read",
@@ -77,6 +78,16 @@ test("a split entry retains narrowing, bounds, route bindings, validation and la
   expect(source).toContain(
     'Label: ToolLabel{Kind: "read", Verb: "read", Present: "Reading {issue}", Past: "Read {issue}", Count: "issues"}'
   );
+  expect(source).toContain("PrintsETag: true");
+});
+
+test("a tool that does not print its route's ETag names no PrintsETag", () => {
+  const template = dispatchToolSpecs[0];
+  if (!template) throw new Error("no tool template");
+  const source = renderDispatchTools([{ ...template, name: "dispatch_etag_probe" }])[
+    "dispatch_tool_dispatch_etag_probe_generated.go"
+  ];
+  expect(source).not.toContain("PrintsETag");
 });
 
 test("a required argument cannot narrow a read because a caller cannot omit it", () => {

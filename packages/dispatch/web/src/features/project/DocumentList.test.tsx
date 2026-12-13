@@ -84,7 +84,9 @@ test("Documents requests unlinked project artifacts and links a document to its 
       "href",
       "/projects/CORE/documents/design-notes"
     );
-    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", true);
+    // The client takes the list's query as one object since `include_deleted` joined `unlinked`
+    // (`api.listProjectArtifacts`), so the unlinked read names `unlinked` in it.
+    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", { unlinked: true });
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();

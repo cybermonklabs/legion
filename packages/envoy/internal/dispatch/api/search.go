@@ -345,7 +345,9 @@ func searchWrittenFilter(written string, window searchWindow) string {
 // build a long lock), so an arm reading it tests every document's
 // latest version in turn. The rows are the same ones - 20261101182454's trigger holds
 // document_search at each document's latest version with markdown - and the join to artifacts
-// decides the arm's project, kind and issue.
+// decides the arm's project, kind and issue; an anti-join on artifact_deletions leaves out a
+// document its delete marked, whose document_search row stays, so its restore finds it again with
+// no new index.
 //
 // The text carries no newline of its own at either end: searchKeywordLegs joins it to its
 // neighbours with the union the arms are separated by, and a caller running the arm by itself
@@ -366,7 +368,7 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and v.search @@ q.tsq and ` + projects.ofReadable("p.key") +
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and v.search @@ q.tsq and ` + projects.ofReadable("p.key") +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", window)
 }
 
@@ -374,7 +376,7 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
 // 32 is ts_rank_cd's "divide the rank by itself plus one" normalisation flag: the raw rank grows
 // with every further matching lexeme a text holds, and dividing it by itself plus one maps it
 // onto [0, 1), so a long document no longer scores above a short issue merely by holding more of
-// the query's lexemes, and the one score every kind is now ranked on (searchFusedSQL) can weigh a
+// the query's lexemes, and the one score every kind is ranked on at a cut (searchFusedSQL) can weigh a
 // rank against a cosine similarity. The related-item check's own rank already passes it
 // (relatedCoordinationRank).
 func searchKeywordRank(searchColumn string) string {
@@ -390,7 +392,7 @@ func searchKeywordRank(searchColumn string) string {
 // leg (relatedOtherProjectsSQL) all select it.
 const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end`
 
-// searchFusedSQL is the one score every match of both versions' search routes is ranked by, which
+// searchFusedSQL is the one score every match of a search at a cut is ranked by, which
 // searchAsOfQuery and searchAsOfMeaningQuery each pass their body as its "fused" CTE: one scored list
 // across every kind, rather than five lists of their own merged by the position a row holds in
 // its kind. Each leg contributes its own score - the keyword leg's length-normalised ts_rank_cd
@@ -406,7 +408,8 @@ const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where
 // issue the query names by key leads the page by searchOwnKeyLead, read from the own column the
 // issue arm carries (q.own_keys), and own_lead carries that fact out of the score so the page can
 // order such issues among themselves by their key, which for one number is their project's order
-// (searchPageAndTailSQL).
+// (searchPageAndTailSQL). A search of the present ranks by no such sum: it fuses its BM25 lists
+// and its meaning list by the reciprocal of each hit's place in each (searchBM25FusedSQL).
 //
 // The keyword-only body has one list, so its 'meaning' arm never fires there; the one text is
 // passed to both bodies rather than kept as two near-identical copies, as the keyword legs
@@ -679,7 +682,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 
 // The short answer has no project filter when the question names none. Filter the owners by
 // the credential's project scope before ranking or paging: the covered bm25 read
-// (goingCoveredBM25Read) takes its candidates from the covered projects alone, the covered
+// (searchStatements.bm25CoveredRead) takes its candidates from the covered projects alone, the covered
 // statement's own filters (goingCoveredBM25Params) count only their matches, and the meaning
 // statement also filters within each candidate limit, so a hidden match cannot take a visible
 // match's place in either list or move the count.
@@ -706,18 +709,6 @@ func goingCoveredBM25Params(base, seen, scope int) searchBM25Params {
 	p.scope = scope
 	return p
 }
-
-var (
-	goingCoveredKeywordSearch = searchQOpener(9, false) + searchBM25QueryBody(searchOneProject, searchSince, 0,
-		"not "+access.ScopeCoversSQL(goingSearchOwnerProject, searchParam(goingCoveredKeywordScopeParam)),
-		goingCoveredBM25Params(9, searchSeenParam, goingCoveredKeywordScopeParam))
-	goingCoveredMeaningSearch = searchQOpener(12, true) +
-		searchMeaningArms(searchMeaningSeenParam, meaningCoveredProjects, searchSince, searchMeaningUnindexedKinds) +
-		searchBM25MeaningPage(searchOneProject, searchSince, 0, searchMeaningUnindexedKinds,
-			"not "+access.ScopeCoversSQL(goingSearchOwnerProject, searchParam(goingCoveredMeaningScopeParam)),
-			goingCoveredBM25Params(12, searchMeaningSeenParam, goingCoveredMeaningScopeParam))
-	goingCoveredBM25Read = searchBM25CoveredReadSQL(searchOneProject, searchSince, 0)
-)
 
 // searchSeenParam and searchMeaningSeenParam are where each of search's own two queries binds
 // the acting credential: after every parameter the query already had, the opener's own four
@@ -1038,6 +1029,14 @@ type searchStatements struct {
 	bm25ReadSeveral      string
 	bm25ReadUntil        string
 	bm25ReadSeveralUntil string
+	// bm25ReadNames says the generated reads use the optional name-query argument.
+	bm25ReadNames bool
+	// Covered forms use the same kinds and missing-index cache, built only when a
+	// project-scoped command-bar search first asks for them.
+	coveredOnce     sync.Once
+	keywordCovered  string
+	meaningCovered  string
+	bm25CoveredRead string
 }
 
 var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
@@ -1052,35 +1051,98 @@ var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
 // statements of its own (search_as_of.go).
 func (k searchKinds) statements() *searchStatements {
 	pair := &searchStatementsByKinds[k]
-	pair.once.Do(func() {
-		exclude := k.exclusion()
-		k = k.candidateKinds()
-		keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
-			return searchQOpenerIn(9, window, false) +
-				searchBM25QueryBody(projects, window, k, exclude, searchBM25ParamsFor(9, seen, window))
-		}
-		pair.keyword = keyword(searchOneProject, searchSince, searchSeenParam)
-		pair.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
-		pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
-		pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
-		pair.bm25Read = searchBM25ReadSQL(searchOneProject, searchSince, k)
-		pair.bm25ReadSeveral = searchBM25ReadSQL(searchSeveralProjects, searchSince, k)
-		pair.bm25ReadUntil = searchBM25ReadSQL(searchOneProject, searchUntil, k)
-		pair.bm25ReadSeveralUntil = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k)
-		meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
-			meaningKinds := k | searchMeaningUnindexedKinds
-			return searchQOpenerIn(12, window, true) + searchMeaningArms(seen, scope, window, meaningKinds) +
-				searchBM25MeaningPage(projects, window, k, meaningKinds, exclude, searchBM25ParamsFor(12, seen, window))
-		}
-		pair.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject)
-		pair.meaningScoped = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProject)
-		pair.meaningJoined = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProjectJoined)
-		pair.meaningSeveral = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjects)
-		pair.meaningSeveralJoined = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjectsJoined)
-		pair.meaningJoinedUntil = meaning(searchOneProject, searchUntil, searchMeaningSeenParamUntil, meaningOneProjectJoined)
-		pair.meaningSeveralJoinedUntil = meaning(searchSeveralProjects, searchUntil, searchMeaningSeenParamUntil, meaningSeveralProjectsJoined)
-	})
+	pair.once.Do(func() { pair.build(k, 0) })
 	return pair
+}
+
+// searchStatementsAround holds the statements for each set of kinds and missing indexes,
+// built on first use and retained for the process lifetime.
+var searchStatementsAround sync.Map
+
+// searchStatementsAroundKey is the key of searchStatementsAround: the set of kinds left out and
+// the set of search indexes missing.
+type searchStatementsAroundKey struct {
+	kinds   searchKinds
+	missing store.SearchIndexSet
+}
+
+// statementsAround answers the texts this set runs while the search indexes missing are not
+// built: its statements (statements) where every one is, and otherwise the ones that read none of
+// the missing indexes (searchBM25ReadSQL, searchBM25Totals), built on the first ask and kept in
+// searchStatementsAround.
+func (k searchKinds) statementsAround(missing store.SearchIndexSet) *searchStatements {
+	if missing == 0 {
+		return k.statements()
+	}
+	key := searchStatementsAroundKey{kinds: k, missing: missing}
+	if built, ok := searchStatementsAround.Load(key); ok {
+		return built.(*searchStatements)
+	}
+	built := &searchStatements{}
+	built.build(k, missing)
+	kept, _ := searchStatementsAround.LoadOrStore(key, built)
+	return kept.(*searchStatements)
+}
+
+// statements answers the texts this search runs: its kinds' statements, read around the search
+// indexes it found missing (searchKinds.statementsAround), with the covered forms built once
+// when a command-bar search needs them.
+func (p searchParameters) statements() *searchStatements {
+	pair := p.kinds.statementsAround(p.missingIndexes)
+	if p.goingScope != "" {
+		pair.coveredOnce.Do(func() { pair.buildCovered(p.kinds, p.missingIndexes) })
+	}
+	return pair
+}
+
+// build writes every statement of the set k, read around the search indexes missing.
+func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet) {
+	exclude := k.exclusion()
+	k = k.candidateKinds()
+	keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
+		return searchQOpenerIn(9, window, false) +
+			searchBM25QueryBody(projects, window, k, exclude, searchBM25ParamsFor(9, seen, window), missing)
+	}
+	pair.keyword = keyword(searchOneProject, searchSince, searchSeenParam)
+	pair.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
+	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
+	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
+	pair.bm25Read, pair.bm25ReadNames = searchBM25ReadSQL(searchOneProject, searchSince, k, missing)
+	pair.bm25ReadSeveral, _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing)
+	pair.bm25ReadUntil, _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing)
+	pair.bm25ReadSeveralUntil, _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing)
+	meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
+		meaningKinds := k | searchMeaningUnindexedKinds
+		return searchQOpenerIn(12, window, true) + searchMeaningArms(seen, scope, window, meaningKinds) +
+			searchBM25MeaningPage(projects, window, k, meaningKinds, exclude, searchBM25ParamsFor(12, seen, window), missing)
+	}
+	pair.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject)
+	pair.meaningScoped = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProject)
+	pair.meaningJoined = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProjectJoined)
+	pair.meaningSeveral = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjects)
+	pair.meaningSeveralJoined = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjectsJoined)
+	pair.meaningJoinedUntil = meaning(searchOneProject, searchUntil, searchMeaningSeenParamUntil, meaningOneProjectJoined)
+	pair.meaningSeveralJoinedUntil = meaning(searchSeveralProjects, searchUntil, searchMeaningSeenParamUntil, meaningSeveralProjectsJoined)
+}
+
+// buildCovered writes the command-bar forms of this set's statements, keeping the author's
+// project scope inside every candidate limit and count while reading around missing indexes.
+func (pair *searchStatements) buildCovered(k searchKinds, missing store.SearchIndexSet) {
+	exclude := k.exclusion()
+	if exclude != "" {
+		exclude += " or "
+	}
+	k = k.candidateKinds()
+	pair.keywordCovered = searchQOpener(9, false) + searchBM25QueryBody(searchOneProject, searchSince, k,
+		exclude+"not "+access.ScopeCoversSQL(goingSearchOwnerProject, searchParam(goingCoveredKeywordScopeParam)),
+		goingCoveredBM25Params(9, searchSeenParam, goingCoveredKeywordScopeParam), missing)
+	meaningKinds := k | searchMeaningUnindexedKinds
+	pair.meaningCovered = searchQOpener(12, true) +
+		searchMeaningArms(searchMeaningSeenParam, meaningCoveredProjects, searchSince, meaningKinds) +
+		searchBM25MeaningPage(searchOneProject, searchSince, k, meaningKinds,
+			exclude+"not "+access.ScopeCoversSQL(goingSearchOwnerProject, searchParam(goingCoveredMeaningScopeParam)),
+			goingCoveredBM25Params(12, searchMeaningSeenParam, goingCoveredMeaningScopeParam), missing)
+	pair.bm25CoveredRead, _ = searchBM25CoveredReadSQL(searchOneProject, searchSince, k, missing)
 }
 
 // searchParam is the placeholder of a numbered parameter, as the query bodies name theirs.
@@ -1598,7 +1660,9 @@ func (scope meaningProjectScope) joined() bool {
 // owner below its limit, and the owner's again above it: a candidate CTE cuts to its own limit by
 // distance before anything downstream filters it, so a node the acting person may not see, or
 // one of a project they may not read, would otherwise take a place in that cut and hide a node
-// they may.
+// they may. The document arm leaves out a document its delete marked the same way, inside its
+// limit: its windows stay embedded, so its restore finds it again with nothing written to the
+// index.
 //
 // The document arm probes document_search by its key once for each candidate artifact (the
 // lateral join), because a plain join let the planner read all of document_search and probe
@@ -1636,6 +1700,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
     join projects p on p.key = a.project_key
     join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
    where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
+     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and ` + searchJoinedReadable("p.key") + `
      and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) +
 		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
@@ -1941,8 +2006,7 @@ func searchOwnWindowLegs(kinds searchKinds, seen int) string {
 // pages is cached (measured on the load corpus after a restart that emptied shared buffers). Cold
 // is the normal case where the table is far larger than its buffers - production's embeddings are
 // 99.6 GB against 17 GB of shared buffers - so the budgets hold a statement to about 300 cold
-// vector reads, a few hundred milliseconds, beside its hidden rows; a search that matches nothing
-// and runs again for its rarest words (runSearch) spends the budget again. On production's shape
+// vector reads, a few hundred milliseconds, beside its hidden rows. On production's shape
 // (documents 29.7 windows on average, comments 1.9) that gives the term to about the first eight
 // keyword documents and the first 26 comments.
 // TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore holds the comment budget,
@@ -2682,10 +2746,14 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 // keystroke is the cost it exists to avoid.
 //
 // The query as typed is what it runs, however many words that query holds: one statement. A search
-// of the present ranks its keyword half by BM25, so any word of the query may match, and a query
-// that matches nothing holds no word any item holds. A search at a cut runs its own statements
-// (search_as_of.go), which AND the query's words and rank each kind by ts_rank_cd, and a query that
-// matched nothing at the cut answers no results. The page answered is then stamped with the
+// of the present ranks its keyword half by BM25, so any word of a query of plain words may match.
+// A query whose words some item holds can still match nothing: its conditions (a phrase, an
+// excluded word, an OR), the search's narrowing (project, status, author, kind, the updated
+// time) and the reader's visibility each leave out items, and they may leave out every item that
+// holds a word. A search at a cut runs its own statements (search_as_of.go), whose keyword legs
+// match what the query's websearch_to_tsquery matches, whose meaning legs test none of the query's
+// words, and which rank every kind on one fused score (searchFusedSQL). The page answered is then
+// stamped with the
 // edit times and the delete marks of its comments and messages (stampSearchPostMarks), one read by
 // id of the page's own posts.
 //
@@ -2719,8 +2787,14 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	trace.take(origin, parameters)
 	defer func() { trace.settle(ctx, response, err) }()
 	if parameters.versions == nil {
-		if err := s.prepareSearchOfThePresent(ctx); err != nil {
+		indexStep := trace.start(searchStepIndexes)
+		missing, err := s.prepareSearchOfThePresent(ctx)
+		if err != nil {
 			return displaymodel.SearchResponse{}, err
+		}
+		parameters.missingIndexes = missing
+		if missing != 0 {
+			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
 		if parameters.engine == nil {
 			engine, err := readSearchEngine(ctx, s.deps.Store.Pool, parameters.text)
@@ -2829,6 +2903,12 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	}
 	if busy && response.Total == 0 {
 		return displaymodel.SearchResponse{}, searchBusyError()
+	}
+	// An answer read around a search index still building says so, unless its meaning half
+	// already marked it: released clients read those two marks, and the web client holds a search
+	// whose meaning statement timed out, so neither gives way (contracts.SearchDegradedIndexesBuilding).
+	if parameters.missingIndexes != 0 && response.Degraded == "" {
+		response.Degraded = contracts.SearchDegradedIndexesBuilding
 	}
 	step = trace.start(searchStepPostMarks)
 	err = s.stampSearchPostMarks(ctx, response.Results)
@@ -3131,11 +3211,11 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 }
 
 // runKeywordSearch runs the keyword statement for the requested kinds (searchKinds.statements).
-// At a cut it uses searchAsOfQuery. For a search with goingScope it uses the covered statement
-// (goingCoveredKeywordSearch), which takes its candidates from the covered bm25 read
-// (goingCoveredBM25Read) and binds the scope after the read's answer; such a search names one
-// project or none and no end to the window. The caller has already checked the query text or
-// resolved its issue key. The text is trimmed and nonempty.
+// At a cut it uses searchAsOfQuery. For a search with goingScope it uses the cached keywordCovered
+// statement, which takes its candidates from bm25CoveredRead and binds the scope after the read's
+// answer; such a search names one project or none and no end to the window. Both statements read
+// around parameters.missingIndexes. The caller has already checked the query text or resolved its
+// issue key. The text is trimmed and nonempty.
 //
 // The read transaction enforces bound and checks that its client is still connected.
 // The caller receives the PostgreSQL error, with bound on it where Postgres ended the statement
@@ -3151,7 +3231,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	statements := parameters.kinds.statements()
+	statements := parameters.statements()
 	several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil
 	statement := statements.keyword
 	arguments := searchQueryArguments(parameters)
@@ -3159,7 +3239,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	case parameters.versions != nil:
 		statement = searchAsOfQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds)
 	case parameters.goingScope != "":
-		statement = goingCoveredKeywordSearch
+		statement = statements.keywordCovered
 	case several && until:
 		statement = statements.keywordSeveralUntil
 	case several:
@@ -3199,8 +3279,8 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // Each of them is held to the kinds this search ranks, so the choice of scope and the kind
 // parameter compose. A search at a cut runs meaningStatementAtACut's statement, of one shape for
 // each answer of searchParameters.ranksFirstAtACut and held to those same kinds. A search with
-// goingScope runs none of these: it runs the covered statement (goingCoveredMeaningSearch), with
-// the scope bound after the bm25 read's answer (goingCoveredMeaningScopeParam), and reads no fill.
+// goingScope runs none of these: it runs the cached meaningCovered statement, with the scope bound
+// after the bm25 read's answer (goingCoveredMeaningScopeParam), and reads no fill.
 //
 // The meaning statement runs with searchMeaningScan's settings (beginMeaningScan), under the
 // bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
@@ -3226,7 +3306,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		filled := parameters.project != "" && embeddingProjectKeysFilled(ctx, tx)
 		statement, shape = meaningStatementAtACut(parameters, filled)
 	case parameters.goingScope != "":
-		statement = goingCoveredMeaningSearch
+		statement, shape = parameters.statements().meaningCovered, searchShapeMeaningJoined
 	default:
 		// Each flag is read only where it can change the statement: a filtered search runs the
 		// joined one whatever the fill has reached, and a search naming no project runs the
@@ -3234,7 +3314,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// this search's own kinds, so a request naming a kind runs the scope it would have run
 		// anyway with that kind's rows left out, rather than one choice overriding the other.
 		filtered := parameters.filtered()
-		statements := parameters.kinds.statements()
+		statements := parameters.statements()
 		several := parameters.projectScope() == searchSeveralProjects
 		filled := !filtered && (parameters.project != "" || several) && embeddingProjectKeysFilled(ctx, tx)
 		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
