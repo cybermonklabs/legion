@@ -22,7 +22,7 @@
  *   ends in a quote, which takes one of them. The quote's handler writes them inside the quote,
  *   so they carry its prefix.
  */
-import { defaultHandlers, type Handle, type Join, type State } from "mdast-util-to-markdown";
+import type { Handle, Join, State } from "mdast-util-to-markdown";
 import { continuesTable } from "./table-continuation.js";
 
 export interface Block {
@@ -205,21 +205,19 @@ function itemBlocksNeedBlankLine(left: Block, right: Block): boolean {
   return !opensAfterBlock(left, right) && endsInParagraph(left);
 }
 
-/** Stack of tight-item state per active serializer state: true while writing inside a tight list
- *  item with no quote between, false inside a spread item or a quote. */
-const tightItemsBelowQuotes = new WeakMap<State, boolean[]>();
+/** The typed blocks and footnote definitions being written in a list item that is not spread,
+ *  with no quote between: their lines are the item's, so a blank line between two of their blocks
+ *  spreads it. */
+const inTightItem = new WeakSet<object>();
 
-function tightStack(state: State): boolean[] {
-  let stack = tightItemsBelowQuotes.get(state);
-  if (stack === undefined) {
-    stack = [];
-    tightItemsBelowQuotes.set(state, stack);
+/** Records whether `node`, a typed block or footnote definition about to be written in `parent`,
+ *  stands in a list item that is not spread with no quote between. The handlers that write those
+ *  nodes call it, so the GFM task handler stays the one that writes a list item. */
+export function noteTightItemContainer(node: object, parent: Block | undefined): void {
+  if (parent === undefined) return;
+  if ((parent.type === "listItem" && parent.spread !== true) || inTightItem.has(parent)) {
+    inTightItem.add(node);
   }
-  return stack;
-}
-
-function inTightItemBelowQuotes(state: State): boolean {
-  return tightItemsBelowQuotes.get(state)?.at(-1) === true;
 }
 
 /** The blank lines after `item`, in a list in a quote outside any definition, where it ends in a
@@ -318,9 +316,7 @@ export const quotedListSpacingJoin: Join = (left, right, parent, state) => {
   const leftBlock = left as Block;
   const rightBlock = right as Block;
   const inTightFlow =
-    (parent.type === "listItem" && (parent as Block).spread !== true) ||
-    ((parent.type === "containerDirective" || parent.type === "footnoteDefinition") &&
-      inTightItemBelowQuotes(state));
+    (parent.type === "listItem" && (parent as Block).spread !== true) || inTightItem.has(parent);
   if (scope.quotes > 0 || scope.definition) {
     // In a quote, the blank lines after an item's footnote definition are the definition's: one
     // keeps a later paragraph out of it, and two spread the item.
@@ -371,8 +367,6 @@ function opensWithListAfterParagraph(block: Block): boolean {
  *  interrupt a paragraph: the reader still holds the item's paragraph open on the quote's first
  *  line, and reads such a list there as more text. */
 const blockquote: Handle = (node, parent, state, info) => {
-  const stack = tightStack(state);
-  stack.push(false);
   const exit = state.enter("blockquote");
   try {
     const tracker = state.createTracker(info);
@@ -398,24 +392,10 @@ const blockquote: Handle = (node, parent, state, info) => {
     return state.indentLines(flow, (line, _index, blank) => `>${blank ? "" : " "}${line}`);
   } finally {
     exit();
-    stack.pop();
   }
 };
 
-/** Tracks whether the active container sits inside a tight list item with no quote between, so
- *  typed blocks and footnote definitions inside a tight item write their children without blank
- *  lines that would spread the item. */
-const listItem: Handle = (node, parent, state, info) => {
-  const stack = tightStack(state);
-  stack.push((node as Block).spread !== true);
-  try {
-    return defaultHandlers.listItem(node, parent, state, info);
-  } finally {
-    stack.pop();
-  }
-};
-
-export const quotedListSpacingHandlers = { blockquote, listItem };
+export const quotedListSpacingHandlers = { blockquote };
 
 /** Whether `node`, a block `parent` holds, is the only block a spread list item writes, so the
  *  line that spreads the item must stand inside it. */

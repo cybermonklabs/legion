@@ -16,7 +16,12 @@
  * in.
  */
 import type { Handle } from "mdast-util-to-markdown";
-import { type Block, itemWritesOnly, spreadByItsOwnLines } from "./quoted-list-spacing.js";
+import {
+  type Block,
+  itemWritesOnly,
+  noteTightItemContainer,
+  spreadByItsOwnLines,
+} from "./quoted-list-spacing.js";
 
 /** A decoded label's one spelling, shared by its call and definition. A `|` is a reference too,
  *  so a call in a table cell does not end the cell. */
@@ -31,6 +36,7 @@ footnoteReference.peek = () => "[";
 const footnoteDefinition: Handle = (node, parent, state, info) => {
   const tracker = state.createTracker(info);
   const exit = state.enter("footnoteDefinition");
+  noteTightItemContainer(node, parent as Block | undefined);
   let value = tracker.move(`[^${labelValue(state.associationId(node))}]:`);
   if (node.children !== undefined && node.children.length > 0) {
     const later =

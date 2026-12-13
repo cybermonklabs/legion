@@ -519,3 +519,27 @@ test("a replaced paragraph keeps the text after its inserted sublist", () => {
   expect(read(canonical)).toEqual(settled);
   expect(write(read(canonical))).toBe(canonical);
 });
+
+test("tight and spread task items keep their checkboxes around a callout", () => {
+  for (const [name, markdown, spread] of [
+    [
+      "tight task item holding a callout",
+      `- [x] a\n  ${itemCallout}\n  > q\n  \`\`\`\n  x\n  \`\`\`\n  r\n  :::\n- [ ] b\n`,
+      false,
+    ],
+    [
+      "spread task item holding a callout",
+      `- [x] a\n\n  ${itemCallout}\n  > q\n\n  r\n  :::\n\n- [ ] b\n`,
+      true,
+    ],
+  ] as const) {
+    const tree = roundTrip(markdown);
+    const first = tree.content?.[0]?.content?.[0];
+    const second = tree.content?.[0]?.content?.[1];
+    expect(first?.attrs?.checked, name).toBe(true);
+    expect(first?.attrs?.spread, name).toBe(spread);
+    expect(second?.attrs?.checked, name).toBe(false);
+    expect(write(tree), name).toContain("[x] a");
+    expect(write(tree), name).toContain("[ ] b");
+  }
+});

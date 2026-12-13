@@ -21,6 +21,7 @@ import {
   holdsOnlyAnEmptyParagraph,
   inItemBelowQuotes,
   itemWritesOnly,
+  noteTightItemContainer,
   quotedListSpacingHandlers,
   quotedListSpacingJoin,
 } from "./quoted-list-spacing.js";
@@ -89,7 +90,9 @@ const containerDirective: Handle = (node, parent, state, info) => {
   }
   // The extension still writes all fences, nesting and content. It sees no attributes, so no
   // encoded value is escaped a second time; only the original values above are encoded.
-  const value = directive({ ...node, attributes: {} }, parent, state, info);
+  const unattributed = { ...node, attributes: {} };
+  noteTightItemContainer(unattributed, parent as Block | undefined);
+  const value = directive(unattributed, parent, state, info);
   const end = value.indexOf("\n");
   const opening = end < 0 ? value : value.slice(0, end);
   const written = /^:+/.exec(opening)?.[0] ?? ":::";
