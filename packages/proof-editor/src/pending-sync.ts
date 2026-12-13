@@ -876,9 +876,9 @@ export function startPendingSync({
   // deletion in the recovery row. Yjs may collect what the repair deleted, and the repair goes to
   // the server, as a repair made with no edit unanswered does at once. Kept back while a person
   // goes on typing, it would leave the server a block every editor deletes because its schema
-  // cannot build it, such as the table two concurrent deletions of its body rows leave with a
-  // header row alone: a document outside the schema, which the server's read refuses and each
-  // later admission is closed for. The repairs released together go in one update, so the server
+  // cannot build it, such as a requirement that two concurrent deletions of its two paragraphs
+  // leave empty: a document outside the schema, which the server's read refuses and each later
+  // admission is closed for. The repairs released together go in one update, so the server
   // answers them once. After a refusal none goes: the recovery row left the kept repairs'
   // deletions out, so the block the refused edit broke stays on the server as it was. A rebuild's
   // close drops, unsent, the repairs made while the row it refused was unanswered (`rebuilt`).
