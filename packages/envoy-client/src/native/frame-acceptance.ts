@@ -159,6 +159,9 @@ export type FrameDecision =
    *  context had passed its activation point before the frame: false for the activation point's
    *  own item, the merged view's last, and for every item before it. */
   | { readonly type: "deliver"; readonly frame: AcceptedFrame; readonly activated: boolean }
+  /** A repeat of a copy a later read brought again with its gap: the gap reaches the host again
+   *  before the read goes on, and the copy does not. */
+  | { readonly type: "gap_again"; readonly frame: AcceptedFrame }
   /** A role mailbox's frame of the held identity, for the role adapter, with the header and
    *  payload bytes it holds while it waits there. */
   | { readonly type: "role"; readonly frame: AcceptedFrame; readonly bytes: number }
@@ -659,6 +662,8 @@ export class FrameAcceptance {
       return true;
     }
     if (position !== undefined && frame.sequence <= position) {
+      if (frame.gap_before !== undefined)
+        out.push({ type: "gap_again", frame: this.accepted(buffered) });
       out.push(this.drop("repeat", undefined, frame.subject));
       return true;
     }

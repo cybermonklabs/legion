@@ -111,6 +111,9 @@ const N10 = scoped(FRAME_GAP, ALPHA, BRAVO);
 const LOST_GAP = "sess-merged-lost-gap";
 const X11 = scoped(LOST_GAP, BRAVO);
 const N11 = scoped(LOST_GAP, ALPHA, BRAVO);
+const LATER_LOSS = "sess-merged-later-loss";
+const X12 = scoped(LATER_LOSS, BRAVO);
+const N12 = scoped(LATER_LOSS, ALPHA, BRAVO);
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -152,6 +155,8 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
       N10,
       X11,
       N11,
+      X12,
+      N12,
     ].map((each) => each.user),
   });
   const periods = nativePeriods();
@@ -786,6 +791,50 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
     } finally {
       catchup.release("catchup");
     }
+  });
+
+  test("a frame lost after the gap-carrying frame makes the next read report the retention gap again before that read's first such copy, though that copy is a repeat", async () => {
+    const first = await storeCopy(
+      cluster,
+      harness,
+      X12.user,
+      direct(LATER_LOSS, BRAVO, "carries-the-gap", 1n)
+    );
+    const second = await storeCopy(
+      cluster,
+      harness,
+      X12.user,
+      direct(LATER_LOSS, BRAVO, "lost-from-the-first-read", 2n)
+    );
+    catchup.watermark(LATER_LOSS, N12.user.ctx, { accounted_seq: 0 });
+    catchup.dropFrame(1);
+    const n = run();
+    // The host answers wait until the second read has come, so no position moves between the two
+    // reads: the second starts where the first did and brings the gap-carrying copy again.
+    n.host.authorityUnavailable(true);
+    const session = await begin(N12, n);
+    await until("the gap-carrying copy read again", () => session.counters().frames.repeat > 0);
+    const reads = catchup.requestsOf("catchup", N12.user);
+    expect(reads.map((read) => read.request)).toMatchObject([{ read_seq: 0 }, { read_seq: 0 }]);
+    const from = n.host.events().length;
+    n.host.authorityUnavailable(false);
+    n.clock.advance(periods.hostRetryMs);
+    await until("the second copy handled", () =>
+      called(n.host, LATER_LOSS, from).includes(second.digest)
+    );
+    const key = `session ${sessionMailboxSubject(LATER_LOSS, X12.user.ctx)} ${await cluster.mailboxStreamId()} retention ${first.seq}`;
+    expect(
+      n.host
+        .events()
+        .slice(from)
+        .filter((event) => event.step === "answered")
+        .map((event) => [event.item, event.key, event.outcome])
+    ).toEqual([
+      ["gap", key, "applied"],
+      ["copy", first.digest, "applied"],
+      ["gap", key, "already-applied"],
+      ["copy", second.digest, "applied"],
+    ]);
   });
 
   // The write that handles nothing (outcome accounted):

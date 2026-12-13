@@ -1098,30 +1098,17 @@ class Session implements NativeSession {
             this.keeper?.apply({ type: "duplicate" });
           }
           break;
-        case "deliver": {
-          const { frame } = decision.frame;
-          const gap = frame.gap_before;
-          if (gap?.first_seq !== undefined) {
-            this.queue.push({
-              kind: "gap",
-              report: {
-                session: this.session,
-                mailbox: "session",
-                subject: frame.subject,
-                mailboxStreamId: frame.mailbox_stream_id,
-                kind: "retention",
-                firstSeq: gap.first_seq,
-                reload: "session_mail",
-              },
-            });
-          }
+        case "deliver":
+          this.queueGapBefore(decision.frame);
           this.queue.push({
             kind: "frame",
             accepted: decision.frame,
             activated: decision.activated,
           });
           break;
-        }
+        case "gap_again":
+          this.queueGapBefore(decision.frame);
+          break;
         case "role":
           this.actRoles(this.roles.receive(decision.frame, decision.bytes));
           break;
@@ -1148,6 +1135,25 @@ class Session implements NativeSession {
     }
     this.checkAttempt();
     this.drain();
+  }
+
+  /** Queues the retention gap `accepted`'s frame carries before its copy, if it carries one. */
+  private queueGapBefore(accepted: AcceptedFrame): void {
+    const { frame } = accepted;
+    const gap = frame.gap_before;
+    if (gap?.first_seq === undefined) return;
+    this.queue.push({
+      kind: "gap",
+      report: {
+        session: this.session,
+        mailbox: "session",
+        subject: frame.subject,
+        mailboxStreamId: frame.mailbox_stream_id,
+        kind: "retention",
+        firstSeq: gap.first_seq,
+        reload: "session_mail",
+      },
+    });
   }
 
   /** The mailbox stream was replaced: the position counts from 0 under the new identity, the
