@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -121,18 +122,23 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 
 // With a give-up past five minutes, the full template runner applies a migration under exactly
 // templateBounds' lock_timeout and statement_timeout, the latter past both the former and
-// pgmigrate.MigrationStatementTimeout. The store package's
+// pgmigrate.MigrationStatementTimeout; concurrent build and drop migrations share the lock bound.
+// The store package's
 // TestOnBoundsStatementTimeoutEndsAMigrationStatement checks cancellation separately, after
 // connection and transaction setup, so a short bound cannot cancel version-table setup.
 func TestATemplateBuildRunsStatementsUnderItsConfiguredBounds(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openEmpty(t)
+	database, bounds := traceIndexBounds(t, openEmpty(t))
 	giveUp := time.Now().Add(2 * pgmigrate.MigrationStatementTimeout)
 	lockTimeout, statementTimeout := templateBounds(giveUp, true)
-	set := fstest.MapFS{"migrations/0001_seen.up.sql": {Data: []byte(`create table seen as select
-		(select setting::bigint from pg_settings where name = 'lock_timeout') as lock_ms,
-		(select setting::bigint from pg_settings where name = 'statement_timeout') as statement_ms`)}}
+	set := fstest.MapFS{
+		"migrations/0001_seen.up.sql": {Data: []byte(`create table seen as select
+			(select setting::bigint from pg_settings where name = 'lock_timeout') as lock_ms,
+			(select setting::bigint from pg_settings where name = 'statement_timeout') as statement_ms;`)},
+		"migrations/0002_build.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists seen_lock_ms on seen (lock_ms);")},
+		"migrations/0003_drop.up.sql":  {Data: []byte("-- pgmigrate:non-transactional\ndrop index concurrently if exists seen_lock_ms;")},
+	}
 	if err := database.MigrateSetOn(ctx, set, templateClock(giveUp, true), lockTimeout, statementTimeout); err != nil {
 		t.Fatalf("apply 0001_seen under the build's bounds: %v", err)
 	}
@@ -146,6 +152,190 @@ func TestATemplateBuildRunsStatementsUnderItsConfiguredBounds(t *testing.T) {
 	if statementMillis <= pgmigrate.MigrationStatementTimeout.Milliseconds() || statementMillis <= lockMillis {
 		t.Errorf("0001_seen ran under statement_timeout %d ms; want more than MigrationStatementTimeout's %d ms and than its lock_timeout's %d ms", statementMillis, pgmigrate.MigrationStatementTimeout.Milliseconds(), lockMillis)
 	}
+	concurrentSteps := len(bounds.rows)
+	expectedBounds := bounds.err == nil
+	for _, row := range bounds.rows {
+		expectedBounds = expectedBounds && row.lock == lockTimeout.Milliseconds() && row.statement == 0 && row.transaction == 0
+	}
+	if concurrentSteps != 2 || !expectedBounds {
+		t.Errorf("the concurrent build and drop recorded %d steps, each under lock_timeout=%dms and statement_timeout=0: %t; want two such steps",
+			concurrentSteps, lockTimeout.Milliseconds(), expectedBounds)
+	}
+}
+
+// Read the session's settings immediately before each real CREATE INDEX statement, then build
+// again on the original store: the template's copy must not replace production's five-minute
+// lock bound or its build settings.
+func TestATemplateSearchIndexBuildUsesItsBoundsWithoutChangingProduction(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, bounds := traceIndexBounds(t, Open(t))
+	first := store.SearchIndexes()[0]
+	giveUp := time.Now().Add(2 * pgmigrate.IndexBuildLockTimeout)
+	lockTimeout, statementTimeout := templateBounds(giveUp, true)
+	for _, template := range []bool{true, false} {
+		if _, err := database.Pool.Exec(ctx, "drop index "+pgx.Identifier{first.Name}.Sanitize()); err != nil {
+			t.Fatalf("drop %s before its build: %v", first.Name, err)
+		}
+		var built []string
+		var err error
+		wantLock := int64(300000)
+		if template {
+			built, err = database.BuildSearchIndexesOn(ctx, templateClock(giveUp, true), lockTimeout, statementTimeout)
+			wantLock = lockTimeout.Milliseconds()
+		} else {
+			built, err = database.BuildSearchIndexes(ctx)
+		}
+		if err != nil || !slices.Equal(built, []string{first.Name}) {
+			t.Fatalf("build the index with template=%t: built %q, %v; want %s", template, built, err, first.Name)
+		}
+		if bounds.err != nil || len(bounds.rows) != 1 {
+			t.Fatalf("read the settings of the real index build: rows=%d, %v", len(bounds.rows), bounds.err)
+		}
+		row := bounds.rows[0]
+		lockMillis, statementMillis, transactionMillis := row.lock, row.statement, row.transaction
+		bounds.rows = nil
+		if lockMillis != wantLock || statementMillis != 0 || transactionMillis != 0 {
+			t.Errorf("template=%t: CREATE INDEX ran under lock_timeout=%dms, statement_timeout=%dms, transaction_timeout=%dms; want %dms, 0ms, 0ms",
+				template, lockMillis, statementMillis, transactionMillis, wantLock)
+		}
+		t.Logf("template=%t: CREATE INDEX read lock_timeout=%dms, statement_timeout=%dms, transaction_timeout=%dms", template, lockMillis, statementMillis, transactionMillis)
+	}
+}
+
+// PostgreSQL's lock timeout runs on the server's clock, not the Go clock. Keep this real wait
+// short; a longer give-up also requires observing the same wait past production's five minutes.
+func TestATemplateSearchIndexBuildFailsAtItsGiveUpWithItsLockHolder(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := Open(t)
+	first := store.SearchIndexes()[0]
+	if _, err := database.Pool.Exec(ctx, "drop index "+pgx.Identifier{first.Name}.Sanitize()); err != nil {
+		t.Fatalf("drop %s before its blocked build: %v", first.Name, err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the index build's lock holder: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
+	holder, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the index build's lock holder: %v", err)
+	}
+	if _, err := holder.Exec(ctx, "lock table search_items in row exclusive mode"); err != nil {
+		t.Fatalf("hold the writer the concurrent index build waits for: %v", err)
+	}
+	giveUp := time.Now().Add(7 * time.Second)
+	lockTimeout, statementTimeout := templateBounds(giveUp, true)
+	type answer struct {
+		built []string
+		err   error
+	}
+	result := make(chan answer, 1)
+	go func() {
+		built, err := database.BuildSearchIndexesOn(ctx, templateClock(giveUp, true), lockTimeout, statementTimeout)
+		result <- answer{built, err}
+	}()
+	var backend uint32
+	var began time.Time
+	var oldest time.Duration
+	got := testwait.Until(t, "the template index build's lock wait to reach its give-up", func() (answer, bool) {
+		select {
+		case got := <-result:
+			return got, true
+		default:
+		}
+		var pid uint32
+		var started time.Time
+		var elapsed time.Duration
+		err := database.Pool.QueryRow(ctx, `select l.pid, l.waitstart, clock_timestamp() - l.waitstart
+			from pg_locks l join pg_stat_activity a on a.pid = l.pid
+			where a.datname = current_database() and a.query = $1 and not l.granted
+			  and l.waitstart is not null and $2 = any(pg_blocking_pids(l.pid))`,
+			first.Statement, conn.PgConn().PID()).Scan(&pid, &started, &elapsed)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return answer{}, false
+		}
+		if err != nil {
+			t.Fatalf("read the concurrent index build's queued lock: %v", err)
+		}
+		if began.IsZero() {
+			backend, began = pid, started
+		}
+		if backend != pid || !began.Equal(started) {
+			t.Fatalf("the index build's wait changed from pid %d at %v to pid %d at %v", backend, began, pid, started)
+		}
+		oldest = max(oldest, elapsed)
+		return answer{}, false
+	})
+	if began.IsZero() {
+		t.Errorf("the build returned without an observed wait behind its lock holder: %v", got.err)
+	}
+	if returned := time.Now(); returned.Before(giveUp) {
+		t.Errorf("the index build returned %s before its give-up: %v", giveUp.Sub(returned), got.err)
+	}
+	var timeout *pgmigrate.LockTimeoutError
+	if len(got.built) != 0 || !errors.As(got.err, &timeout) {
+		t.Fatalf("the blocked build answered %q, %v; want no index built and a LockTimeoutError", got.built, got.err)
+	}
+	if timeout.Timeout != lockTimeout || !timeout.NonTransactional {
+		t.Errorf("the error reports Timeout=%s, NonTransactional=%t; want %s, true", timeout.Timeout, timeout.NonTransactional, lockTimeout)
+	}
+	if timeout.Wait == nil || !slices.ContainsFunc(timeout.Wait.Holders, func(s pgmigrate.Session) bool { return s.PID == conn.PgConn().PID() }) {
+		t.Errorf("the error does not name its lock holder pid %d: %v", conn.PgConn().PID(), got.err)
+	}
+	if lockTimeout > pgmigrate.IndexBuildLockTimeout && oldest <= pgmigrate.IndexBuildLockTimeout {
+		t.Errorf("the longest observed continuous wait was %s; want more than production's %s", oldest, pgmigrate.IndexBuildLockTimeout)
+	}
+	t.Logf("backend %d waited continuously from %v for at least %s behind pid %d; build failed at give-up under lock_timeout=%dms: %v",
+		backend, began, oldest, conn.PgConn().PID(), lockTimeout.Milliseconds(), got.err)
+}
+
+type indexBuildBounds struct {
+	lock, statement, transaction int64
+}
+
+// indexBoundsReader reads on the same idle connection after the build settings are pinned and
+// immediately before CREATE/DROP INDEX is sent. Unlike an event trigger, it needs no superuser.
+type indexBoundsReader struct {
+	rows []indexBuildBounds
+	err  error
+}
+
+func (r *indexBoundsReader) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.Contains(data.SQL, "create index concurrently") && !strings.Contains(data.SQL, "drop index concurrently") {
+		return ctx
+	}
+	var row indexBuildBounds
+	err := conn.QueryRow(ctx, `select
+		max(setting::bigint) filter (where name = 'lock_timeout'),
+		max(setting::bigint) filter (where name = 'statement_timeout'),
+		max(setting::bigint) filter (where name = 'transaction_timeout')
+		from pg_settings where name in ('lock_timeout', 'statement_timeout', 'transaction_timeout')`).
+		Scan(&row.lock, &row.statement, &row.transaction)
+	if err != nil {
+		r.err = errors.Join(r.err, err)
+	} else {
+		r.rows = append(r.rows, row)
+	}
+	return ctx
+}
+
+func (*indexBoundsReader) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func traceIndexBounds(t testing.TB, database *store.Store) (*store.Store, *indexBoundsReader) {
+	t.Helper()
+	reader := &indexBoundsReader{}
+	config := database.Pool.Config()
+	config.ConnConfig.Tracer = reader
+	pool, err := pgxpool.NewWithConfig(testwait.Context(t), config)
+	if err != nil {
+		t.Fatalf("open the pool that reads index build settings: %v", err)
+	}
+	traced := *database
+	traced.Pool = store.NewPool(pool)
+	testcleanup.Add(t, traced.Pool.Close)
+	return &traced, reader
 }
 
 // holdAsksForTemplateBuild answers a store on an empty database (Empty) migrated through version 1,

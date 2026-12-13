@@ -136,15 +136,18 @@ func Open(t testing.TB) *store.Store {
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
 // embedded set, runs each of templateSteps on it, in order (migrateTemplate), and then builds the
-// search indexes (store.Store.BuildSearchIndexes), as a boot does after its migrations on a table
+// search indexes (store.Store.BuildSearchIndexesOn), as a boot does after its migrations on a table
 // this small: a build of Open's template. So every clone of it, and every Filled and Built copy,
 // holds them, and a search of the present reads them as on a booted server; templateForm names
 // their statements. The templates of a database history (migrateWith's callers) hold none, as a
 // boot of that history left them, and the later Migrate a test runs over one builds none either.
-// The runner runs on a clock whose bounds end at the test binary's give-up (testwait.MainGiveUpAt,
-// templateClock; its lock_timeout and its retry budget end there too, and its statement_timeout
-// testwait.CleanupShare after it: templateBounds, store.Store.MigrateOn). It closes its pool
-// before it returns, so the build is left with no connection.
+// The migrations and search index builds run on one clock whose bounds end at the test binary's
+// give-up (testwait.MainGiveUpAt, templateClock). Their lock_timeout and the migration retry budget
+// end there too; transactional statements' statement_timeout ends testwait.CleanupShare after it
+// (templateBounds, store.Store.MigrateOn). Concurrent builds keep statement_timeout and
+// transaction_timeout at 0 through the runner's existing build path. Each store copy keeps the
+// MainGiveUpAt Deadline throughStore set for session-settings restore and holder diagnosis.
+// The pool closes before this returns, so the build is left with no connection.
 //
 // With production's discipline, each lock wait ends after 5 s and the run tries again within its
 // three-minute retry budget (pgmigrate.LockTimeoutRetryBudget), whose cut also ends a wait that
@@ -163,10 +166,11 @@ func migrateWithThisTree(databaseURL string) error {
 	end, bounded := testwait.MainGiveUpAt()
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
 		lockTimeout, statementTimeout := templateBounds(end, bounded)
-		if err := migrateTemplate(ctx, database, templateClock(end, bounded), lockTimeout, statementTimeout); err != nil {
+		c := templateClock(end, bounded)
+		if err := migrateTemplate(ctx, database, c, lockTimeout, statementTimeout); err != nil {
 			return err
 		}
-		if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		if _, err := database.BuildSearchIndexesOn(ctx, c, lockTimeout, statementTimeout); err != nil {
 			return fmt.Errorf("build the search indexes on the template: %w", err)
 		}
 		return nil
