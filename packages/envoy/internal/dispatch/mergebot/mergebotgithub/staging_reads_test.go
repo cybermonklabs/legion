@@ -472,7 +472,6 @@ func recordedExecutedSpawnCount(data []byte) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer reader.Close()
 	var payload struct {
 		Version  int  `json:"version"`
 		Complete bool `json:"complete"`
@@ -483,8 +482,13 @@ func recordedExecutedSpawnCount(data []byte) (int, error) {
 			} `json:"spawns"`
 		} `json:"targets"`
 	}
-	if err := json.NewDecoder(reader).Decode(&payload); err != nil {
-		return 0, err
+	decodeErr := json.NewDecoder(reader).Decode(&payload)
+	closeErr := reader.Close()
+	if decodeErr != nil {
+		return 0, decodeErr
+	}
+	if closeErr != nil {
+		return 0, closeErr
 	}
 	if payload.Version != 1 || !payload.Complete {
 		return 0, fmt.Errorf("recorded executed evidence is incomplete")
