@@ -827,8 +827,15 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 	r.await("the daemon to start the "+string(role), 2*time.Minute, func() bool {
 		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == token })
 	})
+	expectedContract := api.DaemonAPIVersion()
 	if r.twoTree != nil {
-		r.twoTree.observeRegistration(token)
+		expectedContract = r.twoTree.helper.Contract
+	}
+	if retained, ok := r.retainedTurns[token]; ok {
+		expectedContract = retained
+	}
+	if r.twoTree != nil {
+		r.twoTree.observeRegistration(token, expectedContract)
 	}
 	task := call.awaitReached(r.t, paneReady)
 	held := r.claim(token)
@@ -836,13 +843,6 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 		session, isTranscript := claudelaunch.Transcript(held.SessionFile)
 		if !claudelaunch.IsSessionID(held.Session) || !isTranscript || session != held.Session {
 			r.t.Fatalf("%s registered session %q with file %q; want a real Claude Code session and its own transcript", token, held.Session, held.SessionFile)
-		}
-		expectedContract := api.DaemonAPIVersion()
-		if r.twoTree != nil {
-			expectedContract = r.twoTree.helper.Contract
-		}
-		if retained, ok := r.retainedTurns[token]; ok {
-			expectedContract = retained
 		}
 		if held.PluginContract != expectedContract {
 			r.t.Fatalf("%s registered plugin contract %d, want declared client %d", token, held.PluginContract, expectedContract)

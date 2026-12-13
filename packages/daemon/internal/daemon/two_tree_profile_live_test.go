@@ -418,7 +418,10 @@ func (h *twoTreeHarness) predictFreshRegistrations(server, client twoTreeBuild, 
 	}
 }
 
-func (h *twoTreeHarness) observeRegistration(token claim.Token) {
+// observeRegistration waits for token's claim to register at contract: the current launch helpers'
+// for a fresh pane, or the contract a pane still in the turn it began under an earlier daemon
+// loaded, whose claim is then the one already seen.
+func (h *twoTreeHarness) observeRegistration(token claim.Token, contract int) {
 	h.t.Helper()
 	var refusal map[string]any
 	predicted := "accept"
@@ -444,7 +447,7 @@ func (h *twoTreeHarness) observeRegistration(token claim.Token) {
 				h.t.Fatalf("fresh-registration-pairing: observed refusal %v and relaunch generation %d process %+v; server %s contract %d / client %s contract %d did not accept the required fresh pane",
 					refusal, c.Generation, c.Locator, h.currentServer.Commit, h.currentServer.Contract, h.helper.Commit, h.helper.Contract)
 			}
-			if c.PluginContract == h.helper.Contract && c.Session != "" &&
+			if c.PluginContract == contract && c.Session != "" &&
 				(c.State == string(supervise.StateWorking) || c.State == string(supervise.StateReady) || c.State == string(supervise.StateIdle)) {
 				if refusal != nil {
 					h.captureServerObservations()

@@ -29,7 +29,7 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == architect && c.Session != "" })
 	})
 	if r.twoTree != nil {
-		r.twoTree.observeRegistration(architect)
+		r.twoTree.observeRegistration(architect, r.twoTree.helper.Contract)
 	}
 	r.assertPaneBackend(claim.RoleArchitect)
 	result, _ := r.repeatCompletion(claim.RoleArchitect, "accept the reviewed issue", map[string]any{"op": "sign_off", "issue": r.key})
