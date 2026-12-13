@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -98,6 +99,43 @@ func (r *routeRig) serve(request *http.Request) *httptest.ResponseRecorder {
 	answer := httptest.NewRecorder()
 	r.handler.ServeHTTP(answer, request)
 	return answer
+}
+
+// answerWatch is a recorder that calls began once, at the handler's first status, byte or flush:
+// the moment a real server can start sending the answer.
+type answerWatch struct {
+	*httptest.ResponseRecorder
+	began func()
+	once  sync.Once
+}
+
+func (w *answerWatch) WriteHeader(code int) {
+	w.once.Do(w.began)
+	w.ResponseRecorder.WriteHeader(code)
+}
+
+func (w *answerWatch) Write(b []byte) (int, error) {
+	w.once.Do(w.began)
+	return w.ResponseRecorder.Write(b)
+}
+
+func (w *answerWatch) WriteString(s string) (int, error) {
+	w.once.Do(w.began)
+	return w.ResponseRecorder.WriteString(s)
+}
+
+func (w *answerWatch) Flush() {
+	w.once.Do(w.began)
+	w.ResponseRecorder.Flush()
+}
+
+// serveAfter answers request in-process and reports whether done held when the answer began. A
+// handler that starts its answer early and finishes the work before it returns reports false.
+func (r *routeRig) serveAfter(request *http.Request, done *atomic.Bool) (answer *httptest.ResponseRecorder, doneFirst bool) {
+	watch := &answerWatch{ResponseRecorder: httptest.NewRecorder()}
+	watch.began = func() { doneFirst = done.Load() }
+	r.handler.ServeHTTP(watch, request)
+	return watch.ResponseRecorder, doneFirst
 }
 
 // badlySigned is, for each route, a request of body to path whose signature is not the one the
