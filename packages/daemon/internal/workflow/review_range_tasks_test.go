@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -187,7 +188,7 @@ func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, n
 	}
 	news := record.SuperviseRequest{Op: "start", Role: claim.RoleReviewer, Task: "The approved spec moved.", PlanTask: task,
 		Phase: phase.Reviewing, News: true}
-	told, err := RoundTask(context.Background(), nil, r.records, roundKey, &news)
+	told, err := RoundTask(context.Background(), r.records.tx, r.records, roundKey, &news)
 	if err != nil {
 		r.t.Fatalf("RoundTask: %v", err)
 	}
@@ -215,8 +216,27 @@ func (r *rangeRig) decides(task, state, head string) {
 	if why := reviewedCommitStays(review, run); why != "" {
 		r.t.Fatalf("the review of %s at %s moves no commit: %s", task, head, why)
 	}
+	run, _, err = r.records.Store.EndRun(r.t.Context(), r.records.tx, run.Ref, head)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	run = legacyReviewEndRecord(run, head, review.LegionSession())
+	if state == "approved" {
+		run.Kept.Result = new(string(ResultPassed))
+	}
+	body, err := json.Marshal(run.Kept)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.records.tx.Exec(r.t.Context(), `update step_starts set record = $7
+		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
+		run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body); err != nil {
+		r.t.Fatal(err)
+	}
 	reviewer.Decision = &record.ReviewDecision{State: state, Body: review.Body, Head: r.engine.reviewHead(review)}
-	reviewer.ReviewedHead = reviewer.Decision.Head
+	if err := recordReview(r.t.Context(), r.records.tx, r.records, s.issue, &reviewer, run, reviewer.Decision.Head); err != nil {
+		r.t.Fatal(err)
+	}
 	if err := r.records.PutPhase(context.Background(), nil, reviewer); err != nil {
 		r.t.Fatal(err)
 	}

@@ -234,6 +234,8 @@ type roleProfileRun struct {
 	dsn        string
 	st         *store.Store
 	natsURL    string
+	// fixturebuckets accepts only loopback; pods need natsURL's bridge address.
+	natsLocal  string
 	listener   string
 	envoyToken string
 	standin    *roleProfileStandin
@@ -362,6 +364,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 		if r.natsURL = os.Getenv(liveNATSURLEnv); r.natsURL == "" {
 			t.Fatalf("%s is unset; scripts/e2e/lib/live-daemon-proof.sh starts the run's nats-server and names it", liveNATSURLEnv)
 		}
+		r.natsLocal = r.natsURL
 	} else {
 		r.natsURL = r.startNATS()
 	}
@@ -428,6 +431,7 @@ func (r *roleProfileRun) startNATS() string {
 		time.Sleep(100 * time.Millisecond)
 	}
 	port := portIn(t, natsClientPort, output.String(), logPath)
+	r.natsLocal = "nats://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	address := net.JoinHostPort(r.host, strconv.Itoa(port))
 	if !roleProfileDialable(address, time.Minute) {
 		t.Fatalf("the nats-server took no connection at %s within a minute; its log is %s", address, filepath.Join(r.evidence, "nats.log"))
@@ -455,6 +459,7 @@ func roleProfileDialable(address string, within time.Duration) bool {
 func (r *roleProfileRun) startListener() {
 	t := r.t
 	bin := roleProfileEnv(t, roleProfileListenerEnv)
+	testbuild.ProvisionFixtureBuckets(t, r.natsLocal)
 	held, port := heldPort(t, r.bind)
 	socket, err := held.File()
 	_ = held.Close()

@@ -292,7 +292,13 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 		t.Fatalf("read the listener connection's ID: %v", err)
 	}
 	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(3),
-		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionTimers(fake))
+		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionTimers(fake),
+		// The startup sweep's chunk-collection read is not part of the watcher's drain.
+		// Hold it until shutdown so it cannot race the grant revocation.
+		session.WithKnownSessionTouches(session.KnownSessionTouches{Ready: func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}}))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}

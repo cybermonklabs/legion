@@ -27,6 +27,10 @@ git's `http-backend` over TLS under a CA of the run's, which the daemon's `git_b
 GitHub's REST stand-in, which answers the repository and its branches from that server;
 the Dispatch stand-in of the live proofs, with Dispatch's `ask.opened` of a person's question on the task published on the stream the daemon consumes;
 and a model stand-in, which scripts the implementer's acts with its own `bash` tool: a `jj commit` it does not push, a `jj git push` of the issue's branch, and a read of which commits its workspace holds.
+
+Before starting the listener, the driver provisions its NATS server through the server's loopback address with this checkout's `fixturebuckets` (`packages/envoy/internal/testnats/cmd/fixturebuckets`).
+The script builds that static binary beside the listener and passes their directory through `LEGION_E2E_PREBUILT_ENVOY`, so provisioning needs no Go compiler or source tree in the driver container.
+
 The stand-in reads no word of a prompt or a daemon message: which act a turn takes is the driver's queue, and an act that waits for the daemon's refusal waits on the store's record of it (`idle_release_declines`).
 Where an act must follow the driver's read, the stand-in holds that answer open, writing a ping every fifteen seconds, until the driver lets it go.
 It holds the turn that pushes work 2 open after the push, so the second round's bound replaces the pod while that turn runs.
