@@ -31,14 +31,14 @@ func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
 			op: func(*testing.T, *pmdoc.Node) model.EditOp {
 				return model.EditOp{Op: "insert", Markdown: "- z", After: "x"}
 			},
-			want: "* a\n  * x\n  * z\n  * y\n* b\n\n" + askFixture,
+			want: "- a\n  - x\n  - z\n  - y\n- b\n\n" + askFixture,
 		},
 		{
 			name: "an insert on a nested item's block",
 			op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
 				return model.EditOp{Op: "insert", Markdown: "- z2", After: "block:" + blockIDOfText(t, tree, "x")}
 			},
-			want: "* a\n  * x\n  * z2\n  * y\n* b\n\n" + askFixture,
+			want: "- a\n  - x\n  - z2\n  - y\n- b\n\n" + askFixture,
 		},
 		{
 			name: "a move onto a nested item's block",
@@ -49,7 +49,7 @@ func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
 					After: "block:" + blockIDOfText(t, tree, "x"),
 				}
 			},
-			want: "* a\n  * x\n  * b\n  * y\n\n" + askFixture,
+			want: "- a\n  - x\n  - b\n  - y\n\n" + askFixture,
 		},
 		{
 			name: "an insert on the list's own block",
@@ -57,14 +57,14 @@ func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
 				listID := tree.Children[0].ID()
 				return model.EditOp{Op: "insert", Markdown: "- c", After: "block:" + listID}
 			},
-			want: "* a\n  * x\n  * y\n* b\n* c\n\n" + askFixture,
+			want: "- a\n  - x\n  - y\n- b\n- c\n\n" + askFixture,
 		},
 		{
 			name: "an insert of a paragraph on a nested item's block",
 			op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
 				return model.EditOp{Op: "insert", Markdown: "Plain.", After: "block:" + blockIDOfText(t, tree, "x")}
 			},
-			want: "* a\n  * x\n\n    Plain.\n  * y\n* b\n\n" + askFixture,
+			want: "- a\n  - x\n\n    Plain.\n  - y\n- b\n\n" + askFixture,
 		},
 		{
 			name: "an insert of a paragraph on a block of a decision",
@@ -75,7 +75,7 @@ func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
 					After:    "block:" + blockIDOfText(t, tree, "Which transport?"),
 				}
 			},
-			want: "* a\n  * x\n  * y\n* b\n\n" + strings.Replace(askFixture, "Which transport?\n", "Which transport?\n\nPlain.\n", 1),
+			want: "- a\n  - x\n  - y\n- b\n\n" + strings.Replace(askFixture, "Which transport?\n", "Which transport?\n\nPlain.\n", 1),
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

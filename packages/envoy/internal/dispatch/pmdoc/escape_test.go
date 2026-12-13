@@ -639,7 +639,7 @@ func TestRenderLeavesABlockFinalBackslashAlone(t *testing.T) {
 					Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: `C:\`}}}},
 				}},
 			}}},
-			want: "* C:\\\\\n",
+			want: "- C:\\\\\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -899,9 +899,9 @@ func TestRenderEscapesASetextUnderlineAfterAHardBreak(t *testing.T) {
 	}{
 		{name: "a paragraph", blocks: []*Node{paragraph()}, want: "Title\\\n\\==\n"},
 		{name: "a quote", blocks: []*Node{quote(paragraph())}, want: "> Title\\\n> \\==\n"},
-		{name: "a list item", blocks: []*Node{item(paragraph())}, want: "* Title\\\n  \\==\n"},
-		{name: "a quote in a list item", blocks: []*Node{item(quote(paragraph()))}, want: "* > Title\\\n  > \\==\n"},
-		{name: "a list item in a quote", blocks: []*Node{quote(item(paragraph()))}, want: "> * Title\\\n>   \\==\n"},
+		{name: "a list item", blocks: []*Node{item(paragraph())}, want: "- Title\\\n  \\==\n"},
+		{name: "a quote in a list item", blocks: []*Node{item(quote(paragraph()))}, want: "- > Title\\\n  > \\==\n"},
+		{name: "a list item in a quote", blocks: []*Node{quote(item(paragraph()))}, want: "> - Title\\\n>   \\==\n"},
 		{name: "a footnote definition", blocks: []*Node{reference, definition(paragraph())}, want: "x[^n]\n\n[^n]: Title\\\n    \\==\n"},
 		{name: "a quote in a footnote definition", blocks: []*Node{reference, definition(quote(paragraph()))}, want: "x[^n]\n\n[^n]: > Title\\\n    > \\==\n"},
 	} {

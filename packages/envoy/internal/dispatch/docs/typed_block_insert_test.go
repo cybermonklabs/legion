@@ -62,14 +62,14 @@ func TestAnInsertLandsInsideTheTypedBlockHoldingItsAnchor(t *testing.T) {
 			op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
 				return model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, tree, "Which transport?"), Markdown: "The one the daemon holds."}
 			},
-			old: "Which transport?\n\n* NATS", new: "Which transport?\n\nThe one the daemon holds.\n\n* NATS",
+			old: "Which transport?\n\n- NATS", new: "Which transport?\n\nThe one the daemon holds.\n\n- NATS",
 		},
 		{
 			name: "an option after an ask's option",
 			op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
 				return model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, tree, "NATS"), Markdown: "- gRPC"}
 			},
-			old: "* NATS\n* HTTP\n", new: "* NATS\n* gRPC\n* HTTP\n",
+			old: "- NATS\n- HTTP\n", new: "- NATS\n- gRPC\n- HTTP\n",
 		},
 		{
 			name: "after a check's paragraph",
@@ -83,7 +83,7 @@ func TestAnInsertLandsInsideTheTypedBlockHoldingItsAnchor(t *testing.T) {
 			op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
 				return model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, tree, "one"), Markdown: "Noted."}
 			},
-			old: "* one\n* two\n:::\n", new: "* one\n\n  Noted.\n* two\n:::\n",
+			old: "- one\n- two\n:::\n", new: "- one\n\n  Noted.\n- two\n:::\n",
 		},
 		{
 			name: "after a paragraph at the document's level",
@@ -707,11 +707,11 @@ func TestAnInsertLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
 	}{
 		{
 			name: "a paragraph after an item's text", text: "one", markdown: "Noted.",
-			old: "* one\n* two\n", new: "* one\n\n  Noted.\n* two\n",
+			old: "- one\n- two\n", new: "- one\n\n  Noted.\n- two\n",
 		},
 		{
 			name: "a paragraph before an item's text", text: "two", markdown: "First.", before: true,
-			old: "* one\n* two\n", new: "* one\n* First.\n\n  two\n",
+			old: "- one\n- two\n", new: "- one\n- First.\n\n  two\n",
 		},
 		{
 			name: "a paragraph after a quote's paragraph", text: "Quoted.", markdown: "Noted.",
@@ -719,11 +719,11 @@ func TestAnInsertLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
 		},
 		{
 			name: "list content after an item's text joins its list", text: "one", markdown: "- three",
-			old: "* one\n* two\n", new: "* one\n* three\n* two\n",
+			old: "- one\n- two\n", new: "- one\n- three\n- two\n",
 		},
 		{
 			name: "list content after a quote's paragraph lands in the quote", text: "Quoted.", markdown: "- three",
-			old: "> Quoted.\n", new: "> Quoted.\n>\n> * three\n",
+			old: "> Quoted.\n", new: "> Quoted.\n>\n> - three\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1225,8 +1225,8 @@ func TestAMoveLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
 		// old and new are the stretch of the fixture's rendering, Moved. taken out, the move rewrites.
 		old, new string
 	}{
-		{name: "after an item's text", text: "one", old: "* one\n* two\n", new: "* one\n\n  Moved.\n* two\n"},
-		{name: "before an item's text", text: "two", before: true, old: "* one\n* two\n", new: "* one\n* Moved.\n\n  two\n"},
+		{name: "after an item's text", text: "one", old: "- one\n- two\n", new: "- one\n\n  Moved.\n- two\n"},
+		{name: "before an item's text", text: "two", before: true, old: "- one\n- two\n", new: "- one\n- Moved.\n\n  two\n"},
 		{name: "after a quote's paragraph", text: "Quoted.", old: "> Quoted.\n", new: "> Quoted.\n>\n> Moved.\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1281,23 +1281,23 @@ func TestAMoveOutOfASpreadListItemStoresWhatItsMarkdownReadsBack(t *testing.T) {
 	}{
 		{
 			name: "a spread list's item, into another list", markdown: "- a\n\n- b\n\nMid.\n\n- x\n- y\n", block: "b", anchor: "x",
-			want: "* a\n\nMid.\n\n* x\n* b\n* y\n",
+			want: "- a\n\nMid.\n\n- x\n- b\n- y\n",
 		},
 		{
 			name: "a tight list's item, into a spread list", markdown: "- x\n\n- y\n\nMid.\n\n- a\n- b\n", block: "b", anchor: "x",
-			want: "* x\n\n* b\n\n* y\n\nMid.\n\n* a\n",
+			want: "- x\n\n- b\n\n- y\n\nMid.\n\n- a\n",
 		},
 		{
 			name: "an item's second paragraph, after a requirement's paragraph", markdown: spreadItem, anchor: "The read succeeds.",
-			want: "* one\n* three\n\n:::requirement{#r1}\nThe read succeeds.\n\ntwo\n:::\n\nAfter.\n",
+			want: "- one\n- three\n\n:::requirement{#r1}\nThe read succeeds.\n\ntwo\n:::\n\nAfter.\n",
 		},
 		{
 			name: "an item's second paragraph, after a paragraph at the document's level", markdown: spreadItem, anchor: "After.",
-			want: "* one\n* three\n\n:::requirement{#r1}\nThe read succeeds.\n:::\n\nAfter.\n\ntwo\n",
+			want: "- one\n- three\n\n:::requirement{#r1}\nThe read succeeds.\n:::\n\nAfter.\n\ntwo\n",
 		},
 		{
 			name: "the only paragraph of a spread list's item, after a paragraph at the document's level", markdown: "- one\n\n- two\n\nAfter.\n", anchor: "After.",
-			want: "* one\n\nAfter.\n\ntwo\n",
+			want: "- one\n\nAfter.\n\ntwo\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1392,16 +1392,16 @@ func TestAMovedListItemJoinsItsAnchorsList(t *testing.T) {
 	}{
 		{
 			name: "after a nested item's text, by a quote of it", anchor: anchorAs("xray"),
-			edits: [][2]string{{"* alpha\n  * xray\n  * yankee\n* bravo\n", "* alpha\n  * xray\n  * bravo\n  * yankee\n"}},
+			edits: [][2]string{{"- alpha\n  - xray\n  - yankee\n- bravo\n", "- alpha\n  - xray\n  - bravo\n  - yankee\n"}},
 		},
 		{
 			name: "before a nested item's text, by its block", anchor: anchorOnBlock("xray"), before: true,
-			edits: [][2]string{{"* alpha\n  * xray\n  * yankee\n* bravo\n", "* alpha\n  * bravo\n  * xray\n  * yankee\n"}},
+			edits: [][2]string{{"- alpha\n  - xray\n  - yankee\n- bravo\n", "- alpha\n  - bravo\n  - xray\n  - yankee\n"}},
 		},
 		{
 			name: "after the text of an item of a callout's list", anchor: anchorOnBlock("one"),
 			edits: [][2]string{
-				{"* alpha\n  * xray\n  * yankee\n* bravo\n", "* alpha\n  * xray\n  * yankee\n"},
+				{"- alpha\n  - xray\n  - yankee\n- bravo\n", "- alpha\n  - xray\n  - yankee\n"},
 				{"- one\n- two\n", "- one\n- bravo\n- two\n"},
 			},
 		},

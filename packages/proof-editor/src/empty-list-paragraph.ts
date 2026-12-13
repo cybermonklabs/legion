@@ -52,17 +52,14 @@ function isListType(name: string | undefined): boolean {
   return name === "bullet_list" || name === "ordered_list";
 }
 
-/** `item` as a plain item holding `content`: its attributes and marks with `checked` cleared. */
-function asPlainItem(item: ProseMirrorNode, content = item.content): ProseMirrorNode {
-  return item.type.create({ ...item.attrs, checked: null }, content, item.marks);
+/** An emptied task keeps its blocks, attributes and marks, but cannot keep a checkbox. */
+function asPlainItem(item: ProseMirrorNode): ProseMirrorNode {
+  return item.type.create({ ...item.attrs, checked: null }, item.content, item.marks);
 }
 
-/** `item` without its first child, the empty paragraph it opens with, written as a plain item if
- *  it was a task (`isEmptiedTaskBeforeBlock`). A sub-item can lose its empty paragraph before its
- *  own runner sees it (`withSubItemsOnMarkerLine`), so that path clears `checked` here. */
+/** The schema's required empty paragraph is not a separate written block. */
 function withoutEmptyParagraph(item: ProseMirrorNode): ProseMirrorNode {
-  const content = item.content.cut(item.child(0).nodeSize);
-  return item.attrs.checked == null ? item.copy(content) : asPlainItem(item, content);
+  return item.copy(item.content.cut(item.child(0).nodeSize));
 }
 
 /** Whether `item` is a task that holds another block after a first paragraph written as nothing:
@@ -86,8 +83,8 @@ function writesSecondBlockOnMarkerLine(item: ProseMirrorNode): boolean {
   if (second === null || second.type.name === "paragraph") return false;
   if (!isListType(second.type.name)) return true;
   const first =
-    second?.type.name === "bullet_list" ||
-    (second?.type.name === "ordered_list" && second.attrs.order === 1)
+    second.type.name === "bullet_list" ||
+    (second.type.name === "ordered_list" && second.attrs.order === 1)
       ? second.firstChild
       : null;
   return first !== null && !firstLineHoldsMarkersAlone(first);
@@ -183,7 +180,6 @@ function opensDefinitionLabelLine(state: unknown, item: ProseMirrorNode): boolea
   }
   return false;
 }
-
 
 /** The required first paragraph stays in the document, but not before a block written on the
  *  marker line. Empty tasks write as plain items: a checkbox cannot stand before a line break. */
