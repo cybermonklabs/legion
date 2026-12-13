@@ -5,7 +5,10 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strings"
 	"unsafe"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Layout is what one whole render (RenderWithLayout) records of the top level of the markdown it
@@ -520,6 +523,8 @@ const (
 	// causeFirstBlockChanged: the change moves which block is the document's first and that
 	// block holds front matter, which an agent edit's splice declines (G9).
 	causeFirstBlockChanged = "the document's first block changed"
+	// causeLeadingMarkMoved: a kept block's content U+FEFF changes spelling at the start (G10).
+	causeLeadingMarkMoved = "a byte order mark moved to or from the first place"
 )
 
 // Splice is the markdown, block offsets and layout of the document after a change to its top-level
@@ -583,7 +588,14 @@ const (
 //     the splice reads that one block again for the flag (movedFlags). It is the one block whose
 //     flags its place decides; AgentSplice declines where the move sets that flag, as it declines
 //     every document holding such text. A new first block that opens front matter its own bytes
-//     leave open declines, rendered or kept, since such a document is not incremental (finish).
+//     leave open declines, rendered or kept, since such a document is not incremental (finish);
+//   - G10 no kept block whose old bytes start with a U+FEFF of its text moves into the first place
+//     or out of it - an old block other than the first that the change leaves first and whose
+//     bytes start with the character itself, or the old first block, behind a block now, while
+//     markdown starts with the reference `&#xFEFF;` (leadingMarkReference): the renderer writes
+//     that character as the reference where it would be the rendering's first character and as
+//     itself elsewhere (writeInlineText), so such a block's kept bytes are not what a whole render
+//     writes in its new place.
 //
 // The narrowed flag of verbatim text (blockVerbatimText) is decided again for each block the
 // writer rule marks that the splice renders, for each kept one whose place as the first the
@@ -593,11 +605,12 @@ const (
 // what they were. Splice records the flag and declines nothing for it.
 //
 // Why the rest of what a renderer carries across blocks is exact:
-//   - The bytes of a block do not depend on the bytes of the blocks before it: every read back of
-//     the markdown written stops at the line feed that ends the separator before the block reading
-//     (each inline run's lines start no earlier than its block, and a line's start is found by
-//     scanning back to a line feed), so it reads the separator's line feed whatever block stands
-//     before it, changed, inserted, or the one a deletion left there.
+//   - The bytes of a block do not depend on the bytes of the blocks before it, and depend on
+//     whether any block stands before it only where they start with a U+FEFF of its text (G10):
+//     every read back of the markdown written stops at the line feed that ends the separator
+//     before the block reading (each inline run's lines start no earlier than its block, and a
+//     line's start is found by scanning back to a line feed), so it reads the separator's line
+//     feed whatever block stands before it, changed, inserted, or the one a deletion left there.
 //   - footnoteLineAt and footnoteLabel: a block compares footnoteLineAt with the start of a line it
 //     writes, at or after its own start, and a definition in a block before it began before its
 //     separator, so the comparison fails whatever offset it carries. A rendered block that holds a
@@ -779,6 +792,9 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if blocks < 2 {
 		return &splicedRendering{cause: causeFewerThanTwoBlocks}, nil
 	}
+	if l.movesALeadingMark(markdown, runs) {
+		return &splicedRendering{cause: causeLeadingMarkMoved}, nil
+	}
 	change, cause := l.readChange(markdown, runs, read)
 	if cause != "" {
 		return &splicedRendering{cause: cause}, nil
@@ -940,6 +956,38 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	// renderer past this line, writes its buffer after it or pools it must take the copy back.
 	written = s.r.b.Bytes()
 	return &splicedRendering{markdown: unsafe.String(unsafe.SliceData(written), len(written)), offsets: answered, layout: s.next, rendered: s.rendered}, nil
+}
+
+// movesALeadingMark reports whether runs, a change to the document l records, move a kept block
+// whose old bytes start with a U+FEFF of its text into the first place or out of it (G10): an old
+// block other than the first that the change leaves first and whose bytes in markdown start with
+// the character itself, or the old first block, which the change leaves behind a block, where
+// markdown starts with leadingMarkReference. Only the first block of a kept run can move so, since
+// the first place and the old first block each start a run. It reads markdown and l alone, so a
+// change that declines reads and renders no block.
+func (l *Layout) movesALeadingMark(markdown string, runs []BlockRun) bool {
+	old, index := 0, 0
+	for _, run := range runs {
+		if run.Edit == BlockKept && (index == 0) != (old == 0) {
+			mark := text.ByteOrderMark
+			if old == 0 {
+				mark = leadingMarkReference
+			}
+			if strings.HasPrefix(markdown[l.start(old):], mark) {
+				return true
+			}
+		}
+		switch run.Edit {
+		case BlockKept, BlockChanged:
+			old += run.Blocks
+			index += run.Blocks
+		case BlockDeleted:
+			old += run.Blocks
+		case BlockInserted:
+			index += run.Blocks
+		}
+	}
+	return false
 }
 
 // spliceChange is what one pass over the runs reads of a change before a byte of the new document

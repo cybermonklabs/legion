@@ -51,7 +51,8 @@ func (c CodeAt) FenceLine() string {
 // ended there: the offset of the block's own opening line stands outside it, since the reading
 // enters the block on that line, while every offset after that line's first byte and before the
 // block's end stands inside it - the range codeRanges reads for the block (CodeRanges), its
-// opening line included.
+// opening line included. As CodeRanges does, it drops one leading byte order mark before
+// reading, and every offset still counts that mark's bytes in body.
 //
 // It walks the body once, allocating its answer and sink plus any container stack the walk
 // needs. It keeps no range per code block, so asking after one offset does not allocate in
@@ -60,8 +61,9 @@ func CodeAtOffsets(body string, offsets []int) []CodeAt {
 	if len(offsets) == 0 {
 		return nil
 	}
-	sink := codeCarrySink{offsets: offsets, at: make([]CodeAt, len(offsets))}
-	walkCodeLines(body, &sink)
+	unmarked, mark := WithoutLeadingMark(body)
+	sink := codeCarrySink{offsets: offsets, at: make([]CodeAt, len(offsets)), mark: mark}
+	walkCodeLines(unmarked, &sink)
 	return sink.at
 }
 
@@ -74,9 +76,13 @@ type codeCarrySink struct {
 	at      []CodeAt
 	// next is the first offset no block has answered yet.
 	next int
+	// mark moves the walk's unmarked ranges into body's stored bytes without copying offsets.
+	mark int
 }
 
 func (s *codeCarrySink) codeBlock(block CodeRange, opened CodeAt) {
+	block.Start += s.mark
+	block.End += s.mark
 	for s.next < len(s.offsets) && s.offsets[s.next] <= block.Start {
 		s.next++
 	}

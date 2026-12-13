@@ -682,6 +682,10 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 			stringSliceBytesForTest(unit.Defs) + stringSliceBytesForTest(unit.Refs) +
 			sliceBytesForTest(unit.Flip) + carryEscapesBytesForTest(unit.Escapes) +
 			carryRecordBytesForTest(unit.Record)
+		if variant := unit.leading; variant != nil {
+			parts["carry inputs"] += int(unsafe.Sizeof(*variant)) + sliceBytesForTest(variant.text) +
+				carryEscapesBytesForTest(variant.escapes)
+		}
 		for _, node := range unit.Nodes {
 			parts["carry inputs"] += len(node.ID) + len(node.Type) +
 				stringSliceBytesForTest(node.DropIDs) + stringSliceBytesForTest(node.ReadingIDs) +

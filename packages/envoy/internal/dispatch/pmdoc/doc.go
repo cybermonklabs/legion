@@ -30,6 +30,10 @@
 //     kept blocks' recorded padding, including tables emitted by literal HTML. A possible budget
 //     overflow takes the whole verdict so its refusal text and schema classification stay exact;
 //     a write within the bound reads and renders no additional untouched block.
+//   - Whole-text readers drop one leading U+FEFF before reading Markdown; block-local readers
+//     do so only for the document's first block. Offsets still count that mark's bytes.
+//     Carry streams select render-time spellings when a content U+FEFF becomes the first byte,
+//     including any inline escapes the leading character reference changes, with no lazy render.
 //
 // Core node and mark attributes have typed fields. Each field distinguishes a
 // missing value from an explicit null so a document can be sent back as read.

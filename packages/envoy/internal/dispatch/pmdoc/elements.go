@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
@@ -325,7 +326,9 @@ func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDoc
 // next to nothing - measures as markdown past the element limit: a 101-column header over 200
 // one-cell rows measured 407 elements where it weighs 82,111 written whole. The renderer refuses a
 // tree nested that deep, and writes such short rows only where it leaves browser-made spans
-// unwritten.
+// unwritten. A byte order mark the markdown starts with is dropped before the front matter and
+// the blocks are read (text.WithoutLeadingMark), as the upload's parse drops it, so the elements
+// are those of the markdown without it; Bytes counts the markdown as given, the mark included.
 func MeasureDocument(markdown string) DocumentSize {
 	_, _, _, size := measureMarkdown(markdown)
 	return size
@@ -341,7 +344,8 @@ func MeasureDocument(markdown string) DocumentSize {
 func measureMarkdown(markdown string) (weight, nodes, padding int, size DocumentSize) {
 	size = DocumentSize{Bytes: len(markdown)}
 	budget := NewWriteBudget()
-	source := []byte(markdown)
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	source := []byte(unmarked)
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, budget, 0)
 	nodes, padding = budget.elements.nodes, budget.cells

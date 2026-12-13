@@ -211,6 +211,7 @@ go_test(
         "insert_test.go",
         "layout_inserted_deleted_test.go",
         "layout_test.go",
+        "leading_mark_blocks_test.go",
         "linear_test.go",
         "linkify_test.go",
         "list_spacing_test.go",

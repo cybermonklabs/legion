@@ -103,3 +103,30 @@ func TestCodeAtOffsetsAllocatesItsAnswerAlone(t *testing.T) {
 		t.Errorf("CodeAtOffsets made %.0f allocations over 500 code blocks, want its answer alone", allocated)
 	}
 }
+
+// The whole reader drops exactly one leading mark. A block context uses the same ranges
+// without moving the caller's offsets, including offsets on either side of that mark.
+func TestCodeAtOffsetsCountsTheLeadingByteOrderMark(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{
+		"\ufeff```\ndispatch://CORE-1\n```\n\nTail.",
+		"\ufeff    dispatch://CORE-1\n\nTail.",
+		"\ufeff\ufeff```\ndispatch://CORE-1\n```\n\nTail.",
+		"\ufeff> ```\n> dispatch://CORE-1\n> ```\n\nTail.",
+	} {
+		offsets := make([]int, len(body)+1)
+		for index := range offsets {
+			offsets[index] = index
+		}
+		contexts := CodeAtOffsets(body, offsets)
+		ranges := CodeRanges(body)
+		for index, offset := range offsets {
+			if offsets[index] != index {
+				t.Fatal("the context read changed its caller's offsets")
+			}
+			if want := insideACodeBlock(ranges, offset); contexts[index].InCode() != want {
+				t.Fatalf("%q at %d: context %+v, ranges %+v", body, offset, contexts[index], ranges)
+			}
+		}
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // CarryMask selects the four document-independent approval carry cases, in their order.
@@ -70,7 +72,10 @@ type CarryUnit struct {
 	Flip       []uint32
 	FlipOpaque bool
 	Rule       bool
-	blank      [4]bool
+	// leading is the alternate spelling when a content U+FEFF moves to or from byte zero.
+	// It is recorded with the block, including any changed inline escapes, never on a carry key.
+	leading *carryVariant
+	blank   [4]bool
 }
 
 type blockCarryUnit struct {
@@ -316,7 +321,9 @@ func (l *Layout) recordCarryUnit(index int, block, source *Node, r *renderer, ow
 			}
 		}
 	}
-	if len(nodes) == 0 && len(defs) == 0 && len(ownEscapes) == 0 && len(r.carryFlips) == 0 && block.Type != "hr" {
+	leading := block.Type == "paragraph" && (bytes.HasPrefix(own, []byte(text.ByteOrderMark)) ||
+		index == 0 && bytes.HasPrefix(own, []byte(leadingMarkReference)))
+	if len(nodes) == 0 && len(defs) == 0 && len(ownEscapes) == 0 && len(r.carryFlips) == 0 && block.Type != "hr" && !leading {
 		return
 	}
 	root := len(nodes) > 0 && nodes[0].ID == block.ID() && nodes[0].Type == block.Type
@@ -330,6 +337,13 @@ func (l *Layout) recordCarryUnit(index int, block, source *Node, r *renderer, ow
 		Simple:     root && len(nodes) == 1,
 		Flip:       slices.Clone(r.carryFlips),
 		FlipOpaque: r.carryOpaque,
+	}
+	if leading {
+		variant := renderCarryVariant(block, r.footnoteLabels, r.breakLineHTML, r.otherListMarker, r.bareEmptyCode, index != 0)
+		unit.leading = &variant
+		for _, escape := range variant.escapes {
+			unit.Refs = appendUniqueRef(unit.Refs, escape.label)
+		}
 	}
 	switch {
 	case unit.Simple:
@@ -356,7 +370,7 @@ func (l *Layout) recordCarryUnit(index int, block, source *Node, r *renderer, ow
 			if !took {
 				continue
 			}
-			variant := renderSimpleCarryVariant(next.Children[0], r.footnoteLabels, r.breakLineHTML, r.otherListMarker, r.bareEmptyCode)
+			variant := renderCarryVariant(next.Children[0], r.footnoteLabels, r.breakLineHTML, r.otherListMarker, r.bareEmptyCode, false)
 			unit.Err[slot], unit.blank[slot] = variant.err, variant.blank
 			if !bytes.Equal(variant.text, own) {
 				unit.V[slot] = variant.text
@@ -379,9 +393,10 @@ func (l *Layout) recordCarryUnit(index int, block, source *Node, r *renderer, ow
 	l.carryUnits = append(l.carryUnits, blockCarryUnit{block: int32(index), unit: unit})
 }
 
-// renderSimpleCarryVariant renders one static variant of a simple top-level typed block at
-// layout recording time. CarryStream never calls it.
-func renderSimpleCarryVariant(node *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, other, bare bool) (variant carryVariant) {
+// renderCarryVariant renders a static carry variant at layout recording time: a changed
+// simple typed block, or a paragraph whose leading content U+FEFF changes spelling at byte zero.
+// CarryStream never calls it. first selects the document's start rather than a later block.
+func renderCarryVariant(node *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, other, bare, first bool) (variant carryVariant) {
 	defer recoverPanic(&variant, &variant.err, "rendering an approval carry block")
 	var escapes []carryEscape
 	r := &renderer{
@@ -394,18 +409,22 @@ func renderSimpleCarryVariant(node *Node, labels footnoteLabelSet, breakLineHTML
 	if labels.longestRuneCount > 0 {
 		r.carryEscapes = &escapes
 	}
-	// The separator gives every backward-looking inline writer the same context as a whole
-	// document. No byte before that separator can affect the block (Layout.Splice).
-	r.b.WriteString("\n\n")
+	// A later block's separator gives every backward-looking inline writer the context of a
+	// whole document. At byte zero the writer spells a content U+FEFF as a reference, which can
+	// also change the inline escapes chosen by read-back, so both spellings are recorded.
+	if !first {
+		r.b.WriteString("\n\n")
+	}
+	from := r.b.Len()
 	r.block(node, "")
 	variant.err, variant.blank = r.err, r.wroteBlankEmptyCode
 	if r.spansCutShort {
 		variant.err = &CarryWholeError{Cause: causeSpansPastTheBudget}
 	}
-	variant.text = slices.Clone(r.b.Bytes()[2:])
+	variant.text = slices.Clone(r.b.Bytes()[from:])
 	for _, escape := range escapes {
-		if escape.at >= 2 {
-			escape.at -= 2
+		if escape.at >= from {
+			escape.at -= from
 			variant.escapes = append(variant.escapes, escape)
 		}
 	}
@@ -828,6 +847,18 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 		other := markers.next(flags & blockMarkerClass)
 		flip := other != (flags&blockOtherListMarker != 0)
 		dirty := unit != nil && labelsChanged && unit.labelDirty(l.footnotes.set, escaped)
+		if unit != nil && unit.leading != nil && (index == 0) != (survivors == 1) {
+			variant := unit.leading
+			if variant.err != nil {
+				return CarryStream{}, variant.err
+			}
+			if !dirty {
+				stream.variant(variant.text)
+			} else {
+				stream.patchedBytes(variant.text, variant.escapes, escaped)
+			}
+			continue
+		}
 		if !took && !flip && !dirty {
 			stream.base(text, l.start(index), int(l.ends[index]))
 			continue

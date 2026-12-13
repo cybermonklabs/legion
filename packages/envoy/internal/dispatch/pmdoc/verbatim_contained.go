@@ -86,8 +86,8 @@ func NarrowedVerbatimBlocks(tree *Node) (blocks []int, folded bool, err error) {
 func NarrowedMarkdownBlocks(markdown string) (blocks []int, folded bool, err error) {
 	var starts []int
 	var labels []string
-	tree, err := parseMarkdown(blockReader, markdown, fromStart, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
-		starts = startsInMarkdown(sourceStarts(doc, root, rest), markdown)
+	tree, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 		labels = sourceFootnoteLabels(root)
 	})
 	if err != nil {
@@ -241,10 +241,14 @@ func readBlockAtItsPlace(markdown string, first bool, standIns string) ([]*Node,
 		return nil, nil, nil, nil
 	}
 	source := nulAsReplacement(markdown)
+	leading := keepLeadingMark
+	if first {
+		leading = dropLeadingMark
+	}
 	var starts []int
 	var labels []string
-	doc, err := parseMarkdown(blockReader, source+standIns, fromStart, first, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
-		starts = sourceStarts(doc, root, rest)
+	doc, err := parseMarkdown(blockReader, source+standIns, fromStart, leading, first, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 		if standIns == "" {
 			labels = sourceFootnoteLabels(root)
 		}

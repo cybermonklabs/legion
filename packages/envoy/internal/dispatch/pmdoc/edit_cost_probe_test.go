@@ -555,8 +555,8 @@ func wholeParseTouchedBlocks(markdown string, layout *Layout, touched []int) ([]
 // block's.
 func renderingBlocks(markdown string, layout *Layout) ([][]*Node, error) {
 	var starts []int
-	tree, err := parseMarkdown(blockReader, markdown, fromStart, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
-		starts = startsInMarkdown(sourceStarts(doc, root, rest), markdown)
+	tree, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 	})
 	if err != nil {
 		return nil, err
@@ -658,7 +658,7 @@ func renderingPadding(doc *Node, spanCells int) int {
 		return -1
 	}
 	budget := readBackBudget()
-	_, _ = parseUnstamped(r.b.String(), fromStart, true, budget)
+	_, _ = parseUnstamped(r.b.String(), budget)
 	return budget.cells
 }
 

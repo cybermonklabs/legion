@@ -317,6 +317,7 @@ go_test(
         "history_fold_test.go",
         "index_alloc_head_test.go",
         "index_alloc_test.go",
+        "index_mentions_bom_test.go",
         "index_test.go",
         "insert_into_test.go",
         "insert_line_number_test.go",

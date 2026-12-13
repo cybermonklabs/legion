@@ -25,8 +25,7 @@ const shellcheckVersion = "0.11.0"
 
 // The limits of ShellCheck's container. ShellCheck runs on one core. One process holds the
 // memory of every file it read, so the container runs one process for each file, as the lint
-// job's error gate does; the largest shell files here still take gigabytes each
-// (.github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate), so the cap
+// job's error gate does; the largest shell files here still take gigabytes each, so the cap
 // holds the largest file and stops one that would take the runner's memory, as a FAILED row that
 // says why.
 const (

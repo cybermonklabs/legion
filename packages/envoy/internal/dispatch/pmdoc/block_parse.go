@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The touched-block parse reads the bytes one whole render
@@ -45,10 +47,11 @@ func blockReadingBudget() *WriteBudget {
 // document, as the whole document's parse reads them there: the block's own top-level nodes, and
 // what the parse counted of them.
 //
-// first says the block opens the document, where front matter is recognised and charged nothing,
-// as the whole parse recognises and charges it; every other block is read with front-matter
-// recognition off, so `---\nx\n---` reads there as a rule and a heading, as it does after a
-// block of the document. standIns is a definition for each of the document's footnote labels
+// first says the block opens the document, where one leading byte order mark is dropped and
+// front matter is recognised and charged nothing, as the whole parse reads it; every other
+// block keeps a leading U+FEFF as text and is read with front-matter recognition off, so
+// `---\nx\n---` reads there as a rule and a heading, as it does after a block of the document.
+// standIns is a definition for each of the document's footnote labels
 // markdown calls, written after it (blockStandIns), so each call reads as the reference the
 // document reads it as; the nodes they make are left out of the answer, and they charge the counts
 // nothing (elementCount.standIn). A first block whose bytes front matter reads whole is read with
@@ -62,6 +65,9 @@ func readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, 
 		// A block the render wrote nothing for - an empty paragraph, which it writes as nothing -
 		// reads as no node, as it reads in the whole document's parse.
 		return nil, blockMeasure{counted: true}
+	}
+	if first {
+		markdown, _ = text.WithoutLeadingMark(markdown)
 	}
 	source := nulAsReplacement(markdown)
 	full := source
@@ -77,7 +83,7 @@ func readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, 
 		}
 	}
 	var starts []int
-	doc, err := parseMarkdown(blockReader, full, fromStart, first, "", budget, func(doc *Node, root ast.Node, _ []byte, rest int) {
+	doc, err := parseMarkdown(blockReader, full, fromStart, keepLeadingMark, first, "", budget, func(doc *Node, root ast.Node, _ []byte, rest int, _ markdownOffsets) {
 		starts = sourceStarts(doc, root, rest)
 	})
 	measure := blockMeasure{
@@ -116,6 +122,9 @@ func sourceLabelsAt(markdown string, first bool) (labels []string) {
 	}
 	var err error
 	defer recoverPanic(&labels, &err, "reading a block's footnote labels")
+	if first {
+		markdown, _ = text.WithoutLeadingMark(markdown)
+	}
 	source := []byte(nulAsReplacement(markdown))
 	unclosed := false
 	if first {
@@ -268,8 +277,8 @@ func parseRenderingWhole(markdown string, l *Layout, touched []int) ([]*Node, er
 func renderingGroups(markdown string, l *Layout) ([][]*Node, []string, error) {
 	var starts []int
 	var labels []string
-	tree, err := parseMarkdown(blockReader, markdown, fromStart, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
-		starts = startsInMarkdown(sourceStarts(doc, root, rest), markdown)
+	tree, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 		labels = sourceFootnoteLabels(root)
 	})
 	if err != nil {

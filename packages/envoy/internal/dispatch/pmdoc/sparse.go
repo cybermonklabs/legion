@@ -270,7 +270,7 @@ func (l *Layout) ValidateSparseDocument(doc *Node, operation string) (ValidDocum
 // typed block. The layout supplies the staged elements of untouched stand-ins without reading
 // their blocks. Changed, removed and filled blocks take their elements from live itself.
 func (l *Layout) ParseSparseFragment(markdown string, opensDocument bool, parent string, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, opensDocument && parent == "", parent, budget, l)
+	return parseForWriteHolding(markdown, nil, live, opensDocument && parent == "", parent, keepLeadingMark, budget, l)
 }
 
 // heldUncreatable adds the staged elements of doc's unfilled stand-ins to present. The layout

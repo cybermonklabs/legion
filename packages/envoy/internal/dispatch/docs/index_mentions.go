@@ -109,6 +109,9 @@ func scanMarkdownMentions(resolver mentions.Resolver, markdown string, origins t
 		own, prefix := markdown[block.from:block.to], 0
 		if line := contexts[at].FenceLine(); line != "" {
 			own, prefix = line+"\n"+own, len(line)+len("\n")
+		} else if block.from > 0 {
+			piece := pmdoc.PieceMarkdown(own)
+			own, prefix = piece, len(piece)-len(own)
 		}
 		found, err := mentions.Mentions(own, origins, resolver)
 		if err != nil {

@@ -28,7 +28,7 @@ func renderedPadding(doc *Node, spanCells int) int {
 		return -1
 	}
 	budget := readBackBudget()
-	_, _ = parseUnstamped(r.b.String(), fromStart, true, budget)
+	_, _ = parseUnstamped(r.b.String(), budget)
 	return budget.cells
 }
 

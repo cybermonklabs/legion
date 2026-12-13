@@ -75,11 +75,16 @@ func (c blockCarry) carries() bool {
 // mentionText is the bytes mentions.Mentions reads of the top-level block whose own bytes are own,
 // and how many of them stand before the block's own: the block's bytes behind the opening line of
 // a fence open at its start, so the scan reads each reference in code exactly where the document's
-// scan reads it. Every other block is read from its own bytes, with nothing allocated and nothing
-// copied - the blank line before a block changes no reference of it, since a bare candidate at the
-// block's first byte stands at the start of the text instead, which mentionStart allows alike.
-func (c blockCarry) mentionText(own string) (string, int) {
+// scan reads it. Every other block is read from its own bytes, except that a later block
+// starting with U+FEFF gets a blank line before it: that character is text there, not the byte
+// order mark a whole-text scan drops. A bare candidate at any other block's first byte stands
+// at the start of the text instead, which mentionStart allows alike.
+func (c blockCarry) mentionText(own string, first bool) (string, int) {
 	if !c.fence.open() {
+		if !first {
+			piece := PieceMarkdown(own)
+			return piece, len(piece) - len(own)
+		}
 		return own, 0
 	}
 	line := c.fence.line()
@@ -98,7 +103,7 @@ func (c blockCarry) questionText(own string, first bool) string {
 	switch {
 	case c.frontMatter:
 		prefix = "---\n"
-	case !first && frontMatterFence(firstLine(own)):
+	case !first && (frontMatterFence(firstLine(own)) || strings.HasPrefix(own, text.ByteOrderMark)):
 		prefix = "\n"
 	}
 	if c.questionFence.open() {
@@ -117,7 +122,7 @@ func (c blockCarry) questionText(own string, first bool) string {
 func (c blockCarry) after(own string, first bool) blockCarry {
 	out := blockCarry{fence: c.fence, questionFence: c.questionFence, frontMatter: frontMatterAfter(own, first, c.frontMatter)}
 	if holdsFenceRun(own) {
-		scan, _ := c.mentionText(own)
+		scan, _ := c.mentionText(own, first)
 		out.fence = fenceLeftOpen(scan)
 		out.questionFence = questionFenceLeftOpen(c.questionText(own, first))
 	}
@@ -178,6 +183,7 @@ func fenceOpenedOn(body string, start int) blockFence {
 func frontMatterAfter(own string, first bool, open bool) bool {
 	at := 0
 	if first {
+		own, _ = text.WithoutLeadingMark(own)
 		end, next := mentionLineEnd(own, 0)
 		if !frontMatterFence(own[:end]) {
 			return false
@@ -349,7 +355,7 @@ func (l *Layout) MentionsIn(markdown string, first, last int, origins text.Origi
 	located := []text.Located{}
 	for {
 		start, own := l.start(index), l.blockMarkdown(markdown, index)
-		scan, prefix := carry.mentionText(own)
+		scan, prefix := carry.mentionText(own, index == 0)
 		found, err := mentions.Mentions(scan, origins, resolver)
 		if err != nil {
 			return nil, first - 1, err
