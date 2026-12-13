@@ -18,8 +18,11 @@
 --   - legion_take_exclusive takes, in exclusive mode, the barrier of its own project and of each
 --     project the caller names, in the same order, then legion.apply_fact. Its fence is
 --     `exclusive:<the projects whose barriers it holds>`.
---   - A project's tree is its root issue's project, or the root's key before its first `-` where
---     the root is not recorded (legion_tree_project).
+--   - A tree's project is its root's key before its first `-`, the Dispatch project key that
+--     names the project's daemon (claim.ProjectOfKey), upper-cased (legion_tree_project). A
+--     project's barrier is keyed by its upper-cased name, as a daemon's project and an issue's
+--     key name one project whatever their case (claim.KeyOfProject); every project's name in
+--     use is upper case, so the key of each is the key 20261212082621 took.
 --   - An issue key, `issue/<key>` in the namespace of the tree keys, is the key of an issue that
 --     is not recorded: a fact that reads the steps resting on an unrecorded ancestor, or applies an
 --     unrecorded issue's update, holds it, and every writer of a step resting on that ancestor
@@ -110,8 +113,8 @@
 drop function legion_take_trees(text, text[], text[], text[], text[], int[], text[], text[], text[]);
 drop function legion_take_exclusive(text);
 
-create function legion_tree_project(p_root text) returns text language sql stable as $$
-  select coalesce((select project from issues where key = p_root), split_part(p_root, '-', 1))
+create function legion_tree_project(p_root text) returns text language sql immutable as $$
+  select upper(split_part(p_root, '-', 1))
 $$;
 
 create function legion_take_trees(p_project text, p_issues text[], p_optional_issues text[], p_trees text[], p_pr_repos text[], p_pr_numbers int[],
@@ -123,10 +126,10 @@ declare
 begin
   roots := legion_tree_scope(p_issues, p_optional_issues, p_trees, p_pr_repos, p_pr_numbers, p_claims, p_head_repos, p_head_branches);
   select array_agg(p order by hashtext(p), p) into projects from (
-    select p_project as p
+    select upper(p_project) as p
     union select legion_tree_project(t) from unnest(roots) t
-    union select split_part(k, '-', 1) from unnest(p_issue_keys) k
-    union select unnest(p_projects)) s
+    union select legion_tree_project(k) from unnest(p_issue_keys) k
+    union select upper(unnest(p_projects))) s
   where p <> '';
   for h in select distinct hashtext(p) from unnest(projects) p order by 1 loop
     perform pg_advisory_xact_lock_shared(1208004, h);
@@ -146,7 +149,7 @@ declare
   projects text[];
   h int;
 begin
-  select array_agg(p order by hashtext(p), p) into projects from (select p_project as p union select unnest(p_projects)) s where p <> '';
+  select array_agg(p order by hashtext(p), p) into projects from (select upper(p_project) as p union select upper(unnest(p_projects))) s;
   for h in select distinct hashtext(p) from unnest(projects) p order by 1 loop
     perform pg_advisory_xact_lock(1208004, h);
   end loop;
@@ -236,7 +239,7 @@ begin
       continue when ancestor is null or ancestor = '';
       tree := (select i.tree from issues i where i.key = ancestor);
       if projects is not null then
-        project := coalesce(legion_tree_project(tree), split_part(ancestor, '-', 1));
+        project := legion_tree_project(coalesce(tree, ancestor));
         if not (project = any(projects)) then
           raise exception using errcode = 'LGT04', detail = project, message = format(
             'legion tree fence: %s on design_gates rests a step on %s of project %s, whose barrier the exclusive operation does not hold (%s)',
