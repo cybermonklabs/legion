@@ -841,7 +841,7 @@ func (b *BlockIndexing) unassertedLinks(ctx context.Context, q store.Queryer, in
 		}
 		if held, member := statement.links[pair.blockID]; member {
 			if !slices.Contains(held, heldLink{kind: pair.kind, toKind: pair.target.Kind, toID: pair.target.ID}) {
-				asserted = append(asserted, assertedLink(b.refKey, link, writer))
+				asserted = append(asserted, b.assertedLink(link, writer))
 			}
 			continue
 		}
@@ -867,7 +867,7 @@ func (b *BlockIndexing) unassertedLinks(ctx context.Context, q store.Queryer, in
 	}
 	for _, link := range revived {
 		if _, stands := standing[pointerLink{block: link.blockID, kind: link.kind, target: link.target}]; !stands {
-			asserted = append(asserted, assertedLink(b.refKey, link, writer))
+			asserted = append(asserted, b.assertedLink(link, writer))
 		}
 	}
 	return asserted, nil
