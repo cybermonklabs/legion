@@ -3,49 +3,92 @@ on:
   push:
     branches: [scratch/capture]
 env:
-  CANDIDATE: 5fab251b218175ba6deef1f02b8778d16149e6c5
-  GOMAXPROCS: "2"
+  HEAD_SHA: 7b1370cb3375ef71345b1dd513ad3bd2209188b3
+  BODY: scripts/e2e/lib/shfmt/responses/82596eb42887ee8b701a1ae93cf5665f53119ad0f827c0eaeadba197502b1feb
+  ROW_PATH: /lookup/github.com/google/renameio/v2@v2.0.2
+  ROW_SHA256: 82596eb42887ee8b701a1ae93cf5665f53119ad0f827c0eaeadba197502b1feb
 jobs:
-  wrapper-after:
+  shfmt-refusal:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
-          ref: ${{ env.CANDIDATE }}
-          path: candidate
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: candidate/tools/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      - uses: ./.github/actions/setup-bun
+          ref: ${{ env.HEAD_SHA }}
+          path: head
       - uses: ./.github/actions/setup-bazel
         with:
           restore-cache: 'false'
-          restore-disk-cache: 'false'
-      - name: Exercise the composed wrapper contracts
+      - name: Warm both trees from the unchanged locks
+        working-directory: head
         run: |
-          mkdir -p "$RUNNER_TEMP/capture"
-          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE"
-          git -C candidate rev-parse HEAD > "$RUNNER_TEMP/capture/candidate-head.txt"
-          mkdir -p candidate/.github/scratch/infra8857
-          cp -R .github/scratch/infra8857/wrapper-fixture candidate/.github/scratch/infra8857/
-          TMPDIR="$RUNNER_TEMP" python3 candidate/.github/scratch/infra8857/wrapper-fixture/driver.py --mode after --out "$RUNNER_TEMP/capture/wrapper-after"
+          set -euo pipefail
+          out="$RUNNER_TEMP/capture"
+          mkdir -p "$out"
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          git rev-parse HEAD > "$out/head.txt"
+          jq -e --arg p "$ROW_PATH" --arg s "$ROW_SHA256" --arg f "${BODY#scripts/e2e/lib/shfmt/}" \
+            '[.responses[] | select(.path == $p and .sha256 == $s and .file == $f)] | length == 1' \
+            scripts/e2e/lib/shfmt/sumdb.lock.json
+          sha256sum "$BODY" | tee "$out/body-before.sha256"
+          bazel build @shfmt_proxy//:tree @shfmt_sumdb//:tree 2>&1 | tee "$out/1-warm.log"
+          bazel info output_base > "$out/output-base.txt"
+      - name: Change one byte of the committed body and build again
+        working-directory: head
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/capture"
+          python3 - "$BODY" <<'PY'
+          import sys
+          path = sys.argv[1]
+          data = bytearray(open(path, "rb").read())
+          data[0] ^= 0x01
+          open(path, "wb").write(data)
+          PY
+          sha256sum "$BODY" | tee "$out/body-changed.sha256"
+          changed=$(cut -d' ' -f1 "$out/body-changed.sha256")
+          test "$changed" != "$ROW_SHA256"
+          git diff --stat -- scripts/e2e/lib/shfmt/sumdb.lock.json | tee "$out/lock-diff.txt"
+          test ! -s "$out/lock-diff.txt"
+          status=0
+          bazel build @shfmt_proxy//:tree @shfmt_sumdb//:tree > "$out/2-changed.log" 2>&1 || status=$?
+          echo "build status: $status" | tee "$out/2-changed.status"
+          test "$status" -ne 0
+          grep -F "$ROW_PATH" "$out/2-changed.log"
+          grep -F "$ROW_SHA256" "$out/2-changed.log"
+          grep -F "$changed" "$out/2-changed.log"
+          grep -F "${BODY#scripts/e2e/lib/shfmt/}" "$out/2-changed.log"
+          status=0
+          bazel test --nobuild //scripts/e2e/lib:bun_test > "$out/3-changed-test-analysis.log" 2>&1 || status=$?
+          echo "test analysis status: $status" | tee "$out/3-changed-test-analysis.status"
+          test "$status" -ne 0
+          grep -F "$changed" "$out/3-changed-test-analysis.log"
+          if grep -E '^(PASSED|FAILED|NO STATUS)|Executed [1-9]' "$out/3-changed-test-analysis.log"; then exit 1; fi
+      - name: Restore the byte and build again
+        working-directory: head
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/capture"
+          git checkout -- "$BODY"
+          sha256sum "$BODY" | tee "$out/body-restored.sha256"
+          test "$(cut -d' ' -f1 "$out/body-restored.sha256")" = "$ROW_SHA256"
+          bazel build @shfmt_proxy//:tree @shfmt_sumdb//:tree 2>&1 | tee "$out/4-restored.log"
+          bazel test --nobuild //scripts/e2e/lib:bun_test 2>&1 | tee "$out/5-restored-test-analysis.log"
+          bazel info output_base > "$out/output-base-after.txt"
+          cmp "$out/output-base.txt" "$out/output-base-after.txt"
       - name: Keep the capture
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: wrapper-after
+          name: shfmt-refusal
           path: ${{ runner.temp }}/capture
           if-no-files-found: error
           include-hidden-files: true
