@@ -195,3 +195,16 @@ does. Neither package carries a `!race` test, so nothing of either is left to th
 
 cmd/legion ran in plain leg 1, which `.github/ci/pull-request-held-back.json` holds for the merge
 group, so a pull request ran none of its tests before the move either.
+
+What the move costs, measured on GitHub's runner in the first run with both packages in the unit
+(dispatched run [49050196560](https://github.com/cybermonklabs/legion/actions/runs/49050196560),
+job 150878515503): the race step took 654 s, with legion_test 421.2 s, rolefile_test 6.0 s and
+launcher_test 572.4 s, where launcher_test took 292 s before the move (above): the step's longest
+target now shares the runner's four cores with legion_test. The workflow's limit derivation for
+`daemon-go-race-rest` uses that run.
+
+The step can fail for both defects: in dispatched run
+[49047795209](https://github.com/cybermonklabs/legion/actions/runs/49047795209) (job
+150870000577), of a throwaway branch with both fixes reverted and the move kept, legion_test failed
+with the race report of `guardReads` against `countRequest`, and rolefile_test failed its bound,
+allocating 45,605,704 heap bytes and growing the stack 8,454,144 bytes.
