@@ -258,6 +258,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
             inline: policy.inline,
             stored: policy.stored,
             displayHTML: policy.displayHTML,
+            noFrontMatter: policy.noFrontMatter,
           }),
         };
       } catch (error) {

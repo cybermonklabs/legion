@@ -62,8 +62,8 @@ export interface HeadlessProofEditor {
    * `softBreaks` says (`'space'` by default) and raw HTML as `rawHtml` says (`'refuse'` by
    * default). `'inline'` is the live editor's reading of a paste and of a suggestion's accept: a
    * soft break is the commonmark preset's hard break drawn as a space (./remark-plugins.ts).
-   * `options` are the document service's per-read options (./engine-read-options.ts): one
-   * textblock's inline Markdown, and a stored version's bare typed-block openers.
+   * `options` are the document service's per-read options (./engine-read-options.ts): content
+   * away from a document's start, inline Markdown and stored versions' bare typed-block openers.
    *
    * A record-mark span of a kind this schema does not carry reads as raw HTML
    * (./unknown-mark-spans.ts). Outside read-only mode, with a `blockSchema`, it
@@ -158,7 +158,7 @@ export interface HeadlessProofOptions {
 /** The policies of one read: the soft-break one, the raw-HTML one, whether the typed-block step
  *  runs, and the read options, as the key of what is built for them. */
 type ReadPolicy =
-  `${SoftBreaks | "inline"} ${RawHtml} ${"typed" | "untyped"} ${"inline" | "blocks"} ${"stored" | "written"} ${"display" | "live"}`;
+  `${SoftBreaks | "inline"} ${RawHtml} ${"typed" | "untyped"} ${"inline" | "blocks"} ${"stored" | "written"} ${"display" | "live"} ${"frontmatter" | "content"}`;
 
 function readPolicy(
   softBreaks: SoftBreaks | "inline",
@@ -166,7 +166,7 @@ function readPolicy(
   typedBlockStep: boolean,
   readOptions: EngineReadOptions
 ): ReadPolicy {
-  return `${softBreaks} ${rawHtml} ${typedBlockStep ? "typed" : "untyped"} ${readOptions.inline === true ? "inline" : "blocks"} ${readOptions.stored === true ? "stored" : "written"} ${readOptions.displayHTML === true ? "display" : "live"}`;
+  return `${softBreaks} ${rawHtml} ${typedBlockStep ? "typed" : "untyped"} ${readOptions.inline === true ? "inline" : "blocks"} ${readOptions.stored === true ? "stored" : "written"} ${readOptions.displayHTML === true ? "display" : "live"} ${readOptions.noFrontMatter === true ? "content" : "frontmatter"}`;
 }
 
 /**
@@ -253,6 +253,7 @@ export async function createHeadlessProof(
       rawHtml,
       softBreaks,
       displayHTML: readOptions.displayHTML === true,
+      noFrontMatter: readOptions.noFrontMatter === true,
       serverChecks:
         typedBlockStep && options.serverChecks === true
           ? { stored: readOptions.stored === true }

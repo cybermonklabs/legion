@@ -22,6 +22,8 @@ export interface EngineReadOptions {
   /** Stored-text display for Latest and Version: leaves a block of HTML's terminal line feeds out
    *  of its drawn atom without changing Body reads, strict parses or live editor loads. */
   readonly displayHTML?: boolean;
+  /** Content read away from a document's start has no front matter. */
+  readonly noFrontMatter?: boolean;
 }
 
 /** The names of micromark's constructs that open a block, the document's and its extensions'

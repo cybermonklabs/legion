@@ -842,3 +842,58 @@ test("syntax content runs preserve every dense start and column across UTF-8 and
   }
   expect(mappings).toBeGreaterThan(0);
 });
+
+test("a no-front-matter read keeps the content and original source places", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  for (const mark of ["", "\ufeff"]) {
+    for (const ending of ["\n", "\r\n"]) {
+      const markdown = mark + ["---", "x", "---", ""].join(ending);
+      const start = Buffer.byteLength(mark);
+      const end = Buffer.byteLength(markdown) - ending.length;
+      const read = (noFrontMatter: boolean, inline = false) =>
+        answered(
+          host.call({
+            op: "read",
+            markdown,
+            policy: { ...strict, noFrontMatter, inline },
+            syntax: true,
+          }),
+          "doc"
+        );
+      expect(read(false).syntax?.children?.map((node) => node.type)).toEqual(["yaml"]);
+      for (let repeat = 0; repeat < 2; repeat++) {
+        const content = read(true);
+        expect(content.doc).toMatchObject({
+          type: "doc",
+          content: [
+            { type: "hr" },
+            { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "x" }] },
+          ],
+        });
+        expect(content.blocks).toEqual([
+          { path: [0], from: start, to: start + 3 },
+          { path: [1], from: start + 3 + ending.length, to: end },
+        ]);
+        expect(content.syntax?.children?.map(({ type, from, to }) => ({ type, from, to }))).toEqual(
+          [
+            { type: "thematicBreak", from: start, to: start + 3 },
+            { type: "heading", from: start + 3 + ending.length, to: end },
+          ]
+        );
+        const inline = read(true, true);
+        expect(inline.doc).toMatchObject({
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: ending === "\r\n" ? "---\r x\r ---" : "--- x ---" }],
+            },
+          ],
+        });
+        expect(inline.blocks).toEqual([{ path: [0], from: start, to: end }]);
+        expect(read(false).syntax?.children?.map((node) => node.type)).toEqual(["yaml"]);
+      }
+    }
+  }
+});
