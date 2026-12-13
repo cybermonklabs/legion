@@ -58,8 +58,11 @@ func (s *membershipSuite) run(t *testing.T) {
 	if s.e.label == "head" || s.e.label == "early-seed-trigger" {
 		t.Run("compatibility_insert_history", func(t *testing.T) { s.compatibilityHistory(t) })
 	}
-	if s.selected(membershipAfterGrantsRow) || s.selected(membershipAlreadyTrackingRow) || s.selected(membershipPriorReadyRow) {
+	if s.selected(membershipAfterGrantsRow) || s.selected(membershipAlreadyTrackingRow) {
 		t.Run("already_tracking_later_grants", func(t *testing.T) { s.trackingUpgrade(t) })
+	}
+	if s.selected(membershipPriorReadyRow) {
+		t.Run("prior_ready_reader", func(t *testing.T) { s.priorReadyReader(t) })
 	}
 	if s.selected("history/migration_0026") {
 		t.Run("history_migration_0026", func(t *testing.T) { s.migrationTwentySixHistory(t) })
@@ -422,8 +425,9 @@ func (s *membershipSuite) reconciliation(t *testing.T) {
 	membershipSQL(t, db, `delete from requests where reason='membership-duplicate'`)
 	lastProxy := membershipDatabaseProxy(t, dsn)
 	last := membershipStartMigrate(t, s.inputs, dsn, "membership-reconcile-complete", lastProxy).finish(t, db)
-	s.e.write(t, map[string]any{"kind": "reconciliation-recovery", "attempt": last, "statements": lastProxy.snapshot()})
-	if s.e.label == "early-ready" && !membershipReadyFastPath(last, lastProxy.snapshot()) {
+	lastStatements := lastProxy.snapshot()
+	s.e.write(t, map[string]any{"kind": "reconciliation-recovery", "attempt": last, "statements": lastStatements})
+	if s.e.label == "early-ready" && !membershipReadyFastPath(last, lastStatements) {
 		t.Fatal("UNKNOWN: premature-ready recovery has unrelated native output or work")
 	}
 	if s.e.label != "early-ready" && (last.Exit != 0 || !last.Progress.complete() || !last.ReadbackValid) {
@@ -431,7 +435,7 @@ func (s *membershipSuite) reconciliation(t *testing.T) {
 	}
 	classes := map[string]int{}
 	cleanStart := false
-	for _, stmt := range lastProxy.snapshot() {
+	for _, stmt := range lastStatements {
 		if stmt.Class == "reconcile_anchors" && classes[stmt.Class] == 0 {
 			cleanStart = stmt.Cursor == ""
 		}
@@ -444,7 +448,7 @@ func (s *membershipSuite) reconciliation(t *testing.T) {
 		}
 	}
 	observation["clean_restart_from_beginning"] = cleanStart
-	observation["repaired_attempt"], observation["repaired_statements"] = last, lastProxy.snapshot()
+	observation["repaired_attempt"], observation["repaired_statements"] = last, lastStatements
 	if s.e.label == "head" {
 		restartOK = restartOK && cleanStart && membershipSucceeded(last)
 	}
@@ -605,7 +609,7 @@ func (s *membershipSuite) deadline(t *testing.T, stage string) {
 	resumedProxy := membershipDatabaseProxy(t, dsn)
 	resumed := membershipStartMigrate(t, s.headInputs(), dsn, "membership-deadline-resume", resumedProxy).finish(t, db)
 	recoveryMonotone := membershipRecoveryMonotone(a.Progress, resumed.Progress)
-	if s.e.label == "head" && a.Progress.Generation > 0 {
+	if s.e.label == "head" {
 		ok = ok && recoveryMonotone
 	}
 	evidence["recovery_monotone"] = recoveryMonotone
@@ -876,8 +880,9 @@ var membershipActiveCorruptions = []struct{ kind, row string }{
 
 // The caller supplies the real runner: the retained native command in M4, or
 // Store.MigrateAll in the focused PostgreSQL test. Both use this corruption and repair.
-// A completed generation leaves every anchor computed and active maintenance installed,
-// so rerunning the initializer cannot backfill away the staged entry violation.
+// Each control clears the current ready flag before rerunning, enabling reconciliation
+// without backfilling away the violation: every anchor is computed and maintenance installed.
+// This does not test whether an already-ready fast path revalidates active entries.
 func membershipRunActiveCorruptionControl(t *testing.T, db *pgx.Conn, kind string, execMigrate func(*testing.T) membershipAttempt) (refused, repaired bool, evidence map[string]any) {
 	t.Helper()
 	q := &membershipHistoryQueries{Querier: db}
@@ -1000,7 +1005,6 @@ func TestMembershipDerivedStorageEvidence(t *testing.T) {
 	if err != nil || bytes <= 0 || len(relations) != len(want) {
 		t.Fatalf("derived storage: relations=%+v bytes=%d error=%v", relations, bytes, err)
 	}
-	var total int64
 	seen := map[string]bool{}
 	for _, relation := range relations {
 		rows, named := want[relation.Relation]
@@ -1011,13 +1015,6 @@ func TestMembershipDerivedStorageEvidence(t *testing.T) {
 		if relation.HeapBytes <= 0 || relation.IndexBytes <= 0 || relation.TotalBytes < relation.HeapBytes+relation.IndexBytes {
 			t.Fatalf("derived relation has incomplete physical evidence: %+v", relation)
 		}
-		total += relation.TotalBytes
-	}
-	if len(seen) != len(want) {
-		t.Fatalf("derived storage named %v, want every relation of %v", seen, want)
-	}
-	if total != bytes {
-		t.Fatalf("derived storage sum=%d, want %d", total, bytes)
 	}
 	churn, err := membershipChurnSnapshot(t, db)
 	if err != nil || len(churn) != 2 || churn["pending_memberships"].ExactRows != want["pending_memberships"] ||

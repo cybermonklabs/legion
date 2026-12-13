@@ -174,9 +174,6 @@ func (s *membershipSuite) trackingUpgrade(t *testing.T) {
 	quoted := pgx.Identifier{role.name}.Sanitize()
 	membershipSQL(t, db, "grant update on credential_request_events to "+quoted+"; grant select,insert,update on pending_memberships to "+quoted+"; grant select on pending_membership_generations to "+quoted+"; grant execute on function pending_membership_version(),pending_membership_require_tracking(),pending_membership_refresh(text),pending_membership_derive(text[]) to "+quoted)
 	inherited := q.holds(t.Context(), `select (select ready and tracking_active from pending_membership_generations where generation=1) and seed_trigger_installed and tracking_active and not seed_complete and not ready from pending_membership_generations where generation=pending_membership_version()`)
-	if s.selected(membershipPriorReadyRow) {
-		s.priorReadyReader(t, dsn, db, inherited)
-	}
 	writes := membershipUpgradeWrites(t, q, role, "before-files")
 	proxy := membershipDatabaseProxy(t, dsn)
 	// Hold the grant transaction's last version record: its per-object grants
@@ -381,8 +378,10 @@ func membershipPriorReadyRecords(t *testing.T, db *pgx.Conn, audience string) []
 	return ids
 }
 
-func (s *membershipSuite) priorReadyReader(t *testing.T, dsn string, db *pgx.Conn, inherited bool) {
+func (s *membershipSuite) priorReadyReader(t *testing.T) {
+	dsn, db, q := s.trackingDatabase(t, s.headInputs())
 	ids := membershipPriorReadyRecords(t, db, s.origin.URL)
+	inherited := q.holds(t.Context(), `select (select ready and tracking_active from pending_membership_generations where generation=1) and seed_trigger_installed and tracking_active and not seed_complete and not ready from pending_membership_generations where generation=pending_membership_version()`)
 	before := membershipRead(t, db)
 	expectedKeys := membershipExpectedPages(t, db, ada, nil)
 	expected := make([]string, len(expectedKeys))
@@ -404,8 +403,7 @@ func (s *membershipSuite) priorReadyReader(t *testing.T, dsn string, db *pgx.Con
 	}
 	slices.Sort(got)
 	slices.Sort(expected)
-	cursor, hasCursor := body["next_after"]
-	noCursor := !hasCursor || strings.TrimSpace(string(cursor)) == "null"
+	_, hasCursor := body["next_after"]
 	metric, metricErr := readMetric(t.Context(), p.MetricsAddr(t), metricName)
 	label := fmt.Sprintf(`generation="%d"`, before.Generation)
 	metricOK := baselineErr == nil && metricErr == nil && baseline.EstablishedCounter && metric.EstablishedCounter &&
@@ -415,10 +413,10 @@ func (s *membershipSuite) priorReadyReader(t *testing.T, dsn string, db *pgx.Con
 	warnings := recordsWith(p.Log(), requests.PendingGenerationUnreadyMessage, map[string]any{"generation": float64(before.Generation), "severity": "WARNING"})
 	complete := decodeErr == nil && len(got) == len(ids) && len(got) > 100 && slices.Equal(got, expected)
 	s.e.judge(t, membershipPriorReadyRow, inherited && before.Generation == 2 && !before.Ready && !before.SeedComplete && before == after &&
-		status == http.StatusOK && noCursor && complete && len(warnings) > 0 && metricOK,
+		status == http.StatusOK && !hasCursor && complete && len(warnings) > 0 && metricOK,
 		map[string]any{"prior_ready_current_incomplete": inherited, "before": before, "after": after, "status": status,
-			"legacy_complete": complete, "rows": len(rows), "expected_rows": len(expected), "next_after_nil": noCursor,
-			"warnings": len(warnings), "metric_before": baseline, "metric_after": metric, "query_errors": membershipQueryErrors(decodeErr, baselineErr, metricErr)})
+			"legacy_complete": complete, "rows": len(rows), "expected_rows": len(expected), "next_after_absent": !hasCursor,
+			"warnings": len(warnings), "metric_before": baseline, "metric_after": metric, "query_errors": append(q.errors, membershipQueryErrors(decodeErr, baselineErr, metricErr)...)})
 }
 
 func TestMembershipPriorReadyDoesNotActivateIncomplete(t *testing.T) {
@@ -447,25 +445,18 @@ func TestMembershipPriorReadyDoesNotActivateIncomplete(t *testing.T) {
 	logged := &logtest.Recorder{}
 	registry := metrics.New()
 	m := &requests.Machine{Store: st, Audience: audience, Skew: time.Minute, Log: slog.New(logged), PendingGenerationUnready: requests.NewPendingGenerationUnready(registry)}
-	legacy, err := m.PendingForApprover(t.Context(), ada, requests.PendingStates{})
-	if err != nil || len(legacy) != len(ids) {
-		t.Fatalf("legacy reader: rows=%d error=%v, want %d", len(legacy), err, len(ids))
-	}
 	page, next, err := m.PendingPageForApprover(t.Context(), ada, requests.PendingStates{}, 100, "")
-	got, expected := make([]string, len(page)), make([]string, len(legacy))
+	got, expected := make([]string, len(page)), slices.Clone(ids)
 	for i, row := range page {
 		got[i] = row.RecordID
-	}
-	for i, row := range legacy {
-		expected[i] = row.RecordID
 	}
 	slices.Sort(got)
 	slices.Sort(expected)
 	if err != nil || next != nil || len(page) <= 100 || !slices.Equal(got, expected) {
-		t.Fatalf("prior-ready fallback: rows=%d next=%v error=%v; want all %d legacy rows and nil continuation", len(page), next, err, len(legacy))
+		t.Fatalf("prior-ready fallback: rows=%d next=%v error=%v; want all %d fixture rows and nil continuation", len(page), next, err, len(ids))
 	}
-	// Other valid records, such as the legacy reader's own, may share the log;
-	// exactly one must be the current generation's fallback WARN.
+	// Other valid log records may be present; exactly one must be the current
+	// generation's fallback WARN.
 	fallbacks := 0
 	for _, entry := range logged.Records() {
 		if entry.Level != slog.LevelWarn || entry.Message != requests.PendingGenerationUnreadyMessage {
@@ -478,7 +469,7 @@ func TestMembershipPriorReadyDoesNotActivateIncomplete(t *testing.T) {
 			return true
 		})
 	}
-	if fallbacks != 1 || !strings.Contains(string(registry.Text("broker_pending_generation_unready_total")), `broker_pending_generation_unready_total{generation="2"} 1`) {
+	if fallbacks != 1 || !strings.Contains(string(registry.Text("broker_pending_generation_unready_total")), `broker_pending_generation_unready_total{generation="2"} 1`+"\n") {
 		t.Fatalf("prior-ready fallback did not log and count the current generation once: generation-2 WARN records=%d", fallbacks)
 	}
 	if membershipRead(t, db).Ready {
