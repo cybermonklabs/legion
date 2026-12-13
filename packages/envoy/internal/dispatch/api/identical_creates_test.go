@@ -26,6 +26,7 @@ import (
 )
 
 type identicalTraceMark struct{}
+type identicalTraceKey struct{}
 type identicalTraceStart struct {
 	at        time.Time
 	statement explaintest.Statement
@@ -43,10 +44,10 @@ func (r *identicalTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data
 	if ctx.Value(identicalTraceMark{}) == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, identicalTraceStart{}, identicalTraceStart{time.Now(), explaintest.Statement{SQL: data.SQL, Args: slices.Clone(data.Args)}})
+	return context.WithValue(ctx, identicalTraceKey{}, identicalTraceStart{time.Now(), explaintest.Statement{SQL: data.SQL, Args: slices.Clone(data.Args)}})
 }
 func (r *identicalTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	if span, ok := ctx.Value(identicalTraceStart{}).(identicalTraceStart); ok {
+	if span, ok := ctx.Value(identicalTraceKey{}).(identicalTraceStart); ok {
 		r.mu.Lock()
 		r.sent = append(r.sent, identicalMeasuredStatement{span.statement, time.Since(span.at)})
 		r.mu.Unlock()
