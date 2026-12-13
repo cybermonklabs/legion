@@ -1,34 +1,39 @@
 -- 20261213070000_pull_request_window_checks_cause.up.sql
 --
--- An answer of a head's checks takes that head's reason (checks@<head> in
--- pull_request_window_facts.unread_causes) out of the pull request's facts row. A checks row is
--- answered where it is inserted with unread false, or where a write of its unread leaves it false:
--- a settlement that reads an unread row, or that writes a read row again for a changed view.
--- A mark of the row unread takes nothing out: this release's read of a CI record that fails or
--- finds none stores its fresh reason first (WindowReconcile.keepChecksFailure), and then marks
--- the row. Only the answered head's reason goes; the reasons of other heads and every other
--- answer of the row stay as they are.
+-- A transaction's start time cannot tell whether its answer committed during a CI record read.
+-- A sequence-backed write version lets that read compare under the checks row's lock instead.
+-- Both builds name their columns, so the nullable column needs no backfill or default.
+-- Every write, including the preceding build's, gets a fresh token; deleting and reinserting a
+-- head's row cannot recreate a token a read captured.
 --
--- The release before this one answers a head's checks by writing the checks row alone, and marks
--- them unread with no reason. Without these triggers, that release's mark after its own answer at
--- the same head would show the reason an earlier read of this release gave. This release's read of
--- a CI record that answers takes out every checks reason before it writes the row, so there the
--- trigger finds none; for a settlement this release records, the trigger takes the head's reason
--- out.
+-- Checks reasons stay on the facts row, also before a checks row exists. A clean answer clears
+-- only its head's reason, so the preceding build's later mark cannot revive an earlier failure.
+-- An insert may be uncommitted when a failed read writes its no-row reason. The clearing trigger
+-- therefore runs at commit, locks the facts row in one statement, and removes the key in the next:
+-- filtering for the key before waiting would miss an uncommitted reason and never take its lock.
+-- Both settlements and failed reads lock checks before facts; a no-row read locks only facts.
+-- Neither the mark nor the reason write moves updated_at.
 --
--- The triggers are constraint triggers deferred to the answer's commit, so they take out a reason
--- that a failed read of this release stored while the answer's transaction was still open, which
--- that read's fence on the checks row (keepChecksFailure) could not see. They run in the
--- transaction that holds the checks row locked, so they lock the facts row after the checks row,
--- the order a settlement's ask of an approval check read takes too (commitWindowObservation). They
--- move no updated_at, as keepChecksFailure's write does not, so they fence off no read. Their
--- update changes a row only where the reason is there, so only then does it wake the window
--- (merge_window_notify).
---
--- Creating the triggers takes SHARE ROW EXCLUSIVE on pull_request_window_checks alone, which the
--- runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds; no row is read or rewritten.
+-- Adding the nullable column takes ACCESS EXCLUSIVE on the checks table, bounded by the runner's
+-- five-second lock_timeout. No existing row is read or rewritten.
+create sequence pull_request_window_checks_versions as bigint;
+
+alter table pull_request_window_checks add column version bigint;
+
+create function pull_request_window_checks_version() returns trigger language plpgsql as $$
+begin
+    new.version = nextval('pull_request_window_checks_versions');
+    return new;
+end;
+$$;
+
+create trigger pull_request_window_checks_version before insert or update on pull_request_window_checks
+    for each row execute function pull_request_window_checks_version();
+
 create function pull_request_window_checks_cause() returns trigger language plpgsql as $$
 begin
+    perform from pull_request_window_facts
+    where repo = new.repo and number = new.number for update;
     update pull_request_window_facts f
     set unread_causes = f.unread_causes - ('checks@' || new.head_sha)
     where f.repo = new.repo and f.number = new.number
