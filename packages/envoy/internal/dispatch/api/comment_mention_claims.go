@@ -115,7 +115,6 @@ func (m *mentionSender) claimKnown(item mentionSend) (_ mentionSend, ok bool) {
 // queue to the delivery sweep a lease later. The refreshes tick on a clock.Ticker, which arms the
 // next refresh once the one before it has returned.
 func (m *mentionSender) keepClaims(on clock.Clock) {
-	defer m.done.Done()
 	refresh := clock.NewTicker(on, m.claimRefresh, false)
 	defer refresh.Stop()
 	for {

@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -173,7 +172,8 @@ const DisplayHighlightMark = "searchHighlight"
 // those out (highlightSnippet). Under DisplayBody, any sentinels inside an HTML comment are
 // dropped with that comment before the highlight walk runs; because ts_headline marks one word at
 // a time, a start and its stop stand together inside the comment and never leave the walk's
-// highlight state unbalanced (the same invariant withoutSentinels relies on in highlightSnippet).
+// highlight state unbalanced (the same invariant highlightSnippet relies on when stripping
+// attributes).
 //
 // The snippet is read fresh rather than from the cache: every query cuts its own headline, so a
 // cached snippet would be a tree nothing asks for again, taking the room of a body many readers
@@ -209,10 +209,11 @@ func DisplaySnippetJSON(markdown, start, stop string, mode DisplayMode) json.Raw
 // headlineOptions), so a cleaned value would have marked nothing (appendHTMLHighlightRuns).
 //
 // Only text carries a highlight, so the walk takes the sentinels out of every other attribute of
-// every node it passes and of every mark on it (withoutSentinels), and those leave the state where
-// it was. ts_headline marks the words of an address as it marks any other words: a document stores
-// the autolink `<dispatch://CORE-1>` as `[dispatch://CORE-1](dispatch://CORE-1)` (text's
-// referenceEnd), and a search for CORE answers `<b>CORE</b>-1](dispatch://<b>CORE</b>-1)`, which
+// every node it passes and of every mark on it (mapStrings and marksWithoutSentinels), and those
+// leave the state where it was. ts_headline marks the words of an address as it marks any other
+// words: a document stores the autolink `<dispatch://CORE-1>` as
+// `[dispatch://CORE-1](dispatch://CORE-1)` (text's referenceEnd), and a search for CORE answers
+// `<b>CORE</b>-1](dispatch://<b>CORE</b>-1)`, which
 // SearchSnippet widens back to the whole link (measured on PostgreSQL 18 with headlineOptions).
 // Left in the href, the sentinels make an address the browser cannot read as a
 // reference, so it takes the link away and shows the raw address; left in an image's src, the
@@ -224,8 +225,9 @@ func highlightSnippet(node *Node, start, stop string, inside bool) (bool, int) {
 	if node == nil {
 		return inside, 0
 	}
-	node.Attrs, _ = withoutSentinels(node.Attrs, start, stop)
-	node.Marks = marksWithoutSentinels(node.Marks, start, stop)
+	strip := func(value string) string { return stripSentinels(value, start, stop) }
+	node.Attrs, _ = node.Attrs.mapStrings(node.Type, true, strip)
+	node.Marks = marksWithoutSentinels(node.Marks, strip)
 	if node.Type == "text" {
 		return inside, 0
 	}
@@ -236,7 +238,7 @@ func highlightSnippet(node *Node, start, stop string, inside bool) (bool, int) {
 			continue
 		}
 		var marked int
-		if value, _ := child.Attrs["value"].(string); child.Type == "html" && holdsSentinel(value, start, stop) {
+		if value := attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value(); child.Type == "html" && holdsSentinel(value, start, stop) {
 			rewritten, inside, marked = appendHTMLHighlightRuns(rewritten, value, start, stop, inside)
 			marks += marked
 			continue
@@ -247,8 +249,8 @@ func highlightSnippet(node *Node, start, stop string, inside bool) (bool, int) {
 			rewritten = append(rewritten, child)
 			continue
 		}
-		child.Attrs, _ = withoutSentinels(child.Attrs, start, stop)
-		child.Marks = marksWithoutSentinels(child.Marks, start, stop)
+		child.Attrs, _ = child.Attrs.mapStrings(child.Type, true, strip)
+		child.Marks = marksWithoutSentinels(child.Marks, strip)
 		rewritten, inside, marked = appendHighlightRuns(rewritten, child, start, stop, inside)
 		marks += marked
 	}
@@ -256,54 +258,13 @@ func highlightSnippet(node *Node, start, stop string, inside bool) (bool, int) {
 	return inside, marks
 }
 
-// withoutSentinels is attrs with start and stop taken out of every string value and every string
-// of a list value, which are the shapes of every attribute the schema carries that text can
-// reach: a link's href and title, an image's src, alt and title, a code block's language, a
-// footnote's label, and a typed block's string and list attributes. An html node's value that
-// holds a sentinel is cut around the marked word instead (appendHTMLHighlightRuns), since the web
-// draws an html node as its text. It answers whether it took anything out. The answer is a map of
-// its own where it did and attrs itself where it did not, since one link's attributes are shared
-// by every text node the link spans, so attrs is never written to.
-func withoutSentinels(attrs Attrs, start, stop string) (Attrs, bool) {
-	var cleaned Attrs
-	for name, value := range attrs {
-		var stripped any
-		switch typed := value.(type) {
-		case string:
-			if !holdsSentinel(typed, start, stop) {
-				continue
-			}
-			stripped = stripSentinels(typed, start, stop)
-		case []string:
-			if !slices.ContainsFunc(typed, func(item string) bool { return holdsSentinel(item, start, stop) }) {
-				continue
-			}
-			list := make([]string, len(typed))
-			for index, item := range typed {
-				list[index] = stripSentinels(item, start, stop)
-			}
-			stripped = list
-		default:
-			continue
-		}
-		if cleaned == nil {
-			cleaned = maps.Clone(attrs)
-		}
-		cleaned[name] = stripped
-	}
-	if cleaned == nil {
-		return attrs, false
-	}
-	return cleaned, true
-}
-
-// marksWithoutSentinels is marks with withoutSentinels applied to each mark's attributes, in a
+// marksWithoutSentinels removes sentinels from each mark's attributes, in a
 // slice of its own where any mark changed and marks itself where none did: the runs a text node
 // is cut into share the node's marks, so the slice is never written to.
-func marksWithoutSentinels(marks []Mark, start, stop string) []Mark {
+func marksWithoutSentinels(marks []Mark, strip func(string) string) []Mark {
 	var cleaned []Mark
 	for index, mark := range marks {
-		attrs, changed := withoutSentinels(mark.Attrs, start, stop)
+		attrs, changed := mark.Attrs.mapStrings(mark.Type, true, strip)
 		if !changed {
 			continue
 		}
@@ -404,7 +365,7 @@ func appendHTMLHighlightRuns(into []*Node, value, start, stop string, inside boo
 		if marked {
 			into = append(into, &Node{Type: "text", Text: run, Marks: []Mark{{Type: DisplayHighlightMark}}})
 		} else {
-			into = append(into, &Node{Type: "html", Attrs: Attrs{"value": run}})
+			into = append(into, &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(run)}}})
 		}
 	}
 	return into, runs.inside, runs.marks

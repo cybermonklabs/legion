@@ -103,7 +103,7 @@ func TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheTreesRunIsQu
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	const root = "ACME-1"
+	const root = "LEGION-1"
 	fixture := architectWakeRoot(root)
 	fixture.generation, fixture.claimed = 1, false
 	seedArchitectWakeRoot(t, pool, fixture)
@@ -125,7 +125,7 @@ func TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheTreesRunIsQu
 func TestStrandedLeavesOutAFailedRootArchitectWhoseStartOfTheTreesRunIsQueuedAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	const root = "ACME-2"
+	const root = "LEGION-2"
 	fixture := architectWakeRoot(root)
 	fixture.generation, fixture.state, fixture.task = 1, supervise.StateFailed, false
 	seedArchitectWakeRoot(t, pool, fixture)
@@ -148,7 +148,7 @@ func TestStrandedLeavesOutAFailedRootArchitectWhoseStartOfTheTreesRunIsQueuedAft
 func TestStrandedNamesAFailedRootArchitectWhoseStartOfTheTreesRunAStopOfTheRootsGenerationUndoes(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	const root = "ACME-3"
+	const root = "LEGION-3"
 	fixture := architectWakeRoot(root)
 	fixture.generation, fixture.state, fixture.task = 1, supervise.StateFailed, false
 	seedArchitectWakeRoot(t, pool, fixture)

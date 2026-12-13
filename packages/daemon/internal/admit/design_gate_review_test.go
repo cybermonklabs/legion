@@ -282,7 +282,7 @@ func TestAChangesRequestIsToldOnceWhicheverReadCarriesIt(t *testing.T) {
 // told changes request is not told again, an approval is not rolled back — and no wait starts,
 // since only the person's next act could answer one. Where that review is an approval, the
 // registration itself tells the architect nothing and writes nothing, so it runs no admission pass
-// (Admission.promoteWritten); every required step is open, so the next pass — the review's own,
+// (operation.promoteWritten); every required step is open, so the next pass — the review's own,
 // which the gate seeded here never ran, and the tick stands for — starts the root
 // (record.Waiting's LineFirstPhase): a root whose steps are all open never stays at admitted
 // waiting for a gate fact that has already happened.
@@ -360,7 +360,7 @@ func TestAReviewAnotherSupersededChangesNoGateState(t *testing.T) {
 			name: "an approval older than the changes request the gate records",
 			gate: record.DesignGate{Issue: "LEGION-100", Step: record.DesignStepSpec, ArtifactID: "artifact-root", LatestVersion: 4,
 				ToldChangesVersion: new(4), ToldChangesReason: "name the rollback path", ToldChangesMark: newer},
-			late: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: superseded},
+			late: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: superseded, Actor: alice},
 		},
 		{
 			name: "a changes request older than the approval the gate records",
@@ -397,7 +397,7 @@ func TestAReviewAnotherSupersededChangesNoGateState(t *testing.T) {
 		// The same late review on a root waiting on its gate from a later hand-back answers nothing:
 		// the person gave it before that wait began. A gate standing open answers the wait by
 		// itself (the question-wait slice's answerOpenGates), as its approval, never as this review.
-		// The late review writes nothing, so it runs no admission pass (Admission.promoteWritten);
+		// The late review writes nothing, so it runs no admission pass (operation.promoteWritten);
 		// the pass that reads the gate is the next one, which the tick stands for.
 		t.Run(tc.name+", the root waiting on its gate", func(t *testing.T) {
 			pool := migratedPool(t)
@@ -438,7 +438,7 @@ func TestAReviewOfAnOlderVersionChangesNoGateState(t *testing.T) {
 			name: "an approval of the older version after the newer one's told changes request",
 			gate: record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 2,
 				ToldChangesVersion: new(2), ToldChangesReason: "name the rollback path", ToldChangesMark: reviewed},
-			late: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Mark: late},
+			late: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Mark: late, Actor: alice},
 		},
 		{
 			name: "a changes request of the older version after the newer one's approval",
@@ -540,7 +540,7 @@ func changesOf(version int, reason string, mark record.EventMark) intake.Dispatc
 
 // approvalOf is an approval of the root's spec at version, recorded at mark.
 func approvalOf(version int, mark record.EventMark) intake.DispatchArtifact {
-	return intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: version, Mark: mark}
+	return intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: version, Mark: mark, Actor: alice}
 }
 
 // A time-only read (from a Dispatch that does not give the sequence: one deployed after the daemon,

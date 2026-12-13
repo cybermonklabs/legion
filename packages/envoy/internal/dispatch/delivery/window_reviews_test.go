@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 	"unicode"
 )
 
@@ -33,9 +32,10 @@ func windowWritersOnly(query string, nodes []any, readers map[string]bool) []any
 	return kept
 }
 
-// windowWritersPull applies windowWritersOnly to the reviews in a copy of pull.
-// It omits mergeable when query does not select that field.
-// It never changes the fixture map.
+// windowWritersPull copies pull, omits an unrequested mergeable field, and applies
+// windowWritersOnly to its requested latest opinions, without changing the fixture. It answers
+// the approval check as GitHub filters it (windowApprovalCheckAnswered), and none where the
+// query asks for none.
 func windowWritersPull(query string, pull map[string]any, readers map[string]bool) map[string]any {
 	answered := maps.Clone(pull)
 	asked := false
@@ -48,12 +48,18 @@ func windowWritersPull(query string, pull map[string]any, readers map[string]boo
 	if !asked {
 		delete(answered, "mergeable")
 	}
-	reviews, ok := pull["latestOpinionatedReviews"].(map[string]any)
-	if !ok {
-		return answered
+	if check, ok := pull["approvalCheck"].(map[string]any); ok && strings.Contains(query, "approvalCheck:") {
+		answered["approvalCheck"] = windowApprovalCheckAnswered(query, check)
+	} else {
+		delete(answered, "approvalCheck")
 	}
-	nodes, _ := reviews["nodes"].([]any)
-	answered["latestOpinionatedReviews"] = map[string]any{"pageInfo": reviews["pageInfo"], "nodes": windowWritersOnly(query, nodes, readers)}
+	reviews, _ := pull["latestOpinionatedReviews"].(map[string]any)
+	if reviews != nil && strings.Contains(query, "latestOpinionatedReviews(") {
+		nodes, _ := reviews["nodes"].([]any)
+		answered["latestOpinionatedReviews"] = map[string]any{"pageInfo": reviews["pageInfo"], "nodes": windowWritersOnly(query, nodes, readers)}
+	} else {
+		delete(answered, "latestOpinionatedReviews")
+	}
 	return answered
 }
 
@@ -169,9 +175,7 @@ func TestAReviewEventsApprovalCountsOnceAWritersOnlyReadReturnsIt(t *testing.T) 
 	refresh := listenConn(t, t.Context(), r.pool, MergeWindowRefreshChannel)
 	recordWindowApproval(t, r, "alice", 7, 1)
 	recordWindowApproval(t, r, "mallory", 7, 2)
-	if nextNotification(t, t.Context(), refresh, 2*time.Second) == nil {
-		t.Fatal("an approval no writers-only read returned woke no refresh")
-	}
+	nextNotification(t, refresh, "the refresh an unconfirmed approval wakes")
 	if got := windowReviewLines(t, r); len(got) != 0 {
 		t.Fatalf("ReadWindow's reviews after the review events = %q, want none before a writers-only read", got)
 	}
@@ -236,5 +240,35 @@ func TestADismissalDuringTheWritersOnlyReadStands(t *testing.T) {
 	var row string
 	if err := r.pool.QueryRow(t.Context(), `select review_id || ' ' || state from pull_request_reviews where repo = 'acme/widgets' and number = 7 and reviewer = 'alice'`).Scan(&row); err != nil || row != "3 DISMISSED" {
 		t.Fatalf("alice's row after a dismissal during the read = %q (%v), want 3 DISMISSED", row, err)
+	}
+}
+
+// A reviews page with no advancing cursor leaves that pull request unread, but does not hide
+// later subjects on the same list page or prevent the repository's complete read.
+func TestANonadvancingOpinionCursorLeavesOnlyItsReviewsUnread(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	recordWindowApproval(t, r, "alice", 7, 30)
+	pull := windowTestPull(7, "main")
+	pull["latestOpinionatedReviews"] = map[string]any{
+		"pageInfo": map[string]any{"hasNextPage": true},
+		"nodes":    []any{windowReviewNode("alice", 7, 30)},
+	}
+	seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{pull, windowTestPull(8, "main")}
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if !windowReviewsUnread(t, r, "acme/widgets", 7) {
+		t.Fatal("#7's incomplete reviews are not unread")
+	}
+	if got, want := windowReviewLines(t, r), []string{"#8 alice APPROVED"}; !slices.Equal(got, want) {
+		t.Fatalf("ReadWindow's reviews = %q, want %q from the later subject", got, want)
+	}
+	var recorded int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_repositories where repo = 'acme/widgets'`).Scan(&recorded); err != nil || recorded != 1 {
+		t.Fatalf("%d complete reads recorded (%v), want 1", recorded, err)
 	}
 }

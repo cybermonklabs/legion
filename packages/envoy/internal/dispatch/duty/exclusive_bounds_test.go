@@ -1,7 +1,6 @@
 package duty_test
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"net"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,7 +34,7 @@ func TestExclusiveBoundsAPeriodReadThatWaitsOnALock(t *testing.T) {
 	leases := leasesOf(t, database)
 	ctx := testwait.Context(t)
 	fake := clocktest.New(tickDue)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	const name = "read-bound"
 
@@ -73,7 +73,7 @@ func TestExclusiveBoundsARecordThatGetsNoAnswer(t *testing.T) {
 	leases := leasesOf(t, database)
 	ctx := testwait.Context(t)
 	fake := clocktest.New(tickDue)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	const name = "record-bound"
 
@@ -120,7 +120,7 @@ func TestExclusiveBoundsATakeThatGetsNoAnswer(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
 	fake := clocktest.New(tickDue)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	const name = "take-bound"
 
@@ -150,7 +150,7 @@ func TestExclusiveBoundsAnUnlockThatGetsNoAnswer(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
 	fake := clocktest.New(tickDue)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	const name = "unlock-bound"
 
@@ -255,7 +255,7 @@ func advanceLeaseBound(t *testing.T, fake *clocktest.Fake, statement string, ans
 
 // requireLeaseDeadlineLog checks the error on the named statement's line, not on a later line
 // about cleanup. The test reads the buffer only after the gate returns.
-func requireLeaseDeadlineLog(t *testing.T, logs *bytes.Buffer, message string) {
+func requireLeaseDeadlineLog(t *testing.T, logs *logtest.Buffer, message string) {
 	t.Helper()
 	output := logs.String()
 	for line := range strings.SplitSeq(output, "\n") {

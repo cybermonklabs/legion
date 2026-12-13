@@ -59,8 +59,8 @@ type Call struct {
 	// PodUID is ReplaceIssuePod's pod, and the pod a launch replaced as its round's own
 	// replacement (ReplaceRoundPodAtLaunch, whose Spec is the launch's).
 	PodUID string
-	// Role is WorkspaceWork's role.
-	Role claim.Role
+	// Token is WorkspaceWork's claim.
+	Token claim.Token
 	// AllHeads is the scope requested of the pod's launcher.
 	AllHeads bool
 	// MergedHeads are the merged heads WorkspaceWork's and PodWorkspaceWork's read was sent, which
@@ -421,13 +421,14 @@ func (r *Runtime) ScriptWorkspaceWork(issue string, work runtime.WorkspaceWork) 
 // launcher refused. nil clears it, and the issue's scripted reading answers again.
 func (r *Runtime) FailWorkspaceWork(issue string, err error) { r.fail("WorkspaceWork:"+issue, err) }
 
-// WorkspaceWork records its call, the merged heads it was sent among it, and answers what
-// FailWorkspaceWork set for the issue, else what ScriptWorkspaceWork set, else no work.
-func (r *Runtime) WorkspaceWork(_ context.Context, issue string, role claim.Role, mergedHeads []string) (runtime.WorkspaceWork, error) {
+// WorkspaceWork records its call, the claim it reads through and the merged heads it was sent among
+// it, and answers what FailWorkspaceWork set for the issue, else what ScriptWorkspaceWork set, else
+// no work.
+func (r *Runtime) WorkspaceWork(_ context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "WorkspaceWork", Issue: issue, Role: role, MergedHeads: slices.Clone(mergedHeads)})
+	r.calls = append(r.calls, Call{Method: "WorkspaceWork", Issue: issue, Token: token, MergedHeads: slices.Clone(mergedHeads)})
 	return r.workspaceWork(issue)
 }
 
@@ -451,7 +452,7 @@ func (r *Runtime) reading() {
 }
 
 // PodWorkspaceWork is the read the Sandbox runtime has the issue pod's launcher make: it records
-// its call, with no role, and answers as WorkspaceWork does, naming the pod the issue's Sandbox
+// its call, with no claim, and answers as WorkspaceWork does, naming the pod the issue's Sandbox
 // holds at the call (ScriptIssuePod, followed through the replacements the fake made), as the
 // Sandbox runtime names the pod its launcher read, error or not. An issue no ScriptIssuePod named
 // names no pod.

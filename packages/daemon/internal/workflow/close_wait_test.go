@@ -266,15 +266,22 @@ func answerOf(issue string, children []dispatch.IssueChild, checks ...dispatch.C
 }
 
 // enteredVerifying fails the test unless issue's merge stood it in verifying as an entry does: the
-// status testing written once, the merge snapshot on its row, the stored wait with the moment of
-// the entry, one row for close-wait.md, one read of its checks, one close-waits notice, no done and
-// no Dispatch message.
+// status testing written once, and the rest of the entry (entryStands).
 func (r *waitRig) enteredVerifying(issue string, number int, merge, head string) {
 	r.t.Helper()
-	r.stands(issue, phase.Verifying, "testing")
 	if got := r.statusWrites(issue, "testing"); got != 1 {
 		r.t.Fatalf("%s's testing status writes = %d, want one", issue, got)
 	}
+	r.entryStands(issue, number, merge, head)
+}
+
+// entryStands fails the test unless issue stands in verifying as an entry into it leaves it,
+// whatever testing writes it queued: the status testing on the record, no done written, the merge
+// snapshot on its row, the stored wait with the moment of the entry, one row for close-wait.md, one
+// read of its checks, one close-waits notice and no Dispatch message.
+func (r *waitRig) entryStands(issue string, number int, merge, head string) {
+	r.t.Helper()
+	r.stands(issue, phase.Verifying, "testing")
 	if got := r.statusWrites(issue, "done"); got != 0 {
 		r.t.Fatalf("%s's done status writes = %d, want none: the merge closes nothing", issue, got)
 	}
@@ -524,6 +531,31 @@ func TestTheCloseReadsTheChildrenFromDispatch(t *testing.T) {
 	}
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "icebox"}}, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
+}
+
+// A fresh close read carries no sequence for its child list. A member whose record still says
+// done must hold the parent's close when that read shows it open again; the missing sequence
+// cannot establish that the reopen is older than the committed close.
+func TestAFreshUnsequencedChildReopenHoldsTheParentsClose(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"todo", "testing", "future_status"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Merging, "retro")
+			rig.seedChild(waitChild, phase.Done, "done")
+			rig.mergeRoot()
+			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: status}}, passing("c-after", waitRootMerge)))
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			stored := rig.stored(waitRoot)
+			if len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != waitChild || rig.statusWrites(waitRoot, "done") != 0 {
+				t.Fatalf("after a fresh %s child read: wait %+v, done writes %d; want the close held on %s",
+					status, stored, rig.statusWrites(waitRoot, "done"), waitChild)
+			}
+			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
+			closedOnChecks(t, rig, waitRoot)
+		})
+	}
 }
 
 // A Dispatch child that is a tree of its own is no member of the merged issue's tree, so the issues
@@ -800,6 +832,29 @@ func (r *waitRig) laterMerge() {
 // close stays unread and is read again. A read that names the newest merge decides it.
 func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 	t.Parallel()
+	t.Run("C23_recorded_merge_changes_during_collection", func(t *testing.T) {
+		rig := newWaitRig(t, claim.RoleTester)
+		mergedRoot(t, rig)
+		first := rig.issue(waitRoot).Merge
+		inFlight := answerOf(waitRoot, nil, noResult("c-after", waitChildMerge))
+		inFlight.MergeAncestry = []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitChildMerge}}
+		readAt := rig.now.Add(time.Minute)
+		rig.laterMerge()
+		latest := rig.issue(waitRoot).Merge
+		seedPR(t, rig.pool, mergedRowOf(waitRoot, latest))
+		rig.now = readAt.Add(time.Second)
+		rig.fact(intake.CloseChecksRead{Issue: waitRoot, Generation: waitGeneration, ReadAt: readAt, Answer: &inFlight})
+		if wait := rig.stored(waitRoot); wait.Unread == nil || productionCheck(t, rig.pool, waitRoot) != nil {
+			t.Fatalf("an in-flight proof for %s authorized the new recorded merge %s: %+v", waitRootMerge, waitLaterMerge, wait)
+		}
+		inFlight.MergeAncestry[0].RecordedMerge = waitLaterMerge
+		rig.read(waitRoot, inFlight)
+		for _, check := range checkOfEachMerge(t, rig.pool, waitRoot, "the fresh proof for the new recorded merge", first, latest) {
+			if !check.Open() {
+				t.Fatalf("fresh proof for the new recorded merge opened %+v, want each merge's normal check open", check)
+			}
+		}
+	})
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
 	rig.mergeRoot()
@@ -821,7 +876,10 @@ func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 // A check Dispatch answers unknown because it could not place a result, or could not make a read,
 // is read again on the backoff (D4): the read queues one more read, due a minute on, and the same
 // answer read again queues the next one further out, as long after the read as the answer has
-// stood. A check with no result waits for evidence, so its read queues no read again.
+// stood. So is such a check at a later merge, one the record does not name, that the read's
+// ancestry proves holds the recorded merge (record.MergeAncestry): the read counts, and the stored
+// wait holds Dispatch's unknown, not an unread read. A check with no result waits for evidence, so
+// its read queues no read again.
 func TestACheckDispatchCouldNotPlaceIsReadAgainOnTheBackoff(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []string{dispatch.PassStandsReasonNotPlaced, dispatch.PassStandsReasonReadFailed} {
@@ -842,6 +900,37 @@ func TestACheckDispatchCouldNotPlaceIsReadAgainOnTheBackoff(t *testing.T) {
 			again := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
 			if len(again) != 1 || again[0].nextAt.Sub(rig.now) <= time.Minute {
 				t.Fatalf("close_read rows after the same answer again = %+v, want one due more than a minute after %s", again, rig.now)
+			}
+		})
+		t.Run("proved later basis "+reason, func(t *testing.T) {
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Merging, "retro")
+			rig.mergeRoot()
+			rig.ranOut(waitRoot, "close_read")
+			unknown := answerOf(waitRoot, nil, check("c-after", waitLaterMerge, dispatch.PassStandsUnknown, reason))
+			unknown.MergeAncestry = []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitLaterMerge}}
+			counted := func(after string) {
+				t.Helper()
+				wait := rig.stored(waitRoot)
+				if wait.Unread != nil || len(wait.Checks) != 1 || wait.Checks[0].ID != "c-after" || wait.Checks[0].When != dispatch.CheckAfterMerge ||
+					wait.Checks[0].Answer != dispatch.PassStandsUnknown || wait.Checks[0].Reason != reason {
+					t.Fatalf("the stored wait after %s: unread %+v, checks %+v; want the read counted at %s, which holds %s, and c-after unknown for %s",
+						after, wait.Unread, wait.Checks, waitLaterMerge, waitRootMerge, reason)
+				}
+			}
+			rig.read(waitRoot, unknown)
+			counted("the proved unknown answer")
+			rows := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
+			if len(rows) != 1 || !rows[0].nextAt.Equal(rig.now.Add(time.Minute)) {
+				t.Fatalf("close_read rows after the proved unknown answer = %+v, want one due a minute after %s", rows, rig.now)
+			}
+			rig.ranOut(waitRoot, "close_read")
+			rig.now = rows[0].nextAt
+			rig.read(waitRoot, unknown)
+			counted("the same proved answer again")
+			again := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
+			if len(again) != 1 || again[0].nextAt.Sub(rig.now) <= time.Minute {
+				t.Fatalf("close_read rows after the same proved answer again = %+v, want one due more than a minute after %s", again, rig.now)
 			}
 		})
 	}

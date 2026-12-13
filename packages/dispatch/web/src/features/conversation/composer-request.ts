@@ -1,14 +1,16 @@
-import { carriedIdsOf, type FollowedBlocks } from "./block-spans";
+import { editBlocks, type FollowedBlocks } from "./block-spans";
 import { type AskOptionDraft, type SeededMention, submittedAskOptions } from "./composer-draft";
 import type { HeldSend } from "./held-sends";
 import {
   requestFor,
   type SaveCommentEdit,
   type SentDraft,
+  type SentEdit,
   type SentRequest,
   type StatementAnchor,
   saveCommentEdit,
 } from "./send-request";
+import type { EditSnapshot } from "./useEditBlocks";
 
 interface ComposerRequestInput
   extends Pick<SentRequest, "anchor" | "kind" | "owner" | "plainDelivery" | "replyTo"> {
@@ -22,8 +24,9 @@ interface ComposerRequestInput
 
 /** The send as the composer's own state addresses and shapes it: what Send puts on the wire,
  *  and what a held send is compared with to tell an untouched draft from an edited one. The
- *  edited comment's blocks as the field followed them (`followed`) and the mentions the issue
- *  page's line wrote for its reply (`seeds`) are read where the composer keeps them. */
+ *  edited comment's blocks as the field followed them (`followed`), the mentions the issue
+ *  page's line wrote for its reply (`seeds`) and the read of the edited comment's body the save
+ *  is held to (`snapshot`) are read where the composer keeps them. */
 export function composeRequest(
   {
     anchor,
@@ -40,26 +43,14 @@ export function composeRequest(
   }: ComposerRequestInput,
   draft: SentDraft,
   followed: FollowedBlocks | undefined,
-  seeds: readonly SeededMention[]
+  seeds: readonly SeededMention[],
+  snapshot: EditSnapshot | undefined
 ): Omit<SentRequest, "sendKey"> {
   return {
     anchor,
     ask: { multiple, options: submittedAskOptions(askOptions), urgency },
     draft,
-    edit:
-      edit === undefined
-        ? undefined
-        : {
-            // The body the field started from, which an editor checks before it puts this edit
-            // back should it be refused (`changed`).
-            base: edit.body,
-            // Worked out from the body the send carries, never from another copy of the text:
-            // the field holds LF where a comment stored with CR LF had CR LF, and so do the
-            // followed spans.
-            carried: carriedIdsOf(followed, draft.body),
-            id: edit.id,
-            save: saveEdit ?? saveCommentEdit,
-          },
+    edit: edit === undefined ? undefined : editOf(edit, saveEdit, draft, followed, snapshot),
     kind,
     owner,
     plainDelivery,
@@ -69,6 +60,34 @@ export function composeRequest(
     ...(seeds.length === 0 ? {} : { seeds }),
     // Only the issue page's line names a statement; no other send carries the field.
     ...(statement === undefined ? {} : { statement }),
+  };
+}
+
+/** What a save of `edit` sends beside `draft`, held to `snapshot`, the read of the comment's body
+ *  the save is held to: that read's ETag as `If-Match`, and the block ids the field followed
+ *  from that same read (`editBlocks`). The editor holds Save until a read is in
+ *  (`useEditBlocks`), so an edit with none is a page bug, refused here rather than sent with no
+ *  precondition. */
+function editOf(
+  edit: { readonly body: string; readonly id: string },
+  saveEdit: SaveCommentEdit | undefined,
+  draft: SentDraft,
+  followed: FollowedBlocks | undefined,
+  snapshot: EditSnapshot | undefined
+): SentEdit {
+  if (snapshot?.id !== edit.id) {
+    throw new Error("An edit is saved only over a read of its comment's body (useEditBlocks).");
+  }
+  return {
+    // The body the field started from, which an editor checks before it puts this edit back
+    // should it be refused (`changed`).
+    base: edit.body,
+    // Worked out from the body the send carries, never from another copy of the text: the
+    // field holds LF where a comment stored with CR LF had CR LF, and so do the followed spans.
+    blocks: editBlocks(snapshot.etag, followed, draft.body),
+    id: edit.id,
+    ifMatch: snapshot.etag,
+    save: saveEdit ?? saveCommentEdit,
   };
 }
 

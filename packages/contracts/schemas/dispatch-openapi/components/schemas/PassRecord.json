@@ -1,0 +1,44 @@
+{
+  "properties": {
+    "counts": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/PassCounts"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "instance": {
+      "type": "string"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "instance",
+    "started_at",
+    "ended_at",
+    "state",
+    "counts"
+  ],
+  "type": "object"
+}

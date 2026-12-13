@@ -27,7 +27,7 @@ export interface CodexAgentStream {
   delivered(text: string, dispatchMessageId?: string): void
   /** Expects the user message a person's message is about to become through `codex queue`, so
    *  its row is tagged with the Dispatch message it is and the page shows it once. */
-  expect(text: string, dispatchMessageId: string): void
+  expect(text: string, dispatchMessageId: string): () => void
   rebind(sessionId: string): void
   /** The session's NATS connection closed for good and the server opened `connection` in its
    *  place (`channelReopener`): frames go out on it from now on, and the control subject is taken
@@ -208,8 +208,13 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       )
     },
     expect(text, dispatchMessageId) {
-      expected.push({ dispatchMessageId, key: comparableLines(text).join("\n") })
+      const entry = { dispatchMessageId, key: comparableLines(text).join("\n") }
+      expected.push(entry)
       while (expected.length > EXPECTED_MAX) expected.shift()
+      return () => {
+        const index = expected.indexOf(entry)
+        if (index >= 0) expected.splice(index, 1)
+      }
     },
     rebind(next) {
       if (control.stopped || next === session) return

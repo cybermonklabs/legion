@@ -106,13 +106,13 @@ def deal(names: list, seconds: dict, parallel: set, groups: int, slots: int) -> 
 
 def render(module: str, package: str, source: str, dealt: dict, load: dict, seconds: dict, slots: int) -> str:
     lines = [
-        f"# The groups of {module}/{package}'s top-level tests, one per leg of .github/go-legs.yaml that",
-        "# runs a share of the package (`- <package>: <group>`). What the legs and the groups must hold to,",
-        "# and what is an error and what a warning, is in .github/ci-notes/ci-job-daemon-go.md, section",
-        "# \"Why internal/daemon's tests run in three legs\"; .github/scripts/go_legs.py holds it, and prints",
-        "# a leg's group as -run=^(<name>|...)$. A test no group names runs in the group that file's rule",
-        "# gives it, the same in every leg, and this file is written again to put it where its time belongs:",
-        "# .github/scripts/go_legs_groups.py, from a run of the package on the runner the legs run on.",
+        f"# The groups of {module}/{package}'s top-level tests.",
+        "# Each leg of .github/go-legs.yaml runs one share (`- <package>: <group>`).",
+        "# The native group rules, errors and warnings are in",
+        "# .github/ci-notes/ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated.",
+        "# .github/scripts/go_legs.py prints each group's anchored -run=^(<name>|...)$ pattern.",
+        "# Every leg assigns a test no group names to the same single group.",
+        "# Rebalance with .github/scripts/go_legs_groups.py from a run on the legs' runner.",
         f"# Times: {source}.",
         f"# Modelled leg time, serial tests' sum plus parallel tests' sum over {slots}: "
         + ", ".join(f"group {group} {load[group]:.0f} s" for group in dealt) + ".",

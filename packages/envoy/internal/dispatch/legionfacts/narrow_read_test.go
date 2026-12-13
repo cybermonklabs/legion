@@ -1,16 +1,12 @@
 package legionfacts
 
 import (
-	"context"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -85,28 +81,6 @@ func TestAFilingOutsideTheScopeHoldsTheRootTheProjectComputedWhole(t *testing.T)
 // eventLogStatement matches a statement that reads the event log.
 var eventLogStatement = regexp.MustCompile(`\bevents\b`)
 
-// statementTracer records the SQL and the arguments of every statement a traced pool runs
-// (storetest.Traced), so a test can plan each statement again with the values it ran with.
-type statementTracer struct {
-	mu         sync.Mutex
-	statements []tracedStatement
-}
-
-// tracedStatement is one statement a traced pool ran, and its arguments.
-type tracedStatement struct {
-	sql  string
-	args []any
-}
-
-func (r *statementTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	r.mu.Lock()
-	r.statements = append(r.statements, tracedStatement{sql: data.SQL, args: slices.Clone(data.Args)})
-	r.mu.Unlock()
-	return ctx
-}
-
-func (r *statementTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
 // TestANarrowPassReadsTheEventLogOnlyByIssueOrByItsPage: a pass after an event reads the event
 // log only through what bounds it, never whole. The computation reads it by the issues it computes,
 // the phase work among them: the whole log's read of phase work (legion.PhaseWorkKeys) cost every
@@ -128,31 +102,28 @@ func TestANarrowPassReadsTheEventLogOnlyByIssueOrByItsPage(t *testing.T) {
 	open := run.fixture.Open[0]
 	run.writeEvent(t, open, "implementer", "issue.updated", `{"status":"in_progress"}`, run.at.Add(-time.Minute))
 
-	recorder := &statementTracer{}
+	recorder := &timedTracer{}
 	run.deps.Pool = storetest.Traced(t, run.database.Pool, recorder, nil)
 	changed := run.pass(t)
 	if !slices.Contains(changed, open) {
 		t.Fatalf("the pass after an event on %s changed %v, which does not hold it, so it computed nothing this test can judge", open, changed)
 	}
 
-	recorder.mu.Lock()
-	statements := slices.Clone(recorder.statements)
-	recorder.mu.Unlock()
 	read, byIndex, unkeyed := 0, map[string]int{}, []string{}
-	for _, statement := range statements {
-		if !eventLogStatement.MatchString(statement.sql) {
+	for _, statement := range recorder.Statements() {
+		if !eventLogStatement.MatchString(statement.SQL) {
 			continue
 		}
 		read++
-		plan, text := explaintest.AnalyzedPlan(t, t.Context(), run.database.Pool, statement.sql, statement.args...)
+		plan, text := explaintest.AnalyzedPlan(t, t.Context(), run.database.Pool, statement.SQL, statement.Args...)
 		for _, node := range explaintest.Nodes(t, plan) {
 			onEvents := node.Relation == "events" || (node.Relation == "" && strings.HasPrefix(node.Index, "events"))
 			switch {
 			case !onEvents:
 			case node.Type == "Seq Scan":
-				t.Errorf("the narrow pass reads the event log whole:\n%s\n%s", strings.TrimSpace(statement.sql), text)
+				t.Errorf("the narrow pass reads the event log whole:\n%s\n%s", strings.TrimSpace(statement.SQL), text)
 			case node.Index != "" && node.IndexCond == "":
-				unkeyed = append(unkeyed, node.Index+": "+strings.Join(strings.Fields(statement.sql), " "))
+				unkeyed = append(unkeyed, node.Index+": "+strings.Join(strings.Fields(statement.SQL), " "))
 			case node.Index != "":
 				byIndex[node.Index+" ("+node.IndexCond+")"]++
 			}

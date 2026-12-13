@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -445,8 +444,8 @@ func TestRoomAppendsIsAPoolOfItsOwnThatUseCounts(t *testing.T) {
 	if again, err := database.Pool.RoomAppends(); err != nil || again != appends {
 		t.Fatalf("a second RoomAppends = %p, %v; want the pool the first opened, %p", again, err, appends)
 	}
-	if got := appends.Config().MaxConns; got != roomAppendsPoolSize {
-		t.Fatalf("room-appends pool holds at most %d connections, want %d", got, roomAppendsPoolSize)
+	if got, want := appends.Config().MaxConns, int32(roomAppendsPoolSize); got != want {
+		t.Fatalf("room-appends pool holds at most %d connections, want %d", got, want)
 	}
 
 	sharedAcquires := database.Pool.Stat().AcquireCount()
@@ -629,7 +628,7 @@ func TestEachBeginRefusalIsKeyedToItsCaller(t *testing.T) {
 	loggedSites.Clear()
 	ctx, release := HoldsConnection(context.Background())
 	defer release()
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	if _, err := beginFromOneSite(ctx, database.Pool); !errors.Is(err, ErrNestedAcquire) {

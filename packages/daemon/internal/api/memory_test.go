@@ -266,8 +266,8 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		priority bool
 		// roles is whether the caller is served the roles a deployment defines: the phase step,
 		// the issues' stepRole, and the stranded claims, waiting wakes and pause stops of such a
-		// role (deploymentRolesContract). A caller below it is served the step issue as at work. No
-		// pod's claims place a caller at it (callerKind.reaches), so the rows served it are the
+		// role (deploymentRolesContract). A caller below it is served the step issue as at work.
+		// No pod's claims place a caller at it (callerKind.reaches), so the rows served it are the
 		// three this daemon serves its own body.
 		roles bool
 		// seq is whether the caller is served `daemon.stateSeq`, the sequence of the newest state

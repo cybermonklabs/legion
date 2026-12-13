@@ -1,0 +1,16 @@
+{
+  "properties": {
+    "state": {
+      "enum": [
+        "open",
+        "answered",
+        "resolved"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}

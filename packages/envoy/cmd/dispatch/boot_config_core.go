@@ -28,6 +28,7 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if err := refuseRemovedSettings(env); err != nil {
 		return bootConfig{}, err
 	}
+	warnRetiredSettings(env)
 	boot := bootConfig{
 		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
 		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
@@ -72,15 +73,12 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 	}
-	agentTokens := env.get("DISPATCH_AGENT_TOKEN")
-	if strings.TrimSpace(agentTokens) == "" {
-		return bootConfig{}, errors.New("DISPATCH_AGENT_TOKEN required")
+	var err error
+	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
+		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
+			return bootConfig{}, fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)
+		}
 	}
-	tokens, err := auth.ParseSharedAgentTokens(agentTokens)
-	if err != nil {
-		return bootConfig{}, fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)
-	}
-	boot.AgentTokens = tokens
 	if setting := env.get("DISPATCH_SIGNING_KEY"); strings.TrimSpace(setting) != "" {
 		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
 			return bootConfig{}, fmt.Errorf("DISPATCH_SIGNING_KEY %w", err)
@@ -102,9 +100,6 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	if boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar)); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.StreamMaxBytes, err = bus.ParseStreamMaxBytes(env.get(bus.StreamMaxBytesEnvVar)); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.RoleHolderWindows, err = roleHolderWindows(env); err != nil {

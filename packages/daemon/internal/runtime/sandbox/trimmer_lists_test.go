@@ -34,8 +34,8 @@ import (
 // deletes all of it (a child of the cache home a role cannot afford to lose, as the browser
 // registry and the Claude npm cache cannot be). The same narrowness is why the reclaim guard
 // reads the two lists as lists rather than as prose: reclaim_doc_test.go here reads them from
-// reclaim_doc_extract.txt, and internal/textcheck holds that copy to docs/kubernetes.md's own
-// lists, so a check that accepts a mention anywhere cannot stand in for either.
+// reclaim_doc_extract.txt rather than from the guide. A check that accepts a mention anywhere
+// cannot stand in for a reading of the lists.
 //
 // A path both lists name is a contradiction and fails too: the trimmer would delete entries of a
 // root it is told at the same line never to write to, and which of the two the code follows is

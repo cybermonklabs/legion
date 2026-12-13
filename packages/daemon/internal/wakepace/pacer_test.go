@@ -453,6 +453,45 @@ func TestAJoinCountsAPassOnlyForThePlacesItNowGoesAheadOf(t *testing.T) {
 	}
 }
 
+// A mark counts what it changes for every other waiting place: a place the marked one now goes
+// ahead of counts the pass, and one that now goes out before it counts the place it gave up ahead
+// of that one (Waited's left). s1 and s2 wait in the second queue and f1, f2 and f3 in the first,
+// so the order is f1, f2, f3, s1, s2. s1's mark puts it at the back of the first queue, and the
+// second queue's turn after three message turns then goes to s2: the order is f1, f2, f3, s2, s1.
+// s2 goes out a turn earlier, and its leave count says why; s1 goes ahead of no place, so no pass
+// count moves. The negative control is a Mark that counts only the places it passes, which leaves
+// s2's leave count at 0.
+func TestAMarkCountsALeaveForEachPlaceThatNowGoesOutBeforeIt(t *testing.T) {
+	p, _ := newPacer(rate, 1)
+	p.Join(Second) // Spend the burst, with the queue run at zero.
+	s1, s2 := p.Join(Second), p.Join(Second)
+	f1, f2, f3 := p.Join(First), p.Join(First), p.Join(First)
+
+	if !s1.Mark() {
+		t.Fatal("Mark of s1, waiting in the second queue, = false")
+	}
+	if !s2.Before(s1) {
+		t.Fatal("s1's mark did not put s2 ahead of it")
+	}
+	type counts struct{ passes, passed, left int }
+	for _, c := range []struct {
+		name string
+		pl   *Place
+		want counts
+	}{
+		{"s1", s1, counts{passed: 3}},
+		{"s2", s2, counts{passed: 3, left: 1}},
+		{"f1", f1, counts{passes: 2}},
+		{"f2", f2, counts{passes: 2}},
+		{"f3", f3, counts{passes: 2}},
+	} {
+		passed, left := c.pl.Waited()
+		if got := (counts{c.pl.Passes(), passed, left}); got != c.want {
+			t.Errorf("%s counts %+v after s1's mark, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
 // A mark moves a waiting other to the back of the message queue, behind the messages already
 // there and ahead of the others it waited with; it moves nothing else. A Mark that put the place
 // at the front would run it before the messages, and one that left it where it was would run it

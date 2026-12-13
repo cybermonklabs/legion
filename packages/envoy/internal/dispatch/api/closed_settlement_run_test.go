@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // runCloseSpec is the spec of TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun: a paragraph
@@ -128,12 +129,11 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 		t.Fatalf("parse the browser's paragraph: %v", err)
 	}
 	peer := connectBrowserPeer(t, documentService, spec.id)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	stored := storedUpdateCount(t, database, spec.id)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		kept := slices.DeleteFunc(slices.Clone(tree.Children), func(child *pmdoc.Node) bool {
-			id, _ := child.Attrs[pmdoc.BlockIDAttr].(string)
-			return id == "deleted-decision"
+			return child.ID() == "deleted-decision"
 		})
 		if len(kept) == len(tree.Children) {
 			return fmt.Errorf("the document holds no block %q to delete", "deleted-decision")

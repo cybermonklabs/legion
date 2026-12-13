@@ -1,8 +1,5 @@
 package main
 
-//ci:reads .dispatch/architecture/** TestTheProofRowsCoverEveryPairAndEveryFixedRule plans the proof over the real module notes and copies them into its scratch trees.
-//ci:reads packages/envoy/** TestTheProofRowsCoverEveryPairAndEveryFixedRule copies every tracked file of packages/envoy into its scratch trees, and reads packages/envoy/go.mod, cmd/dispatch-modules/baseline.txt, .golangci-boundaries.yml and the package clauses of the walk's packages.
-
 import (
 	"fmt"
 	"go/build"
@@ -14,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
@@ -969,6 +967,36 @@ func mustLoad(t *testing.T, p *proof, run int) []string {
 	return problems
 }
 
+// startLoads starts the load check of each of p's two runs, as mustLoad runs one, each in a
+// goroutine of its own, so that their go list processes overlap each other and the caller's work.
+// The function it returns waits for both and gives each run's problems, run 1's first. It fails the
+// test on an error as mustLoad does, from the caller's goroutine, since FailNow must be called from
+// the goroutine that runs the test (Go 1.27.3's testing (*common).FailNow).
+func startLoads(t *testing.T, p *proof) func() [2][]string {
+	t.Helper()
+	var problems [2][]string
+	var errs [2]error
+	var wg sync.WaitGroup
+	for i, run := range p.runs {
+		wg.Go(func() { problems[i], errs[i] = p.loadCheck(run) })
+	}
+	// A test that ends before it waits, on a t.Fatal of its own, still waits here for each go list,
+	// which reads a run's tree, before the tree is removed: p's trees are in a t.TempDir, and the
+	// cleanup that removes a test's t.TempDir directories is registered at its first t.TempDir call
+	// (Go 1.27.3's testing (*common).makeTempDir), before p was made, so it runs after this one.
+	t.Cleanup(wg.Wait)
+	return func() [2][]string {
+		t.Helper()
+		wg.Wait()
+		for _, err := range errs {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return problems
+	}
+}
+
 // holding gives the lines of lines that hold each of parts.
 func holding(lines []string, parts ...string) []string {
 	return slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
@@ -1069,7 +1097,7 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 
 	t.Run("the real notes", func(t *testing.T) {
 		t.Parallel()
-		repo, err := findRepository(realEnvoy)
+		repo, err := findRepository(realEnvoy(t))
 		if err != nil {
 			t.Fatal(err)
 		}

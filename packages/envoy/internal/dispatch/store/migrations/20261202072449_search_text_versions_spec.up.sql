@@ -1,4 +1,5 @@
 -- 20261202072449_search_text_versions_spec.up.sql
+-- replaces: 20261202072449_search_text_versions_spec.up.sql sha256:31977d88eb84b8fe93036cb3471661784c7baa6ac1146f84b97ab34f38894c01
 --
 -- An issue version of the keyword table (search_text_versions, migration
 -- 20261120021308) stores its spec's vector once. An issue version's vector is its key and title at
@@ -63,26 +64,39 @@
 -- search keeps and ranks the rows whose whole vector, search, matches the query. It tests a query
 -- whose querytree is T, which holds no part the index can answer, on search alone.
 --
--- server_processes (migration 0135) gains keyword_spec_vectors: 1 for a process whose build reads
--- a narrowed row whole, through store.TextVersions.SQL() (processes.KeywordSpecVectors), and 0,
--- the default, for a row of a build before this one, which reads search_text_versions.search as
--- each version's whole vector. The pass narrows nothing while a row at 0 is in the fleet
+-- server_process_keyword_spec_vectors holds one row per server process of a build that registers
+-- how it reads the keyword table's issue versions, keyed by its instance
+-- (server_processes.instance): keyword_spec_vectors, 1 for a process whose build reads a narrowed
+-- row whole, through store.TextVersions.SQL() (processes.KeywordSpecVectors). processes.admit
+-- writes the row in the same statement as the process's server_processes row, and deregistration
+-- and prune delete both in one statement. A server_processes row with no row here reads as 0, as a
+-- row at 0 does: a process of an earlier build, which reads search_text_versions.search as each
+-- version's whole vector. The pass narrows nothing while such a process is in the fleet
 -- (processes.EarlierKeywordSpecVectors): such a build would rank a narrowed row's spec words at 0
 -- and miss its phrases.
 --
--- The release before this one names neither the new table nor the two columns: its insert into
--- server_processes names its columns and not keyword_spec_vectors, so its row reads 0, and its
--- insert into search_text_versions_fill names its columns and not token, so its row takes a new
--- token. No statement here names search_text_versions, over 1 GiB in production, whose shape and
--- rows stay as they are. The new table holds no row, and keyword_spec_vectors's default is a
--- constant, which rewrites no row of server_processes, a table of a few rows that takes ACCESS
--- EXCLUSIVE for the catalog write until the migration commits. token's default is volatile, so
+-- The table has no foreign key to server_processes: adding one takes SHARE ROW EXCLUSIVE on
+-- server_processes, which waits on the heartbeats. Where an earlier build deletes a
+-- server_processes row, that process's row here stays, and readers ignore it, since each reads
+-- from live server_processes rows.
+--
+-- The release before this one names neither of the two new tables nor the new column: its
+-- registration writes no row in server_process_keyword_spec_vectors, so its process reads as 0,
+-- and its insert into search_text_versions_fill names its columns and not token, so its row takes
+-- a new token. No statement here names search_text_versions, over 1 GiB in production, whose
+-- shape and rows stay as they are, or server_processes, which Dispatch reads on every page: the
+-- migration takes no lock on it. The new tables hold no row. token's default is volatile, so
 -- PostgreSQL rewrites search_text_versions_fill, which holds the cursor row or none, to give that
 -- row its token: a rewrite of one row at most, under ACCESS EXCLUSIVE until the migration commits,
 -- so a batch of the fill (which waits 5 s at most for its lock) and a read of the cursor row wait
 -- for the migration's last statements and no longer. No value a row holds is refused or changed,
 -- and the census answers 0. The identifier is the UTC moment this file was created, as every
 -- migration past the numbered series is named.
+--
+-- The replaced text registered the same fact in server_processes.keyword_spec_vectors, integer not
+-- null default 0, whose ALTER TABLE takes ACCESS EXCLUSIVE on server_processes behind every reader
+-- and writer. A database that ran that text keeps the unused column, and migration 20261206134926
+-- creates server_process_keyword_spec_vectors for it.
 create table search_text_versions_spec (
     id text not null,
     event_seq integer not null,
@@ -95,5 +109,7 @@ create table search_text_versions_spec (
 alter table search_text_versions_fill
   add column token uuid not null default gen_random_uuid();
 
-alter table server_processes
-  add column keyword_spec_vectors integer not null default 0;
+create table server_process_keyword_spec_vectors (
+    instance uuid primary key,
+    keyword_spec_vectors integer not null
+);

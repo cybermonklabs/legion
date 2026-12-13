@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -2312,74 +2313,6 @@ describe("A long body parsed in the worker", () => {
         }}
       />
     );
-  }
-
-  // With the engine warm, stored trees supply the parse answer synchronously, so stepping page
-  // timers alone advances their paint.
-  function stepPageTasks() {
-    const tasks = new Map<number, () => void>();
-    let nextId = -1;
-    const nativeSetTimeout = window.setTimeout.bind(window);
-    const nativeClearTimeout = window.clearTimeout;
-    const schedule = spyOn(window, "setTimeout").mockImplementation(((
-      callback: TimerHandler,
-      delay?: number,
-      ...args: unknown[]
-    ) => {
-      if (delay !== 0 || typeof callback !== "function") {
-        return nativeSetTimeout(callback, delay, ...args);
-      }
-      const id = nextId--;
-      tasks.set(id, () => callback(...args));
-      return id;
-    }) as typeof window.setTimeout);
-    const cancel = spyOn(window, "clearTimeout").mockImplementation((id) => {
-      if (typeof id !== "number" || !tasks.delete(id)) {
-        Reflect.apply(nativeClearTimeout, window, [id]);
-      }
-    });
-    const takeTask = (): (() => void) | undefined => {
-      const task = tasks.entries().next().value;
-      if (task === undefined) return;
-      const [id, run] = task;
-      tasks.delete(id);
-      return run;
-    };
-    const stepUntil = (done: () => boolean): void => {
-      for (let step = 0; step < 20 && !done(); step += 1) {
-        const run = takeTask();
-        if (run === undefined) break;
-        act(run);
-      }
-      expect(done()).toBe(true);
-    };
-    const stepUntilError = (): unknown => {
-      for (let step = 0; step < 20; step += 1) {
-        const run = takeTask();
-        if (run === undefined) break;
-        let threw = false;
-        let thrown: unknown;
-        act(() => {
-          try {
-            run();
-          } catch (error) {
-            threw = true;
-            thrown = error;
-          }
-        });
-        if (threw) return thrown;
-      }
-      throw new Error("Expected a scheduled page task to throw.");
-    };
-    return {
-      stepUntil,
-      stepUntilError,
-      pending: () => tasks.size,
-      restore: () => {
-        cancel.mockRestore();
-        schedule.mockRestore();
-      },
-    };
   }
 
   test("preserves unchanged blocks from multiple visible batches while the first paint is pending", () => {

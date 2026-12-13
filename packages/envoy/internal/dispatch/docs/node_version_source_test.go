@@ -4,29 +4,40 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // Fixture documents A1 to A10 and their stored bytes. Their UUIDs and literals are fixed, so the
-// identities the tests below expect are literal values, never ones this package computes.
+// identities the tests below expect are literal values, never ones this package computes. The ones
+// the tests of another package read too are docstest's.
 const (
-	historyA1 = "80720000-0000-4000-8000-000000000001"
-	historyA2 = "80720000-0000-4000-8000-000000000002"
-	historyA9 = "80720000-0000-4000-8000-000000000009"
+	historyA1       = docstest.HistoryA1
+	historyA1RefKey = docstest.HistoryA1RefKey
+	historyA2       = docstest.HistoryA2
+	historyA9       = "80720000-0000-4000-8000-000000000009"
 	// historyA10 is the document whose first version stores no bytes at all.
-	historyA10 = "80720000-0000-4000-8000-000000000010"
+	historyA10 = docstest.HistoryA10
 
-	historyA1Markdown  = ":::requirement{#r-one}\nCafé 🧪 echo echo.\n:::\n\n:::requirement\nSame words.\n:::\n\n:::requirement\nSame words.\n:::\n"
+	historyA1Markdown  = docstest.HistoryA1Markdown
 	historyA2Markdown  = ":::plan_task{#t1 steps=\"implementer reviewer\" owner=\"ops\" merges=\"true\"}\nCafé 🧪 ship.\n:::\n\n:::plan_task{#t2 parent=\"dispatch://HIST-2/artifact/plan-md#b-t1\" needs=\"dispatch://HIST-2/artifact/plan-md#b-t1\"}\nCheck.\n:::\n"
 	historyA9Markdown  = ":::plan_task{#t9}\nConverted task.\n:::\n"
-	historyCollisions  = ":::requirement{#history-v1-p2}\nReserved.\n:::\n\n:::requirement{#history-v1-p2-c1}\nReserved twice.\n:::\n\n:::requirement\nUnnamed.\n:::\n"
-	historyRepeatedIDs = ":::requirement{#history-v1-p2}\nOne.\n:::\n\n:::requirement{#history-v1-p2}\nTwo.\n:::\n\n:::requirement\nThree.\n:::\n"
+	historyCollisions  = docstest.HistoryCollisions
+	historyRepeatedIDs = docstest.HistoryRepeatedIDs
+
+	historyCollisionsDocument  = docstest.HistoryCollisionsDocument
+	historyCollisionsRefKey    = docstest.HistoryCollisionsRefKey
+	historyRepeatedIDsDocument = docstest.HistoryRepeatedIDsDocument
+	historyRepeatedIDsRefKey   = docstest.HistoryRepeatedIDsRefKey
 )
 
 // historyA1ID and historyA2ID are documents A1 and A2 as a LegacyVersion names them.
@@ -39,14 +50,18 @@ type legacyIdentity struct {
 	repeated               bool
 }
 
+// historyProjectionID is a whole projection-only identity, as the contract of the issue tree at a
+// stored version reads one (contracts.HistoryProjectionIDPattern).
+var historyProjectionID = regexp.MustCompile(contracts.HistoryProjectionIDPattern)
+
 // legacyIdentities is each block of view as a legacyIdentity, in the view's order. It also fails
 // t for a block whose id is neither a store address, which holds `#`, nor a projection-only
-// identity, which opens with the rule's name and holds none.
+// identity the contract reads, which holds none.
 func legacyIdentities(t *testing.T, view LegacySourceView) []legacyIdentity {
 	t.Helper()
 	identities := make([]legacyIdentity, len(view.Blocks))
 	for index, block := range view.Blocks {
-		projected := strings.HasPrefix(block.ID, "history:v1:")
+		projected := historyProjectionID.MatchString(block.ID)
 		if projected == strings.Contains(block.ID, "#") {
 			t.Errorf("block %s has the id %q, which is neither a store address nor a projection-only identity", block.Path, block.ID)
 		}
@@ -85,7 +100,7 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 		{path: "2", typ: "requirement", id: projected + "2", blockID: "history-v1-p2"},
 		{path: "2.0", typ: "paragraph", id: projected + "2.0", blockID: "history-v1-p2.0"},
 	}
-	a1 := LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown}
+	a1 := LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: historyA1Markdown}
 
 	t.Run("repeat", func(t *testing.T) {
 		t.Parallel()
@@ -143,9 +158,9 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 
 	t.Run("candidate collision", func(t *testing.T) {
 		t.Parallel()
-		const document = "80720000-0000-4000-8000-000000000031"
+		const document = historyCollisionsDocument
 		const projected = "history:v1:" + document + ":1:p"
-		view := buildLegacySource(t, LegacyVersion{ArtifactID: uuid.MustParse(document), Number: 1, RefKey: "HIST-11/spec", Markdown: historyCollisions})
+		view := buildLegacySource(t, LegacyVersion{ArtifactID: uuid.MustParse(document), Number: 1, RefKey: historyCollisionsRefKey, Markdown: historyCollisions})
 		want := []legacyIdentity{
 			{path: "0", typ: "requirement", id: "HIST-11/spec#history-v1-p2", blockID: "history-v1-p2"},
 			{path: "0.0", typ: "paragraph", id: projected + "0.0", blockID: "history-v1-p0.0"},
@@ -161,9 +176,9 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 
 	t.Run("duplicate saved ids", func(t *testing.T) {
 		t.Parallel()
-		const document = "80720000-0000-4000-8000-000000000032"
+		const document = historyRepeatedIDsDocument
 		const projected = "history:v1:" + document + ":1:p"
-		view := buildLegacySource(t, LegacyVersion{ArtifactID: uuid.MustParse(document), Number: 1, RefKey: "HIST-12/spec", Markdown: historyRepeatedIDs})
+		view := buildLegacySource(t, LegacyVersion{ArtifactID: uuid.MustParse(document), Number: 1, RefKey: historyRepeatedIDsRefKey, Markdown: historyRepeatedIDs})
 		want := []legacyIdentity{
 			{path: "0", typ: "requirement", id: projected + "0", blockID: "history-v1-p2", repeated: true},
 			{path: "0.0", typ: "paragraph", id: projected + "0.0", blockID: "history-v1-p0.0"},
@@ -200,17 +215,17 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 	t.Run("refused inputs", func(t *testing.T) {
 		t.Parallel()
 		for name, version := range map[string]LegacyVersion{
-			"version 0":                     {ArtifactID: historyA1ID, Number: 0, RefKey: "HIST-1/spec", Markdown: historyA1Markdown},
+			"version 0":                     {ArtifactID: historyA1ID, Number: 0, RefKey: historyA1RefKey, Markdown: historyA1Markdown},
 			"no ref key":                    {ArtifactID: historyA1ID, Number: 1, Markdown: historyA1Markdown},
-			"a recovered id for a saved id": {ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown, Recovered: map[string]string{"0": "r-two"}},
-			"a recovered id for no block":   {ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown, Recovered: map[string]string{"9": "r-two"}},
-			"an empty recovered id":         {ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown, Recovered: map[string]string{"1": ""}},
+			"a recovered id for a saved id": {ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: historyA1Markdown, Recovered: map[string]string{"0": "r-two"}},
+			"a recovered id for no block":   {ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: historyA1Markdown, Recovered: map[string]string{"9": "r-two"}},
+			"an empty recovered id":         {ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: historyA1Markdown, Recovered: map[string]string{"1": ""}},
 		} {
 			if view, err := BuildLegacySourceView(version); err == nil {
 				t.Errorf("%s: built %+v, want a refusal", name, view)
 			}
 		}
-		_, err := BuildLegacySourceView(LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: ":::unknown{#b1}\nBody.\n:::\n"})
+		_, err := BuildLegacySourceView(LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: ":::unknown{#b1}\nBody.\n:::\n"})
 		if !errors.Is(err, ErrDocNewerContent) {
 			t.Errorf("a version holding a block this build does not know = %v, want ErrDocNewerContent", err)
 		}
@@ -226,7 +241,7 @@ var historyAuditedTables = []string{
 }
 
 // historyTableDigests is the md5 of each audited table's rows, read in one order.
-func historyTableDigests(t *testing.T, q Queryer) map[string]string {
+func historyTableDigests(t *testing.T, q store.Queryer) map[string]string {
 	t.Helper()
 	digests := make(map[string]string, len(historyAuditedTables))
 	for _, table := range historyAuditedTables {
@@ -330,7 +345,7 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read A1 version 1: %v", err)
 	}
-	if built := buildLegacySource(t, LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown}); !reflect.DeepEqual(first, built) {
+	if built := buildLegacySource(t, LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: historyA1Markdown}); !reflect.DeepEqual(first, built) {
 		t.Fatalf("A1 version 1 read from the store = %+v, want what the builder gives its bytes, %+v", first, built)
 	}
 	if again, err := read(historyA1, 1); err != nil || !reflect.DeepEqual(again, first) {
@@ -339,7 +354,7 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	if upper, err := read(strings.ToUpper(historyA1), 1); err != nil || !reflect.DeepEqual(upper, first) {
 		t.Fatalf("A1 version 1 named by its upper-case UUID = %+v (%v), want the lower-case UUID's view, %+v", upper, err, first)
 	}
-	if view, err := read("HIST-1/spec", 1); err == nil {
+	if view, err := read(historyA1RefKey, 1); err == nil {
 		t.Fatalf("a version named by no UUID read as %+v, want a refusal", view)
 	}
 	second, err := read(historyA1, 2)

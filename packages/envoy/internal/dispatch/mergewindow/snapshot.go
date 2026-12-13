@@ -26,10 +26,12 @@ type IssueFacts struct {
 }
 
 // SnapshotPullRequest is one pull request as Dispatch read it, with the facts of its issue link:
-// IssueKey is the issue its head row names ("" for none), CheckedAt when a read of GitHub last
-// decided that link (nil when none has), and LinkReadOwed whether an issue link changed since and
-// the read that change owes the window has not answered it (delivery's pull_request_link_reads), so
-// IssueKey is the answer of a read the links have overtaken.
+// IssueKey is the issue its head row names, else, once a read decided the row names none and no
+// link's read is owed, the issue whose external link names the pull request (delivery's
+// windowIssueKey), "" for none; CheckedAt when a read of GitHub last decided that link (nil when
+// none has), and LinkReadOwed whether an issue link changed since and the read that change owes
+// the window has not answered it (delivery's pull_request_link_reads), so IssueKey is the answer of
+// a read the links have overtaken.
 type SnapshotPullRequest struct {
 	PullRequest
 	IssueKey     string
@@ -39,14 +41,16 @@ type SnapshotPullRequest struct {
 
 // SnapshotInput is every fact the snapshot's rules read: the start time of the repository's
 // last completed read (ReadAt, nil before the first), its default branch and that branch's head,
-// the checks its rules require, the heads of its open merge groups, its merge queue as the last
-// recorded read of it found it, front first, and when that read began (QueueReadAt, nil before the
-// first), its pull requests, and the issues they name.
+// the checks its rules require, the deployment's approval check (Snapshot.ApprovalCheck), the
+// heads of its open merge groups, its merge queue as the last recorded read of it found it, front
+// first, and when that read began (QueueReadAt, nil before the first), its pull requests, and the
+// issues they name.
 type SnapshotInput struct {
 	Repo                   string
 	ReadAt                 *time.Time
 	DefaultBranch, BaseSHA string
 	RequiredChecks         []string
+	ApprovalCheck          ApprovalCheck
 	MergeGroups            []string
 	Queue                  []QueueEntry
 	QueueReadAt            *time.Time
@@ -55,7 +59,7 @@ type SnapshotInput struct {
 }
 
 // BuildSnapshot applies the snapshot's rules to in at now. A pull request's rank is known
-// when its head row names an issue Dispatch holds, or when a read decided it names none, and no
+// when its IssueKey names an issue Dispatch holds, or when a read decided it names none, and no
 // read an issue link asked for is owed; an issue link no read has decided, a read a link change
 // still owes, or an issue Dispatch does not hold, is the unread fact "the Dispatch issue of #<n>",
 // never no issue and never the issue of the overtaken read. A repository gives way when its
@@ -72,7 +76,7 @@ type SnapshotInput struct {
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
 		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
-		RequiredChecks: in.RequiredChecks, MergeGroups: in.MergeGroups, Queue: in.Queue, readAt: in.ReadAt,
+		RequiredChecks: in.RequiredChecks, ApprovalCheck: in.ApprovalCheck, MergeGroups: in.MergeGroups, Queue: in.Queue, readAt: in.ReadAt,
 		PullRequests: make([]PullRequest, len(in.PullRequests)),
 	}
 	switch {

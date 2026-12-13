@@ -116,15 +116,13 @@ func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.
 }
 
 // moved applies Dispatch's move of key to status, as a person's move in the dashboard reaches the
-// daemon, through the workflow and admission.
+// daemon, through the workflow, admission and the separate delivery-rank read.
 func (r *todoMoveRig) moved(key, parent, status string) {
 	r.t.Helper()
 	r.seq++
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: "Workflow",
 		Rank: "U", Parent: parent, HandedOver: status == "todo"}
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission); err != nil {
-		r.t.Fatalf("%s %s: %v", key, status, err)
-	}
+	applyFact(r.t, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission)
 }
 
 // readmitRoot is a person's backlog and then todo on the tree's root: admission re-admits it at its
@@ -164,10 +162,8 @@ func (r *todoMoveRig) mirrored(key, parent, status string) {
 	r.seq++
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: key,
 		Rank: "W", Parent: parent}
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact,
-		blockers.NewMirror(r.records, "LEGION"), r.engine, r.admission); err != nil {
-		r.t.Fatalf("%s %s: %v", key, status, err)
-	}
+	applyFact(r.t, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact,
+		blockers.NewMirror(r.records, "LEGION"), r.engine, r.admission)
 }
 
 // plannedAndStopped gives the root a plan of one task, a, whose steps are the implementer's and the
@@ -192,6 +188,7 @@ func (r *todoMoveRig) plannedAndStopped() {
 	if err != nil || result.Refusal != nil {
 		r.t.Fatalf("stop task a of %s = %+v, %v", key, result.Refusal, err)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 	if got := readIssue(r.t, r.pool, key); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Admitted || got.Hold.Reason != record.HoldTaskStopped {
 		r.t.Fatalf("%s stands %s (hold %+v), want held from admitted for its stopped task", key, got.Phase, got.Hold)
 	}
@@ -207,6 +204,7 @@ func (r *todoMoveRig) failed(machine *supervise.Machine) {
 		intake.ClaimFailedOf(c, r.sup.deps.Limits), r.engine, r.admission); err != nil {
 		r.t.Fatalf("the failure of %s: %v", c.Token, err)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 }
 
 // shown applies Dispatch's event of the daemon's own write of key's status, as the outbox's write
@@ -219,6 +217,7 @@ func (r *todoMoveRig) shown(key, status string) {
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "ev-"+key+"-shown-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission); err != nil {
 		r.t.Fatalf("%s shown %s: %v", key, status, err)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 }
 
 // wantHeldFrom fails unless key stands held from from at generation.

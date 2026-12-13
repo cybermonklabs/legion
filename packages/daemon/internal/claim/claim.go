@@ -16,7 +16,8 @@ type Token string
 type Agent string
 
 // Role names a role a claim can be on: the role of the step its agent runs now, one of Legion's
-// six or a role the deployment defines. A claim takes the role of each step its agent runs.
+// six, a role the deployment defines or a role the plan of the claim's issue defines. A claim takes
+// the role of each step its agent runs.
 type Role string
 
 const (
@@ -30,7 +31,8 @@ const (
 
 // RoleSubOwner is the role of a task's sub-owner: the agent that writes the parts of a task whose
 // plan block names an `owner`. It is none of Roles, so no pod's role list holds it, and IsRole
-// refuses it as it refuses RoleController, so NewToken never builds a token of it.
+// refuses it as it refuses RoleController, so no deployment defines a role of its name and
+// NewToken never builds a token of it.
 const RoleSubOwner Role = "sub-owner"
 
 // RoleController is the project controller's role. Its claim holds no issue and no tree, so it is

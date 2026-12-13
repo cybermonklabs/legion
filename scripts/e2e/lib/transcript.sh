@@ -26,7 +26,29 @@
 # (marked_processes, lib/process-tree.sh). The caller marks its run (export LEGION_E2E_RUN) after
 # this call, so the tee, which takes the caller's environment as it stands now, carries no mark,
 # whatever FILE and the caller's working directory are.
+#
+# transcript_close closes the calling shell's stdout and stderr and waits for the tee transcript_to
+# started there to end, which it does at EOF, once it has written every line the shell wrote. A
+# shell's exit waits for no process substitution, so a subshell that called transcript_to and then
+# exits can leave its tee still writing its last lines, and its parent, whose own output goes to
+# the same reader, can print its next line before them: the reader's last line is then the
+# subshell's, not the parent's verdict. So a subshell whose parent prints after it calls
+# transcript_close once it has written its last line, and exits; the shell has no stdout or stderr
+# after the call. transcript_to keeps the tee's pid, the process substitution's $!, in
+# transcript_pid for it. The wait ends with the tee and ignores the tee's status: it orders the
+# shell's last lines before its parent's next one, and the run's PASS or FAIL line stays the
+# verdict. A command the shell left running with either stream holds the tee open, and the wait
+# with it, until that command ends. This holds for a shell that exits on its own: in one that a
+# signal (TERM, INT or HUP) ended, bash no longer counts the tee as its child when the EXIT trap
+# runs, so the wait returns at once with status 127, and the shell's last lines can still reach the
+# reader after its parent's next one.
 transcript_to() {
   : >>"$1" || return
   exec > >(trap '' HUP INT TERM PIPE && exec tee -a "$1" /dev/null) 2>&1
+  transcript_pid=$!
+}
+
+transcript_close() {
+  exec >&- 2>&-
+  wait "$transcript_pid" || :
 }

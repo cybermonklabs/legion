@@ -13,11 +13,12 @@
 --
 -- The release before names each column of pod_replacements it writes and reads none of this one,
 -- so a rollback to that release needs nothing of this migration. A rollback past 20261125023100,
--- whose way back drops pod_replacements, runs this way back first (docs/kubernetes.md, "Rolling
--- back the release that keeps no saved workspace"): it drops the column and deletes this
--- migration's version row, so a roll forward adds the column again once 20261125023100 has made
--- the table again.
+-- whose way back drops pod_replacements, runs this way back first. The grouped transaction and
+-- partial-crossing rules are in docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md.
+-- It drops the column and deletes this migration's version row, so a roll forward adds the column
+-- again once 20261125023100 has made the table again.
 --
+-- -- Only when the rollback drops pod_replacements; not in a rollback to contract 217.
 -- alter table public.pod_replacements drop column if exists pause_hold_id;
 -- delete from public.schema_version where version = 20261129151407;
 alter table pod_replacements add column if not exists pause_hold_id bigint;

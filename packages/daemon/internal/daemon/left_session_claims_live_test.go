@@ -129,8 +129,8 @@ func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 	if daemonLog != "" {
 		logs = filepath.Dir(daemonLog)
 	}
-	// The listener first, as approved-version-news.sh's part two starts the two on one broker:
-	// Dispatch reconciles the ENVOY_NOTIFICATIONS stream there once it connects.
+	// The listener first, as approved-version-news.sh's part two starts the two on one broker.
+	// The listener provisions ENVOY_NOTIFICATIONS; the scratch Dispatch fixture ensures it exists.
 	listener := startSessionsListener(t, logs, natsURL)
 	board := scratchDispatchOptions{natsURL: natsURL, root: checkout, env: []string{"ENVOY_URL=" + listener}}
 	if daemonLog != "" {

@@ -81,7 +81,7 @@ export default {
        *  messages' or the questions' page. */
       threads_unreadable: "Could not load the threads.",
       /** A build that answers a thread page with the route's bare list, as one from before the
-       *  pages does while a release rolls out (`threadPageNotOffered`), which is not read
+       *  pages does while a release rolls out (`notOfferedYetError`), which is not read
        *  again. */
       threads_older_build:
         "The server that answered cannot list threads yet, because a new release is in progress.",

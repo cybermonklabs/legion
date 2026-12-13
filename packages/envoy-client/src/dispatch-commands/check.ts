@@ -58,6 +58,9 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_resolve_ask: true,
   dispatch_answer: true,
   dispatch_resolve_comment: true,
+  dispatch_reopen_comment: true,
+  dispatch_accept_suggestion: true,
+  dispatch_reject_suggestion: true,
   dispatch_edit_comment: true,
   dispatch_delete_comment: true,
   dispatch_edit_message: true,
@@ -66,6 +69,7 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_unfollow: true,
   dispatch_search: true,
   dispatch_related: true,
+  dispatch_delivery_rank: true,
   dispatch_issues: true,
   dispatch_plans: true,
   dispatch_project: true,
@@ -80,6 +84,7 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_inbox: true,
   dispatch_deploy: true,
   dispatch_deploys: true,
+  dispatch_merge_bot_shadow: true,
   // A session's own conversation belongs to no issue, so the call names the session instead.
   dispatch_send_to_agent: true,
   dispatch_architecture_sync: true,
@@ -144,9 +149,9 @@ const ownerStandInIssue = "OWNER-1";
  * answers with its router's no-route 404, whatever its age, and that 404 is this release's own
  * tell for a server without the correction routes (dispatch://INFRA-1523). No reading of that
  * answer separates the two, so the id is refused here, before anything is sent, for dispatch
- * resolve-comment, dispatch follow and dispatch unfollow as much as for the two corrections, since
- * all five read this argument the same way. The rule is the server's own: a whole uuid, or a
- * prefix of at least eight hex characters.
+ * resolve-comment, reopen-comment, accept-suggestion, reject-suggestion, follow, unfollow and
+ * followers as much as for the two corrections, since all nine read this argument the same way.
+ * The rule is the server's own: a whole uuid, or a prefix of at least eight hex characters.
  */
 function commentArgumentProblem(comment: string | undefined): string | undefined {
   if (comment === undefined) return undefined;
@@ -191,7 +196,11 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
       if (comment !== undefined) problems.push(comment);
       break;
     }
+    case "dispatch_followers":
     case "dispatch_resolve_comment":
+    case "dispatch_reopen_comment":
+    case "dispatch_accept_suggestion":
+    case "dispatch_reject_suggestion":
     case "dispatch_edit_comment":
     case "dispatch_delete_comment": {
       const comment = commentArgumentProblem(optionalString(args, "comment"));
@@ -674,6 +683,12 @@ export async function resolveOwnerArguments(
   // A read by `message` names a conversation, which a direct message's has no issue to own; the
   // `dispatch_read` case reads it through GET /api/v1/messages/{id}.
   if (tool === "dispatch_read" && typeof args.message === "string") {
+    return { args, ref, owner: null };
+  }
+  // `dispatch followers --comment` names a thread, which Dispatch reads by the comment alone, so
+  // the call has no issue to own it. LEGION_ISSUE must not fill an issue in here: beside the
+  // comment it would make a call that names both, which the contract refuses.
+  if (tool === "dispatch_followers" && typeof args["comment"] === "string") {
     return { args, ref, owner: null };
   }
   // A retraction names one stored result by its id, and the server reads that result's issue for
