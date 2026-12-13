@@ -2,7 +2,8 @@
 
 The native `tools/bazelci/cmd/ci-test-results` command runs fixed readers on bound GitHub Actions inputs.
 The shared workflow is `.github/workflows/ci-proof-reader.yaml`, job `read`, on `refs/heads/main`.
-It has one standard `ubuntu-24.04` job, a configured 10-minute timeout and only `actions: read` and `contents: read` permissions.
+It has one standard `ubuntu-24.04` job and only `actions: read` and `contents: read` permissions.
+The four source profiles have a configured 10-minute job timeout; a window reading has a 360-minute job, a 350-minute step and a 340-minute reading limit.
 It starts only through `workflow_dispatch`; it adds no job to a consumer workflow or to `ci.yaml`.
 A prepared workflow is not an executed proof: standing use requires its merge into main, authorization for the particular invocation, and the retained output of that actual run.
 
@@ -50,6 +51,9 @@ The provider runs the embedded copy of that version once over the window, with t
 Its core-budget floor is a third of the job token's hourly limit, read from `rate_limit` at the start, plus 5: the reader checks the budget it last saw against its floor before it takes one of its 4 call slots, so up to 4 calls in flight and the one it is about to make may be charged after that check, and what is left never drops below a third for the rest of CI.
 Its GraphQL floor follows the same rule in points from the token's GraphQL limit, read at the same time: a third, rounded up, plus 40, since each of those 5 queries costs at most 8 points, the most any query of the reader cost in the pod's version 23 recordings.
 The copy's own default GraphQL floor of 1,000 points is never used, so a token whose GraphQL limit is near 1,000 points can still read.
+After the pinned reader succeeds, the provider lists the window's merges into `main` with the same GraphQL floor.
+It reads the remaining points before that inventory and from every page's `rateLimit`, and reserves 8 points before each next page.
+If that page could spend below the floor, a page leaves fewer points than the floor, a page's budget information is missing or invalid, or the reading's 340 minutes end during the inventory, the reading fails without writing `reading.json` or a reading report.
 
 A reading does not fit the kept profile's limits.
 In the pod, the version 23 train window from 2026-12-08T15:08:03Z (100 merges) took 1,413 s for 2,524 calls, and the version 18 window of 100 merges from 2026-12-05T00:04:25Z took 2,646 s for 3,949 calls, 0.67 s a call; a version 18 seven-day reading of about 7 times that needs about 5.1 hours.
@@ -109,6 +113,7 @@ In the issue pod:
 
 - `reading-report --summary <reading.json> --keys <keys.json> --concurrent <file> --output <file>` maps the copy's markers and keys back and adds the consumer's concurrent CI changes, one `#<pull request> <issue key>` a line, each of which must have merged into `main` in the window.
   With `--post-issue <key>` it posts the report as a comment on the consumer's issue.
+  The report of a summary that `diagnose` or `record` wrote, which names its frozen clock, begins with a line that calls it a pod qualification, names a replayed session's hash and size and its differential, and says it is no Actions proof and no consumer reading; a proof summary's report has no such line.
 
 Any other version is supported only once it is bound and qualified the same way.
 
@@ -129,6 +134,8 @@ gh workflow run ci-proof-reader.yaml --repo cybermonklabs/legion --ref main \
   -f manifest-sha256="$MANIFEST_SHA256"
 ```
 
+A window invocation adds `-f reading=true`.
+
 This command is a route, not authorization to dispatch it.
 The provider refuses live `proof` outside its main-only Actions workflow.
 Only the read step receives `GH_TOKEN` and `GITHUB_TOKEN`, both from that job's `github.token`.
@@ -148,10 +155,10 @@ A consumer that needs a particular provider reads `provider_sha` from the retain
 `source-commit` binds the manifest's commit, not the provider's.
 
 The workflow has zero automatic runs per day, so it adds zero automatic runner-minutes and zero automatic compute dollars per day.
-Each separately authorized dispatch adds one job with at most 10 configured runner-minutes.
-At the [listed standard Linux gross price](https://docs.github.com/en/billing/reference/actions-runner-pricing) of $0.006 per minute, the configured compute envelope is $0.06 per dispatch, before storage.
-This is an estimate from configuration, not a measured duration, billed usage or additional allocation.
-The unfinished long-running consumer has no execution authorization from this limit.
+Each separately authorized dispatch adds one job: at most 10 configured runner-minutes for the four source profiles, or 360 for a window reading, including its 350-minute step and 340-minute reading limit.
+At the [listed standard Linux gross price](https://docs.github.com/en/billing/reference/actions-runner-pricing) of $0.006 per minute, the configured compute envelope is $0.06 for a source-profile dispatch or $2.16 for a window-reading dispatch, before storage.
+These are configured estimates, not measured durations, billed usage or additional allocation.
+Neither envelope authorizes execution of the unfinished long-running consumer.
 Consumer-specific runner-job and configured-time approval still comes from that consumer's source workflow and approved run set.
 In particular, the retention/provenance/fault/two-window package-split consumers do not gain new jobs, a new run population or permission to exceed their existing bounds by using this workflow.
 

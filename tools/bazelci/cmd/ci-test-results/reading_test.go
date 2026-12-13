@@ -9,8 +9,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const trainHead = "0123456789abcdef0123456789abcdef01234567"
@@ -422,14 +425,53 @@ func TestReadingReportChecksEachConcurrentChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(lines, "- #12 dispatch://KEY-7, merged 2026-12-02T00:00:00Z") {
-		t.Errorf("report %q names no concurrent change", lines)
+	want := []string{
+		"# CI and merge-path reading of cybermonklabs/legion, 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z",
+		"",
+		"## Concurrent CI changes",
+		"",
+		"The consumer names these; each merged into `main` in [2026-12-01T00:00:00Z, 2026-12-08T00:00:00Z), as the window's merges read:",
+		"",
+		"- #12 dispatch://KEY-7, merged 2026-12-02T00:00:00Z",
+	}
+	if !slices.Equal(lines, want) {
+		t.Errorf("proof report\n%q\nwant, unlabelled,\n%q", lines, want)
 	}
 	if _, err := readingReport(summary, []byte("#13 KEY-8\n"), nil); err == nil {
 		t.Error("a change that did not merge in the window is accepted")
 	}
 	if _, err := readingReport(summary, []byte("12 KEY-7\n"), nil); err == nil {
 		t.Error("a line without #<pull request> <issue key> is accepted")
+	}
+}
+
+func TestReadingReportLabelsAPodQualification(t *testing.T) {
+	t.Parallel()
+	pin := readingPins["ci-reading-v18"]
+	header := "# CI and merge-path reading of cybermonklabs/legion, 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z"
+	session := &fileIdentity{Kind: "gh-session", Source: "gh-session", SHA256: strings.Repeat("ab", 32), Bytes: 123}
+	for _, c := range []struct {
+		name         string
+		recording    *fileIdentity
+		differential string
+		want         string
+	}{
+		{"diagnose with the differential", session, "equal",
+			"Pod qualification: a replay of the recorded gh session sha256 " + strings.Repeat("ab", 32) + " (123 bytes) under the frozen clock 2026-12-13T07:00:00Z, differential against the Dispatch version: equal. It is no Actions proof and no consumer reading."},
+		{"diagnose without the differential", session, "",
+			"Pod qualification: a replay of the recorded gh session sha256 " + strings.Repeat("ab", 32) + " (123 bytes) under the frozen clock 2026-12-13T07:00:00Z, with no differential against the Dispatch version. It is no Actions proof and no consumer reading."},
+		{"record", nil, "",
+			"Pod qualification: a live recording of the Dispatch version under the frozen clock 2026-12-13T07:00:00Z. It is no Actions proof and no consumer reading."},
+	} {
+		summary := readingSummary{Profile: pin.Profile, Reader: pin, State: "complete", WindowStart: "2026-12-01T00:00:00Z", WindowEnd: "2026-12-08T00:00:00Z",
+			Report: []string{header}, Merges: []windowMerge{}, Clock: "2026-12-13T07:00:00Z", Recording: c.recording, Differential: c.differential}
+		lines, err := readingReport(summary, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if len(lines) < 3 || lines[0] != c.want || lines[1] != "" || lines[2] != header {
+			t.Errorf("%s: report begins %q, want the label %q, an empty line and the reader's header", c.name, lines, c.want)
+		}
 	}
 }
 
@@ -515,6 +557,121 @@ func TestReadingFloorsKeepAThird(t *testing.T) {
 	// A job token whose GraphQL limit is the copy's default floor of 1,000 points still reads.
 	if got := graphqlFloor(1000); got != 374 {
 		t.Errorf("GraphQL floor for 1,000 points is %d, want 374", got)
+	}
+}
+
+func TestReadingRefusesMergeInventoryBelowItsGraphQLFloor(t *testing.T) {
+	// Not parallel: t.Setenv puts the reader and GitHub stand-ins first on PATH.
+	for _, c := range []struct {
+		name      string
+		remaining string
+		limit     time.Duration
+		want      string
+		pages     string
+	}{
+		{"reserve reached", "374", 0, "floor of 374", "2"},
+		{"reserve crossed", "373", 0, "floor of 374", "2"},
+		{"budget available", "390", 0, "", "3"},
+		{"reading limit during inventory", "block", 3 * time.Second, "time limit", "1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			bin := filepath.Join(root, "bin")
+			scratch, output := filepath.Join(root, "scratch"), filepath.Join(root, "output")
+			scanner := filepath.Join(root, ".github", "scripts")
+			for _, dir := range []string{bin, scratch, output, scanner} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(scanner, "check-private-names.sh"), []byte("exit 0\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			python := `#!/bin/sh
+if [ "$2" = -c ]; then
+  printf '3.14.0\n'
+else
+  printf '# CI and merge-path reading of cybermonklabs/legion, 2026-12-01T00:00:00Z to 2026-12-02T00:00:00Z\n'
+fi
+`
+			gh := `#!/bin/sh
+if [ "$1" != api ]; then exit 2; fi
+if [ "$2" = rate_limit ]; then
+  if [ "$4" = '.resources.core.limit, .resources.graphql.limit' ]; then
+    printf '15000\n1000\n'
+  elif [ "$4" = .resources.graphql.remaining ]; then
+    printf '400\n'
+  else
+    exit 2
+  fi
+elif [ "$2" = graphql ]; then
+  page=0
+  if [ -f "$WINDOW_PAGES" ]; then page=$(cat "$WINDOW_PAGES"); fi
+  page=$((page + 1))
+  printf %s "$page" > "$WINDOW_PAGES"
+  if [ "$WINDOW_REMAINING" = block ]; then exec cat "$WINDOW_FIFO"; fi
+  remaining=390
+  if [ "$page" -eq 2 ]; then remaining=$WINDOW_REMAINING; fi
+  rate=''
+  case "$4" in
+    *rateLimit*) rate=$(printf '"rateLimit":{"remaining":%s,"cost":1},' "$remaining") ;;
+  esac
+  more=true
+  if [ "$page" -eq 3 ]; then more=false; fi
+  printf '{"data":{%s"search":{"issueCount":3,"pageInfo":{"hasNextPage":%s,"endCursor":"page%s"},"nodes":[{"number":%s,"mergedAt":"2026-12-01T00:00:01Z","baseRefName":"main"}]}}}\n' "$rate" "$more" "$page" "$page"
+else
+  exit 2
+fi
+`
+			for name, source := range map[string]string{"python3": python, "gh": gh} {
+				if err := testexec.WriteFile(filepath.Join(bin, name), []byte(source), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pages, fifo := filepath.Join(root, "pages"), filepath.Join(root, "inventory.fifo")
+			// Nothing ever writes the FIFO, so a blocked page ends only when its context is cancelled.
+			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("GITHUB_WORKSPACE", root)
+			t.Setenv("WINDOW_PAGES", pages)
+			t.Setenv("WINDOW_REMAINING", c.remaining)
+			t.Setenv("WINDOW_FIFO", fifo)
+			m := &proofManifest{Profile: "ci-reading-v18", Reading: &readingInput{End: "2026-12-02T00:00:00Z", Days: 1}}
+			r := &invocation{output: output}
+			// The backstop ends a page the reading limit fails to cancel.
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			status, err := runReading(ctx, "proof", m, "", "", scratch, readingOptions{limit: c.limit}, r)
+			if ctx.Err() != nil {
+				t.Errorf("the 10-second backstop, not the reading's own limit, ended the reading: %v", err)
+			}
+			summary := filepath.Join(output, "reading.json")
+			report := filepath.Join(output, "report.txt")
+			if c.want != "" {
+				if err == nil || !strings.Contains(err.Error(), c.want) {
+					t.Errorf("status %d, error %v; want a merge-inventory failure naming %q", status, err, c.want)
+				}
+				for _, name := range []string{summary, report} {
+					if _, err := os.Stat(name); !os.IsNotExist(err) {
+						t.Errorf("%s exists after an incomplete merge inventory: %v", filepath.Base(name), err)
+					}
+				}
+			} else {
+				if err != nil || status != 0 {
+					t.Fatalf("available budget: status %d, %v", status, err)
+				}
+				for _, name := range []string{summary, report} {
+					if content, err := os.ReadFile(name); err != nil || len(content) == 0 {
+						t.Errorf("%s: %v, %d bytes", filepath.Base(name), err, len(content))
+					}
+				}
+			}
+			if content, err := os.ReadFile(pages); err != nil || string(content) != c.pages {
+				t.Errorf("merge inventory requested %q pages, %v; want %s", content, err, c.pages)
+			}
+		})
 	}
 }
 

@@ -180,6 +180,9 @@ func readingReport(summary readingSummary, concurrent []byte, back map[string]st
 		return nil, fmt.Errorf("the summary's reader is not one this provider pins")
 	}
 	var lines []string
+	if label := qualificationLabel(summary); label != "" {
+		lines = append(lines, label, "")
+	}
 	for _, l := range summary.Report {
 		lines = append(lines, mapKeysBack(l, back))
 	}
@@ -220,6 +223,25 @@ func readingReport(summary readingSummary, concurrent []byte, back map[string]st
 		lines = append(lines, "- none named")
 	}
 	return lines, nil
+}
+
+// qualificationLabel names a summary that diagnose or record wrote in the issue pod, from the
+// summary's own fields, so its report is not read as a proof's: only those modes set the frozen
+// clock, and only diagnose the recording it replayed. A proof summary sets neither.
+func qualificationLabel(s readingSummary) string {
+	switch {
+	case s.Recording != nil:
+		label := fmt.Sprintf("Pod qualification: a replay of the recorded gh session sha256 %s (%d bytes) under the frozen clock %s", s.Recording.SHA256, s.Recording.Bytes, s.Clock)
+		if s.Differential != "" {
+			label += ", differential against the Dispatch version: " + s.Differential
+		} else {
+			label += ", with no differential against the Dispatch version"
+		}
+		return label + ". It is no Actions proof and no consumer reading."
+	case s.Clock != "":
+		return fmt.Sprintf("Pod qualification: a live recording of the Dispatch version under the frozen clock %s. It is no Actions proof and no consumer reading.", s.Clock)
+	}
+	return ""
 }
 
 func readingReportCommand(ctx context.Context, args []string) (int, error) {

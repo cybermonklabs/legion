@@ -24,6 +24,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/programfile"
 )
 
 //go:embed pinned/ci-reading-v18.py
@@ -604,14 +606,16 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	script, gh := source, "gh"
 	arguments := summary.Arguments
 	var env []string
+	mergeFloor := 0
 	switch mode {
 	case "proof":
 		// The reading's gh calls are the job's own: its token goes to gh alone.
 		env = append(childEnv(), "GH_TOKEN="+os.Getenv("GITHUB_TOKEN"))
-		floors, err := readingFloors(ctx, env)
+		floors, floor, err := readingFloors(ctx, env)
 		if err != nil {
 			return 1, err
 		}
+		mergeFloor = floor
 		arguments = append(slices.Clone(arguments), floors...)
 	case "diagnose":
 		index := filepath.Join(scratch, "session")
@@ -661,9 +665,10 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	if o.limit > 0 {
 		readCtx, cancel = context.WithTimeout(ctx, o.limit)
 	}
+	// The limit also bounds the window's merge inventory, which reads after the reader.
+	defer cancel()
 	run, env, err := runScript(readCtx, work, cache, script, arguments, shims, env, seed)
 	limited := readCtx.Err() == context.DeadlineExceeded
-	cancel()
 	if err != nil && !limited {
 		return -1, err
 	}
@@ -704,7 +709,10 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 		}
 	}
 	if status == 0 && !limited {
-		if summary.Merges, err = windowMerges(ctx, gh, env, summary.WindowStart, summary.WindowEnd); err != nil {
+		if summary.Merges, err = windowMerges(readCtx, gh, env, summary.WindowStart, summary.WindowEnd, mergeFloor); err != nil {
+			if readCtx.Err() == context.DeadlineExceeded {
+				return status, fmt.Errorf("the reading's time limit ended during the window's merges into main; nothing is published")
+			}
 			return status, fmt.Errorf("the window's merges into main: %w", err)
 		}
 	}
@@ -895,10 +903,7 @@ func readingCaptures(mode string, m *proofManifest, capturesPath, output string)
 }
 
 func writeShim(name, content string) error {
-	if err := os.WriteFile(name, []byte(content), 0o700); err != nil {
-		return err
-	}
-	return os.Chmod(name, 0o700)
+	return programfile.Write(name, os.O_TRUNC, 0o700, strings.NewReader(content))
 }
 
 // sessionCall is one recorded call of a gh session: the tool, its exact argv, its occurrence
@@ -1119,12 +1124,14 @@ type windowMerge struct {
 	MergedAt string `json:"merged_at"`
 }
 
-const mergedSearch = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:100,after:$after){issueCount pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number mergedAt baseRefName}}}}`
+const mergedSearch = `query($q:String!,$after:String){rateLimit{remaining cost} search(query:$q,type:ISSUE,first:100,after:$after){issueCount pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number mergedAt baseRefName}}}}`
 
 // windowMerges lists the pull requests merged into main in [start, end), by day slices halved
 // while a slice holds more than the 1,000 results GitHub's search returns. The consumer's
-// concurrent CI changes are checked against it.
-func windowMerges(ctx context.Context, gh string, env []string, start, end string) ([]windowMerge, error) {
+// concurrent CI changes are checked against it. With a floor, the proof's GraphQL floor, it reads
+// the points left from rate_limit before the first page and from each page's rateLimit after it,
+// and takes no page unless readerQueryPoints, the most a page may cost, still leave the floor.
+func windowMerges(ctx context.Context, gh string, env []string, start, end string, floor int) ([]windowMerge, error) {
 	from, err := time.Parse(time.RFC3339, start)
 	if err != nil {
 		return nil, err
@@ -1133,12 +1140,27 @@ func windowMerges(ctx context.Context, gh string, env []string, start, end strin
 	if err != nil {
 		return nil, err
 	}
+	remaining := 0
+	if floor > 0 {
+		cmd := exec.CommandContext(ctx, gh, "api", "rate_limit", "--jq", ".resources.graphql.remaining")
+		cmd.Env = env
+		out, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("gh api rate_limit: %w", err)
+		}
+		if _, err := fmt.Sscan(string(out), &remaining); err != nil || remaining < 0 {
+			return nil, fmt.Errorf("the job token's remaining GraphQL budget is %q", strings.TrimSpace(string(out)))
+		}
+	}
 	got := make(map[int64]string)
 	var walk func(a, b time.Time) error
 	walk = func(a, b time.Time) error {
 		q := fmt.Sprintf("repo:%s is:pr is:merged base:main merged:%s..%s", proofRepository, a.Format(time.RFC3339), b.Format(time.RFC3339))
 		after := ""
 		for {
+			if floor > 0 && remaining-readerQueryPoints < floor {
+				return fmt.Errorf("stopped, the GraphQL budget is %d points; another merge-inventory page could spend below the floor of %d", remaining, floor)
+			}
 			args := []string{"api", "graphql", "-f", "query=" + mergedSearch, "-f", "q=" + q}
 			if after != "" {
 				args = append(args, "-f", "after="+after)
@@ -1151,6 +1173,10 @@ func windowMerges(ctx context.Context, gh string, env []string, start, end strin
 			}
 			var s struct {
 				Data struct {
+					RateLimit *struct {
+						Remaining *int `json:"remaining"`
+						Cost      int  `json:"cost"`
+					} `json:"rateLimit"`
 					Search struct {
 						IssueCount int `json:"issueCount"`
 						PageInfo   struct {
@@ -1167,6 +1193,16 @@ func windowMerges(ctx context.Context, gh string, env []string, start, end strin
 			}
 			if err := json.Unmarshal(out, &s); err != nil {
 				return err
+			}
+			if floor > 0 {
+				rate := s.Data.RateLimit
+				if rate == nil || rate.Remaining == nil || *rate.Remaining < 0 || rate.Cost < 1 || rate.Cost > readerQueryPoints {
+					return fmt.Errorf("a merge-inventory page names no GraphQL points left, or a cost outside 1 to %d", readerQueryPoints)
+				}
+				remaining = *rate.Remaining
+				if remaining < floor {
+					return fmt.Errorf("stopped, the merge inventory's GraphQL budget is %d points, below the floor of %d", remaining, floor)
+				}
 			}
 			if s.Data.Search.IssueCount > 1000 && b.Sub(a) > 10*time.Minute {
 				mid := a.Add(b.Sub(a) / 2).Truncate(time.Second)
@@ -1249,19 +1285,21 @@ func graphqlFloor(limit int) int {
 }
 
 // readingFloors reads the job token's hourly core and GraphQL limits from rate_limit, which costs
-// no call, at the start of a proof reading, and returns the reader's arguments for both floors.
-func readingFloors(ctx context.Context, env []string) ([]string, error) {
+// no call, at the start of a proof reading, and returns the reader's arguments for both floors and
+// the GraphQL floor, which the window's merge inventory keeps after the reader.
+func readingFloors(ctx context.Context, env []string) ([]string, int, error) {
 	cmd := exec.CommandContext(ctx, "gh", "api", "rate_limit", "--jq", ".resources.core.limit, .resources.graphql.limit")
 	cmd.Env = env
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("gh api rate_limit: %w", err)
+		return nil, 0, fmt.Errorf("gh api rate_limit: %w", err)
 	}
 	var core, graphql int
 	if _, err := fmt.Sscan(string(out), &core, &graphql); err != nil || core < 1 || graphql < 1 {
-		return nil, fmt.Errorf("the job token's core and GraphQL limits are %q", strings.TrimSpace(string(out)))
+		return nil, 0, fmt.Errorf("the job token's core and GraphQL limits are %q", strings.TrimSpace(string(out)))
 	}
-	return []string{"--floor", fmt.Sprint(readingFloor(core)), "--graphql-floor", fmt.Sprint(graphqlFloor(graphql))}, nil
+	floor := graphqlFloor(graphql)
+	return []string{"--floor", fmt.Sprint(readingFloor(core)), "--graphql-floor", fmt.Sprint(floor)}, floor, nil
 }
 
 // sessionClock is the frozen clock of a recorded session, its first line.
