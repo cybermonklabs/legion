@@ -74,6 +74,9 @@ type sharedReadCache struct {
 	held       int64
 	maxBytes   int64
 	maxEntries int
+	// holds counts the writes running that share this cache (HoldSharedReads). An answer is kept
+	// only while one runs, and the cache empties once none does.
+	holds int
 }
 
 func newSharedReadCache(maxBytes int64, maxEntries int) *sharedReadCache {
@@ -167,6 +170,9 @@ func (c *sharedReadCache) put(key sharedReadKey, budget *mdengine.ElementBudget,
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.holds == 0 {
+		return
+	}
 	if element, ok := c.byKey[key]; ok {
 		held := element.Value.(*sharedRead)
 		// An entry read with a budget serves every read without one too, so it stays.
@@ -190,6 +196,60 @@ func (c *sharedReadCache) remove(element *list.Element) {
 	entry := c.order.Remove(element).(*sharedRead)
 	delete(c.byKey, entry.key)
 	c.held -= entry.size
+}
+
+// HoldSharedReads keeps what strict reads and whole writes share (sharedReads, sharedWrites) until
+// release is called, which may be called more than once. The answers they share are steps of one
+// write, so an answer is kept only while a write holds them, and both caches are emptied once no
+// write does: kept past its write, a 25 KB spec's read with its syntax tree held megabytes beside
+// the document's room after it had answered (TestUploadsToARoomInUseKeepMemoryWithinTheBound).
+func HoldSharedReads() (release func()) {
+	reads, writes := sharedReads.Load(), sharedWrites.Load()
+	reads.mu.Lock()
+	reads.holds++
+	reads.mu.Unlock()
+	writes.mu.Lock()
+	writes.holds++
+	writes.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			reads.mu.Lock()
+			if reads.holds--; reads.holds == 0 {
+				reads.byKey, reads.held = map[sharedReadKey]*list.Element{}, 0
+				reads.order.Init()
+			}
+			reads.mu.Unlock()
+			writes.mu.Lock()
+			if writes.holds--; writes.holds == 0 {
+				writes.byKey, writes.held = map[sharedWriteKey]*list.Element{}, 0
+				writes.order.Init()
+			}
+			writes.mu.Unlock()
+		})
+	}
+}
+
+// SharedCachesForTest puts fresh, empty shared caches (sharedReads, sharedWrites) in place of the
+// process's until restore is called, and answers a reader of how many answers each holds and how
+// many writes hold them.
+func SharedCachesForTest() (held func() (reads, writes, holds int), restore func()) {
+	reads := newSharedReadCache(sharedReadBytes, sharedReadEntries)
+	writes := newSharedWriteCache(sharedWriteBytes, sharedWriteEntries)
+	previousReads, previousWrites := sharedReads.Swap(reads), sharedWrites.Swap(writes)
+	held = func() (int, int, int) {
+		reads.mu.Lock()
+		readCount, holds := reads.order.Len(), reads.holds
+		reads.mu.Unlock()
+		writes.mu.Lock()
+		writeCount := writes.order.Len()
+		writes.mu.Unlock()
+		return readCount, writeCount, holds
+	}
+	return held, func() {
+		sharedReads.Store(previousReads)
+		sharedWrites.Store(previousWrites)
+	}
 }
 
 // copySpans is spans with every span's path and attributes in slices of their own, since a read

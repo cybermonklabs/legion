@@ -14,8 +14,12 @@ import (
 // span cells into the layout.
 const sharedWritesText = "# Shared writes\n\nThe outbox publishes each committed event, written beside dispatch://DOC-1.\n\n- one\n- two\n\n| a | b |\n| - | - |\n| c | d |\n"
 
+// freshSharedWrites is an empty cache that a write holds (HoldSharedReads), as the steps of one
+// write find it.
 func freshSharedWrites() *sharedWriteCache {
-	return newSharedWriteCache(sharedWriteBytes, sharedWriteEntries)
+	cache := newSharedWriteCache(sharedWriteBytes, sharedWriteEntries)
+	cache.holds = 1
+	return cache
 }
 
 // withSharedWrites runs write with sharedWrites replaced by cache. Its callers run alone, since the
@@ -149,6 +153,7 @@ func TestSharedWriteSizeBoundsTheCache(t *testing.T) {
 		t.Fatalf("an entry of 100 markdown bytes is charged %d, want at least its markdown and overhead", size)
 	}
 	cache := newSharedWriteCache(size*2, 10)
+	cache.holds = 1
 	key := func(name string) sharedWriteKey { return sharedWriteKey{sum: sha256.Sum256([]byte(name))} }
 	cache.put(key("huge"), answer(strings.Repeat("b", int(size*3))))
 	if cache.order.Len() != 0 {

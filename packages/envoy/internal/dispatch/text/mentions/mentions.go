@@ -56,6 +56,16 @@ type Prefix struct {
 // too. A body that writes neither a reference nor a candidate is not parsed. It answers the
 // engine's error where the engine reads no syntax tree of body.
 func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, error) {
+	return mentionsReading(body, origins, r, text.ReadSyntax)
+}
+
+// MentionsWithSyntax is Mentions taking body's code contexts and links from syntax, which its
+// caller read from a syntax tree of exactly body (text.SyntaxOf), so body is not read again.
+func MentionsWithSyntax(body string, syntax text.Syntax, origins text.Origins, r Resolver) ([]text.Located, error) {
+	return mentionsReading(body, origins, r, func(string) (text.Syntax, error) { return syntax, nil })
+}
+
+func mentionsReading(body string, origins text.Origins, r Resolver, readSyntax func(string) (text.Syntax, error)) ([]text.Located, error) {
 	spans := text.ReferenceSpans(body)
 	var (
 		candidates []bareMention
@@ -69,7 +79,7 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 	var syntax text.Syntax
 	if len(spans) > 0 || len(candidates) > 0 {
 		var err error
-		if syntax, err = text.ReadSyntax(body); err != nil {
+		if syntax, err = readSyntax(body); err != nil {
 			return nil, err
 		}
 		located = text.ExtractSpans(body, origins, spans, syntax)
