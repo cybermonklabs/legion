@@ -80,7 +80,7 @@ func (r *replay) probeContext(s *sessionRig, c string) error {
 	if err != nil {
 		return err
 	}
-	stale, err := catchupFrame(stored, r.mailbox[c], seq+1, storedAt(r.post.now, seq+1), stream, "ffffffffffffffffffffffffffffffff", seq)
+	stale, err := catchupFrame(stored, r.mailbox[c], seq+1, storedAt(r.post.now, seq+1), stream, "ffffffffffffffffffffffffffffffff", seq, false)
 	if err != nil {
 		return err
 	}

@@ -494,11 +494,11 @@ func TestSuspendReturnsOnlyOnceTheSessionsTeardownHasEnded(t *testing.T) {
 	}
 }
 
-// A session refuses a held role before it dials: role delivery waits for the role catch-up
-// contract, which declares the ordered role read the machine sends for each held role mailbox.
+// A session refuses a held role before it dials until the service serves its ordered role catch-up
+// endpoint. The shared codec alone does not make the mailbox readable.
 // Catches: a session that takes a held role, whose mailboxes then read without end while their
 // live frames fill the buffer.
-func TestStartRefusesAHeldRoleUntilTheRoleCatchupContract(t *testing.T) {
+func TestStartRefusesAHeldRoleUntilTheRoleCatchupEndpointIsServed(t *testing.T) {
 	t.Parallel()
 	dialled := false
 	cfg := nativeclient.SessionConfig{
@@ -511,8 +511,8 @@ func TestStartRefusesAHeldRoleUntilTheRoleCatchupContract(t *testing.T) {
 		dialled = true
 		return nil, errors.New("no connection")
 	})
-	if err == nil || !strings.Contains(err.Error(), "role catch-up contract") || dialled {
-		t.Fatalf("a session with a held role started with %v, dialled %t; want it refused, naming the role catch-up contract, before any dial", err, dialled)
+	if err == nil || !strings.Contains(err.Error(), "ordered role catch-up endpoint") || dialled {
+		t.Fatalf("a session with a held role started with %v, dialled %t; want it refused, naming the ordered role catch-up endpoint, before any dial", err, dialled)
 	}
 }
 

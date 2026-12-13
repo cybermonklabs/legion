@@ -50,6 +50,7 @@ go_test(
         "machine_session_test.go",
         "parallel_rule_test.go",
         "session_cases_live_test.go",
+        "session_contracts_live_test.go",
         "session_live_test.go",
         "session_merged_live_test.go",
         "session_protocol_live_test.go",

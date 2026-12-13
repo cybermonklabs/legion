@@ -5,14 +5,20 @@
 // each receipt to the context's position in envoy_session_positions. The machine also reads each
 // role mailbox a context holds in stored order, shows the host each gap in it, and sends the role
 // service each role receipt, one at a time, a refused role copy's as a refusal receipt, whose dead
-// letter the role service stores; a Session holds no role yet, since the ordered role read has no
-// contract, and Start refuses one (SessionConfig.Roles). It moves the session from one context to
-// another in the scope change's order, and retires every context when the session itself ends.
+// letter the role service stores; a Session holds no role until the role service serves the ordered
+// role catch-up endpoint, and Start refuses one (SessionConfig.Roles). It moves the session from
+// one context to another in the scope change's order, and retires every context when the session
+// itself ends.
 //
 // Its core is Machine, the client state machine of a session's native contexts. The machine does
 // no I/O: whatever drives it feeds it Inputs, each stamped with the moment it happened, and carries
 // out the Effects it returns, so a session's NATS connection and a test that replays the
 // delivery-promise model's traces drive the same rules.
+//
+// A catch-up frame's retention gap goes to the host before its copy, only after the frame passes
+// mailbox, stream identity and attempt-chain acceptance. Each attempt reports its own gap once.
+// Registration markers activate only when their source sequence and native.RegistrationStream of
+// their source identity match the registration pair returned by the service.
 //
 // Start runs a Session, the machine on a real NATS connection for each of the session's contexts,
 // dialled through natsdial with the context's reply prefix as its inbox prefix. Each connection

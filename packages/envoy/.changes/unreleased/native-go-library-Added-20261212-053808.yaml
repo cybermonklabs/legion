@@ -29,6 +29,11 @@ body: |-
   its `registration_seq` and `registration_stream`, which every native position
   write then carries, so a registration under another `registration_stream`
   at the same `registration_seq` takes no watermark of the earlier one.
+  A registration marker activates only when both its source sequence and the
+  shared digest of its source stream match that committed registration pair.
+  Each catch-up attempt reports a retention gap from its accepted copy frame
+  before showing that copy, or from the answer when no such copy was returned.
+  A later attempt reports its gap again without moving a receipt or watermark.
   A context with no position registers before reading, even when the host
   remembers its earlier activation.
   `nativeclient.Start` runs that machine as a `Session` on a real connection:
@@ -40,8 +45,8 @@ body: |-
   by a compare-and-set on the revision it holds, writes its presence, dials
   again after a lost connection on its own period, and ends or suspends the
   session, every period on a clock its caller can hold. It refuses a held role
-  for now: role delivery waits for the role catch-up contract, which declares
-  the ordered role read.
+  until the role service serves the ordered role catch-up endpoint; the shared
+  request codec alone does not make that endpoint available.
   `Session.Send` stores a session's own send under a publication id of 128
   random bits that every retry keeps (`Session.NewPublicationID`), so a lost
   acknowledgement's retry is answered duplicate and the stream keeps one copy;

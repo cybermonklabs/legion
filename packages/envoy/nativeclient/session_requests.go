@@ -198,10 +198,9 @@ func (s *Session) answer(c *contextLink, p *pendingRequest, data []byte) (Input,
 		if err == nil {
 			err = named(a.RequestID)
 		}
-		// The tail answer's contract names no restored_through yet: the field a tail answer for a
-		// new mailbox identity will carry, which goes into RestoredThrough once it is declared.
-		// Until then the machine takes no marker of a restored stream as an activation point, and
-		// waits rather than guess which markers the restore kept.
+		// native.DecodeRestoredThrough defines the shared restore-boundary field, but the
+		// service's CatchupTailResult does not carry it yet. With no boundary from the service,
+		// the machine waits rather than guess which markers a restore kept.
 		return TailAnswer{Now: now, Context: c.id, Answer: a}, err
 	case requestCatchup:
 		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupAnswer](data)

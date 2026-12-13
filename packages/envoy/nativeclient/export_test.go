@@ -119,3 +119,32 @@ func (m *Machine) RoleView(ctx, project, role string) (RoleView, bool) {
 	}
 	return v, true
 }
+
+func ActivationPoint(m *Machine, cid string) (uint64, bool) {
+	c := m.contexts[cid]
+	if c == nil {
+		return 0, false
+	}
+	return c.act.point, c.act.known
+}
+
+// Reading directly from the test would race the session's owner loop.
+func SessionActivationPoint(s *Session, cid string) (uint64, bool) {
+	type point struct {
+		seq   uint64
+		known bool
+	}
+	read := make(chan point, 1)
+	if !s.post(func() {
+		seq, known := ActivationPoint(s.m, cid)
+		read <- point{seq, known}
+	}) {
+		return 0, false
+	}
+	select {
+	case got := <-read:
+		return got.seq, got.known
+	case <-s.done:
+		return 0, false
+	}
+}

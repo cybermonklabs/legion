@@ -162,13 +162,14 @@ func republished(stored map[string][]string, mailbox string, seq, last uint64, a
 
 // catchupFrame is the frame of catch-up request id of the message stored at seq on mailbox with
 // header stored, read from stream, whose chain predecessor is last.
-func catchupFrame(stored map[string][]string, mailbox string, seq uint64, at time.Time, stream, id string, last uint64) (map[string][]string, error) {
+func catchupFrame(stored map[string][]string, mailbox string, seq uint64, at time.Time, stream, id string, last uint64, retentionGap bool) (map[string][]string, error) {
 	h, err := native.BuildServiceFrame(native.ServiceFrame{
 		Kind:         native.FrameKindCatchup,
 		Stored:       native.StoredCopy{Subject: mailbox, Sequence: seq, StoredAt: at, Headers: stored},
 		ReadStreamID: stream,
 		RequestID:    id,
 		LastSequence: last,
+		RetentionGap: retentionGap,
 	})
 	if err != nil {
 		return nil, err

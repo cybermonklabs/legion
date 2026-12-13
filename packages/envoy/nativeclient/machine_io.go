@@ -50,9 +50,9 @@ type TailAnswer struct {
 	Answer  listenerwire.CatchupTailAnswer
 	// RestoredThrough is the restored_through a tail answer for a new mailbox identity names: the
 	// restored stream's last sequence while its writers were held, so a copy at or below it is one
-	// the restore kept and a copy above it is new. nil is an answer that names none. The catch-up
-	// answer's contract does not carry the field yet; the driver fills it from the decoded answer
-	// once it does. On the stream_replaced path the context's activation point is its registration
+	// the restore kept and a copy above it is new. nil is an answer that names none. The shared
+	// field has a native.DecodeRestoredThrough decoder; the service's CatchupTailResult does not
+	// carry it yet. On the stream_replaced path the context's activation point is its registration
 	// marker in force when that marker is stored above RestoredThrough, and otherwise the first
 	// rebuild_complete marker stored above it; with none named, no marker activates the context,
 	// which waits rather than guess which markers the restore kept.
@@ -259,13 +259,11 @@ type SendCatchup struct {
 	Request listenerwire.CatchupCatchupRequest
 }
 
-// SendRoleCatchup sends an ordered read of one held role mailbox through the context's catch-up
-// endpoint, envoy.catchup.v1.catchup.session.<sid>.<ctx>: Request is an own-mailbox read after its
-// MailboxSeq, the role mailbox's cursor, and Project and Role name the mailbox, for which the
-// catch-up request has no field of its own. Its frames come on the context's live subject as
-// catch-up frames of that mailbox, and its answer as a CatchupAnswer naming Request.RequestID. No
-// contract declares that request yet, so a Session puts none on the wire, and refuses a held role
-// (SessionConfig.Roles): role delivery waits for the role catch-up contract.
+// SendRoleCatchup asks the driver for an ordered read of one held role mailbox. Request holds the
+// machine's cursor and request id; Project and Role identify the mailbox. The shared
+// native.RoleCatchupRequest codec declares the wire body, but the service does not serve its
+// endpoint yet. A Session refuses held roles (SessionConfig.Roles) rather than sending this
+// internal effect as an own-mailbox catch-up request.
 type SendRoleCatchup struct {
 	Context string
 	Project string

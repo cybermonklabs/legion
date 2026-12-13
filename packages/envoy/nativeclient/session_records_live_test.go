@@ -510,6 +510,8 @@ func TestLibsVProtocolAFrameOfAnotherSessionsMailboxIsDroppedAndCountedAndMovesN
 		serviceFrame(t, header, theirs, seq, identity, request.RequestID, *request.ReadSeq, r.envelope(100)),
 		republished(t, header, theirs, seq, *request.ReadSeq, r.envelope(100)),
 	}
+	frames[0].header[native.HeaderGapKind] = []string{native.GapKindRetention}
+	frames[0].header[native.HeaderGapFirstSeq] = []string{native.FormatSequence(seq)}
 	live, _, _ := r.subjects()
 	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
 	storage := r.cluster.Connect(t, 1, r.cluster.Storage)

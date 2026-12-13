@@ -107,11 +107,10 @@ func (m *Machine) startRead(c *contextState) {
 // change's new context, until the old context's last position write is durable, so the merged view
 // reads the old mailbox only above every copy the old context handled.
 //
-// The retention gap is the attempt's to report, not the read's. The catch-up service carries the
-// gap in every read it answers while the gap is due, before that read's first copy above
-// accounted_seq, so a new attempt after a lost frame or a lost answer, whose first such copy the
-// host has not been shown with the gap before it, reports the gap again; one attempt reports it
-// once, whether its frames or its answer bring it first.
+// The retention gap is the attempt's to report, not the read's. The catch-up service carries it
+// on the frame of that attempt's first copy above accounted_seq, or in the answer when there is
+// no such copy. A new attempt after a lost frame or answer reports its gap again; one attempt
+// reports it once.
 func (m *Machine) sendRead(c *contextState, now time.Time) {
 	if !c.reading || c.attempt != nil || c.readHold || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.predecessor != nil {
 		return
@@ -323,7 +322,8 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans listene
 // another registration. A new one sets both and starts read_seq again at 0, since its topic set can
 // admit copies below the earlier cursor, with the first watermark its answer returns and, as the
 // activation point, its own registration marker: the one whose Envoy-Source-Seq is the new
-// registration_seq, which fan-out writes after the registration and so above any restore's
+// registration_seq and whose source stream hashes to registration_stream through
+// native.RegistrationStream. Fan-out writes it after the registration and so above any restore's
 // restored_through. The watermark is bound to mailbox_stream_id, registration_seq and
 // registration_stream, so a new registration keeps none of the position's, even under an equal
 // registration_seq. The context writes its position from its registration on, so a new

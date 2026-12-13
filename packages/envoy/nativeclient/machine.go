@@ -262,8 +262,9 @@ type contextState struct {
 
 // activation is what the machine knows of a context's activation point: known with its point, or
 // the marker it waits for. That is the registration marker of the registration in force, the one
-// whose Envoy-Source-Seq is registration_seq, unless replaced: on the stream_replaced path, after
-// a new mailbox identity, it is that marker when it is stored above restored_through (through),
+// whose Envoy-Source-Seq is registration_seq and whose source stream's native.RegistrationStream
+// is registration_stream, unless replaced: on the stream_replaced path, after a new mailbox
+// identity, it is that marker when it is stored above restored_through (through),
 // and otherwise the first rebuild_complete marker stored above it. A marker at or below
 // restored_through is one the restore kept, from before the restore, and activates no context; a
 // marker the restore lost and the rebuild stores again is above it, in its own place in stored

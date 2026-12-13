@@ -384,23 +384,11 @@ func (w *Withheld) Request() (reply string, message []byte) {
 		return "", nil
 	}
 	line := op[:end]
-	subject, _, err := messageLine(line)
+	_, replyAt, _, err := messageLine(line)
 	if err != nil {
 		return "", nil
 	}
-	// The line messageLine took names its operation before the subject, and after it a PUB's
-	// [reply-to] <#bytes> or an HPUB's [reply-to] <#header bytes> <#total bytes>, each field
-	// between blanks (blank).
-	fields := func(b []byte) [][]byte {
-		return bytes.FieldsFunc(b, func(r rune) bool { return r < 0x80 && blank(byte(r)) })
-	}
-	sizes := 1
-	if head := fields(line[:subject[0]]); len(head) == 1 && isOperation(head[0], "HPUB") {
-		sizes = 2
-	}
-	if rest := fields(line[subject[1]:]); len(rest) > sizes {
-		reply = string(rest[0])
-	}
+	reply = string(line[replyAt[0]:replyAt[1]])
 	return reply, bytes.Clone(op[end : len(op)-len("\r\n")])
 }
 

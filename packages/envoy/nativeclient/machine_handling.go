@@ -117,7 +117,7 @@ func (m *Machine) takeChained(c *contextState, i int) {
 	}
 	if g := f.GapBefore; g != nil && !c.gapReported && !c.gapQueued {
 		c.gapReported = true
-		m.reportGap(c, Gap{Kind: g.Kind, MailboxStreamID: f.MailboxStreamID, FirstSeq: g.FirstSeq}, nil)
+		m.reportGap(c, Gap{Kind: g.Kind, MailboxStreamID: f.MailboxStreamID, FirstSeq: *g.FirstSeq}, nil)
 		return
 	}
 	c.remove(i)

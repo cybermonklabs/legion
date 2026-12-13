@@ -28,8 +28,8 @@ import (
 // libs-v-merged-view-ts's cases, on the live rig (session_live_test.go): the real catch-up service
 // on the three-server catch-up cluster applies the merged view's floors and filter, answers each
 // registration with its first watermark and carries a retention gap on its first eligible copy's
-// frame, or in its answer when it returns no such copy, and the
-// session's clock is held until the test moves it. The test plays fan-out: it stores each copy, as
+// frame, or in its answer when it returns no such copy. The session's clock is held until the test
+// moves it. The test plays fan-out: it stores each copy, as
 // fan-out stores one, in the mailbox of each context fan-out would copy it to (liveRig.copyIn), and
 // each new registration's marker in the new context's mailbox. Where a case judges what the host
 // handled once by its digest record, the host is durableHost's stand-in, whose record lives outside
@@ -912,8 +912,9 @@ func (r *liveRig) registrationOn(tap *wireTap) listenerwire.CatchupRegisterResul
 
 // libs-v-merged-view-go, the watermark case "an answer with no accounted_at makes the first read
 // report a retention gap" and the retention gap cases on the real service, which carries the gap
-// in the read's answer, its frame builder carrying none: "the read returns no copy above
-// accounted_seq and carries the gap in its answer with first_seq L + 1" / "gets the answer's gap
+// on the first eligible copy's frame, or in the answer when no such copy was returned:
+// "the read returns no copy above accounted_seq and carries the gap in its answer with first_seq
+// L + 1" / "gets the answer's gap
 // with first_seq L + 1. No receipt counter or mailbox_seq moves with it", with the mutants "one
 // that reads a retention gap only from the answer" and "one that drops a gap carried in the
 // answer". The context holds no position and registers as it connects; the session holds another
@@ -1007,8 +1008,8 @@ func TestLibsVMergedViewARegistrationAnswerWithNoWatermarkMakesTheFirstReadRepor
 // gap-carrying frame, and the next read carries the gap again on its first such copy" / "in the
 // third run gets the gap again before that read's first such copy. No receipt counter or
 // mailbox_seq moves with it". The real service carries the gap on each read's first copy above
-// accounted_seq.
-// registration is answered with no watermark (voidSibling), the mailbox holds copies 1, 2 and 3,
+// accounted_seq. The registration is answered with no watermark (voidSibling), the mailbox holds
+// copies 1, 2 and 3,
 // and the proxy holds back the frames of copy 2 until the session has counted the chain break that
 // frame 3 makes. The host is shown the retention gap, then copy 1; the session reads again from
 // copy 1, that read's first copy carries the gap again from copy 2, and the host is shown the gap
@@ -1056,28 +1057,22 @@ func TestLibsVMergedViewTheNextReadAfterALostFrameReportsTheRetentionGapAgain(t 
 	if at < 0 {
 		t.Fatalf("the session counted the break of %q, which it never sent among %q", broken, requestLines(requests))
 	}
-	_, _, again := r.readResult(tap, read, prefix, at+1)
+	_, retry, again := r.readResult(tap, read, prefix, at+1)
 	if again.Gap != nil {
 		t.Fatalf("the read returning copies was answered with a gap %+v, want the gap on its first eligible copy's frame", again.Gap)
 	}
-	retried := requests[at+1].RequestID
-	var gap *native.FrameGap
+	retried := retry.RequestID
+	var gapKind, firstSeq string
 	for _, msg := range messagesOf(tap.carried.all(), false) {
-		if msg.subject != live {
-			continue
-		}
-		header, err := nats.DecodeHeadersMsg([]byte(msg.header))
-		if err != nil {
-			continue
-		}
-		frame, err := native.DecodeFrame(header)
-		if err == nil && frame.CatchupRequestID == retried && frame.Sequence == seqs[1] {
-			gap = frame.GapBefore
+		if msg.subject == live && headerValue(msg.header, native.HeaderFrameRequest) == retried &&
+			headerValue(msg.header, native.HeaderNatsSequence) == native.FormatSequence(seqs[1]) {
+			gapKind = headerValue(msg.header, native.HeaderGapKind)
+			firstSeq = headerValue(msg.header, native.HeaderGapFirstSeq)
 			break
 		}
 	}
-	if gap == nil || gap.Kind != native.GapKindRetention || gap.FirstSeq != seqs[1] {
-		t.Fatalf("the retried read's first copy carries gap %+v, want retention from copy %d", gap, seqs[1])
+	if gapKind != native.GapKindRetention || firstSeq != native.FormatSequence(seqs[1]) {
+		t.Fatalf("the retried read's first copy carries gap %q from %q, want retention from copy %d", gapKind, firstSeq, seqs[1])
 	}
 	r.awaitView(s, "the read past copy 3 ended", func(v nativeclient.ContextView) bool { return v.ReadSeq >= seqs[2] && !v.Reading })
 	written := positionsWritten(t, tap.carried.all(), r.ctx)

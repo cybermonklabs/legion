@@ -1,7 +1,6 @@
 package nativeclient
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -24,8 +23,8 @@ import (
 //     arrive). restore also discards the frames on the wire, as the model clears every live list.
 //   - handleLive hands the machine the first frame on the wire.
 //   - readNext hands the machine the catch-up frame of the message the model's read handles, with
-//     the read's chain predecessor, or, at the read's tail, the read's answer, whose gap is
-//     retention when the model's read reports one. Where that frame passes the machine's buffer
+//     the read's chain predecessor and its retention gap before the first copy above accounted_seq.
+//     With no such copy the read's answer carries the gap. Where that frame passes the machine's buffer
 //     bound beside a live frame it buffers, the machine reads again from its position and the
 //     frame comes again on that read. A read whose client still holds a replaced
 //     mailbox_stream_id gets its answer naming the new identity, which the machine learns from.
@@ -798,8 +797,8 @@ func (r *replay) readNext(c string) error {
 		result := &listenerwire.CatchupFramesResult{
 			MailboxStreamID: streamName(post.sid), TailSeq: uint64(len(post.items)), TailAt: epochTime(post.now), LastFrameSeq: a.head,
 		}
-		if k.gapFlag {
-			result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: cmp.Or(a.first, uint64(len(post.items))+1)}
+		if k.gapFlag && a.first == 0 {
+			result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: uint64(len(post.items)) + 1}
 		}
 		r.heard[c] = post.now
 		if err := r.input(s, client.CatchupAnswer{Now: r.clock, Context: r.ids[c], Answer: listenerwire.CatchupCatchupAnswer{RequestID: a.id, Result: result}}); err != nil {
@@ -853,12 +852,17 @@ func (r *replay) sendFrame(c string, a *readAttempt, q int) error {
 	if err != nil {
 		return err
 	}
-	h, err := catchupFrame(stored, mailbox, uint64(q), storedAt(it.at, uint64(q)), streamName(post.sid), a.id, a.head)
+	view, ok := r.view(c)
+	if !ok {
+		return fmt.Errorf("context %s has no view for its read", c)
+	}
+	gap := r.pre.clients[c].gapFlag && a.first == 0 && it.kind == "copy" && uint64(q) > view.AccountedSeq
+	h, err := catchupFrame(stored, mailbox, uint64(q), storedAt(it.at, uint64(q)), streamName(post.sid), a.id, a.head, gap)
 	if err != nil {
 		return err
 	}
 	a.head = uint64(q)
-	if it.kind == "copy" && a.first == 0 {
+	if it.kind == "copy" && uint64(q) > view.AccountedSeq && a.first == 0 {
 		a.first = uint64(q)
 	}
 	return r.input(r.sessions[sessionOf(c)], client.LiveMessage{Now: r.clock, Context: r.ids[c], Header: h, Data: body})
