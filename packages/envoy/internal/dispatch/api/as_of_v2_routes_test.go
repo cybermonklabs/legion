@@ -89,7 +89,7 @@ var theInventorysV2Cuts = map[string]map[string]bool{
 		"include=legion": false,
 	},
 	"GET /api/v2/issues/{key}/artifacts": {
-		"limit": true, "offset": true, "slug": true, "include=blocks": true, "as_of": true, "no include, slug": true,
+		"limit": true, "offset": true, "slug": true, "include_deleted": true, "include=blocks": true, "as_of": true, "no include, slug": true,
 		"include=text": false,
 	},
 	"GET /api/v2/issues/{key}/asks": {
@@ -112,7 +112,7 @@ var theInventorysV2Cuts = map[string]map[string]bool{
 	},
 	"GET /api/v2/messages/{id}/corrections": {"limit": true, "offset": true, "after": true, "before": true, "as_of": true},
 	"GET /api/v2/projects/{key}/artifacts": {
-		"limit": true, "offset": true, "issue=none": true, "slug": true, "include=blocks": true, "as_of": true,
+		"limit": true, "offset": true, "issue=none": true, "slug": true, "include_deleted": true, "include=blocks": true, "as_of": true,
 		"no include, issue, slug": true,
 		"issue=<value>":           false, "include=text": false,
 	},
