@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/yuin/goldmark/ast"
 )
 
 // Parallel splice trials add counts under the lock. The parent reads them after the subtests finish.
@@ -984,6 +985,205 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 	}
 	if size := layoutSize(layout); size < 5*5 || size > 5*5+64 {
 		t.Errorf("layoutSize = %d, want 5 bytes per block and the layout's own fields", size)
+	}
+}
+
+func TestAWordsParagraphBeforeAnHTMLBlockInAnItemKeepsBothBlocks(t *testing.T) {
+	t.Parallel()
+	withID := func(id string, node *Node) *Node {
+		node.Attrs.BlockID = Some(id)
+		return node
+	}
+	// Parse refuses flow HTML, so read the existing parser's AST before schema conversion.
+	readSyntax := func(markdown string) []string {
+		source := []byte(markdown)
+		context, _ := blockReader.readContext(false, NewWriteBudget(), 0)
+		root := readSource(blockReader.md.Parser(), source, context)
+		var blocks []string
+		var read func(ast.Node, string)
+		read = func(parent ast.Node, path string) {
+			index := 0
+			for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
+				if child.Type() != ast.TypeBlock {
+					continue
+				}
+				at := fmt.Sprintf("%s%d", path, index)
+				value := child.Kind().String()
+				switch block := child.(type) {
+				case *ast.Paragraph, *ast.TextBlock:
+					value = "paragraph " + strings.TrimRight(segmentsText(child.Lines(), source), "\n")
+				case *ast.HTMLBlock:
+					value = "html " + displayHTMLOf(block, source).value
+				}
+				blocks = append(blocks, at+" "+value)
+				read(child, at+".")
+				index++
+			}
+		}
+		read(root, "")
+		return blocks
+	}
+	writers := []struct {
+		name   string
+		render func(*Node) (string, []BlockOffset, *Layout, error)
+	}{
+		{"RenderWithBlockOffsets", func(doc *Node) (string, []BlockOffset, *Layout, error) {
+			markdown, offsets, err := RenderWithBlockOffsets(doc)
+			return markdown, offsets, nil, err
+		}},
+		{"RenderWithLayout", RenderWithLayout},
+	}
+	for _, row := range []struct {
+		name, html, markdown string
+		sublist, mixed       bool
+		offsets              []BlockOffset
+		ends                 []uint32
+	}{
+		{
+			name:     "pre",
+			html:     "<pre>\ncode\n</pre>",
+			markdown: "Before\n\n- left\n- Zed\n\n  <pre>\n  code\n  </pre>\n- right\n\nAfter\n",
+			offsets: []BlockOffset{
+				{ID: "before", Type: "paragraph", From: 0, To: 6},
+				{ID: "list", Type: "bullet_list", From: 8, To: 53},
+				{ID: "left", Type: "paragraph", From: 10, To: 14},
+				{ID: "words", Type: "paragraph", From: 17, To: 20},
+				{ID: "html", Type: "paragraph", From: 24, To: 45},
+				{ID: "right", Type: "paragraph", From: 48, To: 53},
+				{ID: "after", Type: "paragraph", From: 55, To: 60},
+			},
+			ends: []uint32{6, 53, 60},
+		},
+		{
+			name:     "kind 6 before a sublist",
+			html:     "<div>\nbody\n</div>",
+			sublist:  true,
+			markdown: "Before\n\n- left\n- Zed\n\n  <div>\n  body\n  </div>\n\n  - child\n- right\n\nAfter\n",
+			offsets: []BlockOffset{
+				{ID: "before", Type: "paragraph", From: 0, To: 6},
+				{ID: "list", Type: "bullet_list", From: 8, To: 64},
+				{ID: "left", Type: "paragraph", From: 10, To: 14},
+				{ID: "words", Type: "paragraph", From: 17, To: 20},
+				{ID: "html", Type: "paragraph", From: 24, To: 45},
+				{ID: "sublist", Type: "bullet_list", From: 49, To: 56},
+				{ID: "child", Type: "paragraph", From: 51, To: 56},
+				{ID: "right", Type: "paragraph", From: 59, To: 64},
+				{ID: "after", Type: "paragraph", From: 66, To: 71},
+			},
+			ends: []uint32{6, 64, 71},
+		},
+		{
+			name:     "kind 7 before a sublist",
+			html:     "<span>\nbody\n</span>",
+			sublist:  true,
+			markdown: "Before\n\n- left\n- Zed\n\n  <span>\n  body\n  </span>\n\n  - child\n- right\n\nAfter\n",
+			offsets: []BlockOffset{
+				{ID: "before", Type: "paragraph", From: 0, To: 6},
+				{ID: "list", Type: "bullet_list", From: 8, To: 66},
+				{ID: "left", Type: "paragraph", From: 10, To: 14},
+				{ID: "words", Type: "paragraph", From: 17, To: 20},
+				{ID: "html", Type: "paragraph", From: 24, To: 47},
+				{ID: "sublist", Type: "bullet_list", From: 51, To: 58},
+				{ID: "child", Type: "paragraph", From: 53, To: 58},
+				{ID: "right", Type: "paragraph", From: 61, To: 66},
+				{ID: "after", Type: "paragraph", From: 68, To: 73},
+			},
+			ends: []uint32{6, 66, 73},
+		},
+		{
+			name:     "kind 7 as the last child",
+			html:     "<span>\nbody\n</span>",
+			markdown: "Before\n\n- left\n- Zed\n\n  <span>\n  body\n  </span>\n- right\n\nAfter\n",
+			offsets: []BlockOffset{
+				{ID: "before", Type: "paragraph", From: 0, To: 6},
+				{ID: "list", Type: "bullet_list", From: 8, To: 55},
+				{ID: "left", Type: "paragraph", From: 10, To: 14},
+				{ID: "words", Type: "paragraph", From: 17, To: 20},
+				{ID: "html", Type: "paragraph", From: 24, To: 47},
+				{ID: "right", Type: "paragraph", From: 50, To: 55},
+				{ID: "after", Type: "paragraph", From: 57, To: 62},
+			},
+			ends: []uint32{6, 55, 62},
+		},
+		{
+			name:     "the original mixed paragraph is not the repaired tree",
+			html:     "<pre>\ncode\n</pre>",
+			mixed:    true,
+			markdown: "Before\n\n- left\n- Zed<pre>\ncode\n</pre>\n- right\n\nAfter\n",
+			offsets: []BlockOffset{
+				{ID: "before", Type: "paragraph", From: 0, To: 6},
+				{ID: "list", Type: "bullet_list", From: 8, To: 45},
+				{ID: "left", Type: "paragraph", From: 10, To: 14},
+				{ID: "words", Type: "paragraph", From: 17, To: 37},
+				{ID: "right", Type: "paragraph", From: 40, To: 45},
+				{ID: "after", Type: "paragraph", From: 47, To: 52},
+			},
+			ends: []uint32{6, 45, 52},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			words := withID("words", paragraph("Zed"))
+			html := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(row.html)}}}
+			children := []*Node{words, withID("html", &Node{Type: "paragraph", Children: []*Node{html}})}
+			wantBlocks := []string{
+				"0 paragraph Before",
+				"1 List",
+				"1.0 ListItem",
+				"1.0.0 paragraph left",
+				"1.1 ListItem",
+				"1.1.0 paragraph Zed",
+				"1.1.1 html " + row.html,
+			}
+			if row.mixed {
+				words.Children = append(words.Children, html)
+				children = children[:1]
+				wantBlocks = append(wantBlocks[:5], "1.1.0 paragraph Zed"+row.html)
+			}
+			if row.sublist {
+				children = append(children, withID("sublist", bulletList(false,
+					listItem(false, withID("child", paragraph("child"))),
+				)))
+				wantBlocks = append(wantBlocks, "1.1.2 List", "1.1.2.0 ListItem", "1.1.2.0.0 paragraph child")
+			}
+			wantBlocks = append(wantBlocks, "1.2 ListItem", "1.2.0 paragraph right", "2 paragraph After")
+			doc := &Node{Type: "doc", Children: []*Node{
+				withID("before", paragraph("Before")),
+				withID("list", bulletList(false,
+					listItem(false, withID("left", paragraph("left"))),
+					listItem(!row.mixed, children...),
+					listItem(false, withID("right", paragraph("right"))),
+				)),
+				withID("after", paragraph("After")),
+			}}
+			for _, writer := range writers {
+				t.Run(writer.name, func(t *testing.T) {
+					markdown, offsets, layout, err := writer.render(doc)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if markdown != row.markdown {
+						t.Errorf("markdown = %q, want %q", markdown, row.markdown)
+					}
+					if !reflect.DeepEqual(offsets, row.offsets) {
+						t.Errorf("block offsets = %+v, want %+v", offsets, row.offsets)
+					}
+					if writer.name == "RenderWithLayout" {
+						if layout == nil {
+							t.Fatal("RenderWithLayout returned no layout")
+						}
+						if !slices.Equal(layout.ends, row.ends) {
+							t.Errorf("layout ends = %v, want %v", layout.ends, row.ends)
+						}
+						if want := []blockFlags{0, blockBulletList, 0}; !slices.Equal(layout.flags, want) {
+							t.Errorf("layout flags = %v, want %v", layout.flags, want)
+						}
+					}
+					if got := readSyntax(markdown); !slices.Equal(got, wantBlocks) {
+						t.Errorf("syntax blocks = %q, want %q", got, wantBlocks)
+					}
+				})
+			}
+		})
 	}
 }
 
