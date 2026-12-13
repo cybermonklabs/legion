@@ -213,6 +213,16 @@ func TestTheRegistrationWatermarkDecidesEachCase(t *testing.T) {
 		sessions = append(sessions, "ses_watermark_"+string(rune('a'+i)))
 	}
 	r := newRig(t, rigConfig{sessions: sessions})
+	// A saved pair counts only once the mailbox stream is older than the replica's clock skew.
+	mailboxes, err := r.js.Stream(testnats.Context(t), native.MailboxStream)
+	if err != nil {
+		t.Fatalf("read %s: %v", native.MailboxStream, err)
+	}
+	created := mailboxes.CachedInfo().Created
+	testwait.Until(t, "the mailbox stream to age past the clock skew", func() (time.Duration, bool) {
+		age := time.Since(created)
+		return age, age > retentionSkew
+	})
 	r.start("a", 0, replicaConfig{
 		hooks: catchup.Hooks{RetentionTTL: retentionTTL},
 		env: []string{
@@ -283,7 +293,7 @@ func TestTheRegistrationAnswerCarriesThePairCapturedBeforeItsRecord(t *testing.T
 	target.Store(c.contextSubject())
 	armed.Store(true)
 	request := c.registerRequest(alphaTopic)
-	answers := askAsync[listenerwire.CatchupRegisterAnswer](c, listenerwire.CatchupVerbRegister, encode(t, request))
+	answers := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, request))
 	testwait.Receive(t, "the registration to reach its record's write", arrived)
 	atWrite := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: c.ctx, OriginSubject: contracts.AgentSubject(catchuptest.CopyProject, rigSession)})
 	close(proceed)
@@ -314,8 +324,40 @@ func TestTheRegistrationAnswerCarriesThePairCapturedBeforeItsRecord(t *testing.T
 	if !found {
 		t.Errorf("the registration names the time %s, which no reading of the service's clock returned", pair.At)
 	}
-	record := c.recordAt(result.Commit.Seq).record
-	if record.MailboxStreamID != result.MailboxStreamID || record.TailSeq != pair.Seq || !record.TailAt.Equal(pair.At) {
-		t.Errorf("the registration record keeps the pair %s/%d/%s, want the answered %s/%d/%s", record.MailboxStreamID, record.TailSeq, record.TailAt, result.MailboxStreamID, pair.Seq, pair.At)
+	head := r.writer.Head(c.sid, c.ctx).Value
+	if head == nil || head.Registration.Watermark.Seq != pair.Seq || !head.Registration.Watermark.At.Equal(pair.At) {
+		t.Errorf("the registration head keeps %+v, want the answered pair %+v", head, pair)
+	}
+}
+
+func TestASavedRegistrationPairRequiresAProvedMailboxIdentity(t *testing.T) {
+	for _, restore := range []bool{false, true} {
+		name := "stream creation lies inside the clock-skew window"
+		skew := "5m"
+		if restore {
+			name, skew = "mailbox stream has a recovery record", "0s"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=" + skew}})
+			c := r.contextOf(1, rigSession, 0)
+			request := c.registerRequest(alphaTopic)
+			first := admitted(t, "the first registration", c.registerWith(request))
+			before := r.writer.Head(c.sid, c.ctx).Revision
+			if restore {
+				r.writer.RestoreMailboxes(listenerwire.CatchupRecoveryRecord{
+					RecoveryID: "mailbox-pair-proof", PreviousStreamID: first.MailboxStreamID,
+					StreamID: "mailboxes-after-pair", RestoredThrough: r.writer.MailboxTail(),
+				})
+			}
+			answer := c.registerWith(retryOf(request))
+			if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalUnavailable ||
+				answer.Refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
+				t.Fatalf("an unproved saved pair answered %+v, want unavailable with its retry interval", answer)
+			}
+			if after := r.writer.Head(c.sid, c.ctx).Revision; after != before {
+				t.Errorf("the refused retry moved the head from %d to %d", before, after)
+			}
+		})
 	}
 }

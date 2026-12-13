@@ -203,7 +203,7 @@ func (s *Service) admitTransfer(ctx context.Context, sid, transferID string) (*a
 			return nil, err
 		}
 		if len(followed) > listenerwire.CatchupTopicsMax {
-			return nil, refusedWith(listenerwire.CatchupRefusalTooManyTopics)
+			return nil, contextRule(native.ContextRefusalTooManyTopics)
 		}
 		return &activation{
 			transfer: listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: key.Commit.Start, FloorUnknown: key.Commit.FloorUnknown()},
@@ -292,23 +292,39 @@ func (s *Service) notificationsIdentity(ctx context.Context) (string, error) {
 	return status.ID, nil
 }
 
-// activationRecorded reports whether a registration record of session sid holds the activation of
-// transfer transferID: each context record of the session, read forward at the leader of
-// ENVOY_NOTIFICATIONS, that is a registration whose transfer member names it.
+// activationRecorded reports whether a head of session sid holds the activation of transfer
+// transferID: each head key of the session (sessionHeads), once its value has landed, whose
+// registration descriptor's transfer member names it. A head that carries lost proves no
+// activation, and a head a later value replaced while it was read is read again.
 func (s *Service) activationRecorded(ctx context.Context, sid, transferID string) (bool, error) {
-	filter := contextFilter(sid)
-	for next := uint64(1); ; {
-		msg, err := s.store.NextBySubject(ctx, bus.Stream, filter, next)
-		if errors.Is(err, bus.ErrNoMessage) {
+	for {
+		last, err := s.bucketLast(ctx)
+		if err != nil {
+			return false, err
+		}
+		heads, err := s.sessionHeads(ctx, sid, last)
+		if err != nil {
+			return false, err
+		}
+		stale := false
+		for _, h := range heads {
+			if h.value == nil || h.value.Lost != "" {
+				continue
+			}
+			landed, err := s.awaitLanding(ctx, h)
+			if err != nil {
+				return false, err
+			}
+			if landed.stale {
+				stale = true
+				break
+			}
+			if transfer := h.value.Registration.Transfer; transfer != nil && transfer.ID == transferID {
+				return true, nil
+			}
+		}
+		if !stale {
 			return false, nil
 		}
-		if err != nil {
-			return false, fmt.Errorf("read the context records of session %s from %d: %w", sid, next, err)
-		}
-		record, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextRecord](msg.Data)
-		if err == nil && record.Kind == listenerwire.CatchupContextRegistration && record.Transfer != nil && record.Transfer.ID == transferID {
-			return true, nil
-		}
-		next = msg.Sequence + 1
 	}
 }
