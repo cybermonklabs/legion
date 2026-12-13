@@ -44,17 +44,19 @@ from pi_netns_protocol import (CANARY_COMMAND, CANARY_ENTRYPOINT, CANARY_IDENTIT
                                lifecycle_rows, live, loopback, native_command, preparation_binding,
                                process, read_bazel_preparation, require, route_changes, tcp, tiny_contract,
                                validate_bazel_preparation)
+from pi_netns_systemd import (SERVICES, configuration_comparison, file_evidence, file_identity,
+                              native_unit, service_projection)
 
 HERE = Path(__file__).resolve().parent
 SOURCE_STAGE = "namespace-mechanics"
 FAILURE_SOURCES = {__file__: "pi-netns-prototype.py",
-                   require.__code__.co_filename: "pi_netns_protocol.py"}
+                   require.__code__.co_filename: "pi_netns_protocol.py",
+                   native_unit.__code__.co_filename: "pi_netns_systemd.py"}
 CLONE_NEWNET = 0x40000000
 INSPECTION_SECONDS = 20
+DOCKER_DEFAULT_CONFIG = "/etc/docker/daemon.json"
+CONTAINERD_DEFAULT_CONFIG = "/etc/containerd/config.toml"
 LIBC = ctypes.CDLL(None, use_errno=True)
-UNIT_CONFIG = ("ExecStart", "Environment", "FragmentPath", "DropInPaths", "RootDirectory", "RootImage",
-               "PrivateMounts", "BindPaths", "BindReadOnlyPaths", "MountFlags", "NetworkNamespacePath",
-               "PrivateNetwork", "JoinsNamespaceOf")
 TCP_PROGRAM = r"""use strict;
 use warnings;
 use Socket qw(AF_INET AF_INET6 SOCK_STREAM IPPROTO_TCP inet_pton pack_sockaddr_in pack_sockaddr_in6);
@@ -756,11 +758,7 @@ class Prototype:
         return self.text(["systemctl", *args])
 
     def unit(self, name):
-        values = self.system("show", name, "--property=" + ",".join(
-            (*UNIT_CONFIG, "MainPID", "ActiveState", "SubState", "NeedDaemonReload", "LoadState")))
-        values = dict(line.split("=", 1) for line in values.splitlines() if "=" in line)
-        require(values.get("LoadState") == "loaded" and values.get("NeedDaemonReload") == "no", "unit-pending-reload")
-        return values
+        return native_unit(self.text, name)
 
     def docker(self, *args, **kw):
         return self.text(["docker", *args], **kw)
@@ -821,58 +819,117 @@ class Prototype:
             result[identity] = hashed({k: row.get(k) for k in ("Id", "RepoTags", "RepoDigests", "Config", "RootFS", "Architecture", "Os")})
         return result
 
+    def service_snapshot(self, name, unit, *, confined=False):
+        require(unit["ActiveState"] == "active" and unit["SubState"] == "running", "inactive-existing-engine")
+        pid = unit["MainPID"]
+        held = HeldProcess(pid)
+        try:
+            expected_namespace = self.namespace if confined else self.host_ns
+            expected_path = self.netpath if confined else ""
+            require(held.identity["netns"] == expected_namespace and unit["NetworkNamespacePath"] == expected_path,
+                    "existing-engine-not-confined" if confined else "existing-engine-not-restored")
+            require(Path(os.readlink(f"/proc/{pid}/exe")).name ==
+                    {"docker.service": "dockerd", "containerd.service": "containerd"}[name],
+                    "unsupported-existing-service-executable")
+            result = {"identity": held.identity, **service_projection(unit),
+                      "exe": file_hash(Path(f"/proc/{pid}/exe"))[0],
+                      "argv": hashed(Path(f"/proc/{pid}/cmdline").read_bytes())}
+            require(process(pid) == held.identity, "service-incarnation-changed")
+            return result
+        finally:
+            held.close()
+
+    def owned_service_override(self, name):
+        require(self.keeper is not None and live(self.keeper.fd) and
+                process(self.keeper_pid) == self.keeper.identity and
+                self.netpath == f"/proc/{self.keeper_pid}/ns/net" and
+                Path(self.netpath).stat().st_ino == self.namespace, "owned-namespace-changed")
+        records = [(path, identity, digest) for path, identity, digest in self.dropins
+                   if path.parent.name == name + ".d"]
+        require(len(records) == 1, "missing-owned-dropin")
+        path, identity, digest = records[0]
+        body = ("[Service]\nNetworkNamespacePath=" + self.netpath + "\n").encode()
+        actual = path.lstat()
+        require(stat.S_ISREG(actual.st_mode) and identity.st_uid == os.geteuid() and
+                file_identity(actual) == file_identity(identity) and digest == hashed(body),
+                "owned-dropin-changed")
+        evidence = file_evidence(path)
+        require(evidence["sha256"] == digest, "owned-dropin-changed")
+        return {"file": evidence, "namespace_sha256": hashed(self.netpath)}
+
+    def compare_service(self, name, before, after, *, confined=False):
+        override = None
+        if confined:
+            try:
+                override = self.owned_service_override(name)
+            except (OSError, Unsupported):
+                pass
+        comparison = configuration_comparison(name, before, after, override=override, confined=confined)
+        self.report.setdefault("service_comparisons", []).append({
+            "service": name, "phase": "restoration" if getattr(self, "restoring", False) else
+            self.report.get("phase", "unobserved"), **comparison})
+        self.save()
+        return comparison["matched"]
+
+    def daemon_configurations(self, services):
+        held = {}
+        try:
+            arguments = {}
+            for name, service in services.items():
+                pid = service["identity"]["pid"]
+                held[name] = HeldProcess(pid, expected=service["identity"])
+                raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+                require(hashed(raw) == service["argv"], "daemon-executable-changed")
+                arguments[name] = raw.split(b"\0")[:-1]
+            containerd_args = arguments["containerd.service"]
+            require(not any(word in (b"--root", b"-r") or word.startswith(b"--root=") for word in containerd_args),
+                    "unsupported-containerd-root-override")
+            config = CONTAINERD_DEFAULT_CONFIG
+            for i, word in enumerate(containerd_args):
+                if word in (b"--config", b"-c"):
+                    config = os.fsdecode(containerd_args[i + 1])
+                elif word.startswith(b"--config="):
+                    config = os.fsdecode(word.split(b"=", 1)[1])
+            import tomllib
+            parsed = tomllib.loads(Path(config).read_text()) if Path(config).exists() else {}
+            require(not parsed.get("imports"), "unsupported-imported-containerd-config")
+            containerd_store = Path(parsed.get("root", "/var/lib/containerd")).resolve()
+            require(containerd_store.is_dir(), "missing-existing-store")
+            docker_args = arguments["docker.service"]
+            docker_config = DOCKER_DEFAULT_CONFIG
+            for i, word in enumerate(docker_args):
+                if word == b"--config-file":
+                    docker_config = os.fsdecode(docker_args[i + 1])
+                elif word.startswith(b"--config-file="):
+                    docker_config = os.fsdecode(word.split(b"=", 1)[1])
+            paths = {
+                "docker.service": {"DockerDefaultConfiguration": DOCKER_DEFAULT_CONFIG,
+                                   "DockerEffectiveConfiguration": docker_config},
+                "containerd.service": {"ContainerdConfiguration": config},
+            }
+            files = {}
+            for name, components in paths.items():
+                services[name]["daemon_config"] = {}
+                for component, path in components.items():
+                    if path not in files:
+                        present = Path(path).exists()
+                        files[path] = {"path_sha256": hashed(path), "present": present,
+                                       "sha256": file_hash(path)[0] if present else None}
+                    services[name]["daemon_config"][component] = files[path]
+            require(all(process(service["identity"]["pid"]) == held[name].identity
+                        for name, service in services.items()), "service-incarnation-changed")
+            return {row["path_sha256"]: row["sha256"] for row in files.values()}, containerd_store
+        finally:
+            for service in held.values():
+                service.close()
+
     def snapshot(self, *, confined=False):
         units = {name: self.unit(name) for name in ("docker.service", "containerd.service", "docker.socket")}
-        services = {}
-        for name in ("docker.service", "containerd.service"):
-            unit = units[name]
-            require(unit["ActiveState"] == "active" and unit["SubState"] == "running", "inactive-existing-engine")
-            pid = int(unit["MainPID"])
-            held = HeldProcess(pid)
-            try:
-                expected_namespace = self.namespace if confined else self.host_ns
-                expected_path = self.netpath if confined else ""
-                require(held.identity["netns"] == expected_namespace and unit["NetworkNamespacePath"] == expected_path,
-                        "existing-engine-not-confined" if confined else "existing-engine-not-restored")
-                require(Path(os.readlink(f"/proc/{pid}/exe")).name ==
-                        {"docker.service": "dockerd", "containerd.service": "containerd"}[name],
-                        "unsupported-existing-service-executable")
-                services[name] = {"identity": held.identity, "config": {k: hashed(unit[k]) for k in UNIT_CONFIG},
-                                  "unit_bytes": hashed(self.system("cat", name)),
-                                  "exe": file_hash(Path(f"/proc/{pid}/exe"))[0],
-                                  "argv": hashed(Path(f"/proc/{pid}/cmdline").read_bytes())}
-                require(process(pid) == held.identity, "service-incarnation-changed")
-            finally:
-                held.close()
+        services = {name: self.service_snapshot(name, units[name], confined=confined) for name in SERVICES}
         info = self.document(["docker", "info", "--format", "{{json .}}"])
         store = Path(info["DockerRootDir"]).resolve()
         require(store.is_dir(), "missing-existing-store")
-        containerd_pid = services["containerd.service"]["identity"]["pid"]
-        arguments = Path(f"/proc/{containerd_pid}/cmdline").read_bytes().split(b"\0")[:-1]
-        require(not any(word in (b"--root", b"-r") or word.startswith(b"--root=") for word in arguments),
-                "unsupported-containerd-root-override")
-        config = "/etc/containerd/config.toml"
-        for i, word in enumerate(arguments):
-            if word in (b"--config", b"-c"):
-                config = os.fsdecode(arguments[i + 1])
-            elif word.startswith(b"--config="):
-                config = os.fsdecode(word.split(b"=", 1)[1])
-        import tomllib
-        parsed = tomllib.loads(Path(config).read_text()) if Path(config).exists() else {}
-        require(not parsed.get("imports"), "unsupported-imported-containerd-config")
-        containerd_store = Path(parsed.get("root", "/var/lib/containerd")).resolve()
-        require(containerd_store.is_dir(), "missing-existing-store")
-        settings = {}
-        docker_pid = services["docker.service"]["identity"]["pid"]
-        docker_args = Path(f"/proc/{docker_pid}/cmdline").read_bytes().split(b"\0")[:-1]
-        docker_config = "/etc/docker/daemon.json"
-        for i, word in enumerate(docker_args):
-            if word == b"--config-file":
-                docker_config = os.fsdecode(docker_args[i + 1])
-            elif word.startswith(b"--config-file="):
-                docker_config = os.fsdecode(word.split(b"=", 1)[1])
-        for path in (config, docker_config):
-            settings[hashed(path)] = file_hash(path)[0] if Path(path).exists() else None
+        settings, containerd_store = self.daemon_configurations(services)
         return {"services": services, "socket": {k: units["docker.socket"][k] for k in ("ActiveState", "SubState")},
                 "socket_config": hashed(self.system("cat", "docker.socket")), "settings": settings,
                 "store": {"docker": [store.stat().st_dev, store.stat().st_ino, hashed(str(store)), info["ID"]],
@@ -928,7 +985,8 @@ class Prototype:
             require(service["identity"]["netns"] == self.host_ns, "existing-engine-not-host")
         for name in ("docker.service", "containerd.service"):
             unit = self.unit(name)
-            require(unit["NetworkNamespacePath"] == "" and unit["PrivateNetwork"] == "no" and unit["JoinsNamespaceOf"] == "", "existing-namespace-override")
+            require(unit["NetworkNamespacePath"] == "" and unit["PrivateNetwork"] is False and
+                    unit["JoinsNamespaceOf"] == [], "existing-namespace-override")
         # Explicitly inspect all containerd namespaces, not only Docker's moby namespace.
         args = Path(f"/proc/{self.before['services']['docker.service']['identity']['pid']}/cmdline").read_bytes().split(b"\0")
         sockets = [os.fsdecode(a.split(b"=", 1)[1]) for a in args if a.startswith(b"--containerd=")]
@@ -1106,9 +1164,17 @@ class Prototype:
 
     def transition(self):
         current = self.snapshot()
+        service_configuration = [self.compare_service(name, old, current["services"][name])
+                                 for name, old in self.before["services"].items()]
         for key in ("services", "socket", "socket_config", "settings", "store", "objects", "host"):
-            matched = (self.restoration_matches("host", self.before[key], current[key]) if key == "host"
-                       else current[key] == self.before[key])
+            if key == "host":
+                matched = self.restoration_matches("host", self.before[key], current[key])
+            elif key == "services":
+                matched = all(service_configuration) and all(
+                    all(current[key][name][field] == old[field] for field in ("identity", "exe", "argv"))
+                    for name, old in self.before[key].items())
+            else:
+                matched = current[key] == self.before[key]
             require(matched, "existing-state-changed-before-transition")
         require(current["images"] == self.preloaded_images, "existing-images-changed-before-transition")
         self.idle_engine()
@@ -1141,17 +1207,16 @@ class Prototype:
         self.system("daemon-reload")
         self.system("start", "containerd.service")
         self.system("start", "docker.service")
-        for name in ("containerd.service", "docker.service"):
-            unit = self.unit(name)
-            identity = process(int(unit["MainPID"]))
-            require(identity["netns"] == self.namespace and unit["NetworkNamespacePath"] == self.netpath,
-                    "engine-not-confined")
-            for key in UNIT_CONFIG:
-                if key not in ("NetworkNamespacePath", "DropInPaths"):
-                    require(hashed(unit[key]) == self.before["services"][name]["config"][key], "daemon-setting-changed")
-            require(file_hash(Path(f"/proc/{identity['pid']}/exe"))[0] == self.before["services"][name]["exe"] and
-                    hashed(Path(f"/proc/{identity['pid']}/cmdline").read_bytes()) == self.before["services"][name]["argv"], "daemon-executable-changed")
-            self.fact("confined-service", service=name, **identity)
+        services = {name: self.service_snapshot(name, self.unit(name), confined=True) for name in SERVICES}
+        self.daemon_configurations(services)
+        matched = [self.compare_service(name, self.before["services"][name], actual, confined=True)
+                   for name, actual in services.items()]
+        for name, actual in services.items():
+            require(actual["exe"] == self.before["services"][name]["exe"] and
+                    actual["argv"] == self.before["services"][name]["argv"], "daemon-executable-changed")
+        require(all(matched), "daemon-setting-changed")
+        for name, actual in services.items():
+            self.fact("confined-service", service=name, **actual["identity"])
         bridge = self.document(["docker", "network", "inspect", "bridge"])[0]
         self.bridge = bridge.get("Options", {}).get("com.docker.network.bridge.name", "docker0")
         require(self.bridge == "docker0", "unsupported-existing-bridge")
@@ -1422,6 +1487,8 @@ class Prototype:
 
     def confined_state(self):
         current = self.snapshot(confined=True)
+        matched = [self.compare_service(name, old, current["services"][name], confined=True)
+                   for name, old in self.before["services"].items()]
         for key in ("settings", "store", "objects"):
             require(current[key] == self.before[key], "existing-state-changed-during-mechanics")
         require(current["images"] == self.preloaded_images, "existing-images-changed-during-mechanics")
@@ -1429,9 +1496,7 @@ class Prototype:
             actual = current["services"][name]
             require(actual["exe"] == old["exe"] and actual["argv"] == old["argv"],
                     "daemon-executable-changed")
-            for key in UNIT_CONFIG:
-                if key not in ("NetworkNamespacePath", "DropInPaths"):
-                    require(actual["config"][key] == old["config"][key], "daemon-setting-changed")
+        require(all(matched), "daemon-setting-changed")
         require(self.runner() == self.runner_before, "runner-control-identity-changed")
         self.fact("confined-engine-state", services=current["services"],
                   store_sha256=hashed(current["store"]), images_sha256=hashed(current["images"]),
@@ -1540,11 +1605,12 @@ class Prototype:
 
     def restoration_comparisons(self, after):
         def services():
+            matched = {name: self.compare_service(name, old, after["services"][name])
+                       for name, old in self.before["services"].items()}
             for name, old in self.before["services"].items():
                 actual = after["services"][name]
                 yield old["identity"]["netns"], actual["identity"]["netns"], "service-placement-not-restored"
-                for key in ("config", "unit_bytes", "exe", "argv"):
-                    yield old[key], actual[key], "service-config-not-restored"
+                yield True, matched[name], "service-config-not-restored"
         yield "services", services()
         for key in ("socket", "socket_config", "settings", "store", "objects", "images", "host"):
             yield key, ((self.before[key], after[key], "existing-state-not-restored"),)

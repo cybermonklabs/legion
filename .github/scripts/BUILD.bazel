@@ -1385,6 +1385,7 @@ filegroup(
         "check-private-names.sh",
         "pi-netns-prototype.py",
         "pi_netns_protocol.py",
+        "pi_netns_systemd.py",
     ],
     visibility = ["//.github/ci/jobs:__pkg__"],
 )

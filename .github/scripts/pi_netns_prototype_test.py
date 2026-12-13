@@ -24,6 +24,7 @@ sys.dont_write_bytecode = True
 import yaml
 
 import pi_netns_protocol as protocol
+import pi_netns_systemd as systemd
 from workflow_expressions import Evaluator, interpolate, runs
 
 HERE = Path(__file__).absolute().parent
@@ -1561,6 +1562,697 @@ class ConfiguredInputControls(unittest.TestCase):
             self.collect()
 
 
+def native_service_properties(fragment, dropins=(), environment_files=()):
+    def variant(signature, data):
+        return {"type": signature, "data": data}
+
+    unit = {
+        "FragmentPath": variant("s", str(fragment)),
+        "DropInPaths": variant("as", [str(path) for path in dropins]),
+        "JoinsNamespaceOf": variant("as", []),
+        "LoadState": variant("s", "loaded"),
+        "NeedDaemonReload": variant("b", False),
+        "ActiveState": variant("s", "active"),
+        "SubState": variant("s", "running"),
+        "InvocationID": variant("ay", [1] * 16),
+    }
+    service = {
+        "Environment": variant("as", ["PRIVATE_SETTING=private-value"]),
+        "EnvironmentFiles": variant("a(sb)", [[str(path), ignore] for path, ignore in environment_files]),
+        "User": variant("s", ""),
+        "Group": variant("s", ""),
+        "Slice": variant("s", "system.slice"),
+        "Delegate": variant("b", True),
+        "PrivateNetwork": variant("b", False),
+        "NetworkNamespacePath": variant("s", ""),
+        "MainPID": variant("u", 100),
+    }
+    for name in ("ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload"):
+        service[name] = variant("a(sasbttttuii)", [
+            ["/private/executable", ["private-argv0", "", "two words", r"literal\escape", "a;b"],
+             False, 10, 11, 12, 13, 100, 1, 0],
+            ["/private/second", ["different-argv0", ""], True, 20, 21, 22, 23, 101, 1, 0],
+        ])
+    return unit, service
+
+
+def service_fixture(directory):
+    fragment = directory / "private-fragment.service"
+    fragment.write_bytes(b"[Service]\nExecStart=/private/executable\n")
+    unit, service = native_service_properties(fragment)
+    daemon = directory / "private-daemon.json"
+    daemon.write_bytes(b'{"private":"original"}\n')
+    evidence = systemd.file_evidence(daemon)
+    return {"identity": {"netns": 1}, **systemd.service_projection(systemd.decode_properties(unit, service)),
+            "daemon_config": {"DockerDefaultConfiguration": evidence,
+                              "DockerEffectiveConfiguration": copy.deepcopy(evidence)}, "exe": "exe", "argv": "argv"}
+
+
+def service_for_name(record, name):
+    result = copy.deepcopy(record)
+    evidence = next(iter(result["daemon_config"].values()))
+    result["daemon_config"] = (
+        {"ContainerdConfiguration": evidence} if name == "containerd.service" else
+        {"DockerDefaultConfiguration": evidence, "DockerEffectiveConfiguration": copy.deepcopy(evidence)})
+    return result
+
+
+class ServiceConfigurationControls(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR"))
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = Path(self.temporary.name)
+        self.fragment = self.directory / "private-fragment.service"
+        self.fragment.write_bytes(b"[Service]\nExecStart=/private/executable\n")
+        self.dropin = self.directory / "10-private.conf"
+        self.dropin.write_bytes(b"[Service]\nEnvironment=PRIVATE_SETTING=private-value\n")
+        self.env = self.directory / "private.env"
+        self.env.write_bytes(b"PRIVATE_FILE_VALUE=original\n")
+        self.daemon = self.directory / "private-daemon.json"
+        self.daemon.write_bytes(b'{"private":"original"}\n')
+        self.unit, self.service = native_service_properties(self.fragment, [self.dropin], [(self.env, False)])
+        self.p = supervisor.Prototype.__new__(supervisor.Prototype)
+        p = self.p
+        p.report, p.events, p.out = {"phase": "service-transition"}, [], None
+        p.dropins, p.created_dirs = [], []
+        p.directory, p.host_ns = self.directory, 1
+        p.save = lambda: None
+        p.fact = lambda kind, **fields: p.events.append({"kind": kind, **fields})
+        p.runner = lambda: []
+        p.runner_before = []
+        p.before = {"services": {"docker.service": self.project()}}
+
+    def project(self):
+        evidence = systemd.file_evidence(self.daemon, optional=True)
+        return {"identity": {"netns": 1},
+                **systemd.service_projection(systemd.decode_properties(self.unit, self.service)),
+                "daemon_config": {"DockerDefaultConfiguration": evidence,
+                                  "DockerEffectiveConfiguration": copy.deepcopy(evidence)}, "exe": "exe", "argv": "argv"}
+
+    def compare(self, after, *, confined=False):
+        return self.p.compare_service("docker.service", self.p.before["services"]["docker.service"], after,
+                                      confined=confined)
+
+    def test_native_getall_preserves_commands_argv_boundaries_and_empty_arguments(self):
+        object_path = "/org/freedesktop/systemd1/unit/docker_2eservice"
+        replies = {
+            ("org.freedesktop.systemd1.Manager", "GetUnit", "s", "docker.service"):
+                {"type": "o", "data": [object_path]},
+            ("org.freedesktop.DBus.Properties", "GetAll", "s", "org.freedesktop.systemd1.Unit"):
+                {"type": "a{sv}", "data": [self.unit]},
+            ("org.freedesktop.DBus.Properties", "GetAll", "s", "org.freedesktop.systemd1.Service"):
+                {"type": "a{sv}", "data": [self.service]},
+        }
+
+        def document(argv):
+            return json.dumps(replies[tuple(argv[6:])])
+
+        self.p.text = document
+        unit = self.p.unit("docker.service")
+        self.assertEqual(unit["ExecStart"], [
+            ["/private/executable", ["private-argv0", "", "two words", r"literal\escape", "a;b"]],
+            ["/private/second", ["different-argv0", ""]],
+        ])
+        first = systemd.service_projection(unit)
+        self.service["ExecStart"]["data"][0][1] = ["private-argv0", "two", "words", r"literal\escape", "a;b"]
+        self.assertNotEqual(first["configuration"], self.project()["configuration"])
+
+    def test_native_missing_malformed_or_wrong_interface_data_refuses_before_mutation(self):
+        for interface, key, replacement in (
+                ("Unit", "FragmentPath", None), ("Unit", "DropInPaths", {"type": "s", "data": "private"}),
+                ("Service", "ExecStart", {"type": "a(sasbttttuii)", "data": [["/private", ["x"]]]}),
+                ("Service", "ExecStart", {"type": "a(sasbttttuii)", "data":
+                    [["/private", ["x", 1], False, 0, 0, 0, 0, 1, 1, 0]]}),
+                ("Service", "MainPID", {"type": "u", "data": True}),
+                ("Service", "PrivateNetwork", {"type": "b", "data": "no"}),
+                ("Service", "EnvironmentFiles", {"type": "a(sb)", "data": [["/private", 1]]})):
+            with self.subTest(interface=interface, property=key):
+                unit, service = copy.deepcopy((self.unit, self.service))
+                properties = unit if interface == "Unit" else service
+                if replacement is None:
+                    del properties[key]
+                else:
+                    properties[key] = replacement
+                with self.assertRaises(protocol.Unsupported):
+                    systemd.decode_properties(unit, service)
+        for reply in ({}, {"type": "o", "data": []}, {"type": "o", "data": ["/private", "/extra"]},
+                      {"type": "a{sv}", "data": [{}]}):
+            with self.subTest(reply=reply):
+                self.p.text = lambda argv: json.dumps(reply)
+                with self.assertRaises(protocol.Unsupported):
+                    self.p.unit("docker.service")
+        self.assertFalse(self.p.dropins)
+
+    def test_runtime_changes_and_command_flags_do_not_change_configuration(self):
+        self.unit["ActiveState"]["data"] = "activating"
+        self.unit["InvocationID"]["data"] = [2] * 16
+        self.service["MainPID"]["data"] = 200
+        for name in ("ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload"):
+            for command in self.service[name]["data"]:
+                command[2] = not command[2]
+                command[3:] = [30, 31, 32, 33, 200, 2, 3]
+        after = self.project()
+        self.assertTrue(self.compare(after))
+        comparison, = self.p.report["service_comparisons"]
+        self.assertTrue(comparison["matched"])
+        self.assertTrue(any(not row["equal"] for row in comparison["runtime_diagnostics"]))
+        self.assertTrue(all(row["equal"] for row in comparison["fixed_leaves"]))
+
+    def test_every_fixed_property_refuses_at_transition_and_restoration(self):
+        changes = {
+            "FragmentPath": str(self.dropin), "DropInPaths": [],
+            "JoinsNamespaceOf": ["private.service"], "Environment": ["PRIVATE_SETTING=changed"],
+            "EnvironmentFiles": [], "User": "private-user", "Group": "private-group", "Slice": "private.slice",
+            "Delegate": False, "PrivateNetwork": True, "NetworkNamespacePath": "/private/namespace",
+        }
+        for name in ("ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload"):
+            commands = copy.deepcopy(self.service[name]["data"])
+            commands[0][1].append("")
+            changes[name] = commands
+        for phase in ("service-transition", "cleanup"):
+            for name, value in changes.items():
+                with self.subTest(phase=phase, property=name):
+                    self.p.report = {"phase": phase}
+                    properties = self.unit if name in self.unit else self.service
+                    original = properties[name]["data"]
+                    properties[name]["data"] = value
+                    after = self.project()
+                    properties[name]["data"] = original
+                    self.assertFalse(self.compare(after))
+                    comparison, = self.p.report["service_comparisons"]
+                    leaf, = [row for row in comparison["fixed_leaves"]
+                             if row["property"] == name and row["scope"] == "property"]
+                    self.assertFalse(leaf["equal"])
+                    self.assertEqual(comparison["phase"], phase)
+
+    def test_individual_file_bytes_and_membership_remain_fixed_but_identity_is_diagnostic(self):
+        for path in (self.fragment, self.dropin, self.env):
+            with self.subTest(path=path.name):
+                original = path.read_bytes()
+                path.write_bytes(original + b"\n")
+                self.assertFalse(self.compare(self.project()))
+                path.write_bytes(original)
+        second = self.directory / "20-private.conf"
+        second.write_bytes(self.dropin.read_bytes())
+        self.unit["DropInPaths"]["data"].append(str(second))
+        self.assertFalse(self.compare(self.project()))
+        self.unit["DropInPaths"]["data"].reverse()
+        self.assertFalse(self.compare(self.project()))
+        self.unit["DropInPaths"]["data"] = [str(self.dropin)]
+        for path, property_name in ((self.fragment, "FragmentPath"), (self.dropin, "DropInPaths"),
+                                    (self.env, "EnvironmentFiles")):
+            with self.subTest(replacement=path.name):
+                replacement = self.directory / "replacement"
+                replacement.write_bytes(path.read_bytes())
+                os.replace(replacement, path)
+                self.assertTrue(self.compare(self.project()))
+                comparison = self.p.report["service_comparisons"][-1]
+                self.assertTrue(all(row["equal"] for row in comparison["fixed_leaves"]))
+                self.assertTrue(any(row["property"] == property_name and not row["equal"]
+                                    for row in comparison["file_identity_diagnostics"]))
+
+    def test_environment_globs_capture_ordered_real_members_and_optional_absence(self):
+        first, second = self.directory / "a.env", self.directory / "b.env"
+        first.write_bytes(b"PRIVATE_ORDER=first\n")
+        second.write_bytes(b"PRIVATE_ORDER=second\n")
+        pattern = str(self.directory / "?.env")
+        self.service["EnvironmentFiles"]["data"] = [[pattern, False], [str(self.directory / "missing*"), True]]
+        before = self.project()
+        declarations = before["configuration"]["files"]["EnvironmentFiles"]
+        self.assertEqual([row["path_sha256"] for row in declarations[0]["members"]],
+                         [protocol.hashed(str(first)), protocol.hashed(str(second))])
+        self.assertEqual([row["sha256"] for row in declarations[0]["members"]],
+                         [hashlib.sha256(b"PRIVATE_ORDER=first\n").hexdigest(),
+                          hashlib.sha256(b"PRIVATE_ORDER=second\n").hexdigest()])
+        self.assertFalse(declarations[1]["present"])
+        self.p.before["services"]["docker.service"] = before
+        second.write_bytes(b"PRIVATE_ORDER=changed\n")
+        self.assertFalse(self.compare(self.project()))
+        second.unlink()
+        self.assertFalse(self.compare(self.project()))
+        (self.directory / "missing-new").write_bytes(b"PRIVATE_NEW=value\n")
+        self.assertFalse(self.compare(self.project()))
+
+    def test_unresolved_environment_patterns_and_unreadable_files_refuse(self):
+        for pattern, optional in ((str(self.directory / "missing*"), False),
+                                  (str(self.directory / "[ab].env"), True),
+                                  (str(self.directory / r"escape\*.env"), True),
+                                  ("relative.env", True), (str(self.directory / "**" / "*.env"), True)):
+            with self.subTest(pattern=pattern, optional=optional):
+                self.service["EnvironmentFiles"]["data"] = [[pattern, optional]]
+                with self.assertRaises(protocol.Unsupported):
+                    self.project()
+        self.service["EnvironmentFiles"]["data"] = [[str(self.env), True]]
+        with mock.patch.object(systemd.os, "open", side_effect=PermissionError(errno.EACCES, "private-reader-error")):
+            with self.assertRaises(protocol.Unsupported):
+                self.project()
+
+    def own_override(self):
+        self.p.netpath = f"/proc/{os.getpid()}/ns/net"
+        self.p.namespace = Path(self.p.netpath).stat().st_ino
+        self.p.keeper_pid = os.getpid()
+        self.p.keeper = mock.Mock(identity=protocol.process(os.getpid()), fd=123)
+        directory = self.directory / "docker.service.d"
+        directory.mkdir()
+        path = directory / "90-owned.conf"
+        body = ("[Service]\nNetworkNamespacePath=" + self.p.netpath + "\n").encode()
+        path.write_bytes(body)
+        identity = path.lstat()
+        self.p.dropins = [(path, identity, protocol.hashed(body))]
+        self.unit["DropInPaths"]["data"].append(str(path))
+        self.service["NetworkNamespacePath"]["data"] = self.p.netpath
+        after = self.project()
+        after["identity"]["netns"] = self.p.namespace
+        return path, body, after
+
+    def test_only_exact_owned_override_with_namespace_and_body_proof_is_accepted(self):
+        path, body, after = self.own_override()
+        with mock.patch.object(supervisor, "live", return_value=True), \
+                mock.patch.object(supervisor.os, "geteuid", return_value=path.stat().st_uid):
+            self.assertTrue(self.compare(after, confined=True))
+            self.assertFalse(self.compare(after))
+            for change in ("body", "inode", "recorded-digest", "namespace", "extra-dropin", "lost-keeper"):
+                with self.subTest(change=change):
+                    original = self.p.dropins.copy()
+                    old_namespace = self.p.namespace
+                    current = copy.deepcopy(after)
+                    if change == "body":
+                        path.write_bytes(body + b"PrivateNetwork=yes\n")
+                    elif change == "inode":
+                        replacement = path.with_suffix(".new")
+                        replacement.write_bytes(body)
+                        os.replace(replacement, path)
+                    elif change == "recorded-digest":
+                        self.p.dropins[0] = (path, original[0][1], "0" * 64)
+                    elif change == "namespace":
+                        self.p.namespace += 1
+                    elif change == "extra-dropin":
+                        current["configuration"]["files"]["DropInPaths"].append(
+                            copy.deepcopy(current["configuration"]["files"]["DropInPaths"][-1]))
+                    with mock.patch.object(supervisor, "live", return_value=change != "lost-keeper"):
+                        self.assertFalse(self.compare(current, confined=True))
+                    path.write_bytes(body)
+                    self.p.dropins = [(path, path.lstat(), protocol.hashed(body))]
+                    self.p.namespace = old_namespace
+                    after = self.project()
+                    after["identity"]["netns"] = self.p.namespace
+
+    def test_unknown_values_and_private_paths_never_enter_service_leaves(self):
+        self.unit["PrivateFutureProperty"] = {"type": "s", "data": "/private/unknown-value"}
+        self.service["PrivateFutureExecution"] = {"type": "as", "data": ["private-future-secret"]}
+        self.assertTrue(self.compare(self.project()))
+        encoded = json.dumps(self.p.report)
+        self.assertIn("PrivateFutureProperty", encoded)
+        self.assertIn("PrivateFutureExecution", encoded)
+        for private in (str(self.directory), "/private/", "private-value", "private-future-secret", "PRIVATE_SETTING"):
+            self.assertNotIn(private, encoded)
+
+    def test_malformed_digest_fields_cannot_publish_private_values(self):
+        private = "/private/malformed-digest-value"
+        for scope in ("property", "runtime-only", "file-identity-only",
+                      "executable-bytes", "actual-process-argv", "file"):
+            with self.subTest(scope=scope):
+                before, after = "0" * 64, private
+                if scope in ("property", "file"):
+                    before = {"present": True, "sha256": before, "path_sha256": before,
+                              "identity_sha256": before, "error_sha256": before}
+                    after = {"present": True, **dict.fromkeys(
+                        ("sha256", "path_sha256", "identity_sha256", "error_sha256"), private)}
+                leaf = systemd.comparison_leaf("DaemonExecutable", scope, before, after, before)
+                self.assertNotIn(private, json.dumps(leaf))
+                for key, value in leaf.items():
+                    if key.endswith("_sha256") and value is not None:
+                        self.assertRegex(value, r"^[0-9a-f]{64}$")
+                self.assertEqual(leaf["after_content_sha256" if scope == "file" else "after_sha256"],
+                                 protocol.hashed(private))
+
+    def test_command_path_order_argv0_boundaries_escaping_and_empty_arguments_are_fixed(self):
+        changes = (
+            lambda rows: rows[0].__setitem__(0, "/private/changed"),
+            lambda rows: rows.reverse(),
+            lambda rows: rows.pop(),
+            lambda rows: rows[0][1].__setitem__(0, "changed-argv0"),
+            lambda rows: rows[0][1].pop(1),
+            lambda rows: rows[0].__setitem__(1, ["private-argv0", "", "two", "words", r"literal\escape", "a;b"]),
+            lambda rows: rows[0][1].__setitem__(3, "literalescape"),
+        )
+        original = copy.deepcopy(self.service["ExecStart"]["data"])
+        for change in changes:
+            with self.subTest(change=changes.index(change)):
+                self.service["ExecStart"]["data"] = copy.deepcopy(original)
+                change(self.service["ExecStart"]["data"])
+                self.assertFalse(self.compare(self.project()))
+
+    def test_optional_literal_missing_broken_links_and_dotfile_membership_are_not_omitted(self):
+        missing = self.directory / "optional.env"
+        self.service["EnvironmentFiles"]["data"] = [[str(missing), True]]
+        before = self.project()
+        self.p.before["services"]["docker.service"] = before
+        missing.symlink_to("missing-target")
+        after = self.project()
+        self.assertFalse(self.compare(after))
+        member, = after["configuration"]["files"]["EnvironmentFiles"][0]["members"]
+        self.assertFalse(member["present"])
+        self.assertIsNotNone(member["identity_sha256"])
+        self.p.before["services"]["docker.service"] = after
+        missing.unlink()
+        missing.symlink_to("different-missing-target")
+        self.assertTrue(self.compare(self.project()))
+        self.assertTrue(any(not row["equal"] for row in
+                            self.p.report["service_comparisons"][-1]["file_identity_diagnostics"]))
+        missing.unlink()
+        hidden = self.directory / ".hidden.env"
+        hidden.write_bytes(b"PRIVATE_HIDDEN=value\n")
+        self.service["EnvironmentFiles"]["data"] = [[str(self.directory / "*.env"), False]]
+        members = self.project()["configuration"]["files"]["EnvironmentFiles"][0]["members"]
+        self.assertEqual([row["path_sha256"] for row in members], [protocol.hashed(str(self.env))])
+        self.service["EnvironmentFiles"]["data"] = [[str(self.directory / ".*.env"), False]]
+        members = self.project()["configuration"]["files"]["EnvironmentFiles"][0]["members"]
+        self.assertEqual([row["path_sha256"] for row in members], [protocol.hashed(str(hidden))])
+
+    def test_nonascii_wildcard_directory_entries_refuse_before_question_mark_matching(self):
+        (self.directory / "\N{LATIN SMALL LETTER E WITH ACUTE}.env").write_bytes(b"PRIVATE=value\n")
+        for pattern, optional in (("??.env", False), ("??.env", True), ("missing?.env", True)):
+            with self.subTest(pattern=pattern, optional=optional):
+                self.service["EnvironmentFiles"]["data"] = [[str(self.directory / pattern), optional]]
+                with self.assertRaisesRegex(protocol.Unsupported, "^unsupported-environment-file-pattern$"):
+                    self.project()
+        self.service["EnvironmentFiles"]["data"] = [[str(self.env), False],
+                                                   [str(self.directory / "literal-missing.env"), True]]
+        observed = self.project()["configuration"]["files"]["EnvironmentFiles"]
+        self.assertEqual(observed[0]["members"][0]["sha256"], hashlib.sha256(b"PRIVATE_FILE_VALUE=original\n").hexdigest())
+        self.assertFalse(observed[1]["present"])
+
+    def test_native_reader_rejects_concatenated_json_instead_of_guessing_a_projection(self):
+        self.p.text = lambda argv: '{"type":"o","data":["/org/freedesktop/systemd1/unit/a"]}\n{}'
+        with self.assertRaisesRegex(protocol.Unsupported, "^native-unit-reader-unavailable$"):
+            self.p.unit("docker.service")
+        self.assertFalse(self.p.dropins)
+
+    def test_health_process_placement_executable_and_incarnation_checks_still_refuse(self):
+        identity = {"pid": 100, "parent": 1, "start_ticks": 10, "netns": 1}
+        held = mock.Mock(identity=identity)
+        readlink = os.readlink
+        for change, code in (("active", "inactive-existing-engine"), ("running", "inactive-existing-engine"),
+                             ("namespace", "existing-engine-not-restored"),
+                             ("executable", "unsupported-existing-service-executable"),
+                             ("incarnation", "service-incarnation-changed")):
+            with self.subTest(change=change):
+                unit = systemd.decode_properties(self.unit, self.service)
+                if change in ("active", "running"):
+                    unit["ActiveState" if change == "active" else "SubState"] = "private-wrong-state"
+                held.identity = identity | ({"netns": 2} if change == "namespace" else {})
+                with mock.patch.object(supervisor, "HeldProcess", return_value=held), \
+                        mock.patch.object(supervisor.os, "readlink", side_effect=lambda path, **options:
+                            ("/private/not-dockerd" if change == "executable" else "/private/dockerd")
+                            if str(path) == "/proc/100/exe" else readlink(path, **options)), \
+                        mock.patch.object(supervisor, "file_hash", return_value=("exe", 1)), \
+                        mock.patch.object(Path, "read_bytes", return_value=b"dockerd\0"), \
+                        mock.patch.object(supervisor, "process", return_value=
+                                          identity | ({"start_ticks": 11} if change == "incarnation" else {})):
+                    with self.assertRaisesRegex(protocol.Unsupported, "^" + code + "$"):
+                        self.p.service_snapshot("docker.service", unit)
+
+    def test_native_duplicate_fields_and_exact_native_dropin_names_are_not_normalized_away(self):
+        self.p.text = lambda argv: ('{"type":"o","type":"o",'
+                                   '"data":["/org/freedesktop/systemd1/unit/a"]}')
+        with self.assertRaisesRegex(protocol.Unsupported, "^duplicate-native-unit-field$"):
+            self.p.unit("docker.service")
+        self.unit["DropInPaths"]["data"] = [str(self.dropin.parent) + "//" + self.dropin.name]
+        self.assertFalse(self.compare(self.project()))
+
+    def test_public_file_leaves_expose_individual_byte_and_identity_hashes_without_paths(self):
+        original = self.env.read_bytes()
+        self.env.write_bytes(b"PRIVATE_FILE_VALUE=changed\n")
+        self.assertFalse(self.compare(self.project()))
+        leaf, = [row for row in self.p.report["service_comparisons"][-1]["fixed_leaves"]
+                 if row["property"] == "EnvironmentFiles" and row["scope"] == "file"]
+        self.assertEqual(leaf["before_content_sha256"], hashlib.sha256(original).hexdigest())
+        self.assertEqual(leaf["after_content_sha256"], hashlib.sha256(b"PRIVATE_FILE_VALUE=changed\n").hexdigest())
+        self.assertEqual(leaf["before_path_sha256"], protocol.hashed(str(self.env)))
+        self.assertEqual(leaf["before_identity_sha256"], leaf["after_identity_sha256"])
+        self.assertNotIn(str(self.env), json.dumps(leaf))
+
+    def test_daemon_configuration_binary_and_actual_argv_have_refusing_named_leaves_at_both_gates(self):
+        for phase in ("service-transition", "cleanup"):
+            for name in ("DockerDefaultConfiguration", "DockerEffectiveConfiguration"):
+                for component in ("path", "bytes", "presence", "missing"):
+                    with self.subTest(phase=phase, file=name, component=component):
+                        self.p.report = {"phase": phase}
+                        after = self.project()
+                        if component == "path":
+                            after["daemon_config"][name]["path_sha256"] = "0" * 64
+                        elif component == "bytes":
+                            after["daemon_config"][name]["sha256"] = "0" * 64
+                        elif component == "presence":
+                            after["daemon_config"][name].update(present=False, sha256=None)
+                        else:
+                            del after["daemon_config"][name]
+                        self.assertFalse(self.compare(after))
+                        comparison, = self.p.report["service_comparisons"]
+                        leaf, = [row for row in comparison["fixed_leaves"] if row["property"] == name]
+                        self.assertFalse(leaf["equal"])
+                        self.assertIn("after_path_sha256", leaf)
+                        self.assertIn("after_content_sha256", leaf)
+                        self.assertNotIn(str(self.directory), json.dumps(comparison))
+            for key, name in (("exe", "DaemonExecutable"), ("argv", "ActualProcessArgv")):
+                with self.subTest(phase=phase, component=name):
+                    self.p.report = {"phase": phase}
+                    after = self.project()
+                    after[key] = "changed"
+                    self.assertFalse(self.compare(after))
+                    comparison, = self.p.report["service_comparisons"]
+                    leaf, = [row for row in comparison["fixed_leaves"] if row["property"] == name]
+                    self.assertFalse(leaf["equal"])
+
+    def daemon_input_fixture(self):
+        store = self.directory / "private-containerd-store"
+        store.mkdir()
+        containerd = self.directory / "private-containerd.toml"
+        containerd.write_text("root = " + json.dumps(str(store)) + "\n")
+        effective = self.directory / "private effective.json"
+        effective.write_bytes(b'{"private":"effective"}\n')
+        read_bytes = Path.read_bytes
+        resolve = Path.resolve
+
+        def collect(docker_flags=None, containerd_flags=None):
+            docker_flags = ["--config-file", str(effective)] if docker_flags is None else docker_flags
+            containerd_flags = ["--config", str(containerd)] if containerd_flags is None else containerd_flags
+            commands = {
+                "/proc/100/cmdline": b"\0".join(os.fsencode(word) for word in ["dockerd", *docker_flags]) + b"\0",
+                "/proc/101/cmdline": b"\0".join(os.fsencode(word) for word in ["containerd", *containerd_flags]) + b"\0",
+            }
+            services = {name: service_for_name(self.project(), name)
+                        for name in ("docker.service", "containerd.service")}
+            identities = {}
+            for pid, (name, service) in enumerate(services.items(), 100):
+                identities[pid] = {"pid": pid, "parent": 1, "start_ticks": pid, "netns": 1}
+                service["identity"] = identities[pid]
+                service["argv"] = protocol.hashed(commands[f"/proc/{pid}/cmdline"])
+
+            def read(path):
+                return commands[str(path)] if str(path) in commands else read_bytes(path)
+
+            def resolved(path, *args, **kwargs):
+                return store if str(path) == "/var/lib/containerd" else resolve(path, *args, **kwargs)
+
+            with mock.patch.object(supervisor, "DOCKER_DEFAULT_CONFIG", str(self.daemon)), \
+                    mock.patch.object(supervisor, "CONTAINERD_DEFAULT_CONFIG", str(containerd)), \
+                    mock.patch.object(Path, "read_bytes", read), \
+                    mock.patch.object(Path, "resolve", resolved), \
+                    mock.patch.object(supervisor, "HeldProcess", side_effect=lambda pid, expected=None:
+                                      mock.Mock(identity=identities[pid])), \
+                    mock.patch.object(supervisor, "process", side_effect=lambda pid: identities[pid]):
+                settings, observed_store = self.p.daemon_configurations(services)
+            return services, settings, observed_store
+
+        return collect, effective, containerd, store
+
+    def test_actual_config_reader_keeps_default_docker_plus_effective_and_containerd_inputs(self):
+        collect, effective, containerd, store = self.daemon_input_fixture()
+        for docker_flags, containerd_flags in (
+                (["--config-file", str(effective)], ["--config", str(containerd)]),
+                (["--config-file=" + str(effective)], ["-c", str(containerd)]),
+                (["--config-file=" + str(effective)], ["--config=" + str(containerd)])):
+            with self.subTest(docker_flags=docker_flags, containerd_flags=containerd_flags):
+                services, settings, observed_store = collect(docker_flags, containerd_flags)
+                self.assertEqual(observed_store, store)
+                docker = services["docker.service"]["daemon_config"]
+                self.assertEqual(docker["DockerDefaultConfiguration"]["path_sha256"], protocol.hashed(str(self.daemon)))
+                self.assertEqual(docker["DockerDefaultConfiguration"]["sha256"],
+                                 hashlib.sha256(b'{"private":"original"}\n').hexdigest())
+                self.assertEqual(docker["DockerEffectiveConfiguration"]["path_sha256"], protocol.hashed(str(effective)))
+                self.assertEqual(docker["DockerEffectiveConfiguration"]["sha256"],
+                                 hashlib.sha256(b'{"private":"effective"}\n').hexdigest())
+                actual_containerd = services["containerd.service"]["daemon_config"]["ContainerdConfiguration"]
+                self.assertEqual(actual_containerd["path_sha256"], protocol.hashed(str(containerd)))
+                self.assertEqual(actual_containerd["sha256"], hashlib.sha256(containerd.read_bytes()).hexdigest())
+                self.assertEqual(set(settings), {protocol.hashed(str(path)) for path in (self.daemon, effective, containerd)})
+        services, settings, _ = collect([], [])
+        self.assertEqual(services["docker.service"]["daemon_config"]["DockerDefaultConfiguration"],
+                         services["docker.service"]["daemon_config"]["DockerEffectiveConfiguration"])
+        self.assertEqual(set(settings), {protocol.hashed(str(self.daemon)), protocol.hashed(str(containerd))})
+
+    def test_actual_default_effective_and_containerd_file_changes_each_refuse_with_named_evidence(self):
+        collect, effective, containerd, _ = self.daemon_input_fixture()
+        before, _, _ = collect()
+        cases = ((self.daemon, "docker.service", "DockerDefaultConfiguration"),
+                 (effective, "docker.service", "DockerEffectiveConfiguration"),
+                 (containerd, "containerd.service", "ContainerdConfiguration"))
+        for path, service, component in cases:
+            for missing in (False, True):
+                with self.subTest(component=component, missing=missing):
+                    original = path.read_bytes()
+                    if missing:
+                        path.unlink()
+                    else:
+                        path.write_bytes(original + b"\n")
+                    try:
+                        after, _, _ = collect()
+                        self.assertFalse(self.p.compare_service(service, before[service], after[service]))
+                        comparison = self.p.report["service_comparisons"][-1]
+                        leaf, = [row for row in comparison["fixed_leaves"] if row["property"] == component]
+                        self.assertFalse(leaf["equal"])
+                        self.assertEqual(leaf["after_present"], not missing)
+                    finally:
+                        path.write_bytes(original)
+
+    def test_actual_config_reader_preserves_containerd_root_import_and_missing_store_refusals(self):
+        collect, _, containerd, _ = self.daemon_input_fixture()
+        for flags in (["--root", "/private/root"], ["-r", "/private/root"], ["--root=/private/root"]):
+            with self.subTest(root_flags=flags):
+                with self.assertRaisesRegex(protocol.Unsupported, "^unsupported-containerd-root-override$"):
+                    collect(containerd_flags=["--config", str(containerd), *flags])
+        containerd.write_text('imports = ["private-import.toml"]\n')
+        with self.assertRaisesRegex(protocol.Unsupported, "^unsupported-imported-containerd-config$"):
+            collect()
+        containerd.write_text("root = " + json.dumps(str(self.directory / "missing-store")) + "\n")
+        with self.assertRaisesRegex(protocol.Unsupported, "^missing-existing-store$"):
+            collect()
+
+    def confined_fixture(self):
+        self.p.report["phase"] = "confined-verification"
+        for key in ("settings", "store", "objects", "images"):
+            self.p.before[key] = {}
+        self.p.preloaded_images = {}
+
+        def snapshot(*, confined=False):
+            self.assertTrue(confined)
+            service = self.project()
+            service["identity"]["netns"] = self.p.namespace
+            return {key: self.p.before[key] for key in ("settings", "store", "objects", "images")} | {
+                "services": {"docker.service": service}}
+
+        self.p.snapshot = snapshot
+
+    def test_confined_consumer_accepts_only_the_owned_delta_and_runtime_diagnostics(self):
+        self.own_override()
+        self.confined_fixture()
+        with mock.patch.object(supervisor, "live", return_value=True):
+            self.p.confined_state()
+            self.assertEqual(self.p.events[-1]["kind"], "confined-engine-state")
+            self.unit["InvocationID"]["data"] = [3] * 16
+            for name in ("ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload"):
+                self.service[name]["data"][0][2] = True
+                self.service[name]["data"][0][3:] = [40, 41, 42, 43, 300, 4, 5]
+            self.p.confined_state()
+            self.assertTrue(all(row["matched"] for row in self.p.report["service_comparisons"]))
+            self.assertTrue(any(not row["equal"] for row in
+                                self.p.report["service_comparisons"][-1]["runtime_diagnostics"]))
+
+    def test_confined_original_identity_replacements_are_diagnostic_but_owned_proof_remains_required(self):
+        self.own_override()
+        self.confined_fixture()
+        with mock.patch.object(supervisor, "live", return_value=True):
+            for path, property_name in ((self.fragment, "FragmentPath"), (self.dropin, "DropInPaths"),
+                                        (self.env, "EnvironmentFiles")):
+                with self.subTest(file=path.name):
+                    replacement = self.directory / "replacement"
+                    replacement.write_bytes(path.read_bytes())
+                    os.replace(replacement, path)
+                    self.p.confined_state()
+                    comparison = self.p.report["service_comparisons"][-1]
+                    self.assertTrue(comparison["matched"])
+                    self.assertTrue(comparison["owned_override_proven"])
+                    self.assertTrue(any(row["property"] == property_name and not row["equal"]
+                                        for row in comparison["file_identity_diagnostics"]))
+            owned = self.p.dropins[0][0]
+            replacement = self.directory / "replacement"
+            replacement.write_bytes(owned.read_bytes())
+            os.replace(replacement, owned)
+            with self.assertRaisesRegex(protocol.Unsupported, "^daemon-setting-changed$"):
+                self.p.confined_state()
+            self.assertFalse(self.p.report["service_comparisons"][-1]["owned_override_proven"])
+
+    def test_confined_binary_and_actual_argv_changes_report_failed_named_components(self):
+        self.own_override()
+        self.confined_fixture()
+        snapshot = self.p.snapshot
+        with mock.patch.object(supervisor, "live", return_value=True):
+            for key, name in (("exe", "DaemonExecutable"), ("argv", "ActualProcessArgv")):
+                with self.subTest(component=name):
+                    def changed(*, confined=False):
+                        state = snapshot(confined=confined)
+                        state["services"]["docker.service"][key] = "changed"
+                        return state
+                    self.p.snapshot = changed
+                    with self.assertRaisesRegex(protocol.Unsupported, "^daemon-executable-changed$"):
+                        self.p.confined_state()
+                    comparison = self.p.report["service_comparisons"][-1]
+                    self.assertFalse(comparison["matched"])
+                    leaf, = [row for row in comparison["fixed_leaves"] if row["property"] == name]
+                    self.assertFalse(leaf["equal"])
+
+    def test_every_static_property_refuses_the_confined_consumer_with_a_valid_owned_override(self):
+        self.own_override()
+        self.confined_fixture()
+        changes = {
+            "FragmentPath": str(self.dropin), "DropInPaths": self.unit["DropInPaths"]["data"][1:],
+            "JoinsNamespaceOf": ["private.service"], "Environment": ["PRIVATE_SETTING=changed"],
+            "EnvironmentFiles": [], "User": "private-user", "Group": "private-group", "Slice": "private.slice",
+            "Delegate": False, "PrivateNetwork": True, "NetworkNamespacePath": "/private/namespace",
+        }
+        for name in ("ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload"):
+            commands = copy.deepcopy(self.service[name]["data"])
+            commands[0][1].append("")
+            changes[name] = commands
+        with mock.patch.object(supervisor, "live", return_value=True):
+            for name, value in changes.items():
+                with self.subTest(property=name):
+                    properties = self.unit if name in self.unit else self.service
+                    original = properties[name]["data"]
+                    properties[name]["data"] = value
+                    with self.assertRaisesRegex(protocol.Unsupported, "^daemon-setting-changed$"):
+                        self.p.confined_state()
+                    properties[name]["data"] = original
+            self.assertFalse(self.p.events)
+
+    def test_confined_original_bytes_glob_members_and_dropin_order_are_not_exempted(self):
+        second = self.directory / "20-private.conf"
+        second.write_bytes(b"[Service]\nEnvironment=PRIVATE_SECOND=value\n")
+        self.unit["DropInPaths"]["data"].append(str(second))
+        self.service["EnvironmentFiles"]["data"] = [[str(self.directory / "*.env"), False]]
+        self.p.before["services"]["docker.service"] = self.project()
+        self.own_override()
+        self.confined_fixture()
+        with mock.patch.object(supervisor, "live", return_value=True):
+            for path in (self.fragment, self.dropin, second, self.env, self.daemon):
+                with self.subTest(file=path.name):
+                    original = path.read_bytes()
+                    path.write_bytes(original + b"\n")
+                    with self.assertRaisesRegex(protocol.Unsupported, "^daemon-setting-changed$"):
+                        self.p.confined_state()
+                    path.write_bytes(original)
+            self.unit["DropInPaths"]["data"][:2] = self.unit["DropInPaths"]["data"][:2][::-1]
+            with self.assertRaisesRegex(protocol.Unsupported, "^daemon-setting-changed$"):
+                self.p.confined_state()
+            self.unit["DropInPaths"]["data"][:2] = self.unit["DropInPaths"]["data"][:2][::-1]
+            (self.directory / "new-member.env").write_bytes(b"PRIVATE_NEW=value\n")
+            with self.assertRaisesRegex(protocol.Unsupported, "^daemon-setting-changed$"):
+                self.p.confined_state()
+            self.assertFalse(self.p.events)
+
+
 class LifecycleControls(unittest.TestCase):
     def setUp(self):
         stage = mock.patch.object(supervisor, "SOURCE_STAGE", "native")
@@ -1589,7 +2281,7 @@ class LifecycleControls(unittest.TestCase):
         p.canaries, p.canary_intents, p.dropins, p.created_dirs = {}, {}, [], []
         p.canary_components, p.canary_runtime = {}, {}
         p.image, p.image_was_present, p.services_restored = None, True, False
-        p.before = {"services": {"docker.service": {"identity": {"netns": 1}, "config": {}, "unit_bytes": "unit", "exe": "exe", "argv": "argv"}},
+        p.before = {"services": {"docker.service": service_fixture(p.directory)},
                     "socket": {"ActiveState": "active"}, "socket_config": "socket", "settings": {},
                     "store": "original-store", "objects": {}, "images": {}, "host": {}}
         p.runner_before = [{"netns": 1}]
@@ -1768,7 +2460,7 @@ class LifecycleControls(unittest.TestCase):
         return p.execute()
 
     def test_equal_untouched_state_reaches_preload_without_authorizing_cleanup(self):
-        self.p.before["services"]["containerd.service"] = copy.deepcopy(self.p.before["services"]["docker.service"])
+        self.p.before["services"]["containerd.service"] = service_for_name(self.p.before["services"]["docker.service"], "containerd.service")
         for service in self.p.before["services"].values():
             service["identity"].update(pid=100, parent=1, start_ticks=10)
         self.p.before["host"] = host_snapshot(FIREWALL_DUMP, FIREWALL_DUMP)
@@ -1898,16 +2590,18 @@ class LifecycleControls(unittest.TestCase):
                 self.assertFalse(self.p.restored)
 
     def test_each_untouched_service_field_refuses_before_preload(self):
-        self.p.before["services"]["containerd.service"] = copy.deepcopy(self.p.before["services"]["docker.service"])
+        self.p.before["services"]["containerd.service"] = service_for_name(self.p.before["services"]["docker.service"], "containerd.service")
         for name in ("docker.service", "containerd.service"):
-            for field in ("netns", "config", "unit_bytes", "exe", "argv"):
+            for field in ("netns", "properties", "files", "exe", "argv"):
                 with self.subTest(service=name, field=field):
                     after = copy.deepcopy(self.p.before)
                     actual = after["services"][name]
                     if field == "netns":
                         actual["identity"]["netns"] = 2
+                    elif field in ("properties", "files"):
+                        actual["configuration"][field] = {"private-change": True}
                     else:
-                        actual[field] = {"private-change": True} if field == "config" else "private-change"
+                        actual[field] = "private-change"
                     self.assertEqual(self.execute_untouched(after), 2)
                     self.assertEqual(self.p.report["failure_code"],
                                      "service-placement-not-restored" if field == "netns" else "service-config-not-restored")
@@ -2023,7 +2717,7 @@ class LifecycleControls(unittest.TestCase):
         self.assertEqual(self.p.report["restoration_difference"]["host_component"], "routes4")
 
     def test_service_placement_and_config_changes_keep_the_keeper_and_report_services(self):
-        for field in ("netns", "config", "unit_bytes", "exe", "argv"):
+        for field in ("netns", "properties", "files", "exe", "argv"):
             with self.subTest(field=field):
                 self.p.report = {}
                 self.p.services_restored = False
@@ -2031,8 +2725,10 @@ class LifecycleControls(unittest.TestCase):
                 actual = after["services"]["docker.service"]
                 if field == "netns":
                     actual["identity"]["netns"] = 2
+                elif field in ("properties", "files"):
+                    actual["configuration"][field] = {"changed": True}
                 else:
-                    actual[field] = {"changed": True} if field == "config" else "changed"
+                    actual[field] = "changed"
                 self.p.snapshot = lambda: after
                 with self.assertRaisesRegex(protocol.Unsupported, "restoration-failed"):
                     self.perform()
@@ -2040,6 +2736,133 @@ class LifecycleControls(unittest.TestCase):
                 self.assertEqual(self.p.report["keeper_release"], "retained-restoration-unproven")
                 self.assertFalse(self.p.services_restored)
                 self.assertNotIn("keeper-release", self.calls)
+
+    def test_each_fixed_property_and_file_leaf_refuses_both_real_service_gates(self):
+        fragment = self.p.directory / "private-fragment.service"
+        dropins = [self.p.directory / name for name in ("10-private.conf", "20-private.conf")]
+        environment = self.p.directory / "private.env"
+        for path in [*dropins, environment]:
+            path.write_bytes(b"PRIVATE=value\n")
+        unit, service = native_service_properties(fragment, dropins, [(environment, False)])
+        record = {"identity": {"netns": 1}, **systemd.service_projection(systemd.decode_properties(unit, service)),
+                  "daemon_config": copy.deepcopy(self.p.before["services"]["docker.service"]["daemon_config"]),
+                  "exe": "exe", "argv": "argv"}
+        self.p.before["services"] = {name: service_for_name(record, name) for name in ("docker.service", "containerd.service")}
+        properties = ("FragmentPath", "DropInPaths", "ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload",
+                      "Environment", "EnvironmentFiles", "User", "Group", "Slice", "Delegate",
+                      "PrivateNetwork", "NetworkNamespacePath", "JoinsNamespaceOf")
+        changes = [("property", name) for name in properties] + [
+            ("file-bytes", "FragmentPath"), ("file-bytes", "DropInPaths"), ("file-bytes", "EnvironmentFiles"),
+            ("file-order", "DropInPaths"), ("file-member", "DropInPaths"),
+            ("file-member", "EnvironmentFiles"), ("missing-property", "ExecReload")]
+        for gate in ("pretransition", "restoration"):
+            for name in ("docker.service", "containerd.service"):
+                components = (("DockerDefaultConfiguration", "DockerEffectiveConfiguration") if name == "docker.service"
+                              else ("ContainerdConfiguration",))
+                daemon_changes = [(kind, component) for component in components
+                                  for kind in ("daemon-path", "daemon-bytes", "daemon-presence", "daemon-missing")]
+                for kind, property_name in changes + daemon_changes + [("exe", "DaemonExecutable"), ("argv", "ActualProcessArgv")]:
+                    with self.subTest(gate=gate, service=name, kind=kind, property=property_name):
+                        self.calls.clear()
+                        self.p.report = {"phase": "service-transition"}
+                        self.p.restored = self.p.restoring = self.p.services_restored = False
+                        self.p.mutated = gate == "restoration"
+                        after = copy.deepcopy(self.p.before)
+                        configuration = after["services"][name]["configuration"]
+                        if kind in ("exe", "argv"):
+                            after["services"][name][kind] = "changed"
+                        elif kind.startswith("daemon-"):
+                            daemon = after["services"][name]["daemon_config"]
+                            if kind == "daemon-path":
+                                daemon[property_name]["path_sha256"] = "0" * 64
+                            elif kind == "daemon-bytes":
+                                daemon[property_name]["sha256"] = "0" * 64
+                            elif kind == "daemon-presence":
+                                daemon[property_name].update(present=False, sha256=None)
+                            else:
+                                del daemon[property_name]
+                        elif kind == "property":
+                            configuration["properties"][property_name]["sha256"] = "0" * 64
+                        elif kind == "missing-property":
+                            del configuration["properties"][property_name]
+                        else:
+                            members = configuration["files"][property_name]
+                            if property_name == "EnvironmentFiles":
+                                members = members[0]["members"]
+                            if kind == "file-bytes":
+                                members[0]["sha256"] = "0" * 64
+                            elif kind == "file-order":
+                                members.reverse()
+                            else:
+                                members.append(copy.deepcopy(members[0]))
+                        self.p.snapshot = lambda: after
+                        if gate == "pretransition":
+                            self.p.preloaded_images = after["images"]
+                            self.p.idle_engine = mock.Mock(side_effect=protocol.Unsupported("fixture-idle-gate"))
+                            with self.assertRaisesRegex(protocol.Unsupported, "^existing-state-changed-before-transition$"):
+                                self.p.transition()
+                            self.p.idle_engine.assert_not_called()
+                            self.assertFalse(self.p.mutated)
+                            self.assertFalse(self.calls)
+                        else:
+                            with self.assertRaisesRegex(protocol.Unsupported, "^restoration-failed$"):
+                                self.perform()
+                            self.assertEqual(self.p.report["restoration_difference"]["category"], "services")
+                            self.assertEqual(self.p.report["keeper_release"], "retained-restoration-unproven")
+                            self.assertFalse(self.p.services_restored)
+                            self.assertNotIn("keeper-release", self.calls)
+                        comparisons = self.p.report["service_comparisons"]
+                        self.assertEqual({row["service"] for row in comparisons},
+                                         {"docker.service", "containerd.service"})
+                        changed, = [row for row in comparisons if row["service"] == name]
+                        self.assertFalse(changed["matched"])
+                        self.assertTrue(any(not leaf["equal"] for leaf in changed["fixed_leaves"]))
+                        self.assertNotIn(str(self.p.directory), json.dumps(self.p.report))
+
+    def test_original_file_identity_only_changes_pass_transition_and_restoration_as_diagnostics(self):
+        after = copy.deepcopy(self.p.before)
+        files = after["services"]["docker.service"]["configuration"]["files"]
+        files["FragmentPath"][0]["identity_sha256"] = "0" * 64
+        self.p.snapshot = lambda: after
+        self.p.preloaded_images = after["images"]
+        self.p.mutated = False
+        self.p.idle_engine = mock.Mock(side_effect=protocol.Unsupported("fixture-idle-gate"))
+        with self.assertRaisesRegex(protocol.Unsupported, "^fixture-idle-gate$"):
+            self.p.transition()
+        self.assertFalse(self.p.mutated)
+        self.assertTrue(self.p.report["service_comparisons"][-1]["matched"])
+        self.assertTrue(any(not row["equal"] for row in
+                            self.p.report["service_comparisons"][-1]["file_identity_diagnostics"]))
+        self.p.mutated = True
+        self.perform()
+        self.assertTrue(self.p.services_restored)
+        self.assertEqual(self.p.report["keeper_release"], "released-last")
+
+    def test_runtime_only_service_changes_pass_pretransition_untouched_and_restore_consumers(self):
+        self.p.before["services"]["containerd.service"] = service_for_name(self.p.before["services"]["docker.service"], "containerd.service")
+        after = copy.deepcopy(self.p.before)
+        for service in after["services"].values():
+            for name in service["runtime"]:
+                service["runtime"][name] = "0" * 64
+        self.p.snapshot = lambda: after
+        self.p.preloaded_images = after["images"]
+        self.p.mutated = False
+        self.p.idle_engine = mock.Mock(side_effect=protocol.Unsupported("fixture-idle-gate"))
+        with self.assertRaisesRegex(protocol.Unsupported, "^fixture-idle-gate$"):
+            self.p.transition()
+        self.assertFalse(self.p.mutated)
+        self.assertTrue(all(row["matched"] for row in self.p.report["service_comparisons"]))
+        self.assertTrue(all(any(not leaf["equal"] for leaf in row["runtime_diagnostics"])
+                            for row in self.p.report["service_comparisons"]))
+        self.p.mutated = True
+        self.perform()
+        self.assertTrue(self.p.services_restored)
+        self.assertEqual(self.p.report["restoration"], "verified")
+        self.assertEqual(self.p.report["keeper_release"], "released-last")
+        self.assertEqual(self.execute_untouched(after), 2)
+        self.assertEqual(self.p.report["failure_code"], "fixture-stop-after-untouched")
+        self.assertIn("untouched-comparison", self.calls)
+        self.assertTrue(all(row["matched"] for row in self.p.report["service_comparisons"]))
 
     def test_runner_identity_change_reports_runner_without_releasing_keeper(self):
         self.p.runner = lambda: [{"netns": 2}]
@@ -2302,7 +3125,7 @@ class LifecycleControls(unittest.TestCase):
             else:
                 p.mutated = True
                 changed = copy.deepcopy(p.before)
-                changed["services"]["docker.service"]["config"] = {"changed": True}
+                changed["services"]["docker.service"]["configuration"]["properties"] = {"changed": True}
                 p.snapshot = lambda: changed
                 with self.assertRaisesRegex(protocol.Unsupported, "restoration-failed"):
                     p.cleanup()
@@ -2824,7 +3647,7 @@ class UntouchedPreflightControls(unittest.TestCase):
             "outcome": "connected" if family == 4 else "rejected",
             "errno": 0 if family == 4 else errno.ENETUNREACH}
             for mode in ("local", "bridge", "host") for family in (4, 6)}
-        p.before["services"]["containerd.service"] = copy.deepcopy(p.before["services"]["docker.service"])
+        p.before["services"]["containerd.service"] = service_for_name(p.before["services"]["docker.service"], "containerd.service")
         for index, service in enumerate(p.before["services"].values()):
             service["identity"].update(pid=100 + index, parent=1, start_ticks=10 + index)
         p.before["host"] = host_snapshot(FIREWALL_DUMP, FIREWALL_DUMP)
@@ -2890,7 +3713,7 @@ class UntouchedPreflightControls(unittest.TestCase):
         p.probe = probe
         p.images = lambda: {"sha256:source": "image-hash"}
         p.dns = lambda phase: self.calls.append(("dns", phase))
-        p.unit = lambda name: {"ActiveState": "active", "NetworkNamespacePath": "", "MainPID": "100"}
+        p.unit = lambda name: {"ActiveState": "active", "NetworkNamespacePath": "", "MainPID": 100}
         for name in ("preload", "keep_namespace", "transition", "native_evidence", "observe", "network_state", "idle_engine"):
             setattr(p, name, mock.Mock(side_effect=AssertionError("forbidden-stage2-operation")))
 
@@ -3402,17 +4225,26 @@ class MechanicsStageControls(unittest.TestCase):
         p.network_state = lambda: None
         p.start_private_bazel = mock.Mock(side_effect=AssertionError("forbidden-private-bazel"))
         p.tiny_payload = supervisor.Prototype.tiny_payload.__get__(p)
-        for state in (p.before, self.original):
-            for service in state["services"].values():
-                service["config"] = {key: protocol.hashed("original") for key in supervisor.UNIT_CONFIG}
+        p.netpath = f"/proc/{os.getpid()}/ns/net"
+        overrides = {}
+        for name in ("docker.service", "containerd.service"):
+            path = p.directory / (name + ".conf")
+            path.write_bytes(("[Service]\nNetworkNamespacePath=" + p.netpath + "\n").encode())
+            overrides[name] = {"file": systemd.file_evidence(path), "namespace_sha256": protocol.hashed(p.netpath)}
+        p.owned_service_override = lambda name: overrides[name]
         original_snapshot, original_run = p.snapshot, p.run
 
         def snapshot(*, confined=False):
             state = original_snapshot()
             if confined:
                 state["images"] = p.preloaded_images.copy()
-                for service in state["services"].values():
+                for name, service in state["services"].items():
                     service["identity"]["netns"] = p.namespace
+                    configuration = service["configuration"]
+                    configuration["files"]["DropInPaths"] = [overrides[name]["file"]]
+                    configuration["properties"]["DropInPaths"]["sha256"] = protocol.hashed(
+                        [overrides[name]["file"]["path_sha256"]])
+                    configuration["properties"]["NetworkNamespacePath"]["sha256"] = protocol.hashed(p.netpath)
             return state
 
         def run(argv, **options):
