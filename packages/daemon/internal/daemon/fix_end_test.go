@@ -188,6 +188,8 @@ func (e *fixEnd) pushesY() string {
 	r.t.Helper()
 	y := scratchCIHead(e.key, "y")
 	moved := r.tick()
+	// The fake runtime pushes no ref, so cleanup needs this ref to exercise DELETE.
+	r.pulls.refs.Set(liveRepo, e.fixBranch(), y)
 	r.pulls.move(r.number, y, moved)
 	push := r.publishPush(e.x, y)
 	synchronize := r.publishPullRequest("synchronize", y, moved, map[string]string{"before": e.x, "sender": implementerLogin})
