@@ -566,7 +566,7 @@ test("container facts visit recorded lines rather than sparse line-number holes"
     },
   });
   const node: { type: string; data?: SyntaxFacts } = { type: "footnoteDefinition" };
-  const point = { column: 1, line: 1, offset: 0 };
+  const point = { _bufferIndex: -1, _index: 0, column: 1, line: 1, offset: 0 };
   handler.call(
     {
       data: {},

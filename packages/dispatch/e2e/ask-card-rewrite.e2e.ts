@@ -7,6 +7,7 @@ import { editAsk, getArtifactText, getIssueEvents, replyToMessageDelivery } from
 import {
   askNow,
   asTester,
+  BLOCK,
   badgeOf,
   callsOf,
   FIRST_LINE,
@@ -35,8 +36,43 @@ import {
 } from "./ask-card";
 import { modelRequests, setModelRules } from "./fake-model-helpers";
 import { inboxPane, inboxRow } from "./inbox-pane";
+import { engineDocument } from "./read-back";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
+
+/** One option item of a decision block as the engine reads it: its text, and the code-point
+ *  ranges [from, to) of its strong runs. */
+interface OptionItem {
+  readonly text: string;
+  readonly strong: [number, number][];
+}
+
+/** The option items of the decision block `BLOCK` in `markdown`, through the engine's parse, so
+ *  a check holds the option and its strong run whatever list marker the writer spells. */
+function optionItems(markdown: string): OptionItem[] {
+  const block = engineDocument(markdown).content?.find(
+    ({ attrs, type }) => type === "ask" && attrs?.blockId === BLOCK
+  );
+  const list = block?.content?.find(({ type }) => type === "bullet_list");
+  return (list?.content ?? []).map((item) => {
+    let text = "";
+    const strong: [number, number][] = [];
+    for (const child of item.content?.[0]?.content ?? []) {
+      const from = [...text].length;
+      text += child.text ?? "";
+      if (child.marks?.some(({ type }) => type === "strong")) strong.push([from, [...text].length]);
+    }
+    return { strong, text };
+  });
+}
+
+/** `MARKUP_OPTION_LINE`'s option item: its text, with strong over the words `**` hold. */
+function markupItem(): OptionItem {
+  const line = MARKUP_OPTION_LINE.replace(/^- /, "");
+  const open = line.indexOf("**");
+  const close = line.indexOf("**", open + 2);
+  return { strong: [[open, close - 2]], text: line.replaceAll("**", "") };
+}
 
 /**
  * Rewrite (check 372934ca): Rewrite on each of its six surfaces. The Rewrite route answers at
@@ -150,7 +186,10 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
     await expect(hand.question).toBeHidden();
     const markdown = (await getArtifactText(seeded.artifactId)).markdown;
     expect(markdown).toContain(REWRITTEN);
-    expect(markdown).toContain(`- ${OPTIONS[0]?.label}: ${REWRITTEN_DESCRIPTION}`);
+    expect(optionItems(markdown)).toContainEqual({
+      strong: [],
+      text: `${OPTIONS[0]?.label}: ${REWRITTEN_DESCRIPTION}`,
+    });
     expect(markdown).not.toContain(QUESTION);
   } else {
     await expect(hand.question).toContainText(QUESTION);
@@ -213,7 +252,7 @@ test("a decision block's rewrite is a new version that keeps its option line hol
   await seedProject();
   const seeded = await seedSurface("decision block");
   const before = await getArtifactText(seeded.artifactId);
-  expect(before.markdown).toContain(MARKUP_OPTION_LINE);
+  expect(optionItems(before.markdown)).toContainEqual(markupItem());
   const optionIds = ((await askNow(seeded.askId)).options ?? []).map((option) => option.id ?? "");
   await setModelRules([rewriteRule(await keptRewrite(seeded.askId))]);
   const alice = await asUser(browser, "alice");
@@ -229,7 +268,7 @@ test("a decision block's rewrite is a new version that keeps its option line hol
       })
       .toBe(true);
     const after = await getArtifactText(seeded.artifactId);
-    expect(after.markdown).toContain(MARKUP_OPTION_LINE);
+    expect(optionItems(after.markdown)).toContainEqual(markupItem());
     for (const kept of [FIRST_LINE, REF_LINE, PICTURE_LINE, RUN_LINK]) {
       expect(after.markdown).toContain(kept);
     }

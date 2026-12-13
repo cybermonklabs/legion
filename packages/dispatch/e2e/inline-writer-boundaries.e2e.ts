@@ -1286,9 +1286,9 @@ test("touching and nested marks keep their marks at any junction", async ({ brow
 
 // The authorship span a person's typing makes over two spaces and a word keeps its exact range,
 // the two edge spaces included: the editor holds the span over the spaces and the word, the live
-// writer writes the span around both with nothing before it, and the engine and Go each read the
-// two spaces and the word under the span.
-// SLOW(>=2s): an issue written, its document connected, a Go rendering and two bun parses.
+// writer writes the span around both with nothing before it, and the engine and pmdoc.Parse each
+// read those exact bytes, before any upload policy, as the two spaces and the word under the span.
+// SLOW(>=2s): an issue written, its document connected, a bun parse and the server's parse hook.
 test("live span prefixes retain two spaces", async ({ browser }) => {
   const { alice, page } = await openIssue(browser, "Two spaces before an authored word", "Alpha");
   try {
@@ -1330,10 +1330,18 @@ test("live span prefixes retain two spaces", async ({ browser }) => {
         reading: { marks: [["proofAuthored", 0, 5]], text: SPACED_WORD },
       },
     ];
-    const { engine, go, rendered } = await readingsOf(written);
-    expectReadings(engine, spaced, "the engine's reading of the live writer's Markdown");
-    await attach("Go's rendering of the live writer's Markdown", rendered);
-    expectReadings(go, spaced, "Go's reading of the live writer's Markdown");
+    expectReadings(
+      documentReadings(engineDocument(written)),
+      spaced,
+      "the engine's reading of the live writer's Markdown"
+    );
+    const parsed = await pmdocParse(written);
+    await attach("pmdoc.Parse's tree of the live writer's Markdown", parsed);
+    expectReadings(
+      documentReadings(parsed),
+      spaced,
+      "pmdoc.Parse's reading of the live writer's Markdown"
+    );
   } finally {
     await alice.close();
   }
