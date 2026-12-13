@@ -41,5 +41,13 @@ func eventScope(event, path string) (only string, deep bool, err error) {
 	if deep && only != "" {
 		return "", false, fmt.Errorf("formal-models-deep and two-builds-previous are exclusive")
 	}
+	if value := payload.Inputs["download-retry"]; (value == true || value == "true") && payload.Inputs["download-retry-scope"] == "omp-payload" {
+		if deep || only != "" || payload.Inputs["every-job"] == true || payload.Inputs["every-job"] == "true" {
+			return "", false, fmt.Errorf("omp-payload runs alone, without every-job, two-builds-previous or formal-models-deep")
+		}
+		// This proof has no configured caller: keep every ordinary entry unselected and
+		// record the explicit scope in the immutable plan.
+		only = "omp-payload"
+	}
 	return only, deep, nil
 }

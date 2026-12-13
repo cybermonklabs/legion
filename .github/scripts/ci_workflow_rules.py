@@ -2551,12 +2551,15 @@ REF_STEP_RUN = ('if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true;
                 '>> "$GITHUB_OUTPUT"')
 
 
-def limited_dispatch(deep_dispatch: bool) -> str:
-    """The expression true on a dispatch whose ci-ok must not be the required check's: one of a ref
-    other than exactly refs/heads/main, and, where the dispatch takes formal-models-deep, one that
-    sets it, which runs formal-models alone at the depth deep."""
-    off_main = f"needs.changes.outputs.{REF_OUTPUT} != 'true'"
-    scope = f"(inputs.formal-models-deep || {off_main})" if deep_dispatch else off_main
+def limited_dispatch(deep_dispatch: bool, omp_payload: bool = False) -> str:
+    """The dispatches whose verdict covers a specialized proof or a tree other than main."""
+    terms = []
+    if deep_dispatch:
+        terms.append("inputs.formal-models-deep")
+    if omp_payload:
+        terms.append("inputs.download-retry && inputs.download-retry-scope == 'omp-payload'")
+    terms.append(f"needs.changes.outputs.{REF_OUTPUT} != 'true'")
+    scope = "(" + " || ".join(terms) + ")" if len(terms) > 1 else terms[0]
     return f"github.event_name == 'workflow_dispatch' && {scope}"
 
 
@@ -2568,8 +2571,8 @@ def dispatch_name(job_id: str, limited: str) -> str:
             "github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}")
 
 
-# pr-title's one `if:`: every event this file runs on, a draft's pull request apart, so its name is
-# evaluated on a dispatch and a scheduled run too.
+# pr-title runs on every ordinary event apart from a draft pull request.
+# An explicitly selected omp-payload proof excludes it with the other ordinary jobs.
 PR_TITLE_IF = "${{ !github.event.pull_request.draft }}"
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
 # `if:` it carries (reconcile_condition): it runs after a failed verdict (always()), on no limited
@@ -2652,8 +2655,10 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     document = documents[WORKFLOW]
     check_ci_ok_cancellation(document, problems)
     dispatch = events(document).get("workflow_dispatch") or {}
-    deep_dispatch = "formal-models-deep" in ((dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {})
-    limited = limited_dispatch(deep_dispatch)
+    dispatch_inputs = (dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {}
+    deep_dispatch = "formal-models-deep" in dispatch_inputs
+    omp_payload = "omp-payload" in (dispatch_inputs.get("download-retry-scope") or {}).get("options", [])
+    limited = limited_dispatch(deep_dispatch, omp_payload)
     reconcile_if = reconcile_condition(limited)
     jobs = document.get("jobs") or {}
     env = document.get("env") or {}
@@ -2761,11 +2766,15 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                             f"requires: its own check run is that check on a pull request and on a merge group, "
                                             f"and the queue cannot merge a group nothing reports it on"))
     title = jobs.get("pr-title")
-    if isinstance(title, dict) and str(title.get("if", "")) != PR_TITLE_IF:
+    title_if = ("${{ !github.event.pull_request.draft && !(github.event_name == 'workflow_dispatch' && "
+                "inputs.download-retry && inputs.download-retry-scope == 'omp-payload') }}") if omp_payload else PR_TITLE_IF
+    title_why = ("ordinary dispatches run as pr-title (dispatch), while omp-payload selects no ordinary CI work"
+                 if omp_payload else
+                 "it runs on a dispatch too and its check run is named pr-title (dispatch), not the name expression's "
+                 "literal text, which GitHub writes for a job it skips")
+    if isinstance(title, dict) and str(title.get("if", "")) != title_if:
         problems.append(error(WORKFLOW, f"job pr-title carries `if: {squash(str(title.get('if', '')))}`: give it "
-                                        f"`if: {PR_TITLE_IF}`, so that it runs on a dispatch too and its check run is "
-                                        f"named pr-title (dispatch), not the name expression's literal text, which "
-                                        f"GitHub writes for a job it skips"))
+                                        f"`if: {title_if}`, so that {title_why}"))
     for check in MERGE_GROUP_CHECKS:
         merge_job = jobs.get(check)
         if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_JOB_IF:

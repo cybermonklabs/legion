@@ -142,8 +142,7 @@ def run_changes_prefix(document, event, *, base_sha=MERGE_BASE, select_outputs=N
 
     outputs = {}
     final_eval = Evaluator(ctx)
-    for name in ("ref_is_main", "pull_request", "base", "test", "envoy_go", "envoy_go_race_docs",
-                 "dispatch_two_builds", "dispatch_two_builds_go", "formal_models"):
+    for name in changes["outputs"]:
         outputs[name] = interpolate(changes["outputs"][name], final_eval)
     return {
         "refused": False,
@@ -360,8 +359,9 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         # Negative broken-copy controls against the real scope step and specialized outputs.
         no_refusal = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]', 'false'))
         self.assertFalse(run_changes_prefix(no_refusal, "workflow_dispatch", ref="refs/heads/main")["refused"])
-        no_input = mutate_ci(("          MIGRATION_BASE: ${{ inputs.migration-base }}\n        run: |\n          [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ] && [ -n \"$TWO_BUILDS_PREVIOUS\" ]",
-                              "        run: |\n          [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ] && [ -n \"$TWO_BUILDS_PREVIOUS\" ]"))
+        no_input = yaml.safe_load(CI_TEXT)
+        scope = next(step for step in no_input["jobs"]["changes"]["steps"] if step.get("id") == "scope")
+        del scope["env"]["MIGRATION_BASE"]
         self.assertTrue(run_changes_prefix(no_input, "workflow_dispatch", ref="refs/heads/main",
                                            inputs={"migration-base": NAMED_BASE})["refused"])
         deep_refused = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]',
@@ -377,6 +377,90 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                 "steps.select.outputs.dispatch_two_builds_go"))
         self.assertEqual(run_changes_prefix(no_go_term, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
                                             inputs={"two-builds-previous": OLD_SHA}, select_outputs=all_false)["outputs"]["dispatch_two_builds_go"], "false")
+
+    def test_omp_payload_root_admission_and_verdict_identity(self):
+        raw = dict.fromkeys(CI_DOC["jobs"]["changes"]["outputs"], "false")
+        raw.update(held_back="{}", pull_request_legs="{}", bazel_units="{}", planner_failed="false")
+        proof = {"download-retry": True, "download-retry-scope": "omp-payload"}
+        for ref in ("refs/heads/feature", "refs/heads/main", "refs/tags/v1"):
+            given = dict(proof, **{"migration-base": NAMED_BASE}) if ref == "refs/heads/main" else proof
+            prefix = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref, inputs=given, select_outputs=raw)
+            self.assertFalse(prefix["refused"])
+            self.assertEqual(prefix["steps"]["scope"]["outputs"],
+                             {"two_builds_alone": "", "formal_models_deep": "", "omp_payload": "true"})
+            self.assertTrue(prefix["base_ran"])
+            for native in ("test", "envoy_go", "envoy_go_race_docs"):
+                self.assertEqual(prefix["outputs"][native], "false")
+            ctx = make_context(CI_DOC, "workflow_dispatch", ref=ref, inputs=given)
+            ctx["needs"] = {"changes": {"result": "success", "outputs": prefix["outputs"]}}
+            ctx["steps"] = {"verdict": {"outcome": "success"}}
+            admitted = {name for name, job in CI_DOC["jobs"].items() if runs(job, Evaluator(ctx), name)}
+            self.assertEqual(admitted, {"changes", "download-retry", "ci-ok"})
+            verdict = CI_DOC["jobs"]["ci-ok"]
+            self.assertEqual(interpolate(verdict["name"], Evaluator(ctx)), "ci-ok (dispatch)")
+            reconcile = next(step for step in verdict["steps"]
+                             if step.get("name") == "Set every other ci-ok on this head to this job's conclusion")
+            self.assertFalse(runs(reconcile, Evaluator(ctx), "scoped reconcile"))
+            # Failed planning must fail the verdict, not start native fail-open populations.
+            ctx["needs"]["changes"]["result"] = "failure"
+            self.assertFalse(any(runs(CI_DOC["jobs"][name], Evaluator(ctx, failure=True), name)
+                                 for name in ("test", "envoy-go", "envoy-go-race-docs", "lint",
+                                              "priority-conflicts", "browser-image", "typecheck")))
+
+        for extra in ({"every-job": True}, {"two-builds-previous": OLD_SHA}, {"formal-models-deep": True}):
+            refused = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
+                                         inputs={**proof, **extra})
+            self.assertTrue(refused["refused"])
+            self.assertEqual(refused["step"], "scope")
+            self.assertIn("::error::omp-payload runs the OMP proof alone", refused["stderr"])
+
+        # Scope alone is not a proof invocation and does not suppress ordinary native CI.
+        for enabled in (False, None):
+            given = {"download-retry-scope": "omp-payload"}
+            if enabled is not None:
+                given["download-retry"] = enabled
+            prefix = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
+                                        inputs=given, select_outputs=raw)
+            self.assertFalse(prefix["refused"])
+            self.assertEqual(prefix["outputs"]["download_retry"], "false")
+            self.assertEqual(prefix["outputs"]["test"], "true")
+
+    def test_omp_payload_child_steps_and_six_worker_legs(self):
+        child = yaml.safe_load((REPO / ".github/workflows/ci-job-download-retry.yaml").read_text())
+        prefix = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
+                                    inputs={"download-retry": True, "download-retry-scope": "omp-payload"})
+        ctx = make_context(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
+                           inputs={"download-retry": True, "download-retry-scope": "omp-payload"})
+        ctx["needs"] = {"changes": {"result": "success", "outputs": prefix["outputs"]}}
+        from workflow_expressions import workflow_inputs
+        passed = workflow_inputs(child, CI_DOC["jobs"]["download-retry"]["with"], ctx)
+        evaluator = Evaluator({"inputs": passed})
+        self.assertEqual({name for name, job in child["jobs"].items() if runs(job, evaluator, name)},
+                         {"download-retry", "download-retry-images-worker"})
+        sites = child["jobs"]["download-retry"]["steps"]
+        selected = [step for step in sites if runs(step, evaluator, "sites step")]
+        self.assertEqual([step["id"] for step in selected if "id" in step],
+                         ["recover-omp-github-proxy", "recover-omp-github", "report-recover-omp-github",
+                          "recover-omp-assets-proxy", "recover-omp-assets", "report-recover-omp-assets"])
+        self.assertEqual([step.get("name", step.get("uses")) for step in selected if "id" not in step],
+                         ["Clear the proxy bypass this runner image may carry",
+                          next(step["uses"] for step in sites if str(step.get("uses", "")).startswith("actions/checkout@")),
+                          "Leave no proxy behind the ci-ok report", "Check report outcomes",
+                          "Report ci-ok when this is the run's last job"])
+        self.assertEqual([step["uses"] for step in selected if str(step.get("uses", "")).startswith("./")],
+                         ["./.github/actions/install-omp", "./.github/actions/install-omp",
+                          "./.github/actions/ci-ok-report"])
+        workers = child["jobs"]["download-retry-images-worker"]
+        rows, unresolved = resolved_matrix(workers["strategy"]["matrix"], evaluator)
+        self.assertFalse(unresolved)
+        self.assertEqual([row["run"] for row in rows],
+                         ["worker", "worker-2", "worker-3", "worker-4", "worker-5", "worker-6"])
+        for row in rows:
+            worker_eval = Evaluator({"inputs": passed, "matrix": row})
+            self.assertTrue(all(runs(step, worker_eval, "worker step") for step in workers["steps"]))
+        # The all scope still admits every sites step, including the stall and carried arms.
+        all_eval = Evaluator({"inputs": dict(passed, download_retry_scope="all")})
+        self.assertTrue(all(runs(step, all_eval, "all sites step") for step in sites))
 
     def test_comparison_base_and_real_migration_base_handoff(self):
         # Every non-deep event runs base before select and hands steps.base.outputs.sha to select's BASE

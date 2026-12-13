@@ -1175,6 +1175,7 @@ harness_test(
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/ci-job-daemon-go.yaml",
         "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
+        "//:.github/workflows/ci-job-download-retry.yaml",
         "//:.github/workflows/ci-job-lint.yaml",
         "//:.github/workflows/ci-job-text-checks.yaml",
         "//:.github/workflows/dispatch-browser.yaml",

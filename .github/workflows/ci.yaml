@@ -49,11 +49,11 @@ on:
         type: boolean
         default: false
       download-retry-scope:
-        description: Which fault lanes download-retry runs - all, images or images-main.
+        description: Which fault lanes download-retry runs - all, images, images-main or omp-payload (proof only).
         type: choice
         required: false
         default: all
-        options: [all, images, images-main]
+        options: [all, images, images-main, omp-payload]
   schedule:
     # 16:37 UTC: an hour with few merge-group runs and no other daily schedule, and off the
     # hour, since GitHub's load at the start of an hour can delay or drop a scheduled run.
@@ -87,7 +87,7 @@ jobs:
     outputs:
       typecheck: ${{ steps.select.outputs.typecheck }}
       # Native fallbacks retain their complete commands, independently of graph admission.
-      test: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      test: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && !steps.scope.outputs.omp_payload && 'true' || 'false' }}
       tooling_checks: ${{ steps.select.outputs.tooling_checks }}
       daemon_go_tests: ${{ steps.select.outputs.daemon_go_tests }}
       plugin_pack: ${{ steps.select.outputs.plugin_pack }}
@@ -112,7 +112,7 @@ jobs:
       dispatch_browser: ${{ steps.select.outputs.dispatch_browser }}
       dispatch_browser_pr: ${{ steps.select.outputs.dispatch_browser_pr }}
       claude_envoy: ${{ steps.select.outputs.claude_envoy }}
-      envoy_go: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      envoy_go: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && !steps.scope.outputs.omp_payload && 'true' || 'false' }}
       envoy_go_build: ${{ steps.select.outputs.envoy_go_build }}
       envoy_go_checks: ${{ steps.select.outputs.envoy_go_checks }}
       envoy_infra_go: ${{ steps.select.outputs.envoy_infra_go }}
@@ -121,7 +121,7 @@ jobs:
       envoy_go_race: ${{ steps.select.outputs.envoy_go_race }}
       envoy_go_race_api: ${{ steps.select.outputs.envoy_go_race_api }}
       envoy_go_claim_model: ${{ steps.select.outputs.envoy_go_claim_model }}
-      envoy_go_race_docs: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      envoy_go_race_docs: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && !steps.scope.outputs.omp_payload && 'true' || 'false' }}
       dispatch_memory: ${{ steps.select.outputs.dispatch_memory }}
       dispatch_multiprocess: ${{ steps.select.outputs.dispatch_multiprocess }}
       dispatch_two_builds: ${{ steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds }}
@@ -137,7 +137,7 @@ jobs:
       ci_filters: ${{ steps.select.outputs.ci_filters }}
       ci_images: ${{ steps.select.outputs.ci_images }}
       download_retry: ${{ inputs.download-retry && 'true' || 'false' }}
-      download_retry_sites: ${{ inputs.download-retry && inputs.download-retry-scope == 'all' && 'true' || 'false' }}
+      download_retry_sites: ${{ inputs.download-retry && (inputs.download-retry-scope == 'all' || inputs.download-retry-scope == 'omp-payload') && 'true' || 'false' }}
       download_retry_images: ${{ inputs.download-retry && 'true' || 'false' }}
       download_retry_scope: ${{ inputs.download-retry-scope || 'all' }}
       tool_fallback: ${{ steps.select.outputs.tool_fallback }}
@@ -163,6 +163,8 @@ jobs:
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
           FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
           MIGRATION_BASE: ${{ inputs.migration-base }}
+          DOWNLOAD_RETRY: ${{ inputs.download-retry }}
+          DOWNLOAD_RETRY_SCOPE: ${{ inputs.download-retry-scope }}
         run: |
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
           if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
@@ -174,6 +176,12 @@ jobs:
             echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
             exit 1
           fi
+          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$DOWNLOAD_RETRY" = true ] && [ "$DOWNLOAD_RETRY_SCOPE" = omp-payload ] && o=true || o=
+          if [ -n "$o" ] && [[ $EVERY_JOB == true || -n $t || -n $d ]]; then
+            echo "::error::omp-payload runs the OMP proof alone: dispatch without every-job, two-builds-previous or formal-models-deep" >&2
+            exit 1
+          fi
+          [ -z "$o" ] || echo "omp_payload=true" >> "$GITHUB_OUTPUT"
           # The base step needs the commit main pointed at before the push a dispatch of main tests.
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]; then
             echo "::error::a dispatch of main must name migration-base, the commit main pointed at before the push it tests; main-bypass-check.yaml passes it" >&2
@@ -252,7 +260,7 @@ jobs:
 
   lint:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     permissions: &bazel-cache
       contents: read
       actions: read
@@ -272,7 +280,7 @@ jobs:
 
   priority-conflicts:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -288,7 +296,7 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
       - name: Check this change against every approved or queued priority pull request
-        # Two 325 s list/read ladders, 525 s comments, 185 s reviews and 149 s comparison:
+        # Two 325 s label-list pages, the 525 s Git fetch, the 185 s merge-group base fetch and 149 s measured work:
         # 2 x 325 + 525 + 185 + 149 = 1509 s -> 26 min.
         # Cut to fit: other 7 s (run 46694859222) leaves 9 min
         timeout-minutes: 9
@@ -350,7 +358,7 @@ jobs:
 
   typecheck:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-typecheck.yaml
@@ -359,7 +367,7 @@ jobs:
 
   test:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.test == 'true') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.test == 'true') }}
     permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-test.yaml
     with:
@@ -368,7 +376,7 @@ jobs:
 
   tooling-checks:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.tooling_checks == 'true') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.tooling_checks == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-test.yaml
@@ -378,7 +386,7 @@ jobs:
 
   daemon-go:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-daemon-go.yaml
@@ -387,7 +395,7 @@ jobs:
 
   plugin-pack:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
@@ -397,7 +405,7 @@ jobs:
 
   step-models-chain:
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
@@ -407,7 +415,7 @@ jobs:
 
   private-names-port:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.private_names_port == 'true') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.private_names_port == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-private-names-port.yaml
@@ -452,7 +460,7 @@ jobs:
 
   sessions-script:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.sessions_script == 'true') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.sessions_script == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-sessions-script.yaml
@@ -578,7 +586,7 @@ jobs:
 
   envoy-go:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go == 'true') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go.yaml
@@ -608,7 +616,7 @@ jobs:
 
   text-checks:
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-text-checks.yaml
@@ -645,7 +653,7 @@ jobs:
 
   envoy-go-race-docs:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
     permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-go-race-docs.yaml
     with:
@@ -793,7 +801,7 @@ jobs:
 
   browser-image:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     permissions: &image-build
       contents: read
@@ -810,7 +818,7 @@ jobs:
 
   pgvector-textsearch-image:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     permissions: *image-build
     with:
@@ -830,7 +838,7 @@ jobs:
 
   pr-title:
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -927,7 +935,7 @@ jobs:
         run: .github/scripts/cancel-started-act.sh
 
   ci-ok:
-    name: ${{ github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true') && 'ci-ok (dispatch)' || 'ci-ok' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || inputs.download-retry && inputs.download-retry-scope == 'omp-payload' || needs.changes.outputs.ref_is_main != 'true') && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs:
       - changes
       - lint
@@ -1051,8 +1059,8 @@ jobs:
         run: .github/scripts/ci-ok-hold.sh
 
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')) && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
-        # The run's pull requests and three check writes: 325 + 3 x 325 = 1300 s -> 22 min.
+        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || inputs.download-retry && inputs.download-retry-scope == 'omp-payload' || needs.changes.outputs.ref_is_main != 'true')) && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        # The head's ci-ok check-run read and three PATCH ladders: 325 + 3 x 325 = 1300 s -> 22 min.
         # Fits: other work 10 s (run 47242151038) leaves 188 min.
         timeout-minutes: 22
         env:

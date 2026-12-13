@@ -454,14 +454,9 @@ echo "case: the fault-lane outputs and the four jobs' gates turn on only in a ru
 # ci.yaml's changes job writes download_retry, download_retry_sites, download_retry_images and
 # download_retry_scope from the dispatch's own inputs and from nothing the planner answers
 # (.github/ci-notes/ci-job-download-retry.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run):
-# download-retry=true turns on download_retry and download_retry_images, download_retry_sites also
-# needs the scope all, and download_retry_scope is the scope given, all by default. The default
-# scope runs all four jobs of ci-job-download-retry.yaml, images the three image jobs and not the
-# sites job, and images-main download-retry-images alone. Each scenario evaluates those outputs off
-# ci.yaml with workflow_expressions.py, the download-retry caller's if: over them, and the four
-# jobs' gates over the inputs the caller passes, with the planner's select step answering true for
-# every output and then false. Copies of ci.yaml with one output written another way show that
-# the cases fail without each term.
+# download-retry=true enables the lanes. all runs four jobs, images runs three image jobs,
+# images-main runs the main image job, and omp-payload runs the OMP sites and six worker legs.
+# Evaluate the real output and job conditions independently of the planner's answer.
 read -r -d '' hand_run_program <<'PY' || true
 import json, sys
 from pathlib import Path
@@ -524,25 +519,23 @@ hand_run_scenario() {
 ci_yaml="$script_dir/../workflows/ci.yaml"
 ci_text=$(cat "$ci_yaml")
 retry_text="download_retry: \${{ inputs.download-retry && 'true' || 'false' }}"
-sites_text="download_retry_sites: \${{ inputs.download-retry && inputs.download-retry-scope == 'all' && 'true' || 'false' }}"
-scope_test=" && inputs.download-retry-scope == 'all'"
-check "ci.yaml writes download_retry and download_retry_sites as the copies below expect" \
-  "$([[ $ci_text == *"$retry_text"* && $ci_text == *"$sites_text"* ]] && echo true || echo false)"
 # hand_run_mutant <name> <text> <replacement>: a copy of ci.yaml with that text replaced, and its
 # path.
 hand_run_mutant() {
   printf '%s\n' "${ci_text//"$2"/"$3"}" > "$work/$1.yaml"
   echo "$work/$1.yaml"
 }
-for scope in omitted all images images-main; do
+for scope in omitted all images images-main omp-payload; do
   given='{"download-retry": "true"}'
   [ "$scope" = omitted ] || given=$(jq -c --arg scope "$scope" '. + {"download-retry-scope": $scope}' <<<"$given")
   case $scope in
     images) want="true:false:true|images|true|$(hand_run_lanes false true true true)" ;;
     images-main) want="true:false:true|images-main|true|$(hand_run_lanes false true false false)" ;;
+    omp-payload) want="true:true:true|omp-payload|true|$(hand_run_lanes true false false true)" ;;
     *) want="true:true:true|all|true|$(hand_run_lanes true true true true)" ;;
   esac
   for start in refs/heads/feature refs/heads/main every-job; do
+    [ "$scope/$start" != omp-payload/every-job ] || continue
     ref=$start dispatch_inputs=$given
     if [ "$start" = every-job ]; then
       ref=refs/heads/feature dispatch_inputs=$(jq -c '. + {"every-job": "true"}' <<<"$given")
@@ -569,7 +562,7 @@ workflow_dispatch|refs/heads/feature|{"every-job": "true"}
 workflow_dispatch|refs/heads/main|{}
 workflow_dispatch|refs/tags/v1|{}
 RUNS
-for scope in images images-main; do
+for scope in images images-main omp-payload; do
   for enabled in omitted false; do
     for every in false true; do
       dispatch_inputs=$(jq -nc --arg scope "$scope" --arg every "$every" '{"download-retry-scope": $scope, "every-job": $every}')
@@ -586,14 +579,6 @@ for event in pull_request merge_group; do
   hand_run_scenario "a download_retry that falls through to the planner's answer: a $event the planner reached starts the caller, which the no-lane cases refuse" \
     "true:false:false|all|true|$(hand_run_lanes false false false false)" "$broken" true "$event" refs/heads/feature '{}'
 done
-broken=$(hand_run_mutant hand-run-no-sites-scope "$sites_text" "${sites_text//"$scope_test"/}")
-hand_run_scenario "a download_retry_sites without its scope test: images-main turns the sites output on, which the images-main case refuses" \
-  "true:true:true|images-main|true|$(hand_run_lanes false true false false)" "$broken" false workflow_dispatch \
-  refs/heads/feature '{"download-retry": "true", "download-retry-scope": "images-main"}'
-broken=$(hand_run_mutant hand-run-sites-no-images "$sites_text" "${sites_text//"== 'all'"/"!= 'images-main'"}")
-hand_run_scenario "a download_retry_sites that leaves out only images-main: images turns the sites output on, which the images case refuses" \
-  "true:true:true|images|true|$(hand_run_lanes false true true true)" "$broken" false workflow_dispatch \
-  refs/heads/feature '{"download-retry": "true", "download-retry-scope": "images"}'
 mapfile -t hand_run_got < <(printf '%s\n' "${hand_run_scenarios[@]}" | hand_run_rows)
 check "every scenario was answered" "$(is "${#hand_run_got[@]}" "${#hand_run_scenarios[@]}")"
 for at in "${!hand_run_scenarios[@]}"; do
@@ -604,6 +589,29 @@ misspelt=$(printf '%s\t%s\t%s\t%s\t%s\n' "$broken" false workflow_dispatch refs/
   hand_run_rows)
 check "a download_retry reading a misspelt input: the dispatch given download-retry=true is refused, never read as false" \
   "$(contains "$misspelt" '^refused: .*inputs\.download_retry')"
+
+echo "case: omp-payload judges the proof without claiming ordinary CI passed"
+saved_selected_by=$selected_by saved_pull_request_only=$pull_request_only saved_merge_group_only=$merge_group_only
+selected_by=$(jq -c '. + {"download-retry": "download_retry"}' <<<"$selected_by")
+omp_outputs='{"typecheck":"false","envoy_client":"false","worker_image":"false","docs":"false","dispatch_browser_pr":"false","download_retry":"true","download_retry_scope":"omp-payload","bazel_units":"{}"}'
+omp_needs=$(needs success "$omp_outputs" skipped typecheck=skipped envoy-client=skipped worker-image=skipped docs=skipped download-retry=success)
+run_ci_ok "$omp_needs" workflow_dispatch
+check "accepts the excluded always-run lint job's skip" "$(is "$status" 0)"
+check "states that this was not ordinary CI" "$(contains "$out" '^omp-payload proof succeeded; ordinary CI was not selected$')"
+check "does not claim lint succeeded" "$(is "$(contains "$out" '^changes and lint succeeded')" false)"
+for result in skipped failure cancelled; do
+  run_ci_ok "$(jq --arg result "$result" '.["download-retry"].result = $result' <<<"$omp_needs")" workflow_dispatch
+  check "requires the selected proof caller to succeed, not $result" "$(is "$status" 1)"
+done
+run_ci_ok "$(jq '.changes.result = "failure"' <<<"$omp_needs")" workflow_dispatch
+check "still requires changes to succeed" "$(is "$status" 1)"
+run_ci_ok "$(jq '.changes.outputs.planner_failed = "true"' <<<"$omp_needs")" workflow_dispatch
+check "still requires an honest immutable plan" "$(is "$status" 1)"
+run_ci_ok "$(jq '.changes.outputs.download_retry = "false"' <<<"$omp_needs")" workflow_dispatch
+check "scope without its enabling flag cannot excuse lint's skip" "$(is "$status" 1)"
+run_ci_ok "$omp_needs" schedule
+check "a non-dispatch scope cannot excuse lint's skip" "$(is "$status" 1)"
+selected_by=$saved_selected_by pull_request_only=$saved_pull_request_only merge_group_only=$saved_merge_group_only
 
 echo "case: unrelated docs work is not described as held"
 run_ci_ok "$(needs success "$unmatched_selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"

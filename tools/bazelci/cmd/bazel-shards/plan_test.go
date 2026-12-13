@@ -526,6 +526,16 @@ func TestDispatchScopeAndNativeDeepPlan(t *testing.T) {
 		{"deep boolean", "workflow_dispatch", `{"inputs":{"formal-models-deep":true}}`, "", true, false},
 		{"deep string", "workflow_dispatch", `{"inputs":{"formal-models-deep":"true"}}`, "", true, false},
 		{"not deep", "workflow_dispatch", `{"inputs":{"formal-models-deep":false}}`, "", false, false},
+		{"OMP payload boolean", "workflow_dispatch", `{"inputs":{"download-retry":true,"download-retry-scope":"omp-payload"}}`, "omp-payload", false, false},
+		{"OMP payload string", "workflow_dispatch", `{"inputs":{"download-retry":"true","download-retry-scope":"omp-payload"}}`, "omp-payload", false, false},
+		{"OMP scope alone", "workflow_dispatch", `{"inputs":{"download-retry-scope":"omp-payload"}}`, "", false, false},
+		{"OMP proof disabled", "workflow_dispatch", `{"inputs":{"download-retry":false,"download-retry-scope":"omp-payload"}}`, "", false, false},
+		{"all proof stays ordinary", "workflow_dispatch", `{"inputs":{"download-retry":true,"download-retry-scope":"all"}}`, "", false, false},
+		{"images proof stays ordinary", "workflow_dispatch", `{"inputs":{"download-retry":true,"download-retry-scope":"images"}}`, "", false, false},
+		{"main images proof stays ordinary", "workflow_dispatch", `{"inputs":{"download-retry":true,"download-retry-scope":"images-main"}}`, "", false, false},
+		{"OMP and every job", "workflow_dispatch", `{"inputs":{"download-retry":true,"download-retry-scope":"omp-payload","every-job":true}}`, "", false, true},
+		{"OMP and two builds", "workflow_dispatch", `{"inputs":{"download-retry":true,"download-retry-scope":"omp-payload","two-builds-previous":"v1"}}`, "", false, true},
+		{"OMP and deep", "workflow_dispatch", `{"inputs":{"download-retry":true,"download-retry-scope":"omp-payload","formal-models-deep":true}}`, "", false, true},
 		{"mutually exclusive", "workflow_dispatch", `{"inputs":{"formal-models-deep":true,"two-builds-previous":"v1"}}`, "", false, true},
 		{"invalid deep", "workflow_dispatch", `{"inputs":{"formal-models-deep":"yes"}}`, "", false, true},
 		{"retired label mode", "workflow_dispatch", `{"inputs":{"as-pull-request-labels":"[]"}}`, "", false, true},
@@ -567,6 +577,23 @@ func TestDispatchScopeAndNativeDeepPlan(t *testing.T) {
 			if deep {
 				if calls != 0 || len(p.Entries) != 0 || len(p.Requested) != 0 || p.Comparison == nil || p.Comparison.Kind != "not-required" || p.Scope != "formal-models-deep" {
 					t.Fatalf("deep native dispatch acquired configured work: %+v", p)
+				}
+			} else if only == "omp-payload" {
+				if p.Scope != "omp-payload" || p.Event != "workflow_dispatch" || p.CIBaseSHA != testBase || p.Profile != "full" || p.Comparison != nil || len(p.Requested) != 0 || p.Outputs["bazel_units"] != "{}" {
+					t.Fatalf("OMP-only plan lost its scope/history or requested ordinary work: %+v", p)
+				}
+				for _, e := range p.Entries {
+					if e.Selected || e.Groups[0].Count != 0 || len(e.Groups[0].Labels) != 0 {
+						t.Fatalf("OMP-only scope requested a configured population: %+v", e)
+					}
+				}
+				path := filepath.Join(t.TempDir(), "configured-plan.json")
+				if err := writePlan(path, p); err != nil {
+					t.Fatal(err)
+				}
+				saved, err := readPlan(path)
+				if err != nil || saved.Scope != "omp-payload" || len(saved.Requested) != 0 {
+					t.Fatalf("OMP-only immutable plan did not round-trip: %+v, %v", saved, err)
 				}
 			} else if only != "" {
 				if len(p.Requested) != 1 || len(p.Requested["dispatch-two-builds"]) != 1 || p.Outputs["caller"] != "false" || p.Outputs["dispatch_two_builds_go"] != "true" {

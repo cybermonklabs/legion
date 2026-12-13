@@ -230,7 +230,9 @@ fi
 # filter's.
 read -r -d '' program <<'JQ' || true
 include "ci-ok";
+# OMP-only dispatches exclude ordinary always-run jobs, but never excuse a failed planner.
 (.changes.outputs // {}) as $out
+| ($event == "workflow_dispatch" and $out.download_retry == "true" and $out.download_retry_scope == "omp-payload") as $omp_payload
 | def selection($job): selection($job; $map; $out; $pr; $pr_schedule; $mg; $event);
   def killed($job): $shutdown | any(. == $job);
   def result($job; $result):
@@ -260,6 +262,10 @@ include "ci-ok";
        | ["error", "changes did not produce a complete configured plan (needs.changes.outputs.planner_failed is not false), so this run cannot pass"]),
       (select(($out.held_back | try (fromjson | type == "object") catch false) != true)
        | ["error", "changes has no valid held-work projection, so this run cannot pass"])
+    elif $omp_payload and ($always | any(. == $job)) then
+      ["info", "\($job): \($result) (not selected: omp-payload runs the OMP proof alone)"],
+      (select($result != "success" and $result != "skipped")
+       | ["error", "\($job) ended \($result); an ordinary CI job excluded by omp-payload must succeed or be skipped"])
     elif ($always | any(. == $job)) then
       ["info", "\($job): \($result)"],
       (select($result != "success")
@@ -337,6 +343,11 @@ if [ "${#errors[@]}" -gt 0 ]; then
 fi
 # The pass line names the jobs it held to success, as the errors above name theirs: ALWAYS_RUN in
 # the file's order, "a, b and c".
-always_run_text=$(jq -r 'if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else .[0] end' <<<"$ALWAYS_RUN")
-echo "$always_run_text succeeded, every job changes selected succeeded, and every other job succeeded or was skipped"
+if [ "$EVENT" = workflow_dispatch ] && jq -e '.changes.outputs | .download_retry == "true" and .download_retry_scope == "omp-payload"' \
+  <<<"$NEEDS" >/dev/null; then
+  echo "omp-payload proof succeeded; ordinary CI was not selected"
+else
+  always_run_text=$(jq -r 'if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else .[0] end' <<<"$ALWAYS_RUN")
+  echo "$always_run_text succeeded, every job changes selected succeeded, and every other job succeeded or was skipped"
+fi
 [ "${#not_run[@]}" -eq 0 ] || printf '%s\n' "${not_run[@]}"

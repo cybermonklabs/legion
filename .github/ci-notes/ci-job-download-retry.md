@@ -31,13 +31,35 @@ Use `images-main` to run only download-retry-images, with its existing setup, En
 gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true -f download-retry-scope=images-main
 ```
 
-Scope alone starts no proof lane, even beside `every-job=true`.
-Each of these commands still runs the jobs ordinary dispatch selection admits for that ref; none
-limits the entire workflow to the proof jobs.
-They use the workflow files at that ref and report ci-ok as `ci-ok (dispatch)` off main; no
-filter, label, merge group, scheduled run or dispatch without the enabling flag starts the proof.
+Use `omp-payload` to run only the existing `recover-omp-github` and `recover-omp-assets`
+start/action/report groups and the six worker-image legs, `worker` through `worker-6`:
+
+```sh
+gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true -f download-retry-scope=omp-payload
+```
+
+This scope excludes the stall and other sites arms, main-image/APK jobs and ordinary CI jobs.
+Both OMP actions still validate the checksum, extract the archive and execute its version command.
+The six workers still run the existing full, uncached builds through their final stage with the
+current OMP payload and leak-check tag.
+Their host lists, probes, 60 s faults, controls, bounds, reports and cleanup are unchanged.
+The scope refuses `every-job`, `two-builds-previous` and `formal-models-deep` alongside the enabling flag.
+
+Scope alone starts no proof lane, even beside `every-job=true`, and does not suppress ordinary CI.
+The `all`, `images` and `images-main` commands still run the jobs ordinary dispatch selection admits
+for that ref; `omp-payload` with `download-retry=true` alone limits the workflow to the proof.
+These commands use the workflow files at that ref.
+The OMP-only plan records `scope: omp-payload`, retains the actual event and comparison base, and
+requests no ordinary configured population.
+The root also excludes its native test, envoy-go and envoy-go-race-docs fallbacks and its always-run jobs.
+ci-ok still requires successful planning and the selected proof caller, while accepting those
+explicitly excluded jobs' skips.
+Its pass line says that ordinary CI was not selected.
+An OMP-only run reports `ci-ok (dispatch)` even on main and never reconciles other ci-ok checks.
+The other scopes retain their existing names and accounting.
+No filter, label, merge group, scheduled run or dispatch without the enabling flag starts the proof.
 A hand-started run at a pull request's head drives that head's checks #0946ed09, #23856666 and
-#55bc6685 (dispatch://INFRA-1545, T7).
+#55bc6685 (dispatch://INFRA-1545, T7); an OMP-only result covers only its selected components.
 
 The two lanes took 118.6 minutes at the 90th percentile over the 30 successful attempt-1 runs
 of the retry pull request through 2026-11-23 (run 44624765546).
@@ -46,7 +68,7 @@ They run in no pull request, merge group or daily scheduled run: R3 of
 proof in the merge queue would hold every group behind it for about two hours.
 
 The `changes` outputs `download_retry` and `download_retry_images` require
-`inputs.download-retry`; `download_retry_sites` also requires `inputs.download-retry-scope == 'all'`.
+`inputs.download-retry`; `download_retry_sites` also requires scope `all` or `omp-payload`.
 Each boolean is the string `'true'` when its condition holds and `'false'` otherwise.
 `download_retry_scope` is `inputs.download-retry-scope || 'all'`.
 These outputs read neither `steps.select` nor any label.
@@ -61,10 +83,14 @@ gates for each scope, main and branch dispatches, and `every-job`, with the plan
 all true and then all false.
 It also covers pull requests, merge groups, schedules, dispatches without the flag or with it
 false, and scope alone.
-Its negative controls let `download_retry` fall through to `steps.select`, drop the sites
-output's scope condition or its `images-main` exclusion, or misspell the enabling input.
-The harness also checks `hand_run` and ci-ok's selected and unselected verdicts.
-The scope string is not a boolean selection and does not enter ci-ok's verdict.
+The harness checks ci-ok's selected, unselected and proof-only verdicts.
+`.github/scripts/workflow-expressions.test.sh` executes the real scope step, evaluates every root
+job's admission and checks the exact two OMP groups and six worker legs.
+It also checks that the scoped verdict cannot replace ordinary ci-ok.
+`TestDispatchScopeAndNativeDeepPlan` tests the planner's OMP-only scope, empty ordinary requests
+and immutable-plan round trip, alongside the existing dispatch scopes.
+The scope string is not a boolean selection; ci-ok reads `omp-payload` with the enabling output
+and actual dispatch event to distinguish its proof-only verdict from ordinary CI.
 
 ## download_retry_sites: The retry loop, the fault, the rig and the composite actions whose downloads it proves
 
@@ -74,7 +100,7 @@ the fault proxy and rig (`.github/scripts/ci-fault-proxy.py` and
 whose downloads the lane proves: `install-changie`, `install-omp`, `install-claude-code` and
 `setup-bun`, the last unfaulted beneath the others.
 It selects nothing from Bazel graph reach and is true only with `download-retry=true` and scope
-`all`.
+`all` or `omp-payload`; `omp-payload` admits only the two recovering OMP groups within that job.
 
 ## download_retry_images: The four Dockerfiles whose network RUN lines carry the inline retry
 
@@ -83,7 +109,7 @@ network RUN lines carry the inline retry: the worker (`packages/daemon/docker/wo
 Envoy (`packages/envoy/docker/Dockerfile`), held-port (`packages/envoy/infra/host/heldportwrapper/Dockerfile`)
 and browser (`.github/docker/browser.Dockerfile`) images.
 It requires `download-retry=true`; `all` and `images` admit all three image jobs, while
-`images-main` admits only download-retry-images.
+`images-main` admits only download-retry-images, and `omp-payload` admits only the six worker legs.
 It selects nothing from Bazel graph reach.
 
 ## download_retry: Both lanes' policy outputs, on ci.yaml's one download-retry job
