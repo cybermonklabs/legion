@@ -465,8 +465,47 @@ that holds the selected thread holds nothing else, before the press too; each pr
 row; and the 90th percentile is at most 200 ms, decided only over the production seed and at least
 20 presses. The script exits 0 when each holds, 1 when one fails or the spec failed, 2 when the
 build failed, and 3 when nothing failed but a percentile was not decided, which is never a pass.
+An answered ask's measured mark is ready only where its thread, read at the mark in the mark's own
+task, is the thread the page's own read gave: the spec keeps the context's latest
+`GET /api/v1/asks/{id}` answer and the reader's row of the ask from the latest
+`GET /api/v1/me/replies` before the press, and `seed.json` the ask's reply IDs as the API read them
+once seeded. The read must hold the seed's replies in the seed's order; the fold must be the base's
+for that row (`baseLayout`: the oldest read replies but the newest two); each reply drawn outside
+the fold must carry the read's ID at its place and begin with the words its display tree renders;
+every reply left undrawn must have a stand-in, which is out of view, with the view above the last
+drawn reply; and no body in view may wait on its Markdown or be drawn as raw Markdown. A press with
+no read, no row, no seed replies or no thread at the mark fails.
 `cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-press-report.test.ts` runs
 the report's gates over made-up runs.
+
+`e2e/inbox-ask-view-moves.multiprocess.e2e.ts` moves through an answered ask of 335 replies, beside
+the Inbox list at 1440 px, at the page's own `dispatch.inbox.open` mark: End and PageDown in the
+pane and one wheel turn over it that brings the first undrawn reply's place to the pane's middle,
+each from a fresh open. From the mark the page's animation frames are held until the move's input
+reaches the page, so the move is made while replies are still undrawn, which the row requires. The
+row reads the thread at the mark, at the input and at every frame until the pane stands still for
+20 frames, and holds each to the read of the ask by the rules above; at every frame the focus stays
+on the pane and the Inbox's row, the text selection and the reply box's draft stay as they were;
+End reaches the pane's end, the wheel brings a reply undrawn at the input into view and PageDown
+moves the pane; and the page writes the ask's read mark once, through the row's newest reply. The
+read mark is answered 204 without reaching the server, so each move opens the same unread thread.
+It runs only where `INBOX_ASK_MOVES` is set, in two-process mode, the one stack that serves the
+mark, against a built web app, in a build Job, never in an issue pod:
+
+```bash
+cd packages/dispatch
+bun run build:contracts && bun run build:web
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_PROCESSES=2 INBOX_ASK_MOVES=on \
+  bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
+  --retries=0 --output <directory> e2e/inbox-ask-view-moves.multiprocess.e2e.ts
+```
+
+`INBOX_ASK_MOVES=no-view-flush` is its negative control: before the page's own scripts run, it
+drops the listeners a staged thread draws every reply from at a reader's press, touch, wheel, key
+and scroll (`VIEW_FLUSH_LISTENERS`), and the row must fail, End's frames naming `stand-in in view`
+or `undrawn replies in view`. Each move's record is `<move>.json` in the row's output directory.
+`cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-ask-view-moves.test.ts` runs the
+moves' judgement over made-up records.
 
 ### Inbox thread parity
 
@@ -622,8 +661,13 @@ the pane must show `NO_ROUTE_ROLLING_RELEASE_MESSAGE`, with no cached or empty c
 After a reply, B's window holds the root again, so the pane must draw that row exactly as B's
 authoritative read gives it.
 While the API is on B, no read mark and no completed `dispatch.inbox.open` mark may be sent.
-The rename row checks B's registry answer, then probes B's root read in the page. With the API
-back on A, the reopened pane must equal A's authoritative read, including the change.
+The rename row holds the candidate page's actual `/api/v1/agents/states?id=...` read and checks
+B's missing-route response and release-in-progress presentation, then probes B's root read.
+It does not interpret the unsupported registry route as an ended session. With the API back
+on A, it waits for the renamed session in a successful registry response and in the pane;
+the reopened conversation must equal A's authoritative read, including the change.
+The single-build registry stage accepts the base page's `/api/v1/agents` list or the candidate
+page's scoped states response, but only when it contains the selected session's new title.
 
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
 measures how long production's server takes to answer the priorities read in each of its two

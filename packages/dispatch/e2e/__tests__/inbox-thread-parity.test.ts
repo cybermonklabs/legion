@@ -3,12 +3,14 @@ import {
   type ConversationStage,
   compareParity,
   expectedCandidate,
+  isThreadRegistryRead,
   type Json,
   negativeControl,
   type ParitySnapshot,
   type ReversePinStage,
   reversePinDifferences,
   type SelectedAgentCorrection,
+  threadRegistryHasTitle,
 } from "../acceptance/inbox-thread-parity-compare";
 
 const turn = (id: string, text: string) => ({ id, text, unread: false });
@@ -474,5 +476,41 @@ describe("the candidate client against the base server", () => {
     expect(reversePinDifferences(reverseStage("a", null, "held"), "agent/root")).toEqual([
       "new-client:withdrawal.drawn.turns.0.withdrawn: true -> false",
     ]);
+  });
+});
+
+describe("the selected session's registry observation", () => {
+  test("accepts the base page's list and the candidate page's named states read", () => {
+    expect(isThreadRegistryRead(new URL("http://fixture/api/v1/agents"), "selected")).toBe(true);
+    expect(
+      isThreadRegistryRead(
+        new URL("http://fixture/api/v1/agents/states?id=other&id=selected"),
+        "selected"
+      )
+    ).toBe(true);
+  });
+
+  test("rejects another session's states and reads that are not registry reads", () => {
+    expect(
+      isThreadRegistryRead(new URL("http://fixture/api/v1/agents/states?id=other"), "selected")
+    ).toBe(false);
+    expect(
+      isThreadRegistryRead(new URL("http://fixture/api/v1/agents/selected/messages"), "selected")
+    ).toBe(false);
+  });
+
+  test("finds the selected title in either successful registry response shape", () => {
+    const session = { session_id: "selected", title: "Renamed session" };
+    expect(threadRegistryHasTitle([session], "selected", "Renamed session")).toBe(true);
+    expect(threadRegistryHasTitle({ items: [session] }, "selected", "Renamed session")).toBe(true);
+  });
+
+  test("does not take an unrelated title, stale title or missing route as the rename", () => {
+    for (const body of [
+      [{ session_id: "other", title: "Renamed session" }],
+      { items: [{ session_id: "selected", title: "Old session" }] },
+      { code: "NOT_FOUND", error: "no route for GET /api/v1/agents/states" },
+    ])
+      expect(threadRegistryHasTitle(body, "selected", "Renamed session")).toBe(false);
   });
 });

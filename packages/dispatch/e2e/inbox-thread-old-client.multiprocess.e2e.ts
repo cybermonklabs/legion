@@ -3,8 +3,13 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { DatadogRum } from "@datadog/browser-rum-slim";
-import type { BrowserContext, Page, Response } from "@playwright/test";
 import {
+  NO_ROUTE_MESSAGE_PREFIX,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+} from "@legion/contracts/dispatch-api-constants";
+import type { BrowserContext, Page, Request, Response } from "@playwright/test";
+import {
+  isThreadRegistryRead,
   type Json,
   type ReversePinStage,
   reversePinDifferences,
@@ -23,6 +28,7 @@ import {
   normalizedJson,
   openParityThread,
   recordReversePinStage,
+  waitForRegistryTitle,
   writeParity,
 } from "./inbox-thread-parity-snapshot";
 import { THREAD_SESSION } from "./inbox-threads";
@@ -188,6 +194,7 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
     const context = await browser.newContext();
     const writer = await browser.newContext();
     const releaseRoot = Promise.withResolvers<void>();
+    const releaseRegistry = Promise.withResolvers<void>();
     let upstream: "a" | "b" = "a";
     try {
       for (const client of [context, writer]) {
@@ -242,6 +249,7 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
       await page.goto("/?assignee=everyone");
       await openParityThread(page, seed, thread);
       await expect.poll(openMarks).toBeGreaterThan(0);
+      await expect(inboxPane(page).locator("[data-inbox-agent-composer]")).toBeVisible();
       await inboxPane(page).locator("[data-inbox-thread-turn]").last().scrollIntoViewIfNeeded();
       const mark = await marked;
       expect(mark.ok()).toBe(true);
@@ -296,6 +304,7 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
       };
       await record("base-pinned", "b", firstAnswer);
       const protectedReads: Json[] = [];
+      const renamed = "Release bot during a two-build release";
       let answer: NonNullable<ReversePinStage["answer"]>;
       if (change === "withdrawal") {
         const refreshed = page.waitForResponse(
@@ -322,22 +331,53 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
         expect(answer.holdsRoot).toBe(false);
         protectedReads.push({ kind: "withdrawal", path: answer.path, upstream: answer.upstream });
       } else if (change === "registry rename") {
-        const renamed = "Release bot during a two-build release";
-        const registry = page.waitForResponse(
-          async (response) =>
-            response.request().method() === "GET" &&
-            new URL(response.url()).pathname === "/api/v1/agents" &&
-            JSON.stringify(await response.json()).includes(renamed)
+        let heldRegistry: Request | undefined;
+        await page.route(
+          (url) =>
+            url.pathname === "/api/v1/agents/states" &&
+            isThreadRegistryRead(url, THREAD_SESSION.session_id),
+          async (route) => {
+            if (heldRegistry !== undefined) return route.continue();
+            heldRegistry = route.request();
+            await releaseRegistry.promise;
+            await route.continue({
+              headers: { ...route.request().headers(), [processPinHeader]: "b" },
+            });
+          }
         );
+        const registry = page.waitForResponse((response) => response.request() === heldRegistry);
         await setLiveSessions([{ ...THREAD_SESSION, title: renamed }]);
+        await expect
+          .poll(() => heldRegistry !== undefined, {
+            timeout: 15_000,
+            message: "the candidate's scoped registry read must reach the hold",
+          })
+          .toBe(true);
+        releaseRegistry.resolve();
         const refreshed = await registry;
+        expect(refreshed.status()).toBe(404);
+        const refusal = await refreshed.json();
+        expect(refusal.code).toBe("NOT_FOUND");
+        expect(refusal.error).toBe(`${NO_ROUTE_MESSAGE_PREFIX}GET /api/v1/agents/states`);
+        const registryUrl = new URL(refreshed.url());
+        const registryPath = `${registryUrl.pathname}${registryUrl.search}`;
         expect(
-          (await proxied()).filter((request) => request.path === "/api/v1/agents").at(-1)?.upstream
+          (await proxied())
+            .filter((request) => request.method === "GET" && request.path === registryPath)
+            .at(-1)?.upstream
         ).toBe("b");
-        expect(refreshed.ok()).toBe(true);
-        protectedReads.push({ kind: "registry", path: "/api/v1/agents", upstream: "b" });
-        // This is a contemporaneous probe, not an app cache write: the registry's refresh above
-        // must not hide the release outcome while B still leaves the selected root out.
+        protectedReads.push({
+          kind: "registry",
+          path: registryPath,
+          upstream: "b",
+          status: refreshed.status(),
+          code: refusal.code,
+        });
+        await expect(
+          inboxPane(page).getByRole("status").filter({ hasText: NO_ROUTE_ROLLING_RELEASE_MESSAGE })
+        ).toBeVisible();
+        // B's missing states route says nothing of the conversation: its actual root answer
+        // must still show whether this selected root is outside the old window.
         const probe = page.waitForResponse((response) => isRootRead(new URL(response.url())));
         await page.evaluate(async (path) => {
           const response = await fetch(path, { headers: { "Dispatch-Trees": "1" } });
@@ -368,6 +408,7 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
         protectedReads.push({ kind: "reply", path: answer.path, upstream: answer.upstream });
       }
       const checked = await record(change, "b", answer);
+      await expect(inboxPane(page).getByTestId("agent-session-ended")).toHaveCount(0);
       expect(await openMarks()).toBe(beforeMarks);
       expect(marks).toEqual([]);
       const control = structuredClone(checked);
@@ -378,12 +419,20 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
         seed.aliases[thread.id] ?? thread.id
       );
       expect(emptyWindowControl.length).toBeGreaterThan(0);
+      const returnedRegistry =
+        change === "registry rename"
+          ? waitForRegistryTitle(page, THREAD_SESSION.session_id, renamed)
+          : undefined;
       upstream = "a";
       await apiPin(context, "a");
       await rotateLiveSockets({ process: "a" });
       await expect.poll(() => liveOn("a"), { timeout: 15_000 }).toBe(true);
       await selectRow(page, seed.threads["issue-comment"].row);
       await openParityThread(page, seed, thread);
+      if (returnedRegistry !== undefined) {
+        await returnedRegistry;
+        await expect(inboxPane(page).getByText(renamed, { exact: true }).first()).toBeVisible();
+      }
       await record("candidate-return", "a", null);
       const pages = (await proxied()).filter(
         (request) => request.path.startsWith("/?") || request.path.startsWith("/assets/")
@@ -408,6 +457,7 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
       expect(errors).toEqual([]);
     } finally {
       releaseRoot.resolve();
+      releaseRegistry.resolve();
       await context.close();
       await writer.close();
     }

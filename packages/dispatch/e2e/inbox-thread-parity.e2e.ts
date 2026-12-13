@@ -45,6 +45,7 @@ import {
   showReplyBox,
   threadSelector,
   updateDelay,
+  waitForRegistryTitle,
   watchReplyView,
   watchThreadSurface,
   watchUpdate,
@@ -865,12 +866,7 @@ test("an unread agent root outside the newest fifty: read, withdrawal refresh an
   await record("withdrawn");
   await correct("withdrawn");
   const renamed = "Release bot after registry update";
-  const registry = page.waitForResponse(
-    async (response) =>
-      response.request().method() === "GET" &&
-      new URL(response.url()).pathname === "/api/v1/agents" &&
-      JSON.stringify(await response.json()).includes(renamed)
-  );
+  const registry = waitForRegistryTitle(page, THREAD_SESSION.session_id, renamed);
   await setLiveSessions([{ ...THREAD_SESSION, title: renamed }]);
   await registry;
   await record("registry-updated");

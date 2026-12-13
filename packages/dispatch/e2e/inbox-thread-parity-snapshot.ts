@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
-import type { BrowserContext, Locator, Page, TestInfo } from "@playwright/test";
+import type { BrowserContext, Locator, Page, Response, TestInfo } from "@playwright/test";
 import type {
   ConversationStage,
   ConversationTurn,
@@ -12,7 +12,9 @@ import type {
 } from "./acceptance/inbox-thread-parity-compare";
 import {
   conversationStageDifferences,
+  isThreadRegistryRead,
   reversePinDifferences,
+  threadRegistryHasTitle,
 } from "./acceptance/inbox-thread-parity-compare";
 import { inboxPane, selectRow } from "./inbox-pane";
 import type { ParitySeed, ParityThread } from "./inbox-thread-parity-seed";
@@ -172,6 +174,20 @@ export async function openParityThread(
   await watchThreadSurface(page, seed, threadSelector(thread));
   await selectRow(page, thread.row);
   return firstThreadSurface(page);
+}
+
+export function waitForRegistryTitle(
+  page: Page,
+  session: string,
+  title: string
+): Promise<Response> {
+  return page.waitForResponse(
+    async (response) =>
+      response.request().method() === "GET" &&
+      response.ok() &&
+      isThreadRegistryRead(new URL(response.url()), session) &&
+      threadRegistryHasTitle(await response.json(), session, title)
+  );
 }
 
 export async function expandThread(page: Page): Promise<void> {

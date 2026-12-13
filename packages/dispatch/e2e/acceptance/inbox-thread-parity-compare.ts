@@ -231,6 +231,33 @@ export function conversationStageDifferences(
   return out;
 }
 
+export function isThreadRegistryRead(url: URL, session: string): boolean {
+  return (
+    url.pathname === "/api/v1/agents" ||
+    (url.pathname === "/api/v1/agents/states" && url.searchParams.getAll("id").includes(session))
+  );
+}
+
+export function threadRegistryHasTitle(body: unknown, session: string, title: string): boolean {
+  const rows = Array.isArray(body)
+    ? body
+    : body !== null && typeof body === "object" && "items" in body
+      ? body.items
+      : undefined;
+  return (
+    Array.isArray(rows) &&
+    rows.some(
+      (row: unknown) =>
+        row !== null &&
+        typeof row === "object" &&
+        "session_id" in row &&
+        row.session_id === session &&
+        "title" in row &&
+        row.title === title
+    )
+  );
+}
+
 /** One check of the candidate's page against the build before: which build the page's API was
  *  pinned to, the conversation read that build answered at the refresh the stage protects (null
  *  where the page made none there), and what the pane drew beside that build's authoritative read.
