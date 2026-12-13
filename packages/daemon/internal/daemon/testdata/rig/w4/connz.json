@@ -1,1 +1,1 @@
-{"num_connections":3,"connections":[{"cid":41,"name":"omp-session-one-extra build","start":"2026-11-12T00:00:00Z"},{"cid":42,"name":"omp-session-one build","start":"2026-11-12T00:00:00Z"},{"cid":43,"name":"listener","start":"2026-11-12T00:00:00Z"}]}
+{"connections":[{"cid":5,"name":"legion-rig harness","start":"2026-12-12T23:49:42.776398541Z"},{"cid":51,"name":"omp-session-one @sjawhar/pi-envoy@16.12.1","start":"2026-12-12T23:49:55.506494929Z"}]}

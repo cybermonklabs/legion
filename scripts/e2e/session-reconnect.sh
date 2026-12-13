@@ -39,8 +39,13 @@ mkdir -p "$SESSION_RECONNECT_EVIDENCE_DIR"
 SESSION_RECONNECT_EVIDENCE_DIR=$(cd "$SESSION_RECONNECT_EVIDENCE_DIR" && pwd)
 export SESSION_RECONNECT_EVIDENCE_DIR LEGION_E2E_CHECKOUT_ROOT="$root" MODEL=gateway
 export GOGC=${GOGC:-20} GOMAXPROCS=${GOMAXPROCS:-2}
-unset LEGION_E2E_PLUGIN_ROOT LEGION_E2E_W4_BASE_LEGION LEGION_E2E_W4_BASE_COMMIT
+unset LEGION_E2E_PLUGIN_ROOT LEGION_E2E_W4_BASE_COMMIT
 . "$root/scripts/e2e/lib/live-rig.sh"
+base_prebuilt=${LEGION_E2E_W4_BASE_LEGION:-}
+if [ -n "$base_prebuilt" ] && [ -z "$base_commit" ]; then
+  echo 'LEGION_E2E_W4_BASE_LEGION requires --base-commit' >&2
+  exit 2
+fi
 
 base_work=''
 cleanup_base() {
@@ -51,6 +56,21 @@ cleanup_base() {
 trap cleanup_base EXIT
 if [ -n "$base_commit" ]; then
   base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}") || exit 2
+  if [ -n "$base_prebuilt" ]; then
+    [ -f "$base_prebuilt" ] && [ -x "$base_prebuilt" ] ||
+      { echo "LEGION_E2E_W4_BASE_LEGION must name an executable file: $base_prebuilt" >&2; exit 2; }
+    base_prebuilt=$(cd -- "$(dirname -- "$base_prebuilt")" && printf '%s/%s\n' "$PWD" "$(basename -- "$base_prebuilt")")
+    if ! go version -m "$base_prebuilt" >"$SESSION_RECONNECT_EVIDENCE_DIR/base-legion-build-info.txt" 2>&1; then
+      echo "LEGION_E2E_W4_BASE_LEGION carries no readable Go build information: $base_prebuilt" >&2
+      exit 2
+    fi
+    base_build_info=$(awk '$1 == "path" {printf "path=%s ", $2} $1 == "build" && $2 ~ /^vcs\.(revision|modified)=/ {printf "%s ", $2}' \
+      "$SESSION_RECONNECT_EVIDENCE_DIR/base-legion-build-info.txt")
+    [[ " $base_build_info " == *" path=github.com/sjawhar/legion/daemon/cmd/legion "* &&
+       " $base_build_info " == *" vcs.revision=$base_sha "* &&
+       " $base_build_info " == *" vcs.modified=false "* ]] ||
+      { echo "LEGION_E2E_W4_BASE_LEGION $base_prebuilt names $base_build_info; want cmd/legion at $base_sha with vcs.modified=false" >&2; exit 2; }
+  fi
   base_work=$(mktemp -d "${TMPDIR:?TMPDIR must name scratch storage}/session-reconnect-base.XXXXXXXX")
   base_tree=$base_work/tree
   mkdir "$base_tree"
@@ -75,17 +95,27 @@ for name in pathlib.Path(sys.argv[1]).read_text().splitlines():
         continue
     print(name)
 PY
-  shim_choice=head
+  shim_choice=head shim_input=not-supplied
+  [ -z "$base_prebuilt" ] || shim_input=unnecessary
   if [ -s "$SESSION_RECONNECT_EVIDENCE_DIR/base-production-diff.txt" ]; then
     shim_choice=base
-    export LEGION_E2E_W4_BASE_LEGION="$SESSION_RECONNECT_EVIDENCE_DIR/base-legion"
-    (cd "$base_tree/packages/daemon" && env -u GOWORK go build -o "$LEGION_E2E_W4_BASE_LEGION" ./cmd/legion) >"$SESSION_RECONNECT_EVIDENCE_DIR/base-legion-build.log" 2>&1
+    if [ -n "$base_prebuilt" ]; then
+      export LEGION_E2E_W4_BASE_LEGION="$base_prebuilt"
+      shim_input=supplied
+    else
+      export LEGION_E2E_W4_BASE_LEGION="$SESSION_RECONNECT_EVIDENCE_DIR/base-legion"
+      (cd "$base_tree/packages/daemon" && env -u GOWORK go build -o "$LEGION_E2E_W4_BASE_LEGION" ./cmd/legion) >"$SESSION_RECONNECT_EVIDENCE_DIR/base-legion-build.log" 2>&1
+      shim_input=built
+    fi
+  else
+    unset LEGION_E2E_W4_BASE_LEGION
   fi
   {
     printf 'base: %s\n' "$base_sha"
     printf 'seam-sha256: %s\n' "$(sha256sum "$seam")"
     printf 'plugins: %s\n' "$LEGION_E2E_PLUGIN_ROOT"
     printf 'shim-choice: %s\nshim-binary: %s\n' "$shim_choice" "${LEGION_E2E_W4_BASE_LEGION:-head rig binary}"
+    printf 'shim-input: %s\nsupplied-shim-binary: %s\n' "$shim_input" "${base_prebuilt:-none}"
     printf 'head-driver-listener-grants: %s\n' "${LIVE_RIG_PREBUILT:-built by lib/live-rig.sh from head}"
   } >"$SESSION_RECONNECT_EVIDENCE_DIR/base.txt"
 fi

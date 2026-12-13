@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"debug/buildinfo"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,9 +16,13 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
 const w4Lease = 90 * time.Second
+
+const w4CipherBinaryEnv = "LEGION_E2E_W4_CIPHER_BINARY"
 
 type w4Broker struct {
 	url      string
@@ -88,6 +93,38 @@ func newW4PodEnrollment(t *testing.T, root string) w4PodEnrollment {
 		t.Fatal(err)
 	}
 	writeProofFile(t, e.tokenFile, "eyJhbGciOiJSUzI1NiJ9.e30.sig\n")
+	if supplied := os.Getenv(w4CipherBinaryEnv); supplied != "" {
+		binary, err := filepath.Abs(supplied)
+		if err != nil {
+			t.Fatalf("%s names %s, which cannot be made absolute: %v", w4CipherBinaryEnv, supplied, err)
+		}
+		if _, err := exec.LookPath(binary); err != nil {
+			t.Fatalf("%s must name an executable file: %s: %v", w4CipherBinaryEnv, binary, err)
+		}
+		info, err := buildinfo.ReadFile(binary)
+		if err != nil {
+			t.Fatalf("%s cannot read Go build information from %s: %v", w4CipherBinaryEnv, binary, err)
+		}
+		if info.Path != "github.com/sjawhar/envoy/cmd/cipher" {
+			t.Fatalf("%s names %s, built from %q, not github.com/sjawhar/envoy/cmd/cipher", w4CipherBinaryEnv, binary, info.Path)
+		}
+		revision := fixturegit.Isolated(t, dir).Run(root, "git", "rev-parse", "--verify", "HEAD^{commit}")
+		var builtRevision, modified string
+		for _, setting := range info.Settings {
+			switch setting.Key {
+			case "vcs.revision":
+				builtRevision = setting.Value
+			case "vcs.modified":
+				modified = setting.Value
+			}
+		}
+		if builtRevision != revision || modified != "false" {
+			t.Fatalf("%s names %s with vcs.revision=%q vcs.modified=%q, want head checkout %s and false", w4CipherBinaryEnv, binary, builtRevision, modified, revision)
+		}
+		e.binary = binary
+		t.Logf("%s: %s, cmd/cipher at %s with vcs.modified=false", w4CipherBinaryEnv, binary, revision)
+		return e
+	}
 	build := exec.Command("go", "build", "-o", e.binary, "./cmd/cipher")
 	build.Dir = filepath.Join(root, "packages", "envoy")
 	build.Env = append(os.Environ(), "GOFLAGS=")

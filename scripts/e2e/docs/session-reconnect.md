@@ -64,6 +64,7 @@ No stored deployment enrollment is used.
 Messages are published every 30 seconds for 15 minutes, with a two-minute final arrival allowance.
 Delivery is required from three minutes after both services answer again, or six minutes after the stopped or hung heartbeat begins.
 The session must remain the same, hold its role, read live and receive every required message exactly once.
+An ended or replaced original launch is missing same-process evidence, even if the daemon resumes the same logical session; the driver reports `original-launch` rather than accepting that replacement.
 A wait run must stop waiting on its first numbered message.
 The listener outage also checks the session's NATS connection id and registration cadence.
 Afterward the driver suspends the claim and watches past the watchdog window for an unwanted registration.
@@ -86,11 +87,12 @@ The head checkout remains `LEGION_E2E_CHECKOUT_ROOT`; swapping that variable to 
 
 The script compares production daemon and Envoy paths between the base and head, excluding tests, fixture data, `internal/testenvoy`, Markdown and build metadata.
 Go module and workspace definitions remain production inputs; changelog fragments do not.
-When they differ it builds the base's `cmd/legion` once and supplies `LEGION_E2E_W4_BASE_LEGION`.
+When they differ it uses the caller's `LEGION_E2E_W4_BASE_LEGION`, if supplied, or builds the base's `cmd/legion` and supplies that path.
 The driver chooses this binary for the shim before admitting the claim; the rig's daemon executable remains the head's.
-`base.txt` records the base sha, fault patch sha256, plugin tree and shim selection.
+`base.txt` records the base sha, fault patch sha256, plugin tree, shim selection and supplied binary path.
+Its `shim-input` is `supplied` when the prebuilt base CLI was selected, `unnecessary` when production sources match and D3 selected the head shim, `built` for a fallback base build, or `not-supplied` when matching production sources need no base binary.
 `base-production-diff.txt` retains the comparison that chose the shim.
-The scratch plugin tree is removed on exit; the built base shim and build log remain in the evidence directory.
+The scratch plugin tree is removed on exit; a fallback-built base shim and its build log remain in the evidence directory.
 The base must emit no `envoy-watchdog:` line.
 
 A base failure is not converted to success.
@@ -111,6 +113,38 @@ The library checks the listener's embedded revision and clean-tree bit and the g
 Do not rebuild an unchanged driver for each end.
 Base mode changes neither these head artifacts nor the listener and grants pins.
 
+`LEGION_E2E_W4_BASE_LEGION` optionally names a prebuilt base CLI and requires `--base-commit`.
+Build it once from a clean Git checkout or worktree of that exact base, with the output outside the source tree:
+
+```sh
+env -u GOWORK GOFLAGS= go -C <base-checkout>/packages/daemon build -buildvcs=true -o <artifacts>/base-legion ./cmd/legion
+```
+
+The script requires an executable file whose Go build information names `github.com/sjawhar/legion/daemon/cmd/legion`, `vcs.revision` equal to the resolved base commit and `vcs.modified=false`.
+It retains that build information in `base-legion-build-info.txt`.
+An invalid supplied binary is refused with exit 2 before dependency installation or a model run, even when matching production sources would make it unnecessary.
+A valid supplied binary does not override D3: matching production sources still select the head shim and the script removes `LEGION_E2E_W4_BASE_LEGION` from the driver's environment.
+With no supplied input the existing archive, fault seam, dependency install and conditional base build remain unchanged.
+
+`LEGION_E2E_W4_CIPHER_BINARY` optionally names the real Cipher executable for `renewal-unanswered` cases.
+Build it once from a clean Git checkout or worktree of the proof's head, with the output outside the source tree:
+
+```sh
+env -u GOWORK GOFLAGS= go -C <head-checkout>/packages/envoy build -buildvcs=true -o <artifacts>/cipher ./cmd/cipher
+```
+
+`newW4PodEnrollment` requires an executable file whose Go build information names `github.com/sjawhar/envoy/cmd/cipher`, `vcs.revision` equal to `HEAD` in the actual proof checkout and `vcs.modified=false`.
+It logs the selected path and revision before the claim starts; an invalid input fails the fixture before any model turn and never falls back to a build.
+Without this input the fixture still builds the checkout's real `cmd/cipher`.
+This is a head harness executable in both base and head modes; it does not select the source of the shim or change the renewal fault.
+Other ends do not use it.
+
+Use absolute artifact paths when the producer and proof run from different directories.
+With these two inputs, `LEGION_E2E_LEGION_BINARY`, `LIVE_RIG_PREBUILT` and an installed `LEGION_E2E_NATS_BIN`, case invocations need no Go compilation.
+The base plugin archive, fault seam and dependency installation still run for each base invocation.
+The build-info checks assume a trusted Go producer and immutable artifacts; the caller must retain and check the complete selected artifact tuple and hashes.
+Neither input contains a token or secret.
+
 ## Outcomes and evidence
 
 The library prints its final `session reconnect e2e: PASS in <n>s (evidence: <dir>)` or `session reconnect e2e: FAIL at <check> after <n>s (evidence: <dir>)` line after teardown.
@@ -119,6 +153,9 @@ A setup refusal exits 2; proof and teardown failures exit nonzero.
 `outcome.txt` retains step outcomes and every violation; `proof.log` retains their full context.
 The driver appends observations immediately to `w4-<end>-<state>.results`, so an interrupted run keeps earlier readings.
 Raw session-list bodies, `/connz`, the transcript and pane stderr remain beside the daemon and NATS logs in the caller's evidence directory.
+Each head run retains the original session launch's generation and pane path.
+After that launch's shim finishes cleanup, `watchdog-stopped-log` retains its actual watchdog lines and `watchdog-stopped` records the terminal line's session, child PID, generation, restart count and duration.
+The driver requires one terminal transition for that session and launch, with no later watchdog line; a replacement launch cannot supply it.
 Read times of watchdog stderr are observation times, not timestamps of the underlying transition.
 Only front-clock registration completions can establish that an answered registration followed the injected stop boundary.
 Keep raw evidence private and copy only sanitized minimal fixtures into public testdata, with the producing revision, command, run and configuration.

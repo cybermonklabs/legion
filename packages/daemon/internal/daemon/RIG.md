@@ -47,6 +47,15 @@ Each file's header says what it holds.
   The rig notes the selected plugin tree.
   The daemon, head driver, Dispatch and default shim still come from `proofCheckoutRoot` (`LEGION_E2E_CHECKOUT_ROOT`); `LEGION_E2E_LEGION_BINARY` still supplies a prebuilt shim.
   A reconnect base run can set `r.rt.legion` from `LEGION_E2E_W4_BASE_LEGION` before admitting a claim without changing any other binary.
+  `session-reconnect.sh` validates a supplied executable's Go package path, exact clean base revision and `vcs.modified=false`, then keeps D3's production-source comparison authoritative: matching sources still use the head shim.
+  With no supplied base binary it preserves the conditional fallback build.
+  Its `base.txt` records whether a supplied binary was selected or unnecessary.
+  The [reconnect guide](../../../../scripts/e2e/docs/session-reconnect.md#reusing-built-artifacts) gives both executable producer commands.
+
+- `LEGION_E2E_W4_CIPHER_BINARY`, optional, read by `newW4PodEnrollment` in reconnect `renewal-unanswered` cases: the real `packages/envoy/cmd/cipher` executable from the proof's head checkout in both base and head modes.
+  The fixture checks executability and Go build information for `github.com/sjawhar/envoy/cmd/cipher`, the actual proof checkout's `HEAD` and `vcs.modified=false`, and logs the selected path and revision before admitting the claim.
+  A bad supplied executable fails before a model turn and is never replaced with a build.
+  With no input the fixture builds the checkout's real Cipher as before; other ends do not read it.
 
 - `LIVE_RIG_TEST_TIMEOUT`, optional: the driver's `-test.timeout`, 90 minutes when unset.
 
@@ -255,7 +264,7 @@ The smoke's steps, in order:
 | The listener restarted after an exit | `r.listener.RestartOnExit(delay)` restarts the binary supplied to `Start`, on the same reserved address and environment; `Restarts()` snapshots `Exited`, `Started`, `Healthy`, `State` and `Err`; `Stop(t)` ends supervision too | `TestAListenerThatExitsIsStartedAgainOnItsAddress`; the reconnect proof's NATS outage |
 | Per-claim shim flags | `localRuntime.shimArgs func(claim.Token) []string`, inserted before the shim's `--` in `agentCommand`; nil leaves other launches unchanged | the reconnect unanswered-renewal runs, through the real shim |
 | Requests left unanswered | `r.front.hold()`, `answer()`, `hangNext(session, d)`, `arrivals(session)`; each arrival carries `at`, `session`, `path`, `hung`, `ended`, `status` and `outcome`; `closeUnanswered` closes a held, hung or blocked request with no HTTP answer | `TestTheRigFrontRecordsHeldRequestsAndTheirAnswers`, `TestTheRigFrontHangsOnlyTheNextHeartbeat`, `TestTheRigFrontClosesItsUnansweredRequestsAtCleanup`; the reconnect listener-outage and hung-heartbeat runs |
-| Plugin heartbeat controls | `ENVOY_HEARTBEAT_STOP_AFTER_MS` stops the first heartbeat timer; `ENVOY_REGISTRATION_WATCHDOG_MS` sets its watchdog window, through `localRuntime.claimEnvironment` | the reconnect stopped-heartbeat runs |
+| Plugin heartbeat stop | `localRuntime.claimEnvironment` sets `ENVOY_HEARTBEAT_STOP_AFTER_MS` for the selected claim; only its original host heartbeat stops, and the watchdog keeps its default window | the reconnect stopped-heartbeat runs |
 | The rig, its seed and its model | `startRig(t, rigOptions{script, model, dispatch})`, `r.seed`, `r.token`, `r.boot`, `r.step`, `r.fails`, `clockAt`; `r.listenerHealth()` | every step |
 | A daemon restarted on its own port | `r.restartDaemon()`, which answers when the old daemon stopped and when the new one served; the panes, the runtime and the relay stay | 7 |
 | The daemon's own connection to a shim | `conn, ok := r.conn(token)`, then `conn.GetState(ctx)` | 7 |

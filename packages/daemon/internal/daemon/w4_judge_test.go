@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,10 +32,13 @@ func TestW4ReadsTheSessionsStateLastSeenAndRoleFromTheListenersList(t *testing.T
 			if err != nil || row.state != tc.state {
 				t.Fatalf("session row = %+v, %v; want state %q", row, err, tc.state)
 			}
-			if tc.state != "" && (!row.lastSeen.Equal(time.UnixMilli(1794441600123)) || !slices.Equal(row.roles, []string{"DEMO-1/implementer"}) || !slices.Contains(row.topics, "notifications.role.DEMO-1/implementer")) {
+			if tc.state != "" && (!row.lastSeen.Equal(time.UnixMilli(1797119845654)) || !slices.Equal(row.roles, []string{"legion-demo-demo-1-implementer"}) || !slices.Contains(row.topics, "notifications.role.legion-demo-demo-1-implementer")) {
 				t.Fatalf("session identity or last-seen was lost: %+v", row)
 			}
 		})
+	}
+	if row, err := w4SessionRow(w4Fixture(t, "sessions-live.json"), "another-session"); err != nil || row.state != "" {
+		t.Fatalf("unrelated session matched: %+v, %v", row, err)
 	}
 	if _, err := w4SessionRow([]byte(`{"sessions":[]}`), "session-one"); err == nil {
 		t.Fatal("accepted a body that is not the listener's session list")
@@ -43,9 +47,14 @@ func TestW4ReadsTheSessionsStateLastSeenAndRoleFromTheListenersList(t *testing.T
 
 func TestW4FindsTheSessionsConnectionByTheFirstWordOfItsName(t *testing.T) {
 	t.Parallel()
-	rows, err := w4SessionConnections(w4Fixture(t, "connz.json"), "session-one")
-	if err != nil || len(rows) != 1 || rows[0].CID != 42 || rows[0].Start != "2026-11-12T00:00:00Z" {
-		t.Fatalf("session connections = %+v, %v; want cid 42 only", rows, err)
+	raw := w4Fixture(t, "connz.json")
+	rows, err := w4SessionConnections(raw, "session-one")
+	if err != nil || len(rows) != 1 || rows[0].CID != 51 || rows[0].Start != "2026-12-12T23:49:55.506494929Z" {
+		t.Fatalf("session connections = %+v, %v; want cid 51 only", rows, err)
+	}
+	rows, err = w4SessionConnections(raw, "session")
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("session-name prefix matched: %+v, %v", rows, err)
 	}
 	if _, err := w4SessionConnections([]byte(`{"connections":`), "session-one"); err == nil {
 		t.Fatal("accepted malformed connz")
@@ -60,19 +69,34 @@ func TestW4ReadsTheCardsAndTheWaitThatTheFirstMessageEnded(t *testing.T) {
 		t.Fatal(err)
 	}
 	cards := w4Cards(entries)
-	if len(cards) != 2 || cards[0].eventID != "event-one" || cards[0].index != 4 || cards[0].text != "W4-fixture-01: message one" || cards[1].eventID != "event-two" {
+	if len(cards) != 2 || cards[0].eventID != "event-one" || cards[1].eventID != "event-two" || cards[0].index >= cards[1].index || !cards[1].at.After(cards[0].at) || !strings.Contains(cards[0].text, "W4-fixture-01:") || !strings.Contains(cards[1].text, "W4-fixture-02:") {
 		t.Fatalf("cards = %+v", cards)
 	}
-	since := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
+	since := entries[0].Timestamp
 	calls := w4ToolCalls(entries, since)
-	if len(calls) != 2 || calls[0].name != "bash" || calls[1].name != "wait" || calls[1].id != "wait-one" || calls[1].resultIndex != 5 || !calls[1].interrupted || calls[1].resultText != "Interrupted by message" {
+	if len(calls) < 3 || calls[0].name != "bash" || calls[0].id != "bash-one" {
 		t.Fatalf("tool calls = %+v", calls)
 	}
-	if open, waits := w4OpenWait(entries[:4], since); !open || waits != 1 {
-		t.Fatalf("before delivery: open=%v waits=%d", open, waits)
+	for i, call := range calls {
+		if call.resultIndex <= call.index || !call.resultAt.After(call.at) || entries[call.resultIndex].Message.ToolCallID != call.id || entries[call.resultIndex].Message.ToolName != call.name {
+			t.Fatalf("tool result did not retain its call's identity and order: %+v", call)
+		}
+		if i > 0 && (call.name != "wait" || calls[i-1].resultIndex >= call.index || !call.at.After(calls[i-1].resultAt)) {
+			t.Fatalf("wait did not follow the previous tool result: %+v", calls)
+		}
 	}
-	if open, waits := w4OpenWait(entries, since); open || waits != 1 {
-		t.Fatalf("after delivery: open=%v waits=%d", open, waits)
+	firstWait, endedWait := calls[1], calls[len(calls)-1]
+	if firstWait.id != "wait-one" || firstWait.interrupted || endedWait.id != "wait-ended" || !endedWait.interrupted || endedWait.resultIndex >= cards[0].index || !cards[0].at.After(endedWait.at) || endedWait.resultAt.Before(cards[0].at) {
+		t.Fatalf("the first numbered message did not interrupt the open wait: calls=%+v cards=%+v", calls, cards)
+	}
+	if open, waits := w4OpenWait(entries[:firstWait.index+1], since); !open || waits != 1 {
+		t.Fatalf("at the first wait: open=%v waits=%d", open, waits)
+	}
+	if open, _ := w4OpenWait(entries[:endedWait.resultIndex], since); !open {
+		t.Fatal("the wait was not open before its interrupted result")
+	}
+	if open, _ := w4OpenWait(entries, since); open {
+		t.Fatal("the wait remained open after the first numbered message")
 	}
 	if _, err := w4Entries([]byte("not JSON\n")); err == nil {
 		t.Fatal("accepted a malformed complete transcript entry")
@@ -126,7 +150,11 @@ func TestW4JudgesTheFirstMessageEndingTheWait(t *testing.T) {
 	if got := w4JudgeWait(cards, calls, pubs, time.Time{}); len(got) != 0 {
 		t.Fatalf("interrupted wait: %+v", got)
 	}
-	calls[1].resultIndex = -1
+	ended := slices.IndexFunc(calls, func(call w4ToolCall) bool { return call.name == "wait" && call.interrupted })
+	if ended < 0 {
+		t.Fatal("the transcript contains no interrupted wait")
+	}
+	calls[ended].resultIndex = -1
 	if got := w4JudgeWait(cards, calls, pubs, time.Time{}); len(got) == 0 {
 		t.Fatal("an unended wait passed")
 	}
@@ -157,10 +185,14 @@ func TestW4GroupsHTTPAttemptsButDoesNotCapTheBasesExistingRetries(t *testing.T) 
 
 func TestW4IgnoresOnlyAnIncompleteFinalTranscriptWrite(t *testing.T) {
 	t.Parallel()
-	raw := append(slices.Clone(w4Fixture(t, "transcript-wait.jsonl")), []byte(`{"type":`)...)
-	entries, err := w4Entries(raw)
-	if err != nil || len(entries) != 7 {
-		t.Fatalf("a concurrent final write hid completed entries: %d, %v", len(entries), err)
+	raw := w4Fixture(t, "transcript-wait.jsonl")
+	before, err := w4Entries(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := w4Entries(append(slices.Clone(raw), []byte(`{"type":`)...))
+	if err != nil || !reflect.DeepEqual(entries, before) {
+		t.Fatalf("a concurrent final write changed completed entries: got %+v, %v; want %+v", entries, err, before)
 	}
 	if _, err := w4Entries([]byte(strings.TrimSpace("broken\n") + "\n")); err == nil {
 		t.Fatal("a complete malformed entry was ignored")
@@ -315,7 +347,6 @@ type w4ToolCall struct {
 	name, id           string
 	at, resultAt       time.Time
 	interrupted        bool
-	resultText         string
 }
 
 func w4ToolCalls(entries []w4Entry, since time.Time) []w4ToolCall {
@@ -346,7 +377,6 @@ func w4ToolCalls(entries []w4Entry, since time.Time) []w4ToolCall {
 			}
 			_ = json.Unmarshal(e.Message.Details, &details)
 			calls[n].resultIndex, calls[n].resultAt, calls[n].interrupted = i, e.Timestamp, details.Interrupted
-			calls[n].resultText = w4Text(e.Message.Content)
 		}
 	}
 	return calls
@@ -510,16 +540,186 @@ func TestW4ReadsTheShimsPidAndRenewalsFromAPaneLog(t *testing.T) {
 	t.Parallel()
 	raw := w4Fixture(t, "pane-renewal.txt")
 	pid, err := w4SpawnedPid(raw)
-	if err != nil || pid != 303 {
-		t.Fatalf("last spawned pid = %d, %v; want 303", pid, err)
+	if err != nil || pid != 4242 {
+		t.Fatalf("spawned child pid = %d, %v; want 4242", pid, err)
 	}
 	lines := w4ShimLines(raw)
-	if len(lines) != 4 || !strings.Contains(lines[1], "agent-secrets") {
-		t.Fatalf("shim lines = %v", lines)
+	if len(lines) != 5 {
+		t.Fatalf("shim and renewer lines = %q; want key, spawn, enrollment, renewer and timeout without shutdown output", lines)
+	}
+	remaining := raw
+	for _, line := range lines {
+		_, after, ok := bytes.Cut(remaining, []byte(line+"\n"))
+		if !ok {
+			t.Fatalf("shim or renewer line was changed or reordered: %q", line)
+		}
+		remaining = after
+	}
+	var key, keyDir string
+	if n, err := fmt.Sscanf(lines[0], "[worker-shim] agent-secrets: key %s generated in %s", &key, &keyDir); err != nil || n != 2 || key != "key-one" || keyDir != "/var/lib/agent-secrets/keys" {
+		t.Fatalf("key identity or directory was lost: %q (%d fields, %v)", lines[0], n, err)
+	}
+	selectedPID, err := w4SpawnedPid([]byte(lines[1]))
+	if err != nil || selectedPID != pid {
+		t.Fatalf("selected spawn pid = %d, %v; want captured child %d", selectedPID, err, pid)
+	}
+	var enrollment string
+	if n, err := fmt.Sscanf(lines[2], "[worker-shim] agent-secrets: enrolled as %s", &enrollment); err != nil || n != 1 || enrollment != "enrollment-one" {
+		t.Fatalf("enrollment identity was lost: %q (%d fields, %v)", lines[2], n, err)
+	}
+	var renewerPID int
+	if n, err := fmt.Sscanf(lines[3], "[worker-shim] agent-secrets: renewer started (pid %d)", &renewerPID); err != nil || n != 1 || renewerPID != 4343 {
+		t.Fatalf("renewer pid was lost: %q (%d fields, %v)", lines[3], n, err)
+	}
+	if !strings.HasPrefix(lines[4], "agent-secrets renew: ") || !strings.Contains(lines[4], "/v1/enrollments/"+enrollment+"/renew ") || !strings.Contains(lines[4], "context deadline exceeded") || !strings.HasSuffix(lines[4], "; retrying in 2s") {
+		t.Fatalf("the renewer's timeout lost its enrollment or retry: %q", lines[4])
 	}
 	if _, err := w4SpawnedPid([]byte("[worker-shim] spawned omp (pid unknown)\n")); err == nil {
 		t.Fatal("accepted a pane log with no numeric spawned pid")
 	}
+}
+
+func TestW4ReadsTheWatchdogsTransitionsFromPluginStderr(t *testing.T) {
+	t.Parallel()
+	raw := w4Fixture(t, "pane-watchdog.txt")
+	pid, err := w4SpawnedPid(raw)
+	if err != nil || pid != 4242 {
+		t.Fatalf("spawned child pid = %d, %v; want 4242", pid, err)
+	}
+	lines := w4WatchdogLines(raw)
+	if len(lines) != 3 {
+		t.Fatalf("watchdog transitions = %q; want restart, recovery and terminal stop without shim output", lines)
+	}
+	remaining := raw
+	for _, line := range lines {
+		_, after, ok := bytes.Cut(remaining, []byte(line+"\n"))
+		if !ok {
+			t.Fatalf("watchdog line was changed or reordered: %q", line)
+		}
+		remaining = after
+	}
+
+	var session, generation string
+	var childPID int
+	var sinceTick, sinceRegistration, window int64
+	n, err := fmt.Sscanf(lines[0], "envoy-watchdog: restarted session=%s pid=%d generation=%s since_tick_ms=%d since_registration_ms=%d window_ms=%d", &session, &childPID, &generation, &sinceTick, &sinceRegistration, &window)
+	if err != nil || n != 6 || session != "session-one" || childPID != pid || generation != "2" || sinceTick != 1028 || sinceRegistration != 1029 || window != 1000 {
+		t.Fatalf("restart lost the captured launch identity or inactivity window: %q (%d fields, %v)", lines[0], n, err)
+	}
+	for i, tc := range []struct {
+		action              string
+		restarts, episodeMs int64
+	}{{"recovered", 1, 17}, {"stopped", 0, 0}} {
+		var action, lineSession, lineGeneration string
+		var linePID int
+		var restarts, episodeMs int64
+		n, err := fmt.Sscanf(lines[i+1], "envoy-watchdog: %s session=%s pid=%d generation=%s restarts=%d episode_ms=%d", &action, &lineSession, &linePID, &lineGeneration, &restarts, &episodeMs)
+		if err != nil || n != 6 || action != tc.action || lineSession != session || linePID != pid || lineGeneration != generation || restarts != tc.restarts || episodeMs != tc.episodeMs {
+			t.Fatalf("transition %d lost its order, launch identity or episode: %q (%d fields, %v)", i+1, lines[i+1], n, err)
+		}
+	}
+	if got := w4WatchdogLines(bytes.TrimSuffix(raw, []byte("\n"))); !slices.Equal(got, lines) {
+		t.Fatalf("terminal stop without a final newline = %q; want %q", got, lines)
+	}
+
+	for _, tc := range []struct{ name, prefix string }{
+		{"indented", " envoy-watchdog: "},
+		{"missing-colon", "envoy-watchdog "},
+		{"missing-separator", "envoy-watchdog:"},
+		{"longer-prefix", "envoy-watchdogs: "},
+		{"shim-message", "[worker-shim] envoy-watchdog: "},
+		{"profile-message", "[WARN] envoy-watchdog: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nonmatching := bytes.ReplaceAll(raw, []byte("\nenvoy-watchdog: "), []byte("\n"+tc.prefix))
+			if got := w4WatchdogLines(nonmatching); len(got) != 0 {
+				t.Fatalf("non-RPC prefix produced watchdog transitions: %q", got)
+			}
+		})
+	}
+	t.Run("malformed-fields-remain-for-the-parser", func(t *testing.T) {
+		malformed := bytes.Replace(raw, []byte("since_tick_ms=1028"), []byte("since_tick_ms=unknown"), 1)
+		got := w4WatchdogLines(malformed)
+		if len(got) != len(lines) || got[0] != strings.Replace(lines[0], "since_tick_ms=1028", "since_tick_ms=unknown", 1) || !slices.Equal(got[1:], lines[1:]) {
+			t.Fatalf("extraction changed or discarded a malformed RPC record: %q", got)
+		}
+	})
+}
+
+func TestW4ReadsTheStoppedWatchdogsCanonicalFields(t *testing.T) {
+	t.Parallel()
+	lines := w4WatchdogLines(w4Fixture(t, "pane-watchdog.txt"))
+	if len(lines) != 3 {
+		t.Fatalf("captured watchdog transitions = %q; want restart, recovery and stop", lines)
+	}
+	stopped := lines[2]
+	for _, tc := range []struct {
+		name, line string
+		want       w4StoppedTransition
+	}{
+		{"captured-ordinary-stop", stopped, w4StoppedTransition{"session-one", 4242, "2", 0, 0}},
+		{"episode-fields-not-zeroed", strings.Replace(lines[1], "envoy-watchdog: recovered ", "envoy-watchdog: stopped ", 1), w4StoppedTransition{"session-one", 4242, "2", 1, 17}},
+		{"generation-unset", strings.Replace(stopped, "generation=2", "generation=-", 1), w4StoppedTransition{"session-one", 4242, "-", 0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := w4ReadStoppedWatchdog(tc.line)
+			if err != nil || got != tc.want {
+				t.Fatalf("stopped transition = %+v, %v; want %+v", got, err, tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, line string }{
+		{"wrong-action", lines[1]},
+		{"extra-field", stopped + " unexpected=1"},
+		{"missing-field", strings.TrimSuffix(stopped, " episode_ms=0")},
+		{"reordered-fields", strings.Replace(stopped, "pid=4242 generation=2", "generation=2 pid=4242", 1)},
+		{"padded-field", strings.Replace(stopped, " pid=4242", "  pid=4242", 1)},
+		{"leading-space", " " + stopped},
+		{"trailing-space", stopped + " "},
+		{"malformed-count", strings.Replace(stopped, "restarts=0", "restarts=unknown", 1)},
+		{"malformed-field", strings.Replace(stopped, "episode_ms=", "duration_ms=", 1)},
+		{"zero-pid", strings.Replace(stopped, "pid=4242", "pid=0", 1)},
+		{"negative-pid", strings.Replace(stopped, "pid=4242", "pid=-1", 1)},
+		{"nonnumeric-pid", strings.Replace(stopped, "pid=4242", "pid=unknown", 1)},
+		{"negative-restarts", strings.Replace(stopped, "restarts=0", "restarts=-1", 1)},
+		{"negative-duration", strings.Replace(stopped, "episode_ms=0", "episode_ms=-1", 1)},
+		{"overflow-count", strings.Replace(stopped, "restarts=0", "restarts=9223372036854775808", 1)},
+		{"noncanonical-count", strings.Replace(stopped, "restarts=0", "restarts=00", 1)},
+		{"missing-prefix", strings.TrimPrefix(stopped, "envoy-watchdog: ")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := w4ReadStoppedWatchdog(tc.line); err == nil {
+				t.Fatalf("accepted noncanonical stopped transition %q as %+v", tc.line, got)
+			}
+		})
+	}
+}
+
+func w4WatchdogLines(raw []byte) []string {
+	var lines []string
+	for line := range bytes.SplitSeq(raw, []byte("\n")) {
+		if bytes.HasPrefix(line, []byte("envoy-watchdog: ")) {
+			lines = append(lines, string(line))
+		}
+	}
+	return lines
+}
+
+type w4StoppedTransition struct {
+	session             string
+	pid                 int
+	generation          string
+	restarts, episodeMs int64
+}
+
+func w4ReadStoppedWatchdog(line string) (w4StoppedTransition, error) {
+	const format = "envoy-watchdog: stopped session=%s pid=%d generation=%s restarts=%d episode_ms=%d"
+	var stopped w4StoppedTransition
+	n, err := fmt.Sscanf(line, format, &stopped.session, &stopped.pid, &stopped.generation, &stopped.restarts, &stopped.episodeMs)
+	if err != nil || n != 5 || stopped.pid <= 0 || stopped.restarts < 0 || stopped.episodeMs < 0 || fmt.Sprintf(format, stopped.session, stopped.pid, stopped.generation, stopped.restarts, stopped.episodeMs) != line {
+		return w4StoppedTransition{}, fmt.Errorf("invalid stopped watchdog transition %q", line)
+	}
+	return stopped, nil
 }
 
 func w4ShimLines(raw []byte) []string {

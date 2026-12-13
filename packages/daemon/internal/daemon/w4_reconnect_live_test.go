@@ -64,6 +64,7 @@ type w4Run struct {
 	name                            w4RunName
 	tag                             string
 	claimToken                      claim.Token
+	launch                          *localPane
 	sessionID, transcriptPath       string
 	firstRegistration, instructedAt time.Time
 	stopBoundary                    time.Time
@@ -155,7 +156,8 @@ func newW4Run(t *testing.T, name w4RunName) *w4Run {
 	if pane == nil {
 		t.Fatal("the claim has no shim launch")
 	}
-	r.record("session", "claim", string(r.claimToken), "session", r.sessionID, "transcript", r.transcriptPath, "firstRegistration", r.firstRegistration, "shimPid", pane.pid, "shimBinary", pane.cmd.Path)
+	r.launch = pane
+	r.record("session", "claim", string(r.claimToken), "session", r.sessionID, "transcript", r.transcriptPath, "firstRegistration", r.firstRegistration, "shimPid", pane.pid, "shimBinary", pane.cmd.Path, "generation", pane.spec.Generation, "paneLog", pane.log)
 	r.probe()
 	r.connzRead()
 	if name.state == w4Wait {
@@ -237,6 +239,14 @@ func (r *w4Run) driveEnd() {
 		r.record("message", "n", p.n, "tag", p.tag, "published", p.at, "status", p.status, "event", p.eventID, "reached", reached, "times", len(reached))
 	}
 	r.addViolations(w4JudgeDelivery(window.boundary, pubs, cards, reads, string(r.claimToken)))
+	current := r.rt.current(r.claimToken)
+	if current != r.launch || !r.launch.running() {
+		currentPID := 0
+		if current != nil {
+			currentPID = current.pid
+		}
+		r.violate("original-launch", "the proof's process ended or was replaced; no same-process verdict: original shim pid %d, current shim pid %d", r.launch.pid, currentPID)
+	}
 	held := r.claim(r.claimToken)
 	if held.Session != r.sessionID || held.SessionFile != r.transcriptPath {
 		r.violate("same-session-and-role", "the claim changed session or transcript: %s (%s)", held.Session, held.SessionFile)
@@ -556,11 +566,10 @@ func (r *w4Run) judgeRenewal() {
 }
 
 func (r *w4Run) paneLog() []byte {
-	pane := r.rt.current(r.claimToken)
-	if pane == nil {
-		r.t.Fatal("the claim has no pane")
+	if r.launch == nil {
+		r.t.Fatal("the session has no original launch")
 	}
-	raw, err := os.ReadFile(pane.log)
+	raw, err := os.ReadFile(r.launch.log)
 	if err != nil {
 		r.t.Fatalf("read pane log: %v", err)
 	}
@@ -607,6 +616,7 @@ func (r *w4Run) judgeWatchdog() {
 func (r *w4Run) cleanStop() {
 	r.violations = nil
 	pane := r.rt.current(r.claimToken)
+	running := pane.running()
 	asked := time.Now()
 	r.note("%s", r.legionClaims("suspend", "--claim", string(r.claimToken)))
 	select {
@@ -615,7 +625,10 @@ func (r *w4Run) cleanStop() {
 		r.fails("stopped", "shim pid %d still runs", pane.pid)
 	}
 	stopped := time.Now()
-	r.record("stop", "asked", asked, "stopped", stopped)
+	r.record("stop", "asked", asked, "stopped", stopped, "shimPid", pane.pid, "runningWhenAsked", running)
+	if os.Getenv("LEGION_E2E_W4_BASE_COMMIT") == "" {
+		r.judgeStoppedWatchdog(pane, running)
+	}
 	for k := 1; k <= 6; k++ {
 		w4SleepUntil(stopped.Add(time.Duration(k) * time.Minute))
 		r.readSessions()
@@ -641,6 +654,50 @@ func (r *w4Run) cleanStop() {
 		r.violate("base-has-no-watchdog", "base plugin emitted watchdog stderr")
 	}
 	r.verdict()
+}
+
+// judgeStoppedWatchdog reads the log of the launch that served the session from the start, not the
+// claim's current one: a replacement launch's stop line is another process's transition.
+func (r *w4Run) judgeStoppedWatchdog(ended *localPane, runningWhenAsked bool) {
+	raw, err := os.ReadFile(r.launch.log)
+	if err != nil {
+		r.t.Fatalf("read the original launch's pane log: %v", err)
+	}
+	lines := w4WatchdogLines(raw)
+	pid, pidErr := w4SpawnedPid(raw)
+	generation := strconv.FormatUint(r.launch.spec.Generation, 10)
+	r.record("watchdog-stopped-log", "shimPid", r.launch.pid, "paneLog", r.launch.log, "spawnedPid", pid, "generation", generation, "lines", lines)
+	if ended != r.launch || !runningWhenAsked {
+		r.violate("watchdog-stopped", "the clean stop did not end the original launch (shim pid %d): it waited on shim pid %d, running when asked: %v", r.launch.pid, ended.pid, runningWhenAsked)
+		return
+	}
+	if pidErr != nil {
+		r.violate("watchdog-stopped", "the original launch's log: %v", pidErr)
+		return
+	}
+	at, count := -1, 0
+	for i, line := range lines {
+		if strings.HasPrefix(line, "envoy-watchdog: stopped session="+r.sessionID+" ") {
+			at, count = i, count+1
+		}
+	}
+	if count != 1 {
+		r.violate("watchdog-stopped", "%d stopped lines for session %s in the original launch's log, want one", count, r.sessionID)
+		return
+	}
+	line := lines[at]
+	stopped, err := w4ReadStoppedWatchdog(line)
+	if err != nil {
+		r.violate("watchdog-stopped", "%v", err)
+		return
+	}
+	r.record("watchdog-stopped", "session", stopped.session, "pid", stopped.pid, "generation", stopped.generation, "restarts", stopped.restarts, "episodeMs", stopped.episodeMs, "line", line)
+	if stopped.pid != pid || stopped.generation != generation {
+		r.violate("watchdog-stopped", "the stopped line names pid %d at generation %s; the original launch spawned pid %d at generation %s", stopped.pid, stopped.generation, pid, generation)
+	}
+	if at != len(lines)-1 {
+		r.violate("watchdog-stopped", "%d watchdog lines follow the stopped line", len(lines)-1-at)
+	}
 }
 
 func (r *w4Run) addViolations(rows []w4Violation) {
