@@ -317,12 +317,20 @@ The check comes before a create's near-copy gate and its other checks of the bod
 Issue creates and patches accept `needs` and `blocked_by` as names for the same dependency list.
 A non-null `needs` takes precedence over `blocked_by` unless both carry identical JSON bytes.
 A pair with identical JSON bytes is read and refused as `blocked_by`, with `400 BLOCKED_BY_INPUT`, or `400 INVALID_JSON` and the decoder's text for a value that is no array of keys.
-The `dispatch` command sends identical JSON bytes under both names, so its writes keep the `blocked_by` refusals.
+The `dispatch issue` command sends identical JSON bytes under both names, so its writes keep the `blocked_by` refusals.
 Equal decoded lists with different whitespace or escape bytes select `needs`.
 A null under either name is taken as absent: a null `needs` leaves `blocked_by` to decide, a patch with both null or absent leaves the dependencies as they are, and either null is allowed beside the status-change options of `PATCH /api/v2/issues/{key}`.
 `[]` under either name clears the list.
 Answers and state events carry both members with equal arrays over current `issue_links` storage, retaining `blocked_by` in the event index and as the graph edge kind.
 Both members are served from issue_links; this write path adds no graph_tuples rows or projection columns.
+`PATCH /api/v1/issues/{key}` and `PATCH /api/v2/issues/{key}` also take `needs_add` and `needs_remove`, each a list of at most 20 issue keys whose blocked-by links the write adds or removes, keeping every other link the issue holds.
+Neither goes beside a non-null `needs` or `blocked_by`, and a key in both, or a merge that would leave the issue more than 20 links, is `400 BLOCKED_BY_INPUT`.
+Only a key of `needs_add` is a target: the check before any lock and the check under the locks read those keys alone (`writeNeedsChange` under the locks), and an added key that would make the issue wait on itself is `409 DEPENDENCY_CYCLE` (`ISSUE_CYCLE` under `/api/v2`).
+A key of `needs_remove` gets no check, since removing a link closes no cycle.
+The write takes the dependency locks that a replacement write takes (`lockIssueDependencyWrite`), reads the issue's links under them and merges the change into that read (`mergeNeeds`), so two such writes of one issue run one after the other and each keeps the change of the other.
+A write of either member alone that changes no link appends no event.
+The answer to a write that carries either member holds `needs_change`, `{added, removed}`: the keys the write added and the keys it removed, each sorted, `[]` when none, also where the write changed nothing.
+The answer to any other write has no `needs_change`.
 A result and its retraction are appended to the check's issue, which a parent of another project can put in another project, and which the path does not name.
 The two results routes, `POST /api/v1/issues/{key}/results` and its dry run (`POST /api/v1/issues/{key}/results/dry-run`), leave out each check of a private project that the credential does not name when they resolve the body's `check`.
 So such a check alone is `400 UNKNOWN_CHECK`, the answer for a check that does not exist, and a `409 CHECK_AMBIGUOUS` names no issue of that project.
@@ -2600,8 +2608,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A new member is additive and ignorable.
   A route decodes a body into the members it declares and ignores every other one (`api/server.go`, `decodeJSON`;
   the JSON upload, `jsonArtifactUpload`), and logs the ignored top-level names at debug with the route.
-  So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route, never as a new member:
-  build N would ignore it and do the request without it.
+  So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route unless the exception below applies:
+  build N would otherwise ignore it and do the request without it.
+  An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
+  The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
+  The blocker commands use this exception: their issue PATCH sends `needs_add` or `needs_remove` without other issue changes, and they require `needs_change` in the answer.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
   A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
@@ -2820,8 +2831,12 @@ Beside the previous release it holds what each issue resolves by its chain (`Tes
 Beside the previous release it holds an issue's dependency list in both directions (`TestTwoBuildsKeepADependencyBothWays` in `twobuild_dependencies_test.go`), on issues of one project.
 In `current_server_to_previous_server`, this tree's server takes a PATCH that names one list under both `needs` and `blocked_by`, and the previous release answers the issue with that list in `blocked_by`.
 In `previous_server_to_current_cli`, the previous release takes a PATCH of `blocked_by`; this tree's `dispatch read` of the issue exits 0 on that release's answer, which a release before `needs` sends without `needs`, and the answer `dispatch api` prints holds the list in `blocked_by`.
-In `current_cli_to_previous_server`, this tree's `dispatch issue-update --blocked-by` writes through the previous release, which then answers the issue with the list in `blocked_by`, and the command prints `blocked by <key>` from that release's answer.
-A CLI that sends `needs` alone fails `current_cli_to_previous_server` beside a release before `needs`: that release ignores `needs`, so the issue it stores holds no dependency.
+In `current_cli_to_previous_server`, this tree's `dispatch issue-update` refuses both `--blocked-by` and `--clear-blocked-by` with exit 2 before any HTTP request, names `dispatch issue blocker add` and `dispatch issue blocker remove`, and keeps the issue's nonempty dependency list.
+Against an earlier build that ignores `needs_add` and `needs_remove` and answers without `needs_change`, each blocker command exits 1, says that the server is older than the command and that the links did not change, and keeps that list.
+Both commands cover a request that would change a link and one already satisfied, since an unchanged list alone cannot prove that the server understood the request.
+This row reads `needs` when present, else `blocked_by`, and requires both lists to agree when both are answered.
+The row probes each server directly for merge support, requiring it from the current server.
+Against a previous build that supports merges, including the same-tree pairing, the blocker commands instead exit 0 and print the resulting list and the added, removed or unchanged keys; every case keeps at least one dependency.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.
