@@ -22,7 +22,8 @@ import (
 
 func (r *lateCompletionLive) mergerCompletesLate() {
 	t := r.t
-	earlyRetro := r.holdOldRetro()
+	earlyRetro := r.armOldRetro()
+	retroMark := time.Now()
 	architect := r.token(claim.RoleArchitect)
 	r.await("the workflow-started architect to register", 2*time.Minute, func() bool {
 		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == architect && c.Session != "" })
@@ -36,9 +37,19 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 		t.Fatalf("ordinary-merge-transition: architect sign_off: %s", result.text)
 	}
 	merging := r.waitPhase(phase.Merging)
+	var oldPanes *twoTreeOldTurn
+	switch r.oldSubcase {
+	case oldEarlyRetro:
+		oldPanes = r.swapOverOldRetro(earlyRetro)
+	case oldHeldMerger:
+		r.oldRetroReported(earlyRetro, retroMark)
+	}
 	held := r.heldTurn(claim.RoleMerger, phase.Merging, r.mergerCall)
 	if held.Pending == nil || held.Pending.Phase != phase.Merging {
 		t.Fatalf("merger-run-entry: claim %+v holds no merging task", held)
+	}
+	if r.oldSubcase == oldEarlyRetro && held.PluginContract != r.twoTreeInputs.Client.Contract {
+		t.Fatalf("old-plugins-next-task: the relaunched merger took its merging task on plugin contract %d, want the current %d", held.PluginContract, r.twoTreeInputs.Client.Contract)
 	}
 	var generation uint64
 	var entry int64
@@ -49,7 +60,10 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 	if generation == 0 || entry == 0 || generation != merging.Generation || entry != merging.PhaseEntry {
 		t.Fatalf("merger-run-entry: claim %+v run %d entry %d", held, generation, entry)
 	}
-	oldPanes := r.upgradeHeldOldPanes(earlyRetro)
+	if r.oldSubcase == oldHeldMerger {
+		oldPanes = r.upgradeOldPanes(claim.RoleMerger)
+		r.note("the early retro's report OLD took, read in the new server's store: %+v", r.reportedRetro())
+	}
 	var child struct {
 		Key string `json:"key"`
 	}

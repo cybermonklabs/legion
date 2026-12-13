@@ -140,6 +140,10 @@ func lateRepeatTask(marker string) string {
 type lateCompletionLive struct {
 	twoTree       *twoTreeHarness
 	twoTreeInputs *twoTreeInputs
+	oldSubcase    oldSubcase
+	// retainedTurns is the plugin contract of each pane still in the turn it began under an earlier
+	// daemon, which heldTurn expects in place of the current launch helpers' contract.
+	retainedTurns map[claim.Token]int
 	mergerCall    *paneCall
 	unrelatedKey  string
 	liveAgentProof
@@ -187,13 +191,43 @@ type lateAnswer struct {
 func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
-	newLateCompletionLive(t, runtime.BackendOmp).proveLateCompletions()
+	proveLateCompletionPairing(t, runtime.BackendOmp)
 }
 
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
 	// Not parallel: fixtureenv.Live restores the process environment, including LEGION_OMP_PATH, with t.Setenv.
 	fixtureenv.Live(t)
-	newLateCompletionLive(t, runtime.BackendClaude).proveLateCompletions()
+	proveLateCompletionPairing(t, runtime.BackendClaude)
+}
+
+// proveLateCompletionPairing runs the proof once, or, with OLD plugins, once for each OLD turn the
+// swap to the selected server keeps (oldSubcase), each on a store, issue and evidence directory of
+// its own, and writes the row's one receipt once every run passed.
+func proveLateCompletionPairing(t *testing.T, backend runtime.Backend) {
+	inputs := loadTwoTreeInputs(t)
+	if inputs == nil || inputs.Old == nil {
+		r := newLateCompletionLive(t, backend, inputs, "")
+		r.proveLateCompletions()
+		r.recordTwoTreePairing()
+		return
+	}
+	var runs []twoTreeRun
+	for _, subcase := range []oldSubcase{oldEarlyRetro, oldHeldMerger} {
+		t.Run(string(subcase), func(t *testing.T) {
+			if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
+				evidence := filepath.Join(filepath.Dir(daemonLog), string(subcase))
+				if err := os.MkdirAll(evidence, 0o700); err != nil {
+					t.Fatalf("make the %s evidence directory: %v", subcase, err)
+				}
+				t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
+			}
+			fmt.Printf("== subcase %s\n", subcase)
+			r := newLateCompletionLive(t, backend, inputs, subcase)
+			r.proveLateCompletions()
+			runs = append(runs, r.twoTreeRun())
+		})
+	}
+	writeTwoTreePairing(t, inputs, runs...)
 }
 
 func (r *lateCompletionLive) proveLateCompletions() {
@@ -204,12 +238,10 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	r.step("step5-the-reviewer-pane-completes-after-its-own-approval-moved-the-issue-to-accepting", r.reviewerCompletesLate)
 	r.step("step6-each-repeat-is-refused-not-current-phase-in-one-request-and-the-late-completion-is-taken-naming-the-review-record", r.eachAnswerIsTheBranchs)
 	r.step("step7-the-merger-completes-after-the-merge-in-verifying", r.mergerCompletesLate)
-	r.recordTwoTreePairing()
 }
 
-func newLateCompletionLive(t *testing.T, backend runtime.Backend) *lateCompletionLive {
+func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase oldSubcase) *lateCompletionLive {
 	t.Helper()
-	inputs := loadTwoTreeInputs(t)
 	omp := os.Getenv(liveOmpPathEnv)
 	if omp == "" {
 		if backend != runtime.BackendClaude {
@@ -273,6 +305,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend) *lateCompletio
 		number:         int(number) + 1,
 		panes:          map[claim.Token]*completionStandin{},
 		twoTreeInputs:  inputs,
+		oldSubcase:     subcase,
 	}
 	version, err := exec.Command(omp, "--version").Output()
 	if err != nil {
@@ -797,6 +830,9 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 		expectedContract := api.DaemonAPIVersion()
 		if r.twoTree != nil {
 			expectedContract = r.twoTree.helper.Contract
+		}
+		if retained, ok := r.retainedTurns[token]; ok {
+			expectedContract = retained
 		}
 		if held.PluginContract != expectedContract {
 			r.t.Fatalf("%s registered plugin contract %d, want declared client %d", token, held.PluginContract, expectedContract)

@@ -76,12 +76,13 @@ This is runtime metadata evidence, not loaded-byte attestation.
 `observations.executables` contains the loader's actual version output, contract map, contract number and executable digest, beside explicitly labelled `sourceTree`, `sourceContract` and source-artifact identity.
 `observations.events` is ordered by capture.
 Every event has `kind`, `at`, `boot`, `serverCommit`, `serverPID` and `data`.
+An event of an OLD row also has `subcase`, the run that captured it.
 The event's `at` is capture time; a captured daemon log also retains its own `data.time`.
 
 | kind | observed data |
 | :--- | :--- |
 | `registration-prediction` | role/backend, actual build contract numbers, the tmux source predicates and the prediction for a fresh registration if attempted; no claim that a retained pane registered again |
-| `daemon-boot` | daemon PID and `/proc` executable digest, executable/source contract numbers, actual `/healthz` project/status and `Legion-Daemon-Contract` header; helper selection is labelled as selection |
+| `daemon-boot` | daemon PID and `/proc` executable digest, executable/source contract numbers, actual `/healthz` project/status and `Legion-Daemon-Contract` header, and the commit, contract and digest of the helpers this boot's launches load (`launchHelpers*`); a pane already running keeps its own build, which its `pane` events read |
 | `registration-accepted`, `registration-refused` | selected fields from the daemon's exact registration log messages, not credentials or a claimed capture of its full HTTP response |
 | `registration-outcome` | safe claim snapshot, fresh prediction, observed acceptance or retained/refused lifecycle, and separate `freshAcceptanceRequired`/`freshAcceptanceObserved` flags |
 | `pane` | safe claim snapshot, pane/shim/bridge/host PIDs, host process start time, helper executable digests, canonical package paths, actual manifest/package provenance and rehashed installed-file digests |

@@ -178,8 +178,11 @@ type twoTreePane struct {
 	Claim         api.OperatorClaim
 }
 
+// twoTreeObservation is one captured event. Subcase names the run of an OLD row that captured it
+// (oldSubcase), empty for a row that runs once.
 type twoTreeObservation struct {
 	Kind         string    `json:"kind"`
+	Subcase      string    `json:"subcase,omitempty"`
 	At           time.Time `json:"at"`
 	Boot         int       `json:"boot"`
 	ServerCommit string    `json:"serverCommit"`
@@ -209,6 +212,7 @@ type twoTreeHarness struct {
 	initialPause                   bool
 	claude                         tmux.ClaudeLaunch
 	bootCount, logCursor           int
+	subcase                        oldSubcase
 	observations                   []twoTreeObservation
 	seenPanes                      map[claim.Token]twoTreeSeenPane
 }
@@ -388,9 +392,12 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		if health.Project != project || health.Status != "ok" {
 			h.t.Fatalf("tree-identities: running daemon health %+v, want project %s", health, project)
 		}
+		// The launch helpers are the build each launch from this boot on loads. A pane already
+		// running keeps the build it launched with, which its own pane event reads.
 		h.observe("daemon-boot", map[string]any{"pid": cmd.Process.Pid, "executableSha256": actual,
 			"binaryContract": server.Contract, "sourceContract": server.SourceContract, "healthContract": contract,
-			"health": health, "helpersSelected": helpers.Commit, "helperSha256Selected": helpers.Digests["legion"]})
+			"health": health, "launchHelpersCommit": helpers.Commit, "launchHelpersContract": helpers.Contract,
+			"launchHelpersSha256": helpers.Digests["legion"]})
 		return true
 	})
 	h.activateProfile(client)
@@ -609,7 +616,7 @@ func twoTreeClaimEvidence(c api.OperatorClaim) map[string]any {
 }
 
 func (h *twoTreeHarness) observe(kind string, data any) {
-	observation := twoTreeObservation{Kind: kind, At: time.Now().UTC(), Boot: h.bootCount,
+	observation := twoTreeObservation{Kind: kind, Subcase: string(h.subcase), At: time.Now().UTC(), Boot: h.bootCount,
 		ServerCommit: h.currentServer.Commit, Data: data}
 	if h.process != nil {
 		observation.ServerPID = h.process.Process.Pid
@@ -660,26 +667,29 @@ func (h *twoTreeHarness) captureServerObservations() {
 	h.logCursor = len(lines)
 }
 
-// recordTwoTreePairing appends this row's receipt once its assertions passed. It judges no
-// coverage: one row cannot cover the rollback-promise inventory, so two-tree-required-pairings.py
-// reads every row's receipts together once the matrix has run.
+// twoTreeRun is what one run of a row observed. An OLD row runs once for each oldSubcase, each on
+// a store and issue of its own, and its receipt holds every run; any other row runs once.
+type twoTreeRun struct {
+	Subcase            string                    `json:"subcase,omitempty"`
+	DaemonLog          string                    `json:"daemonLog"`
+	ClientPackages     map[string]twoTreePackage `json:"clientPackages"`
+	NextClientPackages map[string]twoTreePackage `json:"nextClientPackages"`
+	events             []twoTreeObservation
+}
+
+// recordTwoTreePairing appends the receipt of a row this run alone proves.
 func (r *lateCompletionLive) recordTwoTreePairing() {
-	input := r.twoTreeInputs
-	if input == nil {
+	if r.twoTreeInputs == nil {
 		return
 	}
-	h := r.twoTree
-	controls := map[string]string{}
-	for name, value := range input.Controls {
-		if value != "" {
-			controls[name] = value
-		}
-	}
-	for _, name := range []string{"TWO_TREE_CONTROL", "COMPLETION_ROLLBACK_CONTROL"} {
-		if value := os.Getenv(name); value != "" {
-			controls[name] = value
-		}
-	}
+	writeTwoTreePairing(r.t, r.twoTreeInputs, r.twoTreeRun())
+}
+
+// twoTreeRun reads what this run observed once its assertions passed, while its daemon and panes
+// still run: the actual plugin runtime build and the final claims.
+func (r *lateCompletionLive) twoTreeRun() twoTreeRun {
+	input, h := r.twoTreeInputs, r.twoTree
+	controls := twoTreeControls(input)
 	h.captureServerObservations()
 	if len(controls) != 0 {
 		h.observe("control-unexpected-pass", controls)
@@ -695,6 +705,42 @@ func (r *lateCompletionLive) recordTwoTreePairing() {
 	}
 	h.observe("claims-snapshot", claims)
 	h.captureServerObservations()
+	client := input.Client
+	if input.Old != nil {
+		client = *input.Old
+	}
+	return twoTreeRun{Subcase: string(r.oldSubcase), DaemonLog: os.Getenv(liveDaemonLogEnv),
+		ClientPackages:     h.profiles[client.Digests["legion"]].packages,
+		NextClientPackages: h.profiles[input.Client.Digests["legion"]].packages, events: h.observations}
+}
+
+func twoTreeControls(input *twoTreeInputs) map[string]string {
+	controls := map[string]string{}
+	for name, value := range input.Controls {
+		if value != "" {
+			controls[name] = value
+		}
+	}
+	for _, name := range []string{"TWO_TREE_CONTROL", "COMPLETION_ROLLBACK_CONTROL"} {
+		if value := os.Getenv(name); value != "" {
+			controls[name] = value
+		}
+	}
+	return controls
+}
+
+// writeTwoTreePairing appends the row's one receipt once every run of it passed. It judges no
+// coverage: one row cannot cover the rollback-promise inventory, so two-tree-required-pairings.py
+// reads every row's receipts together once the matrix has run.
+func writeTwoTreePairing(t *testing.T, input *twoTreeInputs, runs ...twoTreeRun) {
+	t.Helper()
+	if t.Failed() {
+		t.Fatal("pairing-receipt: a failed proof cannot write a pass receipt")
+	}
+	var events []twoTreeObservation
+	for _, run := range runs {
+		events = append(events, run.events...)
+	}
 	resolutions := json.RawMessage("[]")
 	if supplied := os.Getenv("LATE_COMPLETION_PROMISE_RESOLUTIONS"); supplied != "" {
 		resolutions = json.RawMessage(supplied)
@@ -705,32 +751,30 @@ func (r *lateCompletionLive) recordTwoTreePairing() {
 	}
 	body, err := json.Marshal(map[string]any{"row": input.Row, "status": "pass", "backend": input.Backend,
 		"server": input.Server, "client": client, "nextClient": input.Client, "resolutions": resolutions,
-		"evidenceKind": "source-rebuild", "daemonLog": os.Getenv(liveDaemonLogEnv),
-		"clientPackages":       r.twoTree.profiles[client.Digests["legion"]].packages,
-		"nextClientPackages":   r.twoTree.profiles[input.Client.Digests["legion"]].packages,
-		"pluginDigestEvidence": "launch-selected package files; no runtime bundle digest surface", "controls": controls,
+		"evidenceKind": "source-rebuild", "runs": runs,
+		"pluginDigestEvidence": "launch-selected package files; no runtime bundle digest surface", "controls": twoTreeControls(input),
 		"expectedBuilds": map[string]any{
 			"server": map[string]string{"commit": input.ExpectedServerCommit, "tree": input.ExpectedServerTree},
 			"client": map[string]string{"commit": input.ExpectedClientCommit, "tree": input.ExpectedClientTree},
 			"old":    map[string]string{"commit": input.ExpectedOldCommit, "tree": input.ExpectedOldTree},
 		},
-		"observations": map[string]any{"schemaVersion": 1, "executables": input.ObservedBuilds, "events": h.observations}})
+		"observations": map[string]any{"schemaVersion": 1, "executables": input.ObservedBuilds, "events": events}})
 	if err != nil {
-		r.t.Fatal(err)
+		t.Fatal(err)
 	}
 	file, err := os.OpenFile(input.Receipts, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
-		r.t.Fatal(err)
+		t.Fatal(err)
 	}
 	_, err = file.Write(append(body, '\n'))
 	closeErr := file.Close()
 	if err != nil {
-		r.t.Fatal(err)
+		t.Fatal(err)
 	}
 	if closeErr != nil {
-		r.t.Fatal(closeErr)
+		t.Fatal(closeErr)
 	}
-	r.note("receipt %s appended to %s", input.Row, input.Receipts)
+	fmt.Printf("   receipt %s of %d run(s) appended to %s\n", input.Row, len(runs), input.Receipts)
 }
 
 func (r *lateCompletionLive) observeTwoTreeRuntimeBuild() {

@@ -176,15 +176,20 @@ An old pane already mid-turn at the daemon swap is a separate lifecycle observat
 Neither a synthetic contract nor a synthetic exemption is used.
 
 With `--plugins-ref OLD`, OLD supplies the first daemon, plugins and helpers.
-The proof retains the actual panes across the stop of OLD and boot of the selected server, H by default, on that store.
-It records session ids, pane/helper/host PIDs, host process start time, launch-selected plugin file digests, registered contracts, requests, answers and state before and after the swap.
+The proof runs twice, each run on a store, issue and evidence directory of its own, and swaps OLD for the selected server, H by default, in each.
+OLD holds one claim's phase task while another claim of the issue is in a turn in the working copy they share, so the early retro and the merger are never mid-turn together.
+In `old-early-retro`, the implementer's early retro is held across the swap, and OLD's own log shows the merger's merging task held behind that turn.
+The retained OLD retro reports under the server's mid-turn exemption; the server relaunches the idle OLD merger, and the relaunched merger takes its merging task on the current plugin.
+In `old-held-merger`, OLD takes the early retro's report first; the merger's merging turn is held across the swap, and that OLD merger makes its first owed completion in verifying.
+Each run records the held pane's session id, pane/helper/host PIDs, host process start time, launch-selected plugin file digests, registered contract, requests, answers and state before and after the swap.
 Matching contracts require the observed no-relaunch path; mismatching contracts require the observed stale refusal and relaunch before the current plugin takes its next task.
 
 ## Receipts
 
 An explicit-tree run appends one receipt to `LATE_COMPLETION_RECEIPTS`, or to `receipts.jsonl` in the evidence directory, only after its behavior assertions pass.
+An OLD row's receipt is written once both of its runs have passed, and holds both.
 Its row is `server-ref:<ref>:omp|claude` or `plugins-ref:<ref>:omp|claude`; the rollback driver writes `rollback:<ref>:omp|claude`.
-The receipt holds the row's server, client and next-client builds, installed package records, independent `expectedBuilds`, and `observations` with schema version `1`.
+The receipt holds the row's server, client and next-client builds, independent `expectedBuilds`, each run's daemon log and installed package records under `runs`, and `observations` with schema version `1`, where each event of an OLD row names its run in `subcase`.
 The observations contain actual executable identities, daemon health contracts, exact registration/stale-lifecycle/completion log fields, claim snapshots, session/PID/helper/package observations and the checked real `read_build` result.
 It retains the loaded-byte evidence limit and any caller-supplied promise resolutions separately; those resolutions are not observations.
 See [the observation schema](lib/two-tree-completion.md#receipt-observations).

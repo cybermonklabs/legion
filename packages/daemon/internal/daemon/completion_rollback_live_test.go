@@ -52,7 +52,7 @@ func proveCompletionRollback(t *testing.T, backend runtime.Backend) {
 	if control != "" && control != "omit-step-runs" && control != "restart-pane-at-support" {
 		t.Fatal("unknown COMPLETION_ROLLBACK_CONTROL")
 	}
-	r := newLateCompletionLive(t, backend)
+	r := newLateCompletionLive(t, backend, loadTwoTreeInputs(t), "")
 	if r.twoTree == nil || r.twoTreeInputs == nil {
 		t.Fatal("rollback requires the separate-process two-tree harness")
 	}
@@ -142,8 +142,10 @@ func proveCompletionRollback(t *testing.T, backend runtime.Backend) {
 			t.Fatalf("rollback-schema-support-operation: support's per-place start conflict target exists=%t, error=%v", shape, err)
 		}
 	})
-	r.step("boot-published-support-with-new-helpers", func() {
-		r.d = r.twoTree.boot(input.Server, input.Client, nil)
+	// R's launches load R's own helpers, as a rollback that also moves the hosts' launch bundle
+	// gives them; the held H pane keeps the H plugin files it loaded.
+	r.step("boot-published-support-with-its-own-launch-helpers", func() {
+		r.d = r.twoTree.boot(input.Server, input.Server, nil)
 		r.rollbackSchema("support-schema")
 	})
 	r.step("retained-session-pids-at-support", func() {
@@ -158,8 +160,9 @@ func proveCompletionRollback(t *testing.T, backend runtime.Backend) {
 			})
 		}
 		time.Sleep(liveSettle)
-		r.rollbackRetained(original)
+		r.rollbackRetained("retained-session-pids-at-support", original)
 	})
+	var supportTester twoTreePane
 	r.step("support-record-completion-and-next-start", func() {
 		r.rollbackRecord(claim.RoleImplementer, phase.Implementing, "support-record")
 		r.testerCall = r.panes[r.token(claim.RoleTester)].arm("Phase: testing.",
@@ -167,6 +170,7 @@ func proveCompletionRollback(t *testing.T, backend runtime.Backend) {
 		r.rollbackReleaseCompletion(r.implementerCall, claim.RoleImplementer, r.implementRecord, phase.Testing, claim.RoleTester)
 		r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
 		r.rollbackDelivered(claim.RoleTester, phase.Testing)
+		supportTester = r.twoTree.pane(r.token(claim.RoleTester))
 	})
 	var supportStarts []string
 	r.step("reapply-head-through-normal-boot", func() {
@@ -192,6 +196,8 @@ func proveCompletionRollback(t *testing.T, backend runtime.Backend) {
 		r.rollbackReappliedStarts(supportStarts)
 	})
 	r.step("reapplied-record-completion-and-next-start", func() {
+		r.rollbackRetained("retained-support-turn-at-reapply", supportTester)
+		r.retainedTurns = map[claim.Token]int{supportTester.Claim.Token: supportTester.Claim.PluginContract}
 		held := r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
 		r.testRecord = r.writeRecord(held.Session, "test")
 		r.rollbackRecord(claim.RoleTester, phase.Testing, "reapplied-record")
@@ -212,12 +218,14 @@ func proveCompletionRollback(t *testing.T, backend runtime.Backend) {
 	r.recordTwoTreePairing()
 }
 
-func (r *lateCompletionLive) rollbackRetained(before twoTreePane) {
+// rollbackRetained fails checkpoint unless before's pane, held in its turn across a daemon swap,
+// is the same process, session, generation, contract and plugin files after it.
+func (r *lateCompletionLive) rollbackRetained(checkpoint string, before twoTreePane) {
 	r.t.Helper()
 	if _, err := os.Stat(fmt.Sprintf("/proc/%d", before.PanePID)); errors.Is(err, os.ErrNotExist) {
-		r.t.Fatalf("retained-session-pids-at-support: original pane PID %d no longer exists at support; session was %s", before.PanePID, before.Session)
+		r.t.Fatalf("%s: original pane PID %d no longer exists after the swap; session was %s", checkpoint, before.PanePID, before.Session)
 	} else if err != nil {
-		r.t.Fatalf("retained-session-pids-at-support: cannot observe original pane PID %d: %v", before.PanePID, err)
+		r.t.Fatalf("%s: cannot observe original pane PID %d: %v", checkpoint, before.PanePID, err)
 	}
 	after := r.twoTree.pane(before.Claim.Token)
 	if before.Session != after.Session || before.PanePID != after.PanePID || before.ShimPID != after.ShimPID ||
@@ -225,8 +233,8 @@ func (r *lateCompletionLive) rollbackRetained(before twoTreePane) {
 		before.ShimDigest != after.ShimDigest || before.BridgeDigest != after.BridgeDigest ||
 		before.Claim.Generation != after.Claim.Generation || before.Claim.PluginContract != after.Claim.PluginContract ||
 		!reflect.DeepEqual(before.PluginDigests, after.PluginDigests) {
-		r.t.Fatalf("retained-session-pids-at-support: original session=%s pane=%d shim=%d bridge=%d host=%d@%s generation=%d contract=%d digests=%s/%s plugins=%v; support session=%s pane=%d shim=%d bridge=%d host=%d@%s generation=%d contract=%d digests=%s/%s plugins=%v",
-			before.Session, before.PanePID, before.ShimPID, before.BridgePID, before.HostPID, before.HostStart, before.Claim.Generation, before.Claim.PluginContract, before.ShimDigest, before.BridgeDigest, before.PluginDigests,
+		r.t.Fatalf("%s: before session=%s pane=%d shim=%d bridge=%d host=%d@%s generation=%d contract=%d digests=%s/%s plugins=%v; after session=%s pane=%d shim=%d bridge=%d host=%d@%s generation=%d contract=%d digests=%s/%s plugins=%v",
+			checkpoint, before.Session, before.PanePID, before.ShimPID, before.BridgePID, before.HostPID, before.HostStart, before.Claim.Generation, before.Claim.PluginContract, before.ShimDigest, before.BridgeDigest, before.PluginDigests,
 			after.Session, after.PanePID, after.ShimPID, after.BridgePID, after.HostPID, after.HostStart, after.Claim.Generation, after.Claim.PluginContract, after.ShimDigest, after.BridgeDigest, after.PluginDigests)
 	}
 }

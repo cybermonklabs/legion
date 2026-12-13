@@ -14,6 +14,7 @@ The wrapper takes `--support-ref R`, optional `--claude`, and optional `--pairin
 Supply the recorded inventory through `--pairings` or `LATE_COMPLETION_PAIRINGS`; the wrapper refuses a run with neither.
 Its support tag, commit, entry stamp and published image/archive digests must bind the selected R.
 The shared two-tree preparation resolves and fetches the named tag, obtains main's history, computes each build's release-order stamp, and builds the selected daemon and H helpers.
+The live constructor installs each build's plugins from that build's own source, so R's launches run R's executable and plugins.
 A source rebuild is identified by its own executable digest, not claimed to be the published archive's binary.
 `LEGION_E2E_TWO_TREE_INPUT` points to the prepared build identities, expected server/client trees, backend, pairing row and receipt paths.
 `LEGION_E2E_TWO_TREE_MODE=rollback` makes the live constructor boot H first while retaining R as the downgrade target.
@@ -69,7 +70,12 @@ They retain both version and application time rather than only a maximum version
 The private pgpass file is mode 0600 under scratch and is removed with the test's scratch directory.
 Neither that file, a password-bearing URL, a boot token, a session secret nor a grant is printed or copied into evidence.
 
-R then boots as its actual executable, with H helpers available to retained panes.
+R then boots as its actual executable, and its launches load R's own helpers and plugins.
+The held H pane keeps the H plugin files it loaded.
+This is a coordinated tmux rollback: the hosts' launch bundle moves back to R with the daemon.
+A tmux launch installs no plugin and runs the bundle its host selects, while a Kubernetes launch installs the daemon's own plugin pair (`runtime.PluginInstall`), so on Kubernetes the daemon's rollback alone moves its launches.
+A pass of this row is no evidence that a rollback of the daemon executable alone works on a tmux host whose launch plugins stay H.
+There R relaunches each idle H pane onto the same H plugins, and the claim fails with cause `stale_plugin`.
 Before any record or completion operation, `retained-session-pids-at-support` requires the original session, launch generation, pane/shim/bridge PIDs, registered H contract and H executable/plugin identities.
 R's own supervision decides whether the pane resumes, suspends or relaunches.
 Both real hosts use normal tmux supervision: the runtime is relaunchable, and neither host has the Kubernetes Claude no-plugin-install exception.
@@ -79,14 +85,20 @@ A replacement or updated pane fails this checkpoint even if it can complete work
 The original held turn then calls the shipped H completion tool, which reads the real claimed record and obtains its grant before posting its completion.
 The proof captures the real record's `completionPhase`, the tool result and the server's own completion response, including the handoff identity, version and commit.
 It requires the resulting tester start to be queued, delivered and confirmed, and its actual turn to reach the model endpoint.
+That tester is a launch of R's, so it carries R's helpers and contract.
 
 The proof stops R, boots H normally on that same store, and requires H to reapply the removed migrations.
 It checks that discarded saved selections remain unknown and the discarded first-start marker remains false, rather than reconstructing them from text.
 It checks the retained runs' identities, record, timestamps and commit columns across reapplication.
-The tester then performs its own real record/completion operation at H, and the next reviewer start must be queued, delivered and confirmed.
+The tester R launched is still in its held turn at the H boot.
+`retained-support-turn-at-reapply` requires its R session, processes, generation, contract and plugin files to be unchanged, and H keeps it under its mid-turn exemption.
+H's launches load H's helpers again.
+The tester then performs its own real record/completion operation at H, and the next reviewer start, H's next launch, must be queued, delivered and confirmed.
 Dispatch must still hold the implementation handoff at its original id, version and head.
 A successful pairing is recorded only after these observations.
-A refusal or relaunch remains a failed pairing with its actual identities and lifecycle in the evidence.
+A refusal or relaunch of a held pane remains a failed pairing with its actual identities and lifecycle in the evidence.
+Each boot's `daemon-boot` event names the helpers its launches load; each retained pane's own build is in its `pane` events.
+The receipt's `client` is the H build of the pane held across the downgrade, not the helpers R launched.
 The completed H implementation and failed tester records are read from Dispatch before the downgrade and compared by id and complete native record value after reapplication.
 This checks that folding the local run table does not erase those earlier records from Dispatch.
 
