@@ -1,0 +1,143 @@
+package record
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
+)
+
+// TestHeldTodoWakeReadsOnlyItsProjectsHeldRows holds HeldTodoWake's read to its own project's held
+// rows whatever the planner's statistics. Every project's held wakes share one next_at
+// (TodoHeldAt), so a plan that starts from outbox_due's next_at equality walks every project's held
+// rows, and one that starts from outbox_project_kind walks every controller notice of the project.
+// The fixture makes both walks long and grows both tenfold: the other projects' held rows all sit
+// before this project's in id order, and this project has as many publishable todo notices. Only
+// an index that leads with project and holds the todo notices alone answers in a constant number
+// of rows.
+func TestHeldTodoWakeReadsOnlyItsProjectsHeldRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	todo, err := NewOutboxRow("LEGION-1", ControllerNotice{Kind: TodoNotice}, TodoHeldAt)
+	must(t, err)
+	growth := map[pgplan.Form][]pgplan.OutboxGrowth{}
+	inserted := 0
+	for _, n := range []int{5000, 50000} {
+		seedHeldFixture(ctx, t, st,
+			heldFixtureStatement{`delete from outbox where issue = 'LEGION-1'`, nil},
+			heldFixtureStatement{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				select 'controller_notice', 'OTHR' || i || '-1', $1, 0, $2, '' from generate_series($3::int + 1, $4::int) i`,
+				[]any{todo.Payload, TodoHeldAt, inserted, n}},
+			heldFixtureStatement{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				select 'controller_notice', 'LEGION-' || (100000 + i), $1, 0, now() - interval '1 hour', '' from generate_series($2::int + 1, $3::int) i`,
+				[]any{todo.Payload, inserted, n}},
+			heldFixtureStatement{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				values ('controller_notice', 'LEGION-1', $1, 0, $2, '')`, []any{todo.Payload, TodoHeldAt}},
+			heldFixtureStatement{`analyze outbox`, nil})
+		inserted = n
+		meter := pgplan.New(t, "outbox")
+		inTx(t, st, func(tx pgx.Tx) {
+			row, covered, err := HeldTodoWake(ctx, meter.Tx(tx), "LEGION")
+			must(t, err)
+			if row.Issue != "LEGION-1" || !covered {
+				t.Fatalf("held wake = %+v, covered=%t; want LEGION-1, covered", row, covered)
+			}
+		})
+		statements := meter.Statements()
+		if len(statements) != 1 {
+			t.Fatalf("captured %d statements, want one", len(statements))
+		}
+		for _, measured := range statements[0].Measured {
+			for _, node := range pgplan.Nodes(t, measured.Plan) {
+				if node.Relation == "outbox" && (node.Type == "Seq Scan" || node.Type == "Parallel Seq Scan") {
+					t.Errorf("%s plan scans outbox whole", measured.Form)
+				}
+			}
+			nodes := pgplan.Nodes(t, measured.Plan)
+			blocks := pgplan.SharedBlocks(t, measured.Plan)
+			growth[measured.Form] = append(growth[measured.Form], pgplan.OutboxGrowth{
+				Read: measured.RowsRead, Returned: int64(nodes[0].Rows * nodes[0].Loops), Blocks: blocks.Hit + blocks.Read})
+			t.Logf("held=%d notices=%d form=%s rows_read=%d blocks=%d\n%s", n, n, measured.Form, measured.RowsRead,
+				blocks.Hit+blocks.Read, pgplan.Outline(t, measured.Plan))
+		}
+	}
+	for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
+		g := growth[form]
+		if len(g) != 2 {
+			t.Errorf("%s: measured %d sizes, want two", form, len(g))
+			continue
+		}
+		pgplan.RequireOutboxGrowth(t, "HeldTodoWake "+form.String(), g[0], g[1])
+	}
+}
+
+// TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment reproduces the statistics CI's daemon-go
+// share 2 met at e006b340 (run 49005282886): held rows are few in all, and the project holds
+// 50,000 publishable controller notices, so outbox_project_kind would read them all and sort them
+// while outbox_due (next_at, id) answers next_at = TodoHeldAt in id order. On those statistics the
+// planner started the held read from outbox_due's next_at equality, which reads every project's
+// held rows once held rows are many. The test refuses that shape, as the outbox plan captures do.
+// It refuses nothing else: here the project is nearly the whole table, so whether the exists
+// subquery reads it by index or by a Seq Scan that stops at the first publishable row is a tie on
+// cost, and the no-Seq-Scan rule is held by the outbox plan captures and the growth test above.
+func TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	todo, err := NewOutboxRow("LEGION-1", ControllerNotice{Kind: TodoNotice}, TodoHeldAt)
+	must(t, err)
+	seedHeldFixture(ctx, t, st,
+		heldFixtureStatement{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			select 'controller_notice', 'OTHR' || i || '-1', $1, 0, $2, '' from generate_series(1, 10) i`,
+			[]any{todo.Payload, TodoHeldAt}},
+		heldFixtureStatement{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			select 'controller_notice', 'LEGION-' || (100000 + i), $1, 0, now() - interval '1 hour', '' from generate_series(1, 50000) i`,
+			[]any{todo.Payload}},
+		heldFixtureStatement{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('controller_notice', 'LEGION-1', $1, 0, $2, '')`, []any{todo.Payload, TodoHeldAt}},
+		heldFixtureStatement{`analyze outbox`, nil})
+	meter := pgplan.New(t, "outbox")
+	inTx(t, st, func(tx pgx.Tx) {
+		row, covered, err := HeldTodoWake(ctx, meter.Tx(tx), "LEGION")
+		must(t, err)
+		if row.Issue != "LEGION-1" || !covered {
+			t.Fatalf("held wake = %+v, covered=%t; want LEGION-1, covered", row, covered)
+		}
+	})
+	statements := meter.Statements()
+	if len(statements) != 1 {
+		t.Fatalf("captured %d statements, want one", len(statements))
+	}
+	for _, measured := range statements[0].Measured {
+		for _, node := range pgplan.Nodes(t, measured.Plan) {
+			if node.Relation != "outbox" {
+				continue
+			}
+			if node.Index == "outbox_due" && strings.Contains(node.IndexCond, "next_at =") {
+				t.Errorf("%s plan starts from outbox_due's next_at equality (%s), which every project's held rows share",
+					measured.Form, node.IndexCond)
+			}
+		}
+		t.Logf("form=%s rows_read=%d\n%s", measured.Form, measured.RowsRead, pgplan.Outline(t, measured.Plan))
+	}
+}
+
+// heldFixtureStatement is one statement of a held-wake fixture: pgx sends a parameterized
+// statement alone, so each runs in its own Exec.
+type heldFixtureStatement struct {
+	sql  string
+	args []any
+}
+
+func seedHeldFixture(ctx context.Context, t *testing.T, st *store.Store, statements ...heldFixtureStatement) {
+	t.Helper()
+	for _, s := range statements {
+		if _, err := st.Pool().Exec(ctx, s.sql, s.args...); err != nil {
+			t.Fatalf("seed %q: %v", s.sql, err)
+		}
+	}
+}

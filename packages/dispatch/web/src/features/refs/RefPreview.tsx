@@ -48,6 +48,7 @@ import {
   shortForm,
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
+import { targetTextIsWhole } from "./target-text-extent";
 import { type TextSource, textSourceOf } from "./text-references";
 import { WorkspaceLink } from "./WorkspaceLink";
 
@@ -379,17 +380,22 @@ function HeadingEdited({
 
 /** The card's body: three rendered lines of what the target says, formatted, then cut, or the
  *  deleted line where the target is a post its author withdrew. A `#id` in it names a question
- *  block of `source`, the document the target's own text belongs to. */
+ *  block of `source`, the document the target's own text belongs to. `wholeText` says the text is
+ *  a whole stored text - a document's, a comment's or a message's own, or a part of an ask -
+ *  where a block of a document, a comment or a message is a piece cut from the text it stands in
+ *  (`MarkdownPreview`'s `wholeText`, `targetTextIsWhole`). */
 function Body({
   deleted = null,
   markdown,
   source,
   tree,
+  wholeText = false,
 }: {
   deleted?: PostDeletion | null;
   markdown: string;
   source?: TextSource;
   tree: DisplayTree | undefined;
+  wholeText?: boolean;
 }): ReactNode {
   return (
     <PostPreview
@@ -400,6 +406,7 @@ function Body({
       source={source}
       surface="reference-hover-card"
       tree={tree}
+      wholeText={wholeText}
     />
   );
 }
@@ -451,6 +458,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           markdown={specMarkdown}
           source={textSourceOf("artifact", spec?.id, issue.key)}
           tree={specTree}
+          wholeText
         />
       )}
     </>
@@ -497,6 +505,7 @@ function DocumentPreview({ route }: { route: DispatchReferenceRoute }): ReactNod
           markdown={markdown}
           source={textSourceOf("artifact", artifact.id, "key" in route ? route.key : undefined)}
           tree={markdownTree}
+          wholeText
         />
       )}
     </>
@@ -586,6 +595,7 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           markdown={text}
           source={textSourceOf("artifact", artifact?.id, "key" in route ? route.key : undefined)}
           tree={textTree}
+          wholeText={targetTextIsWhole(route)}
         />
       )}
     </>
@@ -607,6 +617,7 @@ function AskPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           source={textSourceOf("ask", ask.ask.id, ask.ask.issue_key)}
           surface="reference-hover-card-ask"
           tree={ask.ask.question_tree}
+          wholeText
         />
       </Heading>
       <span className={`mt-1 block text-xs ${textMutedOnSurface}`}>
@@ -633,6 +644,7 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         markdown={comment.comment.body}
         source={textSourceOf("comment", comment.comment.id, comment.comment.issue_key)}
         tree={comment.comment.body_tree}
+        wholeText
       />
     </>
   );
@@ -654,6 +666,7 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         markdown={message.message.body}
         source={textSourceOf("message", message.message.id, message.message.issue_key)}
         tree={message.message.body_tree}
+        wholeText
       />
     </>
   );

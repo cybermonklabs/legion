@@ -653,6 +653,7 @@ function Turn({
             source={textSourceOf(turn.kind, turn.id, issueKey)}
             surface="issue-page-history-turn"
             tree={turn.bodyTree}
+            wholeText
           />
         ) : (
           <DeletedLine deleted={turn.deleted} />
