@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -20,13 +21,10 @@ import (
 // readinessWire is the projection as its route answers it, so these rows hold the service to the
 // wire the early decision form reads.
 type readinessWire struct {
-	Node      map[string]any `json:"node"`
-	Ask       *model.TextAsk `json:"ask"`
-	Document  string         `json:"document"`
-	Admission struct {
-		State string  `json:"state"`
-		Code  *string `json:"code"`
-	} `json:"admission"`
+	Node      map[string]any     `json:"node"`
+	Ask       *model.TextAsk     `json:"ask"`
+	Document  string            `json:"document"`
+	Admission map[string]string `json:"admission"`
 }
 
 var readinessDocumentVersion = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -66,14 +64,17 @@ func currentReadiness(t *testing.T, service *Service, artifactID, blockID string
 	return readBlockReadiness(t, service, artifactID, blockID, page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()))
 }
 
-func requireAdmission(t *testing.T, wire readinessWire, state, code string) {
+func requireAdmission(t *testing.T, wire readinessWire, state, code, otherwise string) {
 	t.Helper()
-	got := ""
-	if wire.Admission.Code != nil {
-		got = *wire.Admission.Code
+	want := map[string]string{"state": state}
+	if code != "" {
+		want["code"] = code
 	}
-	if wire.Admission.State != state || got != code || (code == "") != (wire.Admission.Code == nil) {
-		t.Fatalf("admission = %q code %q (present %t), want %q code %q", wire.Admission.State, got, wire.Admission.Code != nil, state, code)
+	if otherwise != "" {
+		want["otherwise"] = otherwise
+	}
+	if !maps.Equal(wire.Admission, want) {
+		t.Fatalf("admission = %v, want exactly %v", wire.Admission, want)
 	}
 }
 
@@ -96,7 +97,7 @@ func TestBlockReadinessKeepsTheLiveNodeAndServedAskTogether(t *testing.T) {
 	if answer.Ask == nil || answer.Ask.BlockID != "ship" || answer.Ask.State != "open" {
 		t.Fatalf("readiness ask = %+v, want the selected block's open ask", answer.Ask)
 	}
-	requireAdmission(t, answer, "writable", "")
+	requireAdmission(t, answer, "writable", "", "")
 	if repeated := currentReadiness(t, service, artifactID, "ship"); repeated.Document != answer.Document {
 		t.Fatalf("unchanged document answered %q then %q", answer.Document, repeated.Document)
 	}
@@ -116,7 +117,7 @@ func TestBlockReadinessPreservesSettlementInvalidAndItsReason(t *testing.T) {
 	if answer.Document == before.Document {
 		t.Fatalf("document stayed %q across the settlement's change", answer.Document)
 	}
-	requireAdmission(t, answer, "writable", "")
+	requireAdmission(t, answer, "writable", "", "")
 	text, err := service.TextWithAsks(context.Background(), artifactID, false)
 	if err != nil || strings.Contains(text.Markdown, "invalid=") {
 		t.Fatalf("text=%q err=%v, want text to keep its stripped contract", text.Markdown, err)
@@ -193,8 +194,8 @@ func TestBlockReadinessRefusesAnUnknownBlock(t *testing.T) {
 	}
 }
 
-// The projection and the socket decide one page of one document alike, case for case, against
-// the fleet's numbers, the document's own since and the issue's state.
+// Comparing before retirement keeps the socket itself as the oracle for otherwise, without
+// changing its refusal of a retired document.
 func TestBlockReadinessAgreesWithSocketAdmission(t *testing.T) {
 	// Not parallel: newAdmissionServer stages a block in pmdoc's schema manifest for the process.
 	v, r := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
@@ -235,13 +236,14 @@ func TestBlockReadinessAgreesWithSocketAdmission(t *testing.T) {
 			if test.writable {
 				want = "writable"
 			}
-			requireAdmission(t, answer, want, "")
+			requireAdmission(t, answer, want, "", "")
+			retireCommitted(t, service.store, artifactID)
+			retired := readBlockReadiness(t, service, artifactID, blocks[0].ID, test.query)
+			requireAdmission(t, retired, "refused", "DOCUMENT_RETIRED", want)
 		})
 	}
 }
 
-// A retired document's socket is refused 409 DOCUMENT_RETIRED before any admission, so the
-// projection answers that refusal and still serves the node.
 func TestBlockReadinessAnswersARetiredDocumentAsTheSocketsRefusal(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ship")
@@ -250,7 +252,7 @@ func TestBlockReadinessAnswersARetiredDocumentAsTheSocketsRefusal(t *testing.T) 
 	if answer.Node["type"] != "ask" {
 		t.Fatalf("retired node = %#v, want the ask still served", answer.Node)
 	}
-	requireAdmission(t, answer, "refused", "DOCUMENT_RETIRED")
+	requireAdmission(t, answer, "refused", "DOCUMENT_RETIRED", "writable")
 	server := newTestServer(t, service)
 	connection, response, err := dialPage(t, server.URL, artifactID, page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()))
 	if connection != nil {
@@ -273,7 +275,7 @@ func TestBlockReadinessCreatesNoRoomPreloadOrGrant(t *testing.T) {
 	t.Parallel()
 	writer, artifactID := seedIndexedShipAsk(t, "ship")
 	service := newTestServiceOn(t, writer.store)
-	requireAdmission(t, currentReadiness(t, service, artifactID, "ship"), "writable", "")
+	requireAdmission(t, currentReadiness(t, service, artifactID, "ship"), "writable", "", "")
 	if rooms := service.srv.Rooms(); len(rooms) != 0 {
 		t.Fatalf("readiness opened rooms %v", rooms)
 	}
