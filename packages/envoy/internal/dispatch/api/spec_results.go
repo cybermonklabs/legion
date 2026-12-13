@@ -211,7 +211,7 @@ func (s *server) writeSpecCheckResult(
 	// its numbers and its workflow's path are read off it, never parsed again here.
 	project := r.PathValue("key")
 	ctx := r.Context()
-	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, s.deps.Renames, project, run.Repository)
+	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, project, run.Repository)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return specresults.StoredResult{}, false

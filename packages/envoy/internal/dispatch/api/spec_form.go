@@ -35,10 +35,11 @@ import (
 // changes the list too, and takes the same lock before it appends its event
 // (lockSpecTermsOfMove), and the list reads that event. Two calls read findings and refuse
 // nothing: the read (readSpecForm, the work both versions' route hands it: getArtifactSpecForm at
-// /api/v1, getArtifactSpecFormV2 at /api/v2) and the restore of a reopen and of the repair pass
-// (prepareRestoration), which judges a request at the versions it names once the reopen ends and
-// leaves a broken approval request resolved rather than open it again (docs.WriteRestoredAsks,
-// which only it calls, writes the others open). Every route that opens an approval request or
+// /api/v1, getArtifactSpecFormV2 at /api/v2) and the restore of a reopen, of the repair pass
+// (prepareRestoration) and of a deleted document (restoreDocumentAsks), whose approval requests
+// openRestoredRequests judges, at the versions each names once a reopen ends, leaving a broken one
+// resolved rather than open it again (docs.WriteRestoredAsks, which only the restores call, writes
+// the others open). Every route that opens an approval request or
 // answers one reaches one of these calls; TestOnlyTheFormGateOpensOrAnswersAPersonsApproval holds
 // the code to that census, and to NewSpecForm as the one setter of the gate.
 //

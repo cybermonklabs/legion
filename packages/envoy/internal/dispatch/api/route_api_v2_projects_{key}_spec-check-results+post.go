@@ -14,7 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Actions run, writes it, and every other credential is 403 RESULTS_SCOPE_REQUIRED before the body is read. " +
 			"Dispatch reads the rest from the token, from GitHub and from .dispatch/spec at the run's commit, never " +
 			"from the body: commit must be the run's (403 COMMIT_NOT_THE_RUNS), the run's repository must be the " +
-			"project's default repository, in any case and under the name the repository has now (403 " +
+			"project's default repository, the two names compared without case (403 " +
 			"REPOSITORY_NOT_THE_PROJECTS), GitHub must name the run's check run at that commit (403 " +
 			"CHECK_RUN_NOT_THE_RUNS; 403 CHECK_RUN_NOT_SHOWN where GitHub refuses Dispatch the read for good), the " +
 			"spec files at that commit must hold no problem (409 SPEC_FILES_REFUSED) and must hold the check (409 " +

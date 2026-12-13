@@ -122,7 +122,7 @@ import {
   soon,
   widenToReadingPane,
 } from "./inbox-page-fixture";
-import type { InboxRoute } from "./inbox-route";
+import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
 import { SnoozeControl } from "./SnoozeControl";
 
@@ -3404,6 +3404,102 @@ test("a priority pick that takes the row under the reader's hand out of the prio
   }
 });
 
+// The case above with the row alone in its band. Under `?priority=P1,P2` each row
+// is alone in a band of its own, and a pick of P3 takes the P1 row out of the filter while the
+// reader's hand is on it: the row is kept where the reader saw it, as when a second row shares
+// its band, and its picker draws the pick from the press through the landing.
+test("a priority pick that takes the row under the reader's hand out of the priority filter keeps the row where the reader saw it, alone in its band", async () => {
+  const user = userEvent.setup();
+  const ask = inboxIssue("ask-p1", "CORE-1", "Ship it at P1?", { priority: 1 });
+  const other = inboxIssue("ask-p2", "CORE-2", "Which format?", { priority: 2 });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask, other]);
+  const getAsk = mockAskReads([ask, other]);
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+  const commits = recordCommits<null>(() => drawnPriority('[data-inbox-row="ask-p1"]', "CORE-1"));
+  const { queryClient, unmount } = renderInbox("/?priority=P1,P2", { commits, pane: false });
+  let notifications: HeldNotifications | undefined;
+  try {
+    await screen.findByText("Ship it at P1?");
+    // Each row is alone in its band.
+    expect(headings()).toEqual(["P1 (1)", "P2 (1)"]);
+    expect(rowIds()).toEqual(["ask-p1", "ask-p2"]);
+    const row = rowOf("ask-p1");
+    // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
+    fireEvent.pointerOver(row);
+    const priority = within(row).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+    await user.click(priority);
+    const p3 = within(panelOf(priority)).getByRole("option", { name: "P3" });
+    const fromPick = commits.markAt(p3, "click");
+    notifications = holdNotifications();
+    await user.click(p3);
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: 3 }, keyedAttempt)
+    );
+    notifications.tell();
+    const reads = getInbox.mock.calls.length;
+    getInbox.mockResolvedValue([{ ...ask, priority: 3 }, other]);
+    await act(async () => {
+      save.resolve({ ...narrowIssueOf(ask, "alice"), priority: 3 });
+      await save.promise;
+    });
+    await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    // The hand is still on the row, which the filter no longer lists and no other row's band
+    // keeps on the page.
+    expect(rowIds()).toContain("ask-p1");
+    expect(fromPick().map(({ drawn }) => drawn)).toEqual(fromPick().map(() => "P3 P3"));
+  } finally {
+    notifications?.tell();
+    unmount();
+    patchIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// The twin of `e2e/inbox.e2e.ts`'s row whose reader, with the hand on the one row of their
+// list, changes the assignee filter to Unassigned and sees an empty list, with a second row in the
+// row's band. The reader's own change of the list's query asks for another list, so the row the
+// new list does not list goes at once, whatever else its band holds.
+test("the reader's own change of the assignee filter takes the row under their hand away at once, though a second row shares its band", async () => {
+  const mine = issueAsk({ id: "ask-mine", question: "Mine to answer?" });
+  const orphan = issueAsk(
+    {
+      id: "ask-orphan",
+      issue: { assignee: null, key: "CORE-3", title: "Nobody's issue" },
+      issue_key: "CORE-3",
+      question: "Orphan question?",
+    },
+    null
+  );
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([mine, orphan]);
+  const getAsk = mockAskReads([mine, orphan]);
+  const unassigned = buildInboxPath({ assignees: ["unassigned"] });
+  const { unmount } = renderInbox([
+    unassigned,
+    buildInboxPath({ assignees: ["alice", "unassigned"] }),
+  ]);
+  try {
+    await screen.findByText("Mine to answer?");
+    // Both rows share one band.
+    expect(headings()).toEqual(["No priority (2)"]);
+    expect([...rowIds()].sort()).toEqual(["ask-mine", "ask-orphan"]);
+    // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
+    fireEvent.pointerOver(shortRow("ask-mine"));
+    // The reader goes back to the Unassigned list, the pointer still on their own row.
+    fireEvent.click(screen.getByRole("button", { name: "History back" }));
+    await waitFor(() => expect(address()).toBe(unassigned));
+    expect(rowIds()).toEqual(["ask-orphan"]);
+    expect(headings()).toEqual(["No priority (1)"]);
+  } finally {
+    unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 // Grouped by priority, a pick of P0 on the one P2 row moves it out of a band no other row is in.
 // The reader's hand is on the row - the focus is in its priority list, and the pick gives it back
 // to the list's trigger - so the row is kept where they saw it, and its band is drawn with it:
@@ -4609,6 +4705,71 @@ test("Assign to me stays held until it goes with its row, in the commit that dra
   }
 });
 
+// The case above with a second unassigned row in the row's band. The Assign to me
+// takes the row out of the Unassigned filter whatever else its band holds, so it goes in the
+// commit that draws the answer though the band stays on the page.
+test("Assign to me goes with its row in the commit that draws its answer, though a second row shares its band", async () => {
+  const user = userEvent.setup();
+  const orphan = issueAsk(
+    {
+      id: "ask-orphan",
+      issue: { assignee: null, key: "CORE-3", title: "Nobody's issue" },
+      issue_key: "CORE-3",
+      question: "Orphan question?",
+    },
+    null
+  );
+  const other = issueAsk(
+    {
+      id: "ask-other",
+      issue: { assignee: null, key: "CORE-5", title: "Nobody else's issue" },
+      issue_key: "CORE-5",
+      question: "Which format?",
+    },
+    null
+  );
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([orphan, other]);
+  const getAsk = mockAskReads([orphan, other]);
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+  const commits = recordCommits<null>(() => drawnAssign("ask-orphan", "CORE-3"));
+  const { unmount } = renderInbox("/?assignee=unassigned", { commits, pane: false });
+  try {
+    await screen.findByText("Orphan question?");
+    // Both rows share one band.
+    expect(headings()).toEqual(["No priority (2)"]);
+    expect(rowIds()).toEqual(["ask-orphan", "ask-other"]);
+    const button = screen.getByRole("button", { name: "Assign CORE-3 to me" });
+    const fromPress = commits.markAt(button, "click");
+    await user.click(button);
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
+    );
+    getInbox.mockResolvedValue([
+      {
+        ...orphan,
+        issue: { assignee: "alice", key: "CORE-3", title: "Nobody's issue" },
+        waiting_on_person: "alice",
+      },
+      other,
+    ]);
+    await act(async () => {
+      save.resolve(narrowIssueOf(orphan, "alice"));
+      await save.promise;
+    });
+    await waitFor(() => expect(rowIds()).toEqual(["ask-other"]));
+
+    // The commit that draws the answer is the one the row goes in: the button is held until
+    // then.
+    expect(drawnChanges(fromPress())).toEqual(["held Assigning…", "(no row)"]);
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 // The hand-on's optimistic `waiting_on_person` takes the row out of the reader's own list as
 // the write starts, which would unmount the card holding the control: the list holds the write
 // itself, by ask, through the context it provides (`AskHandOnWritesContext`), and keeps the row
@@ -4675,6 +4836,185 @@ test("a refused hand-on keeps its row in the reader's own list, with the reason 
     getInbox.mockRestore();
   }
 });
+
+// The case above with a second row of alice's in the row's band. The hand-on takes
+// the row out of her list whatever else its band holds, so the Retry that lands takes it away.
+test("a hand-on Retry that lands takes its row out of the reader's list, though a second row shares its band", async () => {
+  const user = userEvent.setup();
+  // Handed to alice on an issue bob holds, so the row is alice's and handing it back to bob
+  // takes it out of her list.
+  const mine = issueAsk({
+    asked_of: "alice",
+    id: "ask-mine",
+    issue: { assignee: "bob", key: "CORE-4", title: "Bob's issue" },
+    issue_key: "CORE-4",
+    question: "Hand this on?",
+  });
+  // On an issue alice holds, so it stays in her list, in the same band.
+  const other = issueAsk({
+    id: "ask-other",
+    issue: { assignee: "alice", key: "CORE-6", title: "Alice's issue" },
+    issue_key: "CORE-6",
+    question: "Keep this one?",
+  });
+  const rows = [mine, other];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const people = mockPeople();
+  const firstHandOn = Promise.withResolvers<InboxRow>();
+  let attempts = 0;
+  const handedBack = { ...mine, asked_of: null, waiting_on_person: "bob" };
+  const handAskTo = answerAskHandOns().mockImplementation(async () => {
+    attempts += 1;
+    return attempts === 1 ? firstHandOn.promise : handedBack;
+  });
+  const { unmount } = renderInbox("/", { pane: false });
+  try {
+    await screen.findByText("Hand this on?");
+    // Both rows share one band.
+    expect(headings()).toEqual(["No priority (2)"]);
+    expect(rowIds()).toEqual(["ask-mine", "ask-other"]);
+    await handOnFromMenu(user, rowOf("ask-mine"), "bob");
+    await waitFor(() =>
+      expect(handAskTo).toHaveBeenCalledWith("ask-mine", { asked_of: "bob" }, keyedAttempt)
+    );
+    await waitFor(() => expect(screen.getByText("Handing on…")).toBeTruthy());
+    expect(rowIds()).toEqual(["ask-mine", "ask-other"]);
+
+    await act(async () => {
+      firstHandOn.reject(
+        new ApiError(409, {
+          code: "ASK_NOT_OPEN",
+          error: "only open asks may be handed to another person",
+        })
+      );
+      await firstHandOn.promise.catch(() => undefined);
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("only open asks may be handed to another person");
+    expect(rowIds()).toEqual(["ask-mine", "ask-other"]);
+
+    // The row leaves once the server takes the Retry and the refetched inbox says bob waits on
+    // it, though alice's other row keeps the band on the page.
+    getInbox.mockResolvedValue([handedBack, other]);
+    await user.click(within(alert).getByRole("button", { name: /Retry/ }));
+    await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(rowIds()).toEqual(["ask-other"]));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    unmount();
+    handAskTo.mockRestore();
+    people.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// An Assign to me and a hand-on each take an unassigned ask's row out of the Unassigned list.
+// After Dispatch refused the one, the other still takes the row away once it lands, though a
+// second row keeps the band on the page: the refusal stays with its own kind of write and hides
+// no landing of the other.
+test.each([
+  ["an", "Assign to me", "hand-on"],
+  ["a", "hand-on", "Assign to me"],
+] as const)(
+  "%s %s that lands takes its row out of the Unassigned list after Dispatch refused its %s, though a second row shares its band",
+  async (_article, landing, refused) => {
+    const user = userEvent.setup();
+    const orphan = issueAsk(
+      {
+        id: "ask-orphan",
+        issue: { assignee: null, key: "CORE-3", title: "Nobody's issue" },
+        issue_key: "CORE-3",
+        question: "Orphan question?",
+      },
+      null
+    );
+    const other = issueAsk(
+      {
+        id: "ask-other",
+        issue: { assignee: null, key: "CORE-5", title: "Nobody else's issue" },
+        issue_key: "CORE-5",
+        question: "Which format?",
+      },
+      null
+    );
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([orphan, other]);
+    const getAsk = mockAskReads([orphan, other]);
+    const people = mockPeople();
+    const save = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+    const handOn = Promise.withResolvers<InboxRow>();
+    const handAskTo = answerAskHandOns().mockImplementation(() => handOn.promise);
+    const handedOn = { ...orphan, asked_of: "bob", waiting_on_person: "bob" };
+    /** Each take of the row: its press and its request, Dispatch's refusal of it, and its landing
+     *  with the row the Inbox reads once Dispatch has made it. */
+    const takes = {
+      "Assign to me": {
+        code: "ISSUE_CLOSED",
+        land: async () => {
+          save.resolve(narrowIssueOf(orphan, "alice"));
+          await save.promise;
+        },
+        press: () => user.click(screen.getByRole("button", { name: "Assign CORE-3 to me" })),
+        read: {
+          ...orphan,
+          issue: { assignee: "alice", key: "CORE-3", title: "Nobody's issue" },
+          waiting_on_person: "alice",
+        },
+        refusal: "CORE-3 is closed; reopen it first",
+        refuse: async (error: ApiError) => {
+          save.reject(error);
+          await save.promise.catch(() => undefined);
+        },
+        request: patchIssue,
+      },
+      "hand-on": {
+        code: "ASK_NOT_OPEN",
+        land: async () => {
+          handOn.resolve(handedOn);
+          await handOn.promise;
+        },
+        press: () => handOnFromMenu(user, rowOf("ask-orphan"), "bob"),
+        read: handedOn,
+        refusal: "only open asks may be handed to another person",
+        refuse: async (error: ApiError) => {
+          handOn.reject(error);
+          await handOn.promise.catch(() => undefined);
+        },
+        request: handAskTo,
+      },
+    };
+    const { unmount } = renderInbox("/?assignee=unassigned", { pane: false });
+    try {
+      await screen.findByText("Orphan question?");
+      // Both rows share one band.
+      expect(headings()).toEqual(["No priority (2)"]);
+      expect(rowIds()).toEqual(["ask-orphan", "ask-other"]);
+
+      const first = takes[refused];
+      await first.press();
+      await waitFor(() => expect(first.request).toHaveBeenCalledTimes(1));
+      await act(() => first.refuse(new ApiError(409, { code: first.code, error: first.refusal })));
+      expect(await screen.findByRole("alert")).toHaveTextContent(first.refusal);
+      expect(rowIds()).toEqual(["ask-orphan", "ask-other"]);
+
+      const second = takes[landing];
+      await second.press();
+      await waitFor(() => expect(second.request).toHaveBeenCalledTimes(1));
+      getInbox.mockResolvedValue([second.read, other]);
+      await act(() => second.land());
+      await waitFor(() => expect(rowIds()).toEqual(["ask-other"]));
+    } finally {
+      unmount();
+      handAskTo.mockRestore();
+      patchIssue.mockRestore();
+      people.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
 
 // An open panel reads a press outside it in the capture phase, so a control that stops a press
 // from reaching the row under it cannot keep the Filter panel open, or let two cards' menus stand

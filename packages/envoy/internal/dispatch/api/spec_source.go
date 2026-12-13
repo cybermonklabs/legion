@@ -92,7 +92,7 @@ func (s *server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input
 	if !ok {
 		return
 	}
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -285,7 +285,7 @@ func (s *server) deleteSpecSourceV2(w http.ResponseWriter, r *http.Request) {
 // SOURCE_NOT_FOUND for a repository that is no source of the project.
 func (s *server) deleteSpecSourceAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	key := r.PathValue("key")
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

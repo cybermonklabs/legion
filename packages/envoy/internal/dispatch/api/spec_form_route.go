@@ -55,14 +55,14 @@ const specFormReadText = "The answer names the scope, the root, the part the doc
 // GET /api/v1/artifacts/{id}/spec-form[?version=N]  (any authenticated caller)
 //
 // The form of The Spec of one version of a document (readSpecForm), with no side effect. The
-// document is read before the query, so an id that names no artifact is 404 and a file 400
-// NOT_DOCUMENT whatever version names, and a version that is not a whole number from 1 to
-// 2147483647 is 400 INVALID_QUERY.
+// document is read before the query, so an id that names no artifact is 404, a deleted document
+// 410 ARTIFACT_DELETED and a file 400 NOT_DOCUMENT whatever version names, and a version that is
+// not a whole number from 1 to 2147483647 is 400 INVALID_QUERY.
 func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	document, err := s.loadSpecFormDocument(r.Context(), r.PathValue("id"))
+	document, err := s.loadSpecFormDocument(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -85,7 +85,7 @@ func (s *server) getArtifactSpecFormV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	document, err := s.loadSpecFormDocument(r.Context(), r.PathValue("id"))
+	document, err := s.loadSpecFormDocument(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -103,11 +103,12 @@ func (s *server) writeSpecForm(w http.ResponseWriter, r *http.Request, document 
 	WriteJSON(w, http.StatusOK, read)
 }
 
-// loadSpecFormDocument is the document a read of the form names by its id, with its versions and
-// its approval (loadArtifact): an id that names no artifact is the 404 of that read, and a file or
-// an image is 400 NOT_DOCUMENT, each an error writeHandlerError answers.
-func (s *server) loadSpecFormDocument(ctx context.Context, id string) (model.Artifact, error) {
-	artifact, err := s.loadArtifact(ctx, s.deps.Store.Pool, id)
+// loadSpecFormDocument is the document a read of the form names by its path's id, with its
+// versions and its approval (loadArtifactForRequest): an id that names no artifact is the 404 of
+// that read, a deleted document 410 ARTIFACT_DELETED, and a file or an image 400 NOT_DOCUMENT,
+// each an error writeHandlerError answers.
+func (s *server) loadSpecFormDocument(r *http.Request) (model.Artifact, error) {
+	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		return model.Artifact{}, err
 	}
