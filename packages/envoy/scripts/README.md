@@ -181,7 +181,6 @@ Missing labels, incomplete observations, surviving controls and unrelated failur
 It places membership before page accounting to supply that reference.
 Its report keeps separate `c-hot-process`, `c-page-accounting` and `c-membership-migrate` verdicts and report paths for those executed modes only.
 R4's separately allocated direct proof is `TestCipherdRereadProcess`, documented in “Actual-process reread driver” below.
-`all` records that proof under `separate_proofs` with `verdict=NOT_RUN` and no report; it neither runs nor credits it.
 There is no `reread` wrapper mode.
 The membership mode includes the fresh serving-boot component and requires twenty retained controls: its original fifteen, `fresh-boot-delayed-marker`, `fresh-boot-extra-probe`, `fresh-boot-cached-fallback`, `early-active-trigger` and `first-cutover-only`.
 `cmd/cipherd/README.md` describes their exact intended assertion failures and the separately named component-only entrypoint.

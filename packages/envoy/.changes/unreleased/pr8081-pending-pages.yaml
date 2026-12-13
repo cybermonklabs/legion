@@ -57,5 +57,5 @@ body: |-
   Package, step and job deadlines are unchanged.
 
   The hot-reads wrapper no longer has a reread mode. Its all report includes only
-  the six modes it runs and identifies the separately allocated direct reread-process
-  proof as NOT_RUN, with no proof credit. The held mode is unchanged.
+  the six modes it runs. The direct reread-process proof is documented separately;
+  the wrapper adds no reread-specific runtime record. The held mode is unchanged.

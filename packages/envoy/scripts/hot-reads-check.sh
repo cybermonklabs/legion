@@ -467,8 +467,6 @@ def run_mode(mode, options, capture, env):
         for check in report["checks"].values():
             states = [read_json(path)["verdict"] for path in check["reports"]]
             check["verdict"] = "UNKNOWN" if "UNKNOWN" in states else "FAIL" if "FAIL" in states else "PASS"
-        report["separate_proofs"] = [dict(requirement="R4", entrypoint="TestCipherdRereadProcess",
-                                         verdict="NOT_RUN", report=None)]
     else:
         def perform():
             if mode in DRIVERS:

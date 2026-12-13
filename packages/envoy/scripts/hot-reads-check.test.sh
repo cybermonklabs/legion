@@ -478,11 +478,9 @@ def all_reports():
     assert set(report["checks"]) == {"c-hot-process", "c-page-accounting", "c-membership-migrate"}
     assert {row["row"] for row in report["assertions"]} == {"plans", "pending", "skew", "held", "membership-migrate", "page-accounting"}
     assert all(row["verdict"] == "UNKNOWN" for row in report["assertions"])
-    assert report["separate_proofs"] == [{"requirement": "R4", "entrypoint": "TestCipherdRereadProcess",
-                                          "verdict": "NOT_RUN", "report": None}]
 
 
-check("all retains six executed mode reports and separates the direct reread proof", all_reports)
+check("all retains executed mode reports and three standing checks", all_reports)
 print(f"hot-reads-check.test: {cases - failures} passed, {failures} failed, 0 skips", flush=True)
 sys.exit(1 if failures else 0)
 PY
