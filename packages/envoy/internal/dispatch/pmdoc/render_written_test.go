@@ -420,7 +420,7 @@ func TestWrittenMarksDoesNotAliasABareURLsMarks(t *testing.T) {
 	const url = "https://example.com"
 	node := &Node{Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url)}}}, {Type: "strong"}}}
 	want := slices.Clone(node.Marks)
-	written := writtenMarks(node, false, false)
+	written := writtenMarks(node, false, false, false)
 	if len(written) != 1 || written[0].Type != "strong" {
 		t.Fatalf("writtenMarks = %v, want the bare URL's link left out", written)
 	}

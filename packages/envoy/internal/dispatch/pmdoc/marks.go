@@ -300,7 +300,7 @@ func (at TextblockAt) WrittenBy(inline []*Node) Written {
 // and a www link written bare, as its first spelling writes one after a space.
 func (at TextblockAt) writtenMarks(node *Node) []Mark {
 	cell := len(at.Ancestors) > 0 && (at.Ancestors[0].Type == "table_cell" || at.Ancestors[0].Type == "table_header")
-	return writtenMarks(node, cell, true)
+	return writtenMarks(node, cell, true, false)
 }
 
 // joinsSpan reports whether a written character the renderer writes under written joins a part of
@@ -802,16 +802,17 @@ func lineMarkdown(paragraph *Node) string {
 	return strings.TrimSuffix(markdown, "\n")
 }
 
-// writtenMarks is the marks a node's text is written under: its visible marks, less a bare URL's
-// link, which the parser links again on its own, or an autolink's, which its angle brackets write
-// (isAngleURLLink), and less a www link's where the spelling writes it bare (wwwBare,
-// isBareWWWLink). Inline math carries its surrounding marks too; other nontext nodes carry none.
-func writtenMarks(node *Node, escapePipes, wwwBare bool) []Mark {
+// writtenMarks is the marks a node's text is written under: its visible marks, less the link of
+// a link written as its own address (writtenAsAddress), which the parser links again on its own or
+// its angle brackets write, and less a www link's where the spelling writes it bare (wwwBare,
+// isBareWWWLink). formula is whether the document holds a formula. Inline math carries its
+// surrounding marks too; other nontext nodes carry none.
+func writtenMarks(node *Node, escapePipes, wwwBare, formula bool) []Mark {
 	if node.Type != "text" && node.Type != "math_inline" {
 		return nil
 	}
 	marks := visibleMarks(node.Marks)
-	if isBareURLLink(node, marks, escapePipes) || isAngleURLLink(node, marks, escapePipes) || wwwBare && isBareWWWLink(node, marks, escapePipes) {
+	if writtenAsAddress(node, marks, escapePipes, formula) || wwwBare && isBareWWWLink(node, marks, escapePipes) {
 		marks = withoutMark(marks, "link")
 	}
 	return marks

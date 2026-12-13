@@ -148,7 +148,7 @@ func codeSpanMarks(node *Node) ([]Mark, bool) {
 	if node.Type != "text" || !HasMark(node, "inlineCode") {
 		return nil, false
 	}
-	return writtenMarks(node, true, true), true
+	return writtenMarks(node, true, true, false), true
 }
 
 func codeSpanText(nodes []*Node, opens int, marks []Mark) string {

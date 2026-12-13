@@ -1095,6 +1095,7 @@ type mathCanonicalSourceFile struct {
 	MarkEdgeSpaces                    []mathWrittenTree                `json:"mark_edge_spaces"`
 	AttentionCells                    []mathWrittenTree                `json:"attention_cells"`
 	AttentionMarkOrders               []mathWrittenTree                `json:"attention_mark_orders"`
+	AutolinkAddresses                 []mathWrittenTree                `json:"autolink_addresses"`
 	NamedTexts                        []mathNamedTextRow               `json:"named_texts"`
 	CellVerbArguments                 []mathCellVerbArgumentRow        `json:"cell_verb_arguments"`
 	FenceEndings                      []mathFenceEndingRow             `json:"fence_endings"`
@@ -1139,6 +1140,7 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 	file.MarkEdgeSpaces = sharedWrittenTrees(mathMarkEdgeSpaceRows())
 	file.AttentionCells = sharedWrittenTrees(mathAttentionCellRows())
 	file.AttentionMarkOrders = sharedWrittenTrees(mathAttentionMarkOrderRows())
+	file.AutolinkAddresses = sharedWrittenTrees(mathAutolinkAddressRows())
 	for _, row := range mathLargeCanonicalRows() {
 		file.LargeCanonical = append(file.LargeCanonical, mathLargeCanonicalRow{mathSourceParts(row.Source), row.Cell, mathSourceParts(row.Canonical)})
 	}
@@ -1777,6 +1779,7 @@ func TestMathAttentionWrittenTreesReadBack(t *testing.T) {
 		{"mark-edge-spaces", mathMarkEdgeSpaceRows},
 		{"cell-edge-spaces", mathAttentionCellRows},
 		{"mark-orders", mathAttentionMarkOrderRows},
+		{"autolink-addresses", mathAutolinkAddressRows},
 	} {
 		t.Run(family.name, func(t *testing.T) {
 			for _, build := range mathBuilds {
@@ -2213,11 +2216,17 @@ func TestMathAttentionLinkOrderWithoutAFormulaKeepsItsWriting(t *testing.T) {
 // serializer does: a mark still open stays outside the marks a text opens, emphasis opens outside
 // strong, a link split by the links-inside writing keeps a strikethrough open across it, and the
 // planner reads the first text's marks in that order too, so a delimiter after a link's resource
-// takes the reference the letter beside it needs.
+// takes the reference the letter beside it needs. Where the links-inside writing splits two links
+// of different destinations or titles, which marks continue is decided before either link moves.
 func mathAttentionMarkOrderRows() []mathWrittenTreeRow {
 	text, link := mathAttentionText, mathAttentionLink
 	afterFormula, _ := mathAttentionMarkerTrees()
 	code := func(value string, kinds ...string) *Node { return text(value, append(kinds, "inlineCode")...) }
+	linkTo := func(node *Node, href string, title Attr[string]) *Node {
+		node.Marks = append(node.Marks, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: title}}})
+		sortMarks(node.Marks)
+		return node
+	}
 	return []mathWrittenTreeRow{
 		mathKeptTreeRow("strong emphasis before a strong link",
 			afterFormula(text("a", "strong", "emphasis"), link(text("b", "strong"))), "$x$\n\n***a***[**b**](/target)\n"),
@@ -2232,26 +2241,34 @@ func mathAttentionMarkOrderRows() []mathWrittenTreeRow {
 		mathKeptTreeRow("a strikethrough link around an emphasized one",
 			afterFormula(link(text("a", "strike_through")), link(text("b", "emphasis", "strike_through")), link(text("c"))),
 			"$x$\n\n~~[a](/target)*[b](/target)*~~[c](/target)\n"),
+		mathKeptTreeRow("a strong U+0085 link before a strong emphasized link elsewhere",
+			afterFormula(linkTo(text("\u0085", "strong"), "/a", Null[string]()), linkTo(text("b", "strong", "emphasis"), "/b", Null[string]())),
+			"$x$\n\n**[\u0085](/a)*****[b](/b)***\n"),
+		mathKeptTreeRow("a strong U+0085 link before a strong emphasized link with a title",
+			afterFormula(linkTo(text("\u0085", "strong"), "/target", Null[string]()), linkTo(text("b", "strong", "emphasis"), "/target", Some("t"))),
+			"$x$\n\n**[\u0085](/target)*****[b](/target \"t\")***\n"),
 	}
 }
 
-// TestMathAutolinkTheAngleReadersRefuseStaysBare: a document holding a formula writes a URL
-// autolink in brackets only where CommonMark's autolink takes its text, so a URL holding an ASCII
-// control or DEL keeps its bare writing, which reads back as the same link.
-func TestMathAutolinkTheAngleReadersRefuseStaysBare(t *testing.T) {
-	for _, build := range mathBuilds {
-		t.Run(build.name, func(t *testing.T) {
-			if build.creating {
-				defer CreateStagedForTest()()
-			}
-			for _, url := range []string{"https://e.example/a\u0001b", "https://e.example/a\u007fb"} {
-				tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
-					{Type: "math_inline", Children: mathText("x")}, {Type: "text", Text: " "},
-					{Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url), Title: Null[string]()}}}}},
-				}}}}
-				requireWrittenTreeReadsBack(t, mathKeptTreeRow(fmt.Sprintf("%q", url), tree, "$x$ "+url+"\n"))
-			}
-		})
+// mathAutolinkAddressRows are URL links whose text is their address beside a formula: both writers
+// write one in brackets where CommonMark's autolink takes its text, and as an explicit link with
+// its destination between brackets where it holds an ASCII control or DEL, which no autolink takes,
+// so that a literal dollar after it stays out of the link.
+func mathAutolinkAddressRows() []mathWrittenTreeRow {
+	row := func(name, url, after, written string) mathWrittenTreeRow {
+		content := []*Node{{Type: "math_inline", Children: mathText("x")}, {Type: "text", Text: " "},
+			{Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url), Title: Null[string]()}}}}}}
+		if after != "" {
+			content = append(content, &Node{Type: "text", Text: after})
+		}
+		return mathKeptTreeRow(name, &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: content}}}, written)
+	}
+	const control, del = "https://e.example/a\u0001b", "https://e.example/a\u007fb"
+	return []mathWrittenTreeRow{
+		row("an address", "https://e.example/a", "", "$x$ <https://e.example/a>\n"),
+		row("an address holding a C0 control", control, "", "$x$ ["+control+"](<"+control+">)\n"),
+		row("an address holding DEL", del, "", "$x$ ["+del+"](<"+del+">)\n"),
+		row("an address holding a C0 control before a dollar", control, "$", "$x$ ["+control+"](<"+control+">)\\$\n"),
 	}
 }
 

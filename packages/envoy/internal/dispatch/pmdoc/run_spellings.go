@@ -166,7 +166,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 // (marksLinksInside).
 func attentionInLabel(nodes []*Node, escapePipes bool) bool {
 	for _, node := range nodes {
-		if marks := writtenMarks(node, escapePipes, true); containsMark(marks, "link") && slices.ContainsFunc(marks, attentionMark) {
+		if marks := writtenMarks(node, escapePipes, true, true); containsMark(marks, "link") && slices.ContainsFunc(marks, attentionMark) {
 			return true
 		}
 	}
@@ -601,7 +601,7 @@ func writesBareEmail(nodes []*Node) bool {
 // written bare only where wwwBare holds and the run writes no explicit link for it (explicitWWW),
 // and an email link the spelling writes as its address (bareEmails) is under no link.
 func (r *renderer) spelledMarks(node *Node, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
-	marks := writtenMarks(node, escapePipes, wwwBare && !r.explicitWWW[node])
+	marks := writtenMarks(node, escapePipes, wwwBare && !r.explicitWWW[node], r.holdsFormula)
 	if spelling.bareEmails && isBareEmailLink(node, marks) {
 		marks = withoutMark(marks, "link")
 	}
@@ -730,7 +730,7 @@ var readBackObserver func(markdown string, reader inlineReader)
 // where the flanking rules can keep the run from opening or closing.
 func delimiterBesidePunctuation(nodes []*Node, escapePipes bool) bool {
 	for index, node := range nodes {
-		if node.Type != "text" || !hasDelimiterMark(writtenMarks(node, escapePipes, true)) {
+		if node.Type != "text" || !hasDelimiterMark(writtenMarks(node, escapePipes, true, false)) {
 			continue
 		}
 		if index > 0 && nodes[index-1].Type == "text" && flankingNeutral(firstRune(node.Text)) ||

@@ -332,7 +332,7 @@ func mathAttentionFlanks(nodes []*Node, escapePipes bool) mathAttentionPlan {
 			if index > 0 {
 				active = marks[index-1]
 			}
-			marks[index] = continuingMarks(active, writtenMarks(node, escapePipes, true))
+			marks[index] = continuingMarks(active, writtenMarks(node, escapePipes, true, true))
 		}
 	}
 	written := make([]mathEdges, len(nodes))
@@ -1051,7 +1051,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	r.escapedBraces, r.explicitWWW = writing.escaped, writing.explicitWWW
 	r.lineSlots, r.lineCode, r.slotLineAt = writing.lines, writing.padded, 0
 	r.codeFences = writing.fences
-	var active []Mark
+	// base is the marks written open before a text in the order a links-inside writing orders them
+	// before it moves a link inside (orderMarks), which can differ from active.
+	var active, base []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	segment := 0
 	for index, n := range nodes {
@@ -1076,11 +1078,11 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// opened before it: the first writing wrote nothing and changed no state to take back.
 			// A bounded www link is among explicitWWW (formulaBoundaries).
 			bareHere := wwwBare && !r.explicitWWW[n]
-			var next, following []Mark
+			var next, following, nextBase []Mark
 			var common int
 			var flankFirst bool
 			for {
-				next, following = r.orderMarks(active, r.spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling, context.formulaAttention)
+				next, following, nextBase = r.orderMarks(active, base, r.spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling, context.formulaAttention)
 				if spelling.order == marksAsWritten && context.mathMarkers != nil {
 					// Both lists are the writer's own copies (spelledMarks), and every later
 					// analysis of the run's delimiters reads them, so each written span's opener,
@@ -1125,7 +1127,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			marks := visibleMarks(n.Marks)
 			// An email link the spelling writes as its address is text outside a link to the escapes.
 			hasLink := containsMark(marks, "link") && !(spelling.bareEmails && isBareEmailLink(n, marks))
-			active = next
+			active, base = next, nextBase
 			if n.Type == "math_inline" {
 				// In a table cell each `|` of the source is written `\|`, as GFM writes one in a code
 				// span, and the cell's reader takes that backslash out again (unescapeTablePipes).
@@ -1133,10 +1135,11 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}
-			if isAngleURLLink(n, marks, escapePipes) || (spelling.angleURLs || bounded[n] || r.holdsFormula && angleAutolinkable(n.Text)) && isBareURLLink(n, marks, escapePipes) {
+			address := writtenAsAddress(n, marks, escapePipes, r.holdsFormula)
+			if address && (isAngleURLLink(n, marks, escapePipes) || spelling.angleURLs || bounded[n] || r.holdsFormula) {
 				// An autolink's text is literal to both parsers, so it takes no escape. A document
-				// holding a formula writes it in brackets, as the browser editor does, wherever the
-				// angle-bracket readers read it so.
+				// holding a formula writes each address it writes in brackets, as the browser editor
+				// does, and one the brackets cannot hold as an explicit link (writtenAsAddress).
 				r.writeSyntax("<" + n.Text + ">")
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
@@ -1146,7 +1149,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// escaped (bareURLColons): the tokenizer then reads no URL there, so a delimiter run
 			// written after it stays a delimiter run rather than being read on into the URL, and
 			// the transform, which reads the decoded text, links the URL again.
-			bareURL := isBareURLLink(n, marks, escapePipes) && literalLength(n.Text) != 0
+			bareURL := address && isBareURLLink(n, marks, escapePipes) && literalLength(n.Text) != 0
 			if bareURL && !spelling.bareURLColons || bareHere && isBareWWWLink(n, marks, escapePipes) {
 				// The tokenizer reads a bare URL's bytes as they are written, a backslash among
 				// them, so its text takes no escape either. A www URL begins only after some
@@ -1200,7 +1203,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.writeInlineText(n, &position, prefix, text)
 		case "hardbreak":
 			r.closeMarks(active, nodes[:index], escapePipes, spelling.separateAttention)
-			active = nil
+			active, base = nil, nil
 			// A hard break is a backslash or two spaces before the newline. After text that
 			// already ends in a backslash the first form reads as one escaped backslash and a
 			// soft break, losing the line break, so the break is written as two spaces there.
@@ -1233,14 +1236,14 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
 			r.closeMarks(active, nodes[:index], escapePipes, spelling.separateAttention)
-			active = nil
+			active, base = nil, nil
 			image := attrsOf[ImageAttrs](n.Attrs.Core)
 			alt := r.withEscapedBraces(n, false, imageAlt(image.Alt.Value(), context))
-			r.writeSyntax("![" + alt + "](" + r.withEscapedBraces(n, true, imageResource(image, escapePipes)) + ")")
+			r.writeSyntax("![" + alt + "](" + r.withEscapedBraces(n, true, imageResource(image, escapePipes, r.holdsFormula)) + ")")
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
 			r.closeMarks(active, nodes[:index], escapePipes, spelling.separateAttention)
-			active = nil
+			active, base = nil, nil
 			// HTML right after a text space written as a line ending (writeInlineText) stands at the
 			// start of that line, as HTML right after a hard break does, and its line is judged as
 			// that one is. Only an HTML node pays for the check, so text and breaks cost no more.
@@ -1253,7 +1256,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			r.closeMarks(active, nodes[:index], escapePipes, spelling.separateAttention)
-			active = nil
+			active, base = nil, nil
 			label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
 			r.writeSyntax("[^" + escapeFootnoteLabel(label, r.math) + "]")
 			position.atLineStart, position.atTextStart = false, false
@@ -1428,7 +1431,7 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone, se
 func (r *renderer) closeInlineMark(mark Mark, last *Node, escapePipes, separate bool) {
 	switch mark.Type {
 	case "link":
-		r.writeSyntax("](" + r.withEscapedBraces(last, true, linkResource(mark, escapePipes)) + ")")
+		r.writeSyntax("](" + r.withEscapedBraces(last, true, linkResource(mark, escapePipes, r.holdsFormula)) + ")")
 	case "inlineCode":
 		if r.inlineCodePadded {
 			r.writeSyntax(" ")

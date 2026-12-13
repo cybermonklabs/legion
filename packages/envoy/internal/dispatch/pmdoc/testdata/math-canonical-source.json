@@ -25494,6 +25494,316 @@
         ]
       },
       "written": "$x$\n\n~~[a](/target)*[b](/target)*~~[c](/target)\n"
+    },
+    {
+      "name": "a strong U+0085 link before a strong emphasized link elsewhere",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "/a",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "b",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  },
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "/b",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n**[](/a)*****[b](/b)***\n"
+    },
+    {
+      "name": "a strong U+0085 link before a strong emphasized link with a title",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "/target",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "b",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  },
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "/target",
+                      "title": "t"
+                    }
+                  },
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n**[](/target)*****[b](/target \"t\")***\n"
+    }
+  ],
+  "autolink_addresses": [
+    {
+      "name": "an address",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "https://e.example/a",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://e.example/a",
+                      "title": null
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$ <https://e.example/a>\n"
+    },
+    {
+      "name": "an address holding a C0 control",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "https://e.example/a\u0001b",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://e.example/a\u0001b",
+                      "title": null
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$ [https://e.example/a\u0001b](<https://e.example/a\u0001b>)\n"
+    },
+    {
+      "name": "an address holding DEL",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "https://e.example/ab",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://e.example/ab",
+                      "title": null
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$ [https://e.example/ab](<https://e.example/ab>)\n"
+    },
+    {
+      "name": "an address holding a C0 control before a dollar",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "text",
+                "text": "https://e.example/a\u0001b",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://e.example/a\u0001b",
+                      "title": null
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "$"
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$ [https://e.example/a\u0001b](<https://e.example/a\u0001b>)\\$\n"
     }
   ],
   "named_texts": [

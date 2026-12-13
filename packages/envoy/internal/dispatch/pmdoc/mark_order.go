@@ -29,13 +29,15 @@ const (
 // the next text still carries (keepingOpen). marksByReach also keeps them open, then opens
 // outermost the mark the texts after it carry furthest (byReach). marksReopened closes the marks a
 // text shares with the one before and opens them again inside its new ones (reopening).
-// marksLinksInside, which only a formula attention writing takes, keeps the already-open marks as
-// marksAsWritten does there and then writes a link's mark inside the others (linksInside), as the
-// browser editor lifts each attention run out of a link label of its base writing. following is
-// ordered with next as the marks written open before it, so next is ordered first, and each order
-// moves a code span's mark innermost itself (codeInnermost), since the ordering after it reads its
-// result that way.
-func (r *renderer) orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling, formulaAttention bool) ([]Mark, []Mark) {
+// marksLinksInside, which only a formula attention writing takes, orders the marks as
+// marksAsWritten does there, from base, the previous text's marks in that order, and then writes a
+// link's mark inside the others (linksInside): the browser editor lifts each attention run out of
+// a link label of its base writing, so which marks continue is decided before any link moves.
+// nextBase is the text's marks in that base order, the next text's base. following is ordered with
+// next as the marks written open before it, so next is ordered first, and each order moves a code
+// span's mark innermost itself (codeInnermost), since the ordering after it reads its result that
+// way.
+func (r *renderer) orderMarks(active, base, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling, formulaAttention bool) ([]Mark, []Mark, []Mark) {
 	var following []Mark
 	if index+1 < len(nodes) {
 		following = r.spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling)
@@ -64,10 +66,12 @@ func (r *renderer) orderMarks(active, next []Mark, nodes []*Node, index int, esc
 		next = reopening(active, next)
 		following = reopening(next, following)
 	case marksLinksInside:
-		next = linksInside(continuingMarks(active, next))
-		following = linksInside(continuingMarks(next, following))
+		next = continuingMarks(base, next)
+		following = continuingMarks(next, following)
+		nextBase := slices.Clone(next)
+		return linksInside(next), linksInside(following), nextBase
 	}
-	return next, following
+	return next, following, next
 }
 
 // linksInside reorders marks in place, a list the caller owns (spelledMarks clones each node's),

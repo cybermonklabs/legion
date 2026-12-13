@@ -1084,29 +1084,38 @@ func angleAutolinkable(value string) bool {
 	return !strings.ContainsFunc(value, func(char rune) bool { return char <= ' ' || char == '<' || char == '>' || char == 0x7f })
 }
 
+// writtenAsAddress reports whether a link node is written as its own address, bare or between
+// `<` and `>` (isBareURLLink, isAngleURLLink), rather than as an explicit link. A document holding
+// a formula (formula) writes one whose text CommonMark's autolink refuses (angleAutolinkable) as an
+// explicit link instead, as the browser editor does: there it brackets every address it writes.
+func writtenAsAddress(node *Node, marks []Mark, escapePipes, formula bool) bool {
+	return (isBareURLLink(node, marks, escapePipes) || isAngleURLLink(node, marks, escapePipes)) &&
+		(!formula || angleAutolinkable(node.Text))
+}
+
 // escapeLinkDestination writes a link's href as its destination (escapeDestination), an ampersand
 // that would open a character reference written as `&amp;`, so a stored destination such as
 // `x?a=1&amp;amp;b=2` keeps its bytes.
-func escapeLinkDestination(href string, escapePipes bool) string {
-	return escapeDestination(href, escapePipes, "&amp;")
+func escapeLinkDestination(href string, escapePipes, formula bool) string {
+	return escapeDestination(href, escapePipes, "&amp;", formula)
 }
 
-func escapeImageSource(src string, escapePipes bool) string {
-	return escapeDestination(src, escapePipes, `\&`)
+func escapeImageSource(src string, escapePipes, formula bool) string {
+	return escapeDestination(src, escapePipes, `\&`, formula)
 }
 
 // linkResource is the destination and title the writer writes between a link's `](` and `)`.
 // Where a `}` in them would close a `\text{` group a formula before it on its line leaves open,
 // the inline writer adds a backslash before it (formulaBoundaries), which both readers decode.
-func linkResource(link Mark, escapePipes bool) string {
+func linkResource(link Mark, escapePipes, formula bool) string {
 	attrs := attrsOf[LinkAttrs](link.Attrs.Core)
-	return escapeLinkDestination(attrs.Href.Value(), escapePipes) + titleSuffix(attrs.Title.Value(), escapePipes)
+	return escapeLinkDestination(attrs.Href.Value(), escapePipes, formula) + titleSuffix(attrs.Title.Value(), escapePipes)
 }
 
 // imageResource is the source and title the writer writes between an image's `](` and `)`, which
 // take a backslash before a `}` as a link's resource does (linkResource).
-func imageResource(image ImageAttrs, escapePipes bool) string {
-	return escapeImageSource(image.Src.Value(), escapePipes) + titleSuffix(image.Title.Value(), escapePipes)
+func imageResource(image ImageAttrs, escapePipes, formula bool) string {
+	return escapeImageSource(image.Src.Value(), escapePipes, formula) + titleSuffix(image.Title.Value(), escapePipes)
 }
 
 // escapeDestination writes href as a destination that both readers, which decode a destination's
@@ -1117,8 +1126,12 @@ func imageResource(image ImageAttrs, escapePipes bool) string {
 // ends a destination or is none to the engine's parser, is written as its numeric reference, and
 // a pipe in a table cell is escaped. An href holding a space or a parenthesis is written between
 // angle brackets, a `<` or `>` in it escaped; any other is written bare, a `<` opening it escaped.
-func escapeDestination(href string, escapePipes bool, ampersand string) string {
-	angle := strings.ContainsAny(href, " ()")
+// A document holding a formula (formula) writes an href holding an ASCII control other than a line
+// ending between angle brackets too, with each such control as it is, as the browser editor does:
+// both readers read it back there, where its reference reads as U+FFFD.
+func escapeDestination(href string, escapePipes bool, ampersand string, formula bool) string {
+	rawControl := func(char rune) bool { return formula && asciiControl(char) && char != '\n' && char != '\r' }
+	angle := strings.ContainsAny(href, " ()") || strings.ContainsFunc(href, rawControl)
 	var written strings.Builder
 	written.Grow(len(href) + 4)
 	if angle {
@@ -1137,7 +1150,7 @@ func escapeDestination(href string, escapePipes bool, ampersand string) string {
 				written.WriteString(ampersand)
 				continue
 			}
-		case asciiControl(rune(char)):
+		case asciiControl(rune(char)) && !rawControl(rune(char)):
 			written.WriteString(numericEntity(rune(char)))
 			continue
 		}

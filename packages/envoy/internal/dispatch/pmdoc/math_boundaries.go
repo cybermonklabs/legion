@@ -292,7 +292,7 @@ func scanFormulaBoundaries(nodes []*Node, block boundaryBlock, explicitWWW map[*
 				image := attrsOf[ImageAttrs](node.Attrs.Core)
 				context := inlineContext{math: true, boundaries: block}
 				s.text(node, imageAlt(image.Alt.Value(), context), 0, false, false)
-				s.text(node, imageResource(image, block.cell), 0, true, false)
+				s.text(node, imageResource(image, block.cell, true), 0, true, false)
 			}
 		case "footnote_reference":
 			if s.reading {
@@ -311,7 +311,7 @@ func scanFormulaBoundaries(nodes []*Node, block boundaryBlock, explicitWWW map[*
 			}
 		}
 		if link, ok := writtenDestination(node, block.cell, explicitWWW[node]); ok && s.reading && (index+1 == len(nodes) || !containsSameMark(nodes[index+1].Marks, link)) {
-			s.text(node, linkResource(link, block.cell), 0, true, false)
+			s.text(node, linkResource(link, block.cell, true), 0, true, false)
 		}
 		if s.restarting {
 			s.restarting = false
@@ -440,9 +440,10 @@ func writtenAsIs(node *Node, cell bool) bool {
 }
 
 // writtenAsLink reports whether a text node is a link written as its own text, an autolink or a
-// bare URL, with no destination after it.
+// bare URL (writtenAsAddress, in the document holding a formula this scan writes), with no
+// destination after it.
 func writtenAsLink(node *Node, cell bool) bool {
-	return node.Type == "text" && (isAngleURLLink(node, node.Marks, cell) || isBareURLLink(node, node.Marks, cell) || isBareWWWLink(node, node.Marks, cell))
+	return node.Type == "text" && (writtenAsAddress(node, node.Marks, cell, true) || isBareWWWLink(node, node.Marks, cell))
 }
 
 // writtenDestination is the link mark node carries whose destination and title are written after
