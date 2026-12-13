@@ -29,6 +29,7 @@ passes bash -n, a Python script compiles. These fixed-rule checks carry the qual
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:graph_records.bzl", "GRAPH_AUDIT_COMMANDS")
 
 def test_tags(tags, cacheable = False):
     """Keep undeclared reads external unless this target explicitly proves cacheability.
@@ -93,6 +94,33 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         data = [src] + data + ["//:bazel_pins"],
         args = runner_args + args,
         tags = test_tags(tags, cacheable = cacheable),
+        **kwargs
+    )
+
+def graph_audit_test(name, data, **kwargs):
+    """A checker over declared raw native facts, bound only to this target's source HEAD.
+
+    The caller's combined step bound covers preparation, this native test and the final gate.
+    The native action timeout remains a separate guard, not a replacement step deadline.
+    """
+    sh_test(
+        name = name,
+        srcs = ["//bazel/sh:graph-replay.sh"],
+        args = ["$(rlocationpath @graph_records//:root)", name] + GRAPH_AUDIT_COMMANDS[name],
+        data = data + [
+            "//:bazel_pins",
+            "//bazel:bazel_patterns.py",
+            "@graph_records//:root",
+            "@graph_records//:records",
+        ],
+        env = {
+            "BAZEL_PATTERNS_BACKEND": "replay",
+            "BAZEL_PATTERNS_RECORD": ".graph-audit-records",
+            "CHECK_CLASS": "quality",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
+        env_inherit = ["GRAPH_AUDIT_HEAD", "LEGION_RUNNER_TOOLS"],
+        tags = ["quality"],
         **kwargs
     )
 

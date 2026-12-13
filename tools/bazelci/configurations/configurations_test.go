@@ -248,3 +248,40 @@ func TestReadRequiredDispatchScopes(t *testing.T) {
 		}
 	}
 }
+
+func TestReadGraphPreparationRequiresOneWholeNativeTest(t *testing.T) {
+	for _, seconds := range []int{0, 120, 600} {
+		c := fixtureConfiguration()
+		c.Required = true
+		c.Scopes = []string{"dispatch-two-builds", "formal-models-deep"}
+		c.GraphAudit = &GraphAudit{Checker: "test_inventory", TimeoutSeconds: seconds}
+		c.Executor.Matrix = []map[string]any{{}}
+		c.PatternSets = []PatternSet{{From: "caller/unit", Patterns: []string{"//bazel:test_inventory"}}}
+		path, workflow := writeFixture(t, c)
+		if _, err := Read(path, workflow); err != nil {
+			t.Fatalf("valid combined bound %d: %v", seconds, err)
+		}
+		for _, mutate := range []func(*Configuration){
+			func(c *Configuration) { c.Required = false },
+			func(c *Configuration) { c.GraphAudit.Checker = "../test_inventory" },
+			func(c *Configuration) { c.GraphAudit.TimeoutSeconds = -1 },
+			func(c *Configuration) { c.Execution = "native" },
+			func(c *Configuration) { c.Command = "build" },
+			func(c *Configuration) { c.Executor.Matrix = []map[string]any{{}, {"leg": 2}} },
+			func(c *Configuration) { c.PatternSets[0].Patterns = []string{"//bazel/..."} },
+			func(c *Configuration) { c.PatternSets[0].Patterns = []string{"//bazel:test_inventory", "//p:test"} },
+			func(c *Configuration) { c.StartupFlags = []string{"--output_base=/other"} },
+			func(c *Configuration) { c.Flags = []string{"--test_env=GRAPH_AUDIT_RECORDS"} },
+		} {
+			bad := c
+			copy := *c.GraphAudit
+			bad.GraphAudit = &copy
+			bad.PatternSets = []PatternSet{{From: "caller/unit", Patterns: []string{"//bazel:test_inventory"}}}
+			mutate(&bad)
+			path, workflow := writeFixture(t, bad)
+			if _, err := Read(path, workflow); err == nil {
+				t.Fatalf("accepted graph preparation outside its dedicated invocation: %+v", bad)
+			}
+		}
+	}
+}

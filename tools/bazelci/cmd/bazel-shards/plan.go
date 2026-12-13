@@ -87,18 +87,19 @@ type entry struct {
 }
 
 type group struct {
-	Configuration string   `json:"configuration"`
-	Execution     string   `json:"execution"`
-	Command       string   `json:"command"`
-	StartupFlags  []string `json:"startup_flags"`
-	Flags         []string `json:"flags"`
-	RunUnder      string   `json:"run_under,omitempty"`
-	LabelsFile    string   `json:"labels_file"`
-	LabelsSHA256  string   `json:"labels_sha256"`
-	Count         int      `json:"count"`
-	Labels        []string `json:"-"`
-	CIOnly        []string `json:"ci_only,omitempty"`
-	Docker        []string `json:"docker,omitempty"`
+	Configuration string                     `json:"configuration"`
+	Execution     string                     `json:"execution"`
+	Command       string                     `json:"command"`
+	StartupFlags  []string                   `json:"startup_flags"`
+	Flags         []string                   `json:"flags"`
+	RunUnder      string                     `json:"run_under,omitempty"`
+	GraphAudit    *configurations.GraphAudit `json:"graph_audit,omitempty"`
+	LabelsFile    string                     `json:"labels_file"`
+	LabelsSHA256  string                     `json:"labels_sha256"`
+	Count         int                        `json:"count"`
+	Labels        []string                   `json:"-"`
+	CIOnly        []string                   `json:"ci_only,omitempty"`
+	Docker        []string                   `json:"docker,omitempty"`
 }
 
 type dependencies struct {
@@ -321,6 +322,9 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 		if len(labels) == 0 {
 			return nil, fmt.Errorf("%s: catalog query produced no targets", c.Name)
 		}
+		if c.GraphAudit != nil && !slices.Equal(labels, c.PatternSets[0].Patterns) {
+			return nil, fmt.Errorf("%s: graph preparation target did not resolve to its one declared checker", c.Name)
+		}
 		flags := slices.Clone(nonNil(c.Flags))
 		if opts.quality && c.Command == "test" {
 			flags = append(flags, "--config=quality")
@@ -372,7 +376,7 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 			}
 			selected := len(mine) > 0
 			e := entry{Entry: c.Name + "-" + strconv.Itoa(i+1), Caller: caller, Unit: unit, Leg: i + 1, Architecture: c.Architecture, Workflow: c.Executor.Workflow, Job: c.Executor.Job, Matrix: matrix, DeadlineMinutes: c.Executor.DeadlineMinutes, Selected: selected,
-				Groups: []group{{Configuration: c.Name, Execution: c.Execution, Command: c.Command, StartupFlags: nonNil(c.StartupFlags), Flags: flags, RunUnder: c.RunUnder, Labels: nonNil(mine), Count: len(mine), CIOnly: ciOnly, Docker: docker}}}
+				Groups: []group{{Configuration: c.Name, Execution: c.Execution, Command: c.Command, StartupFlags: nonNil(c.StartupFlags), Flags: flags, RunUnder: c.RunUnder, GraphAudit: c.GraphAudit, Labels: nonNil(mine), Count: len(mine), CIOnly: ciOnly, Docker: docker}}}
 			p.Entries = append(p.Entries, e)
 			if selected {
 				if units[caller] == nil {
@@ -588,6 +592,12 @@ func readPlan(path string) (*shardPlan, error) {
 				return nil, fmt.Errorf("invalid configured group in %s", e.Entry)
 			}
 			groups[g.Configuration] = true
+			if err := g.GraphAudit.Validate(); err != nil {
+				return nil, err
+			}
+			if g.GraphAudit != nil && (g.Command != "test" || g.Execution != "bazel" || len(e.Groups) != 1 || e.Leg != 1 || g.Count > 1 || len(g.StartupFlags) != 0 || g.RunUnder != "") {
+				return nil, fmt.Errorf("invalid dedicated graph invocation in %s", e.Entry)
+			}
 			if filepath.IsAbs(g.LabelsFile) || filepath.Clean(g.LabelsFile) != g.LabelsFile || strings.HasPrefix(g.LabelsFile, "..") || g.LabelsFile == "." {
 				return nil, fmt.Errorf("unsafe labels file")
 			}
@@ -606,6 +616,12 @@ func readPlan(path string) (*shardPlan, error) {
 			for _, label := range g.Labels {
 				if !strings.HasPrefix(label, "//") || !strings.Contains(label, ":") {
 					return nil, fmt.Errorf("invalid requested label %q", label)
+				}
+				if g.GraphAudit != nil {
+					_, target, _ := strings.Cut(label, ":")
+					if target != g.GraphAudit.Checker {
+						return nil, fmt.Errorf("%s: graph preparation and requested target differ", e.Entry)
+					}
 				}
 			}
 		}

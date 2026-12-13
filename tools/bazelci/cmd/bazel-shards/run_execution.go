@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -27,8 +28,23 @@ func executionContext(follow bool) (context.Context, context.CancelFunc) {
 }
 
 func executeGroup(ctx context.Context, p *shardPlan, e entry, g group, digest, root, dir, recoveryDir, bazel, reader string, environment []string, local, follow bool, stdout, stderr io.Writer) (int, error) {
+	if g.GraphAudit != nil && !follow {
+		return statusIncomplete, fmt.Errorf("graph execution requires the native failure follower")
+	}
+	if g.GraphAudit != nil && g.GraphAudit.TimeoutSeconds > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(g.GraphAudit.TimeoutSeconds)*time.Second)
+		defer cancel()
+	}
+	environment = withoutGraphBinding(environment)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return statusIncomplete, err
+	}
+	records := filepath.Join(dir, "records")
+	if g.GraphAudit != nil {
+		if err := os.Mkdir(records, 0o700); err != nil {
+			return statusIncomplete, err
+		}
 	}
 	labels := filepath.Join(dir, "targets.txt")
 	if err := os.WriteFile(labels, []byte(strings.Join(g.Labels, "\n")+"\n"), 0o644); err != nil {
@@ -59,8 +75,26 @@ func executeGroup(ctx context.Context, p *shardPlan, e entry, g group, digest, r
 	if err := os.WriteFile(filepath.Join(dir, "argv"), []byte(strings.Join(command, "\x00")+"\x00"), 0o644); err != nil {
 		return statusIncomplete, err
 	}
+	if g.GraphAudit != nil {
+		launcher, err := exec.LookPath(bazel)
+		if err != nil {
+			return statusIncomplete, err
+		}
+		bazel, err = filepath.Abs(launcher)
+		if err != nil {
+			return statusIncomplete, err
+		}
+		preparation := slices.DeleteFunc(slices.Clone(environment), func(value string) bool { return strings.HasPrefix(value, "BAZEL=") })
+		preparation = append(preparation, "BAZEL="+bazel)
+		if err := graphPhase(ctx, root, dir, "prepare", preparation, stdout, stderr, "prepare", g.GraphAudit.Checker, filepath.Join(records, g.GraphAudit.Checker), p.Head); err != nil {
+			return statusIncomplete, err
+		}
+	}
 	producer := exec.Command(bazel, command...)
 	producer.Dir, producer.Env = root, environment
+	if g.GraphAudit != nil {
+		producer.Env = append(slices.Clone(environment), "GRAPH_AUDIT_RECORDS="+records, "GRAPH_AUDIT_HEAD="+p.Head)
+	}
 	producer.Stdout, producer.Stderr = stdout, stderr
 	fmt.Fprintf(stdout, "bazel-shards: %s: %s %s\n", g.Configuration, bazel, strings.Join(command, " "))
 	bepPath := filepath.Join(dir, "bep.json")
@@ -72,6 +106,14 @@ func executeGroup(ctx context.Context, p *shardPlan, e entry, g group, digest, r
 		state, err = nativeResult(reader, g, bepPath, labels, dir)
 		if state != 1 && producerErr != nil {
 			state, err = statusIncomplete, errors.Join(err, fmt.Errorf("Bazel exited without a confirmed failed check: %w", producerErr))
+		}
+	}
+	if g.GraphAudit != nil {
+		verifyErr := graphPhase(ctx, root, dir, "verify", environment, stdout, stderr, "verify", p.Head)
+		err = errors.Join(err, verifyErr)
+		if state != 1 && (verifyErr != nil || ctx.Err() != nil) {
+			state = statusIncomplete
+			err = errors.Join(err, ctx.Err())
 		}
 	}
 	// Native FAIL outranks a missing profile/log or a failed verdict write.
@@ -142,39 +184,46 @@ func followGroup(ctx context.Context, producer *exec.Cmd, reader string, g group
 	// Starting the follower precedes the producer. Only reaping the producer closes its control.
 	producer.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	producer.WaitDelay = childGrace
-	producerErr := producer.Start()
+	producerErr := ctx.Err()
+	if producerErr == nil {
+		producerErr = producer.Start()
+	}
 	if producerErr == nil {
 		producerErr = waitProducer(ctx, producer)
 	}
 	completion.Close()
+	var evidenceErr error
+	if g.GraphAudit != nil {
+		evidenceErr = phaseExit(dir, "native", producer)
+	}
 	followerErr := waitFollower(ctx, follower, followerDone)
 	var exited *exec.ExitError
 	if errors.As(followerErr, &exited) && exited.ExitCode() == 3 {
 		// Direct owner status: this follower confirmed a failure it could not publish.
-		return 1, fmt.Errorf("native reader confirmed a failure but could not record it (exit 3)")
+		return 1, errors.Join(fmt.Errorf("native reader confirmed a failure but could not record it (exit 3)"), evidenceErr)
 	}
 	body, markerErr := os.ReadFile(marker)
 	if len(body) > 0 && markerErr == nil {
 		// These are the existing follower's native records, not an interpretation of child status.
 		_, reportErr := nativeReportResult(raw.Bytes(), g, path, dir)
-		return 1, errors.Join(reportErr, followerErr)
+		return 1, errors.Join(reportErr, followerErr, evidenceErr)
 	}
 	if followerErr != nil {
 		// Preserve partial JSON too, but a reader setup/usage/start failure establishes no verdict.
 		writeErr := os.WriteFile(filepath.Join(dir, "verdict.json"), raw.Bytes(), 0o644)
-		return statusIncomplete, errors.Join(fmt.Errorf("native verdict reader: %w", followerErr), writeErr)
+		return statusIncomplete, errors.Join(fmt.Errorf("native verdict reader: %w", followerErr), writeErr, evidenceErr)
 	}
 	state, reportErr := nativeReportResult(raw.Bytes(), g, path, dir)
 	if state == 1 {
-		return state, reportErr
+		return state, errors.Join(reportErr, evidenceErr)
 	}
 	original, statErr := inode.Stat()
 	current, currentErr := os.Stat(path)
 	if statErr != nil || currentErr != nil || !os.SameFile(original, current) {
 		return statusIncomplete, errors.Join(reportErr, fmt.Errorf("BEP path no longer names the producer's original inode"))
 	}
-	if producerErr != nil || ctx.Err() != nil {
-		return statusIncomplete, errors.Join(reportErr, fmt.Errorf("Bazel ended without a confirmed failed check: %v", producerErr), ctx.Err())
+	if producerErr != nil || ctx.Err() != nil || evidenceErr != nil {
+		return statusIncomplete, errors.Join(reportErr, fmt.Errorf("Bazel ended without a confirmed failed check: %v", producerErr), ctx.Err(), evidenceErr)
 	}
 	return state, reportErr
 }

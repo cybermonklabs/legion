@@ -88,6 +88,17 @@ Each package below belongs to one of them or is shared by several, and its line 
 - `packages/daemon` and `packages/envoy` are two Go modules.
   The daemon imports only packages of the Envoy module that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those.
 
+- Graph-audit checkers read native query facts through `bazel/bazel_patterns.py`, which owns live, record and replay behavior and validates each raw request and answer.
+  `bazel/graph-records.sh` prepares per-check publications and source-HEAD gates; it is not the configured planner or the Go runner.
+  `bazel/graph_records.bzl` validates the source records with the same parser before copying raw bytes through one watched `@graph_records` repository.
+  Its repository-time validator uses the Bazel client's `python3`; `graph_audit_test` in `bazel/sh/defs.bzl` runs checkers over declared source and fact copies.
+  The configured catalog owns each graph entry's checker identity and optional combined step bound, independently of its executor-job deadline.
+  Shared `InvocationProjection` preserves workflow admission and setup without publishing records.
+  The Go runner prepares each admitted graph invocation before starting its native Bazel producer and verifies source HEAD and tracked state afterward under one deadline.
+  The existing follower owns native verdicts and failure recovery; a confirmed failure survives later gating, evidence loss or cancellation.
+  Graph transport binds only that native invocation, and only graph targets inherit its source HEAD.
+  Existing lint pull-request gates and held placement still apply.
+
 - `packages/test-fixtures` depends on no workspace package, and each of the nine other TypeScript packages depends on it for its tests alone.
 
 ## Component notes

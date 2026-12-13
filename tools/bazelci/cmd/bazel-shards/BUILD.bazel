@@ -5,12 +5,16 @@ go_test(
     srcs = [
         "plan_test.go",
         "run_execution_test.go",
+        "run_graph_test.go",
         "run_test.go",
     ],
     data = [
         "//:.github/ci/configurations.json",  # keep
         "//:.github/ci/pull-request-held-back.json",  # keep
         "//:github_workflows",  # keep
+        "//bazel:bazel_patterns.py",
+        "//bazel:graph-records.sh",
+        "//bazel:graph_records.bzl",
         "//tools:bazelci_testdata",
         "//tools/bazelci/cmd/bazel-cache",
     ],
@@ -28,6 +32,7 @@ go_library(
         "query.go",
         "run.go",
         "run_execution.go",
+        "run_graph.go",
         "run_local.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-shards",

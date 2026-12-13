@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
+	"github.com/sjawhar/legion/tools/bazelci/configurations"
 )
 
 const statusIncomplete = 3
@@ -153,14 +154,15 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if err := json.NewEncoder(stdout).Encode(struct {
-		Entry          string   `json:"entry"`
-		Selected       bool     `json:"selected"`
-		Labels         []string `json:"labels"`
-		Selection      string   `json:"selection"`
-		Command        string   `json:"command"`
-		Workflow       string   `json:"workflow"`
-		PlanRunAttempt string   `json:"plan_run_attempt"`
-	}{e.Entry, e.Selected, labels, digest, e.Groups[0].Command, normalizeWorkflow(e.Workflow), p.Attempt}); err != nil {
+		Entry          string                     `json:"entry"`
+		Selected       bool                       `json:"selected"`
+		Labels         []string                   `json:"labels"`
+		Selection      string                     `json:"selection"`
+		Command        string                     `json:"command"`
+		Workflow       string                     `json:"workflow"`
+		PlanRunAttempt string                     `json:"plan_run_attempt"`
+		GraphAudit     *configurations.GraphAudit `json:"graph_audit,omitempty"`
+	}{e.Entry, e.Selected, labels, digest, e.Groups[0].Command, normalizeWorkflow(e.Workflow), p.Attempt, e.Groups[0].GraphAudit}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
@@ -286,7 +288,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 
 func commandEnvironment(p *shardPlan) []string {
 	env := slices.DeleteFunc(os.Environ(), func(value string) bool {
-		return strings.HasPrefix(value, "CI_BASE_SHA=") || strings.HasPrefix(value, "CI_COMPARISON_KIND=") || strings.HasPrefix(value, "REGISTRY_MODE=") || strings.HasPrefix(value, "REGISTRY_HEAD_SHA=") || strings.HasPrefix(value, "ACTIONS_ID_TOKEN_REQUEST_TOKEN=") || strings.HasPrefix(value, "ACTIONS_ID_TOKEN_REQUEST_URL=")
+		return strings.HasPrefix(value, "CI_BASE_SHA=") || strings.HasPrefix(value, "CI_COMPARISON_KIND=") || strings.HasPrefix(value, "REGISTRY_MODE=") || strings.HasPrefix(value, "REGISTRY_HEAD_SHA=") || strings.HasPrefix(value, "ACTIONS_ID_TOKEN_REQUEST_TOKEN=") || strings.HasPrefix(value, "ACTIONS_ID_TOKEN_REQUEST_URL=") || strings.HasPrefix(value, "GRAPH_AUDIT_RECORDS=") || strings.HasPrefix(value, "GRAPH_AUDIT_HEAD=")
 	})
 	if p.Comparison != nil {
 		env = append(env, "CI_COMPARISON_KIND=none")

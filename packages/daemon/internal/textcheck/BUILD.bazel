@@ -17,6 +17,12 @@ _CLAIMS_WALK = [
     "TestTheClaimsMatcherNamesEachStatementAsItIsSent",
 ]
 
+_CLAIMS_PLANTED = [
+    "TestTheClaimsWalk.*",
+    "TestTheClaimsRulesReadNoClauseInAnUnreadPart",
+    "TestTheWalkListsAMigrationOfTheEmbeddedList",
+]
+
 go_library(
     name = "textcheck",
     srcs = ["doc.go"],
@@ -41,6 +47,7 @@ go_test(
         "claims_walk_values_test.go",
         "classify_imports_test.go",
         "credential_argument_test.go",
+        "main_test.go",
         "news_ledger_test.go",
         "operator_guides_pairs_test.go",
         "pull_request_readers_test.go",
@@ -51,20 +58,15 @@ go_test(
         "transaction_boundary_test.go",
         "without_jit_test.go",
     ],
-    # The tests that run the host's go (`go list -deps ./cmd/legion`, packages.Load) are
-    # textcheck_go_list_test's, the claims walk of the daemon module's source is
-    # textcheck_claims_walk_test's, and the credential check, which reads every text file of the
-    # repository, is textcheck_repository_walk_test's (all below).
     args = [
         "-test.skip",
-        anchored(_GO_LIST_TESTS + _CLAIMS_WALK + _REPOSITORY_WALK),
+        anchored(_GO_LIST_TESTS + _CLAIMS_WALK + _CLAIMS_PLANTED + _REPOSITORY_WALK),
     ],  # keep
     data = [
         "//packages/daemon:tree",  # keep
         "//packages/daemon/internal/classify:files_any_go_but_all_any_test_go",  # keep
     ],
     embed = [":textcheck"],
-    # Parts inherit this fixed-rule classification unless they supply their own tags.
     tags = ["quality"],  # keep
     deps = [
         "//packages/daemon/internal/config",
@@ -73,6 +75,18 @@ go_test(
         "//packages/envoy/testexec",
         "@org_golang_x_tools//go/packages",
     ],
+)
+
+# These tests read synthetic modules, so they do not need the base's repository-tree data.
+# keep
+go_test_part(
+    name = "textcheck_claims_planted_test",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        anchored(_CLAIMS_PLANTED),
+    ],
+    data = [],
 )
 
 # The tests of this package that run the host's go (`go list -deps ./cmd/legion`, and

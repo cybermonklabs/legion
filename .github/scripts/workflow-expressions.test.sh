@@ -1082,5 +1082,59 @@ class ConfiguredPrerequisiteContracts(unittest.TestCase):
                     read_configured_plan(path, NEW_SHA, "42", "2")
 
 
+class GraphPreparationInvocation(unittest.TestCase):
+    def test_projection_carries_the_plan_bound_without_binding_graph_actions(self):
+        sys.path.insert(0, str(REPO / "bazel"))
+        from bazel_patterns import InvocationProjection
+
+        with tempfile.TemporaryDirectory(prefix="graph-invocation.") as temporary:
+            root = Path(temporary)
+            workflow = ".github/workflows/graph.yaml"
+            job = {"env": {"GRAPH_AUDIT_HEAD": "must-not-inherit"},
+                   "steps": [{"id": "bazel-setup", "uses": "./.github/actions/setup-bazel",
+                              "with": {"cache-bucket": "fixture-bucket", "cache-region": "fixture-region",
+                                       "cache-role": "fixture-role"}},
+                             {"uses": "./.github/actions/bazel-test",
+                              "env": {"GRAPH_AUDIT_RECORDS": "/must/not/be/action/input"},
+                              "with": {"job": "graph", "unit": "inventory", "workflow": workflow}}]}
+            documents = {
+                ".github/workflows/ci.yaml": {"jobs": {"graph": {"uses": "./" + workflow}}},
+                workflow: {"jobs": {"graph": job}},
+                ".github/actions/setup-bazel/action.yml": yaml.safe_load(
+                    (REPO / ".github/actions/setup-bazel/action.yml").read_text()),
+                ".github/actions/bazel-test/action.yml": yaml.safe_load(
+                    (REPO / ".github/actions/bazel-test/action.yml").read_text()),
+            }
+            for path, document in documents.items():
+                destination = root / path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_text(yaml.safe_dump(document))
+            for name in (".github/ci-images.yaml", ".github/ci-tools.yaml"):
+                (root / name).write_bytes((REPO / name).read_bytes())
+            entry = {"entry": "graph-1", "caller": "graph", "unit": "inventory", "leg": 1,
+                     "workflow": workflow, "job": "graph", "matrix": {},
+                     "groups": [{"graph_audit": {"checker": "test_inventory", "timeout_seconds": 120}}]}
+            plan = {"head": NEW_SHA, "ci_base_sha": OLD_SHA, "registry_mode": "head",
+                    "outputs": {}, "entries": [entry]}
+            projection = InvocationProjection(root, plan, {"PATH": os.defpath}, str(root / "runner-temp"))
+            call, = projection.invocations(entry)
+            self.assertNotIn("error", call, call)
+            self.assertEqual(call["graph_audit"], {"checker": "test_inventory", "timeout_seconds": 120})
+            for name in ("GRAPH_AUDIT_RECORDS", "GRAPH_AUDIT_HEAD", "LEGION_RUNNER_TOOLS",
+                         "LEGION_SERVICE_IMAGES", "LEGION_SERVICE_SETTINGS"):
+                self.assertNotIn(name, call["env"])
+            self.assertFalse((root / "runner-temp").exists(), "projection must not prepare or publish records")
+            check = projection.documents[workflow]["jobs"]["graph"]["steps"][-1]
+            check["env"]["NEEDED_CACHE"] = "${{ steps.bazel-setup.outputs.remote-cache }}"
+            refused, = projection.invocations(entry)
+            self.assertIn("error", refused)
+            self.assertNotIn("env", refused)
+            del check["env"]["NEEDED_CACHE"]
+            projection.documents[workflow]["jobs"]["graph"]["if"] = "github.event_name != 'pull_request'"
+            held, = projection.invocations(entry)
+            self.assertIn("error", held)
+            self.assertNotIn("env", held)
+
+
 unittest.main(argv=[sys.argv[0], *sys.argv[2:]], verbosity=2)
 PY

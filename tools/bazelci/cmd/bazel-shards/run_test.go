@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/tools/bazelci/configurations"
 )
 
 func TestRunRefusesWrongHeadRunAndAttempt(t *testing.T) {
@@ -431,5 +433,48 @@ func TestRunRefusesFailedPlanEvenForAnUnselectedEntry(t *testing.T) {
 	}
 	if _, err := os.Stat(keep); !os.IsNotExist(err) {
 		t.Fatalf("refused planning started execution: %v", err)
+	}
+}
+
+func TestRunListBindsGraphPreparationToItsSelectionDigest(t *testing.T) {
+	t.Setenv("GITHUB_RUN_ID", "42")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+	root, base, head := plannedRepository(t, map[string]string{"input": "base"}, map[string]string{"input": "head"})
+	p, _ := planFixture(t, "pull_request")
+	p.Head, p.CIBaseSHA = head, base
+	p.Entries = p.Entries[:1]
+	p.Entries[0].Groups[0].GraphAudit = &configurations.GraphAudit{Checker: "a_test", TimeoutSeconds: 120}
+	if err := p.applyPlacement(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "configured-plan.json")
+	if err := writePlan(path, p); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--plan", path, "--root", root, "--workflow", ".github/workflows/work.yaml", "--source", "caller/unit"}
+	var out, diagnostics bytes.Buffer
+	if code := runList(args, &out, &diagnostics); code != 0 {
+		t.Fatalf("list exited %d: %s", code, diagnostics.String())
+	}
+	var listed struct {
+		GraphAudit configurations.GraphAudit `json:"graph_audit"`
+		Selection  string                    `json:"selection"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if listed.GraphAudit.Checker != "a_test" || listed.GraphAudit.TimeoutSeconds != 120 || len(listed.Selection) != 64 {
+		t.Fatalf("list lost its preparation or combined bound: %s", out.String())
+	}
+	p.Entries[0].Groups[0].GraphAudit.TimeoutSeconds = 600
+	changed := filepath.Join(t.TempDir(), "configured-plan.json")
+	if err := writePlan(changed, p); err != nil {
+		t.Fatal(err)
+	}
+	args[1] = changed
+	args = append(args, "--selection", listed.Selection)
+	out.Reset()
+	if code := runList(args, &out, &diagnostics); code == 0 {
+		t.Fatal("changed combined bound reused the original selection digest")
 	}
 }
