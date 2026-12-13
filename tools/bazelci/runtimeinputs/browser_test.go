@@ -494,23 +494,29 @@ func testBrowserPreparedProfiles(t *testing.T) {
 	})
 }
 
+func browserPreparedDiscoveredFixture(t *testing.T, profile string) (Host, Browser, string) {
+	t.Helper()
+	host, prepared := browserPreparedProfileFixture(t, profile)
+	runtimeRoot, runtimeHost := fixtureBrowserRuntime(t, profile)
+	host.Path += ":" + runtimeHost.Path
+	t.Setenv("PATH", host.Path)
+	prepared.DiscoverRuntime = true
+	prepared.BrowserPaths, prepared.NativePaths = nil, nil
+	if strings.HasSuffix(profile, "-alone") || profile == "chromium-bus" {
+		support := prepared.Root + "/postgres/support"
+		writeFixture(t, support+"/lib/vector.so", "native extension", 0o644)
+		writeFixture(t, support+"/share/postgresql.conf.sample", "native defaults", 0o644)
+		writeFixture(t, prepared.PostgreSQLBin+"/pg_config",
+			"#!/bin/sh\ncase \"$1\" in\n--pkglibdir) printf '%s\\n' '"+support+"/lib' ;;\n--sharedir) printf '%s\\n' '"+support+"/share' ;;\n*) exit 2 ;;\nesac\n", 0o755)
+	}
+	return host, prepared, runtimeRoot
+}
+
 func TestBrowserPreparedDiscoveredInputs(t *testing.T) {
 	for _, profile := range []string{"firefox-alone", "ask-card"} {
 		t.Run(profile, func(t *testing.T) {
-			host, prepared := browserPreparedProfileFixture(t, profile)
-			runtimeRoot, runtimeHost := fixtureBrowserRuntime(t, profile)
-			host.Path += ":" + runtimeHost.Path
-			t.Setenv("PATH", host.Path)
-			prepared.DiscoverRuntime = true
-			prepared.BrowserPaths, prepared.NativePaths = nil, nil
+			host, prepared, runtimeRoot := browserPreparedDiscoveredFixture(t, profile)
 			alone := strings.HasSuffix(profile, "-alone") || profile == "chromium-bus"
-			if alone {
-				support := prepared.Root + "/postgres/support"
-				writeFixture(t, support+"/lib/vector.so", "native extension", 0o644)
-				writeFixture(t, support+"/share/postgresql.conf.sample", "native defaults", 0o644)
-				writeFixture(t, prepared.PostgreSQLBin+"/pg_config",
-					"#!/bin/sh\ncase \"$1\" in\n--pkglibdir) printf '%s\\n' '"+support+"/lib' ;;\n--sharedir) printf '%s\\n' '"+support+"/share' ;;\n*) exit 2 ;;\nesac\n", 0o755)
-			}
 			compute := func() string {
 				t.Helper()
 				images, settings, err := BrowserInputs(host, prepared)
@@ -536,6 +542,205 @@ func TestBrowserPreparedDiscoveredInputs(t *testing.T) {
 			}
 			if _, _, err := BrowserInputs(host, prepared); err == nil {
 				t.Fatal("missing discovered browser payload produced canonical inputs")
+			}
+		})
+	}
+}
+
+func TestBrowserPreparedSelectionCapture(t *testing.T) {
+	host, prepared, runtimeRoot := browserPreparedDiscoveredFixture(t, "firefox-alone")
+	output := filepath.Join(t.TempDir(), "selection.json")
+	t.Setenv("GITHUB_ACTIONS", "true")
+	t.Setenv("LEGION_HOST_INPUTS_CAPTURE", "")
+	t.Setenv("LEGION_HOST_INPUTS_BROWSER_SELECTION", output)
+	t.Setenv("GITHUB_SHA", strings.Repeat("a", 40))
+	t.Setenv("GITHUB_RUN_ID", "42")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+	probes := filepath.Join(t.TempDir(), "probes")
+	probePath := runtimeRoot + "/bin1/bun"
+	probe, err := os.ReadFile(probePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, probePath, "#!/bin/sh\nprintf 'probe\\n' >> '"+probes+"'\n"+strings.TrimPrefix(string(probe), "#!/bin/sh\n"), 0o755)
+	calls := 0
+	compute := func(t *testing.T) (map[string]any, map[string]any) {
+		t.Helper()
+		images, settings, err := BrowserInputs(host, prepared)
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls++
+		data, err := os.ReadFile(probes)
+		if err != nil || string(data) != strings.Repeat("probe\n", calls) {
+			t.Fatalf("browser selection was not computed once per preparation: %q, %v", data, err)
+		}
+		return images, settings
+	}
+	images, settings := compute(t)
+	unchanged := func(t *testing.T) {
+		t.Helper()
+		gotImages, gotSettings := compute(t)
+		if !reflect.DeepEqual(gotImages, images) || !reflect.DeepEqual(gotSettings, settings) {
+			t.Fatal("capture changed normal prepared browser inputs")
+		}
+	}
+	absent := func(t *testing.T, path string) {
+		t.Helper()
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("unexpected capture output at %q: %v", path, err)
+		}
+	}
+	absent(t, output)
+	t.Setenv("LEGION_HOST_INPUTS_CAPTURE", "1")
+	for _, control := range []struct{ name, variable, value string }{
+		{"absent Actions opt-in", "GITHUB_ACTIONS", ""},
+		{"wrong Actions opt-in", "GITHUB_ACTIONS", "1"},
+		{"absent capture opt-in", "LEGION_HOST_INPUTS_CAPTURE", ""},
+		{"wrong capture opt-in", "LEGION_HOST_INPUTS_CAPTURE", "true"},
+		{"absent output", "LEGION_HOST_INPUTS_BROWSER_SELECTION", ""},
+		{"relative output", "LEGION_HOST_INPUTS_BROWSER_SELECTION", "selection.json"},
+		{"missing head", "GITHUB_SHA", ""},
+		{"invalid head", "GITHUB_SHA", strings.Repeat("x", 40)},
+		{"missing run", "GITHUB_RUN_ID", ""},
+		{"invalid run", "GITHUB_RUN_ID", "42\n"},
+		{"missing attempt", "GITHUB_RUN_ATTEMPT", ""},
+		{"invalid attempt", "GITHUB_RUN_ATTEMPT", "0"},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			t.Setenv(control.variable, control.value)
+			unchanged(t)
+			absent(t, output)
+			if control.name == "relative output" {
+				absent(t, "selection.json")
+			}
+		})
+	}
+	for _, binding := range []struct{ head, run, attempt string }{
+		{strings.Repeat("a", 40), "42", "1"},
+		{strings.Repeat("b", 40), "43", "2"},
+	} {
+		t.Run("binding/"+binding.run, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "selection.json")
+			t.Setenv("LEGION_HOST_INPUTS_BROWSER_SELECTION", path)
+			t.Setenv("GITHUB_SHA", binding.head)
+			t.Setenv("GITHUB_RUN_ID", binding.run)
+			t.Setenv("GITHUB_RUN_ATTEMPT", binding.attempt)
+			unchanged(t)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]any{
+				"schema": "scratch-browser-selection-1", "profile": "firefox-alone",
+				"head": binding.head, "run_id": binding.run, "run_attempt": binding.attempt,
+				"runtime_identity": settings["dispatch-browser"].(map[string]any)["browser_runtime"],
+				"browsers": []any{map[string]any{
+					"project": "firefox-alone", "engine": "firefox",
+					"executable": runtimeRoot + "/selected/firefox-alone", "directory": runtimeRoot + "/selected",
+				}},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("selection carrier = %#v, want %#v", got, want)
+			}
+			info, err := os.Stat(path)
+			if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+				t.Fatalf("selection output is not a private regular file: %v, %v", info, err)
+			}
+		})
+	}
+	t.Run("no overwrite", func(t *testing.T) {
+		writeFixture(t, output, "existing observation", 0o600)
+		unchanged(t)
+		data, err := os.ReadFile(output)
+		if err != nil || string(data) != "existing observation" {
+			t.Fatalf("existing output was changed: %q, %v", data, err)
+		}
+	})
+	t.Run("no symlink overwrite", func(t *testing.T) {
+		target := filepath.Join(t.TempDir(), "target")
+		link := filepath.Join(t.TempDir(), "selection.json")
+		writeFixture(t, target, "existing target", 0o600)
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("LEGION_HOST_INPUTS_BROWSER_SELECTION", link)
+		unchanged(t)
+		data, err := os.ReadFile(target)
+		if err != nil || string(data) != "existing target" {
+			t.Fatalf("symlink target was changed: %q, %v", data, err)
+		}
+	})
+	t.Run("observer I/O failure", func(t *testing.T) {
+		parent := filepath.Join(t.TempDir(), "missing")
+		t.Setenv("LEGION_HOST_INPUTS_BROWSER_SELECTION", filepath.Join(parent, "selection.json"))
+		unchanged(t)
+		absent(t, parent)
+	})
+	t.Run("explicit paths remain unobserved", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "selection.json")
+		t.Setenv("LEGION_HOST_INPUTS_BROWSER_SELECTION", path)
+		prepared.DiscoverRuntime = false
+		prepared.BrowserPaths = []string{prepared.Root + "/browser"}
+		prepared.NativePaths = []string{prepared.Root + "/native"}
+		if _, _, err := BrowserInputs(host, prepared); err != nil {
+			t.Fatal(err)
+		}
+		absent(t, path)
+	})
+}
+
+func TestBrowserSelectionCaptureUnavailable(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "true")
+	t.Setenv("LEGION_HOST_INPUTS_CAPTURE", "1")
+	t.Setenv("GITHUB_SHA", strings.Repeat("a", 40))
+	t.Setenv("GITHUB_RUN_ID", "42")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+	for _, control := range []struct {
+		name  string
+		value any
+	}{
+		{"missing runtime", nil},
+		{"missing browsers", map[string]any{}},
+		{"empty browsers", map[string]any{"browsers": []any{}}},
+		{"unsupported browsers", map[string]any{"browsers": "firefox"}},
+		{"missing browser", map[string]any{"browsers": []any{nil}}},
+		{"incomplete browser", map[string]any{"browsers": []any{map[string]any{"engine": "firefox"}}}},
+		{"unsupported engine", map[string]any{"browsers": []any{map[string]any{
+			"project": "firefox-alone", "engine": "remote", "executable": "/payload/firefox", "directory": "/payload",
+		}}}},
+		{"relative executable", map[string]any{"browsers": []any{map[string]any{
+			"project": "firefox-alone", "engine": "firefox", "executable": "firefox", "directory": "/payload",
+		}}}},
+		{"relative directory", map[string]any{"browsers": []any{map[string]any{
+			"project": "firefox-alone", "engine": "firefox", "executable": "/payload/firefox", "directory": "payload",
+		}}}},
+		{"outside payload", map[string]any{"browsers": []any{map[string]any{
+			"project": "firefox-alone", "engine": "firefox", "executable": "/other/firefox", "directory": "/payload",
+		}}}},
+		{"broad payload", map[string]any{"browsers": []any{map[string]any{
+			"project": "firefox-alone", "engine": "firefox", "executable": "/payload/firefox", "directory": "/",
+		}}}},
+		{"missing project", map[string]any{"browsers": []any{map[string]any{
+			"engine": "firefox", "executable": "/payload/firefox", "directory": "/payload",
+		}}}},
+		{"unencodable browser", map[string]any{"browsers": []any{map[string]any{
+			"project": "firefox-alone", "engine": "firefox", "executable": "/payload/firefox", "directory": "/payload", "unsupported": make(chan int),
+		}}}},
+		{"oversized browser", map[string]any{"browsers": []any{map[string]any{
+			"project": strings.Repeat("x", browserDiscoveryBytes), "engine": "firefox", "executable": "/payload/firefox", "directory": "/payload",
+		}}}},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "selection.json")
+			t.Setenv("LEGION_HOST_INPUTS_BROWSER_SELECTION", output)
+			captureBrowserSelection("firefox-alone", control.value, "v1:sha256:"+strings.Repeat("a", 64))
+			if _, err := os.Lstat(output); !os.IsNotExist(err) {
+				t.Fatalf("invalid selection produced a carrier: %v", err)
 			}
 		})
 	}

@@ -311,6 +311,7 @@ func preparedBrowserInputs(host Host, prepared Browser) (map[string]any, map[str
 			return nil, nil, err
 		}
 		projection["browser_runtime"] = identity
+		captureBrowserSelection(prepared.Profile, value, identity)
 	}
 	if alone {
 		container, err := browserContainer(prepared.Root, "alone")
@@ -382,6 +383,65 @@ func preparedBrowserInputs(host Host, prepared Browser) (map[string]any, map[str
 	projection["artifacts"] = artifacts
 	settings["dispatch-browser"] = projection
 	return images, settings, nil
+}
+
+func captureBrowserSelection(profile string, value any, identity string) {
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("LEGION_HOST_INPUTS_CAPTURE") != "1" {
+		return
+	}
+	output := os.Getenv("LEGION_HOST_INPUTS_BROWSER_SELECTION")
+	if !filepath.IsAbs(output) {
+		return
+	}
+	head, runID, attempt := os.Getenv("GITHUB_SHA"), os.Getenv("GITHUB_RUN_ID"), os.Getenv("GITHUB_RUN_ATTEMPT")
+	if len(head) != 40 || strings.Trim(head, "0123456789abcdef") != "" {
+		return
+	}
+	for _, number := range []string{runID, attempt} {
+		if number == "" || number[0] == '0' || strings.Trim(number, "0123456789") != "" {
+			return
+		}
+	}
+	runtime, _ := value.(map[string]any)
+	browsers, _ := runtime["browsers"].([]any)
+	if len(browsers) == 0 {
+		return
+	}
+	for _, browser := range browsers {
+		payload, _ := browser.(map[string]any)
+		project, _ := payload["project"].(string)
+		engine, _ := payload["engine"].(string)
+		executable, _ := payload["executable"].(string)
+		directory, _ := payload["directory"].(string)
+		if project == "" || strings.ContainsAny(project, "\x00\r\n") ||
+			(engine != "chromium" && engine != "firefox" && engine != "webkit") ||
+			!filepath.IsAbs(executable) || !filepath.IsAbs(directory) || filepath.Clean(directory) == "/" ||
+			strings.ContainsAny(executable, "\x00\r\n") || strings.ContainsAny(directory, "\x00\r\n") {
+			return
+		}
+		relative, err := filepath.Rel(directory, executable)
+		if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, "../") {
+			return
+		}
+	}
+	data, err := inputidentity.Canonical(map[string]any{
+		"schema": "scratch-browser-selection-1", "profile": profile,
+		"head": head, "run_id": runID, "run_attempt": attempt,
+		"runtime_identity": identity, "browsers": runtime["browsers"],
+	})
+	if err != nil || len(data) > browserDiscoveryBytes {
+		return
+	}
+	file, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return
+	}
+	// Capture availability must not change the native command's protocol or inputs.
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil {
+		_ = os.Remove(output)
+	}
 }
 
 func browserSettingsList(value any) bool {

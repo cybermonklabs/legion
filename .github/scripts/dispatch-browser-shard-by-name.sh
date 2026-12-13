@@ -46,6 +46,13 @@ if [ "${1:-}" = prepare ]; then
   printf 'DISPATCH_E2E_SERVER_BIN=%s\nDISPATCH_E2E_SERVER_WEB_DIST=%s\n' \
     "$DISPATCH_E2E_SERVER_BIN" "$DISPATCH_E2E_SERVER_WEB_DIST" >> "$GITHUB_ENV"
   settings=$(cd packages/dispatch && bun e2e/harness-postgres.ts runtime-inputs "$profile")
+  if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${LEGION_HOST_INPUTS_CAPTURE:-}" = 1 ]; then
+    export LEGION_HOST_INPUTS_BROWSER_SELECTION=
+    if selection_dir=$(mktemp -d "$RUNNER_TEMP/host-input-browser.XXXXXXXX" 2>/dev/null); then
+      export LEGION_HOST_INPUTS_BROWSER_SELECTION="$selection_dir/selection.json"
+    fi
+    printf 'LEGION_HOST_INPUTS_BROWSER_SELECTION=%s\n' "$LEGION_HOST_INPUTS_BROWSER_SELECTION" >> "$GITHUB_ENV"
+  fi
   exec "$writer" browser "${flags[@]}" --dispatch-bin "$DISPATCH_E2E_SERVER_BIN" \
     --postgresql-settings-json "$settings"
 fi

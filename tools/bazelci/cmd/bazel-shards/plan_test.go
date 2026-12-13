@@ -551,7 +551,7 @@ func TestDispatchScopeAndNativeDeepPlan(t *testing.T) {
 			if err := os.WriteFile(payload, []byte(tc.payload), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			only, deep, err := eventScope(tc.event, payload)
+			only, deep, err := eventScope(tc.event, payload, false)
 			if (err != nil) != tc.refused {
 				t.Fatalf("eventScope error = %v, refused=%v", err, tc.refused)
 			}

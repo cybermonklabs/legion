@@ -131,6 +131,14 @@ func (p *shardPlan) checkIdentity(head, runID, attempt string) error {
 	if planAttempt > execAttempt {
 		return fmt.Errorf("configured plan producer attempt %d is newer than executing attempt %d", planAttempt, execAttempt)
 	}
+	if p.HostInputsCapture {
+		if _, err := hostInputsRequested(os.Getenv("GITHUB_EVENT_NAME"), os.Getenv("GITHUB_REF"), "true"); err != nil {
+			return err
+		}
+		if p.Event != "workflow_dispatch" || planAttempt != execAttempt {
+			return fmt.Errorf("host-input capture requires this exact dispatch attempt")
+		}
+	}
 	return nil
 }
 
@@ -283,12 +291,15 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 
 func commandEnvironment(p *shardPlan) []string {
 	env := slices.DeleteFunc(os.Environ(), func(value string) bool {
-		return strings.HasPrefix(value, "CI_BASE_SHA=") || strings.HasPrefix(value, "CI_COMPARISON_KIND=") || strings.HasPrefix(value, "REGISTRY_MODE=") || strings.HasPrefix(value, "REGISTRY_HEAD_SHA=") || strings.HasPrefix(value, "ACTIONS_ID_TOKEN_REQUEST_TOKEN=") || strings.HasPrefix(value, "ACTIONS_ID_TOKEN_REQUEST_URL=")
+		return strings.HasPrefix(value, "CI_BASE_SHA=") || strings.HasPrefix(value, "CI_COMPARISON_KIND=") || strings.HasPrefix(value, "REGISTRY_MODE=") || strings.HasPrefix(value, "REGISTRY_HEAD_SHA=") || strings.HasPrefix(value, "LEGION_HOST_INPUTS_CAPTURE=") || strings.HasPrefix(value, "ACTIONS_ID_TOKEN_REQUEST_TOKEN=") || strings.HasPrefix(value, "ACTIONS_ID_TOKEN_REQUEST_URL=")
 	})
 	if p.Comparison != nil {
 		env = append(env, "CI_COMPARISON_KIND=none")
 	} else {
 		env = append(env, "CI_BASE_SHA="+p.CIBaseSHA)
+	}
+	if p.HostInputsCapture {
+		env = append(env, "LEGION_HOST_INPUTS_CAPTURE=1")
 	}
 	return append(env, "REGISTRY_MODE="+p.RegistryMode, "REGISTRY_HEAD_SHA="+p.Head)
 }

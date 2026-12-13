@@ -418,6 +418,8 @@ jobs:
         run: .github/scripts/dispatch-browser-postgres.sh 1
       - name: Declare the prepared alone inputs through the shared runtime contract
         id: browser-inputs
+        env:
+          LEGION_HOST_INPUTS_CAPTURE: ${{ fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true' && '1' || '0' }}
         run: .github/scripts/dispatch-browser-shard-by-name.sh prepare "${{ matrix.project }}" "${{ needs.binaries.outputs.connections }}" >> "$GITHUB_OUTPUT"
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         if: inputs.ci-ok-changes != ''
@@ -447,6 +449,22 @@ jobs:
       - name: Restore the alone reports and record from Bazel test outputs
         if: always()
         run: .github/scripts/dispatch-browser-shard-outputs.sh alone "${{ matrix.project }}" "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-alone-${{ fromJSON('{"chromium-alone":1,"chromium-bus":2,"firefox-alone":3,"webkit-alone":4}')[matrix.project] }}/bep.json"
+      - name: Finalize typed alone host-input observations
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true'
+        continue-on-error: true
+        run: >-
+          bash .github/scripts/host-input-browser.sh finalize "${{ matrix.project }}"
+          "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-alone-${{ fromJSON('{"chromium-alone":1,"chromium-bus":2,"firefox-alone":3,"webkit-alone":4}')[matrix.project] }}"
+          "$RUNNER_TEMP/host-inputs-safe"
+      - name: Keep typed alone host-input observations
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-inputs-${{ inputs.job }}-alone-${{ matrix.project }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/host-inputs-safe
+          retention-days: 7
+          if-no-files-found: ignore
       # why: .github/ci-notes/dispatch-browser.md#alone-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -578,6 +596,7 @@ jobs:
       - name: Declare the prepared multiprocess inputs through the shared runtime contract
         id: browser-inputs
         env:
+          LEGION_HOST_INPUTS_CAPTURE: ${{ fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true' && '1' || '0' }}
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
@@ -611,6 +630,22 @@ jobs:
       - name: Restore the multiprocess reports from Bazel test outputs
         if: always()
         run: .github/scripts/dispatch-browser-shard-outputs.sh multiprocess "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-multiprocess-1/bep.json"
+      - name: Finalize typed multiprocess host-input observations
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true'
+        continue-on-error: true
+        run: >-
+          bash .github/scripts/host-input-browser.sh finalize multiprocess
+          "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-multiprocess-1"
+          "$RUNNER_TEMP/host-inputs-safe"
+      - name: Keep typed multiprocess host-input observations
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-inputs-${{ inputs.job }}-multiprocess-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/host-inputs-safe
+          retention-days: 7
+          if-no-files-found: ignore
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
@@ -687,6 +722,7 @@ jobs:
       - name: Declare the prepared embedder inputs through the shared runtime contract
         id: browser-inputs
         env:
+          LEGION_HOST_INPUTS_CAPTURE: ${{ fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true' && '1' || '0' }}
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
         run: .github/scripts/dispatch-browser-shard-by-name.sh prepare embedder "${{ steps.connections.outputs.connections }}" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -714,6 +750,22 @@ jobs:
       - name: Restore the embedder reports from Bazel test outputs
         if: always()
         run: .github/scripts/dispatch-browser-shard-outputs.sh embedder "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-embedder-1/bep.json"
+      - name: Finalize typed embedder host-input observations
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true'
+        continue-on-error: true
+        run: >-
+          bash .github/scripts/host-input-browser.sh finalize embedder
+          "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-embedder-1"
+          "$RUNNER_TEMP/host-inputs-safe"
+      - name: Keep typed embedder host-input observations
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-inputs-${{ inputs.job }}-embedder-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/host-inputs-safe
+          retention-days: 7
+          if-no-files-found: ignore
       # why: .github/ci-notes/dispatch-browser.md#embedder
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
@@ -784,6 +836,7 @@ jobs:
       - name: Declare the prepared ask-card inputs through the shared runtime contract
         id: browser-inputs
         env:
+          LEGION_HOST_INPUTS_CAPTURE: ${{ fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true' && '1' || '0' }}
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
         run: .github/scripts/dispatch-browser-shard-by-name.sh prepare ask-card "${{ steps.connections.outputs.connections }}" >> "$GITHUB_OUTPUT"
       - name: Browser-test the ask card against the stand-in model
@@ -811,6 +864,22 @@ jobs:
       - name: Restore the ask-card reports from Bazel test outputs
         if: always()
         run: .github/scripts/dispatch-browser-shard-outputs.sh ask-card "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-ask-card-1/bep.json"
+      - name: Finalize typed ask-card host-input observations
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true'
+        continue-on-error: true
+        run: >-
+          bash .github/scripts/host-input-browser.sh finalize ask-card
+          "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-ask-card-1"
+          "$RUNNER_TEMP/host-inputs-safe"
+      - name: Keep typed ask-card host-input observations
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.host_inputs_capture == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-inputs-${{ inputs.job }}-ask-card-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/host-inputs-safe
+          retention-days: 7
+          if-no-files-found: ignore
       # why: .github/ci-notes/dispatch-browser.md#ask-card
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()

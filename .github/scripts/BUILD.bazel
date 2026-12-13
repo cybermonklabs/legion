@@ -1391,6 +1391,34 @@ exports_files(
     ],
 )
 
+filegroup(
+    name = "host_input_capture",
+    srcs = [
+        "host-input-browser.sh",
+        "host-input-exec.sh",
+        "host_inputs.py",
+        "//scripts/e2e/lib:process-tree.sh",
+    ],
+    visibility = [
+        "//bazel/postgres:__pkg__",
+        "//packages/dispatch:__pkg__",
+    ],
+)
+
+harness_test(
+    name = "host_inputs_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "host_inputs_test",
+    ],
+    data = [
+        ":host_input_capture",
+        "host_inputs_test.py",
+        "//bazel/postgres:pg_server.sh",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

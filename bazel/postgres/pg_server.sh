@@ -36,6 +36,7 @@ bin=$(dirname "$runfiles/$POSTGRES")
 # shellcheck source=scripts/e2e/lib/process-tree.sh
 source "$runfiles/_main/scripts/e2e/lib/process-tree.sh"
 executable=$(readlink -f "$bin/postgres")
+archive=$(dirname "$(dirname "$executable")")
 digest=$(sha256sum -- "$executable")
 sha256=${digest%% *}
 data=$TEST_TMPDIR/pg-$PORT
@@ -45,6 +46,29 @@ if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
 else
   log=/dev/stderr
 fi
+
+receipt_dir=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}
+capture=false
+capture_helper=$runfiles/_main/.github/scripts/host_inputs.py
+capture_tree=$runfiles/_main/scripts/e2e/lib/process-tree.sh
+capture_instance=pg-$PORT-$BASHPID
+capture_prefix=$receipt_dir/host-inputs/$capture_instance
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${LEGION_HOST_INPUTS_CAPTURE:-}" = 1 ] &&
+  command -v python3 >/dev/null; then
+  capture=true
+fi
+observe() {
+  local phase=$1
+  shift
+  if [ "$capture" = true ]; then
+    python3 -B "$capture_helper" run --phase "$phase" --archive "$archive" \
+      --archive-spelling "$(dirname "$bin")" \
+      --tree "$capture_tree" --out "$capture_prefix-$phase.json" \
+      --context-dir "$TEST_TMPDIR" --instance "$capture_instance" -- "$@"
+  else
+    "$@"
+  fi
+}
 
 # The wall clock in microseconds.
 now_us() {
@@ -68,7 +92,7 @@ rm -rf -- "$data" "$data.started" "$data.timed"
 rm -f -- "$data.receipt.json" "$data.expected.json"
 printf 'ci\n' >"$data.pwfile"
 began=$(now_us)
-if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
+if ! observe initdb "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
   --auth-host=scram-sha-256 -E UTF8 --locale=en_US.utf8 --no-sync --no-instructions \
   >>"$log" 2>&1; then
   echo "pg_server.sh: initdb failed; its output is above, or in $log" >&2
@@ -86,12 +110,12 @@ options=(-D "$data" -p "$PORT"
   -c pg_textsearch.compress_segments=off
   "$@")
 # Ask postgres to parse its effective options, including server_pg_stat's overrides.
-connections=$("$executable" "${options[@]}" -C max_connections)
-preloads=$("$executable" "${options[@]}" -C shared_preload_libraries)
-compression=$("$executable" "${options[@]}" -C pg_textsearch.compress_segments)
+connections=$(observe inspect-connections "$executable" "${options[@]}" -C max_connections)
+preloads=$(observe inspect-preloads "$executable" "${options[@]}" -C shared_preload_libraries)
+compression=$(observe inspect-compression "$executable" "${options[@]}" -C pg_textsearch.compress_segments)
 # Before preloads, -C returns this custom boolean's placeholder spelling. Canonicalize it
 # through a core boolean GUC's native parser; this -C-only override never reaches the server.
-compression=$("$executable" "${options[@]}" -c "full_page_writes=$compression" -C full_page_writes)
+compression=$(observe inspect-boolean "$executable" "${options[@]}" -c "full_page_writes=$compression" -C full_page_writes)
 jq -cn --argjson max_connections "$connections" --arg shared_preload_libraries "$preloads" \
   --arg pg_textsearch_compress_segments "$compression" \
   '{max_connections:$max_connections,shared_preload_libraries:$shared_preload_libraries,
@@ -99,40 +123,58 @@ jq -cn --argjson max_connections "$connections" --arg shared_preload_libraries "
 
 # The child reports its own identity through a pipe before exec. Signals during this handoff
 # are remembered; no cached PID is ever used for a signal, even if startup has already failed.
-pending=
-trap 'pending=130' INT
-trap 'pending=143' TERM
+pending_signal=
+trap 'pending_signal=130' INT
+trap 'pending_signal=143' TERM
 started=$(now_us)
 exec {identity}< <(
+  if [ "$capture" = true ]; then
+    exec python3 -B "$capture_helper" run --phase postgres-server --archive "$archive" \
+      --archive-spelling "$(dirname "$bin")" \
+      --tree "$capture_tree" --log "$log" --identity-stdout --context-dir "$TEST_TMPDIR" \
+      --out "$capture_prefix-postgres-server.json" --instance "$capture_instance" \
+      -- "$executable" "${options[@]}"
+  fi
   child=$BASHPID
   ticks=$(proc_start "$child")
   [ -n "$ticks" ] || exit 1
-  printf '%s %s\n' "$child" "$ticks"
+  printf 'identity %s %s\n' "$child" "$ticks"
   exec "$executable" "${options[@]}" >>"$log" 2>&1
 )
 child=$!
 while :; do
   read_status=0
-  read -r server ticks <&"$identity" || read_status=$?
-  [ "$read_status" -ne 0 ] || break
+  read -r kind server ticks extra <&"$identity" || read_status=$?
+  if [ "$read_status" -eq 0 ]; then
+    if [ "$kind" = identity ] && [[ $server =~ ^[1-9][0-9]*$ && $ticks =~ ^[0-9]+$ ]] &&
+      [ "${#server}" -le 10 ] && [ "${#ticks}" -le 20 ] && [ "$server" -gt 1 ] && [ -z "$extra" ]; then
+      break
+    fi
+    read_status=1
+  fi
   if [ "$read_status" -le 128 ]; then
     wait "$child" || :
+    exec {identity}<&-
     echo "pg_server.sh: postgres child reported no process identity" >&2
     exit 1
   fi
 done
 exec {identity}<&-
 started_at[$server]=$ticks
-receipt_dir=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}
 child_status=
+# Wait for the observer too, so its bounded drain cannot outlive the native stop receipt.
+wait_native() {
+  local waited=0
+  wait "$child" || waited=$?
+  child_status=$waited
+}
 finish() {
   local status=$? readiness=not-ready
   trap - EXIT
   trap '' INT TERM
   stop_pid "$server"
   if [ -z "$child_status" ]; then
-    child_status=0
-    wait "$child" || child_status=$?
+    wait_native
   fi
   [ ! -e "$data.timed" ] || readiness=passed
   jq -c --arg part stop --arg readiness "$readiness" --argjson exit_code "$child_status" \
@@ -157,7 +199,7 @@ jq -c '. + {part:"launch",readiness:"pending"}' "$data.receipt.json" \
 # across the existing initdb/start/healthy rows without counting launch work as initdb time.
 timing initdb "$initdb_us"
 printf '%s %s\n' "$server" "$started" >"$data.started"
-[ -z "$pending" ] || exit "$pending"
+[ -z "$pending_signal" ] || exit "$pending_signal"
 # A trapped signal interrupts this wait before child_status is set, so finish stops and reaps.
-if wait "$child"; then child_status=0; else child_status=$?; fi
+wait_native
 exit "$child_status"

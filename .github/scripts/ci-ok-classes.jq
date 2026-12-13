@@ -50,10 +50,15 @@ def pull_request_schedule_term:
 # The term identifying merge-group work, also required on the daily schedule.
 def merge_group_term: "github\\.event_name\\s*==\\s*'merge_group'";
 
+# Capture admission is not a native-unit selector; its dispatch guard remains required.
+def host_inputs_term:
+  "\\(\\s*github\\.event_name\\s*==\\s*'workflow_dispatch'\\s*&&\\s*needs\\.changes\\.outputs\\.host_inputs_capture\\s*==\\s*'[Tt][Rr][Uu][Ee]'\\s*\\)";
+
 def tested_outputs:
   ((.if // "") | tostring)
   | ([match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g") | .captures[0].string]
-     - [match(pull_request_term; "g") | "pull_request"])
+     - [match(pull_request_term; "g") | "pull_request"]
+     - [match(host_inputs_term; "g") | "host_inputs_capture"])
   | unique;
 
 # The outputs the `if:` tests for NOT 'true', in any case of 'true'.

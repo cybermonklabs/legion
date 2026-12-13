@@ -345,9 +345,15 @@ _BROWSER_PREPARED_ENV = [
     "DISPATCH_E2E_SERVER_WEB_DIST",
 ]
 
+_BROWSER_CAPTURE_ENV = [
+    "LEGION_HOST_INPUTS_CAPTURE",
+    "LEGION_HOST_INPUTS_BROWSER_SELECTION",
+]
+
 _BROWSER_DATA = [
     ":e2e_data",
     "//:dispatch_browser_runtime_inputs",
+    "//.github/scripts:host_input_capture",
 ]
 
 # The alone job's legs (the full lane): one Playwright project each, one worker, one stack.
@@ -357,6 +363,11 @@ _BROWSER_DATA = [
         # why: .github/ci-notes/dispatch-browser.md#alone-budget
         timeout = "long" if project == "chromium-alone" else "moderate",
         command = [
+            "bash",
+            "../../.github/scripts/host-input-browser.sh",
+            "browser-" + project,
+            project,
+            "--",
             "../../.github/scripts/dispatch-browser-alone-suite.sh",
             project,
             "$${DISPATCH_E2E_PG_CONNECTIONS}",
@@ -366,12 +377,13 @@ _BROWSER_DATA = [
         data = [
             ":e2e_data",
             "//:dispatch_browser_runtime_inputs",
+            "//.github/scripts:host_input_capture",
             "//.github/scripts:dispatch-browser-alone-record.sh",
             "//.github/scripts:dispatch-browser-alone-suite.sh",
             "//.github/scripts:dispatch-browser-samples.sh",
         ] + (["//packages/envoy/internal/testnats/cmd/natsd:natsd"] if project == "chromium-bus" else []),
         directory = "packages/dispatch",
-        env_inherit = _CI_IDENTITY + _BROWSER_PREPARED_ENV + ["DISPATCH_E2E_PG_BIN"],
+        env_inherit = _CI_IDENTITY + _BROWSER_PREPARED_ENV + _BROWSER_CAPTURE_ENV + ["DISPATCH_E2E_PG_BIN"],
         tags = [
             "browser",
             "no-sandbox",
@@ -400,15 +412,18 @@ step_test(
         "-c",
         "env -u DISPATCH_E2E_PG_STALL_DIR " +
         "DISPATCH_E2E_WEB_DIST_B=\"$${DISPATCH_E2E_PREVIOUS_WEB_DIST}\" " +
+        "bash ../../.github/scripts/host-input-browser.sh browser-multiprocess-two-builds multiprocess -- " +
         "bun run e2e:multiprocess:run -- --output \"$${TEST_UNDECLARED_OUTPUTS_DIR}/e2e/test-results/two-builds\" two-builds.multiprocess && " +
+        "bash ../../.github/scripts/host-input-browser.sh browser-multiprocess multiprocess -- " +
         "bun run e2e:multiprocess:run -- --output \"$${TEST_UNDECLARED_OUTPUTS_DIR}/e2e/test-results/multiprocess\" && " +
         "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc " +
         "NODE_OPTIONS=\"$${NODE_OPTIONS:+$$NODE_OPTIONS }--require \\\"$$PWD/e2e/tools/module-timing-preload.cjs\\\"\" " +
+        "bash ../../.github/scripts/host-input-browser.sh browser-multiprocess-oidc multiprocess -- " +
         "bunx playwright test --config e2e/playwright.config.ts --output \"$${TEST_UNDECLARED_OUTPUTS_DIR}/e2e/test-results/oidc\"",
     ],
     data = _BROWSER_DATA,
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + _BROWSER_PREPARED_ENV + [
+    env_inherit = _CI_IDENTITY + _BROWSER_PREPARED_ENV + _BROWSER_CAPTURE_ENV + [
         "DISPATCH_E2E_ISSUER_BIN",
         "DISPATCH_E2E_PREVIOUS_WEB_DIST",
         "LEGION_CHECKOUT_STATE",
@@ -480,6 +495,11 @@ step_test(
     name = "e2e_embedder",
     timeout = "moderate",
     command = [
+        "bash",
+        "../../.github/scripts/host-input-browser.sh",
+        "browser-embedder",
+        "embedder",
+        "--",
         "bun",
         "run",
         "e2e:embedder:run",
@@ -488,7 +508,7 @@ step_test(
     ],
     data = _BROWSER_DATA,
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + _BROWSER_PREPARED_ENV,
+    env_inherit = _CI_IDENTITY + _BROWSER_PREPARED_ENV + _BROWSER_CAPTURE_ENV,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -503,6 +523,11 @@ step_test(
     name = "e2e_ask_card",
     timeout = "moderate",
     command = [
+        "bash",
+        "../../.github/scripts/host-input-browser.sh",
+        "browser-ask-card",
+        "ask-card",
+        "--",
         "bun",
         "run",
         "e2e:ask-card:run",
@@ -511,7 +536,7 @@ step_test(
     ],
     data = _BROWSER_DATA,
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + _BROWSER_PREPARED_ENV,
+    env_inherit = _CI_IDENTITY + _BROWSER_PREPARED_ENV + _BROWSER_CAPTURE_ENV,
     tags = [
         "exclusive",
         "no-sandbox",

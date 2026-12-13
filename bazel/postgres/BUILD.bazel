@@ -1,6 +1,11 @@
 load("@rules_itest//:itest.bzl", "itest_service")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
+exports_files(
+    ["pg_server.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The PostgreSQL 18 servers a test target's services start (rules_itest), each one its own
 # cluster on a port svcinit assigns, from the tree extensions.bzl merges for the host's CPU type;
 # and the pinned trees a test that starts its own servers takes into its runfiles (PostgreSQL 18,
@@ -80,6 +85,7 @@ sh_binary(
     srcs = ["pg_server.sh"],
     data = [
         ":postgres",
+        "//.github/scripts:host_input_capture",
         "//scripts/e2e/lib:process-tree.sh",
     ],
 )

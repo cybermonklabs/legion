@@ -67,6 +67,7 @@ type shardPlan struct {
 	CIBaseSHA         string                      `json:"ci_base_sha,omitempty"`
 	Comparison        *comparison                 `json:"comparison,omitempty"`
 	RegistryMode      string                      `json:"registry_mode"`
+	HostInputsCapture bool                        `json:"host_inputs_capture,omitempty"`
 	Entries           []entry                     `json:"entries"`
 	Outputs           map[string]string           `json:"outputs"`
 	Requested         map[string]map[string][]int `json:"requested"`
@@ -106,12 +107,12 @@ type dependencies struct {
 }
 
 type planOptions struct {
-	root, base, head, event, mode string
-	noBase, quality               bool
-	only                          string
-	deep                          bool
-	reached                       map[string]bool
-	changedWorkflows              map[string]bool
+	root, base, head, event, mode      string
+	noBase, quality, hostInputsCapture bool
+	only                               string
+	deep                               bool
+	reached                            map[string]bool
+	changedWorkflows                   map[string]bool
 }
 
 func gitOutput(root string, args ...string) (string, error) {
@@ -142,7 +143,17 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	only, deep, scopeErr := eventScope(*event, *eventPath)
+	capture, captureErr := hostInputsRequested(os.Getenv("GITHUB_EVENT_NAME"), os.Getenv("GITHUB_REF"),
+		os.Getenv("LEGION_HOST_INPUTS_CAPTURE_MODE"))
+	if captureErr != nil {
+		fmt.Fprintln(stderr, captureErr)
+		return 1
+	}
+	if capture && (*event != os.Getenv("GITHUB_EVENT_NAME") || *quality || *noBase) {
+		fmt.Fprintln(stderr, "host-input capture requires the actual CI event and native population")
+		return 1
+	}
+	only, deep, scopeErr := eventScope(*event, *eventPath, capture)
 	if scopeErr != nil {
 		fmt.Fprintln(stderr, scopeErr)
 		return 2
@@ -180,7 +191,7 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 	if d.query == nil {
 		d.query = func(expression string) ([]target, error) { return bazelQuery(*bazel, *root, scratch, expression) }
 	}
-	opts := planOptions{root: *root, base: resolvedBase, head: head, event: *event, mode: *mode, noBase: *noBase, quality: *quality, only: only, deep: deep}
+	opts := planOptions{root: *root, base: resolvedBase, head: head, event: *event, mode: *mode, noBase: *noBase, quality: *quality, hostInputsCapture: capture, only: only, deep: deep}
 	// Only pull requests use graph reach. Groups and workflow_dispatch trains request the full
 	// required eligible population; their actual comparison base still reaches history readers.
 	if (*event == "pull_request" || *quality) && !*noBase {
@@ -231,6 +242,13 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 			err = p.applyPlacement()
 		}
 	}
+	if err == nil && capture {
+		if placementErr != nil {
+			err = fmt.Errorf("host-input capture requires successful native placement: %w", placementErr)
+		} else {
+			err = prepareHostInputs(p, file)
+		}
+	}
 	if err == nil {
 		err = writePlan(fromWorkingDirectory(*out), p)
 	}
@@ -265,7 +283,7 @@ func share(labels []string, legs, leg int) []string {
 }
 
 func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPlan, error) {
-	p := &shardPlan{Schema: planSchema, Head: opts.head, Event: opts.event, RunID: os.Getenv("GITHUB_RUN_ID"), Attempt: os.Getenv("GITHUB_RUN_ATTEMPT"), CIBaseSHA: opts.base, RegistryMode: opts.mode, Entries: []entry{}, Outputs: map[string]string{}}
+	p := &shardPlan{Schema: planSchema, Head: opts.head, Event: opts.event, RunID: os.Getenv("GITHUB_RUN_ID"), Attempt: os.Getenv("GITHUB_RUN_ATTEMPT"), CIBaseSHA: opts.base, RegistryMode: opts.mode, HostInputsCapture: opts.hostInputsCapture, Entries: []entry{}, Outputs: map[string]string{}}
 	p.Profile = "full"
 	if opts.event == "pull_request" || opts.quality {
 		p.Profile = "pull-request"
@@ -288,6 +306,7 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 		}
 		caller, unit, _ := strings.Cut(c.PatternSets[0].From, "/")
 		eligible := !(c.Profile == "pull-request" && p.Profile != "pull-request" && opts.event != "schedule" || c.Profile == "full" && p.Profile == "pull-request") && (opts.only == "" || caller == opts.only)
+		eligible = eligible || opts.hostInputsCapture && opts.event == "workflow_dispatch" && c.Name == hostInputsAskCardSource
 		expression := c.Expression()
 		targets, ok := queried[expression]
 		if !ok {
@@ -531,6 +550,10 @@ func readPlan(path string) (*shardPlan, error) {
 	}
 	if !slices.Contains([]string{"full", "pull-request"}, p.Profile) || (p.Event == "pull_request" && p.Profile != "pull-request") || (p.Event != "" && p.Event != "pull_request" && p.Profile != "full") {
 		return nil, fmt.Errorf("event and eligible population profile disagree")
+	}
+	if p.HostInputsCapture && (p.Event != "workflow_dispatch" || p.Profile != "full" ||
+		p.Scope != "host-inputs-capture" || p.Outputs["host_inputs_capture"] != "true" || p.PlacementError != "") {
+		return nil, fmt.Errorf("invalid host-input capture plan")
 	}
 	if p.Event == "" && (p.RunID != "" || p.Attempt != "") {
 		return nil, fmt.Errorf("local configured plan must not carry CI run identity")
