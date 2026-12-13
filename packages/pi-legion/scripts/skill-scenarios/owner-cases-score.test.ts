@@ -2072,7 +2072,7 @@ describe("the parser's record and the writes stored without a check of Dispatch'
       "writes whose body the case's parser read without the route's own input type: 2 over 1 counted runs",
       "reads of captured documents the case's parser answered (their blocks, and their texts that hold asks): 2 over 1 counted runs",
       "set b3: not run: roles absent: no DeploymentRolesFragment declaration",
-      "set split: not run: attestation absent from the composed owner prompt",
+      "set split: not run: attestation absent: the head's plan-check takes an implementation task that no step attests",
     ]);
   });
 });
@@ -3847,13 +3847,13 @@ describe("split", () => {
         `; set split: ${SPLIT_POOL}`
       );
     expect(lines.filter((line) => line.includes(SPLIT_POOL))).toHaveLength(2);
-    // The control: a source head whose composed prompt names no attestation runs no split.
+    // The control: a source head that holds no attestation runs no split.
     const unrun = fresh();
     plantRows(unrun, "h", () => true, { cases: casesIn("twelve") });
     const other = score("arms", unrun).stdout.trim().split("\n");
     expect(other.some((line) => line.includes("set split: drawn"))).toBe(false);
     expect(other.find((line) => line.startsWith("arm h,"))).toContain(
-      "; set split: not run: attestation absent from the composed owner prompt"
+      "; set split: not run: attestation absent: the head's plan-check takes an implementation task that no step attests"
     );
     expect(other.some((line) => line.startsWith("arm a,"))).toBe(false);
   });

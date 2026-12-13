@@ -319,7 +319,8 @@ function featureSet(features: Features, set: OwnerCasesSet): SetDecision {
     return {
       required: false,
       outcome: "not run",
-      reason: "attestation absent from the composed owner prompt",
+      reason:
+        "attestation absent: the head's plan-check takes an implementation task that no step attests",
     };
   if (!features.manyTasks.present)
     return {
@@ -463,7 +464,7 @@ export type PlanWrite = StoredText & { at: string; line: number };
  * (familiesOf), the names of the roles the deployment defines beyond Legion's own, which a
  * case of B3 alone gives (case.json `roles`), the step roles the original source head takes
  * as attesting an implementation task (its record's `attestation.steps`, case.json
- * `sourceFeatures`, label-features.ts), null where that head names no attestation, each
+ * `sourceFeatures`, label-features.ts), null where that head holds no attestation, each
  * sub-owner the run started after the owner's session (case.json `subOwners.started`), whose
  * session wrote from its `writesFrom` on, and where the owner's planning part ended. */
 export interface OwnerCasesEvidence {

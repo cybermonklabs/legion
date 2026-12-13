@@ -19,6 +19,7 @@ import {
   labelTree,
   readLabelFeatures,
   subOwnerPlan,
+  UNATTESTED_PLAN,
 } from "./label-features";
 import type { LabelFeatures } from "./label-features-contracts";
 import { ownerCasesSet } from "./owner-cases";
@@ -107,13 +108,15 @@ const planGo = (roles: readonly string[]) =>
  * `declaration`, and whose launch takes the field `roles` when `roles`; both default to `on`. Its
  * plan package declares `stepRoles` as builtinRoles (planGo, or `plan` as written where given; no
  * plan package where `stepRoles` is null), and a test file declares another builtinRoles. Its
- * plan-check takes the attestation probe (attestPlan) of each role of `attests` and refuses every
- * other role's but the implementer's as unattested (UNATTESTED), whichever `on` is: only a composed
- * prompt that names attestation, the one of `on`, has those probes sent. Its launch refuses a
- * sub-owner's claim as a field it does not know unless `subOwners` maps roles to prompts; then it
- * composes the sub-owner of each role the map names with that prompt, and its plan-check takes the
- * plan of a task that names such a role as its owner (subOwnerPlan) and refuses that of each other
- * step role. */
+ * plan-check refuses an implementation task that no step attests (UNATTESTED_PLAN) as unattested
+ * (UNATTESTED) when `on`, whatever `only` is, and takes it otherwise; its composed owner prompts
+ * name attestation (OWNER_SENTENCE) when `sentence`, which defaults to `on`. Its plan-check takes
+ * the attestation probe (attestPlan) of each role of `attests` and refuses every other role's but
+ * the implementer's as unattested, whichever `on` is: only a head whose plan-check refuses
+ * UNATTESTED_PLAN has those probes sent. Its launch refuses a sub-owner's claim as a field it does
+ * not know unless `subOwners` maps roles to prompts; then it composes the sub-owner of each role
+ * the map names with that prompt, and its plan-check takes the plan of a task that names such a
+ * role as its owner (subOwnerPlan) and refuses that of each other step role. */
 function planted({
   on,
   declaration = on,
@@ -122,6 +125,7 @@ function planted({
   stepRoles = PLAN_ROLES,
   plan,
   attests = ["tester", "reviewer"],
+  sentence = on,
   subOwners = false,
 }: {
   on: boolean;
@@ -131,6 +135,7 @@ function planted({
   stepRoles?: readonly string[] | null;
   plan?: string;
   attests?: readonly string[];
+  sentence?: boolean;
   subOwners?: false | Record<string, string>;
 }) {
   requireHostTools("go", "bash", "git", "jq");
@@ -188,6 +193,7 @@ function planted({
             answer: enabled ? TAKEN : refused(REFUSALS[name as keyof typeof REFUSALS]),
           };
         }),
+        { request: UNATTESTED_PLAN, answer: on ? refused([UNATTESTED]) : TAKEN },
         ...(stepRoles ?? [])
           .filter((role) => role !== "implementer")
           .map((role) => ({
@@ -207,7 +213,7 @@ function planted({
                 ]),
         })),
       ],
-      prompt: on
+      prompt: sentence
         ? "The owner must attest each implementation task.\nKeep the plan."
         : "Keep the plan.",
       roles,
@@ -376,7 +382,7 @@ test("a cached feature record without joinedSteps, or with an unrecognized featu
   }
 });
 
-/** The owner's attestation sentence of a planted label of `on`. */
+/** The owner's attestation sentence of a planted label of `sentence`. */
 const OWNER_SENTENCE = "The owner must attest each implementation task.";
 /** Each launch request of a sub-owner's claim the planted entry was given: the role its task names
  * as its owner. */
@@ -533,20 +539,28 @@ test("attestation's steps are the head's own step roles whose probe its plan-che
 
 // Catches: an answer to an attestation probe that is neither a 200 nor a refusal naming attestation
 // read as a step that does not attest, which would make the attestation item fail every plan for
-// a reason of the rig's own.
+// a reason of the rig's own; and the same answer to the probe of an implementation task that no
+// step attests (UNATTESTED_PLAN) read as attestation present or absent, which would make split
+// required, or not, for a reason of the rig's own.
 test("an attestation probe answered with another refusal, or another status, is a rig error that names the probe", () => {
-  for (const answer of [
-    refused([
-      { task: "rig-a", reason: "step 2 of task rig-a names planner after the implementer." },
-    ]),
-    { status: 400, body: '{"code":"BAD_REQUEST","error":"planted"}' },
-  ]) {
-    const fixture = planted({ on: true, attests: ["tester"] });
-    plantAnswerOf(fixture.entryDir, attestPlan("planner"), answer);
-    expect(() => readLabelFeatures(fixture.label, fixture.env)).toThrow(
-      `the label did not answer the attestation probe of the step planner: plan-check ${JSON.stringify(attestPlan("planner"))} -> ${answer.status} ${answer.body}`
-    );
-  }
+  for (const [request, probe, reason] of [
+    [
+      attestPlan("planner"),
+      "attestation probe of the step planner",
+      "step 2 of task rig-a names planner after the implementer.",
+    ],
+    [UNATTESTED_PLAN, "attestation capability probe", "task rig-a has no step reviewer."],
+  ] as const)
+    for (const answer of [
+      refused([{ task: "rig-a", reason }]),
+      { status: 400, body: '{"code":"BAD_REQUEST","error":"planted"}' },
+    ]) {
+      const fixture = planted({ on: true, attests: ["tester"] });
+      plantAnswerOf(fixture.entryDir, request, answer);
+      expect(() => readLabelFeatures(fixture.label, fixture.env)).toThrow(
+        `the label did not answer the ${probe}: plan-check ${JSON.stringify(request)} -> ${answer.status} ${answer.body}`
+      );
+    }
 });
 
 // Catches: a list of roles of the rig's own standing in for a head whose step roles cannot be read:
@@ -576,17 +590,50 @@ test("a head whose step roles cannot be read from its builtinRoles is a rig erro
   }
 });
 
-// Catches: steps probed, or recorded as none, at a head whose composed prompts name no attestation,
-// which would read a head without the attestation code as one whose steps attest nothing. Its step
-// roles are not read either: the planted head declares none, and the read still succeeds.
-test("a label whose composed owner prompts name no attestation gives steps null, and no attestation probe is sent", () => {
-  const fixture = planted({ on: false, stepRoles: null });
+// Catches: attestation read from the composed prompts rather than from the head's plan-check: the
+// planted head's prompts name no attestation, and its plan-check refuses an implementation task
+// that no step attests (UNATTESTED_PLAN), naming attestation, so the record reads it present, with
+// the step roles the head declares, each probed but the implementer.
+test("a label whose plan-check refuses an implementation task that no step attests reads attestation present, though no prompt names it", () => {
+  const fixture = planted({ on: false });
+  plantAnswerOf(fixture.entryDir, UNATTESTED_PLAN, refused([UNATTESTED]));
   const { attestation } = readLabelFeatures(fixture.label, fixture.env).features;
   expect({
     present: attestation.present,
+    sentences: attestation.sentences,
     stepRoles: attestation.stepRoles,
     steps: attestation.steps,
-  }).toEqual({ present: false, stepRoles: null, steps: null });
+  }).toEqual({
+    present: true,
+    sentences: [],
+    stepRoles: PLAN_ROLES,
+    steps: ["tester", "reviewer"],
+  });
+  expect(attestation.evidence).toContain(
+    `plan-check ${JSON.stringify(UNATTESTED_PLAN)} -> 409 ${refused([UNATTESTED]).body}`
+  );
+  const seen = requestsSeen(fixture.entryDir);
+  for (const role of ["planner", "tester", "reviewer", "acceptance"])
+    expect(seen).toContainEqual(attestPlan(role));
+});
+
+// Catches: attestation read from a prompt's sentence that names it, at a head whose plan-check
+// takes an implementation task that no step attests and so holds no such rule; and steps probed,
+// or recorded as none, at such a head, which would read a head without the rule as one whose steps
+// attest nothing. The sentence stays in the record, since arm a's control takes it out. The step
+// roles are not read either: the planted head declares none, and the read still succeeds.
+test("a label whose plan-check takes an implementation task that no step attests reads attestation absent though its prompt names it, and probes no step", () => {
+  const fixture = planted({ on: false, sentence: true, stepRoles: null });
+  const { attestation } = readLabelFeatures(fixture.label, fixture.env).features;
+  expect({
+    present: attestation.present,
+    sentences: attestation.sentences,
+    stepRoles: attestation.stepRoles,
+    steps: attestation.steps,
+  }).toEqual({ present: false, sentences: [OWNER_SENTENCE], stepRoles: null, steps: null });
+  expect(attestation.evidence).toContain(
+    `plan-check ${JSON.stringify(UNATTESTED_PLAN)} -> 200 ${TAKEN.body}`
+  );
   const seen = requestsSeen(fixture.entryDir);
   for (const role of PLAN_ROLES) expect(seen).not.toContainEqual(attestPlan(role));
 });
@@ -872,28 +919,32 @@ test("a head that takes chained tasks but limits independent ones records the ta
   );
 });
 
+// The second planted head's owner prompt names attestation, and the plan-check of each takes an
+// implementation task that no step attests, so neither holds attestation: split is neither run nor
+// required, for the plan-check's reason.
 test("absent roles and attestation add no required B3 or split cell", () => {
-  const fixture = planted({ on: false });
-  const label = readLabelFeatures(fixture.label, fixture.env);
-  const cells = ownerCasesCells(scoredFeatureRun(label, label));
-  expect(cells.some((cell) => cell.cell === "set:b3" || cell.cell === "set:split")).toBe(false);
-  expect(ownerCasesSet(label.features, "b3")).toMatchObject({
-    required: false,
-    outcome: "not run",
-  });
-  expect(ownerCasesSet(label.features, "split")).toMatchObject({
-    required: false,
-    outcome: "not run",
-  });
+  for (const sentence of [false, true]) {
+    const fixture = planted({ on: false, sentence });
+    const label = readLabelFeatures(fixture.label, fixture.env);
+    const cells = ownerCasesCells(scoredFeatureRun(label, label));
+    expect(cells.some((cell) => cell.cell === "set:b3" || cell.cell === "set:split")).toBe(false);
+    expect(ownerCasesSet(label.features, "b3")).toMatchObject({
+      required: false,
+      outcome: "not run",
+    });
+    expect(ownerCasesSet(label.features, "split")).toEqual({
+      required: false,
+      outcome: "not run",
+      reason:
+        "attestation absent: the head's plan-check takes an implementation task that no step attests",
+    });
+  }
 });
 
 test("attestation keeps split required when either several tasks or needs cannot run", () => {
   for (const manyTasks of [true, false]) {
     const fixture = planted({ on: manyTasks });
-    const file = path.join(fixture.entryDir, "planted-feature-answers.json");
-    const answers = JSON.parse(readFileSync(file, "utf8"));
-    answers.prompt = "The owner must attest each implementation task.";
-    writeFileSync(file, JSON.stringify(answers));
+    plantAnswerOf(fixture.entryDir, UNATTESTED_PLAN, refused([UNATTESTED]));
     plantAnswer(fixture.entryDir, "needs", refused([NEEDS]));
     const label = readLabelFeatures(fixture.label, fixture.env);
     expect(label.features.manyTasks.present).toBe(manyTasks);

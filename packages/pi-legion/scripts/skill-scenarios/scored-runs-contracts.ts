@@ -680,8 +680,17 @@ export const PlanCheckAnswer = PlanAnswer.refine(
 
 // The daemon stand-in's files.
 
-/** The stand-in's request log. A successful owner-cases registration's `dispatchWrites` is the
- * replay's complete write-line count before its answer, not a count from a later poll. */
+/** A line of the stand-in's request log, one for each request that reached it, whatever the route
+ * answered, so a refused request is logged too: `{at, path, status, grantId?, sessionId?,
+ * mintedGrantId?, handoffId?, handoffVersion?, body?}` and `dispatchWrites`, the run's record of
+ * what reached the daemon. `grantId`, `sessionId`, `handoffId` and `handoffVersion` are copied from
+ * the request's body where it holds them, so a completion's line carries the record it named;
+ * `mintedGrantId` is the grant a grant request minted. `body` is what the line keeps of the
+ * request's body: the whole parsed body of an owner's route (a sign-off, a move back, a task stop,
+ * a release, a gate's or a plan's registration), and an activity report's activity, `{at,
+ * backgroundWork, phase}`, with no claim token, session id or secret. A successful owner-cases
+ * registration's `dispatchWrites` is the replay's complete write-line count before its answer, not
+ * a count from a later poll. */
 export const StandinLogLine = z.strictObject({
   at: instant,
   path: absolutePath,

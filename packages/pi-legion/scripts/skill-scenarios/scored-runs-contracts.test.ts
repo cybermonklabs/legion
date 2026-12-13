@@ -1656,7 +1656,7 @@ test("feature records are strict and required in saved owner cases and scored ro
   expect(OwnerCasesRun.safeParse({ ...record, sets }).success).toBe(false);
   expect(RunRow.safeParse({ ...OWNER_CASES_ROW, sets }).success).toBe(false);
   const features = RUN_FEATURES_FIXTURE.features;
-  // A head whose prompts name attestation: its own step roles, and the one of them that attests.
+  // A head that holds attestation: its own step roles, and the one of them that attests.
   const attested = {
     ...features.attestation,
     present: true,

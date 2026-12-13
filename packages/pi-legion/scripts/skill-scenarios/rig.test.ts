@@ -3882,6 +3882,43 @@ describe("launch_rpc", () => {
         : undefined,
     }).toEqual({ why: "each act of the case was made", end: '{"writes":7}\n' });
   });
+
+  // Catches: a write of where the planning part ended that fails while the run goes on to the
+  // question and exit=0: with no part-ended.txt the scorer reads every write the owner made, its
+  // answer to the question among them, as the part's (run-files.ts partEndOf). The check makes a
+  // directory at the file's path, which fails that file's write, and answers "not done", so the
+  // part ends at the turn's end and nothing of the session is left running once the run fails.
+  // The controls, one for each row: in rpc.sh rpc_part_end, that file's `|| fail ...` taken off
+  // its write.
+  test("a write of the planning part's end that fails fails the run, naming the file, and sends no question", () => {
+    const check = path.join(freshDir("rpc-part-unwritten-check"), "check.sh");
+    writeFileSync(check, 'mkdir -p "$1"\nexit 1\n');
+    for (const [name, file] of [
+      ["rpc-part-unwritten-end", "part-end.json"],
+      ["rpc-part-unwritten-ended", "part-ended.txt"],
+    ] as const) {
+      const ran = rpcRun(
+        name,
+        { notice: { ends: 5 } },
+        [],
+        {},
+        { thens: ["The question.\n"], check: `bash ${JSON.stringify(check)} "$R/${file}"` }
+      );
+      expect({
+        file,
+        code: ran.code,
+        refusal: ran.stderr.trimEnd().split("\n").at(-1),
+        out: ran.out,
+        sent: sentOf(ran.R).map(({ type }) => type),
+      }).toEqual({
+        file,
+        code: 1,
+        refusal: `skill-scenarios: could not write ${path.join(ran.R, file)}`,
+        out: "",
+        sent: [],
+      });
+    }
+  });
 });
 
 describe("scored-job.sh", () => {

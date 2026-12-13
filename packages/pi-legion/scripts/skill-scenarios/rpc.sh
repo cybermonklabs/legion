@@ -195,9 +195,12 @@ rpc_part_look() {
 
 # rpc_part_end WHY writes where the planning part ended: part-end.json, what the look that ended
 # it printed (rpc_part_mark, rpc_part's own), and part-ended.txt, one line, rpc_now's time and WHY.
+# Each write is checked: rpc_part runs in launch_rpc's `if`, where `set -e` stops nothing, and a run
+# that goes on with no part-ended.txt is scored on every write its owner made, its answer to the
+# question among them (run-files.ts partEndOf).
 rpc_part_end() {
-  printf '%s\n' "$rpc_part_mark" >"$R/part-end.json"
-  printf '%s %s\n' "$(rpc_now)" "$1" >"$R/part-ended.txt"
+  printf '%s\n' "$rpc_part_mark" >"$R/part-end.json" || fail "could not write $R/part-end.json"
+  printf '%s %s\n' "$(rpc_now)" "$1" >"$R/part-ended.txt" || fail "could not write $R/part-ended.txt"
 }
 
 # rpc_part SINCE DEADLINE checks the notice-started turn's acts first at each poll. Once a look

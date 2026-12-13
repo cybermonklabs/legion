@@ -3124,11 +3124,11 @@ esac
       "scored-job: --case infra9101-a-claude is of arm a, which the label group head does not run (h n)"
     );
 
-    // The planted record's composed prompts name no attestation: split does not run there.
+    // The planted record holds no attestation: split does not run there.
     const absent = job(["owner-cases", "all", "--case", "infra9101-claude"], env);
     expect(absent.code).toBe(2);
     expect(absent.stdout).toContain(
-      "scored-job: run case infra9101-a-claude is left out: set split: attestation absent from the composed owner prompt"
+      "scored-job: run case infra9101-a-claude is left out: set split: attestation absent: the head's plan-check takes an implementation task that no step attests"
     );
     expect(steps(absent.calls)).toEqual([
       `label-tree head ${label.commit} -`,

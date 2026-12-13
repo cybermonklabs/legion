@@ -1,11 +1,10 @@
 #!/usr/bin/env bun
 /** Reads a built label through its own entry; only the declaration questions use go/ast.
  * Where the plan-check takes a task's owner, it also asks the label's launch for a sub-owner's
- * launch (subOwnerLaunch). Where the composed owner prompts name attestation, or the label launches
- * a sub-owner, it also reads the step roles the label's daemon declares (label-features.go
- * -step-roles). Where the owner prompts, or the prompts of the sub-owners the label launches, name
- * attestation, it asks its plan-check which of those roles attest an implementation task as the
- * step after it (attestPlan).
+ * launch (subOwnerLaunch). Where the plan-check refuses an implementation task that no step attests
+ * (UNATTESTED_PLAN), or the label launches a sub-owner, it also reads the step roles the label's
+ * daemon declares (label-features.go -step-roles). Where the plan-check refuses that task, it asks
+ * which of those roles attest an implementation task as the step after it (attestPlan).
  * `label-features.ts <checkout> <cache>` prints the cached LabelFeatures file's absolute path.
  * The caller builds label-texts.sh first and supplies RIG_TEXTS_BIN. No case starts here. */
 import {
@@ -86,14 +85,24 @@ export const FEATURE_PLANS = {
   }),
   subOwners: subOwnerPlan("architect"),
 };
+/** The attestation probe: a supported one-task plan whose steps are `implementer` alone, so that no
+ * step after the implementer's attests its implementation. Attestation is the rule that Legion
+ * refuses such a task, so only a refusal of this plan that names attestation shows it: a prompt's
+ * sentence that names attestation is no rule. */
+export const UNATTESTED_PLAN = PlanRequest.parse({
+  artifactId: ARTIFACT,
+  version: 2,
+  latestVersion: 2,
+  blocks: [task("rig-a", { steps: "implementer" })],
+});
 /** The key a step role takes in the attestation probe's step word: acceptance's, the one key this
  * release carries out for that role (packages/daemon's plan/validate.go stepReasons refuses
  * acceptance with no key, and plan.go's movesBack walks it as `acceptance:owner`), the word the
  * project's default steps use. Every other role is probed by its bare name. */
 const ROLE_KEYS: Readonly<Record<string, string>> = { acceptance: "owner" };
-/** Where the composed owner prompts name attestation: for ROLE, a step role the head declares (not
- * the implementer), a supported one-task plan whose steps are `implementer <role>`, with ROLE's key
- * where ROLE_KEYS gives one, which differs from the others only in the step after the
+/** Where the head's plan-check refuses UNATTESTED_PLAN: for ROLE, a step role the head declares
+ * (not the implementer), a supported one-task plan whose steps are `implementer <role>`, with
+ * ROLE's key where ROLE_KEYS gives one, which differs from the others only in the step after the
  * implementer's. The head's plan-check takes it where that step attests the implementation step,
  * and refuses it, naming attestation, where it does not. */
 export function attestPlan(role: string): PlanRequest {
@@ -263,6 +272,14 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         `the label did not answer the attestation probe of the step ${role}: ${evidence}`
       );
     };
+    /** Whether the head's plan-check holds attestation (UNATTESTED_PLAN): a refusal one of whose
+     * reasons names attestation says it does, and a 200 says it does not. */
+    const attestationRule = () => {
+      const { taken, reasons, evidence } = planCheck(UNATTESTED_PLAN);
+      if (taken) return { present: false, evidence };
+      if (reasons.some((reason) => /\battest/i.test(reason))) return { present: true, evidence };
+      throw new Error(`the label did not answer the attestation capability probe: ${evidence}`);
+    };
     const declarations = z
       .record(
         z.string(),
@@ -355,6 +372,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       launch({ ...request, claim: { tree: "RIG-1", issue: "RIG-2", role: "architect" } }),
     ];
     const ownerSentences = attestationSentences(ownerPrompts);
+    const attestation = attestationRule();
     const subPlan = plan("subOwners"),
       composer = declared("prompts", "ComposeSubOwner");
     // A sub-owner's launch is probed only where the plan-check takes a task's owner: first the
@@ -366,12 +384,12 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       evidence:
         architectSubOwner?.evidence ?? "not probed: the label's plan-check refuses a task's owner",
     };
-    // The step roles the head's own code declares are read where the composed owner prompts name
-    // attestation, for the attestation probes, or where the label launches a sub-owner, whose roles
-    // are the architect and each of them. A head whose roles cannot be read fails the read, naming
-    // what is missing.
+    // The step roles the head's own code declares are read where its plan-check holds attestation,
+    // for the attestation probes, or where the label launches a sub-owner, whose roles are the
+    // architect and each of them. A head whose roles cannot be read fails the read, naming what is
+    // missing.
     const stepRoles =
-      ownerSentences.length === 0 && !subOwnerLaunched
+      !attestation.present && !subOwnerLaunched
         ? undefined
         : StepRoles.parse(
             JSON.parse(
@@ -420,12 +438,11 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         ...attestationSentences(subOwnerPrompts.map(({ prompt }) => prompt)),
       ]),
     ];
-    // Which steps attest is probed only where a composed prompt names attestation at all, over the
-    // step roles the head's own code declares, the implementer itself left out.
-    const attesting =
-      sentences.length === 0
-        ? undefined
-        : stepRoles?.names.filter((role) => role !== "implementer").map(attests);
+    // Which steps attest is probed only where the head's plan-check holds attestation, over the
+    // step roles its own code declares, the implementer itself left out.
+    const attesting = attestation.present
+      ? stepRoles?.names.filter((role) => role !== "implementer").map(attests)
+      : undefined;
     const composed = `launch root and child architect${
       subOwnerPrompts.length === 0
         ? ""
@@ -479,14 +496,16 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
           evidence: `${roles.evidence}; ${launchEvidence}`,
         },
         attestation: {
-          present: sentences.length > 0,
+          present: attestation.present,
           sentences,
-          stepRoles: sentences.length === 0 ? null : (stepRoles?.names ?? null),
+          stepRoles: attestation.present ? (stepRoles?.names ?? null) : null,
           steps: attesting?.filter((probe) => probe.attests).map((probe) => probe.role) ?? null,
-          evidence: `${composed}; ${
+          evidence: `${attestation.evidence}; ${composed}; ${
+            sentences.length === 0 ? "no sentence matches /\\battest/i" : sentences.join(" | ")
+          }; ${rolesRead}; ${
             attesting === undefined
-              ? `no sentence matches /\\battest/i; ${rolesRead}; no attestation plan was probed`
-              : `${sentences.join(" | ")}; ${rolesRead}; ${attesting.map((probe) => probe.evidence).join("; ")}`
+              ? "no step's attestation plan was probed"
+              : attesting.map((probe) => probe.evidence).join("; ")
           }`,
         },
       },
