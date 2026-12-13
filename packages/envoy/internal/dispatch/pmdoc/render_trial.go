@@ -75,6 +75,10 @@ type runTrial struct {
 	// not written as an autolink (isAngleURLLink).
 	escapePipes bool
 	scratch     []byte
+	// avoided marks each trial length the span spanLength sizes must not take: those whose entry
+	// holds avoiding, which each call takes anew, so one slice serves every span uncleared.
+	avoided  []int
+	avoiding int
 	// shortened counts the spans whose fences a writing wrote shorter than they are, for tests.
 	shortened int
 }
@@ -457,7 +461,9 @@ func (t *runTrial) spanLengths(runs []trialRun) []int {
 			fenceRun[run.fence] = index
 		}
 	}
-	earlier := map[int]int{}
+	// earlier is each true length among them once, with its trial length, and held which it holds.
+	var earlier []earlierRun
+	held := map[int]bool{}
 	given := make([]bool, len(runs))
 	for index, run := range runs {
 		if given[index] {
@@ -480,7 +486,10 @@ func (t *runTrial) spanLengths(runs []trialRun) []int {
 		}
 		lengths[index] = t.lengthOf(run.length)
 		if run.opener || run.joined || run.fence >= 0 {
-			earlier[run.length] = lengths[index]
+			if !held[run.length] {
+				held[run.length] = true
+				earlier = append(earlier, earlierRun{length: run.length, trial: lengths[index]})
+			}
 		}
 	}
 	return lengths
@@ -492,7 +501,7 @@ func (t *runTrial) spanLengths(runs []trialRun) []int {
 // each run among them as long as it, and of each earlier run one longer where escaped (which reads
 // as an opener of length and a run of length+1), and no other. It reports false where no length
 // keeps all of those.
-func (t *runTrial) spanLength(length int, escaped bool, text []trialRun, earlier map[int]int) (int, bool) {
+func (t *runTrial) spanLength(length int, escaped bool, text []trialRun, earlier []earlierRun) (int, bool) {
 	forced := 0
 	force := func(trial int) bool {
 		if forced != 0 && forced != trial {
@@ -501,41 +510,56 @@ func (t *runTrial) spanLength(length int, escaped bool, text []trialRun, earlier
 		forced = trial
 		return true
 	}
-	avoid := map[int]bool{}
+	t.avoiding++
+	avoid := func(trial int) {
+		if trial >= len(t.avoided) {
+			t.avoided = append(t.avoided, make([]int, trial+1-len(t.avoided))...)
+		}
+		t.avoided[trial] = t.avoiding
+	}
+	avoided := func(trial int) bool {
+		return trial < len(t.avoided) && t.avoided[trial] == t.avoiding
+	}
 	for _, run := range text {
 		if trial := t.lengthOf(run.length); run.length == length {
 			if !force(trial) {
 				return 0, false
 			}
 		} else {
-			avoid[trial] = true
+			avoid(trial)
 		}
 	}
-	for earlierLength, trial := range earlier {
-		if earlierLength == length && !force(trial) {
+	for _, run := range earlier {
+		if run.length == length && !force(run.trial) {
 			return 0, false
 		}
-		if earlierLength != length {
-			avoid[trial] = true
+		if run.length != length {
+			avoid(run.trial)
 		}
-		if escaped && earlierLength == length+1 && !force(trial-1) {
+		if escaped && run.length == length+1 && !force(run.trial-1) {
 			return 0, false
 		}
-		if escaped && earlierLength != length+1 {
-			avoid[trial-1] = true
+		if escaped && run.length != length+1 {
+			avoid(run.trial - 1)
 		}
 	}
 	switch {
 	case length <= 3:
-		return length, (forced == 0 || forced == length) && !avoid[length]
+		return length, (forced == 0 || forced == length) && !avoided(length)
 	case forced != 0:
-		return forced, forced >= 4 && !avoid[forced]
+		return forced, forced >= 4 && !avoided(forced)
 	}
 	trial := 4
-	for avoid[trial] {
+	for avoided(trial) {
 		trial++
 	}
 	return trial, true
+}
+
+// earlierRun is a run before a span that can open a code span and still be unpaired, by its true
+// length and its trial length (spanLengths).
+type earlierRun struct {
+	length, trial int
 }
 
 // trialMove is where a run a trial rewrote ends in the writing as it was written, and how far the

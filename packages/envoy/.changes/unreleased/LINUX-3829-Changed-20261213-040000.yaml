@@ -19,7 +19,8 @@ body: |-
   respelling search reads back writings whose backtick runs are given short lengths that keep how
   the parser pairs them, then writes the spelling it keeps once at its true lengths, so a run of
   many code spans before a long backtick run no longer writes each fence that long in every
-  writing it tries. `POST /api/v2/markdown-writes` stops writing once the Markdown passes the 1 MiB
+  writing it tries, and it counts how far each mark reaches once per writing rather than at
+  every text. `POST /api/v2/markdown-writes` stops writing once the Markdown passes the 1 MiB
   document bound rather than at an 11 MiB construction ceiling, and writes every tree whose
   Markdown fits as `pmdoc.Render` does.
 time: 2026-12-13T04:00:00Z
