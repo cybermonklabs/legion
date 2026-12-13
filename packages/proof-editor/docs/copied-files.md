@@ -336,6 +336,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib-headless.ts` accepts `blockId: null`, which skips `withBlockIds`, so a parsed block keeps only the id its Markdown names.
     It takes `wrapSpec`, composed after `withCountedRunner` on the specs `createProofSchema` builds, and `wrapHandlers`, applied to its Markdown writer's handler map.
     The wrappers of legion's own `src/engine-host.ts` record which mdast node each parsed block came from and where each written block's output stands, without changing the parser, serializer or bytes they write.
+    Its schema's `viewDoc` callback holds the document only during `serializeMarkdown`, cleared in `finally`, so a reused writer retains no completed document during its next parse or read-back.
 
 87. An autolink's address, through legion's own `./autolink-address`.
     `src/lib-headless.ts` imports `autolinkHandlers` from `./autolink-address` and spreads what it answers for the engine's own syntax reader in `serializeProcessor`'s remark-stringify `handlers` right after `hardBreakHandlers` (74), as its `link` handler; the live editor writes through that writer (85).

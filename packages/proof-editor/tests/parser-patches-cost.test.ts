@@ -37,6 +37,7 @@ import { expect, test } from "bun:test";
 import process from "node:process";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { ParserState } from "@milkdown/transformer";
 import { thematicBreak } from "micromark-core-commonmark";
 import type { Construct, Effects, Point, TokenizeContext } from "micromark-util-types";
 import remarkGfm from "remark-gfm";
@@ -503,6 +504,32 @@ test("@milkdown/transformer: a parse lists the schema's node and mark types once
   const doc = proof.parseMarkdown("a\n\n".repeat(2000));
   expect(doc.childCount).toBe(2000);
   expect(listings - before).toBe(0);
+});
+
+test("@milkdown/transformer: a parse visits its children without flattening a new array per node", async () => {
+  const proof = await createHeadlessProof();
+  const state = new ParserState(proof.schema as never);
+  const children = Array.from({ length: 2000 }, () => ({
+    type: "paragraph",
+    children: [{ type: "text", value: "x" }],
+  }));
+  const flatten = Array.prototype.flat;
+  let copies = 0;
+  Array.prototype.flat = function (this: unknown[], depth?: number) {
+    copies++;
+    return flatten.call(this, depth);
+  } as typeof Array.prototype.flat;
+  let doc: ProseMirrorNode;
+  try {
+    state.next({ type: "root", children } as never);
+    doc = state.toDoc() as unknown as ProseMirrorNode;
+  } finally {
+    Array.prototype.flat = flatten;
+  }
+  expect(doc.childCount).toBe(2000);
+  expect(doc.textContent).toBe("x".repeat(2000));
+  expect(copies).toBe(0);
+  expect(() => new ParserState(proof.schema as never).next({ type: "unknown" } as never)).toThrow();
 });
 
 test("@milkdown/transformer: a write lists the schema's node and mark types once, not once for each node it writes", async () => {
