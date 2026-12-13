@@ -21,6 +21,7 @@ export * from "./envelope";
 export * from "./envoy-native-catchup";
 export * from "./envoy-native-context";
 export * from "./envoy-native-context-records";
+export * from "./envoy-native-dead-letter";
 export * from "./envoy-native-digest";
 export * from "./envoy-native-frames";
 export * from "./envoy-native-receipts";
