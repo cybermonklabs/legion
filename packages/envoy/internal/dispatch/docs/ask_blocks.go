@@ -1179,8 +1179,22 @@ type invalidAskBlock struct {
 }
 
 func validateEditedAskBlocks(before, after *pmdoc.Node) error {
-	return refuseChangedAsks(before, after, readAskBlockStrictly, func() func(*pmdoc.Node) (string, error) { return nodeToken }, nil)
+	return refuseChangedAsks(before, after, readAskBlockStrictly, askComparisons{fingerprints: func() func(*pmdoc.Node) (string, error) { return nodeToken }})
 }
+
+// askComparisons are the comparisons refuseChangedAsks takes an ask by where check refuses it.
+// tree and inPlace may be nil, and a write passes neither where its trees are what it compares.
+type askComparisons struct {
+	// tree gives an ask an identity that depends on nothing outside it (uploadedAskToken).
+	tree func(ask *pmdoc.Node) (string, error)
+	// fingerprints makes the function that gives one side's fingerprints, in document order.
+	fingerprints func() func(ask *pmdoc.Node) (string, error)
+	// inPlace gives each ask's bytes as its side's whole render writes them (askMarkdownInPlace).
+	inPlace func(tree *pmdoc.Node) (map[string]string, error)
+}
+
+// uploadAskComparisons are the comparisons an upload's asks are judged by.
+var uploadAskComparisons = askComparisons{tree: uploadedAskToken, fingerprints: newAskMarkdown, inPlace: askMarkdownInPlace}
 
 // refuseChangedAsks is the first reason check gives against an ask in after that before does not
 // hold as it is - an ask after wrote or changed - or nil. An ask a browser edit already left
@@ -1188,24 +1202,29 @@ func validateEditedAskBlocks(before, after *pmdoc.Node) error {
 // would refuse every write to the document until someone repairs that ask in the browser, and
 // settlement flags it `invalid` meanwhile.
 //
-// before holds an ask as it is where the two have the same fingerprint. fingerprints makes the
-// function that gives one side's fingerprints: one gives every ask of before its fingerprint and
-// another the asks of after theirs, each side in document order, so a fingerprint that depends on
-// the asks before it, as newAskMarkdown's budgets make it, depends on its own side's. After's asks
-// are fingerprinted only once check refuses one: the asks check took before it are then
-// fingerprinted first, in order, so a write whose every ask check takes costs no fingerprint.
+// before holds an ask as it is where the two give it the same tree identity (compare.tree), read
+// for every ask of before once check refuses an ask of after. An upload's markdown can carry an
+// ask unchanged and still give it another tree, where the stored markdown wrote it otherwise than
+// the stored tree holds it, so the two markdown comparisons follow.
 //
-// Where the fingerprints differ and inPlace is given, before holds the ask as it is too where the
-// two hold the same bytes for it in place: inPlace gives each ask's bytes as its side's whole
-// render writes them (askMarkdownInPlace), read once for each side, the first time two
-// fingerprints differ. Each comparison alone refuses an unchanged ask the other takes, which
-// newAskMarkdown names, so an ask is refused only where both find it changed. A token
-// (nodeToken) depends on nothing outside its ask, and its path passes no inPlace and renders
-// nothing.
-func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error, fingerprints func() func(*pmdoc.Node) (string, error), inPlace func(tree *pmdoc.Node) (map[string]string, error)) error {
-	var held map[string]string
+// Where the trees differ, before holds the ask as it is where the two have the same fingerprint.
+// compare.fingerprints makes the function that gives one side's fingerprints: one gives every ask
+// of before its fingerprint and another the asks of after theirs, each side in document order, so
+// a fingerprint that depends on the asks before it, as newAskMarkdown's budgets make it, depends
+// on its own side's. After's asks are fingerprinted only once one is compared by fingerprint: the
+// asks taken before it, by check or by their trees, are then fingerprinted first, in order, so a
+// write whose every ask check takes costs no fingerprint.
+//
+// Where the fingerprints differ and compare.inPlace is given, before holds the ask as it is too
+// where the two hold the same bytes for it in place: inPlace gives each ask's bytes as its side's
+// whole render writes them, read once for each side, the first time two fingerprints differ. Each
+// of the three alone refuses an unchanged ask another takes, which newAskMarkdown names, so an ask
+// is refused only where all three find it changed. A token (nodeToken) depends on nothing outside
+// its ask, and its path passes neither tree nor inPlace and renders nothing.
+func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error, compare askComparisons) error {
+	var heldTrees, held map[string]string
 	var fingerprint func(*pmdoc.Node) (string, error)
-	// passed is each ask of after that check took since after's last fingerprint.
+	// passed is each ask of after taken, by check or by its tree, since after's last fingerprint.
 	var passed []*pmdoc.Node
 	var heldInPlace, writtenInPlace map[string]string
 	var refusal, walkErr error
@@ -1221,11 +1240,27 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 			passed = append(passed, node)
 			return true
 		}
-		if held == nil {
-			if held, walkErr = askFingerprints(before, fingerprints()); walkErr != nil {
+		if compare.tree != nil {
+			if heldTrees == nil {
+				if heldTrees, walkErr = askFingerprints(before, compare.tree); walkErr != nil {
+					return false
+				}
+			}
+			identity, err := compare.tree(node)
+			if err != nil {
+				walkErr = err
 				return false
 			}
-			fingerprint = fingerprints()
+			if stored, inBefore := heldTrees[node.ID()]; inBefore && stored == identity {
+				passed = append(passed, node)
+				return true
+			}
+		}
+		if held == nil {
+			if held, walkErr = askFingerprints(before, compare.fingerprints()); walkErr != nil {
+				return false
+			}
+			fingerprint = compare.fingerprints()
 		}
 		for _, ask := range passed {
 			if _, walkErr = fingerprint(ask); walkErr != nil {
@@ -1241,12 +1276,12 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 		if held[node.ID()] == value {
 			return true
 		}
-		if inPlace != nil {
+		if compare.inPlace != nil {
 			if heldInPlace == nil {
-				if heldInPlace, walkErr = inPlace(before); walkErr != nil {
+				if heldInPlace, walkErr = compare.inPlace(before); walkErr != nil {
 					return false
 				}
-				if writtenInPlace, walkErr = inPlace(after); walkErr != nil {
+				if writtenInPlace, walkErr = compare.inPlace(after); walkErr != nil {
 					return false
 				}
 			}
@@ -1395,15 +1430,25 @@ func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
 // each ask as the stored markdown holds it, whatever the blocks outside the asks spent before it.
 // That comparison alone would refuse an unchanged ask the upload moves into another container,
 // whose later lines then take that container's prefix, or writes after blocks that now spend the
-// budgets otherwise, which the fingerprints take. Both refuse an unchanged ask only where the
-// stored markdown writes it otherwise than its rendering alone and the upload writes it otherwise
-// in place: an ask that blocks outside the asks had the stored markdown write by the safe rule,
-// which the upload moves into another container.
+// budgets otherwise, which the fingerprints take. Both refuse an unchanged ask that an upload
+// writes after asks or paragraphs it adds, whose code spends the budget the stored document did
+// not spend before it: the ask's tree as uploaded (uploadedAskToken), which no budget moves, takes
+// it, where the stored markdown wrote it as the stored tree holds it. All three refuse an
+// unchanged ask only where the stored markdown writes it otherwise than the stored tree holds it
+// and otherwise than its rendering alone, and the upload writes it otherwise in place: an ask that
+// blocks outside the asks had the stored markdown write by the safe rule, which the upload moves
+// into another container.
 func newAskMarkdown() func(ask *pmdoc.Node) (string, error) {
 	budget := pmdoc.NewSpanBudget()
 	return func(ask *pmdoc.Node) (string, error) {
 		return budget.Render(asUploaded(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{ask}}))
 	}
+}
+
+// uploadedAskToken is an ask's tree as an upload takes it (asUploaded), by its token (nodeToken),
+// which reads no budget and nothing outside the ask.
+func uploadedAskToken(ask *pmdoc.Node) (string, error) {
+	return nodeToken(asUploaded(ask))
 }
 
 // askMarkdownInPlace is each ask's bytes as tree's whole render writes them, taken as an upload is

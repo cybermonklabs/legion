@@ -4101,7 +4101,7 @@ func TestAnUploadOfTheDocumentsOwnMarkdownKeepsAsksOverSpannedTables(t *testing.
 	}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	err = refuseChangedAsks(current, target, pmdoc.AskContentError, newAskMarkdown, askMarkdownInPlace)
+	err = refuseChangedAsks(current, target, pmdoc.AskContentError, uploadAskComparisons)
 	runtime.ReadMemStats(&after)
 	if err != nil {
 		t.Errorf("the upload of the document's own markdown was refused: %v", err)
