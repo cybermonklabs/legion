@@ -62,6 +62,7 @@ CGO_ENABLED=0 go -C packages/daemon test \
 A scratch-only test overlay adds token-equality and refresh-count observations after the existing refresh tick.
 It leaves every existing assertion intact and prints no token value.
 `preflight-observer.patch` and `control-sources.json` record that observer and its hashes.
+Go's JSON events are kept in `<arm>-preflight.jsonl` and its stderr in `<arm>-preflight.stderr.log`, so module-download and compiler diagnostics never enter the JSON parser.
 The script requires the named case and its parent to execute without skips.
 For a positive result, all five boot Secrets must hold the new token and the case must pass with five refresh records.
 For a negative result, all five must retain the old token with zero refresh records, unchanged provisioning leases and exactly the same two data keys.

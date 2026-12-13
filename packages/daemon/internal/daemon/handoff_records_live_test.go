@@ -180,7 +180,7 @@ func (r *handoffRecordsLive) boot() {
 		r.dispatch.base, r.cfg.Project, liveRepo, r.cfg.DispatchURL)
 }
 
-// The head fixtures are done so their retained claims complete phases the issues have left.
+// The head issues stay open in Dispatch because it refuses handoff writes on closed issues.
 func (r *handoffRecordsLive) setUpDispatch() {
 	r.t.Helper()
 	r.a6 = r.createIssue("A6: a 40 KB handoff round trip", "backlog", []string{})
@@ -190,8 +190,8 @@ func (r *handoffRecordsLive) setUpDispatch() {
 	r.a10 = r.createIssue("A10: Dispatch stops under a completion", "in_progress", []string{"legion"})
 	// Dispatch refuses a second issue whose title shares most of a first one's words as a possible
 	// duplicate, so the step's two issues are titled apart.
-	r.headNamed = r.createIssue("completion head: records naming the commit their work was done against", "done", []string{})
-	r.headNone = r.createIssue("the control for bodies carrying no such field", "done", []string{})
+	r.headNamed = r.createIssue("completion head: records naming the commit their work was done against", "backlog", []string{})
+	r.headNone = r.createIssue("the control for bodies carrying no such field", "backlog", []string{})
 }
 
 // createIssue creates an issue titled title in the run's project on Dispatch, with status and
@@ -587,9 +587,10 @@ func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]sup
 	listed := r.dispatch.issue(key)
 	claims := make(map[claim.Role]supervise.Claim, 3)
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		// Matching Dispatch's status makes later issue events edits that preserve the done standing.
 		seeded, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: key, Project: r.cfg.Project,
-			Title: listed.Title, Generation: 1, Status: "done", DispatchStatus: "done", Rank: listed.Rank,
+			Title: listed.Title, Generation: 1, Status: "done", DispatchStatus: listed.Status, Rank: listed.Rank,
 			LastDispatchSeq: listed.LastSeq,
 		}, phase.Reviewing)
 		if err != nil {

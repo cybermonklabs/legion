@@ -110,11 +110,12 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	ctx := context.Background()
 	p.board.place(p.child, "done", p.key, false)
 	p.write("the closed child that ran as a tree of its own", func(tx pgx.Tx) error {
-		return p.records.PutIssue(ctx, tx, record.Issue{
+		_, err := seedIssueAt(ctx, tx, p.records, record.Issue{
 			Key: p.child, Repo: liveRepo, DefaultBranch: parentWaitsBase, GitHubRepo: liveRepo,
 			Tree: p.child, Parent: record.ParentOf(p.key), Project: p.cfg.Project, Title: p.child,
 			Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "V", LastDispatchSeq: 1,
-		})
+		}, phase.Done)
+		return err
 	})
 	p.note("seeded: %s done as the root of its own tree, under %s, done in Dispatch at sequence 1", p.child, p.key)
 	r := &parentWaitsCloseLive{parentWaitsLive: p, closeBlocked: make(chan struct{}, 1), releaseClose: func() {}}

@@ -106,7 +106,8 @@ run_preflight() {
   CGO_ENABLED=0 go -C "$root/packages/daemon" test \
     -overlay "$work/$arm-preflight-overlay.json" -count=1 -parallel=1 -timeout=2m -json \
     -run '^TestEveryWayACachesTokenChangesReachesEveryLivePod$/^the_cache_is_made_again$' \
-    ./internal/runtime/sandbox 2>&1 | tee "$evidence/$arm-preflight.jsonl" || status=$?
+    ./internal/runtime/sandbox 2>"$evidence/$arm-preflight.stderr.log" | tee "$evidence/$arm-preflight.jsonl" || status=$?
+  cat "$evidence/$arm-preflight.stderr.log" >&2
   python3 - "$evidence/$arm-preflight.jsonl" "$status" "$expectation" "$evidence/$arm-preflight-mode" <<'PY' ||
 import collections
 import json
