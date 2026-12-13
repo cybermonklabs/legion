@@ -278,7 +278,8 @@ function parseStartBody(
 }
 
 /** Runs one HTTP control server on `127.0.0.1:0` in this runner process for a two-process stack,
- *  so worker processes can stop, start or restore Dispatch A and B without holding the Supervisor. */
+ *  so worker processes can stop, kill, start or restore Dispatch A and B without holding the
+ *  Supervisor. */
 async function startControlServer(control: HarnessProcessControl): Promise<ControlServer> {
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
@@ -296,7 +297,7 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
       sendControl(res, 204);
       return;
     }
-    const toggle = /^\/(stop|start)(?:\/(.*))?$/.exec(pathname);
+    const toggle = /^\/(stop|kill|start)(?:\/(.*))?$/.exec(pathname);
     if (toggle !== null) {
       const target = toggle[2] ?? "";
       if (!isDispatchProcess(target)) {
@@ -307,12 +308,13 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
         );
         return;
       }
-      if (toggle[1] === "stop") {
+      if (toggle[1] === "stop" || toggle[1] === "kill") {
         if (body.trim() !== "") {
           sendControl(res, 400, `POST ${pathname} takes no request body.`);
           return;
         }
-        await control.stop(target);
+        if (toggle[1] === "kill") await control.kill(target);
+        else await control.stop(target);
       } else {
         const parsed = parseStartBody(pathname, body);
         if ("refusal" in parsed) {
@@ -327,7 +329,7 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
     sendControl(
       res,
       400,
-      `Unknown control path ${JSON.stringify(pathname)}; expected /stop/{a|b}, /start/{a|b} or /restore.`
+      `Unknown control path ${JSON.stringify(pathname)}; expected /stop/{a|b}, /kill/{a|b}, /start/{a|b} or /restore.`
     );
   };
 

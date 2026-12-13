@@ -5,16 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -164,136 +161,6 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	})
 }
 
-// WorkHoldStands reads the standing hold of tree over work: phase work, or the current run's
-// open retro served by its recorded agent in verifying (WorkHoldRetro). Other verifying work
-// and work outside the workflow are exempt (WorkHoldIssueLeft); no row means WorkHoldEnded.
-// The workflow writes
-// the row at the hold's close, and the opening takes it for update and deletes it in its own
-// transaction (record.Store.PutWorkHold, LockWorkHold, OpenWorkHold). The opening keeps the hold
-// as the record of the tree's last opening, in work_hold_openings, which this read does not read:
-// a hold an opening ended does not stand. The read takes the row for share in a transaction of its
-// own (Transact: PostgreSQL refuses a row lock in a read-only transaction), which writes no row.
-// So a read asked while an opening holds the row waits for the opening's commit and then reads no
-// row, and no decision of a claim holds the row across another store call or a call of the
-// runtime. A read asked while the caller holds a connection is refused (ErrNestedAcquire): it does
-// not join the caller's transaction, since its lock_timeout would then bound that transaction.
-//
-// The same transaction reads the issue's status, phase and open retro. This package cannot
-// import record, so it restates record.RunsAgain through pods.Standing and the status rule
-// ReadOutOfWorkflowWith hands in. Verifying is narrower: work.Retro must be the issue's current
-// run, open and owned by work.Agent. The caller identifies the task the claim serves, not its
-// role or a look it served earlier. An absent issue, empty work.Issue or a store handed no status
-// rule reads the row alone. Otherwise both statements go in one round trip (pgx.Batch), in
-// order on snapshots of their own, so the issue is read after the row's lock is granted.
-//
-// The wait for the row ends at ctx's deadline, laid twice as the state route lays its bound
-// (internal/api's projectState): the context ends the Go side's wait, and the same bound is the
-// transaction's lock_timeout, which ends a lock wait inside the server. Transact ends the
-// transaction on a context apart from ctx (commitContext), so a read asked at the deadline still
-// ends its transaction.
-func (s *Store) WorkHoldStands(ctx context.Context, tree string, work supervise.HoldWork) (reading supervise.WorkHoldReading, err error) {
-	if err := s.pool.guard(ctx); err != nil {
-		return supervise.WorkHoldEnded, err
-	}
-	var bound time.Duration
-	if deadline, ok := ctx.Deadline(); ok {
-		if bound = time.Until(deadline); bound <= 0 {
-			return supervise.WorkHoldEnded, fmt.Errorf("read the work hold of %s: %w", tree, context.DeadlineExceeded)
-		}
-	}
-	outOfWorkflow := s.outOfWorkflowRule()
-	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		reading = supervise.WorkHoldEnded
-		if bound > 0 {
-			if _, err := tx.Exec(ctx, "set local lock_timeout = "+strconv.FormatInt(max(bound.Milliseconds(), 1), 10)); err != nil {
-				return fmt.Errorf("bound the wait for the row: %w", err)
-			}
-		}
-		if work.Issue == "" || outOfWorkflow == nil {
-			stands, err := workHoldRowStands(tx.QueryRow(ctx, workHoldRow, tree))
-			if stands {
-				reading = supervise.WorkHoldStands
-			}
-			return err
-		}
-		var (
-			stands, notHeld, retro bool
-			read                   pgx.Batch
-		)
-		read.Queue(workHoldRow, tree).QueryRow(func(row pgx.Row) (err error) {
-			stands, err = workHoldRowStands(row)
-			return err
-		})
-		read.Queue(`select status, phase, exists (
-			select 1 from run_retros r where r.issue = issues.key and r.generation = issues.generation
-				and r.generation = $2 and r.agent = $3 and r.opened_at is not null and r.ended_at is null)
-			from issues where key = $1`, work.Issue, int64(work.Retro), string(work.Agent)).QueryRow(func(row pgx.Row) error {
-			var status, at string
-			var open bool
-			switch err := row.Scan(&status, &at, &open); {
-			case errors.Is(err, pgx.ErrNoRows):
-				return nil
-			case err != nil:
-				return fmt.Errorf("read the standing of %s: %w", work.Issue, err)
-			}
-			standing := pods.Standing{Phase: phase.Phase(at), Status: status}
-			retro = standing.InWorkflow(outOfWorkflow) && standing.Phase == phase.Verifying && open
-			notHeld = !standing.InWorkflow(outOfWorkflow) || standing.Phase == phase.Verifying && !retro
-			return nil
-		})
-		if err := tx.SendBatch(ctx, &read).Close(); err != nil {
-			return err
-		}
-		switch {
-		case notHeld:
-			reading = supervise.WorkHoldIssueLeft
-		case stands && retro:
-			reading = supervise.WorkHoldRetro
-		case stands:
-			reading = supervise.WorkHoldStands
-		default:
-			reading = supervise.WorkHoldEnded
-		}
-		return nil
-	})
-	if err != nil {
-		return supervise.WorkHoldEnded, fmt.Errorf("read the work hold of %s: %w", tree, err)
-	}
-	return reading, nil
-}
-
-// workHoldRow is the read of a tree's work_holds row, taken for share (WorkHoldStands).
-const workHoldRow = `select 1 from work_holds where tree = $1 for share`
-
-// workHoldRowStands is whether row, the answer of workHoldRow, holds the tree's row.
-func workHoldRowStands(row pgx.Row) (bool, error) {
-	var one int
-	switch err := row.Scan(&one); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
-	case err != nil:
-		return false, err
-	}
-	return true, nil
-}
-
-// ReadOutOfWorkflowWith hands the store the workflow's rule for a status that takes an issue out
-// of it (record.OutOfWorkflow), which this package cannot import: record's own tests import it.
-// From this call on, WorkHoldStands distinguishes running phase work and an active current-run
-// retro in verifying from exempt work. The daemon wires this once with the workflow's switches.
-// A store a test builds without it reads only the tree's row.
-func (s *Store) ReadOutOfWorkflowWith(outOfWorkflow func(status string) bool) {
-	s.outOfWorkflow.Store(&outOfWorkflow)
-}
-
-// outOfWorkflowRule is the rule ReadOutOfWorkflowWith handed the store, nil while none was.
-func (s *Store) outOfWorkflowRule() func(status string) bool {
-	if rule := s.outOfWorkflow.Load(); rule != nil {
-		return *rule
-	}
-	return nil
-}
-
 // ReserveWorkflowTreeCleanup records the workflow close before any resource snapshot. A retry of an
 // unconfirmed reservation resumes regardless of a subsequent re-admission; a retry after the
 // cleanup confirmed reserves nothing; a fresh reservation first proves the root is still lingering
@@ -392,7 +259,7 @@ func (s *Store) ReserveOperatorTreeCleanup(ctx context.Context, project, tree st
 // nothing" is Retree's own set (supervise.RunsNothingStates), retired already excluded. One that
 // still runs is waited on, since it still runs in this tree's resources.
 func pendingTreeClaims(ctx context.Context, tx pgx.Tx, project, tree string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2 and c.state <> 'retired'
+	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2 and not c.retired
 		and not (c.state = any($3) and exists (select 1 from issues i where i.key = c.issue and i.tree <> $2))
 		order by c.token`, project, tree, runsNothingStates())
 	if err != nil {
@@ -514,12 +381,12 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 	return home, nil
 }
 
-// PlanAgents is each agent of the plan in force for issue, by its name, with the role of its first
-// step. The plan in force is the plan_steps rows of the issue's generation. Each step's agent is
-// named by the one rule of a stored step (plan.StoredAgentName): a step of the key owner names no
-// agent, so it is passed over. Steps are read in the order of their task and place, so an agent's
-// role is the role of its first one. The record is the project's own (lower(project) = project).
-// An issue with no plan rows at its generation, or no record, has none.
+// PlanAgents is each non-owner claim slot the plan in force can start, with the role of its
+// first step on that slot, named by plan.RunsAsAgentName, the rule PlaceClaim reads: a numbered
+// own-role agent keeps its name, a keyed step on another role uses that role's own claim, and a
+// legacy non-owner step with no stored name also uses its role's own claim.
+// Steps are read once in task and place order. Earlier generations, other projects and issues
+// with no plan rows contribute no slots.
 func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
 	what := fmt.Sprintf("read the agents of the plan of %s", issue)
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
@@ -537,8 +404,11 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			if err := rows.Scan(&role, &key, &stored); err != nil {
 				return nil, fmt.Errorf("%s: %w", what, err)
 			}
-			name := plan.StoredAgentName(key, claim.Agent(stored))
-			if _, named := agents[name]; name != "" && !named {
+			if (plan.Agent{Key: key}).Owner() {
+				continue
+			}
+			name := plan.RunsAsAgentName(claim.Role(role), key, claim.Agent(stored))
+			if _, named := agents[name]; !named {
 				agents[name] = claim.Role(role)
 			}
 		}

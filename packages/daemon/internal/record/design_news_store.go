@@ -55,7 +55,7 @@ func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]Desi
 }
 
 // ToldAgent is the agent whose holder record an entry writes (Store.BaselineAgentTold): its name in
-// the issue's generation (RunningStep.Agent), the session of its claim the entry runs it in
+// the issue's generation (RunningStep.RunsAsAgent), the session of its claim the entry runs it in
 // (Session, "" where no session is known yet), and BeforeOf, which reads the agent of the step of
 // its task that ran last before it ("" where the task ran none), only when the agent is fresh, so a
 // returning agent skips reading the task's step records. A nil BeforeOf names none.
@@ -306,8 +306,8 @@ func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue string, audien
 // member stands in, in one read for the whole tree (Store.PullRequestsOf). A merge into another
 // issue's branch (PullRequest.MergedIntoIssueBase) is no merge of the member, which is not merged.
 // Every reader of a tree's owed news reads its facts here, so the opening, a phase move, the
-// reconcile, a start, the merger's wait for its news, the sweep and the root architect's summary
-// weigh one rule over one read.
+// reconcile, a start, the merger's hold, the sweep and the root architect's summary weigh one rule
+// over one read.
 func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignStep, tree string) (NewsFacts, error) {
 	gates, err := store.GatesOf(ctx, tx, tree)
 	if err != nil {

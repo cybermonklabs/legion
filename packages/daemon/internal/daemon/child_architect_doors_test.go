@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -113,10 +113,11 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 			log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
 			project: "legion", stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
 			dispatch: client, notices: published, handlers: handlers, now: time.Now,
-			provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
-				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
+			acts: outboxActs{
+				provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
+				},
 			},
-			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 		},
 	}
 }
@@ -139,10 +140,7 @@ func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, r
 // transaction keyed by its id.
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	result, err := intake.ApplyFact(r.ctx, r.pool, "test", id, fact, r.handlers...)
-	if err != nil || result.Refusal != nil {
-		r.t.Fatalf("apply %s = %#v, %v", id, result, err)
-	}
+	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
 }
 
 // written is a route of the daemon's own write of the child's status in Dispatch — an architect's
@@ -164,6 +162,8 @@ func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 func (r *childArchitectRig) drain() {
 	r.t.Helper()
 	for range 8 {
+		settleOwedPasses(r.t, r.pool, r.handlers...)
+		testrank.Drain(r.t, r.pool, r.handlers...)
 		due, err := r.runner.listDue(r.ctx, "", nil, time.Now().UTC())
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)
@@ -339,7 +339,7 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 // under it holds the parent in awaiting_children (dispatch://INFRA-3320), and that move tells the
 // architect above the child first, with the awaiting-children notice of the parent; the child's
 // start is the one other notice it gets. The parent's architect works, or the idle release took
-// its pod, or it failed. A released claim holds its role (supervise.HoldsRole), so the first attempt
+// its pod, or it failed. A released claim holds its role (record.HoldsRole), so the first attempt
 // of each notice wakes the pod and waits on its backoff, as on INFRA's daemon (INFRA-4640,
 // INFRA-4318), and the child's start waits behind the parent's earlier notice to the same
 // architect. The child's architect starts while the notices wait, and the attempt after the

@@ -12,6 +12,7 @@ import {
   type WriteKind,
   type Writes,
 } from "../writes/write-store";
+import { STOPPED_SEND_WORDS } from "../writes/write-words";
 import type { BroadcastRequest } from "./broadcast-plan";
 
 /** What one press of Send handed the queue: the request, the key it goes under, and the selection
@@ -118,8 +119,8 @@ export function defineBroadcastKind<D extends { readonly input: BroadcastRequest
  * orders: Dispatch answers as soon as it has made the broadcast, delivers behind that answer and
  * finishes every delivery itself, so two broadcasts can reach one agent in either order. A made
  * broadcast stays in the strip, sent, until the page lets it go (`clearSent`); a failed one until
- * Retry, Restore draft or - for one a reload interrupted too long ago - Discard takes it, since
- * its row is the only copy of a message Send cleared from the composer.
+ * Retry, Restore draft or - for one that ended without Dispatch's verdict - Discard takes it,
+ * since its row is the only copy of a message Send cleared from the composer.
  */
 const broadcastSend = defineBroadcastKind<Broadcast>({
   keepsMade: true,
@@ -134,6 +135,10 @@ export function broadcastWrite(send: Pick<BroadcastSend, "input" | "key">) {
   return {
     key: send.key,
     label: `Broadcast to ${send.input.session_ids.length}`,
+    // A broadcast is a message, and the agreed words give a message "delivered": a row of one
+    // Dispatch has not confirmed says it may have been delivered, the same word its own stopped
+    // row says.
+    made: STOPPED_SEND_WORDS.made,
     method: "POST",
     presentation: "composer",
     target: "broadcast",

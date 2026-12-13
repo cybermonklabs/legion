@@ -108,7 +108,7 @@ func (h *harness) unsentAsk(round string) Delivery {
 func (h *harness) olderDaemonsAsk(round string, sent bool, set ...func(*Delivery)) Delivery {
 	h.t.Helper()
 	h.markAsked(round)
-	ask := Delivery{ID: updateTaskID(round), Task: UpdateTask(claim.RoleImplementer, round, testReasons, epoch.Add(time.Hour)),
+	ask := Delivery{ID: updateTaskID(round), Task: UpdateTask(round, testReasons, epoch.Add(time.Hour)),
 		QueuedAt: h.clock.Now()}
 	if sent {
 		if err := h.conn.Prompt(h.ctx, ask.ID, ask.Task); err != nil {
@@ -576,9 +576,9 @@ func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 // Such a claim runs no process and no turn in the pod, so the ask would reach no session. A
 // publish to a role with no holder is not free either: the Envoy listener raises a role wake for
 // it, and that wake would bring back a pod the daemon released. Every source but the operator's
-// is such a suspension: the daemon's, a root's exit, an idle release, the work hold's stop, and
-// one older than its source. A root's exit and a source-less suspension reach no claim through
-// RequestSuspend, so the store holds them and a restart restores them, as a boot does.
+// is such a suspension: the daemon's, a root's exit, an idle release, and one older than its
+// source. A root's exit and a source-less suspension reach no claim through RequestSuspend, so
+// the store holds them and a restart restores them, as a boot does.
 //
 // The control is the operator's suspension, which the round still asks (dispatch://INFRA-2981
 // R5): its ask is published as before, and the claim is marked asked.
@@ -588,8 +588,6 @@ func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T
 		switch by {
 		case SuspendedByOperator, SuspendedByDaemon, SuspendedByReleased:
 			h.must(RequestSuspend{Claim: h.token, By: by})
-		case SuspendedByHold:
-			h.must(directHoldStop(h))
 		default:
 			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
 			c := h.claim()
@@ -603,7 +601,7 @@ func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T
 			h.t.Fatalf("the claim is %s, suspended by %q, want it suspended by %q", c.State, c.SuspendedBy, by)
 		}
 	}
-	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByExit, SuspendedByReleased, SuspendedByHold, SuspendedByUnknown} {
+	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByExit, SuspendedByReleased, SuspendedByUnknown} {
 		t.Run(string(by), func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
 			h.reach(StateIdle)
@@ -883,8 +881,9 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 // and that no answer delays it, and names what goes with the pod then, each subagent, each
 // background job and each named service that still runs included. It names the five steps in
 // their order (dispatch://INFRA-4203 R2): push every commit to keep, let each subagent and each
-// background job finish or stop it and push what it made, put a scratch file needed as evidence
-// on Dispatch, answer, and end the turn. It says the four things beside the steps: the round does
+// background job finish or stop it and push what it made, put code and scripts on the issue's
+// branch and logs and evidence files in the storage the deployment names, linked from Dispatch,
+// answer, and end the turn. It says the four things beside the steps: the round does
 // not end early while a role reports background work, a service started with a name is in no
 // report and goes with the pod, a pod the daemon replaces goes whatever runs in it, and work that
 // finishes after the answer is pushed and answered again with the same round. It says that only
@@ -899,7 +898,7 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 // turn, or that only the background jobs of the turn in progress go with the pod.
 func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
-	text := UpdateTask(claim.RoleImplementer, testRound, `image "sha256:1"`, endsAt)
+	text := UpdateTask(testRound, `image "sha256:1"`, endsAt)
 	for _, want := range []string{
 		"The round is " + testRound + ".",
 		`The reasons are: image "sha256:1".`,
@@ -941,7 +940,7 @@ func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 		"Do these five steps, in this order:\n",
 		"\n1. Push every commit that you want to keep to this issue's branch.\n",
 		"\n2. Let each subagent and each background job that you started finish. Stop one that cannot finish before 2026-11-13T12:30:00Z. Then commit and push what it made.\n",
-		"\n3. If you need a scratch file as evidence, put it on Dispatch.\n",
+		"\n3. Put code and scripts on this issue's branch. Put logs and evidence files in the storage that the deployment names, and link them from Dispatch.\n",
 		"\n4. Call the `legion` tool with op: \"ready_for_update\" and round: \"" + testRound + "\".\n",
 		"\n5. End your turn.\n",
 	} {
@@ -975,7 +974,7 @@ func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 // mounts keeps the work on the disk. GPT-6.1 Sol's non-blocking point on #5285 at 0259f8af.
 func TestUpdateTaskOfARoundThatBreaksThePodPromisesNoKeep(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.UTC)
-	text := UpdateTask(claim.RoleImplementer, testRound, runtime.BreakingDrift+"account default, now legion-worker", endsAt)
+	text := UpdateTask(testRound, runtime.BreakingDrift+"account default, now legion-worker", endsAt)
 	for _, want := range []string{
 		"The round is " + testRound + ".",
 		"This round is over a change that stops each role from working in this pod. So when the round ends, the daemon replaces the pod whatever the workspace holds.",
@@ -1697,7 +1696,10 @@ func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
 // is gone by the time the end is posted — this round replaced it, or something else did — so the
 // worker comes back on a new session and a new disk, where the launch is what starts it, and a
 // task telling it to continue would lift the ask's "start no new work" over a workspace that
-// holds none of its work.
+// holds none of its work. The older daemon's ask here was confirmed by the restart's question on a
+// turn that named no delivery, so that confirmation rests on no result and waits for one; with
+// none, the bound takes the ask back and the send drops it, as it drops every older daemon's ask,
+// so nothing is queued and nothing is sent.
 func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
@@ -1709,6 +1711,7 @@ func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
+	h.advance(pastARestartsBound)
 
 	h.wantRound("")
 	h.wantPrompts(1)
@@ -2124,101 +2127,4 @@ func TestPodUpdateAnOpenRoundHoldsATaskOnlyFromAWorkerThatAnsweredIt(t *testing.
 			}
 		})
 	}
-}
-
-// The round asks a claim again (PodUpdateAskedAgain) once the work hold no longer keeps the pod of
-// a round over a drift that breaks the pod, whether or not the hold lifted the claim's answer
-// (UpdateHoldToldAt, PodUpdateHoldTold): a claim the hold lifted; a claim whose answer the hold
-// did not lift, since no agent of it was ready while the pod was kept; and a claim that never
-// answered, as a claim the hold's opening started never did (the Legion reviewer's finding
-// PRRT_kwDORFy7ds69Beqt). Each loses its answer, its ask mark and its lift mark, carries the
-// moment of the ask again, durably, as the start of the round's new bound (UpdateAskedAgainAt),
-// and is handed the task its answer held. A second call at that same moment asks nothing again,
-// so the answer given to the ask again stands, and a later ask again takes that answer back. A
-// claim that left the round and carries no lift mark is asked nothing: the round asks it nothing.
-func TestPodUpdateTheRoundAsksAClaimAgainWhetherOrNotTheHoldLiftedItsAnswer(t *testing.T) {
-	const task = "review the pull request"
-	breaking := runtime.DriftReasons{runtime.AccountDriftReason("default", "legion-worker")}.String()
-	for _, tc := range []struct {
-		name            string
-		answers, lifted bool
-	}{
-		{name: "a claim whose answer the hold lifted", answers: true, lifted: true},
-		{name: "a claim whose answer the hold did not lift", answers: true},
-		{name: "a claim that never answered", answers: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := updateHarness(t, PodUpdateContract)
-			h.reach(StateReady)
-			h.openUpdate(testRound, breaking)
-			h.markAsked(testRound)
-			if tc.answers {
-				h.signalUpdate("c0ffee")
-				h.must(RequestDeliver{Claim: h.token, Task: task})
-				h.wantPrompts(0) // held: the claim answered a round that is open
-			}
-			if tc.lifted {
-				if lifted, err := h.m.PodUpdateHoldTold(h.ctx, testRound, func(context.Context) error { return nil }); err != nil || !lifted {
-					t.Fatalf("the hold's lift of the answer = %t, %v; want it made", lifted, err)
-				}
-			}
-
-			at := h.clock.Now().Add(time.Minute)
-			if asked, err := h.m.PodUpdateAskedAgain(h.ctx, testRound, at); err != nil || !asked {
-				t.Fatalf("PodUpdateAskedAgain = %t, %v; want the claim asked again", asked, err)
-			}
-			c := h.wantRound(testRound)
-			if c.UpdateSignalledAt != nil || c.UpdateHead != "" || c.UpdateTaskedAt != nil || c.UpdateHoldToldAt != nil ||
-				c.UpdateAskedAgainAt == nil || !c.UpdateAskedAgainAt.Equal(at) {
-				t.Fatalf("the claim asked again answered at %v (head %q), asked at %v, lifted at %v, asked again at %v; want no answer, no ask, no lift and the ask again at %s",
-					c.UpdateSignalledAt, c.UpdateHead, c.UpdateTaskedAt, c.UpdateHoldToldAt, c.UpdateAskedAgainAt, at)
-			}
-			if s := h.store.load(h.token); s.UpdateSignalledAt != nil || s.UpdateAskedAgainAt == nil || !s.UpdateAskedAgainAt.Equal(at) {
-				t.Errorf("the stored claim answered at %v and was asked again at %v, want the ask again durable: a restart reads the new bound from it",
-					s.UpdateSignalledAt, s.UpdateAskedAgainAt)
-			}
-			if tc.answers {
-				// The send runs on the machine's own goroutine (sendPending), so it is waited out
-				// before the prompts are counted, as Handle's callers wait for it.
-				h.m.Wait()
-				if sent := h.wantPrompts(1)[0]; sent.Message != task {
-					t.Errorf("the claim was handed %q, want the task its answer held, %q", sent.Message, task)
-				}
-			}
-
-			h.markAsked(testRound)
-			h.signalUpdate("f00d")
-			if asked, err := h.m.PodUpdateAskedAgain(h.ctx, testRound, at); err != nil || asked {
-				t.Fatalf("a second PodUpdateAskedAgain at the same moment = %t, %v; want nothing asked again", asked, err)
-			}
-			if c := h.claim(); c.UpdateSignalledAt == nil || c.UpdateHead != "f00d" {
-				t.Fatalf("the answer to the ask again is %v (head %q), want it standing", c.UpdateSignalledAt, c.UpdateHead)
-			}
-			later := at.Add(time.Minute)
-			if asked, err := h.m.PodUpdateAskedAgain(h.ctx, testRound, later); err != nil || !asked {
-				t.Fatalf("a later PodUpdateAskedAgain = %t, %v; want the claim asked again", asked, err)
-			}
-			if c := h.claim(); c.UpdateSignalledAt != nil || c.UpdateAskedAgainAt == nil || !c.UpdateAskedAgainAt.Equal(later) {
-				t.Fatalf("after a later ask again the claim answered at %v and was asked again at %v, want no answer and %s",
-					c.UpdateSignalledAt, c.UpdateAskedAgainAt, later)
-			}
-		})
-	}
-
-	t.Run("a claim that left the round and carries no lift mark", func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract)
-		h.inPod(testRoundPod)
-		h.openUpdate(testRound, breaking)
-		h.markAsked(testRound)
-		h.signalUpdate("c0ffee")
-		h.diesIntoPod(testOtherPod)
-
-		if asked, err := h.m.PodUpdateAskedAgain(h.ctx, testRound, h.clock.Now()); err != nil || asked {
-			t.Fatalf("PodUpdateAskedAgain = %t, %v; want nothing asked of a claim that left the round", asked, err)
-		}
-		if c := h.wantRound(testRound); !c.LeftPodRound(testRound) || c.UpdateSignalledAt == nil || c.UpdateAskedAgainAt != nil {
-			t.Fatalf("the claim that left answered at %v and was asked again at %v; want the answer it left with and no ask again",
-				c.UpdateSignalledAt, c.UpdateAskedAgainAt)
-		}
-	})
 }

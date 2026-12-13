@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
+import { useContext } from "react";
 
 import { projectsQuery } from "../../api/queries";
 import type { Project } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 
 /**
  * Which bare issue keys a reader of a text asks Dispatch about. A word of prose shaped like an
@@ -20,9 +22,17 @@ function projectKeys(projects: readonly Project[]): ReadonlySet<string> {
 }
 
 /** The keys of the projects the page holds, or undefined while it holds no list: observed, and
- *  never read for this. */
+ *  never read for this. Every body observes the one list, so under a hold (`ReferenceReadsHeld`)
+ *  the observer stays unsubscribed and reads the list the cache holds as it renders: a thousand
+ *  bodies each subscribing to it would cost the page a scan of every observer the list already
+ *  has, each time one more subscribes. */
 export function useProjectKeys(): ReadonlySet<string> | undefined {
-  return useQuery({ ...projectsQuery(), enabled: false, select: projectKeys }).data;
+  return useQuery({
+    ...projectsQuery(),
+    enabled: false,
+    select: projectKeys,
+    subscribed: !useContext(ReferenceReadsHeld),
+  }).data;
 }
 
 /** Whether a bare issue key may name an issue, and so is worth a read: its prefix is a project

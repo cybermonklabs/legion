@@ -5,8 +5,8 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // HeadingDecision is a section of an issue's decisions document, read on its heading block for
@@ -31,7 +31,7 @@ type HeadingDecision struct {
 // found false.
 //
 // kept for one release: heading-keep
-func (s *Service) DecisionHeading(ctx context.Context, q graphstore.Queryer, artifactID, blockID string) (HeadingDecision, bool, error) {
+func (s *Service) DecisionHeading(ctx context.Context, q store.Queryer, artifactID, blockID string) (HeadingDecision, bool, error) {
 	var standing bool
 	if err := q.QueryRow(ctx, `
 		select exists (select 1 from decisions_documents() where id = $1::uuid)

@@ -23,6 +23,13 @@ export interface HostModel {
    * v18.18.6-sami.20261130-161159). A model the host hands back carries it; one a caller names
    * by provider and id does not. */
   readonly identity?: { readonly class?: string };
+  /** Fields read by the append-only check in `packages/ai/src/providers/openai-shared.ts:1020-1024`.
+   * See `Model` in `packages/catalog/src/types.ts:1566` (`api` and `reasoning` at 1626 and 1635,
+   * `thinking` at 1825, `compat` at 1834) in Oh My Pi at v18.18.6-sami.20261204-164134. */
+  readonly api?: string;
+  readonly reasoning?: boolean;
+  readonly thinking?: { readonly prefixBinding?: boolean };
+  readonly compat?: { readonly supportsDeveloperRole?: boolean; readonly [key: string]: unknown };
 }
 
 export interface SessionContext {
@@ -39,7 +46,7 @@ export interface SessionContext {
   readonly taskDepth?: number;
   /** Which runner the event belongs to: the top-level session's is `main`, a `task` subagent's
    * `sub`. `id` is the host's agent registry id for that runner (`ExtensionAgentIdentity`,
-   * `extensibility/extensions/types.ts:613-630` at the pinned tag). */
+   * `extensibility/extensions/types.ts:641-658` at the pinned tag). */
   readonly agent?: { readonly kind: "main" | "sub"; readonly id?: string };
   readonly sessionManager: {
     readonly getSessionId: () => string;
@@ -68,6 +75,10 @@ export interface SessionContext {
     readonly ensureOnDisk: () => Promise<void>;
     /** Entries of the active branch; non-empty at session_start on resume. */
     readonly getBranch?: () => readonly unknown[];
+    /** The active branch's leaf, or null when the branch is empty. */
+    readonly getLeafId?: () => string | null;
+    /** One transcript entry by id, without building the active branch. */
+    readonly getEntry?: (id: string) => unknown;
     /**
      * Every entry the session holds, on every branch of its tree, in the order they were written
      * (the header excluded; `ReadonlySessionManager.getEntries`). An entry `pi.appendEntry` wrote
@@ -123,6 +134,15 @@ export interface SessionContext {
    * a plain abort, whose queue the next run takes.
    */
   readonly hasPendingMessages?: () => boolean;
+  /**
+   * Removes tagged inputs still waiting for the session's model. Present only where the host
+   * wires the operation (`ExtensionContext`, Oh My Pi v18.18.6-sami.20261204-164134). With
+   * `forInterrupt`, call `abort` in the same synchronous turn. Only the returned tags are read.
+   */
+  readonly withdrawQueued?: (
+    tags: readonly string[],
+    options?: { readonly forInterrupt?: boolean }
+  ) => { readonly withdrawn: readonly { readonly tag: string }[] };
   /** The models the host holds, the one the session runs now, and what one selector such as
    * `anthropic/claude-opus-4-5` resolves to (`ExtensionModelQuery`,
    * `extensibility/extensions/types.ts:584-602` at the pinned tag). */
@@ -164,22 +184,6 @@ export interface SessionContext {
     readonly origin?: "outside" | "inside";
     readonly mode?: "soft" | "remote" | "snapcompact";
   }) => Promise<void>;
-  /**
-   * The host's `ctx.model` (`Model | undefined`, `extensibility/extensions/types.ts:825` at the
-   * pinned tag), as far as this package reads it: in a `context` handler the session's current
-   * model, and in a `before_provider_request` handler the model of that provider request, which a
-   * fallback can have made another than the one the request's `context` handler saw
-   * (`extensibility/extensions/runner.ts:2533`, `:2598-2605`).
-   * `compat.supportsMidConversationSystem` says whether the model takes a `system` message inside
-   * the conversation: where it is not set, Oh My Pi sends an extension's custom message as a user
-   * message (`ai/src/providers/anthropic.ts:6255`, `openai-completions.ts:2536-2590`,
-   * `openai-shared.ts:2325-2374`). `api` is the wire API the model speaks (`Model.api`), which says
-   * what shape the request body has. Undefined where the session has no model.
-   */
-  readonly model?: HostModel & {
-    readonly api?: string;
-    readonly compat?: { readonly supportsMidConversationSystem?: boolean };
-  };
   /**
    * The host's `ctx.getAsyncJobSnapshot()`: this session's async-job manager as it stands now, or
    * null when no session owns the context (upstream `docs/extensions.md`, "Handler context"). Read
@@ -265,7 +269,7 @@ export interface AsyncJobDelivery {
  * Read out of Oh My Pi 18.16.0-sami.20261105-032528 (the fork's build of 2026-11-05), which builds
  * the extension context with `getContextUsage: () => this.#d()` over a session method answering
  * `{tokens: usedTokens, contextWindow, percent: usedTokens / contextWindow * 100}`. The pinned
- * build (18.18.6-sami.20261205-220237, `.omp-pin`) returns undefined before the runner binds
+ * build (18.18.6-sami.20261212-072304, `.omp-pin`) returns undefined before the runner binds
  * the host's context actions. After binding, `SessionStats.getContextUsage` returns
  * `contextWindow: 0` if there is no model or its window is not positive and finite.
  * `percent` is nullable because the older build's status-line startup wiring answered
@@ -331,7 +335,7 @@ export interface ToolResultEvent {
 export interface AgentEndMessage {
   readonly role?: string;
   /** The provider and the model id of the request an assistant reply answers
-   * (`AssistantMessage.provider` and `.model`, `packages/ai/src/types.ts:1483-1484` at the pinned
+   * (`AssistantMessage.provider` and `.model`, `packages/ai/src/types.ts:1509-1510` at the pinned
    * tag): the route that produced the reply, whichever route the session serves on by the time an
    * `agent_end` handler reads it. */
   readonly provider?: string;
@@ -348,17 +352,17 @@ export interface AgentEndMessage {
     readonly explanation?: string | null;
   } | null;
   /** The error text of an `error` stop, which each provider writes its own way (`AssistantMessage`,
-   * `packages/ai/src/types.ts:1531-1537` at the pinned tag). `classifyProviderTurn`
+   * `packages/ai/src/types.ts:1557-1563` at the pinned tag). `classifyProviderTurn`
    * (`./provider-refusal`) reads it to tell a content filter from any other provider failure. */
   readonly errorMessage?: string;
   /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
-   * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1554-1555` of
-   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261205-220237`). The host copies it
+   * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1580-1581` of
+   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261212-072304`). The host copies it
    * to `prompt_result.error.httpStatus` (`rpc-prompt-results.ts`'s `promptError` at that tag).
    * The outcome of a refused turn carries it if valid (`packages/pi-legion/src/turn-outcome.ts`). */
   readonly errorStatus?: number;
   /** When the host made the reply (`AssistantMessage.timestamp`, epoch ms,
-   * `packages/ai/src/types.ts:1583` at the pinned tag). With `provider` and `model` it names one
+   * `packages/ai/src/types.ts:1609` at the pinned tag). With `provider` and `model` it names one
    * reply, in the `assistant_message` event that finalizes it and in the run's `agent_end`. */
   readonly timestamp?: number;
 }
@@ -366,11 +370,11 @@ export interface AgentEndMessage {
 /**
  * One assistant reply the provider's stream ended, a reply that ended in an `error` stop
  * included, before it reaches the agent's context, the transcript or `message_end`
- * (`AssistantMessageRewriteEvent`, `extensibility/extensions/types.ts:1340-1359` at the pinned
+ * (`AssistantMessageRewriteEvent`, `extensibility/extensions/types.ts:1341-1360` at the pinned
  * tag). The agent loop awaits every handler while the run that produced the reply still runs
- * (`packages/agent/src/agent-loop.ts:3179-3217`, `sdk.ts:5401-5415`,
- * `extensibility/extensions/runner.ts:2290-2331` at that tag), and a run keeps one route from its
- * start to its end (`agent-loop.ts:1644-1648`), so `ctx.models.current()` in such a handler is the
+ * (`packages/agent/src/agent-loop.ts:3352-3390`, `sdk.ts:5459-5473`,
+ * `extensibility/extensions/runner.ts:2299-2340` at that tag), and a run keeps one route from its
+ * start to its end (`agent-loop.ts:1671-1675`), so `ctx.models.current()` in such a handler is the
  * route that produced the reply. `message` is a copy; a handler may return replacement text, which
  * no handler of this package does.
  */
@@ -446,6 +450,11 @@ export interface MessageStartEvent {
  * v18.18.6-sami.20261130-161159). Only the members this package reads are typed. */
 export interface SessionStopEvent {
   readonly last_assistant_message?: unknown;
+  /** The host sets this true once a `session_stop` answer has already continued this run (Oh My
+   * Pi's `#sessionStopHookActive`, `session/agent-session.ts:7489,7517` at
+   * v18.18.6-sami.20261201-121057; Claude Code and Codex name the same field in their `Stop` hook
+   * input), so a handler that continues a turn reads it to never continue its own continuation. */
+  readonly stop_hook_active?: boolean;
   /** Aborted when the settle pass is (a user interrupt, a shutdown). */
   readonly signal: AbortSignal;
 }
@@ -486,6 +495,8 @@ export interface ToolCallEventResult {
   readonly block?: boolean;
   readonly reason?: string;
   readonly input?: Record<string, unknown>;
+  /** Bound on the tool's execution. The host pauses this clock during a human approval. */
+  readonly deadlineMs?: number;
   /** Text the host hands the agent as context once the call runs (AskGate's warn mode). */
   readonly additionalContext?: string;
 }
@@ -496,10 +507,9 @@ export interface ToolCallEventResult {
  * (`src/stall-watchdog.ts`). The payload names the call and its tool, and carries the call's
  * arguments under `args`, where `tool_call` and `tool_result` carry them under `input`
  * (`extensibility/extensions/lifecycle-mirror.ts:154-162` of Oh My Pi at the pinned tag
- * `v18.18.6-sami.20261205-220237`, and the same at `v18.18.6-sami.20261203-095017`). The host
- * types them `unknown`. The watch reads a call's arguments from `tool_call` rather than from
- * here, because that is the one event the host fires before the call can run at all; a start
- * whose `tool_call` it never saw opens the call from these.
+ * `v18.18.6-sami.20261212-072304`). The host types them `unknown`. The watch reads a call's
+ * arguments from `tool_call` rather than from here, because that is the one event the host fires
+ * before the call can run at all; a start whose `tool_call` it never saw opens the call from these.
  *
  * A call the host fails closed — a `tool_call` handler that throws, and one that outruns the
  * host's 30 s `extensionHandlers.toolCallTimeoutMs`, both measured on omp/18.16.0 on 2026-11-07
@@ -534,77 +544,9 @@ export interface ResourcesDiscoverResult {
   readonly skillPaths?: readonly string[];
 }
 
-/** The messages one provider request is about to carry: a copy made for that request alone
- *  (`structuredClone`, `extensibility/extensions/runner.ts:2536-2543` at the pinned tag), which a
- *  handler may edit in place and return, so a later handler that keys on the array it was handed
- *  still finds it. */
+/** The messages one provider request is about to carry: a copy made for that request alone. */
 export interface ContextEvent {
-  readonly messages: unknown[];
-}
-
-/**
- * A provider request about to be sent (`BeforeProviderRequestEvent`,
- * `extensibility/extensions/types.ts:1205-1209` at the pinned tag): `payload` is the wire body the
- * provider built, after Oh My Pi's own conversion, its date reminder and its `cache_control`
- * marks. Handlers run in load order, each on the body the one before returned, and any result
- * other than undefined replaces the body (`extensibility/extensions/runner.ts:2599-2632`). The
- * host runs it again each time the provider rebuilds the body for a retry.
- */
-export interface BeforeProviderRequestEvent {
-  readonly payload: unknown;
-}
-
-/** A text block of an Anthropic request's `system`. */
-export interface AnthropicSystemBlock {
-  readonly type: "text";
-  readonly text: string;
-  readonly cache_control?: unknown;
-}
-
-/** The wire body of a request on `anthropic-messages`, as far as a `before_provider_request`
- *  handler reads it: the top-level system prompt as the text blocks of `system`, and the
- *  conversation as `messages` (`buildParams`, `ai/src/providers/anthropic.ts:5513` at the pinned
- *  tag). */
-export interface AnthropicRequestBody {
-  readonly system?: readonly unknown[];
   readonly messages: readonly unknown[];
-  readonly [field: string]: unknown;
-}
-
-/** One message of a chat completion: the system prompt's as a string, a conversation message's as
- *  a string or a list of parts. */
-export interface ChatCompletionMessage {
-  readonly role: string;
-  readonly content: unknown;
-  readonly [field: string]: unknown;
-}
-
-/** The wire body of a request on `openai-completions`: the top-level system prompt is its leading
- *  `system` or `developer` messages, one for each part of it, or one that joins them where the
- *  model takes no second system message (`ai/src/providers/openai-completions.ts:2500-2516` at the
- *  pinned tag); the conversation follows. */
-export interface ChatCompletionRequestBody {
-  readonly messages: readonly ChatCompletionMessage[];
-  readonly [field: string]: unknown;
-}
-
-/** One item of a Responses request's `input`: a message has a `role`, and its content is a string
- *  (a system prompt's `developer` item) or a list of parts. */
-export interface ResponsesInputItem {
-  readonly type?: string;
-  readonly role?: string;
-  readonly content?: unknown;
-  readonly [field: string]: unknown;
-}
-
-/** The wire body of a request on `openai-responses`: the top-level system prompt is
- *  `instructions`, or, for a reasoning model whose `compat.supportsDeveloperRole` is set, the
- *  leading `developer` items of `input`, one for each part of it
- *  (`ai/src/providers/openai-responses.ts:1887-1916` at the pinned tag). */
-export interface ResponsesRequestBody {
-  readonly instructions?: string | null;
-  readonly input: readonly ResponsesInputItem[];
-  readonly [field: string]: unknown;
 }
 
 /** Replacement messages for that one request; Oh My Pi stores none of them in the session. */
@@ -685,15 +627,10 @@ export interface PiEventContract {
   readonly auto_retry_end: { readonly event: AutoRetryEndEvent; readonly result: undefined };
   /** Every provider request the session's agent loop sends, each turn and each tool round. */
   readonly context: { readonly event: ContextEvent; readonly result: ContextEventResult };
-  /** Every provider request's wire body, the main loop's, a side turn's, the handoff's and a
-   *  summary request's. A result is the body sent in its place. The host takes any value but
-   *  undefined (`BeforeProviderRequestEventResult` is `unknown`); a wire body is an object, and an
-   *  `unknown` result here widens what `on` infers for every other event's handler (pi-legion's
-   *  `session_stop` handler's `continue: true` reads as a `boolean` and is refused). */
-  readonly before_provider_request: {
-    readonly event: BeforeProviderRequestEvent;
-    readonly result: object;
-  };
+  /** A provider request about to go out, once the provider has built its payload (`onPayload`,
+   *  `ExtensionRunner.emitBeforeProviderRequest`): a run's request, a compaction's or a side
+   *  request's alike. A handler may replace the payload; no handler of these packages does. */
+  readonly before_provider_request: { readonly event: unknown; readonly result: undefined };
   /** A compaction is about to summarize; a handler may change what it summarizes and keeps. */
   readonly session_before_compact: {
     readonly event: SessionBeforeCompactEvent;
@@ -788,9 +725,14 @@ export interface ZodNumberProperty extends ZodProperty {
   readonly int: () => ZodProperty;
 }
 
+/** A string the host's Zod builds: `regex` holds it to a pattern, which its JSON Schema states. */
+export interface ZodStringProperty extends ZodProperty {
+  readonly regex: (pattern: RegExp) => ZodProperty;
+}
+
 export interface PiZod {
   readonly object: (shape: Readonly<Record<string, unknown>>) => unknown;
-  readonly string: () => ZodProperty;
+  readonly string: () => ZodStringProperty;
   readonly number: () => ZodNumberProperty;
   readonly boolean: () => ZodProperty;
   readonly array: (item: unknown) => ZodProperty;
@@ -847,9 +789,10 @@ export type { ExtensionAgentsApi };
  * (`/new`, `/resume`), and nothing ran; `unavailable` is a host mode that does not wire the method,
  * or a guest in a shared session, and nothing ran. `output` is what a built-in printed, on a
  * `command` or on the `prompt` it then submitted (`/force:<tool> <prompt>`).
+ * A `withdrawn` input was removed while being prepared for a queue and gets no reply.
  */
 export interface UserInputResult {
-  readonly handled: "prompt" | "command" | "skill" | "terminal-only" | "unavailable";
+  readonly handled: "prompt" | "command" | "skill" | "terminal-only" | "unavailable" | "withdrawn";
   readonly output?: string;
   readonly agentInvoked?: boolean;
 }
@@ -865,8 +808,8 @@ export interface PiApi {
   /**
    * Sends one custom message into the session. Oh My Pi returns a promise that resolves once the
    * message is delivered and, for a turn this call starts, once that turn ends, and rejects when
-   * the send fails, which the host also reports itself (`extensibility/extensions/types.ts:2270-2289`
-   * and `extensions/loader.ts:408-415` of Oh My Pi at `v18.18.6-sami.20261205-220237`). So a caller
+   * the send fails, which the host also reports itself (`extensibility/extensions/types.ts:2271-2290`
+   * and `extensions/loader.ts:408-415` of Oh My Pi at `v18.18.6-sami.20261212-024039`). So a caller
    * that awaits it waits for the whole turn; one that only sends does not await it. A host or a
    * test stand-in that delivers at once returns nothing.
    */

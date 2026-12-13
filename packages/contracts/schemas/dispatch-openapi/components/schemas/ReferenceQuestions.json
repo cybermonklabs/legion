@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "document": {
+      "type": "string"
+    },
+    "questions": {
+      "items": {
+        "$ref": "#/components/schemas/ReferenceQuestion"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "document",
+    "questions"
+  ],
+  "type": "object"
+}

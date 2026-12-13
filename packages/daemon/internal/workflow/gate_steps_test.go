@@ -133,7 +133,7 @@ func controllerNoticesOn(t *testing.T, pool *pgxpool.Pool, issue string) []strin
 
 // reconcileAwaiting runs one admission pass of engine over the project's records as they stand,
 // and answers the roots that entered the wait, whose slots admission releases
-// (Admission.promoteHolds).
+// (admit.operation.promoteHolds).
 func reconcileAwaiting(t *testing.T, pool *pgxpool.Pool, engine *Engine) []string {
 	t.Helper()
 	entered := []string{}
@@ -151,7 +151,7 @@ func reconcileAwaiting(t *testing.T, pool *pgxpool.Pool, engine *Engine) []strin
 }
 
 // admissionPass runs what admission's pass over a project's live records runs of the engine, in
-// its order (Admission.promoteHolds): the waiting line's first-phase starts. It holds no root
+// its order (admit.operation.promoteHolds): the waiting line's first-phase starts. It holds no root
 // back.
 func admissionPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
@@ -1090,8 +1090,8 @@ func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testi
 // already running, as a new spec version does: the merger and the root architect are told it
 // closed, and the predicate the merger's start hold reads (classify.StandingGate, which the
 // outbox's readGateSnapshot asks) holds the start of a merger that has not started until a person
-// approves that version. The merger is told that its phase goes on and no row stops it, and the
-// architect is told that a merger that has not started waits. The approval
+// approves that version. The merger here is at work, so it is told that its phase goes on and no
+// row stops it, and the architect is told that a merger that has not started waits. The approval
 // opens the gate, and they are told that too: each took the version before, so each is owed the
 // new one's news, and the task that carries it leads with the opening, its told row recording the
 // opening as owed in place of the opened message (openingDelivery).
@@ -1114,18 +1114,17 @@ func TestANewVerificationVersionClosesTheGateAndHoldsAMergerThatHasNotStarted(t 
 
 	applyMirrored(t, pool, engine, "criteria-2", intake.DispatchArtifact{
 		Key: gatedRoot, ArtifactID: criteriaDoc, Kind: intake.DispatchArtifactVersion, Version: 2})
-	closed := []record.RoleMessage{
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: mergerClosedBody(record.DesignStepCriteria, criteriaDoc, 2)},
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: gateMovedBody(record.DesignStepCriteria, criteriaDoc, 2, false)},
+	closed := gateMovedBody(record.DesignStepCriteria, criteriaDoc, 2, false)
+	assertCloseLetsTheMergerGoOn(t, pool, closed)
+	if suspends := superviseRowsOf(t, pool, gatedRoot, "suspend"); len(suspends) != 0 {
+		t.Fatalf("the close wrote the suspends %+v, want none: a merger at work goes on", suspends)
 	}
-	assertRoleMessages(t, pool, gatedRoot, closed)
-	wantSupervise(t, pool, gatedRoot, "suspend", nil)
 	if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); !held {
 		t.Fatal("the standing gate is open under a new Verification version nobody approved, want it closed: a merger that has not started waits")
 	}
 
 	applyMirrored(t, pool, engine, "criteria-approved-2", stepApproval(gatedRoot, criteriaDoc, 2, record.EventMark{Seq: 11}))
-	assertRoleMessages(t, pool, gatedRoot, closed)
+	assertCloseLetsTheMergerGoOn(t, pool, closed)
 	assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder")
 	if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); held {
 		t.Fatal("the standing gate is closed once the new Verification version is approved, want it open")

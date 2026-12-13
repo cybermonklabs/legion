@@ -57,12 +57,12 @@ type OperatorClaim struct {
 	// Pending is the task the claim holds, until the turn it started ends.
 	Pending *DeliveryView `json:"pending,omitempty"`
 	// SuspendedBy is who suspended the agent while its claim is suspended: operator, controller,
-	// daemon, exit, released (its idle pod was released), hold (the work hold stopped it), or
-	// unknown (a suspension recorded before migration 0038), supervise.SuspendSource's values;
-	// absent otherwise. These routes are the one surface that serves it: a session parses every
-	// body it reads with the schema of its own contract, so a key an older contract does not know
-	// refuses the whole body at a plugin whose answer side predates the reader that drops an
-	// unknown key, and is dropped at every plugin after it (api.StrandedClaim).
+	// daemon, exit, released (its idle pod was released), or unknown (a suspension recorded before
+	// migration 0038), supervise.SuspendSource's values; absent otherwise. These routes are the one
+	// surface that serves it: a session parses every body it reads with the schema of its own
+	// contract, so a key an older contract does not know refuses the whole body at a plugin whose
+	// answer side predates the reader that drops an unknown key, and is dropped at every plugin
+	// after it (api.StrandedClaim).
 	SuspendedBy string `json:"suspendedBy,omitempty"`
 	// SuspensionHeld is a suspension the machine holds for the agent's turn (supervise's
 	// holdSuspension); absent when none is.
@@ -130,6 +130,11 @@ type OperatorClaim struct {
 	// its process or failed for another reason. The controller's claim is on no claim view of the
 	// state, so these routes are where its cause is read.
 	LeakCheckCause string `json:"leakCheckCause,omitempty"`
+	// LaunchProfile is the role profile the claim's latest launch ran, `legacy` or `rebuilt`
+	// (supervise.Claim.LaunchProfile, ClaimView.LaunchProfile), absent where the claim_launches
+	// row of that launch names none or the claim has none. The controller's claim is on no claim
+	// view of the state, so these routes are where its launch's profile is read.
+	LaunchProfile string `json:"launchProfile,omitempty"`
 }
 
 // BudgetsView is the claim's retry counters (`supervise.Budgets`).
@@ -165,7 +170,8 @@ type DeliveryView struct {
 	// routes, so no field of the view serves the id either.
 	Task string `json:"task"`
 	// Phase is the issue phase the task was queued for, and empty for a task of no phase — an
-	// operator's own, an architect's. It is what says whether a pending task is still the work to
+	// operator's own, an architect's. With the issue's generation, and at step the running step's
+	// role (record.Issue.StepIsOf), it is what says whether a pending task is still the work to
 	// do, so an operator reading a claim can see it rather than infer it from the task's prose.
 	Phase       phase.Phase `json:"phase,omitempty"`
 	QueuedAt    time.Time   `json:"queuedAt"`
@@ -200,6 +206,12 @@ type OperatorClaims struct {
 	// zero record and says so in `swept` (cmd/legion's podUpdateRoundsLine). The list route
 	// fills it on every answer, so only a daemon too old to know the field serves one without it.
 	PodUpdateRounds *PodUpdateRounds `json:"pod_update_rounds"`
+	// Next is the token of the last claim of a page after which more claims follow: the `after`
+	// of the next page's request. A page after which none follows, and every answer that is no
+	// page (a request for every claim, one token or one issue), carries none, so a reader pages
+	// until an answer has no next — and a daemon before pages, which answers every claim with no
+	// next, ends a new reader's paging at its first answer.
+	Next string `json:"next,omitempty"`
 }
 
 // MarshalJSON keeps `claims` an array on the wire, empty rather than `null`, and
@@ -297,6 +309,7 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		Step:               StepViewOf(step),
 		Failure:            FailureViewOf(c),
 		LeakCheckCause:     c.LeakCheckCause,
+		LaunchProfile:      c.LaunchProfile,
 	}
 	if p := c.Pending; p != nil {
 		view.Pending = &DeliveryView{

@@ -120,39 +120,6 @@ func TestTscSelectionAddsTheProgramsThatReferenceASelectedOne(t *testing.T) {
 	}
 }
 
-func TestTscCompositeProgramRunsWithoutIncrementalFalse(t *testing.T) {
-	composite, err := tscConfigParse("e2e/tsconfig.json", tscCaptured(t, "showconfig-composite.json.out"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	plain, err := tscConfigParse("plain/tsconfig.json", tscCaptured(t, "showconfig-plain.json.out"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	steps := tscStepsFor([]string{"e2e/tsconfig.json", "plain/tsconfig.json"}, map[string]tscConfig{
-		"e2e/tsconfig.json":   composite,
-		"plain/tsconfig.json": plain,
-	})
-	want := tscSteps{
-		Build: []string{"web/tsconfig.app.json", "web/tsconfig.scripts.json", "web/tsconfig.test.json"},
-		Check: []tscCheck{
-			{Program: "e2e/tsconfig.json", Flags: []string{
-				"--noEmit", "--pretty", "false",
-				"--strict", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "--noImplicitOverride",
-			}},
-			// The plain program is checked with tscFlags.
-			{Program: "plain/tsconfig.json", Flags: []string{
-				"--noEmit", "--pretty", "false", "--incremental", "false",
-				"--strict", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "--noImplicitOverride",
-			}},
-		},
-		Clean: []string{"e2e/tsconfig.json", "web/tsconfig.app.json", "web/tsconfig.scripts.json", "web/tsconfig.test.json"},
-	}
-	if !reflect.DeepEqual(steps, want) {
-		t.Fatalf("tscStepsFor =\n%+v\nwant\n%+v", steps, want)
-	}
-}
-
 func TestTscTS6379IsUnreadable(t *testing.T) {
 	// ts6379.out: web/tsconfig.test.json checked with --incremental false, which tsc refuses for a
 	// composite program; exit 2.

@@ -80,7 +80,7 @@ func ProjectOfKey(key string) string {
 // It is the one rule every write of an outbox row by key takes (internal/daemon's projectRecords
 // and workflowRuntime.enqueueRoleHolders; internal/store's queuesRoleHolders, EnqueueRoleHolders
 // and insertOutboxRow), and the rule the outbox's run reads from the other side (record's
-// dueRowsSQL, whose `split_part(outbox.issue, '-', 1)` is the same part). A row keyed otherwise is
+// dueRowsSQL, whose generated `outbox.project` is the same part). A row keyed otherwise is
 // run only by the daemon whose project its key names, against that daemon's own claims, so a daemon
 // that writes it writes into another project's work.
 //
@@ -104,12 +104,12 @@ var ErrKeyOfAnotherProject = errors.New("the outbox row is keyed by another proj
 // IsRoleName reports whether name is of the role grammar, `^[a-z][a-z0-9-]{0,31}$`: the grammar
 // IsRole reads, and config's roleWordShape, which reads each role's name the settings give, and
 // the grammar of Envoy's legionclaim (packages/envoy/internal/legionclaim/legionclaim.go,
-// RolePattern), which Dispatch's step record takes too. A plan's step parser (plan.ParseSteps)
-// reads a step's role by its own word, plan's nameWord, which has no bound; plan.Validate refuses a
-// step whose role neither the deployment nor a role block of the plan defines, and plan.Supported
-// refuses every role block in this release, so no step of a role longer than 32 characters is
-// taken. Each of Legion's six is of the grammar, and so are the controller's name and the
-// sub-owner's.
+// RolePattern), which Dispatch's step record takes too, for a role's name and a role's type. A
+// plan's step parser (plan.ParseSteps) reads a step's role by its own word, plan's nameWord, which
+// has no bound; plan.Validate refuses a step whose role neither the deployment nor a role block of
+// the plan defines, and a role block whose name or type is not of this grammar, so no step of a
+// role longer than 32 characters is taken. Each of Legion's six is of the grammar, and so are the
+// controller's name and the sub-owner's.
 func IsRoleName(name string) bool { return roleName.MatchString(name) }
 
 // PodNames are names of the role grammar that an issue pod uses for itself. No role or agent
@@ -127,13 +127,14 @@ func IsRoleName(name string) bool { return roleName.MatchString(name) }
 //     one of these names would be given the pod's test database, its metadata token or its
 //     session writer token as its own directory.
 //
-// IsRole reads this list for roles and, through isAgentName, for agent tokens. Config's
-// legionNames refuses them under `roles` as it refuses Legion's own names, and lists them in its
-// key table. isStepRole in packages/contracts/src/legion-roles.ts holds the
-// same list (POD_NAMES). Envoy's legionclaim.IsRole and Dispatch's step write keep the bare grammar:
-// since the loader refuses each of these names, no deployment defines one, so no claim, no plan
-// step (register_plan judges a step against the roles the deployment defines, plan.Deployment) and
-// no session of such a role exists for them to read.
+// IsRole reads this list for roles and, through isAgentName, for agent tokens. plan.IsLegionName
+// holds it among Legion's names, so config's legionNames refuses them under `roles` as it refuses
+// Legion's own names, and lists them in its key table, and plan.Validate refuses a role a plan
+// defines of one of them. isStepRole in packages/contracts/src/legion-roles.ts holds the same list
+// (POD_NAMES). Envoy's legionclaim.IsRole and Dispatch's step write keep the bare grammar: since
+// the loader and plan.Validate refuse each of these names, neither a deployment nor a plan defines
+// one, so no claim, no plan step (register_plan judges a step against the roles the deployment and
+// the plan define, plan.RolesOf) and no session of such a role exists for them to read.
 var PodNames = []Role{"launcher", "legion-testpg", "panic", "runtime", "testpg", "workload-identity", "session-writer"}
 
 // IsRole reports whether a claim of an issue can be on role: a name of the role grammar
@@ -144,7 +145,9 @@ var PodNames = []Role{"launcher", "legion-testpg", "panic", "runtime", "testpg",
 // the sub-owner and PodNames, which this refuses. IsRole is the grammar and those exceptions: it
 // takes Legion's six (IsBuiltin) and every other name of the grammar (IsDeploymentRole),
 // `acceptance`, the name of Legion's own step of acceptance, which the architect works, among them.
-// Which of those names a deployment defines is its settings' to say.
+// Which of those names a deployment defines is its settings' to say, and which the plan of a
+// claim's issue defines is that plan's; neither defines a role of the controller's or the
+// sub-owner's name.
 func IsRole(role Role) bool {
 	return role != RoleController && role != RoleSubOwner && !slices.Contains(PodNames, role) && IsRoleName(string(role))
 }
@@ -153,34 +156,11 @@ func IsRole(role Role) bool {
 func IsBuiltin(role Role) bool { return slices.Contains(Roles, role) }
 
 // IsDeploymentRole reports whether role is a role a claim of an issue can be on (IsRole) and none
-// of Legion's six: the shape of a role a deployment defines. Whether the deployment defines it is
-// the deployment's to say (plan.Deployment.Defines).
+// of Legion's six: the shape of a role a deployment defines or a role the plan of the claim's
+// issue defines, which the name alone does not tell apart. Whether the deployment defines it is
+// the deployment's to say (plan.Deployment.Defines), and whether the issue's plan does is that
+// plan's (plan.RolesOf).
 func IsDeploymentRole(role Role) bool { return IsRole(role) && !IsBuiltin(role) }
-
-// IsPhaseWorker reports whether role is one of Legion's six that works a phase of its issue:
-// planner, implementer, tester, reviewer or merger. An architect is none, nor is the controller,
-// nor a role a deployment defines (IsDeploymentRole).
-func IsPhaseWorker(role Role) bool { return role != RoleArchitect && IsBuiltin(role) }
-
-// HeldByWorkHold reports whether role is one the work hold (`gates.hold: work`) holds: every
-// non-empty role but the architect's, the controller's and the merger's, a role a deployment
-// defines (IsDeploymentRole) among them. No value of the hold stops a merger: a merger at work
-// goes on while its tree's standing gate is closed, as the architects and the controller do, and
-// every row of a merger not at work waits at a fence of its own, under either value
-// (internal/workflow's MergerAtWork, internal/daemon's mergerWaitsForTheDesignGate). It decides by
-// the role alone, not by Roles, so a role a deployment defines, whose worker starts through the
-// outbox, is held with no new code in the hold. The hold's own readers read it: internal/daemon's
-// start fence (startWaitsForTheHold) and openingMayBeInFlight, internal/workflow's treeClaims and
-// workHoldClose, and supervise's workHoldRefuses. Two readers on the hold's path read other rules:
-// internal/record's validateOutboxPayload, which refuses a close message's stop of a name that is
-// no role (IsRole), as internal/runtime's validateClaimShape refuses the spawn of one, so it
-// departs from this for no claim that can run; and internal/api's restartWorkedPhase, which
-// restarts the phase of a phase worker alone (IsPhaseWorker) and leaves the hold's refusal of the
-// controller's restart to workHoldRefuses, which refuses none of the merger's. internal/workflow's
-// workHoldClose writes no stop of an architect or a merger.
-func HeldByWorkHold(role Role) bool {
-	return role != "" && role != RoleArchitect && role != RoleController && role != RoleMerger
-}
 
 // InRoleOrder is roles in the one order Legion lists the roles of an issue: each of Legion's six
 // that roles holds, in the order of Roles, then each other role it holds, a role the deployment
@@ -216,6 +196,25 @@ func NewToken(project, issue string, role Role) (Token, error) {
 	return AgentToken(project, issue, Agent(role))
 }
 
+// ResolveSlot is the claim and pod slot a supervise row of role on issue acts on: named, else
+// the role's own claim (NewToken). A named claim must belong to project, already a ProjectToken.
+// The row's writer and decoder check a named claim's issue. The idle view, waiting-start record
+// and outbox share this rule, so none takes an invalid named claim as the role's own.
+func ResolveSlot(project, issue string, role Role, named Token) (Token, Agent, error) {
+	if named == "" {
+		token, err := NewToken(project, issue, role)
+		if err != nil {
+			return "", "", err
+		}
+		return token, Agent(role), nil
+	}
+	prefix, slot, ok := named.Cut()
+	if claimProject, _ := splitClaimPrefix(prefix); !ok || claimProject != project {
+		return "", "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", named, project)
+	}
+	return named, slot, nil
+}
+
 // AgentToken is the claim token of agent on issue: `legion-<project>-<issue project,
 // lowercased>-<number>-<agent>`. The token is the Envoy role the agent claims, so it has Envoy's
 // role-token shape, and a peer that derives it from the issue and the name in either language
@@ -248,6 +247,20 @@ func (t Token) Cut() (issue string, agent Agent, ok bool) {
 	return match[1], Agent(match[2]), true
 }
 
+// IssueKey is the Dispatch key of the issue t's claim is on, read back from the issue's part of t
+// (Cut): its issue project upper-cased, since a key's project is upper-case letters and digits,
+// which AgentToken lowercases one to one, then the number. It is how a reader that holds a claim's
+// token alone, such as the tmux runtime's refresh of a pane it adopted, names the issue whose plan
+// can define the claim's role. ok is false where Cut's is.
+func (t Token) IssueKey() (string, bool) {
+	issue, _, ok := t.Cut()
+	if !ok {
+		return "", false
+	}
+	_, key := splitClaimPrefix(issue)
+	return strings.ToUpper(key), true
+}
+
 // isAgentName reports whether name can name an agent of an issue. It uses the role grammar
 // and excludes the same reserved names as IsRole.
 func isAgentName(name Agent) bool {
@@ -263,8 +276,18 @@ func (t Token) Project() (project string, ok bool) {
 	if !ok {
 		return "", false
 	}
-	project, _, _ = strings.Cut(strings.TrimPrefix(issue, "legion-"), "-")
+	project, _ = splitClaimPrefix(issue)
 	return project, true
+}
+
+// splitClaimPrefix cuts prefix, the issue's part of a claim's token (Cut),
+// `legion-<project>-<issue project, lowercased>-<number>`, into the project token it was built
+// from, its part after `legion-` up to the next "-", and the issue's key as AgentToken lowercased
+// it, everything after that "-". It is the one split of that part: Project, IssueKey and
+// ResolveSlot read it.
+func splitClaimPrefix(prefix string) (project, key string) {
+	project, key, _ = strings.Cut(strings.TrimPrefix(prefix, "legion-"), "-")
+	return project, key
 }
 
 // Slot is the slot of its pod that the process of t's claim runs in: the name of the agent a claim

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // conflictRow is one claim an earlier boot left, for the session-conflict boot tests to seed.
@@ -144,8 +145,16 @@ func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
 		t.Errorf("%s, in a turn with its session held for no claim, is %s holding a suspension %t after the boot; want the boot to have served with its suspension held for the turn",
 			busy, got.State, got.SuspensionHeld)
 	}
-	if got := d.claim(queued); got.State != string(supervise.StateQueued) {
-		t.Errorf("%s, queued with its session held for no claim, is %s after the boot; want it left queued, in no state a suspension reaches", queued, got.State)
+	// The boot restores the queued claim, a launch at generation 1 with no process, as
+	// launch_uncertain (supervisor.restore, supervise.Claim.ReleasedLaunch), and its relaunch pass
+	// puts it back to queued on a goroutine of its own once the daemon serves (relaunchUnfinished),
+	// so the read waits for that release rather than race it.
+	released := testwait.Until(t, string(queued)+" released from launch_uncertain by the boot's relaunch pass", func() (string, bool) {
+		state := d.claim(queued).State
+		return state, state != string(supervise.StateLaunchUncertain)
+	})
+	if released != string(supervise.StateQueued) {
+		t.Errorf("%s, queued with its session held for no claim, is %s after the boot; want it left queued, in no state a suspension reaches", queued, released)
 	}
 	if got := d.claim(own); got.State != string(supervise.StateIdle) {
 		t.Errorf("%s, which holds its own session, is %s after the boot, want it idle as it was", own, got.State)

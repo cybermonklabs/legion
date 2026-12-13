@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -543,7 +544,7 @@ func roleNamespaceHolder(t *testing.T, dir, lock string) int {
 		FixedRoot: filepath.Join(dir, "fixed"),
 		// The shell's own open of the lock, which its exec of sleep keeps: one process of the
 		// role's namespaces holds the lock open, and it says so once it does.
-		Argv: []string{"/bin/sh", "-c", "exec 9<'" + lock + "'; echo holding; exec sleep 300"},
+		Argv: []string{"/bin/sh", "-c", "exec 9<" + shellprefix.Literal(lock) + "; echo holding; exec sleep 300"},
 	}
 	// The layout role-init binds back at the fixed paths, as the probe's is built
 	// (CheckRoleNamespaces): this role's own directories and nothing of any other role.
@@ -1271,8 +1272,21 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 		// the sweep its usual millisecond would read the same keep line whichever of the two
 		// reads wrote it, under any -timeout.
 		s.recheck = time.Hour
+		// The pass runs under a context of its own, which the row's end cancels before it waits for
+		// the pass, as startPass's cleanup waits: a row that fails while the pass still runs, in its
+		// recheck among it, leaves no pass behind. startPass is in gitpack_test.go, which builds on
+		// Linux alone, and this file builds on every platform.
+		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
-		go func() { defer close(done); s.pass(context.Background(), false) }()
+		go func() { defer close(done); s.pass(ctx, false) }()
+		t.Cleanup(func() {
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(cleanupBeforeDeadline(t)):
+				t.Errorf("the sweep's pass did not return after the row cancelled it, by the teardown's bound")
+			}
+		})
 		awaitPass(t, done, log)
 		requireKept(t, log, held, "a process of the container holds it open")
 	})

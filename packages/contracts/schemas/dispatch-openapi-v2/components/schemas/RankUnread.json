@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "reason": {
+      "type": "string"
+    },
+    "since": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "reason",
+    "since"
+  ],
+  "type": "object"
+}

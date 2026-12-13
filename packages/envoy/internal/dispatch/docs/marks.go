@@ -30,7 +30,7 @@ type MarkSpec struct {
 	Kind  MarkKind
 	ID    string
 	By    model.Actor
-	Attrs pmdoc.Attrs
+	Attrs *pmdoc.MarkAttrs
 }
 
 // MarkReply is a reply projected to Proof's stored-mark format.
@@ -73,13 +73,14 @@ func ActorRef(actor model.Actor) string {
 
 func (m MarkSpec) pmMark() pmdoc.Mark {
 	if m.Attrs != nil {
-		return pmdoc.Mark{Type: string(m.Kind), Attrs: m.Attrs}
+		return pmdoc.Mark{Type: string(m.Kind), Attrs: *m.Attrs}
 	}
-	attrs := pmdoc.Attrs{"id": m.ID, "by": ActorRef(m.By)}
+	id, by := pmdoc.Some(m.ID), pmdoc.Some(ActorRef(m.By))
+	var core pmdoc.CoreMarkAttrs = pmdoc.RecordMarkAttrs{ID: id, By: by}
 	if m.Kind == MarkSuggestion {
-		attrs["kind"] = "replace"
+		core = pmdoc.SuggestionMarkAttrs{ID: id, By: by, Kind: pmdoc.Some("replace")}
 	}
-	return pmdoc.Mark{Type: string(m.Kind), Attrs: attrs}
+	return pmdoc.Mark{Type: string(m.Kind), Attrs: pmdoc.MarkAttrs{Core: core}}
 }
 
 // Anchored is what an inline mark anchors to: the text it covers and the stable block that
@@ -125,8 +126,8 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	return anchored, nil
 }
 
-// readAnchored reads a persisted mark's covered text and containing block from tree;
-// ErrAnchorMissing when the mark is not there.
+// readAnchored reads a persisted mark's covered text, as an anchor stores it (anchorQuote), and
+// containing block from tree; ErrAnchorMissing when the mark is not there.
 func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) {
 	r, quote, found := pmdoc.FindMark(tree, string(kind), id)
 	if !found {
@@ -136,7 +137,19 @@ func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) 
 	if err != nil {
 		return Anchored{}, err
 	}
-	return Anchored{Quote: quote, BlockID: blockID}, nil
+	return Anchored{Quote: anchorQuote(quote), BlockID: blockID}, nil
+}
+
+// anchorQuote is the text a mark covers as an anchor stores it: with each CR LF and each lone
+// carriage return written as a line feed (pmdoc.LineFeeds), as every text a write stores is, where
+// the tree holds a carriage return its markdown spelled as &#13;. Every write of an anchor's quote
+// reads it here, the anchoring write (readAnchored) and each refresh (refreshAnchors), so the
+// anchor's row and every event that carries it hold the same text, and a refresh writes a quote an
+// earlier write stored with the carriage return back with the line feed. A quote stored so still
+// finds its text when it is matched again (BlockForQuote, an upload's re-anchoring): the quote
+// cascade's whitespace-normalized match reads a line feed and a carriage return alike.
+func anchorQuote(covered string) string {
+	return pmdoc.LineFeeds(covered)
 }
 
 // markQuoteInTxn finds quote in doc and writes the supplied mark within txn.
@@ -287,7 +300,7 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (st
 	if err != nil {
 		return "", err
 	}
-	attrs, found := pmdoc.MarkAttrs(tree, string(MarkSuggestion), id)
+	attrs, found := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
 	if !found {
 		return "", ErrAnchorMissing
 	}
@@ -358,7 +371,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		if !ok {
 			return ErrAnchorOrphaned
 		}
-		attrs, ok := pmdoc.MarkAttrs(tree, string(MarkSuggestion), id)
+		attrs, ok := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
 		if !ok {
 			return fmt.Errorf("%w: suggestion mark %q has no attributes", ErrDocSchema, id)
 		}
@@ -415,6 +428,9 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// The replacement's markdown and the tables its splice cuts are this accept's to pad.
 		budget := pmdoc.NewWriteBudget()
 		at, _ := pmdoc.ContainingTextblock(tree, range_.From)
+		if err := refuseCutLink(tree, at, range_, with); err != nil {
+			return err
+		}
 		code := at.Node.Type == "code_block"
 		var replacement *pmdoc.Node
 		if code {
@@ -424,15 +440,24 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		}
 		// Accepted text stays inside every ask and comment anchor the suggestion lay wholly inside,
 		// as an edit's replacement does, and the suggestion's own mark goes with the text it
-		// replaced. Only text that stays in the textblock carries them: a block replacement can
-		// land a code block, which an ask's mark cannot cover.
+		// replaced. It stays inside every bold, italic, struck, link or code span the suggestion
+		// lay wholly inside too, as an edit's replacement does (applyReplace), so the span stays
+		// whole; text that writes a mark of the span's type itself keeps its own. Only text that
+		// stays in the textblock carries them: a block replacement can land a code block, which an
+		// ask's mark cannot cover. A suggestion over part of a link written as its own text is
+		// refused before this (refuseCutLink), and one over the whole of it leaves the link to the
+		// replacement, as an edit's find does (pmdoc.WithoutWholeLinkWrittenAsItsText): an address
+		// in it is a link of its own, and words are written with no link.
 		inline := code || isInlineDocument(replacement)
 		if inline {
-			pmdoc.AddMarks(replacement, slices.DeleteFunc(pmdoc.AnchorMarksCovering(tree, range_), func(mark pmdoc.Mark) bool {
-				return mark.Type == string(MarkSuggestion) && mark.Attrs["id"] == id
+			anchors, spans := pmdoc.MarksCovering(tree, range_)
+			pmdoc.AddMarks(replacement, slices.DeleteFunc(anchors, func(mark pmdoc.Mark) bool {
+				markID, held := mark.Attrs.ID().Get()
+				return mark.Type == string(MarkSuggestion) && held && markID == id
 			}))
+			pmdoc.AddSpanMarks(replacement, pmdoc.WithoutWholeLinkWrittenAsItsText(tree, spans, range_))
 		}
-		next, err := valid.Splice(range_, replacement)
+		next, cut, err := valid.SpliceCut(range_, replacement)
 		if err != nil {
 			return acceptSpliceRefusal(err)
 		}
@@ -446,7 +471,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// after a reject, before anything reads the accept back, where the browser's accept writes
 		// the replacement where Splice does (padsLikeTheBrowser).
 		if padsLikeTheBrowser(tree, range_, at, inline) {
-			if next, err = padCutTables(next, found, budget); err != nil {
+			if next, err = padCutTables(next, found, cut, budget); err != nil {
 				return acceptSpliceRefusal(err)
 			}
 		}
@@ -517,14 +542,17 @@ func refuseBrokenAsks(before, after *pmdoc.Node) error {
 	return nil
 }
 
-func suggestionKind(attrs pmdoc.Attrs, id string) (string, error) {
-	value, ok := attrs["kind"]
-	if !ok {
+func suggestionKind(attrs pmdoc.MarkAttrs, id string) (string, error) {
+	suggestion, _ := attrs.Core.(pmdoc.SuggestionMarkAttrs)
+	kind, held := suggestion.Kind.Get()
+	if !held {
+		if value, malformed := attrs.MalformedSuggestionKind(); malformed {
+			return "", fmt.Errorf("%w: suggestion mark %q kind is %T", ErrDocSchema, id, value)
+		}
+		if suggestion.Kind.Present() {
+			return "", fmt.Errorf("%w: suggestion mark %q kind is <nil>", ErrDocSchema, id)
+		}
 		return "replace", nil
-	}
-	kind, ok := value.(string)
-	if !ok {
-		return "", fmt.Errorf("%w: suggestion mark %q kind is %T", ErrDocSchema, id, value)
 	}
 	switch kind {
 	case "replace", "delete", "insert":

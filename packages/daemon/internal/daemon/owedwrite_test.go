@@ -124,6 +124,10 @@ func (s *switchStore) RetireDelivery(ctx context.Context, c supervise.Claim, del
 	return s.now().RetireDelivery(ctx, c, deliveryID)
 }
 
+func (s *switchStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
+	return s.now().MarkDeliveryRan(ctx, token, deliveryID)
+}
+
 func (s *switchStore) PutClaimStep(ctx context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {
 	return s.now().PutClaimStep(ctx, token, step)
 }
@@ -138,10 +142,6 @@ func (s *switchStore) ClaimHolds(ctx context.Context, project string, token clai
 
 func (s *switchStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
 	return s.now().ReleaseHolds(ctx, c, holds)
-}
-
-func (s *switchStore) WorkHoldStands(ctx context.Context, tree string, work supervise.HoldWork) (supervise.WorkHoldReading, error) {
-	return s.now().WorkHoldStands(ctx, tree, work)
 }
 
 func (s *switchStore) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
@@ -182,6 +182,10 @@ func (s detachedWrites) PutClaimAndDelivery(ctx context.Context, c supervise.Cla
 
 func (s detachedWrites) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
 	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.RetireDelivery(ctx, c, deliveryID) })
+}
+
+func (s detachedWrites) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
+	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.MarkDeliveryRan(ctx, token, deliveryID) })
 }
 
 func (s detachedWrites) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
@@ -451,7 +455,7 @@ func (r *owedWriteRig) boot() {
 		r.extend(&sup.deps)
 	}
 	r.t.Cleanup(sup.stop)
-	stored, err := sup.Claims(r.ctx)
+	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}

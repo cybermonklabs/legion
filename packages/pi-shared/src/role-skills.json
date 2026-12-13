@@ -1,0 +1,68 @@
+{
+  "//": "The skills each Legion role sees, by row: `legion` names skills of the repository's skills/ that @sjawhar/pi-legion ships, and each other key names skills of the community package of that name, which @sjawhar/pi-legion bundles and claude-envoy's build copies from its pinned release. role-skills.ts says how each harness delivers a row. Every skill a session finds from another source (pi-envoy's, the repository's, the deployment's) stays visible beside its row. The architect's row holds every other row's skills but the retro's, because it can work any step of its plan itself.",
+  "architect": {
+    "legion": [
+      "legion-fast-feedback",
+      "legion-plan-review",
+      "legion-pr-state",
+      "legion-stalled-work"
+    ],
+    "superpowers": [
+      "brainstorming",
+      "dispatching-parallel-agents",
+      "executing-plans",
+      "receiving-code-review",
+      "requesting-code-review",
+      "subagent-driven-development",
+      "systematic-debugging",
+      "test-driven-development",
+      "verification-before-completion",
+      "writing-plans",
+      "writing-skills"
+    ],
+    "compound-engineering": ["ce-doc-review", "ce-dogfood", "ce-simplify-code", "ce-strategy"]
+  },
+  "planner": {
+    "legion": ["legion-fast-feedback", "legion-plan-review"],
+    "superpowers": ["writing-plans"],
+    "compound-engineering": ["ce-doc-review"]
+  },
+  "implementer": {
+    "legion": ["legion-fast-feedback", "legion-pr-state", "legion-retro"],
+    "superpowers": [
+      "dispatching-parallel-agents",
+      "executing-plans",
+      "receiving-code-review",
+      "subagent-driven-development",
+      "systematic-debugging",
+      "test-driven-development",
+      "verification-before-completion",
+      "writing-skills"
+    ],
+    "compound-engineering": ["ce-simplify-code"]
+  },
+  "tester": {
+    "legion": ["legion-fast-feedback", "legion-pr-state"],
+    "superpowers": [
+      "systematic-debugging",
+      "test-driven-development",
+      "verification-before-completion"
+    ],
+    "compound-engineering": ["ce-dogfood"]
+  },
+  "reviewer": {
+    "legion": ["legion-pr-state"],
+    "superpowers": ["requesting-code-review", "verification-before-completion", "writing-skills"],
+    "compound-engineering": []
+  },
+  "merger": {
+    "legion": ["legion-pr-state"],
+    "superpowers": ["verification-before-completion"],
+    "compound-engineering": []
+  },
+  "controller": {
+    "legion": [],
+    "superpowers": ["dispatching-parallel-agents"],
+    "compound-engineering": []
+  }
+}

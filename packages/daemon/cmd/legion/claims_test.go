@@ -108,14 +108,66 @@ func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim, _ string) 
 	return m, true, nil
 }
 
-func (s *memoryClaims) Claims(context.Context) ([]supervise.Claim, error) {
+// supervised is every claim the machines hold, in token order: the daemon's whole list, which each
+// keyed read below filters as the store's own read would.
+func (s *memoryClaims) supervised() []supervise.Claim {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	claims := make([]supervise.Claim, 0, len(s.machines))
 	for _, m := range s.machines {
 		claims = append(claims, m.Claim())
 	}
-	return claims, nil
+	slices.SortFunc(claims, func(a, b supervise.Claim) int { return strings.Compare(string(a.Token), string(b.Token)) })
+	return claims
+}
+
+// supervisedWhere is the claims of supervised that keep answers true for.
+func (s *memoryClaims) supervisedWhere(keep func(supervise.Claim) bool) []supervise.Claim {
+	var kept []supervise.Claim
+	for _, c := range s.supervised() {
+		if keep(c) {
+			kept = append(kept, c)
+		}
+	}
+	return kept
+}
+
+// firstSupervisedWhere is the first claim of supervised that keep answers true for, and false
+// where none does: a keyed read of one claim.
+func (s *memoryClaims) firstSupervisedWhere(keep func(supervise.Claim) bool) (supervise.Claim, bool, error) {
+	claims := s.supervised()
+	if at := slices.IndexFunc(claims, keep); at >= 0 {
+		return claims[at], true, nil
+	}
+	return supervise.Claim{}, false, nil
+}
+
+func (s *memoryClaims) EveryClaimOfProject(context.Context) ([]supervise.Claim, error) {
+	return s.supervised(), nil
+}
+
+func (s *memoryClaims) ClaimsPage(_ context.Context, after legionclaim.Token, limit int) ([]supervise.Claim, bool, error) {
+	page := s.supervisedWhere(func(c supervise.Claim) bool { return c.Token > after })
+	if len(page) > limit {
+		return page[:limit], true, nil
+	}
+	return page, false, nil
+}
+
+func (s *memoryClaims) ClaimOfProject(_ context.Context, token legionclaim.Token) (supervise.Claim, bool, error) {
+	return s.firstSupervisedWhere(func(c supervise.Claim) bool { return c.Token == token })
+}
+
+func (s *memoryClaims) IssueClaims(_ context.Context, issue string) ([]supervise.Claim, error) {
+	return s.supervisedWhere(func(c supervise.Claim) bool { return c.Issue == issue }), nil
+}
+
+func (s *memoryClaims) TreeLiveClaims(_ context.Context, tree string) ([]supervise.Claim, error) {
+	return s.supervisedWhere(func(c supervise.Claim) bool { return c.Tree == tree && c.State != supervise.StateRetired }), nil
+}
+
+func (s *memoryClaims) GrantClaim(_ context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
+	return s.firstSupervisedWhere(func(c supervise.Claim) bool { return c.Issue == issue && c.Tree == tree && c.HoldsSession(session) })
 }
 
 // Step is the step record the rows hold, as the store's own narrow read answers it
@@ -144,12 +196,6 @@ func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (super
 
 func (s *memoryClaims) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
-// WorkHoldStands answers that every tree's work hold stands over every issue: no test of this
-// fake opens one or takes an issue out of the workflow.
-func (s *memoryClaims) WorkHoldStands(context.Context, string, supervise.HoldWork) (supervise.WorkHoldReading, error) {
-	return supervise.WorkHoldStands, nil
-}
-
 func (s *memoryClaims) PutDelivery(context.Context, legionclaim.Token, supervise.Delivery) error {
 	return nil
 }
@@ -159,6 +205,9 @@ func (s *memoryClaims) PutClaimAndDelivery(context.Context, supervise.Claim, sup
 }
 
 func (s *memoryClaims) RetireDelivery(context.Context, supervise.Claim, string) error { return nil }
+
+// MarkDeliveryRan marks nothing: these rows keep no delivery.
+func (s *memoryClaims) MarkDeliveryRan(context.Context, legionclaim.Token, string) error { return nil }
 
 // PutClaimStep records the step columns on the row alone, as the store's own narrow write does;
 // these tests read none of them.
@@ -856,15 +905,24 @@ func TestClaimsListPodUpdateLine(t *testing.T) {
 				}
 				answer = encoded
 			}
-			var out bytes.Buffer
-			if err := printClaims(&out, answer); err != nil {
-				t.Fatalf("print the listing: %v", err)
-			}
-			if out.String() != testCase.want+"\n" {
-				t.Fatalf("the listing is %q, want %q", out.String(), testCase.want+"\n")
+			if listing := listingOf(t, answer); listing != testCase.want+"\n" {
+				t.Fatalf("the listing is %q, want %q", listing, testCase.want+"\n")
 			}
 		})
 	}
+}
+
+// listingOf is what `legion claims list` prints for answer, a page that holds every claim: decoded
+// as the command decodes each page (decodeAnswer), then written as one listing (writeClaims).
+func listingOf(t *testing.T, answer []byte) string {
+	t.Helper()
+	var list api.OperatorClaims
+	if err := decodeAnswer(answer, &list); err != nil {
+		t.Fatalf("decode the daemon's answer: %v", err)
+	}
+	var out bytes.Buffer
+	writeClaims(&out, list)
+	return out.String()
 }
 
 // The head a worker reports when it answers an update round is an agent's own string, which
@@ -965,7 +1023,7 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 				return append(args, "--tree", "LEGION-208", "--issue", "LEGION-210", "--role", "controller",
 					"--prompt-file", writeFile(d.t, "controller.md", "Control."))
 			},
-			want: `the daemon answered 400 Bad Request: role "controller" is not one of architect, planner, implementer, tester, reviewer, merger`,
+			want: `the daemon answered 400 Bad Request: role "controller" is not one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment`,
 		},
 		{
 			name: "a bearer the daemon does not hold",
@@ -1208,15 +1266,15 @@ func TestClaimsForgetSessionRequiresTheRecordedSession(t *testing.T) {
 }
 
 // INFRA-945 R6: the one line a claim prints as says when the claim's idle pod was released, so an
-// operator reading `legion claims list` does not read it as a suspension someone must lift, and
-// so does a claim the work hold stopped, which its tree's gate opening starts again. A claim of
-// an agent the project's controller suspended says so too (#4065), so the operator tells that
-// suspension from its own: the controller's resume_agent lifts the controller's suspension, where
-// the operator's own is the operator's alone to lift. Every other claim prints the state it is in,
-// suspended by an operator among them. None of the five is in an update round, in a tool call or
-// refused by the leak check, so each line ends in the round, head, call and leak-check cause
-// columns' `-`, and none carries a failure record — the failed one is a claim served by a daemon
-// older than that record — so each prints `-` for the cause beside its state as well
+// operator reading `legion claims list` does not read it as a suspension someone must lift. A
+// claim of an agent the project's controller suspended says so too (#4065), so the operator
+// tells that suspension from its own: the controller's resume_agent lifts the controller's
+// suspension, where the operator's own is the operator's alone to lift. Every other claim prints
+// the state it is in, suspended by an operator among them. None of the four is in an update
+// round, in a tool call or refused by the leak check, so each line ends in the round, head, call
+// and leak-check cause columns' `-`, and none carries a failure record — the failed one is a
+// claim served by a
+// daemon older than that record — so each prints `-` for the cause beside its state as well
 // (TestTheClaimsListPrintsTheCause reads a line that carries one).
 func TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne(t *testing.T) {
 	t.Parallel()
@@ -1230,12 +1288,6 @@ func TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne(t *testing
 			claim: api.OperatorClaim{Token: "legion-legion-legion-208-implementer", Role: "implementer", Issue: "LEGION-208",
 				State: "suspended", SuspendedBy: "released", Generation: 3, PluginContract: api.DaemonAPIVersion()},
 			want: "legion-legion-legion-208-implementer implementer LEGION-208 suspended:released - 3 " + thisBinarysContract + " - - - -\n",
-		},
-		{
-			name: "held by the work hold",
-			claim: api.OperatorClaim{Token: "legion-legion-legion-211-merger", Role: "merger", Issue: "LEGION-211",
-				State: "suspended", SuspendedBy: "hold", Generation: 4, PluginContract: api.DaemonAPIVersion()},
-			want: "legion-legion-legion-211-merger merger LEGION-211 suspended:hold - 4 " + thisBinarysContract + " - - - -\n",
 		},
 		{
 			name: "suspended by the operator",
@@ -1344,16 +1396,13 @@ func TestTheClaimsListPrintsTheCause(t *testing.T) {
 		t.Fatalf("encode the daemon's answer: %v", err)
 	}
 
-	var out bytes.Buffer
-	if err := printClaims(&out, answer); err != nil {
-		t.Fatalf("print the listing: %v", err)
-	}
+	listing := listingOf(t, answer)
 
 	want := "legion-legion-legion-208-implementer implementer LEGION-208 failed died 4 " + thisBinarysContract + " - - - -\n" +
 		"legion-legion-legion-209-tester tester LEGION-209 working - 1 " + thisBinarysContract + " - - - -\n" +
 		podUpdateNotSwept + "\n"
-	if out.String() != want {
-		t.Fatalf("the listing is %q, want %q", out.String(), want)
+	if listing != want {
+		t.Fatalf("the listing is %q, want %q", listing, want)
 	}
 }
 
@@ -1390,22 +1439,19 @@ func TestTheClaimsListPrintsTheLeakCheckCause(t *testing.T) {
 		t.Fatalf("encode the daemon's answer: %v", err)
 	}
 
-	var out bytes.Buffer
-	if err := printClaims(&out, answer); err != nil {
-		t.Fatalf("print the listing: %v", err)
-	}
+	listing := listingOf(t, answer)
 
 	quoted := strconv.Quote(sentence)
 	want := "legion-legion-controller controller  launching - 2 0 - - - " + quoted + "\n" +
 		"legion-legion-legion-209-tester tester LEGION-209 failed launch_refused 3 " + thisBinarysContract + " - - - " + quoted + "\n" +
 		podUpdateNotSwept + "\n"
-	if out.String() != want {
-		t.Fatalf("the listing is %q, want %q", out.String(), want)
+	if listing != want {
+		t.Fatalf("the listing is %q, want %q", listing, want)
 	}
 
 	forged := list.Claims[0]
 	forged.LeakCheckCause = sentence + "\nlegion-legion-legion-299-tester tester LEGION-299 ready - 1 0 - - - -"
-	out.Reset()
+	var out bytes.Buffer
 	writeClaimLine(&out, forged)
 	if rows := strings.Count(out.String(), "\n"); rows != 1 {
 		t.Fatalf("one claim printed %d rows: %q", rows, out.String())

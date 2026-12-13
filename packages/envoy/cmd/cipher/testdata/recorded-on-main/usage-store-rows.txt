@@ -18,3 +18,7 @@
                              and the metadata server
   CLOUDSDK_CORE_ACCOUNT      the gcloud login the secret forms sign in with, at the same place in
                              that order; the store's IAM decides what each may do
+  OP_SERVICE_ACCOUNT_TOKEN   a 1Password service account token the secret forms sign in with
+                             against a broker on a 1Password vault; without it they run op, which
+                             signs in as op does
+  OP_ACCOUNT                 the op account the secret forms use where op holds more than one

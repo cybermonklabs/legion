@@ -58,23 +58,6 @@ func (gate DesignGate) Steps() []record.DesignStep {
 	return []record.DesignStep{record.DesignStepSpec}
 }
 
-// Hold is `gates.hold`: what a new version of an approved document of a gated step holds until the
-// gate opens again: a person approves the version, Dispatch's digest shows the approval standing
-// for it, Dispatch carries the approval after an exact undo, or the step opens on an ancestor's
-// approval. The loader takes no other word, so a loaded Config holds one of the two.
-type Hold string
-
-const (
-	// HoldStart is the default: the first phase of each issue that has not started and every row
-	// of each merger not at work (internal/workflow's MergerAtWork) wait, and every running phase
-	// goes on, a merger at work among them, which merges. No value of the hold stops a merger.
-	HoldStart Hold = "start"
-	// HoldWork also holds the tree's other running work: no phase or step starts, the retro
-	// included, and the daemon stops each phase worker of the tree but the merger, with its
-	// session kept, while the architects go on.
-	HoldWork Hold = "work"
-)
-
 // Gates contains the workflow gates the daemon enforces.
 type Gates struct {
 	// Design is the design-gate steps the deployment gates, in the order `gates.design` names
@@ -82,10 +65,6 @@ type Gates struct {
 	// and resolves to the single step spec, as the gate held before a deployment could name a
 	// list; a non-nil empty list is `off` and gates no step.
 	Design []record.DesignStep
-	// Hold is the word `gates.hold` names, HoldStart for a file that names none. The empty word
-	// is the unset field of a Config built without its Gates field; read the hold through Holds,
-	// which takes it as HoldStart.
-	Hold Hold
 }
 
 // Steps is the design-gate steps the deployment gates, in the order it named them: the steps
@@ -102,16 +81,6 @@ func (g Gates) Steps() []record.DesignStep {
 		return DesignGateRootIssues.Steps()
 	}
 	return g.Design
-}
-
-// Holds is what a closed standing gate holds of its tree: the word the deployment named, and
-// HoldStart for the unset field, so a Config built without its Gates field holds what a file that
-// names no hold holds.
-func (g Gates) Holds() Hold {
-	if g.Hold == "" {
-		return HoldStart
-	}
-	return g.Hold
 }
 
 // Project is a Dispatch project prefix's configuration: the Slack channels whose @-mentions reach
@@ -223,9 +192,10 @@ type GitHubApp struct {
 	Installations     map[string]string
 }
 
-// GitHubApps holds the two App identities Legion needs: the implement App acts for the implementer
-// and the merger, the review App for every other role, so a review never comes from the account
-// that wrote the change.
+// GitHubApps holds the two App identities Legion needs: the implement App acts for the implementer,
+// the merger, each role of the deployment whose github_app is implement and each role of an
+// issue's plan of the type implementation, the review App for every other role, so Legion's
+// reviewer never reviews as the account that wrote the change.
 type GitHubApps struct {
 	Implement GitHubApp
 	Review    GitHubApp
@@ -424,19 +394,18 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 }
 
 // readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
-// plan's grammar, a role or role:key. An entry is split at white space as plan.ParseSteps splits a
-// plan's steps (strings.Fields), so white space around a step is no part of it (`"implementer "`
-// is the step implementer). The entry is read here and never handed to plan.ParseSteps, whose own
-// refusal quotes the word: a token pasted where a step goes is no word of the grammar. A step
-// whose role and key fit the role grammar (roleWordShape) fits the plan's word for each (plan's
-// nameWord), so the entry is the one step it names. The loader then holds the list to the checks
-// a plan of the one task `default` with those steps passes against Legion's own roles
-// (plan.Refusals), so the steps a task with none runs are steps this release carries out. A list
-// that is no list of non-empty strings, or that names no step, is refused naming the key
-// (readStrings, then the empty list); an entry of white space alone, one of more than one step, or
-// one whose role or key is no word of the role grammar, is refused by its place alone, with the
-// grammar (roleEntryAt); and a list plan.Refusals refuses is refused naming the key, then every
-// reason plan.Refusals gives, joined.
+// plan's grammar (plan.ParseSteps), a role or role:key. An entry is split at white space as
+// plan.ParseSteps splits a plan's steps (strings.Fields), so white space around a step is no part
+// of it (`"implementer "` is the step implementer). A list that is no list of non-empty strings, or
+// that names no step, is refused naming the key (readStrings, then the empty list); an entry of
+// white space alone, one of more than one step, or one whose role or key is no word of the role
+// grammar (roleWordShape), is refused by its place alone (roleEntryAt): a token pasted where a step
+// goes is no word of the grammar, and plan.ParseSteps' own refusal quotes the word, so the entry
+// is never handed to it.
+// A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
+// the entry is the one step it names. It judges nothing else of the steps: the roles and types
+// they may name are the deployment's (`roles`, `role_types`), read in any order beside this key,
+// so checkDeploymentRoleKeys judges them once the whole file is read.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {
@@ -456,15 +425,6 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
 		}
 		steps = append(steps, plan.Step{Role: role, Key: stepKey})
-	}
-	task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
-	refusals := plan.Refusals(task, plan.Deployment{Roles: plan.BuiltinRoles()})
-	if len(refusals) > 0 {
-		reasons := make([]string, len(refusals))
-		for i, refusal := range refusals {
-			reasons[i] = refusal.Reason
-		}
-		return nil, fmt.Errorf("%s: %s", key, strings.Join(reasons, " "))
 	}
 	return steps, nil
 }
@@ -536,7 +496,7 @@ func readGates(value *yaml.Node, key string) (*Gates, error) {
 	if err != nil {
 		return nil, err
 	}
-	gates := Gates{Design: DesignGateRootIssues.Steps(), Hold: HoldStart}
+	gates := Gates{Design: DesignGateRootIssues.Steps()}
 	if design := fields["design"]; design != nil {
 		steps, err := readDesignSteps(design, key+".design")
 		if err != nil {
@@ -544,49 +504,7 @@ func readGates(value *yaml.Node, key string) (*Gates, error) {
 		}
 		gates.Design = steps
 	}
-	if hold := fields["hold"]; hold != nil {
-		word, err := readHold(hold, key+".hold")
-		if err != nil {
-			return nil, err
-		}
-		gates.Hold = word
-	}
 	return &gates, nil
-}
-
-// readHold is `gates.hold`: `start` or `work`. Any other value is refused, and the refusal quotes
-// it as the file wrote it: a scalar's own text, which is what the loader's other refusals quote of
-// a word or a number (readString), and a list or a mapping in YAML's flow style (flowText). An
-// absent key, and a key that names nothing, are `start`, which readGates applies.
-func readHold(value *yaml.Node, key string) (Hold, error) {
-	if value.Kind == yaml.ScalarNode && value.Tag == "!!str" {
-		if word := Hold(value.Value); word == HoldStart || word == HoldWork {
-			return word, nil
-		}
-	}
-	return "", fmt.Errorf("%s must be %s or %s (got %q)", key, HoldStart, HoldWork, flowText(value))
-}
-
-// flowText is value as YAML's flow style writes it, which is how a refusal quotes a value that may
-// be no scalar: a scalar is its own text, a list `[a, b]`, a mapping `{k: v}` and an alias `*name`.
-func flowText(value *yaml.Node) string {
-	switch value.Kind {
-	case yaml.SequenceNode:
-		entries := make([]string, len(value.Content))
-		for i, entry := range value.Content {
-			entries[i] = flowText(entry)
-		}
-		return "[" + strings.Join(entries, ", ") + "]"
-	case yaml.MappingNode:
-		pairs := make([]string, 0, len(value.Content)/2)
-		for i := 0; i+1 < len(value.Content); i += 2 {
-			pairs = append(pairs, flowText(value.Content[i])+": "+flowText(value.Content[i+1]))
-		}
-		return "{" + strings.Join(pairs, ", ") + "}"
-	case yaml.AliasNode:
-		return "*" + value.Value
-	}
-	return value.Value
 }
 
 // readDesignSteps is `gates.design`: the steps the deployment gates, in the order it names them.

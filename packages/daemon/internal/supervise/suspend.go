@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -30,39 +29,16 @@ var ErrPauseEnded = errors.New("the pause this stop names has ended, so nothing 
 // not the workflow's to end, and neither is the phase task of a claim whose idle pod was released:
 // that suspension ends no phase, and the wake that brings the pod back resumes the claim with the
 // task it kept (SuspendSource.RetiresPhaseTask).
-//
-// A stop that names the moment its message reached the claim (RequestSuspend.TurnAfter, the work
-// hold's) does not stop a ready or idle claim at once: the message starts a turn, and the stop is
-// held for that turn as a stop that arrives in a turn is (holdSuspension), to its deadline. A claim
-// whose last turn ended after the message reached it has had that turn — the stop's row ran late,
-// or was posted again after a restart — and is stopped now, and so is one whose deadline has come.
 func suspend(m *Machine, ctx context.Context, ev Event) error {
 	request, err := suspendRequest(m, ev)
 	if err != nil {
 		return err
 	}
-	if m.awaitsTurn(request) {
-		m.log.Info("supervise: the suspension waits for the turn its message starts", "reason", request.Reason, "by", request.By,
-			"messageAt", request.TurnAfter, "deadline", request.Deadline)
-		return holdSuspension(m, ctx, ev)
-	}
 	return m.suspendNow(ctx, request, false)
 }
 
-// awaitsTurn is whether request, as suspendRequest handed it, waits for the turn its message
-// starts rather than stopping the claim now (suspend): it names when its message reached the
-// claim, the claim is ready or idle, no turn has ended since the message, and the stop's deadline
-// is still ahead.
-func (m *Machine) awaitsTurn(request RequestSuspend) bool {
-	if request.TurnAfter.IsZero() || (m.claim.State != StateReady && m.claim.State != StateIdle) {
-		return false
-	}
-	return !m.claim.LastTurnEnd.After(request.TurnAfter) && m.deps.Clock.Now().Before(request.Deadline)
-}
-
 // holdSuspension is a suspension that arrives while the agent is in a turn, and this is the one
-// statement of what a held suspension (Machine.held) does. The work hold's stop of a ready or
-// idle claim is held here too, for the turn its close message starts (suspend, awaitsTurn).
+// statement of what a held suspension (Machine.held) does.
 //
 // A worker's issue can close, or an operator suspend it, while it is in a turn: the production
 // check's sign-off, say, arriving while the implementer's report of the check is still a tool call
@@ -77,13 +53,11 @@ func (m *Machine) awaitsTurn(request RequestSuspend) bool {
 //     one (RequestSuspend.Deadline), and waits for the turn however long it takes: the tree's
 //     linger close or the child's close as done ends the process otherwise. Asked again
 //     meanwhile, it is the same hold, under one rule: a request can only move the deadline
-//     earlier, and one that holds (SuspendSource.Holds: an operator's or the controller's) also
-//     takes over a hold it outranks (suspensionRank), from then on its own. The work hold's stop
-//     names its own deadline, 2 minutes after its close message reached the claim, or 2 minutes
-//     after the close for a stop the close writes at once, which no message reaches. It takes over
-//     a held release's — the idle release's or a pause's, whose pause it drops, as a suspension
-//     that holds does — and the daemon's, the controller's and the operator's take the hold's
-//     over. Until the deadline the agent keeps its process and its capability.
+//     earlier, and one that outranks the hold takes it over (suspensionRank), from then on its own:
+//     a suspension that holds (SuspendSource.Holds: an operator's or the controller's), and a step
+//     preparation's, which does not hold but takes a weaker hold over to carry its mark. The held
+//     mark follows the request by the rank rule (stepMark). Until the deadline the agent keeps its
+//     process and its capability.
 //   - A stop the runtime refuses keeps it held and tries again every probe interval (suspendHeld),
 //     so the deadline bounds the wait only while the runtime can stop the process. A claim
 //     whose turn ended stays idle meanwhile and is handed nothing (sendPending); a turn it starts
@@ -92,18 +66,17 @@ func (m *Machine) awaitsTurn(request RequestSuspend) bool {
 //     suspended, charged nothing (endHeld). A prompt retirement meanwhile is the held stop itself
 //     (suspendHeld), charged nothing.
 //   - A start run against the claim drops a daemon's hold (StartedBy); one a suspension that holds
-//     — the operator's or the controller's — or the work hold's stop holds waits instead (the
-//     work hold's end drops the hold's stop, Machine.EndHold), and a project pause's hold whose
-//     pause is still the open one stays (decision 5 of dispatch://INFRA-3759's plan). Every other
-//     end of the process drops it with the process (letGo).
+//     — the operator's or the controller's — holds waits instead, and a project pause's
+//     hold whose pause is still the open one stays. Every other end of the process drops it
+//     with the process (letGo).
 //   - A project pause's hold (RequestSuspend.Pause) whose pause has ended is dropped at the start
 //     of the claim's next decision instead of run (dropEndedPauseHold), the resume's event
 //     (ResumePause) among them. A pause's request that reaches a claim whose suspension is already
 //     held writes its own pause's id on a released hold — the idle release's, or an earlier
 //     pause's — so that hold fires for the open pause; a held suspension of the daemon's, the
-//     operator's, the controller's or the work hold's keeps its own source and reason. A request
-//     of the operator, the controller or the work hold that takes a pause's hold over clears its
-//     pause, so the pause's end drops that hold no more.
+//     operator's or the controller's keeps its own source and reason. A request of the operator or
+//     the controller that takes a pause's hold over clears its pause, so the pause's end drops
+//     that hold no more.
 //   - It lives in memory only. A restart forgets it, so whoever holds the request asks again: the
 //     outbox retries its suspend row until the claim answers nil. A restart starts the operator's
 //     stop timeout over; a deadline the daemon names is a time, so it holds as named.
@@ -140,10 +113,10 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 			"reason", request.Reason, "by", request.By, "incarnation", m.claim.Locator.Incarnation)
 		return m.suspendOverADeadProcess(ctx, request)
 	}
-	// The flag and the deadline are the asker's own: suspendRequest hands a request weaker than a
-	// held operator's or controller's suspension that hold's own source, which must not give the
-	// request the stop timeout too, nor hold a request whose asker reports a refusal as nothing
-	// having happened.
+	// suspendRequest may return in the request's place a held suspension that outranks it (outranks),
+	// so the flag and the deadline below are read from the asker's own request (ev), not from that
+	// returned one: the outranking hold must not lend its stop timeout to a request, nor must a
+	// request whose asker reports a refusal as nothing happening be held.
 	if ev.(RequestSuspend).NeverHold {
 		return &RefusedError{State: m.claim.State, Request: "suspend",
 			Reason: "the claim's agent is in a turn, and this suspension is not one that is held for the turn's end"}
@@ -154,10 +127,9 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 	}
 	switch {
 	case m.held == nil:
-		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause,
-			HoldVersion: request.HoldVersion}, false
+		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause}, false
 		m.log.Info("supervise: the suspension is held for the agent's turn to end", "reason", request.Reason, "by", request.By)
-	case request.By.Holds() && suspensionRank(request.By) > suspensionRank(m.held.By):
+	case request.outranks(*m.held):
 		m.log.Info("supervise: a suspension that outranks the held suspension takes it over", "reason", request.Reason,
 			"by", request.By, "held", m.held.Reason, "heldBy", m.held.By)
 		m.held.By, m.held.Reason, m.held.Pause = request.By, request.Reason, 0
@@ -165,12 +137,9 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: the project's pause takes the held suspension over", "pause", request.Pause,
 			"heldPause", m.held.Pause, "held", m.held.Reason)
 		m.held.Pause, m.held.Reason = request.Pause, request.Reason
-	case request.By == SuspendedByHold && m.held.By == SuspendedByReleased,
-		request.By == SuspendedByDaemon && m.held.By == SuspendedByHold:
-		m.log.Info("supervise: a stronger suspension takes the held suspension over", "reason", request.Reason, "by", request.By,
-			"held", m.held.Reason, "heldBy", m.held.By, "heldPause", m.held.Pause)
-		m.held.By, m.held.Reason, m.held.Pause, m.held.HoldVersion = request.By, request.Reason, 0, request.HoldVersion
 	}
+	// The held suspension's mark follows this request by the rank rule (stepMark).
+	m.held.StepSuspend = stepMark(m.held.By, m.held.StepSuspend, request)
 	// The held deadline only moves earlier, and the timer is re-armed only when that deadline comes
 	// before the one already armed: a stop the runtime refused is retried at the probe interval
 	// (suspendHeld), and a deadline later than that retry must not push it back.
@@ -197,7 +166,9 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 // running and no ready will ever arrive to run a hold. The caller is answered that the claim is
 // suspended, which is what it asked for, rather than a hold nothing would ever end. A launch
 // waiting to be tried again (relaunchLater), which this suspension did not stop, keeps the hold:
-// its retry runs it.
+// its retry runs it — but for the launch held for the hour of its claim's failed launches
+// (waitOutLaunchFailures), whose retry is up to an hour out and which is decided here, as the
+// paced wake below is and for its reasons.
 //
 // One claim here does not wait: the one whose paced wake is still waiting over no process at all,
 // which the gate wrote launching and parked before it had launched anything (reserveWake,
@@ -226,6 +197,11 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 // suspension takes its start out of the pod's gate as a suspension at the end of its decision
 // (suspended, endPodPark), where the launch writes that it was cut short.
 //
+// Nor does a claim whose launch waits out the hour of its failed launches with no process
+// (waitOutLaunchFailures): it has no turn and no process for a hold to
+// protect, and its retry is up to an hour out, so the suspension is decided where it arrives, and
+// its let-go takes that retry with it (letGo).
+//
 // A claim whose process still runs is untouched by any of this. The gate left such a claim exactly
 // as it stood (waitOnMachine), so its suspend is decided by the row of the state it still holds —
 // and a launch that did start a process reaches the hold here as it always did, since that process
@@ -247,14 +223,11 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 // the hold waits on until ready (Machine.heldLaunch).
 //
 // A hold already standing is replaced by the newest request, as it always was, with two
-// exceptions that keep a stronger hold's own words: a request of a weaker source leaves a held
-// suspension of a stronger one its source and reason (suspensionRank) — a released request, the
-// idle release's or a pause's, leaves a held daemon's or work hold's suspension as it is, and the
-// work hold's leaves a held daemon's (an operator's or the controller's is kept by suspendRequest
-// before this reads it) — and the idle release's leaves a pause's hold its pause, so that hold
-// still fires for the pause and is dropped once that pause ends (dropEndedPauseHold). The work
-// hold's replaces a held release's, the pause's among them, and the daemon's, the controller's and
-// the operator's replace the hold's.
+// exceptions that keep a stronger hold's own words: a released request — the idle release's or a
+// pause's — leaves a held daemon's suspension its source and reason (a plain daemon hold the switch
+// below keeps, a held step suspension suspendRequest returns unchanged before the switch), and
+// the idle release's leaves a pause's hold its pause, so that hold still fires for the pause and is
+// dropped once that pause ends (dropEndedPauseHold).
 func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 	request, err := suspendRequest(m, ev)
 	if err != nil {
@@ -275,15 +248,20 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 		}
 		return m.suspendedFor(ctx, request, true, stopOwed)
 	}
+	if m.waitsOutLaunchFailures() && m.claim.Locator == nil {
+		m.log.Info("supervise: a suspension reached a claim whose launch waits out the hour of its failed launches with no process; deciding it here",
+			"reason", request.Reason, "by", request.By, "until", m.relaunch.until)
+		return m.suspendedFor(ctx, request, true, stopOwed)
+	}
 	if m.wake != nil && request.Pause != 0 {
 		m.log.Info("supervise: a project pause's stop reached a claim whose paced relaunch waits over the process it would replace; stopping that process now",
 			"reason", request.Reason, "pause", request.Pause, "kind", m.wake.kind, "due", m.wake.due(), "incarnation", m.claim.Locator.Incarnation)
 		return m.letProcessGoFor(ctx, request, true, stopOwed)
 	}
 	switch held := m.held; {
-	case held != nil && suspensionRank(request.By) < suspensionRank(held.By):
-		m.log.Info("supervise: the held suspension keeps its own source over a weaker one", "reason", request.Reason,
-			"pause", request.Pause, "requestBy", request.By, "held", held.Reason, "by", held.By)
+	case held != nil && request.By == SuspendedByReleased && held.By != SuspendedByReleased:
+		m.log.Info("supervise: the held suspension keeps its own source over a released one", "reason", request.Reason,
+			"pause", request.Pause, "held", held.Reason, "by", held.By)
 	case held != nil && request.By == SuspendedByReleased && request.Pause == 0 && held.Pause != 0:
 		m.log.Info("supervise: the held suspension of the project's pause keeps its pause over the idle release's", "reason", request.Reason,
 			"pause", held.Pause)
@@ -297,63 +275,76 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 // suspendedAgain is a suspension of an agent already suspended, and the one place a suspension's
 // source changes under it (Claim.SuspendedBy). A source takes the agent over only when it
 // outranks the one that holds it (suspensionRank): an operator's or the controller's suspend of an
-// agent the daemon suspended, so the rule resumes it no more until a resume lifts it; an
+// agent the daemon suspended, so the rule resumes it no more until a resume lifts it, an
 // operator's suspend of an agent the controller suspended, so the controller's resume_agent lifts
-// it no more; a daemon's, the controller's or an operator's suspend of an agent whose idle pod
-// was released, or that the work hold stopped, so the linger, move out of the workflow, park,
-// close, hand-over or hold that asked for it owns the agent and neither a wake nor the work hold's
-// end acts on it (the controller's resume of a phase worker still waits while its tree's work hold
-// stands, Machine.WorkHoldRefusal); and the work hold's stop of a released agent, a pause's stop
-// among them, so no wake resumes it while the hold stands and it keeps its session and its pending
-// task. Anything else changes nothing: the work hold's stop leaves an agent the controller or the
-// operator suspended as it is, and the controller's suspend of an agent the operator holds is
-// refused before it gets here (suspendRequest, Claim.HeldAgainst). Once the work hold's takeover
-// is written, the tree's work hold row is read again (holdReadAfterStop). The hold's stop asked
-// again of a claim the hold already stopped changes nothing here, by the rank, and so writes
-// nothing and reads nothing.
+// it no more, and a daemon's, the controller's or an operator's suspend of an agent whose idle pod
+// was released, so the linger, park, close, hand-over or hold that asked for it owns the agent and no
+// later wake acts on it. The step-suspension mark follows this request by the rank rule (stepMark).
+// The controller's suspend of an agent the operator holds is refused before it gets here
+// (suspendRequest, Claim.HeldAgainst).
 func suspendedAgain(m *Machine, ctx context.Context, ev Event) error {
 	request, err := suspendRequest(m, ev)
 	if err != nil {
 		return err
 	}
-	if suspensionRank(request.By) <= suspensionRank(m.claim.SuspendedBy) {
+	changed := false
+	if suspensionRank(request.By) > suspensionRank(m.claim.SuspendedBy) {
+		m.log.Info("supervise: a suspension takes the suspended claim over", "reason", request.Reason,
+			"by", request.By, "suspendedBy", m.claim.SuspendedBy)
+		m.claim.SuspendedBy, changed = request.By, true
+	}
+	// The mark the claim carries follows this request by the rank rule (stepMark).
+	if next := stepMark(m.claim.SuspendedBy, m.claim.StepSuspended, request); next != m.claim.StepSuspended {
+		m.claim.StepSuspended, changed = next, true
+	}
+	if !changed {
 		return nil
 	}
-	m.log.Info("supervise: a suspension takes the suspended claim over", "reason", request.Reason,
-		"by", request.By, "suspendedBy", m.claim.SuspendedBy)
-	m.claim.SuspendedBy = request.By
-	if err := m.persist(ctx); err != nil {
-		return err
-	}
-	return m.holdReadAfterStop(ctx, request)
+	return m.persist(ctx)
 }
 
 // suspensionRank orders the sources a suspended claim can be held by, weakest first: a released
 // claim's suspension is the weakest, because the release ended no phase and every wake may
-// resume it; the work hold's is stronger, since it holds a claim no wake may resume while its
-// tree's standing design gate is closed; the daemon's is stronger again, since it is a park, a
-// linger, a move out of the workflow, a close or a carry, which ends the claim's phase whatever
-// the gate says; the controller's is stronger again, since it holds against every rule
-// (SuspendSource.Holds) and is project-wide work no rule lifts, so it takes the work hold's over
-// as an operator's does, and the hold's stop takes it over no more; the operator's is strongest
-// and nothing takes it over. An exit's, and one recorded before sources existed (SuspendedByUnknown,
-// which 0038 found unrecorded), are the daemon's own and rank with its suspension, so that
-// suspension leaves them where they are.
+// resume it; the daemon's is stronger, since it is a park, a linger, a close or a carry; the
+// controller's is stronger again, since it holds against every rule (SuspendSource.Holds) and is
+// project-wide work no rule lifts; the operator's is strongest and nothing takes it over. An
+// exit's, and one recorded before sources existed, are the daemon's own and rank with its
+// suspension, so that suspension leaves them where they are.
 func suspensionRank(source SuspendSource) int {
 	switch source {
 	case SuspendedByReleased:
 		return 1
-	case SuspendedByHold:
-		return 2
 	case SuspendedByDaemon:
-		return 3
+		return 2
 	case SuspendedByController:
-		return 4
-	case SuspendedByOperator:
-		return 5
-	default:
 		return 3
+	case SuspendedByOperator:
+		return 4
+	default:
+		return 2
 	}
+}
+
+// outranks is whether a suspension by r takes a suspension by held over: r holds — an operator's or
+// the controller's — or is a step preparation's (StepSuspend), which does not hold but takes a
+// weaker held one over, and r's source outranks held's (suspensionRank). It is the one statement of
+// the rank rule, read where a held suspension changes under a request (holdSuspension) and where a
+// request lands over one and keeps it unchanged (suspendRequest).
+func (r RequestSuspend) outranks(held RequestSuspend) bool {
+	return (r.By.Holds() || r.StepSuspend) && suspensionRank(r.By) > suspensionRank(held.By)
+}
+
+// stepMark is the step-suspension mark a claim or a held suspension carries after request lands over
+// it, by source and mark now: a step preparation's suspension marks it, every other suspension of a
+// rank at least the current one's clears it, and a weaker one that does not take the claim over
+// leaves the mark where it stands (Claim.StepSuspended, RequestSuspend.StepSuspend). It is the one
+// statement of the step mark's rule, read where the claim is suspended again (suspendedAgain) and
+// where its held suspension changes (holdSuspension).
+func stepMark(source SuspendSource, mark bool, request RequestSuspend) bool {
+	if suspensionRank(request.By) >= suspensionRank(source) {
+		return request.StepSuspend
+	}
+	return mark
 }
 
 // suspendAtTimeout is the held suspension's timer: the turn did not end by the hold's deadline, so
@@ -389,16 +380,14 @@ func suspendAtTimeout(m *Machine, ctx context.Context, _ Event) error {
 
 // suspendRequest is the event a suspension's row is handed. The table routes only RequestSuspend
 // there (kindOf's onSuspend); another event is a wiring error, and so is a suspension that names
-// none of the operator, the controller, the daemon, the idle pod's release and the work hold (a
-// root's exit suspends it through RequestExit, never this), since the source is what decides
-// whether the daemon may resume the claim and what becomes of the phase's task. So is a project
-// pause's id on any source but the release's, or an id that is no pause's (RequestSuspend.Pause),
-// and a stop that waits for its message's turn with no deadline to end the wait
-// (RequestSuspend.TurnAfter). Each is refused before anything is stopped, rather than a panic, a
-// journal line with no reason, a claim suspended by nobody or a stop that is never made. So is
-// the controller's suspension of an agent the operator's suspension holds, held or landed
-// (ErrOperatorHolds, Claim.HeldAgainst): it would change nothing of the claim, and the refusal
-// says so where an answer of success would not.
+// none of the operator, the controller, the daemon and the idle pod's release (a root's exit
+// suspends it through RequestExit, never this), since the source is what decides whether the
+// daemon may resume the claim and what becomes of the phase's task. So is a project pause's id on
+// any source but the release's, or an id that is no pause's (RequestSuspend.Pause). Each is
+// refused before anything is stopped, rather than a panic, a journal line with no reason, or a
+// claim suspended by nobody. So is the controller's suspension of an agent the operator's
+// suspension holds, held or landed (ErrOperatorHolds, Claim.HeldAgainst): it would change nothing
+// of the claim, and the refusal says so where an answer of success would not.
 //
 // A project pause's stop whose pause is no longer the open one is answered ErrPauseEnded before
 // anything reads the held suspension, in every row, so it stops nothing and takes no hold over: the
@@ -413,13 +402,9 @@ func suspendRequest(m *Machine, ev Event) (RequestSuspend, error) {
 		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspend action was handed %T, not a RequestSuspend", m.claim.Token, ev)
 	}
 	switch request.By {
-	case SuspendedByOperator, SuspendedByController, SuspendedByDaemon, SuspendedByReleased, SuspendedByHold:
+	case SuspendedByOperator, SuspendedByController, SuspendedByDaemon, SuspendedByReleased:
 	default:
-		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspension names source %q, not operator, controller, daemon, released or hold", m.claim.Token, request.By)
-	}
-	if !request.TurnAfter.IsZero() && request.Deadline.IsZero() {
-		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspension waits for the turn of a message that reached the claim at %s and names no deadline",
-			m.claim.Token, request.TurnAfter.UTC().Format(time.RFC3339))
+		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspension names source %q, not operator, controller, daemon or released", m.claim.Token, request.By)
 	}
 	if request.Pause < 0 {
 		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspension names pause %d, which is no pause's id", m.claim.Token, request.Pause)
@@ -428,18 +413,21 @@ func suspendRequest(m *Machine, ev Event) (RequestSuspend, error) {
 		return RequestSuspend{}, fmt.Errorf("suspend %s: the suspension names pause %d with source %q; a pause's stop names its pause's id with source %q",
 			m.claim.Token, request.Pause, request.By, SuspendedByReleased)
 	}
+	if request.StepSuspend && request.By != SuspendedByDaemon {
+		return RequestSuspend{}, fmt.Errorf("suspend %s: a step preparation's suspension names source %q, not the daemon", m.claim.Token, request.By)
+	}
 	if m.pauseStopEnded(request) && !m.startCutShort() {
 		return RequestSuspend{}, fmt.Errorf("suspend %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
 	}
 	if err := m.current().HeldAgainst(request.By); err != nil {
 		return RequestSuspend{}, &RefusedError{State: m.claim.State, Request: "suspend", Err: err}
 	}
-	// A held suspension that holds — an operator's or the controller's — wins everywhere —
-	// launching, registered, ready while its stop retries, and working — over every request it
-	// outranks, until it completes. A later daemon linger or leave, or a project pause's stop, must
-	// use that hold's source rather than change a deliberate hold into a rule-resumable daemon
-	// suspension or a released one.
-	if m.held != nil && m.held.By.Holds() && suspensionRank(request.By) < suspensionRank(m.held.By) {
+	// A held suspension that outranks the request is returned unchanged (outranks): the hold keeps its
+	// own source and reason, and a step preparation's keeps the claim suspended for its step's own
+	// agent (Claim.StepSuspended) with no pause of the weaker request, so a pause's stop that meets it
+	// records none of its own and ends as taken over once the hold lands (the daemon's pauseStop,
+	// store.PauseStopTakenOver).
+	if m.held != nil && m.held.outranks(request) {
 		return *m.held, nil
 	}
 	return request, nil
@@ -487,21 +475,22 @@ func (m *Machine) stopOwesLaunch() bool {
 // launch is whether the stop met one its caller knows of — a start it cancelled, a launch held
 // until ready, a wake's turn, a waiting relaunch — and a launch still waiting on the machine is
 // read here too (launchMet); the task the claim holds is read where the stop is written
-// (putStop). stops is suspended's. Every write of the work hold's stop but the takeover of a
-// suspended claim (suspendedAgain) comes here: the stop of the suspend row and of a held stop
-// (suspendNow), the stop over a dead or replaced process (letProcessGoFor), and the stop of a
-// launch with no process (holdSuspendUntilReady, relaunchAgain). Once that write has landed, the
-// tree's work hold row is read again (holdReadAfterStop).
+// (putStop). stops is suspended's.
 func (m *Machine) suspendedFor(ctx context.Context, request RequestSuspend, launch bool, stops suspensionStops) error {
 	var stop *PauseStop
 	if request.Pause != 0 {
 		stop = &PauseStop{Pause: request.Pause, LaunchOwed: launch || m.launchMet()}
 	}
+	// The suspension carries this request's mark: a step preparation's marks the claim and every
+	// other suspension leaves it false, the rule Claim.StepSuspended owns. A held suspension lands
+	// its own mark here through suspendHeld, which a step preparation set when it took the hold
+	// (holdSuspension). It is set before the write below persists it.
+	m.claim.StepSuspended = request.StepSuspend
 	if err := m.suspended(ctx, request.By, stop, stops); err != nil {
 		return err
 	}
 	m.log.Info("supervise: suspended", "reason", request.Reason, "by", request.By)
-	return m.holdReadAfterStop(ctx, request)
+	return nil
 }
 
 // suspended moves the claim to suspended by by: its session kept, and the process it ends let go

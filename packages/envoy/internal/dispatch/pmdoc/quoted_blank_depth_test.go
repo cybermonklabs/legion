@@ -42,7 +42,7 @@ func TestAnUnclosedTypedBlocksTabBlankLinesFollowTheBrowserAtEveryQuoteDepth(t *
 			if list == nil {
 				t.Fatalf("ParseForWrite(%q) holds no list inside its typed block", markdown)
 			}
-			if spread, _ := list.Attrs["spread"].(bool); spread != test.spread {
+			if spread := listSpread(list).Value(); spread != test.spread {
 				t.Errorf("ParseForWrite(%q) reads the typed block's list spread=%t, want %t, as the browser editor's parser reads it at this depth",
 					markdown, spread, test.spread)
 			}

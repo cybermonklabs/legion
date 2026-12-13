@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -36,33 +37,35 @@ import (
 // forgot is the session that caller left behind, and "" for the plain retry and for a claim that
 // recorded none. Once a session is forgotten the claim has changed, so a start refused after it is
 // answered as what the request did and not as a refusal of it (refusedAfterTheForget). by is who
-// asks — the operator or the controller — which the machine's retry names (machineRetry), and op
-// is what by asked — the retry, or the fresh session this start ends — in the words a refusal of a
-// hold names it by.
+// asks — the operator or the controller — which the machine's retry names (machineRetry).
 //
 // A restart whose start waits for the issue's admission slot started nothing: started is false,
 // and the sentence names the wait (slotWait.stays), for a caller at claimStartContract or above
 // (waitNamed). Every other start that ran reports started.
 //
-// The work hold of the agent's tree refuses the controller's start of a phase worker at the agent
-// door (agentDoor), and both starts here read it again where the start lands, for a gate that
-// closed after the door's read: the restart of the worker's phase (restartWorkedPhase) and the
-// machine's retry (machineRetry). Where nothing of the claim changed before this start, either
-// refusal is answered as the door answers the hold, 409 HELD_BY_WORK_HOLD naming its two ways out
-// (refuseHold), and outcome says what the caller did to the agent before this start: nothing
-// (nothingChanged), or, for the fresh session whose forget dropped the recorded session, that
-// session left behind (sessionLeftBehind). After that forget the refusal is answered as every
-// refusal after it is, 200 with the hold's words and its two ways out in the sentence, and a
-// caller below claimStartContract alone is answered the hold's 409 (refusedByAHold). The work hold
-// never refuses the operator, so the operator's start is answered as it always was.
+// The phase's start reaches the claim as the workflow's own retry (supervise.RequestRetry), which
+// leaves the hour of the claim's failed launches as it stands (supervise.Claim.LaunchFailureTimes),
+// while this retry is the reset a person or the controller asks. So a
+// phase worker's window is emptied first (supervise's Machine.ForgetLaunchFailures), before the
+// restart writes the start that could reach the claim at once: a phase worker whose launches
+// failed launch_failure_limit times within the hour, retried here, launches at that start rather
+// than waiting out the hour. A retry that reaches the machine itself (machineRetry) is that reset
+// there (supervise.RequestAskedRetry).
 func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
-	forgot string, by supervise.SuspendSource, op agentAction, outcome string) (status int, notRestarted string, started, ok bool) {
+	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
 	c := m.Claim()
 	if supervise.FailedOrRetired(c.State) {
-		if status, refusal, held, waits, restarted := s.restartWorkedPhase(r, m, token, c, fresh, by); restarted {
+		if isPhaseWorker(c.Role) {
+			ctx, decided := s.decision(r, token)
+			err := m.ForgetLaunchFailures(ctx, by)
+			decided()
+			if err != nil {
+				s.operationFailure(w, r, by, "retry", token, failedAfterTheForget(err, token, forgot))
+				return 0, "", false, false
+			}
+		}
+		if status, refusal, waits, restarted := s.restartWorkedPhase(r, token, c, fresh); restarted {
 			switch {
-			case held != nil:
-				return s.refusedByAHold(w, r, m, token, op, by, held, forgot, outcome)
 			case refusal != "" && status == http.StatusInternalServerError:
 				// The daemon failed to read or apply the restart: no refusal, so it stays the
 				// failure it is, saying the session was left behind where the forget ran first.
@@ -76,7 +79,7 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 			return status, "", true, true
 		}
 	}
-	return s.machineRetry(w, r, m, token, fresh, forgot, by, op, outcome)
+	return s.machineRetry(w, r, m, token, fresh, forgot, by)
 }
 
 // restartWorkedPhase starts again the phase the claim's role works, which is what hands a
@@ -87,21 +90,21 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // that records no issues — and its caller starts such an agent another way.
 //
 //   - an issue held for that worker's own role (a running step of the role held at the phase the
-//     issue is held from, record.Issue.RunningAt, at step a role the deployment defines, or the
-//     step a stop of its task ended there, record.Store.StoppedStep: worksPhase) is
+//     issue is held from, record.Issue.RunningAt, at step a role the deployment or the issue's
+//     plan defines, or the step a stop of its task ended there, record.Store.StoppedStep:
+//     worksPhase) is
 //     retried as its architect's retry_or_escalate retries it (intake.RetryOrEscalate): the phase
-//     it was held from comes back, and its role is started on it. Where the issue's plan holds
-//     several tasks and one held task's held step is of the worker's role (heldTaskOfRole), the
-//     retry names that task, at whatever phase its hold is from, so it releases that task alone,
-//     whether the issue itself stands held or another of its tasks runs; where none or two or more
-//     are, it names none, and the workflow judges it as an owner's retry that names none;
+//     it was held from comes back, and its role is started on it. The retry names the held task
+//     the retried claim is of, if any (heldTaskOfClaim), at whatever phase its hold is from, so it
+//     releases that task alone, and the workflow judges a retry that names none as an owner's
+//     retry that names none;
 //   - an issue standing in that worker's own phase has that phase started again
 //     (intake.RestartPhase). It is where an operator's stop leaves an issue, since a stop is no
 //     death and holds nothing, and where a failure the workflow could not hold leaves one.
 //
 // Either way the start is the workflow's, so a restart that ran reports 202, for its caller to
 // answer with the claim as it is until that start runs. A restart that did not run reports the
-// status and the refusal it is refused with, and writes neither itself, because the two
+// status and the sentence it is refused with, and writes neither itself, because the two
 // callers answer a refusal differently: the retry gives it as its own answer (retryStart),
 // while the fresh session has started the agent before it gets here and answers success with
 // the refusal named in it (freshSession). A restart that leaves the issue held relaunched
@@ -123,70 +126,59 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // that waits for it is reported as waits, for the caller to name in its answer: before
 // dispatch://INFRA-5649 the answer said nothing of it, and the controller read a restart that had
 // not happened. The line this logs says the start waits and for what.
-//
-// by is who asks, the operator or the controller. The controller's restart of the phase of a
-// worker whose tree's work hold stands is refused 409, with the hold's words, before anything is
-// applied, so no start row is written (supervise.Machine.WorkHoldRefusal): the agent door refuses
-// it first (agentDoor), and this read refuses a close that landed after the door's. That refusal
-// is reported twice: as held, the hold's own error, which wraps supervise.ErrHeldByWorkHold, so the
-// retry answers it as the door answers the hold (retryStart, refusedByAHold); and as refusal, the
-// sentence the fresh session that started the agent before it asked for this restart names in its
-// success, as it names every refusal here. held is nil for every other refusal. The operator's is
-// not refused, since an operator's act overrides the hold.
-func (s *server) restartWorkedPhase(r *http.Request, m *supervise.Machine, token claim.Token, c supervise.Claim, fresh bool,
-	by supervise.SuspendSource) (status int, refusal string, held error, waits *slotWait, restarted bool) {
-	if !claim.IsPhaseWorker(c.Role) || s.pool == nil {
-		return 0, "", nil, nil, false
-	}
-	if err := m.WorkHoldRefusal(r.Context(), by); err != nil {
-		return http.StatusConflict, fmt.Sprintf("the retry of %s's phase by %s was refused, and nothing was restarted: %v", c.Issue, callerName(by), err), err, nil, true
+func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c supervise.Claim, fresh bool) (status int, refusal string,
+	waits *slotWait, restarted bool) {
+	if !isPhaseWorker(c.Role) || s.pool == nil {
+		return 0, "", nil, false
 	}
 	if stopping := s.stopRefusal("retry"); stopping != "" {
-		return http.StatusServiceUnavailable, stopping, nil, nil, true
+		return http.StatusServiceUnavailable, stopping, nil, true
 	}
 	recorded, err := s.recordedIssue(r.Context(), c.Issue)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the issue of a phase worker to retry", "claim", token)
-		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record: %v", c.Issue, err), nil, nil, true
+		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record: %v", c.Issue, err), nil, true
 	}
-	heldTask, heldOfRole, err := s.heldTaskOfRole(r.Context(), recorded, c.Role)
+	held, heldOfRole, err := s.heldTaskOfClaim(r.Context(), recorded, c.Role, c.Token)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the held tasks of a phase worker to retry", "claim", token)
-		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's plan: %v", c.Issue, err), nil, nil, true
+		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's plan: %v", c.Issue, err), nil, true
 	}
 	works := heldOfRole
 	if !works {
 		if works, err = s.worksPhase(r.Context(), recorded, c.Role); err != nil {
 			s.logRequestFailure(r, err, "api: read the steps of a phase worker to retry", "claim", token)
-			return http.StatusInternalServerError, fmt.Sprintf("could not read %s's steps: %v", c.Issue, err), nil, nil, true
+			return http.StatusInternalServerError, fmt.Sprintf("could not read %s's steps: %v", c.Issue, err), nil, true
 		}
 	}
 	if !works {
-		return 0, "", nil, nil, false
+		return 0, "", nil, false
 	}
 	working := record.StandsAt(*recorded)
 	if heldOfRole {
-		working = heldTask.From
+		working = held.From
 	}
-	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh})
+	// Each fact carries the retried claim's token whole, the role's own included, so the workflow
+	// can refuse a retry whose step another claim works now (workflow's stepMovedRefusal).
+	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Claim: c.Token})
 	if heldOfRole || recorded.Phase == phase.Held {
-		fact = intake.RetryOrEscalate{Issue: c.Issue, Decision: intake.RetryDecision, Task: heldTask.Task}
+		fact = intake.RetryOrEscalate{Issue: c.Issue, Decision: intake.RetryDecision, Task: held.Task, Claim: c.Token}
 	}
 	result, err := s.apply(r.Context(), "api", requestFactID("operator/retry"), fact)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply the operator's retry of a phase", "claim", token, "issue", c.Issue)
-		return http.StatusInternalServerError, fmt.Sprintf("could not retry %s's phase %s: %v", c.Issue, working, err), nil, nil, true
+		return http.StatusInternalServerError, fmt.Sprintf("could not retry %s's phase %s: %v", c.Issue, working, err), nil, true
 	}
 	if result.Refusal != nil {
-		return result.Refusal.Status, result.Refusal.Message, nil, nil, true
+		return result.Refusal.Status, result.Refusal.Message, nil, true
 	}
 	after, waits, err := s.restartedIssue(r.Context(), c.Issue, working)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the issue after the operator's retry of its phase", "claim", token, "issue", c.Issue)
-		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record after the retry: %v", c.Issue, err), nil, nil, true
+		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record after the retry: %v", c.Issue, err), nil, true
 	}
 	if after != nil && after.Phase == phase.Held {
-		return http.StatusConflict, fmt.Sprintf("%s is still held after the retry of its phase %s, so nothing relaunched %s: its tree lingers, and a lingering tree's members stay where they stood", c.Issue, working, token), nil, nil, true
+		return http.StatusConflict, fmt.Sprintf("%s is still held after the retry of its phase %s, so nothing relaunched %s: its tree lingers, and a lingering tree's members stay where they stood", c.Issue, working, token), nil, true
 	}
 	if after != nil && after.Phase == phase.AwaitingChildren && after.ChildrenWait != nil {
 		back := "the daemon goes back to that start by itself"
@@ -194,15 +186,15 @@ func (s *server) restartWorkedPhase(r *http.Request, m *supervise.Machine, token
 			back = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line), or to that start where the walk holds none or its pull request merged during the wait (a merge into another issue's branch is no merge of it),"
 		}
 		return http.StatusConflict, fmt.Sprintf("%s waits on its open children after the retry of its phase %s, so no phase of it was started for %s: the retry moved it to awaiting_children, holding the start of %s (%s), and %s once no Dispatch child of %s is open",
-			c.Issue, working, token, after.ChildrenWait.Start, after.ChildrenWait.Reason, back, c.Issue), nil, nil, true
+			c.Issue, working, token, after.ChildrenWait.Start, after.ChildrenWait.Reason, back, c.Issue), nil, true
 	}
 	if waits != nil {
 		s.log.Info("api: a retry restarted a phase, and its start was not run: it waits for the issue's admission slot",
 			"claim", token, "issue", c.Issue, "phase", working, "waitsOn", waits.waitsOn)
-		return http.StatusAccepted, "", nil, waits, true
+		return http.StatusAccepted, "", waits, true
 	}
 	s.log.Info("api: a retry restarted a phase", "claim", token, "issue", c.Issue, "phase", working)
-	return http.StatusAccepted, "", nil, nil, true
+	return http.StatusAccepted, "", nil, true
 }
 
 // worksPhase says whether role works a step of recorded at the phase it stands at
@@ -231,35 +223,43 @@ func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role cl
 	return works, err
 }
 
-// heldTaskOfRole is the held task a retry of role's claim on recorded is of, read in a short
-// read-only transaction of its own: where the plan of recorded's run holds several tasks, the one
-// held task, not stopped, whose held step is role's (record.HeldTasks, the rule the owner's
-// retry_or_escalate reads the held tasks by), and ok, whether recorded itself stands held or
-// another of its tasks runs, so that the issue stands in that task's phase. ok is false for an
-// issue the daemon does not record, where its run holds no plan rows or a plan of one task, and
-// where no held task's step, or two or more, are role's: the retry then names no task, as a retry
-// of an issue of one task does.
-func (s *server) heldTaskOfRole(ctx context.Context, recorded *record.Issue, role claim.Role) (held record.HeldTask, ok bool, err error) {
+// heldTaskOfClaim is the held task a retry of token, a claim of role on recorded, is of, read in a
+// short read-only transaction of its own, and ok, whether recorded itself stands held or another of
+// its tasks runs, so that the issue stands in that task's phase. Where the plan of recorded's run
+// holds several tasks, it is the held task, not stopped, of the step that claim runs
+// (record.Issue.StepOfClaimAgent, by the rule record.RunningStep states) where that step is role's;
+// and for a claim that runs no step of role, the one held task, not stopped, whose held step is
+// role's. Which tasks stand held is record.HeldTasks, the rule the owner's retry_or_escalate reads
+// them by. ok is false for an issue the daemon does not record, where its run holds no plan rows or
+// a plan of one task, where the claim's step is of a task that is not held, and where the claim
+// runs no step of role and no held task's step, or two or more, are role's: the retry then names
+// no task, as a retry of an issue of one task does.
+func (s *server) heldTaskOfClaim(ctx context.Context, recorded *record.Issue, role claim.Role, token claim.Token) (held record.HeldTask, ok bool, err error) {
 	if recorded == nil {
 		return record.HeldTask{}, false, nil
 	}
-	var ofRole []record.HeldTask
 	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := s.records.Plan(ctx, tx, recorded.Key, recorded.Generation)
 		if err != nil || stored == nil || len(stored.Tasks) <= 1 {
 			return err
 		}
-		for _, task := range record.HeldTasks(*recorded, stored) {
-			if !task.Stopped && task.Role == role {
-				ofRole = append(ofRole, task)
+		ofRole := slices.DeleteFunc(record.HeldTasks(*recorded, stored), func(task record.HeldTask) bool { return task.Stopped || task.Role != role })
+		_, agent, _ := token.Cut()
+		if step, runs := recorded.StepOfClaimAgent(agent); runs && step.Role == role {
+			if at := slices.IndexFunc(ofRole, func(task record.HeldTask) bool { return task.Task == step.Task }); at >= 0 {
+				held, ok = ofRole[at], true
 			}
+			return nil
+		}
+		if len(ofRole) == 1 {
+			held, ok = ofRole[0], true
 		}
 		return nil
 	})
-	if err != nil || len(ofRole) != 1 {
+	if err != nil {
 		return record.HeldTask{}, false, err
 	}
-	return ofRole[0], true, nil
+	return held, ok, nil
 }
 
 // restartedIssue reads issue's record after the restart of its phase working, and, in the same
@@ -348,26 +348,14 @@ func (w slotWait) runs(token claim.Token) string {
 // and 200 where it wrote no launch, such as one the wake pacing parked; a relaunch the machine
 // holds for the agent's turn answers 202, as every operator request on an agent answers one
 // (claimRequest).
-//
-// The machine reads the work hold of the agent's tree again where the retry lands (supervise's
-// workHoldWaits), so a gate that closed after the agent door's read refuses the controller's retry
-// of a phase worker there. Where nothing of the claim changed before it, that refusal is answered
-// as the door answers the hold, 409 HELD_BY_WORK_HOLD naming its two ways out, with op, what the
-// caller asked, and outcome, what it did to the agent before this retry; after a fresh session's
-// forget it is answered as every refusal after the forget is, in the hold's words (refusedByAHold,
-// retryStart). Every other refusal, the operator's suspension's among them, is answered in the
-// machine's own words, as the operator's door answers it (operationFailure), or, after the forget,
-// as what the request did.
 func (s *server) machineRetry(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
-	forgot string, by supervise.SuspendSource, op agentAction, outcome string) (status int, notRestarted string, started, ok bool) {
+	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
 	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestAskedRetry{Claim: token, FreshSession: fresh, By: by})
 	switch {
 	case stopping != "":
 		return s.refusedAfterTheForget(w, r, m, token, forgot, stopping, func() { s.refuse(w, r, http.StatusServiceUnavailable, stopping) })
 	case underWay, errors.Is(err, supervise.ErrSuspendHeld):
 		return http.StatusAccepted, "", true, true
-	case errors.Is(err, supervise.ErrHeldByWorkHold):
-		return s.refusedByAHold(w, r, m, token, op, by, err, forgot, outcome)
 	case err != nil && !refusedByTheMachine(err):
 		s.operationFailure(w, r, by, "retry", token, failedAfterTheForget(err, token, forgot))
 		return 0, "", false, false
@@ -410,10 +398,9 @@ func leftBehind(token claim.Token, forgot string) string {
 
 // refusedAfterTheForget answers a start of an agent that runs nothing which was refused — the
 // workflow's refusal of the phase's restart, the machine's of its retry, the machine's of the
-// resume of a claim suspended before the request, a hold's refusal of any of them
-// (refusedByAHold), or the daemon's stop — in the words refusal gives. Where nothing of the claim
-// changed before it, forgot is "" and the refusal is the caller's answer, as before (asBefore
-// writes it). Where a fresh session had left the claim's
+// resume of a claim suspended before the request, or the daemon's stop — in the words refusal
+// gives. Where nothing of the claim changed before it, forgot is "" and the refusal is the
+// caller's answer, as before (asBefore writes it). Where a fresh session had left the claim's
 // session behind first, the claim has changed, and the answer says so: 200, at both doors, with
 // the refusal and the state the claim stands in, failed, retired or suspended with no session, in
 // phaseNotRestarted (dispatch://INFRA-5649 R2). Its callers send it refusals alone: a failure of
@@ -436,20 +423,6 @@ func (s *server) refusedAfterTheForget(w http.ResponseWriter, r *http.Request, m
 		"claim", token, "session", forgot, "state", state, "refusal", refusal)
 	return http.StatusOK, fmt.Sprintf("%s left its recorded session %s behind for a fresh session, and its start was refused: %s. It is %s now, with no session recorded; %s",
 		token, forgot, refusal, state, showsItsState), false, true
-}
-
-// refusedByAHold answers a start of op's that a hold the caller may not get past refused (err,
-// holdRefusal): the operator's suspension, or the work hold of the agent's tree, met where the
-// start lands. It is answered as every refusal of such a start is (refusedAfterTheForget), in the
-// hold's own words, what holds the claim and the ways out of it (holdSentences): where nothing of
-// the claim changed before it (forgot is ""), and to a caller below claimStartContract, as the
-// hold's 409 saying what the request did to the agent (refuseHold, outcome); after a fresh
-// session's forget, 200 with those words in phaseNotRestarted.
-func (s *server) refusedByAHold(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, op agentAction,
-	by supervise.SuspendSource, err error, forgot, outcome string) (status int, notRestarted string, started, ok bool) {
-	_, heldBy, lifts, _ := holdSentences(token, err)
-	return s.refusedAfterTheForget(w, r, m, token, forgot, "it is "+heldBy+". "+lifts,
-		func() { s.refuseHold(w, r, token, op, by, err, outcome) })
 }
 
 // forgetRecordedSession has the claim drop the session it recorded, for a caller that is

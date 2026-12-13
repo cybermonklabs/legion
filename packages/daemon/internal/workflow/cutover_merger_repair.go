@@ -20,19 +20,14 @@ import (
 // task. It says the daemon queued that task, not that it gave it: the start takes the slot mark
 // the slot rule gives `merging` (StartOrOwe), which is none, since merging is past the issue's
 // review (record.KeepsSlot), so admission holds nothing of it; but the daemon's outbox holds it
-// while the merger is owed news of the approved design whose change set is not recorded yet (the
-// outbox's mergerWaitsForItsNews), and, for a merger not at work (MergerAtWork),
-// while the tree's design gate is closed, under either value of the hold (the outbox's
-// mergerWaitsForTheDesignGate), so the boot may give the merger nothing yet. The gate holds
-// nothing of the start of a merger at work.
+// while the tree's design gate is closed (the outbox's mergerWaitsForTheDesignGate), so the boot
+// may give the merger nothing yet.
 const cutoverMergerTold = "The cutover from a Legion build with the phase `awaiting_merge` left the merger of this issue stopped. " +
 	"The idle release stopped the pod of the merger while the issue waited for its merge. " +
 	"Nothing would start the merger again. " +
 	"The cutover owed the merger its merging task. " +
 	"At its boot, the daemon queued that task. " +
-	"A merger that already took its merging task starts at once or, where the approved design of its tree changed, " +
-	"once the daemon has recorded what changed. " +
-	"A merger that has not started waits until every gated step of its tree stands open."
+	"The merger starts when the design gate of its tree allows it."
 
 // cutoverMergerRepair is the boot's one-time repair of the mergers the `awaiting_merge` cutover
 // left stopped (intake.CutoverMergerRepair, dispatch://INFRA-3274/spec R2). A build with that
@@ -93,9 +88,10 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // merger's phases row and builds the start with the builder of booted's resume by rule
 // (startSuspendedOwner), from the entry that row names: a merger behind that entry (OwedEntry) is
 // sent the work of that entry at that entry (sendOwedEntry), and a merger level with it is sent
-// the merging resume task (ResumeTask) at entry 0. It builds the start that way, and not as
-// one fixed request, for the reason booted gives: the resume task tells a claim to carry on work
-// it already holds, so a merger behind its entry would spend its first turn on the wrong prompt,
+// the merging resume task (ResumeTask), with that entry fencing its row and entry zero on its
+// delivery. It builds the start that way, rather than as one fixed request, because the resume
+// task tells a claim to carry on work it already holds. A merger behind its entry would instead
+// spend its first turn on the wrong prompt,
 // and the completion it answered with would be refused as behind that entry. Neither start raises
 // an entry, and both carry booted's ruleResume mark, since each starts a claim the daemon itself
 // suspended and the mark tells the outbox to finish the row rather than retry a claim that spends
@@ -110,14 +106,14 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // covered by a queued start of its phase (queuedRowCovers). The silence repair reads no
 // suspended claim and no claim a queued start covers (unpromptedPhaseWorker). A later start
 // through StartOrOwe that carries the same slot mark, which a start of merging or of another
-// phase that holds no slot (accepting, retro) does, takes the owed start out while it is still
-// queued and unleased (held by a closed design gate or the merger's news, or not yet run) and
-// writes its own in its place (Store.EnqueueStart). A later start of a phase that holds a slot,
-// such as implementing after the merger's own move back, leaves it queued, and the outbox's phase
-// fence ends it, since it serves a phase the issue has left. It starts no other role. Once the fact
-// commits, it logs one line per merger with the slot mark of the queued start, and one line with
-// the count and each issue, zero included. It owes nothing without the daemon's pod records
-// (Config.Pods), since it cannot read a backstop without them.
+// phase that holds no slot (accepting, retro) does, takes the owed start out while it is still queued and unleased
+// (held by a closed design gate, or not yet run) and writes its own in its place
+// (Store.EnqueueStart). A later start of a phase that holds a slot, such as implementing after the
+// merger's own move back, leaves it queued, and the outbox's phase fence ends it, since it serves
+// a phase the issue has left. It starts no other role. Once the fact commits, it logs one line per
+// merger with the slot mark of the queued start, and one line with the count and each issue, zero
+// included. It owes nothing without the daemon's pod records (Config.Pods), since it cannot read
+// a backstop without them.
 func (e *Engine) cutoverMergerRepair(ctx context.Context, tx pgx.Tx, _ intake.CutoverMergerRepair) (intake.Result, error) {
 	owed := []string{}
 	if e.cfg.Pods != nil {

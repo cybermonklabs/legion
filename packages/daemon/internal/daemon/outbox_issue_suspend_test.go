@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -140,7 +141,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	if options, deleted := api.deleted(name); !deleted || options.PropagationPolicy == nil || *options.PropagationPolicy != metav1.DeletePropagationForeground {
 		t.Fatalf("Sandbox delete = %+v (requested %t), want foreground propagation", options, deleted)
 	}
-	claims, err := st.Claims(ctx)
+	claims, err := st.EveryClaimOfProject(ctx, "legion")
 	if err != nil || len(claims) != 1 || claims[0].Session != "saved-planner" || claims[0].SessionFile != "/legion/sessions/planner.jsonl" {
 		t.Fatalf("close lost retained session: %+v, %v", claims, err)
 	}
@@ -176,7 +177,7 @@ func issueSandboxOptions(t *testing.T, st sandbox.Store, log *slog.Logger) sandb
 		SessionStore: ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}, Contracts: sandboxContracts(),
 		Tools:       sandbox.Tools{GH: "/usr/bin/gh", Git: "/usr/bin/git", JJ: "/usr/bin/jj", Legion: "/opt/legion/bin/legion", AgentSecrets: "/opt/legion/bin/agent-secrets"},
 		BootTimeout: time.Second, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: time.Second, ProbeInterval: time.Hour, SlowCommandTimeout: time.Second,
-		Tokens: issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, nil, log),
+		Tokens: issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, log),
 		ControllerCredential: appauth.ControllerCredential(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, log),
 		GitHubDirs:           legionDirs, Conns: fake.NewConns(), Log: log,
 		RepositoryCache: defaultRepositoryCache(t), CacheRepositories: noRepositories,
@@ -540,9 +541,7 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	// again: a new Sandbox whose workspace-init expects no volume, resuming the planner's own
 	// recorded session. The controller acknowledges suspension but creates no pod, so the
 	// launch ends at its wait for a pod. The assertions read what it asked of the API.
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "child-todo", intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: done.Title, Parent: root.Key, Rank: "V"}, engine, admission); err != nil {
-		t.Fatal(err)
-	}
+	applyFact(t, pool, "dispatch", "child-todo", intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: done.Title, Parent: root.Key, Rank: "V"}, engine, admission)
 	stopController := api.runSuspensionOnly(t)
 	run("the re-entered child's branch and status")
 	run("the re-entered child's planner start")
@@ -753,17 +752,14 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	}
 	rig.storedClaim = func(token claim.Token) supervise.Claim {
 		t.Helper()
-		claims, err := st.Claims(ctx)
+		c, found, err := st.ReadClaim(ctx, token)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, c := range claims {
-			if c.Token == token {
-				return c
-			}
+		if !found {
+			t.Fatalf("no stored claim %s", token)
 		}
-		t.Fatalf("no stored claim %s", token)
-		return supervise.Claim{}
+		return c
 	}
 	rig.effectsLeft = func(issue string) int {
 		t.Helper()
@@ -977,9 +973,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		// park left and enters the child again under its live tree at the next generation, standing
 		// at admitted; the waiting line promotes it in the same pass, and what it starts is the
 		// child's first phase (record.LineFirstPhase), not the phase the park interrupted.
-		if _, err := intake.ApplyFact(rig.ctx, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission); err != nil {
-			t.Fatal(err)
-		}
+		applyFact(t, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission)
 		back := readIssue(t, rig.pool, child.Key)
 		if back == nil {
 			t.Fatalf("the re-entered child %s is gone from the records", child.Key)
@@ -991,15 +985,20 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		// Nothing of the old run's phase work is wanted back: the re-entry queued two starts, the
 		// plain start of the child's own architect, which every child's first phase start queues
 		// ahead of its planner's (workflow's Engine.StartFirstPhase) and which resumes an architect
-		// claim the park suspended (none is seeded here), and the planner's, of the new generation
-		// and the new run's first phase, carrying that phase's own task at the entry the transition
-		// raised on the planner's phases row, which is no resume of anything (workflow.StartOrOwe).
-		queued := startRequestsOf(t, rig.pool, child.Key, "start")
+		// claim the park suspended (none is seeded here), naming the person's move back to todo as
+		// the re-admission that opened the generation (record.SuperviseRequest.Readmission), and
+		// the planner's, of the new generation and the new run's first
+		// phase, carrying that phase's own task at the entry the transition raised on the planner's
+		// phases row, which is no resume of anything (workflow.StartOrOwe).
+		queued := startRequestsOf(t, rig.pool, child.Key)
 		if len(queued) != 2 {
 			t.Fatalf("the re-entry queued %d starts, want the child's architect's and the one of the planner's first phase: %+v", len(queued), queued)
 		}
-		if row := queued[0]; row != (record.SuperviseRequest{Op: "start", Tree: rig.root.Key, Role: claim.RoleArchitect, Generation: back.Generation}) {
-			t.Fatalf("the re-entry's first start = %+v, want the plain start of the child's own architect at generation %d", row, back.Generation)
+		readmission := record.Readmission{Issue: child.Key, Seq: 3}
+		if row := queued[0]; !reflect.DeepEqual(row, record.SuperviseRequest{Op: "start", Tree: rig.root.Key, Role: claim.RoleArchitect, Generation: back.Generation,
+			Readmission: &readmission}) {
+			t.Fatalf("the re-entry's first start = %+v (re-admission %v), want the plain start of the child's own architect at generation %d naming the re-admission %+v",
+				row, row.Readmission, back.Generation, readmission)
 		}
 		if row := queued[1]; row.Role != claim.RolePlanner || row.Generation != back.Generation || row.Phase != phase.Planning || row.ResumeTask {
 			t.Fatalf("the re-entry queued %+v, want a start of the planner at %s generation %d carrying no resume of the old run", row, phase.Planning, back.Generation)
@@ -1059,10 +1058,11 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
 			dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}},
 			handlers: []intake.Handler{engine, admission}, log: quietLogger(), now: func() time.Time { return clock },
-			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + member.Key}, nil
+			acts: outboxActs{
+				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + member.Key}, nil
+				},
 			},
-			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 		}
 		run := func(what string) {
 			t.Helper()
@@ -1144,9 +1144,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 
 		// The person sets the closed root back to todo. It is a queued root again
 		// (record.QueuedRoot), and its promotion opens the tree and starts its members.
-		if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-todo", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission); err != nil {
-			t.Fatal(err)
-		}
+		applyFact(t, pool, "dispatch", "root-todo", intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
 		carried := readIssue(t, pool, member.Key)
 		if carried == nil {
 			t.Fatalf("the member %s is gone from the records after the re-admission", member.Key)
@@ -1166,7 +1164,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		resume := resumeTaskOf(t, pool, engine, member.Key)
 		taskless := map[claim.Role]bool{}
 		var owed *record.SuperviseRequest
-		for _, row := range startRequestsOf(t, pool, member.Key, "start") {
+		for _, row := range startRequestsOf(t, pool, member.Key) {
 			if row.Generation != carried.Generation || row.Phase != carried.Phase || row.Tree != root.Tree {
 				t.Fatalf("the re-admission queued %+v for the member, want every start to serve its own run and the phase it stands in", row)
 			}
@@ -1190,9 +1188,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		run("the relaunches left over the branches")
 		// The member's start row waits for a slot of its own, which the next admission pass grants;
 		// the controller's tick is that pass here.
-		if _, err := intake.ApplyFact(ctx, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission); err != nil {
-			t.Fatal(err)
-		}
+		applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
 		run("the member's resume task, once its slot came")
 		for _, tc := range []struct {
 			token   claim.Token
@@ -1223,33 +1219,32 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 	})
 }
 
-// startRequestsOf is every supervise request of op the outbox holds for issue ("start" for its
-// starts), oldest first, decoded as the pass that queued it wrote it. The rows a drain has run are
-// gone, so a reader must take them before it drains. The name is this file's own: internal/daemon's
-// stopped_worker_test.go has a startRowsOf of its own, which answers the same rows as rendered
-// strings.
-func startRequestsOf(t *testing.T, pool *store.Pool, issue, op string) []record.SuperviseRequest {
+// startRequestsOf is every start the outbox holds for issue, oldest first, decoded as the pass
+// that queued it wrote it. The rows a drain has run are gone, so a reader must take them before
+// it drains. The name is this file's own: internal/daemon's stopped_worker_test.go has a
+// startRowsOf of its own, which answers the same rows as rendered strings.
+func startRequestsOf(t *testing.T, pool *store.Pool, issue string) []record.SuperviseRequest {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = $2 order by id`, issue, op)
+		and payload->>'op' = 'start' order by id`, issue)
 	if err != nil {
-		t.Fatalf("read the %s rows of %s: %v", op, issue, err)
+		t.Fatalf("read the start rows of %s: %v", issue, err)
 	}
 	defer rows.Close()
 	var starts []record.SuperviseRequest
 	for rows.Next() {
 		var payload json.RawMessage
 		if err := rows.Scan(&payload); err != nil {
-			t.Fatalf("read a %s row of %s: %v", op, issue, err)
+			t.Fatalf("read a start row of %s: %v", issue, err)
 		}
 		var request record.SuperviseRequest
 		if err := json.Unmarshal(payload, &request); err != nil {
-			t.Fatalf("decode a %s row of %s: %v", op, issue, err)
+			t.Fatalf("decode a start row of %s: %v", issue, err)
 		}
 		starts = append(starts, request)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the %s rows of %s: %v", op, issue, err)
+		t.Fatalf("read the start rows of %s: %v", issue, err)
 	}
 	return starts
 }

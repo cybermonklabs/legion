@@ -6,6 +6,7 @@ import (
 	"go/importer"
 	"go/token"
 	"go/types"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -145,6 +146,7 @@ func samples(t *testing.T) map[string][]Event {
 		"RequestRuleResume":    {RequestRuleResume{}},
 		"RequestStop":          {RequestStop{}},
 		"RequestTreeClose":     {RequestTreeClose{}},
+		"RequestSpawnRetire":   {RequestSpawnRetire{}},
 		"RequestIssueClose":    {RequestIssueClose{}},
 		"RequestOperatorClose": {RequestOperatorClose{}},
 		"RequestRetry":         {RequestRetry{}},
@@ -157,6 +159,8 @@ func samples(t *testing.T) map[string][]Event {
 		"ResumePause":          {ResumePause{}},
 		"CompactEnded":         {CompactEnded{}},
 		"MessageMarked":        {MessageMarked{}},
+		"SignOffMarked":        {SignOffMarked{}},
+		"PodSessionTaken":      {PodSessionTaken{}},
 	}
 	for _, kind := range timers {
 		byType["Timer"] = append(byType["Timer"], Timer{Kind: kind})
@@ -167,6 +171,55 @@ func samples(t *testing.T) map[string][]Event {
 		}
 	}
 	return byType
+}
+
+// A refused spawn can release and retire its own unlaunched claim, but cannot release a claim
+// with a locator or one that has left the queue.
+func TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		state       ClaimState
+		withLocator bool
+	}{
+		{name: "queued without a locator", state: StateQueued},
+		{name: "queued with a locator", state: StateQueued, withLocator: true},
+		{name: "launching", state: StateLaunching},
+		{name: "ready", state: StateReady},
+		{name: "idle", state: StateIdle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := queuedClaim()
+			if tc.withLocator {
+				c.Locator = &runtime.Locator{Claim: c.Token, Runtime: "fake", Incarnation: "existing-process"}
+			}
+			h := newHarnessOf(t, c)
+			h.reach(tc.state)
+			before, stored := h.claim(), h.store.load(c.Token)
+			err := h.handle(RequestSpawnRetire{Claim: c.Token})
+			if tc.state == StateQueued && !tc.withLocator {
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.wantState(StateRetired)
+				wantReleasedWithNoLocator(t, h, c.Token)
+				if got := h.store.load(c.Token).State; got != StateRetired {
+					t.Fatalf("stored state = %s, want retired", got)
+				}
+				return
+			}
+			var refused *RefusedError
+			if !errors.As(err, &refused) || refused.State != tc.state {
+				t.Fatalf("the spawn retire returned %v, want RefusedError in %s", err, tc.state)
+			}
+			h.wantCalls("Release", 0)
+			if after := h.claim(); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the refused retire changed the claim from %+v to %+v", before, after)
+			}
+			if after := h.store.load(c.Token); !reflect.DeepEqual(after, stored) {
+				t.Fatalf("the refused retire changed the stored claim from %+v to %+v", stored, after)
+			}
+		})
+	}
 }
 
 func TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState(t *testing.T) {
@@ -343,6 +396,8 @@ func fenced(ev Event, c Claim) Event {
 		return PodUpdateEnded{Claim: c.Token}
 	case RequestSpawn:
 		return RequestSpawn{Claim: c.Token}
+	case RequestSpawnRetire:
+		return RequestSpawnRetire{Claim: c.Token}
 	case RequestRegister:
 		return RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session, SessionFile: sessionFile}
 	case RequestReady:
@@ -379,15 +434,13 @@ func fenced(ev Event, c Claim) Event {
 
 // Every named ignore does what it says: the claim does not move, nothing is asked of the runtime
 // or the agent, nothing is written — and a request the state does not allow is refused, naming
-// the state, rather than answered as if it had happened. A guarded row is read as Handle reads it
-// for the fixture's claim (rule.of), so a row whose guard turns it into an ignore for that claim
-// is held to the same.
+// the state, rather than answered as if it had happened.
 func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 	_, states, _ := sealed(t)
 	for _, events := range samples(t) {
 		for _, sample := range events {
 			for _, state := range states {
-				r := table[key{state, kindOf(sample)}].of(&Machine{claim: fixture(state)})
+				r := table[key{state, kindOf(sample)}]
 				if r.ignore == "" {
 					continue
 				}
@@ -494,6 +547,7 @@ func wantsRefusal(ev Event) bool {
 	switch ev.(type) {
 	case RequestSpawn, RequestRegister, RequestReady, RequestSuspend, RequestResume, RequestStop,
 		RequestRetry, RequestAskedRetry, RequestForgetSession, RequestDeliver, RequestExit, RequestCompact,
+		RequestSpawnRetire,
 		RequestTurnOutcome, PodUpdateSignalled:
 		return true
 	}

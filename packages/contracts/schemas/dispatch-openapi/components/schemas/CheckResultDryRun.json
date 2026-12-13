@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "line": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "line"
+  ],
+  "type": "object"
+}

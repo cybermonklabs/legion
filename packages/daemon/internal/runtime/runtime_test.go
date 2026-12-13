@@ -30,8 +30,8 @@ func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 	if read, why := runtime.ReadRoleIdentities(later); why != "" || !maps.Equal(read, want) {
 		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want %v: a field it does not know is passed over", later, read, why, want)
 	}
-	// A key of the role grammar outside Legion's six is a key the reader takes: a daemon of a later
-	// release may write one, though this daemon's launch writes Legion's six alone.
+	// A role the deployment defines is a role of the table, since a launch writes it beside Legion's
+	// six (the daemon's specs.roleIdentities): the read takes every name of the role grammar.
 	deployed := `{"checker":{"name":"a","email":"b"}}`
 	if read, why := runtime.ReadRoleIdentities(deployed); why != "" || read["checker"] != (runtime.GitIdentity{Name: "a", Email: "b"}) {
 		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want the checker's identity", deployed, read, why)
@@ -59,47 +59,6 @@ func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 		}
 		if strings.Contains(why, "secret") {
 			t.Errorf("ReadRoleIdentities(%q)'s reason %q names a value of the table", tc.value, why)
-		}
-	}
-}
-
-// The account drift's reason reads back through its reader as a round records it
-// (runtime.AccountDriftReason, runtime.AccountDrift): out of the reason alone, and out of a
-// round's recorded reasons (runtime.DriftReasons.String), where its kind, which breaks, marks it
-// and puts it first, and another reason follows it. The text is pinned whole, since an operator
-// reads it in a round's lines and notices. A reason with no mark that displays the same words, and
-// a round with no account drift, read as none.
-func TestTheAccountDriftReasonReadsBackFromARoundsReasons(t *testing.T) {
-	reason := runtime.AccountDriftReason("default", "legion-worker")
-	if want := (runtime.DriftReason{Kind: runtime.DriftAccount, Text: "account default, now legion-worker"}); reason != want {
-		t.Fatalf("AccountDriftReason = %+v, want %+v", reason, want)
-	}
-	recorded := runtime.DriftReasons{reason}.String()
-	if want := "[breaks the pod] account default, now legion-worker"; recorded != want {
-		t.Fatalf("a round over the account drift records %q, want %q", recorded, want)
-	}
-	if !runtime.Breaks(recorded) {
-		t.Fatalf("Breaks(%q) = false, want true: a pod on an account the operator replaced breaks", recorded)
-	}
-	image := runtime.DriftReason{Kind: runtime.DriftImage, Text: "image legion:1, now legion:2"}
-	leak := runtime.DriftReason{Kind: runtime.DriftLeakCheck, Text: "leak check old, now new"}
-	exchange := runtime.DriftReason{Kind: runtime.DriftExchangeIdentity, Text: "agent-secrets-exchange (unset), now set"}
-	for name, reasons := range map[string]string{
-		"the reason alone":           recorded,
-		"a round's recorded reasons": runtime.DriftReasons{image, reason, leak}.String(),
-		"the reason behind another":  runtime.DriftReasons{exchange, reason}.String(),
-	} {
-		if old, next, ok := runtime.AccountDrift(reasons); !ok || old != "default" || next != "legion-worker" {
-			t.Errorf("%s: AccountDrift(%q) = %q, %q, %t, want default, legion-worker, true", name, reasons, old, next, ok)
-		}
-	}
-	for name, reasons := range map[string]string{
-		"no drift":                        "",
-		"no account drift":                runtime.DriftReasons{image}.String(),
-		"the words with no mark in front": "image account default, now legion-worker",
-	} {
-		if old, next, ok := runtime.AccountDrift(reasons); ok {
-			t.Errorf("%s: AccountDrift(%q) = %q, %q, true, want no account drift", name, reasons, old, next)
 		}
 	}
 }

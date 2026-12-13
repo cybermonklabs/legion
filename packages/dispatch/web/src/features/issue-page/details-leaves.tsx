@@ -278,6 +278,7 @@ export function Row({
       className={`grid min-w-0 gap-2.5 border-b py-2 text-sm leading-5 ${
         wide ? "grid-cols-1" : "grid-cols-[112px_minmax(0,1fr)]"
       } ${pageRowBorder}`}
+      data-details-property={typeof label === "string" ? label : (row ?? testId)}
       data-testid={testId}
       {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
     >

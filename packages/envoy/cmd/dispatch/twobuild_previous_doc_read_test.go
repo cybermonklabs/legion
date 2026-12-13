@@ -26,8 +26,8 @@ var docReadToken = regexp.MustCompile(`(?m)^Document token: (\S+)$`)
 
 // docReadAskOpeners is the attributes of each ask block's opening line in what a `dispatch
 // doc-read` printed, by the block's id.
-func docReadAskOpeners(printed string) map[string]pmdoc.Attrs {
-	openers := map[string]pmdoc.Attrs{}
+func docReadAskOpeners(printed string) map[string]pmdoc.BlockValues {
+	openers := map[string]pmdoc.BlockValues{}
 	for _, line := range previousCLIAskOpener.FindAllString(printed, -1) {
 		_, attrs, opens := pmdoc.ParseTypedDirectiveOpen(strings.TrimLeft(line, "> \t-"))
 		if id, _ := attrs[pmdoc.BlockIDAttr].(string); opens && id != "" {
@@ -63,7 +63,7 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 	project := uniqueProjectKey(t, "PDR")
 	current.createProject(t, project, "The previous doc-read")
 	home := t.TempDir()
-	created := currentCLI(t).runOK(t, current, builds.currentName(), home,
+	created := builds.currentCLI(t).runOK(t, current, builds.currentName(), home,
 		"issue", "--project", project, "--title", "Decided asks read", "--spec", previousCLISpec, "--force")
 	issue := key(t, project, created.stdout)
 	var read servedIssue
@@ -103,7 +103,7 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 	} else {
 		requireReadFromTheKeptForm(t, previousRead.stdout, want, answered)
 	}
-	currentRead := currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-read", "--issue", issue)
+	currentRead := builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-read", "--issue", issue)
 	requireReadFromTheAsksMember(t, "this build's", currentRead.stdout, want, answered)
 
 	previousToken, currentToken := docReadToken.FindStringSubmatch(previousRead.stdout), docReadToken.FindStringSubmatch(currentRead.stdout)

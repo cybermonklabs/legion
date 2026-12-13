@@ -87,6 +87,16 @@ func (c *fakeClock) Now() time.Time {
 	return c.now
 }
 
+// setNow moves the clock forward to at without firing unrelated machine timers. Hand-fired
+// registration timers use this so the client's limiter sees the timer's elapsed wait.
+func (c *fakeClock) setNow(at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if at.After(c.now) {
+		c.now = at
+	}
+}
+
 func (c *fakeClock) AfterFunc(d time.Duration, f func()) Cancel {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -285,7 +295,7 @@ type memStore struct {
 	claims     map[claim.Token]Claim
 	deliveries map[claim.Token]Delivery
 	puts       []Claim
-	// writes is each write and retirement of a pending delivery, in order (deliveryLog).
+	// writes is each write, mark and retirement of a pending delivery, in order (deliveryLog).
 	writes   []string
 	failures map[string]error
 	// onPut, when set, runs on every PutClaim before it is recorded.
@@ -293,17 +303,6 @@ type memStore struct {
 	// holds is the claim each name of a session is held for, as the store's claim_sessions table
 	// keeps it (HoldSessions); every claim of a harness is of one project.
 	holds map[Hold]claim.Token
-	// closed is each tree whose work hold a close wrote (closeHold, which the hold's stop the test
-	// posts writes first: holdStop, directHoldStop), and opened each tree whose work hold an
-	// opening ended (openHold): its work_holds row is gone. A tree's hold stands from its close
-	// until its opening, so no decision drops the hold stop of a tree the test did not open
-	// (readHoldForStop), and no request of the controller's is refused by the hold of a tree no
-	// close reached (workHoldRefuses).
-	closed map[string]bool
-	opened map[string]bool
-	// holdReads counts the reads of a tree's work hold row the store answered (WorkHoldStands), so
-	// a test sees which decisions read the row (holdReadCount).
-	holdReads int
 }
 
 func newMemStore() *memStore {
@@ -312,8 +311,6 @@ func newMemStore() *memStore {
 		deliveries: map[claim.Token]Delivery{},
 		failures:   map[string]error{},
 		holds:      map[Hold]claim.Token{},
-		closed:     map[string]bool{},
-		opened:     map[string]bool{},
 	}
 }
 
@@ -451,7 +448,29 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 	// The step columns are PutClaimStep's alone, as they are in the store (store's putClaim): a
 	// machine's write carries whatever its in-memory claim last read, and a step recorded since
 	// that read must survive it.
+	proposedRevision := c.WorkRevision
 	held, stored := s.claims[c.Token]
+	if stored {
+		c.CompletedPhase, c.WorkRevision, c.WorkRevisionOp = held.CompletedPhase, held.WorkRevision, held.WorkRevisionOp
+	} else {
+		c.CompletedPhase, c.WorkRevision, c.WorkRevisionOp = PhaseCompletion{}, 0, ""
+	}
+	if len(c.WorkAdvance.IDs) > 0 {
+		next, operation, changed, err := c.WorkAdvance.Apply(c.WorkRevision, c.WorkRevisionOp, proposedRevision)
+		if err != nil {
+			rule := RuleWorkRevision
+			if err == ErrWorkAdvanceTooLarge {
+				rule = RuleBigintFit
+			}
+			return &RowRefusedError{Rule: rule, Err: err}
+		}
+		if changed {
+			c.WorkRevision, c.WorkRevisionOp = next, operation
+			c.CompletedPhase = PhaseCompletion{}
+		}
+	}
+	c.WorkAdvance = WorkAdvance{}
+	c.CompletionWrite = PhaseCompletion{}
 	c.Step = held.Step
 	// So are the four activity columns PutClaimActivity's (reportActivity), with the store's one
 	// exception: a write that moves the generation is a launch, and it clears them, as an insert
@@ -471,46 +490,6 @@ func (s *memStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
 }
 
 func (s *memStore) CheckLaunch(context.Context, Claim) error { return nil }
-
-// WorkHoldStands is the store's read of the tree's work hold row: the hold stands once the test
-// closed the tree (closeHold) and until it opened it (openHold), and a read the test fails
-// (fail("WorkHoldStands")) answers its error. No issue of this store leaves the workflow. Each
-// read answered is counted (holdReadCount).
-func (s *memStore) WorkHoldStands(_ context.Context, tree string, _ HoldWork) (WorkHoldReading, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.failures["WorkHoldStands"]; err != nil {
-		return WorkHoldEnded, err
-	}
-	s.holdReads++
-	if s.closed[tree] && !s.opened[tree] {
-		return WorkHoldStands, nil
-	}
-	return WorkHoldEnded, nil
-}
-
-// closeHold is the work hold's close of tree as the store keeps it: the tree's work_holds row is
-// written.
-func (s *memStore) closeHold(tree string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closed[tree] = true
-}
-
-// holdReadCount is how many reads of a tree's work hold row the store answered.
-func (s *memStore) holdReadCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.holdReads
-}
-
-// openHold is the work hold's opening of tree as the store keeps it: the tree's work_holds row is
-// deleted, under the store's lock so it may run while a machine does.
-func (s *memStore) openHold(tree string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.opened[tree] = true
-}
 
 func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery) error {
 	s.mu.Lock()
@@ -563,6 +542,20 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 		return fmt.Errorf("retire delivery %s on %s: the row holds delivery %s: %w",
 			deliveryID, c.Token, held.ID, ErrOtherDelivery)
 	}
+	storedClaim := s.claims[c.Token]
+	revision := storedClaim.WorkRevision
+	if len(c.WorkAdvance.IDs) > 0 {
+		revision = c.WorkAdvance.Base + WorkRevision(len(c.WorkAdvance.IDs))
+	}
+	if c.CompletionWrite.Revision != 0 &&
+		(c.CompletionWrite.Session == "" || c.CompletionWrite.Session != c.Session ||
+			c.CompletionWrite.Session != storedClaim.Session ||
+			c.CompletionWrite.Revision != storedClaim.WorkRevision || c.CompletionWrite.Revision != revision ||
+			!held.PhaseAssignment || held.PhaseAssignmentRevision != c.CompletionWrite.Revision ||
+			held.Generation != c.CompletionWrite.Generation || held.Phase != c.CompletionWrite.Phase ||
+			held.PlanTask != c.CompletionWrite.PlanTask || held.PhaseAssignmentEntry != c.CompletionWrite.Entry) {
+		c.CompletionWrite = PhaseCompletion{}
+	}
 	s.mu.Unlock()
 	// The store writes the claim and the delete together; a failure injected on either leaves
 	// both unwritten, as one transaction does.
@@ -571,8 +564,39 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if c.CompletionWrite.Revision != 0 {
+		stored := s.claims[c.Token]
+		stored.CompletedPhase = c.CompletionWrite
+		s.claims[c.Token] = stored
+	}
 	delete(s.deliveries, c.Token)
 	s.writes = append(s.writes, "retire "+deliveryID)
+	return nil
+}
+
+// MarkDeliveryRan is the store's fenced mark of a prompt's clean result (Store.MarkDeliveryRan):
+// it sets Ran on the delivery the claim's row holds under deliveryID and writes nothing else,
+// refused ErrNoSuchDelivery where the row holds no delivery and ErrOtherDelivery where it holds one
+// under another id, as the retirement is. A failure injected on the delivery's own write
+// (fail("PutDelivery")) fails it too, as the one table both write.
+func (s *memStore) MarkDeliveryRan(_ context.Context, token claim.Token, deliveryID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, method := range []string{"MarkDeliveryRan", "PutDelivery"} {
+		if err := s.failures[method]; err != nil {
+			return err
+		}
+	}
+	held, ok := s.deliveries[token]
+	switch {
+	case !ok:
+		return fmt.Errorf("mark delivery %s ran on %s: %w", deliveryID, token, ErrNoSuchDelivery)
+	case held.ID != deliveryID:
+		return fmt.Errorf("mark delivery %s ran on %s: the row holds delivery %s: %w", deliveryID, token, held.ID, ErrOtherDelivery)
+	}
+	held.Ran = true
+	s.deliveries[token] = held
+	s.writes = append(s.writes, "ran "+deliveryID)
 	return nil
 }
 
@@ -660,7 +684,7 @@ func (s *memStore) fail(method string, err error) {
 	s.failures[method] = err
 }
 
-// load is the claim as Claims would read it back after a restart: the row and its delivery.
+// load is the claim as a daemon start would read it back after a restart: the row and its delivery.
 func (s *memStore) load(token claim.Token) Claim {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -697,11 +721,11 @@ func (s *memStore) delivery(token claim.Token) (Delivery, bool) {
 	return d, ok
 }
 
-// deliveryLog is every write and retirement of a pending delivery, in order, as "put <id>" and
-// "retire <id>". A case reads it to see how a delivery ended: the real store releases what a
-// delivery holds of a person's decisions in the delete alone (its releaseKeptDecisions), so a
-// row overwritten in place by the next delivery leaves those rows held by an id that is gone,
-// and a write under an id after its retirement is that fault.
+// deliveryLog is every write, mark and retirement of a pending delivery, in order, as "put <id>",
+// "ran <id>" and "retire <id>". A case reads it to see how a delivery ended: the real store
+// releases what a delivery holds of a person's decisions in the delete alone (its
+// releaseKeptDecisions), so a row overwritten in place by the next delivery leaves those rows held
+// by an id that is gone, and a write under an id after its retirement is that fault.
 func (s *memStore) deliveryLog() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

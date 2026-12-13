@@ -33,6 +33,26 @@ func parseNoticeSummary(summary string) (record.NoticeKind, string, bool) {
 
 const noticeSummarySeparator = " on "
 
+// noticeOrigin is the origin every controller notice the outbox publishes carries (markedNotice).
+const noticeOrigin = "daemon"
+
+// markedNotice is a controller notice as the outbox publishes it:
+// the notice, with `"origin": "daemon"`, its class (record.NoticeClass), and `key`, the outbox key
+// it was published under (record.OutboxKey), at the payload's top level. The class is `wake` or
+// `escalation`. Alerts go to the alert route, never the controller; without a topic, they are
+// logged as undelivered (controllerNotice). The delivery is a hint and no proof: the
+// controller's plugin reads the notice under `key` back from the daemon with its controller grant
+// and shows the notice the daemon answers, never the hint's own body, so a session that copies
+// this shape delivers nothing. The mark is added at the publish, so a row an earlier release
+// queued is marked too and the stored row's shape does not move.
+// packages/contracts/fixtures/daemon-notice holds the published texts, which pi-envoy's tests read.
+type markedNotice struct {
+	record.Notice
+	Origin string             `json:"origin"`
+	Class  record.NoticeClass `json:"class"`
+	Key    string             `json:"key"`
+}
+
 // errNoticeWaits is a notice held for its architect: the architect holds no role while its claim
 // can hold it again, or an earlier notice held for the same architect has not gone yet, and a later
 // one must not overtake it. The row is tried again on the outbox's backoff, logged once, or,
@@ -110,45 +130,60 @@ type noticeRoute struct {
 	issues  map[string]record.Issue
 }
 
-// treeSnapshot is one read of a notice's tree: its route, the fence, the tree's unfinished notices
-// written before the row, oldest first, and whether the tree holds its work (holdsWork: the
-// deployment's hold is `work` and the tree's standing design gate stands closed on the record,
-// workflow.GateHoldsWork, the rule the workflow's wakes of a released owner read too).
-// holdsWork is read only under `work` and where the delivery asks it (asksTheGate), and is false
-// where it is not read. The owner walk, the fence, the linger check and the work hold's
-// wait of a notice of the owner's acceptance all see this one state, so a reparent or a move of
-// the issue committing meanwhile cannot show them half of itself.
+// treeSnapshot is one read of a notice's tree: its route, and the fence, the tree's unfinished
+// notices written before the row, oldest first. The owner walk, the fence, and the linger check
+// all see this one state, so a reparent committing meanwhile cannot show them half of itself.
 type treeSnapshot struct {
 	noticeRoute
-	earlier   []record.OutboxRow
-	holdsWork bool
+	earlier []record.OutboxRow
+	// phaseRead is a close-wait notice's issue as this read found it, and when; nil for a notice
+	// of every other kind (closeWaitHolds).
+	phaseRead *closeWaitRead
 }
 
-// heldForTheOwner is whether the work hold holds notice, of issue: the tree holds its work, and the
-// notice tells issue's architect that issue waits in its own acceptance
-// (workflow.TellsOwnersAcceptance, the owner-step of that acceptance among them). No architect is
-// told to start its own acceptance, the owner's place, while the hold stands: the notice waits,
-// and every later notice of the architect passes it (earlierNoticeFor).
-func (tree treeSnapshot) heldForTheOwner(issue record.Issue, notice record.Notice) bool {
-	return tree.holdsWork && workflow.TellsOwnersAcceptance(issue, notice)
+// closeWaitHolds is whether a notice of kind is still true of issue (holds), and whether the
+// delivery judges a notice of kind on its issue at all (judged, readNoticeTree); where a judged
+// notice does not hold, the delivery finishes the row with nothing published (deliverNotice). Only
+// the two close-wait notices are judged, each queued on the issue it is about to tell the owning
+// architect of a wait in that issue's close (workflow's close_wait.go). close-wait-standing, which
+// the workflow queues from tellEachStanding, tells what the issue still waits for in verifying, so
+// it holds only while the issue is in verifying. close-wait-no-result tells that checks of the
+// issue have no result, which holds while the issue is in the workflow (record.InWorkflow), an
+// open next change included: the workflow queues it in verifying (closeNoResultAtRead,
+// tellAtOnce) and, where no role runs the checks after the merge, on an open next change too
+// (tellAtOnce, through judgeOpenChange). The delivery cannot tell those forms apart: not by the
+// project's production check setting, since a check opened under a role keeps that role after the
+// setting goes off, and not by record.OnNextChange, which stays true after a person closes the
+// issue during a next change (workflow's endTaskWithLeave writes phase done and keeps the change).
+// So that kind is judged by record.InWorkflow alone, and its verifying form is still published on
+// an open next change. close-waits is not judged: its set-back form is queued on the issue of the
+// architect whose done was set back (workflow's architectsDoneSetBack), so its row's issue says
+// nothing of whether it still holds. For a notice that is not judged, holds is false and nothing
+// reads it.
+func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged bool) {
+	switch kind {
+	case record.CloseWaitStandingNotice:
+		return issue.Phase == phase.Verifying, true
+	case record.CloseWaitNoResultNotice:
+		return record.InWorkflow(issue), true
+	}
+	return false, false
 }
 
-// asksTheGate is whether the delivery of notice, of issue, reads holdsWork: the composition of a
-// catch-up reads it, and leaves out the clause that asks for the architect's own acceptance while
-// the gate holds work (notice.CatchUp, workflow.TreeCatchUp), and heldForTheOwner reads it of issue
-// and of the issue of each earlier row (earlierNoticeFor), and is false of an issue that does not
-// stand in accepting (workflow.TellsOwnersAcceptance). So the tree's gate needs no read where the
-// notice is no catch-up and neither issue nor any earlier row's issue stands in accepting.
-func (tree treeSnapshot) asksTheGate(issue record.Issue, notice record.Notice) bool {
-	if notice.CatchUp != nil || issue.Phase == phase.Accepting {
-		return true
-	}
-	for _, earlier := range tree.earlier {
-		if tree.issues[earlier.Issue].Phase == phase.Accepting {
-			return true
-		}
-	}
-	return false
+// closeWaitRead is a close-wait notice's issue as the delivery's read of its tree found it
+// (readNoticeTree): whether the notice holds of it (closeWaitHolds), its phase, its lifecycle
+// status in the daemon's record, and the moment of that read by the runner's clock. The delivery
+// drops the notice where it does not hold (deliverNotice), and the line that ends the row names
+// its phase, its status and that moment (fields).
+type closeWaitRead struct {
+	holds  bool
+	phase  phase.Phase
+	status string
+	at     time.Time
+}
+
+func (c closeWaitRead) fields() []any {
+	return []any{"phase", c.phase, "status", c.status, "phase_read_at", c.at}
 }
 
 // recomposedCatchUp is what the delivery's own read states of a catch-up in place of what the row
@@ -166,23 +201,21 @@ type recomposedCatchUp struct {
 
 // readNoticeTree reads row's tree in one repeatable-read transaction: whether the row's publish is
 // still owed (stillOwed: the row is still in the outbox under its lease, and a changes request is
-// still the person's word), row's issue and the tree's route (readNoticeRoute), the fence, and,
-// under `work` and where the delivery reads it (asksTheGate), the tree's standing design gate, the
-// live gate every fence of the hold reads (treeGate), read here in the same snapshot as the issue
-// whose phase the hold's wait reads. A row deleted under its lease is errNoticeRowGone, a changes
-// request the person's approval followed is changesSuperseded, and a notice it cannot route is
-// errNoticeUnroutable.
+// still the person's word), row's issue and the tree's route (readNoticeRoute), then the fence. A
+// row deleted under its lease is errNoticeRowGone, a changes request the person's approval
+// followed is changesSuperseded, and a notice it cannot route is errNoticeUnroutable.
+// For a close-wait notice (closeWaitHolds) it keeps whether the notice holds of row's issue as
+// this read holds it, with that issue's phase and status and the runner's clock just after that
+// read (treeSnapshot.phaseRead), which the delivery judges the notice on.
 // For a catch-up (payload.CatchUp) the same transaction composes again what the architect of
 // row's issue owns (workflow.TreeCatchUp, a pure read, for the issue the row is queued on, as
 // workflow.QueueCatchUp composed it: a root's whole tree, a child's own issue and every issue
 // under it, so a child's architect is never told the whole tree), and what the architect is told
 // is the record at this read, the one the owner walk and the fence see, rather than at the moment
 // the row was queued: a gate registered between the two reached the architect at its old version
-// (dispatch://INFRA-2819). The composition is told the gate this read holds (holdsWork), so the
-// reason names no issue waiting for the architect's own acceptance while the tree holds its work,
-// whether or not the record's hold stands yet. A child's catch-up claims no kept decision, so it
-// carries no Kept and Decided stays empty. The reason it composes keeps the sentence of what the
-// architect's last process ended that the row was queued with (record.CatchUp.Relaunch,
+// (dispatch://INFRA-2819). A child's catch-up claims no kept decision, so it carries no Kept and
+// Decided stays empty. The reason it composes keeps the sentence of what the architect's last
+// process ended that the row was queued with (record.CatchUp.Relaunch,
 // workflow.CatchUpReason): that sentence is of what ended before the launch, which this read does
 // not restate. It writes Decided again from the decisions the row claimed (Kept), each asked of the
 // gates this read holds (workflow.ReadKeptGates, workflow.KeptDecisionsTask), so a kept decision
@@ -208,20 +241,18 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
 			return err
 		}
+		// The snapshot was taken at the transaction's first statement (stillOwed's), so every write
+		// it holds committed before this moment of the runner's clock.
+		if holds, judged := closeWaitHolds(payload.Kind, issue); judged {
+			tree.phaseRead = &closeWaitRead{holds: holds, phase: issue.Phase, status: issue.Status, at: r.now().UTC()}
+		}
 		if tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
 			return err
-		}
-		if r.holdIsWork() && tree.asksTheGate(issue, payload) {
-			gate, err := r.treeGateTx(ctx, tx, tree.root.Key)
-			if err != nil {
-				return err
-			}
-			_, tree.holdsWork = workflow.GateHoldsWork(r.gateHold, gate)
 		}
 		if payload.CatchUp == nil {
 			return nil
 		}
-		state, reason, err := workflow.TreeCatchUp(ctx, tx, r.records, r.gatedSteps, issue, tree.holdsWork)
+		state, reason, err := workflow.TreeCatchUp(ctx, tx, r.records, r.gatedSteps, issue)
 		if err != nil {
 			return err
 		}
@@ -287,9 +318,7 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 // architect is resolved again rather than recorded when it was held, since a sub-architect can
 // start or end while it waits, and by the rule its own publish follows (noticeArchitect). An
 // earlier row whose architect cannot be resolved is no architect's, so it holds back no later
-// notice; it finishes on its own attempt (notice). Nor does an earlier row the work hold holds
-// (heldForTheOwner): it waits for the gate's opening, which can be days, and every other notice
-// of its architect goes meanwhile.
+// notice; it finishes on its own attempt (notice).
 //
 // The moment is what the row behind it waits for: an earlier row the wake pacing holds is due
 // minutes out — at the moment the pacing reserved for a catch-up (record.Notice.PacedAt), or, for
@@ -311,7 +340,7 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 			continue
 		}
 		issue, ok := tree.issues[other.Issue]
-		if !ok || tree.heldForTheOwner(issue, notice) {
+		if !ok {
 			continue
 		}
 		if owner, err := noticeArchitect(tree.project, tree.issues, issue, notice, runs); err == nil && owner == architect {
@@ -350,13 +379,12 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 
 // holdsRole is whether held's claim keeps its role through the decision in flight: the record's
 // rule holds (supervise.HoldsRole: it has not ended, and it is not suspended unless the idle
-// release or the work hold suspended it), and that decision is not stopping its process for good
+// release suspended it), and that decision is not stopping its process for good
 // (supervise.ClaimView's Stopping) — a suspension, a failure, a release. The owner walk reads it,
 // so no notice but a catch-up is routed to a sub-architect whose session is being stopped: such a
 // notice goes on up the tree while the stop runs. It goes on up after the stop too, unless the
-// stop is the idle release's, whose released claim holds its role again (supervise.HoldsRole); the
-// work hold stops no architect. A catch-up waits for the architect of its own issue
-// (noticeArchitect).
+// stop is the idle release's, whose released claim holds its role again (supervise.HoldsRole). A
+// catch-up waits for the architect of its own issue (noticeArchitect).
 func holdsRole(held supervise.ClaimView) bool {
 	return supervise.HoldsRole(held.State, held.SuspendedBy) && !held.Stopping
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -47,10 +48,10 @@ type OwedResponse struct {
 // the issue's phase: a process restarted or replaced asks again and reads the same answer, which
 // a reminder state held in the process cannot give (dispatch://INFRA-2746).
 //
-// It authenticates as claims/activity does — a blank field by its name with 400, a claim this
-// daemon does not hold or a wrong secret with claim.InvalidSecret, a stale plugin with the
-// stale-contract 409 — and holds the session to the one the claim records as well, which activity
-// reads no further than its field. A session the claim does not record gets claim.InvalidSecret
+// It refuses a blank field by its name with 400, an unknown claim or a wrong secret with
+// claim.InvalidSecret, and a stale plugin with the stale-contract 409. Unlike activity, it does
+// not name a retired claim. It holds the session to the one the claim records; activity reads the
+// session no further than its field. A session the claim does not record gets claim.InvalidSecret
 // too: the answer names the claim's work, and the route tells it to no process but the one whose
 // turn it is for, nor to a caller that cannot prove it holds the claim.
 //
@@ -107,7 +108,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	}
 	// The architect and the controller work no phase of their own, so they owe no phase's work
 	// and no look of a check, and no architect above them is named: nothing is read for them.
-	if !claim.IsPhaseWorker(c.Role) {
+	if !isPhaseWorker(c.Role) {
 		s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
 		return
 	}
@@ -115,7 +116,11 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no issue record, so it cannot say what this claim owes")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), c.Issue, c.Token)
+	var openedAt *time.Time
+	if look := c.ServingCheck(); look.Look > 0 {
+		openedAt = &look.OpenedAt
+	}
+	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, nil)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
@@ -167,6 +172,15 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // records a completion that arrives after the daemon moved the issue out of the role's phase
 // (workflow's leftItsPhase), and a phase the daemon ended is not reminded (R8).
 //
+// Where the role's row runs a step of the plan, the role's phase is owed only by the claim that
+// works the step (completionPosition's stepClaim, record.WorkerClaim read in the transaction that
+// reads the row), the one rule the completion route refuses a report by (workflow's
+// HANDOFF_NOT_THE_STEPS_WORKER). Two claims of one issue can hold one role (record.WorkerClaim),
+// and the row's entry and completion are the step worker's: the other
+// claim of the role owes nothing of the phase, since the completion route refuses its report of
+// the step and the daemon sends it none of the step's work. A row that runs no step names no
+// worker, and a claim of the role is judged by its role, as the completion route judges it.
+//
 // The record decides, and not what the claim was handed or remembers. The pending delivery is a
 // copy of the workflow's decision taken when the task was queued, and the process's memory of its
 // turn is a copy taken later still; the record is what the workflow writes in the very transaction
@@ -188,32 +202,20 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // look's id, which only that look's task gives, whatever the claim serves (the completion route's
 // checkReport).
 //
-// A claim the work hold holds (supervise.Claim.WorkHeld) owes no phase until the hold's opening
-// starts it again, since its close message told it to end its turn and no phase of its tree but
-// the merge runs while the standing design gate is closed. It owes no retro of no phase either,
-// whatever it serves, while the hold holds it: a start of that retro ends the hold of a claim the
-// hold stopped, with the retro's task (the outbox's startOfAHeldClaim), and the claim owes the
-// retro, as below, from that start on. While the gate holds work, that start passes the hold's
-// fence only once the issue is out of the workflow. See workflow's workHoldStopAfterLeave for
-// the recovery rule. A claim whose stop is only held over the retro's turn that ran at the
-// close gets no such start: it owes the retro once its next decision drops that stop (supervise's
-// readHoldForStop), and nothing before.
-//
 // The retro Legion runs as a task of no phase, after the issue's close or beside its merge, is read
-// the same way, after the look and the work hold: a claim serving that retro (servedRetroRun, the
-// rule the completion route takes the retro's report on: the retro's task the worker took, or the
-// retro's own turn that was running at the close) owes it while the record holds it open, of the
-// run the claim serves, and the claim is its agent (record.RunRetro.Agent). Its work is named by
-// where the issue stands (record.RetroName). A done issue runs no phase, so that retro is the
-// whole of what its agent can owe there, beside a look; a retro the record has ended, by its
-// report, its bound or a todo, is owed by nobody, whatever the claim still serves.
+// the same way, after the look: a claim serving that retro (servedRetroRun, the rule the completion
+// route takes the retro's report on: the retro's task the worker took, or the retro's own turn that
+// was running at the close) owes it while the record holds it open, of the run the claim serves,
+// and the claim is its agent (record.RunRetro.Agent). Its work is named by where the issue stands
+// (record.RetroName). A done issue runs no phase, so that retro is the whole of what its agent can
+// owe there, beside a look; a retro the record has ended, by its report, its bound or a todo, is
+// owed by nobody, whatever the claim still serves.
 //
-// A claim that owes neither a look nor that retro, and that the work hold does not hold, owes its
-// phase while the five terms of R1 all hold, and nothing otherwise. The second term is this
-// function's own but for its last clause; that clause and the other four are record.PhaseOwed,
-// the one rule the idle release's reminder hold and the idle backstop read too (workflow's
-// IdleRelease, internal/daemon's getsBackstop), so a pod is held for a reminder only of a claim
-// this route tells it owes its phase:
+// A claim that owes neither a look nor that retro owes its phase while the five terms of R1 all
+// hold, and nothing otherwise. The second term is this function's own but for its last clause;
+// that clause and the other four are record.PhaseOwed, the one rule the idle release's reminder
+// hold and the idle backstop read too (workflow's IdleRelease, internal/daemon's getsBackstop), so
+// a pod is held for a reminder only of a claim this route tells it owes its phase:
 //
 //   - The claim serves a run, and that run is the issue's current generation. The run and the
 //     entry are claimServes's, the one function the completion route (answerCompletion) reads for
@@ -224,15 +226,15 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     left serving no run serves none, confirmed or not; and a wake's task names no phase, so a
 //     claim that holds one unconfirmed and has served no run serves none either.
 //   - The claim's role works the phase the issue stands on (a running step of the role there,
-//     record.Issue.RunningAt), the tree does not linger,
-//     where a completion moves nothing, and the phase is not merging with its pull request
-//     merged (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished)
-//     until the merge moves the issue on to verifying (closeMerged), or for good where the merge
-//     went into another issue's branch, which moves nothing (record.PullRequest.MergedIntoIssueBase). So a role whose
-//     phase has ended owes nothing, whatever it was handed: the issue moved to another role's
-//     phase, to one no role works (awaiting_person, awaiting_children, done, held), or its tree
-//     closed. A merger in merging whose pull request is not merged owes the merge, since the
-//     merger merges.
+//     record.Issue.RunningAt, which at step is the role the plan names), the tree does not linger,
+//     where a completion moves nothing, and the phase is not merging with its pull request merged
+//     (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished) until the
+//     merge moves the issue on to verifying (closeMerged), or for good where the merge went into
+//     another issue's branch, which moves nothing (record.PullRequest.MergedIntoIssueBase). So a
+//     role whose phase has ended owes nothing, whatever it was handed: the issue moved to another
+//     role's phase or another step's role, to one no role works (awaiting_person,
+//     awaiting_children, done, held), or its tree closed. A merger in merging whose pull request is
+//     not merged owes the merge, since the merger merges.
 //   - The claim is neither behind nor above the entry its role's phases row stands on
 //     (record.PhaseRow.Entry), where both are set; where either is 0 nothing is compared. The
 //     route's entry fence (intake.EntryFence) compares them the same way (record.EntriesDiffer).
@@ -263,8 +265,10 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // A prompt of the task Oh My Pi acknowledged and has not answered (supervise's
 // Machine.outstanding) makes a late turn the task's, so the confirmation it gives is what
 // ServingCheck, ServingRetro and claimServes read here. The completion route reads a phase
-// completion's run and entry through claimServes too, and the retro's run through ServingRetro
-// (servedRetroRun), and reads no ServingCheck.
+// completion's run and entry through claimServes too, the retro's run through ServingRetro
+// (servedRetroRun), and ServingCheck only to refuse, in verifying, a served look's completion that
+// names no check (CHECK_LOOK_NOT_SERVED): a check report itself is held to its look id, never to
+// what the claim serves (checkReport).
 func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) OwedResponse {
 	issue := position.issue
 	if issue == nil {
@@ -277,20 +281,18 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 			return OwedResponse{Owes: true, Work: "the production check of " + issue.Key, Architect: owner}
 		}
 	}
-	if c.WorkHeld() {
-		return nothing
-	}
 	if run := servedRetroRun(c, c.Token, position.retro); run > 0 {
 		if retro := position.retro; retro != nil && retro.Open() && retro.Generation == run && retro.Agent == c.Token {
 			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, run) + " of " + issue.Key, Architect: owner}
 		}
 	}
 	works := issue.RunsAt(issue.Phase, c.Role)
-	if position.lingers || !works {
+	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
+	if position.lingers || !works || notTheStepsWorker {
 		return nothing
 	}
-	serving, entry, _ := claimServes(c, *issue)
 	row := position.roleRow(c.Role)
+	serving, entry, _ := claimServes(c, *issue, row.Entry)
 	if !record.PhaseOwed(serving, issue.Generation, entry, row.Entry, row.Completed(),
 		record.MergeForwardHolds(position.pullRequest, *issue, issue.Phase, c.Role),
 		record.MergedInMerging(position.pullRequest, issue.Phase)) {

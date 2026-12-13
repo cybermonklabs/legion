@@ -23,10 +23,11 @@
 # of the job that calls the workflow, the merge job's `${{ inputs.job }}`:
 #   .github/scripts/dispatch-browser-latest-blobs.sh <download-dir> <out-dir> <job>
 # Every artifact name starts with that id, and the download step's pattern is `<job>-blob-*`, so
-# callers that share a run, such as dispatch-references beside dispatch-browser-pr on a pull
-# request that changes the reference rows' inputs, read only their own blobs. The `-blob-` is what
-# keeps apart two callers whose ids share a prefix: dispatch-browser's pattern,
-# `dispatch-browser-blob-*`, does not match `dispatch-browser-pr-blob-shard-1-1`.
+# a caller's merge job reads only its own blobs. The `-blob-` is what keeps apart two ids that
+# share a prefix: dispatch-browser's pattern, `dispatch-browser-blob-*`, does not match
+# `dispatch-browser-pr-blob-shard-1-1`, and dispatch-browser-pr's own pattern matches none of its
+# reference rows' `dispatch-browser-pr-references-blob-shard-1-1`, whose merge job passes
+# `dispatch-browser-pr-references` as <job> and so downloads and selects those alone.
 #
 # That directory comes in one of two layouts, and which one is the run's, not this job's: it is
 # how many artifacts the download's pattern matches that decides it, and a run's artifact list

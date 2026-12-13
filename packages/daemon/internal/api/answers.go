@@ -324,17 +324,14 @@ type EnumeratedValue struct {
 // `waitingLine.kind`, which gained `waiting_on_issue` at 132, `capabilities.*.source`, which
 // gained `caches` at dispatch://INFRA-4036's contract (cachesSourceContract), `holdReason`, which
 // gained `task-stopped` and `children` at OwnerPlanContract, and `admission.held.*.reason`, which
-// gained `children_before_retro` and `task_stopped` there. An entry writes each value it adds to
-// an older field in its own file (contracts.go's enumeratedValues): the gate-basis entry adds
-// `awaiting_children` to a held row's `reason` and to an issue's `phase`, `heldFrom` and
-// `pendingTask.phase`, and `open_on_basis` and `pending_on_basis` to `gatedSteps[].status`, the
-// approval route's entry adds `held` to an issue's `why.state`, and deploymentRolesContract's
+// gained `children_before_retro` and `task_stopped` there, so every other list is recorded whole
+// at its own field's arrival. An entry writes each value it adds to an older field in its own
+// file (contracts.go's enumeratedValues): the gate-basis entry adds `awaiting_children` to a held
+// row's `reason` and to an issue's `phase`, `heldFrom` and `pendingTask.phase`, and
+// `open_on_basis` and `pending_on_basis` to `gatedSteps[].status`, and deploymentRolesContract's
 // entry adds `step` to an issue's `phase`, `heldFrom` and a held task's `phase`. (`suspendedBy`
-// gained `released` at 48, and `hold` in the approval route's entry; the operator claim answers
-// carry both, and no plugin parses them. That entry also adds `hold` to two rows of the agent
-// actions' answer (AnswerAgentAction), `suspendedBy` and `suspensionHeldBy`, which pi-legion's
-// `tools.ts` parses (`LegionAgentActionResponse`), and shapeAnswer serves a caller below the entry
-// that answer without the source that names `hold`.)
+// gained `released` at 48 and is no row here: the operator claim answers carry it and no plugin
+// parses them.)
 func EnumeratedFields() []EnumeratedField { return registry().enumeratedFields }
 
 // enumeratedFields is every row the numbered entries wrote: the state's own, the record's taken
@@ -501,8 +498,8 @@ var stateEnumeratedFields = []EnumeratedField{
 	{Answer: AnswerState, KeyPath: "issues.*.waitingLine.part", Values: lineParts},
 	{Answer: AnswerState, KeyPath: "issues.*.waitingLine.kind", Values: lineKinds},
 	// `state` of the one rendered answer an issue that is not working now carries, which of the
-	// four facts originally held it (api.WhyView.State). It arrived beside the line's own fields
-	// and is served down with them.
+	// four facts holds it (api.WhyView.State). It arrived beside the line's own fields and is
+	// served down with them.
 	{Answer: AnswerState, KeyPath: "issues.*.why.state", Values: whyStates},
 	// All three words of `architectStalls` arrived with the key at 146, riding its band: no strip.
 	{Answer: AnswerState, KeyPath: "issues.*.architectStalls.*", Values: valuesFrom(entryTimesContract, record.ArchitectTookNothing, record.ArchitectClaimUnreachable, record.ArchitectSlowBeforeGate)},
@@ -646,9 +643,10 @@ var failureCauses = valuesFrom(recordFieldsContract,
 	supervise.CauseUnrecorded)
 
 // lineParts is every part of the admission's waiting line a member can stand in, and whyStates
-// holds the four words that arrived with why.state. Both lists arrived at whyAndLineFieldsContract.
-// lineParts stays literal: record.LinePart is a numbered constant (`int`) whose words come from
-// its String method, so no string constant of the tree spells them.
+// every fact that holds an issue that is not working now. Both arrived at
+// whyAndLineFieldsContract, so each list is recorded there. lineParts stays literal:
+// record.LinePart is a numbered constant (`int`) whose words come from its String method, so no
+// string constant of the tree spells them.
 var lineParts = valuesFrom(whyAndLineFieldsContract, "returned", "starting")
 var whyStates = valuesFrom(whyAndLineFieldsContract, WhyClaimStopped, WhyWaiting, WhyBlocked, WhyUnlisted)
 
@@ -693,9 +691,9 @@ var heldReasons = []EnumeratedValue{
 }
 
 // holdReasons is every reason an issue's hold can carry (record.HoldReason). `escalated` is older
-// than the floor; `children`, a parent whose last step is not the owner's acceptance, waiting before its retro
-// for the issues beneath it, and `task-stopped`, a task its owner stopped, arrived at
-// OwnerPlanContract. Written out value by value, sorted by value, as waitAnswers is.
+// than the floor; `children`, a parent whose last step is not the owner's acceptance, waiting
+// before its retro for the issues beneath it, and `task-stopped`, a task its owner stopped,
+// arrived at OwnerPlanContract. Written out value by value, sorted by value, as waitAnswers is.
 var holdReasons = []EnumeratedValue{
 	{Value: string(record.HoldForChildren), Since: OwnerPlanContract},
 	{Value: string(record.HoldEscalated), Since: ServingFloor},
@@ -748,28 +746,34 @@ var pauseStopRoles = valuesFrom(pauseContract, floorRoles...)
 var updateStates = valuesFrom(shapedAnswersContract,
 	UpdateStateNone, UpdateStateOpen, UpdateStateAsked, UpdateStateAnswered)
 
+// pullRequestStateWords is every state a recorded pull request is in, and mergeStateWords every
+// value of a pull request's `mergeState`, GitHub's own merge state for the head in GitHub's own
+// lowercase spelling, each named constant by constant, as floorRoles is: the lists below record the
+// contract each field that carries them arrived at. record.MergeStateUnread is no value of
+// `mergeState`: it is the empty state the view leaves off.
+var (
+	pullRequestStateWords = []record.PullRequestState{record.PullRequestOpen, record.PullRequestMerged, record.PullRequestClosed}
+	mergeStateWords       = []record.MergeState{
+		record.MergeStateClean, record.MergeStateUnstable, record.MergeStateHasHooks,
+		record.MergeStateBlocked, record.MergeStateDirty, record.MergeStateBehind, record.MergeStateDraft,
+		record.MergeStateUnknown,
+	}
+)
+
 // pullRequestStates is every state a recorded pull request is in. The field is older than the
 // floor (version.go's 36) and the list has not moved since.
-var pullRequestStates = valuesFrom(ServingFloor,
-	record.PullRequestOpen, record.PullRequestMerged, record.PullRequestClosed)
+var pullRequestStates = valuesFrom(ServingFloor, pullRequestStateWords...)
 
-// mergeStates is every value of a pull request's `mergeState`, GitHub's own merge state for the
-// head in GitHub's own lowercase spelling. The field arrived at stateMachineContract and the
-// list is recorded there, so no caller below 86 is served a value of it: that caller is served
-// the pull request without the key at all (shaping.go's withoutStateMachineFields).
-// record.MergeStateUnread is no value of the field: it is the empty state the view leaves off.
-var mergeStates = valuesFrom(stateMachineContract,
-	record.MergeStateClean, record.MergeStateUnstable, record.MergeStateHasHooks,
-	record.MergeStateBlocked, record.MergeStateDirty, record.MergeStateBehind, record.MergeStateDraft,
-	record.MergeStateUnknown)
+// mergeStates is every value of a pull request's `mergeState`. The field arrived at
+// stateMachineContract and the list is recorded there, so no caller below 86 is served a value of
+// it: that caller is served the pull request without the key at all (shaping.go's
+// withoutStateMachineFields).
+var mergeStates = valuesFrom(stateMachineContract, mergeStateWords...)
 
 // mergeWaitStates is the same eight words at the contract `mergeWait` arrived at, which the
 // object's `mergeState` and `toldState` share: no `mergeWait` is served below that contract at
 // all (shaping.go's withoutMergeWait).
-var mergeWaitStates = valuesFrom(mergeWaitContract,
-	record.MergeStateClean, record.MergeStateUnstable, record.MergeStateHasHooks,
-	record.MergeStateBlocked, record.MergeStateDirty, record.MergeStateBehind, record.MergeStateDraft,
-	record.MergeStateUnknown)
+var mergeWaitStates = valuesFrom(mergeWaitContract, mergeStateWords...)
 
 // designSteps is every step of a deployment's design gate, recorded at gatedStepsContract, the
 // contract `gatedSteps` arrived at, and gatedStepStatuses every place an issue can stand in one.

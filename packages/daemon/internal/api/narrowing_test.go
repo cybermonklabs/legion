@@ -94,8 +94,8 @@ func contractServed(t *testing.T, body []byte) (mark map[string]any, carried boo
 // `paused` as the same record serves it ten seconds into a pause (pausedState). The golden itself
 // stands none of these values, so without them the strips of the waiting line's `kind`, of
 // `holdReason`, of the held words and of the pause would find nothing to take and write no line,
-// and the rows below could not say that every strip writes its own. Each entry supplies its own
-// keys or values through entryTestRows.carry.
+// and the rows below could not say that every strip writes its own. Each entry's band finds its
+// keys there too, written by the entry's own test rows (entryTestRows.carry).
 func narrowingState(t *testing.T) State {
 	t.Helper()
 	state := carriedState(t)
@@ -141,26 +141,26 @@ func droppedAt(t *testing.T, contract int) string {
 // caller's strip stands below, and then the `dropped` of every row of valueStrips that took a
 // value off state, which follow its restore. The bands are read from the table rather than
 // written out here, so a narrowing added above the contract a row below reads is counted by that
-// row rather than failing it. One band writes no line where its contract alone says it should:
-// below assignmentsContract, assignmentPlanContract's band finds no assignment left to take
-// `plan` from, because the earlier band already took `assignments` whole, and so drops nothing.
+// row rather than failing it. Two bands write no line where their contract alone says they
+// should: below assignmentsContract, assignmentPlanContract's band finds no assignment left to
+// take `plan` from, because the earlier band already took `assignments` whole, and so drops
+// nothing; and below slotsReadingContract, workingHolderTimesContract's band finds no reading left
+// to take `working.oldest` from, because the earlier band already took `admission.slots` whole.
 //
 // Whether a value strip takes something turns on the values state carries as well as on
 // restore, so the strips are read from what the shaping itself reports it took off state
 // (tookOff), the one place their conditions are written, in the order of their table. The
 // fixture carries a retired stranded entry, no wait answered by a value younger than the floor,
 // and the repository-cache-room row of the source `caches`, and narrowingState adds a member of
-// the kind `waiting_on_issue`, an issue whose `why` is `held` and an issue held for
-// `task-stopped` with its held row under `task_stopped`. So a caller below 56 is expected the
-// stranded entries' line, a caller from whyAndLineFieldsContract up to below
-// waitingOnIssueContract the line of the waiting line's `kind`, a caller from
-// whyAndLineFieldsContract up to below workHoldContract the line of the held issue's `why`, and no
-// caller below whyAndLineFieldsContract either of those two: the band of that contract takes
-// `kind` and `why` first, and the strips find nothing left to take. Every caller a pod places is
-// below cachesSourceContract, so each is expected the caches source's line as well. Every caller
-// below OwnerPlanContract is expected the line of `holdReason`, and one from heldContract up the
-// line of the held words: below heldContract the band of that contract takes `admission.held`
-// whole first.
+// the kind `waiting_on_issue` and an issue held for `task-stopped` with its held row under
+// `task_stopped`. So a caller below 56 is expected the stranded entries' line, a caller from
+// whyAndLineFieldsContract up to below waitingOnIssueContract the line of the waiting line's
+// `kind`, and no caller both: below whyAndLineFieldsContract the band of that contract takes
+// `kind` first, and the strip finds nothing left to take. Every caller a pod places is below
+// cachesSourceContract, so each is expected the caches source's line as well. Every caller below
+// OwnerPlanContract is expected the line of `holdReason`, and one from heldContract up the line
+// of the held words: below heldContract the band of that contract takes `admission.held` whole
+// first.
 func narrowingsExpected(state State, contract int) []string {
 	restore, strip := restoreContract(contract), stripContract(contract)
 	var dropped []string
@@ -169,6 +169,9 @@ func narrowingsExpected(state State, contract int) []string {
 			continue
 		}
 		if narrowing.contract == assignmentPlanContract && strip < assignmentsContract {
+			continue
+		}
+		if narrowing.contract == entryNumber(workingHolderTimesContract) && strip < entryNumber(slotsReadingContract) {
 			continue
 		}
 		dropped = append(dropped, narrowing.dropped)
@@ -641,30 +644,33 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// stateNarrowings is served one line per row that finds something of its own, each naming its
 	// own keys, and three more for the value strips that took the retired entries out of its body,
 	// LEGION-230's `holdReason` and the `caches` source off the repository-cache-room row; a caller
-	// at quietTimeContract is served the line of every row above it, the lines of the value strips
-	// that took LEGION-213's `kind`, the `waiting_on_issue`, and LEGION-214's `why`, the `held`,
-	// which the first caller's body no longer carries, since a band below it has taken `kind` and
-	// `why` already, the lines of the strips of `holdReason` and of the held words, the second of
-	// which the first caller's body no longer carries either, since the band of heldContract took
-	// `admission.held` whole, and the `caches` source's line again; and a caller at
-	// assignmentsContract is served the line of assignmentPlanContract's band, which no assignment
-	// is left for below that contract.
+	// at quietTimeContract is served the line of every row above it, the line of the value strip
+	// that took LEGION-213's `kind`, the `waiting_on_issue` the first caller's body no longer
+	// carries, since a band below it has taken `kind` already, the lines of the strips of
+	// `holdReason` and of the held words, the second of which the first caller's body no longer
+	// carries either, since the band of heldContract took `admission.held` whole, and the `caches`
+	// source's line again; a caller at assignmentsContract is served the line of
+	// assignmentPlanContract's band, which no assignment is left for below that contract; and a
+	// caller at slotsReadingContract is served the line of workingHolderTimesContract's band, of the
+	// same kind, which no slots reading is left for below that contract.
 	// One line for all of them, or a line that named the contract and nothing else, would leave a
 	// reader of the log to find out elsewhere what left the body.
 	// Three checks share the work. The table check guards the table: no two rows of
 	// stateNarrowings name the same keys, whichever callers would see them, so a line names one
 	// row. The per-caller check guards what one caller is told: no line twice. The last two loops
-	// guard the sample: between the three callers every row writes its line, and so does every
+	// guard the sample: between the four callers every row writes its line, and so does every
 	// value strip whose value narrowingState carries.
 	//
 	// A value strip's line names the lowest contract the pod records, which is restore for this
 	// caller, where a band's line names the highest; the clause under `follows` is what tells an
 	// operator the two numbers of one request apart.
 	t.Run("each narrowing names its own keys", func(t *testing.T) {
-		// Below assignmentsContract the plan's band finds no assignment left, so it writes none.
-		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-1+3 {
-			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the plan's, the retired entries' own, the hold reason's and the caches source's: %v",
-				len(want), len(stateNarrowings())-1, want)
+		// Below assignmentsContract the plan's band finds no assignment left, and below
+		// slotsReadingContract workingHolderTimesContract's band, of the plan band's kind, finds no
+		// reading left, so neither writes one (narrowingsExpected).
+		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-2+3 {
+			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the plan's and the working holders' oldest's, the retired entries' own, the hold reason's and the caches source's: %v",
+				len(want), len(stateNarrowings())-2, want)
 		}
 		namedBy := map[string]int{}
 		for _, narrowing := range stateNarrowings() {
@@ -701,12 +707,25 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 					contract, value.PluginContract, value.Follows, restore, followsRestore)
 			}
 		}
+		// The three callers above are all below slotsReadingContract, where
+		// workingHolderTimesContract's band finds no reading left, so a caller at
+		// slotsReadingContract, which states it as every plugin from shapedAnswersContract on does,
+		// is the one that band's line reaches. It is held to its lines as the three are, outside
+		// their loop: no value strip stands above that contract, so its last line is a band's and
+		// the loop's check of a value strip's line does not apply to it.
+		readingCaller := entryNumber(slotsReadingContract)
+		readingState := narrowingState(t)
+		_, readingNarrowings := stateNarrowedStating(t, readingState, statePodAddr+":41000", podClaims(0), readingCaller)
+		wantNarrowings(t, readingNarrowings, readingCaller, narrowingsExpected(readingState, readingCaller))
+		for _, line := range readingNarrowings {
+			told[line.Dropped] = true
+		}
 		for _, narrowing := range stateNarrowings() {
 			if !told[narrowing.dropped] {
 				t.Errorf("no caller was told the row of contract %d dropped %q", narrowing.contract, narrowing.dropped)
 			}
 		}
-		for _, value := range []string{droppedStrandedState, droppedLineKind, droppedCapabilitySource, droppedHoldReason, droppedHeldWord, droppedWhy} {
+		for _, value := range []string{droppedStrandedState, droppedLineKind, droppedCapabilitySource, droppedHoldReason, droppedHeldWord} {
 			if !told[value] {
 				t.Errorf("no caller was told the value strip dropped %q", value)
 			}

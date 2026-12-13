@@ -335,17 +335,17 @@ describe("connectNats", () => {
     ).then((outcome) => {
       ended = outcome;
     });
-    await turnsUntil(() => waiting, "the first dial's failure and its wait");
+    await turnsUntil("the first dial's failure and its wait", () => waiting);
     jest.advanceTimersByTime(249);
     await turn();
     expect(dials).toHaveLength(1);
     jest.advanceTimersByTime(1);
-    await turnsUntil(() => dials.length === 2, "the second dial");
+    await turnsUntil("the second dial", () => dials.length === 2);
     jest.advanceTimersByTime(999);
     await turn();
     expect(ended).toBeUndefined();
     jest.advanceTimersByTime(1);
-    await turnsUntil(() => ended !== undefined, "the second dial's end at its bound");
+    await turnsUntil("the second dial's end at its bound", () => ended !== undefined);
     expect(ended?.error?.message).toBe("the NATS dial did not complete within 1000 ms");
   });
 });

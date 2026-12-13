@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "report",
+    srcs = ["report.go"],
+    importpath = "github.com/sjawhar/legion/tools/quality/internal/report",
+    visibility = ["//tools/quality:__subpackages__"],
+    deps = [
+        "//tools/quality/internal/census",
+        "//tools/quality/internal/diag",
+        "//tools/quality/internal/gitx",
+        "//tools/quality/internal/run",
+    ],
+)
+
+go_test(
+    name = "report_test",
+    srcs = ["report_test.go"],
+    embed = [":report"],
+    deps = [
+        "//tools/quality/internal/census",
+        "//tools/quality/internal/diag",
+        "//tools/quality/internal/gitx",
+        "//tools/quality/internal/run",
+    ],
+)

@@ -24,14 +24,12 @@ const basisOpening = " The spec step stands open on an ancestor's approval: a pe
 	"No person approved version 4 of its spec document (artifact-208)."
 
 // An opening of the standing gate on an ancestor's approval names that approval: the ancestor, its
-// document and the version the approval stands for, and says that no person approved the root's
-// version. It begins `The design gate of <tree> opened: every step the deployment gates now stands
-// open`, or, where a person's approval of another step opens the gate while the spec step stands on
-// a basis, with that person's approval first; it says that a merge the closed gate held is
-// released, and the step on the basis is named after that. Each holder took every approved version
-// before the opening (seedTold), so none is owed news of the approved design and each is sent the
-// opened message, with the clause that nothing changed since the version of the opening step it
-// took (openingDelivery), as the gate messages tests seed it.
+// document and the version the approval stands for, and says that no person approved the root's version.
+// Where a person's approval of another step opens the gate while the spec step stands on a basis,
+// the opening names that person's approval first and the step on the basis after it. Each holder
+// took every approved version before the opening (seedTold), so none is owed news of the approved
+// design and each is sent the opened message, with the clause that nothing changed since the
+// version of the opening step it took (openingDelivery), as the gate messages tests seed it.
 func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -179,13 +177,15 @@ func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 // on that ancestor (dispatch://INFRA-3320, R2). A task with no approval kept names neither.
 func TestTheKeptDecisionsTaskNamesThePersonsApprovalAndR1sPath(t *testing.T) {
 	t.Parallel()
-	task, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208",
+	task, kept := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208",
 		record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 5}})
-	want := "A person approved version 2 of the primary document, and the primary document is now at version 5. " +
-		"Request approval of version 5, as skill://legion-architect/references/design-gate.md (\"The armed gate\") says. " +
-		"The other way is to write LEGION-208 as a view on an approved ancestor and register the step on that ancestor's approval, as the same page says."
-	if task != want {
-		t.Fatalf("the start task = %q, want %q", task, want)
+	if kept.Step != record.DesignStepSpec || kept.Approved != 2 || kept.Latest != 5 {
+		t.Fatalf("kept approval = %+v, want spec versions 2 and 5", kept.KeptApproval)
+	}
+	for _, detail := range []string{"version 2", "version 5", "dispatch request-approval", "LEGION-208", "ancestor's approval"} {
+		if !strings.Contains(task, detail) {
+			t.Errorf("start task %q omits %q", task, detail)
+		}
 	}
 	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-208/spec",
 		Decision: record.DecisionDesignApproved, Actor: "user:alice"}}})

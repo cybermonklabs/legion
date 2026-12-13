@@ -1,0 +1,4 @@
+0 -> pipe:[2921584]
+1 -> pipe:[2921585]
+2 -> /work/r/cases/foreign-beside-owned/owned-stderr.log
+3 -> socket:[2921587]

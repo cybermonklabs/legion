@@ -24,11 +24,11 @@ func TestBothReplacementLastWordsRequireTheCurrentPauseDiskProof(t *testing.T) {
 	pause := openLegionPause(t, rig.pool, podUpdateStart)
 	holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart)
 	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(time.Minute))
-	claims, err := rig.sup.Claims(rig.ctx)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	holds, err := rig.s.podPauseHolds(rig.ctx, claims, rig.clock.Now())
+	holds, err := rig.s.podPauseHolds(rig.ctx, claims, rig.clock.Now(), "")
 	if err != nil || len(holds[podUpdateIssue]) != 1 {
 		t.Fatalf("round's pause holds = %+v, %v", holds, err)
 	}
@@ -51,10 +51,10 @@ func TestBothReplacementLastWordsRequireTheCurrentPauseDiskProof(t *testing.T) {
 			read.at = rig.clock.Now()
 			for _, due := range []struct {
 				name  string
-				check func(string, string, string, workspaceRead, []supervise.Claim, bool, *roundEnd) func(context.Context) error
+				check func(string, string, workspaceRead, *roundEnd) func(context.Context) error
 			}{{"through a process", rig.s.replacementDue}, {"by issue", rig.s.issueReplacementDue}} {
 				var ended roundEnd
-				err := due.check(podUpdateIssue, podUpdateRound, "", read, nil, false, &ended)(rig.ctx)
+				err := due.check(podUpdateIssue, podUpdateRound, read, &ended)(rig.ctx)
 				if tc.refuse {
 					if !errors.Is(err, errReplacementNotDue) || !strings.Contains(err.Error(), "needs an all-head clean read") {
 						t.Errorf("%s last word = %v, want the missing post-pause disk proof refused", due.name, err)

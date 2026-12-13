@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -200,7 +201,7 @@ const oldMembersSpec = ":::requirement{#r1}\nThe service answers over one transp
 
 // The Decisions read's old members answer from the store for one release, for a page of the
 // release before. `decisions` answers each decision node
-// and each answered ask in model.Decision's shape: kind `agent` for a `decision` block and
+// and each answered ask in displaymodel.Decision's shape: kind `agent` for a `decision` block and
 // `person` for an answered ask, links from their `shaped` tuples, waiting_review from the node, and
 // no entry for an open ask. `document` answers null while the issue holds no decisions document.
 // With one an earlier release stored standing, `document` answers its address and the issue's
@@ -226,8 +227,8 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		"markdown": ":::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWe ship one region first.\n:::\n",
 	})
 
-	byRef := func(view issueDecisions) map[string]model.Decision {
-		decisions := make(map[string]model.Decision, len(view.Decisions))
+	byRef := func(view issueDecisions) map[string]displaymodel.Decision {
+		decisions := make(map[string]displaymodel.Decision, len(view.Decisions))
 		for _, decision := range view.Decisions {
 			decisions[decision.Ref] = decision
 		}
@@ -245,7 +246,7 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		if _, listed := decisions["dispatch://CORE-1/ask/"+open]; listed {
 			t.Fatalf("%s the old decisions member lists the open ask %s", when, open)
 		}
-		for _, decision := range []model.Decision{agent, person} {
+		for _, decision := range []displaymodel.Decision{agent, person} {
 			if len(decision.Links) != 1 || decision.Links[0].To.ID != spec.address("r1") {
 				t.Errorf("%s %s answers the links %s, want one, to %s, from its shaped tuple",
 					when, decision.Ref, asJSON(t, decision.Links), spec.address("r1"))
@@ -312,10 +313,10 @@ func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing
 	agentUploadAs(t, handler, issue.Key, "agent.md", ":::decision{#a1}\nThe agent decides.\n:::\n", nil)
 	spec := readDecisionDocument(t, database, issue.Key, "spec")
 	requireDecidedBy(t, database, "the person's decision", spec.address("p1"), "alice")
-	read := func() (map[string]model.Decision, map[string]decisionEntry) {
+	read := func() (map[string]displaymodel.Decision, map[string]decisionEntry) {
 		t.Helper()
 		view := readIssueDecisions(t, handler, issue.Key)
-		decisions := make(map[string]model.Decision, len(view.Decisions))
+		decisions := make(map[string]displaymodel.Decision, len(view.Decisions))
 		for _, decision := range view.Decisions {
 			decisions[decision.BlockID] = decision
 		}
