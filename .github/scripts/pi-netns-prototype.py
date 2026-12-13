@@ -24,8 +24,9 @@ from urllib.parse import unquote, urlparse
 
 sys.dont_write_bytecode = True
 from pi_netns_protocol import (CONTROLS, ENDPOINTS, LABEL, REF, HeldProcess, Unsupported,
-                               canary_identity, check_links, check_routes, control_pass, firewall_rules,
-                               hashed, lifecycle_rows, live, loopback, native_command, process, require, tcp)
+                               baseline_state, canary_identity, check_links, check_routes, control_coverage,
+                               firewall_rules, firewall_state, hashed, lifecycle_rows, live, loopback,
+                               native_command, process, require, tcp)
 
 HERE = Path(__file__).resolve().parent
 FAILURE_SOURCES = {__file__: "pi-netns-prototype.py",
@@ -566,7 +567,8 @@ class Prototype:
                                        for a in row.get("addr_info", [])]} for row in links]
             return {"interfaces": hashed(stable), "routes4": hashed(self.document(["ip", "-j", "route", "show", "table", "all"])),
                     "routes6": hashed(self.document(["ip", "-6", "-j", "route", "show", "table", "all"])),
-                    "firewall4": hashed(self.run(["iptables-save"])[1]), "firewall6": hashed(self.run(["ip6tables-save"])[1])}
+                    "firewall4": hashed(firewall_state(self.run(["iptables-save"])[1])),
+                    "firewall6": hashed(firewall_state(self.run(["ip6tables-save"])[1]))}
         finally:
             self.nsfd = fd
 
@@ -791,12 +793,7 @@ class Prototype:
         require(not live(self.old_server.fd), "old-bazel-server-survived")
         self.old_server.close()
         self.fact("preload-operation", operation="bazel-shutdown", state="completed")
-        self.baselines = {}
-        for mode in ("local", "bridge", "host"):
-            for family in (4, 6):
-                row = self.probe(mode, family, "before")
-                self.baselines[(mode, family)] = row
-                require(row["outcome"] == "connected" and row["errno"] == 0, "outside-baseline-unknown")
+        self.outside_controls("before")
         self.dns("before")
 
     def keep_namespace(self):
@@ -898,10 +895,7 @@ class Prototype:
                 self.run([binary, "-w", "-I", hook, "1", "-j", chain])
         self.network_state()
         self.fact("loopback", controls=self.document([sys.executable, str(Path(__file__).resolve()), "--loopback"], user=True))
-        for mode in ("local", "bridge", "host"):
-            for family in (4, 6):
-                row = self.probe(mode, family, "during")
-                require(control_pass(self.baselines[(mode, family)], row), "outside-control-unknown")
+        self.outside_controls("during")
         self.dns("during")
         self.bazel_private_started = True
         server_pid = int(self.text([self.bazel, "info", "server_pid"], user=True))
@@ -936,6 +930,25 @@ class Prototype:
                 require(all(len(r) == 2 and all(v.isdigit() for v in r) for r in rows), "unreadable-firewall-counters")
                 self.fact("supplementary-counters", family=4 if binary == "iptables" else 6, hook=hook,
                           counters=[[int(v) for v in r] for r in rows], zero_does_not_prove_blocking=True)
+
+    def outside_controls(self, phase):
+        require(phase in ("before", "during"), "unsafe-outside-control-phase")
+        if phase == "before":
+            self.baselines = {}
+        for mode in ("local", "bridge", "host"):
+            for family in (4, 6):
+                row = self.probe(mode, family, phase)
+                if phase == "before":
+                    self.baselines[(mode, family)] = row
+                    state = baseline_state(row)
+                    self.fact("outside-baseline", mode=mode, family=family, state=state,
+                              counts_as_block=False, counts_as_proof=False)
+                    require(state != "unknown", "outside-baseline-unknown")
+                else:
+                    coverage = control_coverage(self.baselines[(mode, family)], row)
+                    self.fact("outside-control-coverage", mode=mode, family=family, coverage=coverage,
+                              positive_before_refused_during=coverage == "positive-before-refused-during")
+                    require(coverage != "unknown", "outside-control-unknown")
 
     def probe(self, mode, family, phase):
         if mode == "local":
@@ -1097,6 +1110,29 @@ class Prototype:
         self.fact("native-descendant-samples", processes=list(self.observed.values()), every_process_observed=False,
                   observed_read_gaps=self.sample_gaps, unobserved_short_lived_processes="unknown")
 
+    def restoration_comparisons(self, after):
+        def services():
+            for name, old in self.before["services"].items():
+                actual = after["services"][name]
+                yield old["identity"]["netns"], actual["identity"]["netns"], "service-placement-not-restored"
+                for key in ("config", "unit_bytes", "exe", "argv"):
+                    yield old[key], actual[key], "service-config-not-restored"
+        yield "services", services()
+        for key in ("socket", "socket_config", "settings", "store", "objects", "images", "host"):
+            yield key, ((self.before[key], after[key], "existing-state-not-restored"),)
+        yield "runner", ((self.runner_before, self.runner(), "runner-control-identity-changed"),)
+
+    def restoration_matches(self, category, before, after):
+        if before == after:
+            return True
+        difference = {"category": category, "before_sha256": hashed(before), "after_sha256": hashed(after)}
+        if category == "host":
+            difference["host_component"] = next(
+                (key for key in ("interfaces", "routes4", "routes6", "firewall4", "firewall6")
+                 if (key in before) != (key in after) or before.get(key) != after.get(key)), "other")
+        self.report.setdefault("restoration_difference", difference)
+        return False
+
     def cleanup(self):
         if self.restored:
             return
@@ -1178,14 +1214,11 @@ class Prototype:
             attempt(restore_image)
             def verify():
                 after = self.snapshot()
-                for name, old in self.before["services"].items():
-                    actual = after["services"][name]
-                    require(actual["identity"]["netns"] == old["identity"]["netns"], "service-placement-not-restored")
-                    require(all(actual[k] == old[k] for k in ("config", "unit_bytes", "exe", "argv")), "service-config-not-restored")
-                self.services_restored = True
-                for key in ("socket", "socket_config", "settings", "store", "objects", "images", "host"):
-                    require(after[key] == self.before[key], "existing-state-not-restored")
-                require(self.runner() == self.runner_before, "runner-control-identity-changed")
+                for category, pairs in self.restoration_comparisons(after):
+                    for old, actual, code in pairs:
+                        require(self.restoration_matches(category, old, actual), code)
+                    if category == "services":
+                        self.services_restored = True
                 self.fact("exact-restoration", matched=True, host=after["host"], store_sha256=hashed(after["store"]),
                           images_sha256=hashed(after["images"]), objects_sha256=hashed(after["objects"]), runner=self.runner_before)
             attempt(verify)
@@ -1229,6 +1262,11 @@ class Prototype:
         try:
             self.report["phase"] = "preflight"
             self.preflight()
+            self.report["phase"] = "untouched-comparison"
+            for category, pairs in self.restoration_comparisons(self.snapshot()):
+                for old, actual, code in pairs:
+                    require(self.restoration_matches(category, old, actual), code)
+            self.fact("untouched-comparison", matched=True)
             self.report["phase"] = "preload"
             self.preload()
             self.report["phase"] = "namespace-creation"
