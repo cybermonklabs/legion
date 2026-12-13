@@ -117,7 +117,7 @@ func TestFailedInputsReadsWorkspaceStatusCommandInputs(t *testing.T) {
 	statusGraph(t, f)
 	got := f.requireRun(t)
 	target := requireFailure(t, got, "//:fail_test", "FAILED")
-	if !got.Complete || !slices.Equal(target.Inputs, []string{"BUILD.bazel", "fail_test.sh", "helper.sh", "status.sh"}) {
+	if !got.Complete || !slices.Equal(target.Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "fail_test.sh", "helper.sh", "status.sh"}) {
 		t.Fatalf("status closure: %+v", got)
 	}
 	calls, err := os.ReadFile(f.calls)

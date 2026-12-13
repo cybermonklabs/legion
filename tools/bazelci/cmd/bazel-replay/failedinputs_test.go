@@ -65,6 +65,7 @@ func newWriterFixture(t *testing.T, shape, part string) writerFixture {
 		fixtureWrite(t, filepath.Join(f.root, file), nil)
 	}
 	fixtureWrite(t, filepath.Join(f.root, "MODULE.bazel"), []byte("module(name = \"fixture\")\n"))
+	fixtureWrite(t, filepath.Join(f.root, ".github/workflows/ci.yaml"), []byte("name: CI\n"))
 	fixtureWrite(t, f.part, []byte(part))
 	if shape != "" {
 		fixtureCopy(t, capturedFile(shape, "bep.json"), filepath.Join(f.leg, "ordinary", "bep.json"))
@@ -136,7 +137,7 @@ func TestFailedInputsWritesTheCapturedFailedTest(t *testing.T) {
 	f := newWriterFixture(t, "failure", "//:fail_test\n")
 	got := f.requireRun(t)
 	target := requireFailure(t, got, "//:fail_test", "FAILED")
-	if got.Version != 1 || !got.Complete || !slices.Equal(target.Inputs, []string{"BUILD.bazel", "fail_test.sh"}) ||
+	if got.Version != 1 || !got.Complete || !slices.Equal(target.Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "fail_test.sh"}) ||
 		len(got.GlobalDirs) != 0 || !slices.Equal(got.Packages, []string{""}) ||
 		!slices.Equal(got.GlobalNames, []string{"MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod", ".bazelversion", ".bazelrc", ".bazelignore", "go.work", "go.work.sum", "go.mod", "go.sum"}) ||
 		!slices.Equal(got.GlobalSuffixes, []string{".bzl"}) {
@@ -182,6 +183,18 @@ func TestFailedInputsCountsAFlakyTargetAsFailed(t *testing.T) {
 	}
 }
 
+func TestFailedInputsKeepsUnreadableCIClosureIncomplete(t *testing.T) {
+	f := newWriterFixture(t, "failure", "//:fail_test\n")
+	if err := os.Remove(filepath.Join(f.root, ".github/workflows/ci.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	got := f.requireRun(t)
+	requireFailure(t, got, "//:fail_test", "FAILED")
+	if got.Complete || !strings.Contains(got.Reason, "CI execution inputs do not read") {
+		t.Fatalf("unreadable CI closure: %+v", got)
+	}
+}
+
 func TestFailedInputsAddsWhatCIExecutesToEveryTarget(t *testing.T) {
 	f := newWriterFixture(t, "", "//:a_test\n//:b_test\n")
 	fixtureWrite(t, filepath.Join(f.leg, "ordinary", "bep.json"), []byte(strings.Join([]string{
@@ -212,11 +225,13 @@ func TestFailedInputsAddsWhatCIExecutesToEveryTarget(t *testing.T) {
 		`{"type":"SOURCE_FILE","sourceFile":{"name":"//:a_test.sh"}}`,
 		`{"type":"RULE","rule":{"name":"//:b_test","ruleClass":"sh_test","location":"/ws/BUILD.bazel:2:1","ruleInput":["//:b_test.sh"]}}`,
 		`{"type":"SOURCE_FILE","sourceFile":{"name":"//:b_test.sh"}}`,
+		`{"type":"RULE","rule":{"name":"//:repository_inputs","ruleClass":"filegroup","location":"/ws/BUILD.bazel:3:1","ruleInput":["//:fixture_inputs"],"attribute":[{"name":"tags","stringListValue":["repository-inputs"]}]}}`,
+		`{"type":"RULE","rule":{"name":"//:fixture_inputs","ruleClass":"filegroup","location":"/ws/BUILD.bazel:4:1","attribute":[{"name":"tags","stringListValue":["repository-inputs=fixture_repo"]}]}}`,
 		`{"type":"RULE","rule":{"name":"//tools/x:y","ruleClass":"go_binary","location":"/ws/tools/x/BUILD.bazel:1:1","ruleInput":["//tools/x:y.go","//tools/lib:lib"]}}`,
 		`{"type":"SOURCE_FILE","sourceFile":{"name":"//tools/x:y.go"}}`,
 		`{"type":"RULE","rule":{"name":"//tools/lib:lib","ruleClass":"go_library","location":"/ws/tools/lib/BUILD.bazel:1:1","ruleInput":["//tools/lib:z.go"]}}`,
 		`{"type":"SOURCE_FILE","sourceFile":{"name":"//tools/lib:z.go"}}`)
-	got := f.requireRun(t)
+	got := f.requireRun(t, "--also=//:repository_inputs")
 	if !got.Complete || len(got.Targets) != 2 || len(got.GlobalDirs) != 0 ||
 		!slices.Equal(got.GlobalNames, repositoryinputs.GlobalNames) ||
 		!slices.Equal(got.GlobalSuffixes, repositoryinputs.GlobalSuffixes) {
@@ -236,7 +251,14 @@ func TestFailedInputsAddsWhatCIExecutesToEveryTarget(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatalf("missing targets: %v", want)
 	}
-	requireQuery(t, f, `"//:a_test" "//:b_test" "//tools/x:y"`)
+	calls, err := os.ReadFile(f.calls)
+	wantCalls := "query\n--output=streamed_jsonproto\ndeps(set(\"//:a_test\" \"//:b_test\" \"//:repository_inputs\" \"//tools/x:y\"))\n"
+	for _, label := range []string{"//:a_test", "//:b_test", "//tools/x:y"} {
+		wantCalls += "query\n--output=streamed_jsonproto\nbuildfiles(deps(set(\"" + label + "\")))\n"
+	}
+	if err != nil || string(calls) != wantCalls {
+		t.Fatalf("carrier and tool queries %q (%v), want %q", calls, err, wantCalls)
+	}
 }
 
 func TestFailedInputsCommandWritesTheFile(t *testing.T) {
@@ -247,7 +269,7 @@ func TestFailedInputsCommandWritesTheFile(t *testing.T) {
 	}
 	got := f.read(t)
 	target := requireFailure(t, got, "//:fail_test", "FAILED")
-	if !got.Complete || !slices.Equal(target.Inputs, []string{"BUILD.bazel", "fail_test.sh", "pass_test.sh"}) {
+	if !got.Complete || !slices.Equal(target.Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "fail_test.sh", "pass_test.sh"}) {
 		t.Fatalf("wrong combined inputs: %+v", got)
 	}
 	calls, err := os.ReadFile(f.calls)
@@ -810,7 +832,7 @@ func TestFailedInputsRetainsFailuresWithUnreadableCanonicalOptions(t *testing.T)
 		}
 		fixtureWrite(t, path, []byte(strings.Join(kept, "\n")+"\n"))
 		got := f.requireRun(t)
-		if got.Complete || !strings.Contains(got.Reason, "no canonical command line") || len(got.Targets) != 1 || got.Targets[0].Label != "//:fail_test" || !slices.Equal(got.Targets[0].Inputs, []string{"BUILD.bazel", "fail_test.sh"}) {
+		if got.Complete || !strings.Contains(got.Reason, "no canonical command line") || len(got.Targets) != 1 || got.Targets[0].Label != "//:fail_test" || !slices.Equal(got.Targets[0].Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "fail_test.sh"}) {
 			t.Fatalf("missing canonical: %+v", got)
 		}
 	})
@@ -850,7 +872,7 @@ func TestFailedInputsRetainsFailuresWithUnreadableCanonicalOptions(t *testing.T)
 			if got.Complete || !strings.Contains(got.Reason, tc.reason) {
 				t.Fatalf("bad options: %+v", got)
 			}
-			if tc.name != "unreadable stream" && (len(got.Targets) != 1 || got.Targets[0].Label != "//:fail_test" || !slices.Equal(got.Targets[0].Inputs, []string{"BUILD.bazel", "fail_test.sh"})) {
+			if tc.name != "unreadable stream" && (len(got.Targets) != 1 || got.Targets[0].Label != "//:fail_test" || !slices.Equal(got.Targets[0].Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "fail_test.sh"})) {
 				t.Fatalf("lost known failure or its inputs: %+v", got)
 			}
 			if tc.name == "unreadable stream" && len(got.Targets) != 0 {
@@ -928,7 +950,7 @@ func TestFailedInputsResolvesSymlinkedInputs(t *testing.T) {
 			if got.Complete != tc.complete {
 				t.Fatalf("symlink: %+v", got)
 			}
-			if tc.complete && !slices.Equal(target.Inputs, []string{"BUILD.bazel", "alias.txt", "backing/value.txt"}) {
+			if tc.complete && !slices.Equal(target.Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "alias.txt", "backing/value.txt"}) {
 				t.Fatalf("symlink inputs: %+v", got)
 			}
 			if !tc.complete && !strings.Contains(got.Reason, "alias.txt") {
@@ -996,7 +1018,7 @@ func TestFailedInputsResolvesADirectoryForEachTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := f.requireRun(t)
-	want := map[string][]string{"//:a_test": {"BUILD.bazel", "backing/value.txt", "dir-a"}, "//:b_test": {"BUILD.bazel", "backing/value.txt", "dir-b"}}
+	want := map[string][]string{"//:a_test": {".github/workflows/ci.yaml", "BUILD.bazel", "backing/value.txt", "dir-a"}, "//:b_test": {".github/workflows/ci.yaml", "BUILD.bazel", "backing/value.txt", "dir-b"}}
 	if !got.Complete || len(got.Targets) != 2 {
 		t.Fatalf("directory targets: %+v", got)
 	}

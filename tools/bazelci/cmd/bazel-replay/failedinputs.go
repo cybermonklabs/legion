@@ -27,10 +27,6 @@ import (
 
 const failedTargetsVersion = 1
 
-// globalDirs are the directories each file under which reaches every failed target: the
-// workflows, which set each job's flags, environment and services and are no input of any target.
-var globalDirs = []string{".github/workflows"}
-
 type failedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`
@@ -51,7 +47,7 @@ type failedTarget struct {
 
 type failedOptions struct {
 	leg, part, out, workspace, bazel string
-	startup, query, also, alsoPath   []string
+	startup, query, also             []string
 }
 
 func newFailedInputs(stdout, stderr io.Writer) *cobra.Command {
@@ -73,7 +69,6 @@ func newFailedInputs(stdout, stderr io.Writer) *cobra.Command {
 	f.StringArrayVar(&o.startup, "startup-flag", nil, "a Bazel startup option (repeatable)")
 	f.StringArrayVar(&o.query, "query-flag", nil, "an option of the query (repeatable)")
 	f.StringArrayVar(&o.also, "also", nil, "a target whose files every failed target reads (repeatable)")
-	f.StringArrayVar(&o.alsoPath, "also-path", nil, "a repository path every failed target reads (repeatable)")
 	return cmd
 }
 
@@ -103,7 +98,7 @@ func (o *failedOptions) run(ctx context.Context, stdout, stderr io.Writer) error
 		return err
 	}
 	leg := fromWorkingDirectory(o.leg)
-	file, noFailure := legFailedTargets(workspace, leg, fromWorkingDirectory(o.part), o.also, o.alsoPath, func(labels []string) (*Graph, error) {
+	file, noFailure := legFailedTargets(workspace, leg, fromWorkingDirectory(o.part), o.also, func(labels []string) (*Graph, error) {
 		return queryGraph(ctx, o.bazel, o.startup, o.query, workspace, labels, stderr)
 	})
 	if noFailure {
@@ -172,8 +167,8 @@ func writeEvidence(out string, value any) error {
 	return os.Rename(f.Name(), out)
 }
 
-func legFailedTargets(root, leg, part string, also, alsoPath []string, query func([]string) (*Graph, error)) (failedTargetsFile, bool) {
-	file := failedTargetsFile{Version: failedTargetsVersion, GlobalNames: repositoryinputs.GlobalNames, GlobalSuffixes: repositoryinputs.GlobalSuffixes, GlobalDirs: globalDirs}
+func legFailedTargets(root, leg, part string, also []string, query func([]string) (*Graph, error)) (failedTargetsFile, bool) {
+	file := failedTargetsFile{Version: failedTargetsVersion, GlobalNames: repositoryinputs.GlobalNames, GlobalSuffixes: repositoryinputs.GlobalSuffixes, GlobalDirs: []string{}}
 	var why []string
 	labels, err := readPart(part)
 	if err != nil {
@@ -224,6 +219,22 @@ func legFailedTargets(root, leg, part string, also, alsoPath []string, query fun
 		}
 		var graph *Graph
 		filtered := streamForPart(stream, labels)
+		needsInputs := false
+		for _, summary := range filtered.TestSummaries {
+			needsInputs = needsInputs || summary.OverallStatus != "PASSED"
+		}
+		for _, completed := range filtered.Completed {
+			needsInputs = needsInputs || completed.Aborted == nil && !completed.Success
+		}
+		var execution repositoryinputs.Execution
+		if needsInputs {
+			execution, err = repositoryinputs.ExecutedByCI(root)
+			if err != nil {
+				why = append(why, fmt.Sprintf("CI execution inputs do not read: %v", err))
+			} else {
+				shared = append(shared, execution.Tools...)
+			}
+		}
 		for _, label := range labels {
 			found := false
 			for _, summary := range filtered.TestSummaries {
@@ -241,6 +252,9 @@ func legFailedTargets(root, leg, part string, also, alsoPath []string, query fun
 		targets, reason := failedTargets(filtered, shared, func(labels []string) (*Graph, error) {
 			var err error
 			graph, err = query(labels)
+			if err != nil && len(execution.Tools) > 0 {
+				err = fmt.Errorf("%w; CI tools: %s", err, strings.Join(execution.Tools, ", "))
+			}
 			return graph, err
 		})
 		if reason != "" {
@@ -259,15 +273,7 @@ func legFailedTargets(root, leg, part string, also, alsoPath []string, query fun
 		}
 		log, _ := execlog.ReadFile(filepath.Join(leg, "ordinary", "execution-log.binpb.zst"))
 		resolver := newResolver(root)
-		extraInputs, extraErr := resolver.inputs(alsoPath)
-		directories := make(map[string]bool)
-		for _, p := range alsoPath {
-			info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(p)))
-			if err == nil && info.IsDir() {
-				directories[p] = true
-			}
-		}
-		extraInputs = slices.DeleteFunc(extraInputs, func(p string) bool { return directories[p] })
+		extraInputs, extraErr := resolver.inputs(append(slices.Clone(execution.Files), execution.Data...))
 		for _, target := range targets {
 			target.FailedInputKeys = failedInputKeys(filtered, log, target.Label)
 			if target.Inputs != nil {

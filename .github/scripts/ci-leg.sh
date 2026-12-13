@@ -708,16 +708,7 @@ cmd_attribute() {
     bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-replay -- failed-inputs \
       --leg "$legdir" --part "$part" --out "$RUNNER_TEMP/merge-bot/failed-targets.json" \
       --startup-flag="--bazelrc=$rc" --query-flag=--lockfile_mode=error \
-      --also=//bazel:repository_inputs \
-      --also-path=.github/scripts/ci-leg.sh \
-      --also-path=.github/scripts/leg-evidence.sh \
-      --also-path=.github/scripts/edited-migrations-base.sh \
-      --also-path=.github/scripts/fetch-depth-if-shallow.sh \
-      --also-path=.github/scripts/dispatch-e2e-prepare.sh \
-      --also-path=.github/ci-images.yaml \
-      --also-path=.github/ci-tools.yaml \
-      --also-path=.github/actions/setup-bazel \
-      --also-path=tools/bazelci/cmd/bazel-replay || echo "ci-leg: $job leg $leg: failed-inputs writer failed" >&2
+      --also=//bazel:repository_inputs || echo "ci-leg: $job leg $leg: failed-inputs writer failed" >&2
   fi
   if [ "$GITHUB_EVENT_NAME" = push ]; then
     mkdir -p "$RUNNER_TEMP/merge-bot"
