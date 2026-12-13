@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -35,7 +36,7 @@ func TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles(t *test
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	commentID := seedThreadComment(t, database, "T-1", "", alice, nil)
 	created := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
 		ID: commentID, Body: "@" + reached + " and @" + unreached + ", one word for each of you.",
@@ -91,7 +92,7 @@ func TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	commentID := seedThreadComment(t, database, "T-1", "", alice, nil)
 	created := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
 		ID: commentID, Body: "@" + reached + " a word before the outbox reads it.",
@@ -135,7 +136,7 @@ func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.
 	claim := liveClaim(holder)
 	outbox := holding(t, Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
 		RoleClaims: claim, Sessions: claim})
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 	routed := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: alice,

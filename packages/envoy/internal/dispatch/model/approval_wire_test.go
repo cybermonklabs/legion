@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"slices"
 	"testing"
 	"time"
@@ -51,8 +52,8 @@ func wireMembers(t *testing.T, v any) []string {
 // (api's TestTheApprovalReaderFixturesAreThisBuildsAnswers).
 func TestApprovalWireProjections(t *testing.T) {
 	at := time.Date(2026, 12, 7, 2, 3, 4, 500, time.UTC)
-	alice := Actor{Kind: "user", ID: "alice", Proven: true}
-	session := Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	alice := Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
+	session := Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	digest, source := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "insert"
 	carriedReason := "Carried forward from the approval of version 1: this version's text is that version's, unchanged."
 	changesReason := "Name the rollback path."

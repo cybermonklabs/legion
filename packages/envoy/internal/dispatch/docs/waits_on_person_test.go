@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -97,7 +98,7 @@ func TestATypeWaitsOnAPersonByTheStoresManifest(t *testing.T) {
 	artifactID := createDocument(t, database, "# First")
 	service := newTestServiceOn(t, database)
 	service.settle = time.Hour
-	if _, err := joinedReplaceText(service, artifactID, markdown, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, artifactID, markdown, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("upload the document with q1 and a1: %v", err)
 	}
 	settleCurrentGeneration(t, service, artifactID)
@@ -121,7 +122,7 @@ func TestTheRestoreReadsTheBlocksOfATypeThatWaitsOnAPersonByTheStoresManifest(t 
 	artifactID := createDocument(t, database, "# First")
 	service := newTestServiceOn(t, database)
 	service.settle = time.Hour
-	if _, err := joinedReplaceText(service, artifactID, inquiryBlock+"\n"+nonwaitingAskBlock, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, artifactID, inquiryBlock+"\n"+nonwaitingAskBlock, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("upload the document with q1 and a1: %v", err)
 	}
 	settleCurrentGeneration(t, service, artifactID)

@@ -8,7 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 )
 
@@ -21,11 +22,6 @@ import (
 //     has one statement;
 //   - a logged eval through each series' own fold, its agg (aggStatistics), since no function
 //     computes it.
-//
-// computedSources is keyed by computed source and holds the fold and headline.
-// Every seeded eval names a source with both, which init checks when the
-// package starts, so a computed eval whose fold or headline is missing fails every binary and
-// every test that links this package rather than reading "no data" on a page.
 
 // Statistics is one series' figures over one range, by name. A figure the range holds no value of
 // is nil: "no data", never 0.
@@ -34,7 +30,7 @@ type Statistics map[string]*float64
 // seriesFold folds an eval's day parts of one range into the statistics of each of series, by
 // series name; days is the range, whole UTC days, which a per-day figure divides by. A series the
 // fold has no figure of answers an empty Statistics.
-type seriesFold func(parts []measures.DayPart, days Range, series []string) map[string]Statistics
+type seriesFold func(*Store, []dayparts.Part, Range, []string) map[string]Statistics
 
 // computedSource is what a computed eval's source names in this package: the fold of its day
 // parts, the exported function the source names read out as statistics; and its headline, the
@@ -47,16 +43,16 @@ type computedSource struct {
 
 // computedSources is each computed eval's fold and headline, by its source.
 var computedSources = map[string]computedSource{
-	SourceFoldDeployFrequency:   {oneSeries(measures.SeriesDeploys, deployFrequencyStatistics), stated("per_day")},
-	SourceFoldDeployRunSuccess:  {oneSeries(measures.SeriesRuns, deployRunSuccessStatistics), stated("rate")},
-	SourceFoldLeadTime:          {oneSeries(measures.SeriesMinutes, leadTimeStatistics), stated("median")},
-	SourceFoldReworkShare:       {oneSeries(measures.SeriesPRs, reworkShareStatistics), stated("rate")},
-	SourceFoldChangeFailureRate: {changeFailureRateStatistics, stated("rate")},
-	SourceFoldTimeToRestore:     {oneSeries(measures.SeriesMinutes, timeToRestoreStatistics), stated("median")},
-	SourceFoldTiming:            {oneSeries(measures.SeriesMinutes, timingStatistics), stated("median")},
+	SourceFoldDeployFrequency:   {oneSeries(func(s *Store) string { return s.metadata.SeriesDeploys }, (*Store).deployFrequencyStatistics), stated("per_day")},
+	SourceFoldDeployRunSuccess:  {oneSeries(func(s *Store) string { return s.metadata.SeriesRuns }, (*Store).deployRunSuccessStatistics), stated("rate")},
+	SourceFoldLeadTime:          {oneSeries(func(s *Store) string { return s.metadata.SeriesMinutes }, (*Store).leadTimeStatistics), stated("median")},
+	SourceFoldReworkShare:       {oneSeries(func(s *Store) string { return s.metadata.SeriesPRs }, (*Store).reworkShareStatistics), stated("rate")},
+	SourceFoldChangeFailureRate: {(*Store).changeFailureRateStatistics, stated("rate")},
+	SourceFoldTimeToRestore:     {oneSeries(func(s *Store) string { return s.metadata.SeriesMinutes }, (*Store).timeToRestoreStatistics), stated("median")},
+	SourceFoldTiming:            {oneSeries(func(s *Store) string { return s.metadata.SeriesMinutes }, (*Store).timingStatistics), stated("median")},
 	// unowned-p0's day rows are the counts at the day's last write, the project's and each
 	// repository's (WriteUnownedP0Day); a window reads its newest day's, the sum of that day's rows.
-	SourceListUnownedP0: {oneSeries(SeriesUnownedP0, unownedP0Statistics), stated("value")},
+	SourceListUnownedP0: {oneSeries(func(*Store) string { return SeriesUnownedP0 }, func(_ *Store, parts []dayparts.Part, days Range) Statistics { return unownedP0Statistics(parts, days) }), stated("value")},
 	SourceFoldWorkTime:  {byCut(metrics.FoldWorkTime, workTimeStatistics), stated("median")},
 	SourceFoldPhaseTime: {byCut(metrics.FoldPhaseTime, phaseTimeStatistics), stated("median_per_issue")},
 	SourceFoldIdleTime:  {byCut(metrics.FoldIdleTime, idleTimeStatistics), stated("median")},
@@ -75,17 +71,6 @@ var computedSources = map[string]computedSource{
 	}},
 }
 
-// Every catalogue eval's source has its fold and its headline: checked once, when the package
-// starts.
-func init() {
-	for _, entry := range catalogue {
-		if source, held := computedSources[entry.definition.Source]; !held || source.fold == nil || source.headline == nil {
-			panic("evals: the catalogue eval " + entry.definition.Slug + " names the source " +
-				entry.definition.Source + ", for which computedSources holds no fold and headline")
-		}
-	}
-}
-
 // FoldStatistics is the statistics of each of series over parts, the day parts of one range of
 // days of definition's eval (those of other evals are passed over): by the fold definition's
 // source names for a computed eval, by each series' agg for a logged one. A computed eval whose
@@ -94,7 +79,7 @@ func init() {
 // has no value: each day row holds finite parts (the readings write refuses a row that would not,
 // CodeReadingDayOverflow), but the parts of a range of days can still sum past the largest float,
 // and no read could answer that figure.
-func FoldStatistics(definition Definition, series []Series, parts []measures.DayPart, days Range) map[string]Statistics {
+func (s *Store) FoldStatistics(definition Definition, series []Series, parts []dayparts.Part, days Range) map[string]Statistics {
 	var folded map[string]Statistics
 	source, held := computedSources[definition.Source]
 	switch {
@@ -103,7 +88,7 @@ func FoldStatistics(definition Definition, series []Series, parts []measures.Day
 		for index, one := range series {
 			names[index] = one.Series
 		}
-		folded = source.fold(parts, days, names)
+		folded = source.fold(s, parts, days, names)
 	case definition.Computed():
 		folded = make(map[string]Statistics, len(series))
 		for _, one := range series {
@@ -184,10 +169,10 @@ func listedAndHeadline(entry Entry) (listed, headline []Series) {
 // It folds the rows in the one order every fold of them takes (sortWindowRows), which it sorts rows
 // into in place, so a fold whose sums depend on the order of its parts answers the same bits
 // whatever order the read's plan answered its rows in.
-func SeriesValuesOf(entry Entry, rows []WindowRow, firsts map[string]time.Time, window Range, compare *Range) []SeriesValues {
+func (s *Store) SeriesValuesOf(entry Entry, rows []WindowRow, firsts map[string]time.Time, window Range, compare *Range) []SeriesValues {
 	listed, headline := listedAndHeadline(entry)
 	sortWindowRows(rows)
-	var windowParts, compareParts []measures.DayPart
+	var windowParts, compareParts []dayparts.Part
 	via := map[string]int{}
 	for _, row := range rows {
 		part := row.Part
@@ -201,10 +186,10 @@ func SeriesValuesOf(entry Entry, rows []WindowRow, firsts map[string]time.Time, 
 	definition := entry.Definition
 	zeros := cutZeros(definition, rows)
 	windowParts, compareParts = withZeros(windowParts, zeros), withZeros(compareParts, zeros)
-	windowed := FoldStatistics(definition, listed, windowParts, window)
+	windowed := s.FoldStatistics(definition, listed, windowParts, window)
 	var compared map[string]Statistics
 	if compare != nil {
-		compared = FoldStatistics(definition, listed, compareParts, *compare)
+		compared = s.FoldStatistics(definition, listed, compareParts, *compare)
 	}
 	// Each day of the window folded alone, by the same fold, for the headline series' arrays: the
 	// window's parts are in day order, so each day's are one run of them.
@@ -212,7 +197,7 @@ func SeriesValuesOf(entry Entry, rows []WindowRow, firsts map[string]time.Time, 
 	for from := 0; from < len(windowParts); {
 		to := dayEnd(windowParts, from)
 		day := windowParts[from].Day
-		daily = append(daily, dayFold{day: day, folded: foldDay(definition, headline, windowParts[from:to], day)})
+		daily = append(daily, dayFold{day: day, folded: s.foldDay(definition, headline, windowParts[from:to], day)})
 		from = to
 	}
 	return valuesOf(listed, windowed, via, compared, daily, firsts, window, compare)
@@ -240,12 +225,12 @@ func sortWindowRows(rows []WindowRow) {
 // among them, withZeros), of each of headline, its headline series, that holds a part that day,
 // over that day alone: a day of a headline series' per-day array, which a read of the day rows
 // answers through it (SeriesValuesOf). With no headline series it is empty.
-func foldDay(definition Definition, headline []Series, parts []measures.DayPart, day time.Time) map[string]Statistics {
+func (s *Store) foldDay(definition Definition, headline []Series, parts []dayparts.Part, day time.Time) map[string]Statistics {
 	kept := map[string]Statistics{}
 	if len(headline) == 0 {
 		return kept
 	}
-	folded := FoldStatistics(definition, headline, parts, Range{From: day, To: day.AddDate(0, 0, 1)})
+	folded := s.FoldStatistics(definition, headline, parts, Range{From: day, To: day.AddDate(0, 0, 1)})
 	for _, series := range headline {
 		if holds(parts, series.Series) {
 			kept[series.Series] = folded[series.Series]
@@ -276,7 +261,7 @@ type dayFold struct {
 // delivery or CI eval: each of those with day rows lists one series (pr-ci's job series are
 // unlisted, and the folds read listed rows alone), so a repository's day that holds a row of the
 // eval holds a row of that series; change-fail-rate, which lists three, has no rows.
-func cutZeros(definition Definition, rows []WindowRow) []measures.DayPart {
+func cutZeros(definition Definition, rows []WindowRow) []dayparts.Part {
 	if len(rows) == 0 || rows[0].repo == "" || !definition.Computed() {
 		return nil
 	}
@@ -287,7 +272,7 @@ func cutZeros(definition Definition, rows []WindowRow) []measures.DayPart {
 // each day that holds a part and no part of the zero's series, set on that day, after the day's
 // parts: parts itself where zeros adds none. The zero parts share their samples and counts, which
 // no fold writes.
-func withZeros(parts, zeros []measures.DayPart) []measures.DayPart {
+func withZeros(parts, zeros []dayparts.Part) []dayparts.Part {
 	if len(zeros) == 0 || len(parts) == 0 {
 		return parts
 	}
@@ -320,7 +305,7 @@ func withZeros(parts, zeros []measures.DayPart) []measures.DayPart {
 	if added == 0 {
 		return parts
 	}
-	filled := make([]measures.DayPart, 0, len(parts)+added)
+	filled := make([]dayparts.Part, 0, len(parts)+added)
 	for from := 0; from < len(parts); {
 		to := mark(from)
 		filled = append(filled, parts[from:to]...)
@@ -336,7 +321,7 @@ func withZeros(parts, zeros []measures.DayPart) []measures.DayPart {
 }
 
 // dayEnd is the end of the run of parts, in day order, that holds the day of parts[from].
-func dayEnd(parts []measures.DayPart, from int) int {
+func dayEnd(parts []dayparts.Part, from int) int {
 	to := from + 1
 	for to < len(parts) && parts[to].Day.Equal(parts[from].Day) {
 		to++
@@ -476,13 +461,14 @@ func stated(statistic string) func(string) string {
 }
 
 // oneSeries is the fold of an eval stated by one series alone: each other name answers no figure.
-func oneSeries(series string, fold func(parts []measures.DayPart, days Range) Statistics) seriesFold {
-	return func(parts []measures.DayPart, days Range, names []string) map[string]Statistics {
+func oneSeries(series func(*Store) string, fold func(*Store, []dayparts.Part, Range) Statistics) seriesFold {
+	return func(s *Store, parts []dayparts.Part, days Range, names []string) map[string]Statistics {
 		folded := make(map[string]Statistics, len(names))
+		expected := series(s)
 		for _, name := range names {
 			folded[name] = Statistics{}
-			if name == series {
-				folded[name] = fold(parts, days)
+			if name == expected {
+				folded[name] = fold(s, parts, days)
 			}
 		}
 		return folded
@@ -492,8 +478,8 @@ func oneSeries(series string, fold func(parts []measures.DayPart, days Range) St
 // byCut is the fold of a Legion eval, whose every series is stored in its cuts (metrics.CutSeries):
 // fold runs once per cut the names hold, and read states one series, by its name before the cut,
 // from that cut's fold.
-func byCut[F any](fold func([]measures.DayPart, metrics.Scope) F, read func(F, string) Statistics) seriesFold {
-	return func(parts []measures.DayPart, _ Range, names []string) map[string]Statistics {
+func byCut[F any](fold func([]dayparts.Part, metrics.Scope) F, read func(F, string) Statistics) seriesFold {
+	return func(_ *Store, parts []dayparts.Part, _ Range, names []string) map[string]Statistics {
 		cuts := map[metrics.Scope]F{}
 		folded := make(map[string]Statistics, len(names))
 		for _, name := range names {
@@ -519,69 +505,32 @@ func blank(names ...string) Statistics {
 }
 
 // holds reports whether parts hold a part of series: a fold over none reads "no data".
-func holds(parts []measures.DayPart, series string) bool {
-	return slices.ContainsFunc(parts, func(part measures.DayPart) bool { return part.Series == series })
+func holds(parts []dayparts.Part, series string) bool {
+	return slices.ContainsFunc(parts, func(part dayparts.Part) bool { return part.Series == series })
 }
 
-// deploy-frequency's `deploys` (measures.FoldDeployFrequency): per_day, deploys, with_prs,
-// with_prs_per_day.
-func deployFrequencyStatistics(parts []measures.DayPart, days Range) Statistics {
-	return deployFrequencyOf(measures.FoldDeployFrequency(parts, measures.Window{From: days.From, To: days.To}))
+func (s *Store) deployFrequencyStatistics(parts []dayparts.Part, days Range) Statistics {
+	return s.delivery.DeployFrequency(parts, days.From, days.To)
 }
 
-// deployFrequencyOf is deploy-frequency's `deploys` statistics of a folded deploy frequency, every
-// figure nil where folded is (no part).
-func deployFrequencyOf(folded *measures.DeployFrequency) Statistics {
-	stats := blank("per_day", "deploys", "with_prs", "with_prs_per_day")
-	if folded != nil {
-		stats["per_day"], stats["deploys"] = new(folded.PerDay), new(float64(folded.SuccessfulDeploys))
-		stats["with_prs"], stats["with_prs_per_day"] = new(float64(folded.DeploysWithPRs)), new(folded.WithPRsPerDay)
-	}
-	return stats
+func (s *Store) deployRunSuccessStatistics(parts []dayparts.Part, _ Range) Statistics {
+	return s.delivery.DeployRunSuccess(parts)
 }
 
-// deploy-run-success's `runs` (measures.FoldDeployRunSuccess): rate, concluded,
-// reached_production, cancelled.
-func deployRunSuccessStatistics(parts []measures.DayPart, _ Range) Statistics {
-	return deployRunSuccessOf(measures.FoldDeployRunSuccess(parts))
+func (s *Store) leadTimeStatistics(parts []dayparts.Part, _ Range) Statistics {
+	return s.delivery.LeadTime(parts)
 }
 
-// deployRunSuccessOf is deploy-run-success's `runs` statistics of a folded run success, every
-// figure nil where folded is (no part).
-func deployRunSuccessOf(folded *measures.DeployRunSuccess) Statistics {
-	stats := blank("rate", "concluded", "reached_production", "cancelled")
-	if folded != nil {
-		stats["rate"], stats["concluded"] = folded.Rate, new(float64(folded.Concluded))
-		stats["reached_production"], stats["cancelled"] = new(float64(folded.ReachedProduction)), new(float64(folded.Cancelled))
-	}
-	return stats
+func LeadTimeStatistics(cell ports.LeadTime) Statistics {
+	return cell.Statistics()
 }
 
-// A lead time's `minutes` (measures.FoldLeadTime): n, median, p90, max.
-func leadTimeStatistics(parts []measures.DayPart, _ Range) Statistics {
-	if !holds(parts, measures.SeriesMinutes) {
-		return blank("n", "median", "p90", "max")
-	}
-	return LeadTimeStatistics(measures.FoldLeadTime(parts))
+func (s *Store) reworkShareStatistics(parts []dayparts.Part, _ Range) Statistics {
+	return s.delivery.ReworkShare(parts)
 }
 
-// LeadTimeStatistics is a lead time eval's `minutes` statistics of a folded lead time (n, median,
-// p90, max): what merge-to-production and pr-open-to-merge state of the cell the Pipeline's two
-// lead-time cards fold, which a verdict of those cards judges (VerdictOf).
-func LeadTimeStatistics(cell measures.LeadTimeCell) Statistics {
-	return Statistics{"n": new(float64(cell.N)), "median": cell.MedianMinutes, "p90": cell.P90Minutes, "max": cell.MaxMinutes}
-}
-
-// rework-share's `prs` (measures.FoldReworkShare): rate.
-func reworkShareStatistics(parts []measures.DayPart, _ Range) Statistics {
-	return Statistics{"rate": measures.FoldReworkShare(parts)}
-}
-
-// change-fail-rate's three shares (measures.FoldChangeFailureRate): `per_deploy` and `per_pr`,
-// each its rate, confirmed, pending, rejected and total (and per_pr its reverts), and
-// `upper_bound`, its rate and confirmed_or_pending.
-func changeFailureRateStatistics(parts []measures.DayPart, _ Range, names []string) map[string]Statistics {
-	shares := changeFailureRateOf(measures.FoldChangeFailureRate(parts))
+func (s *Store) changeFailureRateStatistics(parts []dayparts.Part, _ Range, names []string) map[string]Statistics {
+	shares := s.changeFailureRateOf(s.delivery.ChangeFailureRate(parts))
 	folded := make(map[string]Statistics, len(names))
 	for _, name := range names {
 		folded[name] = shares[name]
@@ -592,51 +541,16 @@ func changeFailureRateStatistics(parts []measures.DayPart, _ Range, names []stri
 	return folded
 }
 
-// changeFailureRateOf is change-fail-rate's three shares' statistics of a folded failure rate, by
-// series. If no part measured anything, the fold is the zero ChangeFailureRate, even when it
-// read zero parts from stored days: every figure is nil, including the counts. A share's rate is
-// nil too where its denominator, the share's total, is 0, which the fold answers as a rate of 0
-// (measures.FoldChangeFailureRate); the upper bound's denominator is the per-deploy share's, the
-// day's successful deploys (measures.ChangeFailureRateDay).
-func changeFailureRateOf(folded measures.ChangeFailureRate) map[string]Statistics {
-	perDeploy := blank("rate", "confirmed", "pending", "rejected", "total")
-	perPR := blank("rate", "confirmed", "pending", "rejected", "reverts", "total")
-	upperBound := blank("rate", "confirmed_or_pending")
-	if folded != (measures.ChangeFailureRate{}) {
-		flagged := func(stats Statistics, flags measures.FlagCounts) {
-			stats["confirmed"], stats["pending"] = new(float64(flags.Confirmed)), new(float64(flags.Pending))
-			stats["rejected"], stats["total"] = new(float64(flags.Rejected)), new(float64(flags.Total))
-			if flags.Total > 0 {
-				stats["rate"] = new(flags.Rate)
-			}
-		}
-		flagged(perDeploy, folded.PerDeploy.FlagCounts)
-		flagged(perPR, folded.PerPR)
-		perPR["reverts"] = new(float64(folded.PerPR.Reverts))
-		upperBound["confirmed_or_pending"] = new(float64(folded.PerDeploy.ConfirmedOrPending))
-		if folded.PerDeploy.Total > 0 {
-			upperBound["rate"] = new(folded.PerDeploy.UpperBoundRate)
-		}
-	}
-	return map[string]Statistics{measures.SeriesPerDeploy: perDeploy, measures.SeriesPerPR: perPR, measures.SeriesUpperBound: upperBound}
+func (s *Store) changeFailureRateOf(perDeploy, perPR, upperBound map[string]*float64) map[string]Statistics {
+	return map[string]Statistics{s.metadata.SeriesPerDeploy: perDeploy, s.metadata.SeriesPerPR: perPR, s.metadata.SeriesUpperBound: upperBound}
 }
 
-// failed-deploy-recovery's `minutes` (measures.FoldTimeToRestore): median.
-func timeToRestoreStatistics(parts []measures.DayPart, _ Range) Statistics {
-	return Statistics{"median": measures.FoldTimeToRestore(parts).MedianMinutes}
+func (s *Store) timeToRestoreStatistics(parts []dayparts.Part, _ Range) Statistics {
+	return s.delivery.TimeToRestore(parts)
 }
 
-// A CI eval's `minutes` (measures.FoldTiming): n, median, p90, success, failure, cancelled,
-// success_rate.
-func timingStatistics(parts []measures.DayPart, _ Range) Statistics {
-	stats := blank("n", "median", "p90", "success", "failure", "cancelled", "success_rate")
-	if holds(parts, measures.SeriesMinutes) {
-		cell := measures.FoldTiming(parts)
-		stats["n"], stats["median"], stats["p90"] = new(float64(cell.N)), cell.MedianMinutes, cell.P90Minutes
-		stats["success"], stats["failure"], stats["cancelled"] = new(float64(cell.Success)), new(float64(cell.Failure)), new(float64(cell.Cancelled))
-		stats["success_rate"] = cell.SuccessRate
-	}
-	return stats
+func (s *Store) timingStatistics(parts []dayparts.Part, _ Range) Statistics {
+	return s.delivery.Timing(parts)
 }
 
 // sampleStatistics is a sample series of a Legion fold (metrics.SampleFold): n, median and p90,
@@ -782,14 +696,14 @@ func readsSamples(definition Definition, series Series) bool {
 //     by its n, or 1), n;
 //   - weighted_mean: mean, the same quotient, n;
 //   - quantile: n, sum, median, p90 and max, over the merge of the days' samples
-//     (measures.Quantile);
+//     (dayparts.Quantile);
 //   - max: max, n;
 //   - last: value, the last value of the part measured last, n. Of parts whose last values were
 //     measured at one moment (two repositories' rows of one day, in a read of repositories) it is
 //     the one written later (lastBefore: the write that began later, then the later reading of
 //     one write), the order a logged eval's row of the whole project breaks the same tie by
 //     (addParts), whatever order the parts come in.
-func aggStatistics(agg string, parts []measures.DayPart, series string) Statistics {
+func aggStatistics(agg string, parts []dayparts.Part, series string) Statistics {
 	var stats Statistics
 	switch agg {
 	case AggSum:
@@ -805,7 +719,7 @@ func aggStatistics(agg string, parts []measures.DayPart, series string) Statisti
 	default:
 		stats = blank("value", "n")
 	}
-	folded := measures.FoldSeries(parts, series)
+	folded := dayparts.FoldSeries(parts, series)
 	if folded.Parts == 0 {
 		return stats
 	}
@@ -840,7 +754,7 @@ func aggStatistics(agg string, parts []measures.DayPart, series string) Statisti
 		}
 	case AggQuantile:
 		stats["sum"], stats["max"] = new(folded.Sum), largest
-		if samples := measures.MergedSamples(parts, series); samples.Len() > 0 {
+		if samples := dayparts.MergedSamples(parts, series); samples.Len() > 0 {
 			stats["median"], stats["p90"] = new(samples.Quantile(0.5)), new(samples.Quantile(0.9))
 		}
 	case AggMax:

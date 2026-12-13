@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -71,7 +72,7 @@ func seedDecisionsDocument(t *testing.T, database *store.Store, service *docs.Se
 	`, issueKey).Scan(&id); err != nil {
 		t.Fatalf("store the decisions document of %s: %v", issueKey, err)
 	}
-	session := model.Actor{Kind: "session", ID: decidingSession}
+	session := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: decidingSession}}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

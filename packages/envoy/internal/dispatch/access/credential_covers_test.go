@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -53,7 +54,7 @@ func TestACredentialOfNoPersonSeesThePrivateProjectsItLists(t *testing.T) {
 		actor model.Actor
 		sees  []string
 	}{
-		{"a service-account token that lists PRIV", model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: []string{"PRIV"}}}, []string{"PRIV", "PUB"}},
+		{"a service-account token that lists PRIV", model.Actor{ActorRecord: dispatchwire.ActorRecord{Service: new("system:serviceaccount:legion:worker")}, Credential: &model.Credential{Projects: []string{"PRIV"}}}, []string{"PRIV", "PUB"}},
 		{"the shared token, which lists nothing", model.Actor{Credential: &model.Credential{}}, []string{"PUB"}},
 	} {
 		viewer, err := Resolve(context.Background(), database.Pool, test.actor)
@@ -128,7 +129,7 @@ func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 	}
 	for _, list := range lists {
 		callers = append(callers, caller{fmt.Sprintf("a token of no person listing %v", list),
-			model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: list}}, "", false, list})
+			model.Actor{ActorRecord: dispatchwire.ActorRecord{Service: new("system:serviceaccount:legion:worker")}, Credential: &model.Credential{Projects: list}}, "", false, list})
 	}
 	personSees := map[string][]string{}
 	for _, person := range []string{full, restricted} {
@@ -208,7 +209,7 @@ func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 		if c.person == "" || c.restricted {
 			continue
 		}
-		broker := model.Actor{Kind: "session", ID: "ses_broker", Owner: new(c.person),
+		broker := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_broker", Owner: new(c.person)},
 			Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_broker", Projects: c.listed}}
 		brokered, err := Resolve(ctx, database.Pool, broker)
 		if err != nil {

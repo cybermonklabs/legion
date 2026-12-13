@@ -13,6 +13,7 @@ import (
 	"time"
 
 	ygws "github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,7 +27,7 @@ func TestApplyOpsEditsLiveDocumentAndSettlesVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "one two one")
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	first := 0
 	applied, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "replace", Find: "two", With: "TWO"},
@@ -52,7 +53,7 @@ func TestApplyOpsReportsABatchThatWroteNoUpdatesAsUnchanged(t *testing.T) {
 	seedServiceText(t, service, artifactID, "before")
 	result, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "replace", Find: "before", With: "before"},
-	}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil)
 
 	if err != nil {
 		t.Fatalf("no-op edit: %v", err)
@@ -77,7 +78,7 @@ func TestApplyOpsReportsABatchThatWroteUpdatesAndNoMarkdownAsUnchanged(t *testin
 	result, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "insert", Markdown: "before", After: "end"},
 		{Op: "delete", Find: "before", Occurrence: &first},
-	}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil)
 
 	if err != nil {
 		t.Fatalf("round-trip edit: %v", err)
@@ -104,13 +105,13 @@ func TestApplyOpsReportsAnEditThatOnlyDropsAnAnchorMarkAsChanged(t *testing.T) {
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "Keep anchored words here.")
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
-		Kind: MarkComment, ID: "comment-1", By: model.Actor{Kind: "user", ID: "alice"},
+		Kind: MarkComment, ID: "comment-1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 	}, "anchored words", nil); err != nil {
 		t.Fatalf("anchor a comment: %v", err)
 	}
 	result, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "replace", Find: "Keep anchored words", With: "Keep anchored words"},
-	}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil)
 
 	if err != nil {
 		t.Fatalf("replace over the anchor: %v", err)
@@ -167,7 +168,7 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 	seedServiceText(t, service, artifactID, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n")
 	const commentID = "00000000-0000-4000-8000-000000000009"
 	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
-		Kind: MarkComment, ID: commentID, By: model.Actor{Kind: "user", ID: "alice"},
+		Kind: MarkComment, ID: commentID, By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 	}, "delete", nil)
 
 	if err != nil {
@@ -409,7 +410,7 @@ func TestKeepAskBlockInStepWritesTheAnswersWordsOnlyWhileAnotherBuildServes(t *t
 			if twoBuilds {
 				serveTwoBuilds(t, service.store)
 			}
-			alice := model.Actor{Kind: "user", ID: "alice"}
+			alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			words := "Yes."
 			at := time.Date(2026, 9, 12, 13, 20, 0, 0, time.UTC)
 			change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{"Yes"}, Text: &words, At: at})
@@ -428,7 +429,7 @@ func TestApplyOpsRejectsAmbiguousTargetWithoutChangingDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "same same")
-	_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "same", With: "changed"}}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+	_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "same", With: "changed"}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil)
 	var ambiguous *ErrAnchorAmbiguous
 	if !errors.As(err, &ambiguous) || ambiguous.Kind != "quote" || ambiguous.Target != "same" {
 		t.Fatalf("ambiguous edit error = %v, want the quote named", err)
@@ -444,7 +445,7 @@ func TestApplyOpsResolvesAgainstDocumentInsideApply(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "# First")
-	if _, err := joinedReplaceText(service, artifactID, "base", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, artifactID, "base", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("prepare document: %v", err)
 	}
 	// The write resolves inside the Apply of the room a browser edits; a write to a document no
@@ -466,7 +467,7 @@ func TestApplyOpsResolvesAgainstDocumentInsideApply(t *testing.T) {
 
 	result := make(chan error, 1)
 	go func() {
-		_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", Markdown: "!", After: "end"}}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+		_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", Markdown: "!", After: "end"}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil)
 		result <- err
 	}()
 	<-entered
@@ -486,7 +487,7 @@ func TestApplyOpsInsertsAtHeadingsAndEdgesAndReplacesInlineText(t *testing.T) {
 		{Op: "insert", Markdown: "Intro.", After: "heading:Title"},
 		{Op: "replace", Find: "text.", With: "text. more"},
 		{Op: "insert", Markdown: "- item", Before: "start"},
-	}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil)
 
 	if err != nil {
 		t.Fatal(err)
@@ -501,7 +502,7 @@ func TestApplyOpsRejectsAReplaceTheDocumentCannotHold(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "# keep")
-	_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "keep", With: "- a\n- b"}}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+	_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "keep", With: "- a\n- b"}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil)
 	var invalid *ErrInvalidOp
 	if !errors.As(err, &invalid) || invalid.Field != "with" || !strings.Contains(invalid.Reason, "which holds one line of text") {
 		t.Fatalf("err = %v", err)
@@ -2493,7 +2494,7 @@ func TestApplyOperationReplaceKeepsTheBlockIDAPinnedCommentNames(t *testing.T) {
 
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "replace", Find: "beta", With: "beta\n\n- a\n- b"},
-	}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil); err != nil {
 		t.Fatalf("write the blocks over the match: %v", err)
 	}
 	waitForDocumentText(t, service, artifactID, "Alpha\n\nbeta\n\n- a\n- b\n\ngamma.\n")
@@ -2810,7 +2811,7 @@ func TestApplyOpsReplaceWithAListKeepsAnOpenCommentsQuote(t *testing.T) {
 
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "replace", Find: "Body text here.", With: "- first\n- second"},
-	}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil); err != nil {
 		t.Fatalf("write the list over the paragraph's text: %v", err)
 	}
 
@@ -3580,7 +3581,7 @@ func askRowState(t *testing.T, service *Service, askID string) (state string, re
 	return state, resolutionKind
 }
 
-var editingSession = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+var editingSession = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 
 func TestApplyOpsMovingAnOpenAskBlockKeepsItsAsk(t *testing.T) {
 	t.Parallel()
@@ -3609,7 +3610,7 @@ func TestApplyOpsMovingAnAnsweredAskBlockKeepsItsAnswer(t *testing.T) {
 	service, artifactID, askID, settle, askEvents := blockAskHarness(t)
 	answeredAt := time.Date(2026, 9, 15, 17, 37, 34, 0, time.UTC)
 	change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{"REST"}, At: answeredAt})
-	change.Who, change.At = model.Actor{Kind: "user", ID: "alice"}, answeredAt
+	change.Who, change.At = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, answeredAt
 	settleTheDocumentsAsk(t, service, artifactID, change)
 	const answered = `#decision state="answered" answered_by="alice" answered_at="2026-09-15T17:37:34Z" selected=["REST"]` + "\n"
 	keptBlock := strings.Replace(askFixture, `multiple="false"}`, `multiple="false" state="answered" answered_by="alice" answered_at="2026-09-15T17:37:34Z"}`, 1)
@@ -3650,7 +3651,7 @@ func TestApplyOpsMovingAnAnsweredAskBlockKeepsItsAnswer(t *testing.T) {
 	}
 	// The person's own delete is taken, and leaves the answered row as the record; a resolved row
 	// carrying an answer is what the asks table forbids, and settlement must not fail on it.
-	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Block: "decision"}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Block: "decision"}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil); err != nil {
 		t.Fatalf("the person's delete of the answered ask block: %v", err)
 	}
 	waitForDocumentText(t, service, artifactID, "Context ends with no drift.\n")

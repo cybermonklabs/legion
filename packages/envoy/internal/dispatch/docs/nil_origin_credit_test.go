@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -291,7 +292,7 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 	// The bold run, made by a browser whose tab has closed since: the deleting browser's own
 	// document holds those words without the markers, so the delete it sends cannot tombstone
 	// markers it has never seen, which is what leaves them covering nothing in the room.
-	bolder := newRoomPeer(t, service, artifactID, 99, model.Actor{Kind: "user", ID: "mallory"}, nil)
+	bolder := newRoomPeer(t, service, artifactID, 99, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "mallory"}}, nil)
 	service.removeConnection(artifactID, 99)
 	bolded := bolder.text(nilOriginParagraph)
 	boldAt := strings.Index(bolded.ToString(), nilOriginWord)

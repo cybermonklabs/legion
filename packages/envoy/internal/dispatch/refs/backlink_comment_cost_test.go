@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -36,7 +37,7 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	counts, err := BacklinkCounts(ctx, database.Pool, who, "issue", []string{"ICOST-1"}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +45,7 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 	if counts["ICOST-1"] != 3000 {
 		t.Fatalf("got %d backlinks, want 3000", counts["ICOST-1"])
 	}
-	other, err := BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: "bob"}, "issue", []string{"ICOST-1"}, nil)
+	other, err := BacklinkCounts(ctx, database.Pool, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}, "issue", []string{"ICOST-1"}, nil)
 	if err != nil || other["ICOST-1"] != 2970 {
 		t.Fatalf("other reader's count = %d, error %v; want 2970", other["ICOST-1"], err)
 	}

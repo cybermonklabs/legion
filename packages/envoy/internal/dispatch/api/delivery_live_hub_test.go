@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -839,7 +840,7 @@ func seedHubSettings(t *testing.T, database *store.Store) {
 		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
 		ProductionJobNames: []string{"release / release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
 		PopulationAuthors: []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "test"}); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "test"}}); err != nil {
 		t.Fatalf("seed settings: %v", err)
 	}
 }
@@ -1698,7 +1699,7 @@ func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(
 
 	start := rig.mark()
 	written := appendHubEvent(t, rig, projectOwner("HUB").event("user_state.updated",
-		model.Actor{Kind: "session", ID: "session-not-shown"}, map[string]any{}))
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-not-shown"}}, map[string]any{}))
 	rig.waitForEvent(t, start, "the session's event on the hub's feed", func(note deliveryHubNote) bool {
 		return note.what == "event" && note.eventID == written.ID
 	})
@@ -1858,7 +1859,7 @@ func TestAnArchitectureSyncReachesEveryView(t *testing.T) {
 	// out first, so the recomputes counted below are the sync's.
 	rig.settlePastQuiet(t)
 	start := rig.mark()
-	appendHubEvent(t, rig, projectOwner("HUB").event("architecture.synced", model.Actor{Kind: "system", ID: "architecture-importer"}, map[string]any{"commit": "c2"}))
+	appendHubEvent(t, rig, projectOwner("HUB").event("architecture.synced", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "architecture-importer"}}, map[string]any{"commit": "c2"}))
 	// settle waits for the sync's event on the hub's feed, which stands behind the event horizon.
 	rig.passQuiet(t)
 	for _, kind := range []string{deliveryLiveTimeline, deliveryLiveMeasures, deliveryLivePipeline} {
@@ -1914,7 +1915,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	key := createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
 	// The relay starts nothing before the subscribe below, so no reader sees these events one at a
 	// time: they go in one commit.
-	appendHubEvents(t, rig, 299, projectOwner("HUB").event("user_state.updated", model.Actor{Kind: "user", ID: "alice"}, map[string]any{}))
+	appendHubEvents(t, rig, 299, projectOwner("HUB").event("user_state.updated", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, map[string]any{}))
 	upsertPR(t, rig.database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
@@ -2138,7 +2139,7 @@ func TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal(t *testing.T) {
 	rig.settle(t)
 	start := rig.mark()
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	ctx := t.Context()
 	raise := func(tx pgx.Tx, key string) {
 		t.Helper()

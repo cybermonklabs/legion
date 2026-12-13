@@ -15,8 +15,7 @@
 //
 // The package serves no request and makes none: api's routes call it (a project's create seeds
 // it, and the items route reads it), and a link is stored as its caller wrote it and its far side
-// is never fetched, so the package's own files import no HTTP client (imports_test.go reads their
-// import lists; packages they import, such as delivery for its GitHub reads, do import one).
+// is never fetched, so the package imports no HTTP client (imports_test.go).
 package evals
 
 import (
@@ -26,8 +25,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 )
 
 // The values the registry's enumerated columns hold, each the set the column's check in
@@ -91,7 +90,7 @@ const (
 // RegistryActor is who the server's own writes to `evals-md` are by: the section a registration
 // writes when its caller sends no method text, and the document's creation where that section is
 // its first.
-var RegistryActor = model.Actor{Kind: "system", ID: "eval-registry"}
+var RegistryActor = dispatchwire.ActorRecord{Kind: "system", ID: "eval-registry"}
 
 // Link is one link to a result outside Dispatch (R9): its relation, as the IANA registry names
 // one where one fits (`via`, `describedby`, `enclosure`) or Dispatch's own `source-rule`, any
@@ -122,19 +121,19 @@ type Definition struct {
 	ProjectKey string `json:"project_key"`
 	Slug       string `json:"slug"`
 	Computation
-	DocBlock        string      `json:"doc_block"`
-	Target          *float64    `json:"target"`
-	TargetInclusive bool        `json:"target_inclusive"`
-	TargetJudges    []string    `json:"target_judges"`
-	OwnerRole       string      `json:"owner_role"`
-	Person          string      `json:"person"`
-	IssueKey        string      `json:"issue_key"`
-	State           string      `json:"state"`
-	ReplacedBy      string      `json:"replaced_by"`
-	Links           []Link      `json:"links"`
-	WrittenVia      string      `json:"written_via"`
-	WrittenBy       model.Actor `json:"written_by"`
-	CreatedAt       time.Time   `json:"created_at"`
+	DocBlock        string                   `json:"doc_block"`
+	Target          *float64                 `json:"target"`
+	TargetInclusive bool                     `json:"target_inclusive"`
+	TargetJudges    []string                 `json:"target_judges"`
+	OwnerRole       string                   `json:"owner_role"`
+	Person          string                   `json:"person"`
+	IssueKey        string                   `json:"issue_key"`
+	State           string                   `json:"state"`
+	ReplacedBy      string                   `json:"replaced_by"`
+	Links           []Link                   `json:"links"`
+	WrittenVia      string                   `json:"written_via"`
+	WrittenBy       dispatchwire.ActorRecord `json:"written_by"`
+	CreatedAt       time.Time                `json:"created_at"`
 	// SetByPerson is every field of the eval a person's register write has named, sorted and
 	// each once, as a body spells it (Registration.personFields): the record that the field is a
 	// person's choice, written whether or not the write moved its value, and carried forward by
@@ -237,36 +236,36 @@ func (c SeriesComputation) same(other SeriesComputation) bool {
 // corrects, "" for none, and SupersededAt is when a correction replaced this one, nil while it
 // stands.
 type Reading struct {
-	ID                string         `json:"id"`
-	EvalID            string         `json:"eval_id"`
-	Series            string         `json:"series"`
-	RowKey            string         `json:"row_key"`
-	RowKind           string         `json:"row_kind"`
-	Col               string         `json:"col"`
-	Value             *float64       `json:"value"`
-	ValueAbsentReason string         `json:"value_absent_reason"`
-	Unit              string         `json:"unit"`
-	N                 *int64         `json:"n"`
-	NUnit             string         `json:"n_unit"`
-	CILow             *float64       `json:"ci_low"`
-	CIHigh            *float64       `json:"ci_high"`
-	CILevel           *float64       `json:"ci_level"`
-	Attributes        map[string]any `json:"attributes"`
-	Links             []Link         `json:"links"`
-	MeasuredAt        time.Time      `json:"measured_at"`
-	RecordedAt        time.Time      `json:"recorded_at"`
-	RecordedBy        model.Actor    `json:"recorded_by"`
-	Source            string         `json:"source"`
-	Note              string         `json:"note"`
-	Replaces          string         `json:"replaces"`
-	SupersededAt      *time.Time     `json:"superseded_at"`
+	ID                string                   `json:"id"`
+	EvalID            string                   `json:"eval_id"`
+	Series            string                   `json:"series"`
+	RowKey            string                   `json:"row_key"`
+	RowKind           string                   `json:"row_kind"`
+	Col               string                   `json:"col"`
+	Value             *float64                 `json:"value"`
+	ValueAbsentReason string                   `json:"value_absent_reason"`
+	Unit              string                   `json:"unit"`
+	N                 *int64                   `json:"n"`
+	NUnit             string                   `json:"n_unit"`
+	CILow             *float64                 `json:"ci_low"`
+	CIHigh            *float64                 `json:"ci_high"`
+	CILevel           *float64                 `json:"ci_level"`
+	Attributes        map[string]any           `json:"attributes"`
+	Links             []Link                   `json:"links"`
+	MeasuredAt        time.Time                `json:"measured_at"`
+	RecordedAt        time.Time                `json:"recorded_at"`
+	RecordedBy        dispatchwire.ActorRecord `json:"recorded_by"`
+	Source            string                   `json:"source"`
+	Note              string                   `json:"note"`
+	Replaces          string                   `json:"replaces"`
+	SupersededAt      *time.Time               `json:"superseded_at"`
 }
 
 // DayRow is one stored day row, every column of eval_days but its writer, which each write of a
 // row knows and each read names (Definition.writer): its key's project, eval, deploy repository
 // ("" for an eval no deploy repository moves; deploy_repos.go) and repository, its listing and its
 // bookkeeping (built_by, updated_at) beside its part, the columns the folds read
-// (measures.DayPart: its series, its day, the day's UTC midnight, and its values), so a builder's
+// (dayparts.Part: its series, its day, the day's UTC midnight, and its values), so a builder's
 // part is written as the row that holds it and a stored row is folded as its part.
 type DayRow struct {
 	ProjectKey string `json:"project_key"`
@@ -274,7 +273,7 @@ type DayRow struct {
 	DeployRepo string `json:"deploy_repo"`
 	Repo       string `json:"repo"`
 	Listed     bool   `json:"listed"`
-	measures.DayPart
+	dayparts.Part
 	BuiltBy   string    `json:"built_by"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -286,7 +285,7 @@ type DayRow struct {
 type WindowRow struct {
 	Range     string
 	EvalID    string
-	Part      measures.DayPart
+	Part      dayparts.Part
 	UpdatedAt time.Time
 	// owner is the key the row is stored under (owners.go): the reading project's own, or an owner
 	// key of the repository it publishes, whose row of one series and day can stand beside the

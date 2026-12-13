@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -868,9 +869,9 @@ func TestAcceptDuringTheSendLeavesTheSettleItsReceipt(t *testing.T) {
 // who first asked for it, whoever resumes it.
 func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 	t.Parallel()
-	alice := &model.Actor{Kind: "user", ID: "alice"}
-	bob := &model.Actor{Kind: "user", ID: "bob"}
-	session := &model.Actor{Kind: "session", ID: "s2"}
+	alice := &model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	bob := &model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
+	session := &model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s2"}}
 	assertRequester := func(t *testing.T, database *store.Store, messageID string, attempt int, want *model.Actor) {
 		t.Helper()
 		got := requester(t, database, messageID, attempt)

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
@@ -34,7 +35,7 @@ import (
 // writes, their events, and the facts it appends.
 //
 // kept for one release: decisions-step
-var DecisionStepActor = model.Actor{Kind: "system", ID: "dispatch-decisions-step"}
+var DecisionStepActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "dispatch-decisions-step"}}
 
 // DecisionIssue is what the third phase did for one issue, or, under a dry run, would have done.
 //

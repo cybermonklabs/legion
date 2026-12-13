@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 )
 
 // A logged eval's day rows are the readings write's (eval_days.writer `readings`), kept in its
@@ -207,7 +207,7 @@ func (p dayPart) lastBefore(q dayPart) bool {
 // lastOf is part's last value as the part of the reading that holds it: the value, its moment
 // and the write that stored it (LastRecordedAt, LastReading; the zero time and "" where the part
 // records no write, which every write orders after), and false where part holds no last value.
-func lastOf(part measures.DayPart) (dayPart, bool) {
+func lastOf(part dayparts.Part) (dayPart, bool) {
 	if part.LastValue == nil || part.LastAt == nil {
 		return dayPart{}, false
 	}
@@ -224,7 +224,7 @@ func dayKeysOf(reading Reading, row int) ([]dayKey, dayPart, bool) {
 	if reading.Value == nil {
 		return nil, dayPart{}, false
 	}
-	day := measures.Midnight(reading.MeasuredAt)
+	day := dayparts.Midnight(reading.MeasuredAt)
 	keys := []dayKey{{series: reading.Series, day: day}}
 	if repo, ok := reading.Attributes["repo"].(string); ok && repo != "" {
 		keys = append(keys, dayKey{series: reading.Series, repo: repo, day: day})
@@ -440,7 +440,7 @@ func writeLoggedZeros(ctx context.Context, w *writeTx, definition Definition, ke
 	if err := w.QueryRow(ctx, `select statement_timestamp()`).Scan(&clock); err != nil {
 		return fmt.Errorf("read the database's clock for the zero rows of %s: %w", definition.EvalID, err)
 	}
-	today := measures.Midnight(clock)
+	today := dayparts.Midnight(clock)
 	// Beside its two arrays the statement sends four texts and today, a date of at most 8 bytes after
 	// its 4 of length.
 	base := paramBytes(2, definition.ProjectKey, writerReadings, builtBy, definition.EvalID) + 4 + 8
@@ -495,7 +495,7 @@ func dropEmptiedRows(ctx context.Context, w *writeTx, definition Definition, key
 	widen := func(rows pgx.Rows) error {
 		var day time.Time
 		_, err := pgx.ForEachRow(rows, []any{&day}, func() error {
-			spans.add(definition.EvalID, measures.Midnight(day), measures.Midnight(day))
+			spans.add(definition.EvalID, dayparts.Midnight(day), dayparts.Midnight(day))
 			return nil
 		})
 		if err != nil {
@@ -591,7 +591,7 @@ func writeZeroRows(ctx context.Context, tx pgx.Tx, stored string, spans daySpans
 	var evalID string
 	var first, last time.Time
 	if _, err := pgx.ForEachRow(rows, []any{&evalID, &first, &last, &count}, func() error {
-		spans.add(evalID, measures.Midnight(first), measures.Midnight(last))
+		spans.add(evalID, dayparts.Midnight(first), dayparts.Midnight(last))
 		written += count
 		return nil
 	}); err != nil {
@@ -707,7 +707,7 @@ func dayUpdates(project, evalID, builtBy string, rows []DayRow) iter.Seq[[]any] 
 // step, 1 fused).
 func addParts(row DayRow, parts []dayPart, blame int) (DayRow, int) {
 	samples := slices.Clone(row.Samples)
-	num, den := measures.ValueOrZero(row.Num), measures.ValueOrZero(row.Den)
+	num, den := dayparts.ValueOrZero(row.Num), dayparts.ValueOrZero(row.Den)
 	sum, largest := 0.0, math.Inf(-1)
 	for _, value := range samples {
 		sum += value
@@ -715,7 +715,7 @@ func addParts(row DayRow, parts []dayPart, blame int) (DayRow, int) {
 	}
 	lastValue, lastAt, lastRecordedAt, lastReading := row.LastValue, row.LastAt, row.LastRecordedAt, row.LastReading
 	// holder is the part whose value is the last: the row's own, until a part comes after it.
-	holder, held := lastOf(row.DayPart)
+	holder, held := lastOf(row.Part)
 	overflow := -1
 	for _, part := range parts {
 		samples = append(samples, part.value)
@@ -840,7 +840,7 @@ func standingParts(ctx context.Context, tx pgx.Tx, evalID string, keys []dayKey,
 // repository, day). standing is the ids of the standing readings of the keys' days, materialized,
 // so each day's readings are read once, through the index, whatever plan the joins after it take.
 // Each reading is then matched to its keys by series and by the day itself, the UTC midnight its
-// measured_at falls in, which every key's day is (dayKeysOf's measures.Midnight, or a date of
+// measured_at falls in, which every key's day is (dayKeysOf's dayparts.Midnight, or a date of
 // eval_days): a hash join keys on it, where a match on the range of each key's day tested each
 // reading against every key of its series.
 const standingPartsQuery = `

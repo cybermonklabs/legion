@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -130,7 +131,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 	identity := f.served.deps.Embedder.Identity()
 	statements := searchKinds(0).statements()
 	versions := store.TextVersions{Cut: databaseCut(t, f.database).Time()}
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	search := func(name, sql string, scope func(*searchParameters), meaning, present bool) planCorpusStatement {
 		parameters := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: who, viewer: viewer}
 		if scope != nil {

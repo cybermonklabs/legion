@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -55,7 +55,7 @@ func TestAWindowPastTheBoundCostsItsOwnDayAlone(t *testing.T) {
 		t.Fatalf("the history holds no run %d, its first deploy to complete", firstApply.RunID)
 	}
 	firstRun := fixture.Runs[at]
-	first := measures.Midnight(firstRun.StartedAt)
+	first := dayparts.Midnight(firstRun.StartedAt)
 	middle := first.AddDate(0, 0, 2)
 	if !middle.AddDate(0, 0, 1).Before(fixture.To) {
 		t.Fatalf("the history's first deploy to complete started on %s, and the day after the middle day two days on is past the history's last, %s",
@@ -65,7 +65,7 @@ func TestAWindowPastTheBoundCostsItsOwnDayAlone(t *testing.T) {
 	var touched []delivery.DeliveryPullRequest
 	for _, day := range named {
 		at := slices.IndexFunc(fixture.PullRequests, func(pr delivery.DeliveryPullRequest) bool {
-			return pr.MergedAt != nil && measures.Midnight(*pr.MergedAt).Equal(day)
+			return pr.MergedAt != nil && dayparts.Midnight(*pr.MergedAt).Equal(day)
 		})
 		if at < 0 {
 			t.Fatalf("the history merges no pull request on %s", day.Format(time.DateOnly))

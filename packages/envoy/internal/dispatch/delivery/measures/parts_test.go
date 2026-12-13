@@ -3,6 +3,8 @@ package measures
 import (
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 )
 
 // foldDays are the two UTC days the hand-built parts below are of.
@@ -11,14 +13,14 @@ var foldDays = []time.Time{time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), time.Da
 // minutesParts are two days' minutes, the first day's few and short and the second's many and
 // long, so the quantile of their union and the mean of their two daily quantiles part ways: the
 // union [1 2 3 10 20 30 40 100] has median 15 and p90 58, where the days' medians are 2 and 30.
-func minutesParts(counts ...map[string]float64) []DayPart {
+func minutesParts(counts ...map[string]float64) []dayparts.Part {
 	count := func(day int) map[string]float64 {
 		if day < len(counts) {
 			return counts[day]
 		}
 		return nil
 	}
-	return []DayPart{
+	return []dayparts.Part{
 		{Series: SeriesMinutes, Day: foldDays[0], N: 3, Sum: new(6.0), Max: new(3.0), Samples: []float64{3, 1, 2}, Counts: count(0)},
 		{Series: SeriesMinutes, Day: foldDays[1], N: 5, Sum: new(200.0), Max: new(100.0), Samples: []float64{100, 10, 40, 20, 30}, Counts: count(1)},
 	}
@@ -50,12 +52,12 @@ func TestAQuantileFoldsTheMergeOfTheDaysSamples(t *testing.T) {
 func TestAShareFoldsTheSummedNumeratorOverTheSummedDenominator(t *testing.T) {
 	// One run of one concluded on the first day, one of nine on the second: 2/10 in all, where the
 	// days' shares, 1 and 1/9, average 5/9.
-	share := func(series string, counts ...map[string]float64) []DayPart {
+	share := func(series string, counts ...map[string]float64) []dayparts.Part {
 		first, second := map[string]float64(nil), map[string]float64(nil)
 		if len(counts) == 2 {
 			first, second = counts[0], counts[1]
 		}
-		return []DayPart{
+		return []dayparts.Part{
 			{Series: series, Day: foldDays[0], N: 1, Num: new(1.0), Den: new(1.0), Counts: first},
 			{Series: series, Day: foldDays[1], N: 9, Num: new(1.0), Den: new(9.0), Counts: second},
 		}
@@ -89,9 +91,9 @@ func TestAShareFoldsTheSummedNumeratorOverTheSummedDenominator(t *testing.T) {
 // TestACountFoldsTheSumOfTheDays: FoldDeployFrequency adds the days' deploys and the deploys that
 // shipped a pull request, and divides each by the window's days.
 func TestACountFoldsTheSumOfTheDays(t *testing.T) {
-	parts := []DayPart{
-		CountPart(foldDays[0], SeriesDeploys, 3, map[string]float64{CountWithPRs: 1}),
-		CountPart(foldDays[1], SeriesDeploys, 5, map[string]float64{CountWithPRs: 4}),
+	parts := []dayparts.Part{
+		dayparts.CountPart(foldDays[0], SeriesDeploys, 3, map[string]float64{CountWithPRs: 1}),
+		dayparts.CountPart(foldDays[1], SeriesDeploys, 5, map[string]float64{CountWithPRs: 4}),
 	}
 	got := FoldDeployFrequency(parts, Window{From: foldDays[0], To: foldDays[1].Add(day)})
 	if got == nil || *got != (DeployFrequency{SuccessfulDeploys: 8, DeploysWithPRs: 5, PerDay: 4, WithPRsPerDay: 2.5}) {
@@ -106,8 +108,8 @@ func TestACountFoldsTheSumOfTheDays(t *testing.T) {
 // a zero part alike, as the Delivery page has always read it with no failure source.
 func TestNoPartsReadNoValueAndAZeroPartReadsZero(t *testing.T) {
 	window := Window{From: foldDays[0], To: foldDays[0].Add(day)}
-	other := []DayPart{CountPart(foldDays[0], "elsewhere", 4, nil), RatioPart(foldDays[0], "elsewhere", 1, 2, nil)}
-	for name, parts := range map[string][]DayPart{"no part": nil, "another series' parts": other} {
+	other := []dayparts.Part{dayparts.CountPart(foldDays[0], "elsewhere", 4, nil), dayparts.RatioPart(foldDays[0], "elsewhere", 1, 2, nil)}
+	for name, parts := range map[string][]dayparts.Part{"no part": nil, "another series' parts": other} {
 		if got := FoldDeployFrequency(parts, window); got != nil {
 			t.Errorf("%s: FoldDeployFrequency = %+v, want nil", name, got)
 		}

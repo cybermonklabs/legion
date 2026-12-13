@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -180,11 +181,11 @@ func TestTheSettlementTreeReadOfAResidentRoomMatchesTheReadPointsTree(t *testing
 		"| Column | Value |\n| --- | --- |\n| row | cell |\n| other | **cell** |\n\n"+
 		"- first item\n- second item with `code`\n")
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
-		Kind: MarkComment, ID: "c-settlement-read", By: model.Actor{Kind: "user", ID: "alice"},
+		Kind: MarkComment, ID: "c-settlement-read", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 	}, "anchored words", nil); err != nil {
 		t.Fatalf("anchor a comment: %v", err)
 	}
-	bob := model.Actor{Kind: "session", ID: "bob-session"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "bob-session"}}
 	editAsConnectedPeer(t, service, artifactID, 1, bob, replaceRun("cell", "cell edited"))
 	editAsConnectedPeer(t, service, artifactID, 2, bob, appendBlocks(t, "A line the browser typed.\n"))
 

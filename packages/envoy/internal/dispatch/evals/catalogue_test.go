@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -38,6 +39,7 @@ func sourceFunction(t *testing.T, source string) (string, string) {
 // that function, so a reader of the section is sent to the code that is the eval's rule.
 func TestEveryCatalogueSourceNamesAnExportedFunctionOfTheServer(t *testing.T) {
 	t.Parallel()
+	catalogue := newReadStore().catalogue
 	files := token.NewFileSet()
 	declared := map[string]map[string]string{}
 	resolved := 0
@@ -92,6 +94,8 @@ func TestEveryCatalogueSourceNamesAnExportedFunctionOfTheServer(t *testing.T) {
 // listed and a headline one.
 func TestEveryCatalogueEvalIsComputedAndRestatesNoRule(t *testing.T) {
 	t.Parallel()
+	registry := newReadStore()
+	catalogue := registry.catalogue
 	if len(catalogue) == 0 {
 		t.Fatal("the catalogue holds no eval")
 	}
@@ -141,7 +145,7 @@ func TestEveryCatalogueEvalIsComputedAndRestatesNoRule(t *testing.T) {
 		if primaries > 1 {
 			t.Errorf("%s has %d primary series, want at most one", slug, primaries)
 		}
-		folded := FoldStatistics(definition, entry.series, nil, days)
+		folded := registry.FoldStatistics(definition, entry.series, nil, days)
 		for _, judge := range definition.TargetJudges {
 			series, stat, found := strings.Cut(judge, ".")
 			if !found || !names[series] {
@@ -170,6 +174,7 @@ func TestEveryCatalogueEvalIsComputedAndRestatesNoRule(t *testing.T) {
 // every other eval's target is off.
 func TestTheSeededTargetsAreMainsDefaultTargets(t *testing.T) {
 	t.Parallel()
+	catalogue := newReadStore().catalogue
 	main := measures.DefaultTargets
 	want := map[string]struct {
 		target    float64
@@ -208,6 +213,7 @@ func TestTheSeededTargetsAreMainsDefaultTargets(t *testing.T) {
 // entryOf is the catalogue's entry of slug.
 func entryOf(t *testing.T, slug string) catalogueEntry {
 	t.Helper()
+	catalogue := newReadStore().catalogue
 	index := slices.IndexFunc(catalogue, func(entry catalogueEntry) bool { return entry.definition.Slug == slug })
 	if index < 0 {
 		t.Fatalf("the catalogue holds no %s", slug)
@@ -235,6 +241,8 @@ func seriesNames(entry catalogueEntry) []string {
 // row of the zero day.
 func TestTheCatalogueSeriesAreTheSeriesTheDayBuildersBuild(t *testing.T) {
 	t.Parallel()
+	registry := newReadStore()
+	catalogue := registry.catalogue
 	day := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
 	built := map[string][]string{}
 	for _, row := range ZeroLegionDay("EVAL", day, legionDaySlugs...).Rows {
@@ -253,7 +261,7 @@ func TestTheCatalogueSeriesAreTheSeriesTheDayBuildersBuild(t *testing.T) {
 	settings := delivery.DeliverySettings{StagingE2EJobName: new("e2e"), StagingApplyJobName: new("staging-apply")}
 	// One repository kept as the deploy repository, whose zero rows are those of the evals that
 	// read it; the evals that read none have theirs once.
-	zero := ZeroDeliveryDay(settings, "EVAL", day, []string{"acme/deploy"})
+	zero := registry.ZeroDeliveryDay(evaladapter.Settings(settings), "EVAL", day, []string{"acme/deploy"})
 	for _, row := range zero.Rows {
 		slug := strings.TrimPrefix(row.EvalID, "EVAL/")
 		built[slug] = append(built[slug], row.Series)
@@ -262,7 +270,7 @@ func TestTheCatalogueSeriesAreTheSeriesTheDayBuildersBuild(t *testing.T) {
 		t.Errorf("%s has zero-day rows %v from ZeroDeliveryDay, want none: its row is written on its own", SlugUnownedP0, built[SlugUnownedP0])
 	}
 	built[SlugUnownedP0] = append(built[SlugUnownedP0], SeriesUnownedP0)
-	built[SlugPRCI] = append(built[SlugPRCI], SeriesJobs)
+	built[SlugPRCI] = append(built[SlugPRCI], registry.seriesJobs)
 	for slug := range built {
 		slices.Sort(built[slug])
 	}
@@ -295,10 +303,12 @@ func TestTheCatalogueSeriesAreTheSeriesTheDayBuildersBuild(t *testing.T) {
 // states rather than one no read can give a value.
 func TestEveryCatalogueSeriesIsStatedByItsHeadline(t *testing.T) {
 	t.Parallel()
+	registry := newReadStore()
+	catalogue := registry.catalogue
 	days := Range{From: time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)}
 	checked := 0
 	for _, entry := range catalogue {
-		folded := FoldStatistics(entry.definition, entry.series, nil, days)
+		folded := registry.FoldStatistics(entry.definition, entry.series, nil, days)
 		for _, series := range entry.series {
 			if !series.Listed {
 				continue

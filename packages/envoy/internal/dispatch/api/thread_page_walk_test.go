@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -252,14 +253,14 @@ func TestCommentThreadPagePersonInHoldsThePeoplesAndTheTextsThreads(t *testing.T
 	create("A person's reply", "alice", map[string]any{"reply_to": answered}, 3)
 	anchored := create("On the spec", "", map[string]any{"anchor": map[string]any{"artifact": "spec", "quote": "selected words"}}, 4)
 	quoted := create("An agent's quoted words", "", nil, 5)
-	replier := model.Actor{Kind: "session", ID: "agent-replier"}
+	replier := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-replier"}}
 	create("On the words", "", withQuote(map[string]any{"reply_to": quoted, "actor": replier}, "reply_to_block", "b1", "quoted words", 0), 6)
 	block := create("An agent's whole block", "", nil, 7)
 	create("On the block alone", "", map[string]any{"reply_to": block, "reply_to_block": "b1", "actor": replier}, 8)
 	create("An unanchored agent root", "", nil, 9)
 	token := mintPersonalToken(t, h, "alice", "Thread page fixture", nil)
 	owned := agentRequest(t, h, http.MethodPost, target, map[string]any{
-		"body": "A session with a personal token", "actor": model.Actor{Kind: "session", ID: "agent-for-alice"},
+		"body": "A session with a personal token", "actor": model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-for-alice"}},
 	}, token.Token)
 	timeFixtureEntry(t, db, "comments", createdID(t, owned), 10)
 	for i := range 25 {
@@ -300,8 +301,10 @@ func TestThreadPageAuthorKeepsTheThreadsTheActorWroteIn(t *testing.T) {
 	})
 	t.Run("messages", func(t *testing.T) {
 		target := "/api/v1/issues/" + issue.Key + "/messages"
-		user := func(id string) model.Actor { return model.Actor{Kind: "user", ID: id} }
-		agent := model.Actor{Kind: "session", ID: authorSession()}
+		user := func(id string) model.Actor {
+			return model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: id}}
+		}
+		agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: authorSession()}}
 		person := seedPageMessage(t, db, issue.Key, user("alice"), nil, nil, 1)
 		answered := seedPageMessage(t, db, issue.Key, user("bob"), nil, nil, 2)
 		seedPageMessage(t, db, issue.Key, user("alice"), &answered, nil, 3)
@@ -400,10 +403,10 @@ func TestMessageThreadPagePersonSplitsThreadsAndLeavesOutTheDaemons(t *testing.T
 	h, db := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, h, "PROJ", "People in message threads", "A spec")
 	target := "/api/v1/issues/" + issue.Key + "/messages"
-	daemon := model.Actor{Kind: "session", ID: "legion-daemon:PROJ"}
-	other := model.Actor{Kind: "session", ID: "legion-daemon:OTHER"}
-	agent := model.Actor{Kind: "session", ID: authorSession()}
-	person := model.Actor{Kind: "user", ID: "alice"}
+	daemon := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "legion-daemon:PROJ"}}
+	other := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "legion-daemon:OTHER"}}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: authorSession()}}
+	person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	write := func(actor model.Actor, parent, target *string, n int) string {
 		return seedPageMessage(t, db, issue.Key, actor, parent, target, n)
 	}
@@ -465,7 +468,7 @@ func setAskActivity(t *testing.T, db *store.Store, id, column string, at time.Ti
 	var who model.Actor
 	switch {
 	case column == "answer" && answer != nil:
-		answer.At, who = at, model.Actor{Kind: "user", ID: answer.User}
+		answer.At, who = at, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: answer.User}}
 	case column == "resolution" && resolution != nil:
 		resolution.At, who = at, resolution.Actor
 	default:

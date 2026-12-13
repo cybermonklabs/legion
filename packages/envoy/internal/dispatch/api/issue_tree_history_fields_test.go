@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -52,6 +53,7 @@ type historicalTreeShape struct {
 var (
 	historicalMarshaler        = reflect.TypeFor[json.Marshaler]()
 	historicalModelPath        = reflect.TypeFor[model.Actor]().PkgPath()
+	historicalWirePath         = reflect.TypeFor[dispatchwire.ActorRecord]().PkgPath()
 	historicalDisplayModelPath = reflect.TypeFor[displaymodel.HistoricalIssueTreeRead]().PkgPath()
 )
 
@@ -70,9 +72,8 @@ type historicalReflectedShape struct {
 	arms    []string
 }
 
-// historicalTreeHeld is the object of the answer a field of type typ holds, a struct of package
-// model or displaymodel, and whether the field holds a list of them; nil for a value, such as a
-// time, a display tree or a map of strings.
+// historicalTreeHeld leaves out value types, such as a time, a display tree or a map of strings,
+// so the inventory follows only the domain objects an answer writes.
 func historicalTreeHeld(typ reflect.Type) (reflect.Type, bool) {
 	list := false
 	if typ.Kind() == reflect.Pointer {
@@ -84,7 +85,7 @@ func historicalTreeHeld(typ reflect.Type) (reflect.Type, bool) {
 			typ = typ.Elem()
 		}
 	}
-	if typ.Kind() != reflect.Struct || (typ.PkgPath() != historicalModelPath && typ.PkgPath() != historicalDisplayModelPath) {
+	if typ.Kind() != reflect.Struct || (typ.PkgPath() != historicalModelPath && typ.PkgPath() != historicalWirePath && typ.PkgPath() != historicalDisplayModelPath) {
 		return nil, false
 	}
 	return typ, list
@@ -232,7 +233,7 @@ func historicalBlockNodes(t *testing.T, version docs.LegacyVersion, slug string,
 func historicalTreeExamples(t *testing.T) []historicalTreeExample {
 	t.Helper()
 	a1 := uuid.MustParse(docstest.HistoryA1)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 	spec := displaymodel.HistoricalIssueTreeRead{
 		Issue: "HIST-1", View: "spec", Version: 1, History: historicalComplete(contracts.HistoricalTreeContentMarkdown),
@@ -292,7 +293,7 @@ func historicalTreeExamples(t *testing.T) []historicalTreeExample {
 // member they record. Each member it leaves out is one a version may not record.
 func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, []string) {
 	t.Helper()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	var absent []string
 	leaveOut := func(index int, members ...string) {
 		for _, member := range members {
@@ -329,7 +330,7 @@ func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, [
 		"decision/links/0/to/pin/state")
 	answered := displaymodel.HistoricalTreeNode{
 		Kind: "ask", ID: historyQ, Supertag: "ask", Role: "query", Text: "Choose café?",
-		Author: []model.Actor{{Kind: "session", ID: "asker"}}, MadeAt: historyTime(t, "2026-10-01T00:00:10Z"),
+		Author: []model.Actor{{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "asker"}}}, MadeAt: historyTime(t, "2026-10-01T00:00:10Z"),
 		Ask: &displaymodel.HistoricalTreeAsk{
 			Options: []model.AskOption{{Label: "A"}, {Label: "B", Description: "The second."}}, Urgency: "med",
 			Answer: new("B, exactly."), Selected: []string{"B"}, AnsweredBy: new("alice"),
@@ -352,7 +353,7 @@ func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, [
 	result := displaymodel.HistoricalTreeNode{
 		Kind: "result", ID: historyZ, Supertag: "result", Issue: "HIST-3", Role: "context", Text: "ok",
 		Parent: &displaymodel.HistoricalTreeParent{Kind: "block", ID: "HIST-3/verification-md#c-one", Supertag: "check", FirstLine: "Pass café.", Issue: "HIST-3"},
-		Author: []model.Actor{{Kind: "session", ID: "tester"}}, MadeAt: historyTime(t, "2026-10-01T00:00:40Z"),
+		Author: []model.Actor{{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "tester"}}}, MadeAt: historyTime(t, "2026-10-01T00:00:40Z"),
 		Attributes: map[string]string{
 			"surface": "api", "run": "printf ok", "observed": "ok", "commit": "1111111111111111111111111111111111111111",
 			"role": "tester", "failed": "0", "skipped": "0", "excluded": "0", "negative_control": "print bad",
@@ -385,7 +386,7 @@ func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, [
 	leaveOut(5, "no_conversation", "plan/position", "plan/cycle")
 	issue := displaymodel.HistoricalTreeNode{
 		Kind: "issue", ID: "HIST-2", Supertag: "issue", Issue: "HIST-2", Role: "context", Text: "History two",
-		Rank: new("V"), PlacementSeq: new(int64(42)), Author: []model.Actor{{Kind: "user", ID: "alice", Proven: true}},
+		Rank: new("V"), PlacementSeq: new(int64(42)), Author: []model.Actor{{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}},
 		State: "live", Visibility: "project", MadeAt: historyTime(t, "2026-09-30T12:00:00Z"), Attributes: map[string]string{},
 		Plan: &displaymodel.HistoricalTreePlan{
 			Position: new(0), Needs: []displaymodel.HistoricalTreeNeed{}, Skills: []string{}, Docs: []string{},
@@ -404,9 +405,9 @@ func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, [
 			FirstLine: "echo <span data-proof=\"comment\" data-id=\"m-second\" data-by=\"user:alice\">echo</span> café.",
 		},
 		Author: []model.Actor{{
-			Kind: "session", ID: "messenger", Owner: new("alice"), Service: new("system:serviceaccount:legion:messenger"),
-			Project: new("HIST"), Proven: true,
-			Origin: &model.ActorOrigin{Host: "box", Machine: "machine-1", Cwd: "/work", Tmux: "main", Pane: "%1", SessionTitle: "First title"},
+			ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "messenger", Owner: new("alice"), Service: new("system:serviceaccount:legion:messenger"),
+				Project: new("HIST"), Proven: true,
+				Origin: &dispatchwire.ActorOrigin{Host: "box", Machine: "machine-1", Cwd: "/work", Tmux: "main", Pane: "%1", SessionTitle: "First title"}},
 		}},
 		MadeAt: historyTime(t, "2026-10-01T00:00:30Z"), EditedAt: historyTime(t, "2026-10-01T00:05:00Z"),
 		Anchor: &displaymodel.HistoricalTreeAnchor{Document: &displaymodel.HistoricalTreeDocumentAnchor{
@@ -418,9 +419,9 @@ func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, [
 	finding := "lens/80720000-0000-4000-8000-000000000501#b1"
 	deleted := displaymodel.HistoricalTreeNode{
 		Kind: "comment", ID: "80720000-0000-4000-8000-000000000302", Supertag: "comment", Role: "context",
-		Author: []model.Actor{{Kind: "user", ID: "alice", Proven: true, Act: &model.ActorAct{
+		Author: []model.Actor{{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true, Act: &dispatchwire.ActorAct{
 			Session: "historical-session", SessionProven: true, TokenID: "token-1", TokenName: "laptop", Scopes: []string{"person", "approve"},
-		}}},
+		}}}},
 		MadeAt: historyTime(t, "2026-10-01T00:00:35Z"), DeletedAt: historyTime(t, "2026-10-01T00:04:00Z"), DeletedBy: &alice,
 		Anchor: &displaymodel.HistoricalTreeAnchor{Node: &displaymodel.HistoricalTreeNodeAnchor{
 			Node: displaymodel.HistoricalTreeAnchorNode{Kind: "block", ID: finding}, Quote: "risk words",

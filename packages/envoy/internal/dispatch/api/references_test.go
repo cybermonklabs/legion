@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1851,7 +1852,7 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 			t.Fatalf("index comment %s: %v", commentID, err)
 		}
 		event, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: new(issueKey), Type: "comment.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+			IssueKey: new(issueKey), Type: "comment.updated", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			Payload: map[string]any{"comment_id": commentID},
 		})
 		if err != nil {

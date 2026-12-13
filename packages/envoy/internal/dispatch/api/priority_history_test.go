@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -36,8 +37,8 @@ func TestPriorityHistory(t *testing.T) {
 		return stamps.Now()
 	}
 	createTestProject(t, handler, "CORE")
-	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
-	bob := model.Actor{Kind: "user", ID: "bob", Proven: true}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob", Proven: true}}
 
 	madeAt := next()
 	made := createTestPriority(t, handler, map[string]any{

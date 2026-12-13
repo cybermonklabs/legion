@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -498,7 +499,7 @@ func newVerdictCall(t *testing.T) *verdictCall {
 	service := newTestServiceOn(t, database)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n")
-	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "alice"})
+	service.addConnection(artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	testcleanup.Add(t, func() {
 		service.purgeSuppressedPersistence(artifactID)
 		service.removeConnection(artifactID, 1)

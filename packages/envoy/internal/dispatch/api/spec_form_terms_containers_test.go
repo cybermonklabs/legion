@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -460,7 +461,7 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 		reparentFormIssue(t, tree.handler, d.Key, tree.root)
 		seq := reopenFormIssue(t, tree, d.Key)
 		lines := append(fault.lines(2), latestUnreadLine("spec.md", 1, d.Key))
-		requireLeftResolved(t, tree.handler, tree.database, d.Key, seq, request, strings.Join(lines, "\n"), model.Actor{Kind: "user", ID: "alice"})
+		requireLeftResolved(t, tree.handler, tree.database, d.Key, seq, request, strings.Join(lines, "\n"), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	})
 }
 

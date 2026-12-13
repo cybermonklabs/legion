@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -475,7 +476,7 @@ func markingStatements(t *testing.T) []namedStatement {
 		t.Fatalf("refs.CommentsNamingNoNode sent %d statements, want its one read", len(read.sql))
 	}
 	statements = append(statements, namedStatement{"refs.CommentsNamingNoNode", read.sql[0]})
-	author := model.Actor{Kind: "user", ID: "alice"}
+	author := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	at := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	node, tuples := graphstore.CommentFacts(nil, "00000000-0000-0000-0000-000000000001", author, at, 1, "CORE-1", "CORE-1", "CORE", nil)
 	write := refs.CommentWrite{Nodes: []graphstore.Node{node}, Tuples: tuples}

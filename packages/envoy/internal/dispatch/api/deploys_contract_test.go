@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -18,12 +19,12 @@ import (
 func TestADeployRecordNamesItsWriter(t *testing.T) {
 	t.Parallel()
 	for _, actor := range []model.Actor{
-		{Kind: "user", ID: "alice", Proven: true},
-		{Kind: "session", ID: "personal", Owner: new("alice"), Credential: &model.Credential{TokenID: "token"}},
-		{Kind: "session", ID: "pod", Service: new("system:serviceaccount:acme:worker")},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "personal", Owner: new("alice")}, Credential: &model.Credential{TokenID: "token"}},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "pod", Service: new("system:serviceaccount:acme:worker")}},
 		{Credential: &model.Credential{}},
-		{Kind: "session", ID: "broker", Owner: new("alice"), Proven: true, Credential: &model.Credential{Session: "broker", Scopes: []string{model.ScopePerson}}},
-		{Kind: "session", ID: "job", Service: new("acme/release/.github/workflows/deploy.yml@refs/heads/main"), Proven: true},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "broker", Owner: new("alice"), Proven: true}, Credential: &model.Credential{Session: "broker", Scopes: []string{model.ScopePerson}}},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "job", Service: new("acme/release/.github/workflows/deploy.yml@refs/heads/main"), Proven: true}},
 	} {
 		if got, want := deployWriterOf(actor), actor.Recorded(); !reflect.DeepEqual(got, want) {
 			t.Errorf("writer for %+v = %+v, want %+v", actor, got, want)

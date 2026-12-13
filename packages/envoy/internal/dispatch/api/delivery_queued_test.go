@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1031,7 +1032,7 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 	direct := directServer(deps)
 	ctx := context.Background()
 
-	liveness, err := direct.fetchHolderLiveness(ctx, model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s1"}})
+	liveness, err := direct.fetchHolderLiveness(ctx, model.IssueClaim{Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}}})
 	if err != nil {
 		t.Fatalf("read the holder's liveness: %v", err)
 	}

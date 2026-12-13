@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -269,7 +270,7 @@ func TestTheAgentsListAnswersTheSameBytes(t *testing.T) {
 		}
 	}
 	activity := time.Date(2026, time.October, 26, 11, 0, 0, 0, time.UTC)
-	insertEventAt(t, database, "TEST-1", "message.created", model.Actor{Kind: "session", ID: "ses-stalled"}, struct{}{}, activity)
+	insertEventAt(t, database, "TEST-1", "message.created", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses-stalled"}}, struct{}{}, activity)
 
 	bodies := readGoldenBodies(t, handler, map[string]string{
 		"GET /api/v1/agents": "/api/v1/agents",

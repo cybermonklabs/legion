@@ -28,6 +28,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -1408,7 +1409,7 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	// Spec.CheckedTree's checker as the daemon writes it: its start at the moment it started, and
 	// its end, failed and returned to the implementer's step, at the moment it ended.
 	if len(s.rows.planIssues) > 0 {
-		daemon := model.Actor{Kind: "session", ID: ciphertoken.LegionDaemonSessionPrefix + s.spec.Project}
+		daemon := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: ciphertoken.LegionDaemonSessionPrefix + s.spec.Project}}
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			for index, issue := range s.rows.planIssues {
 				if _, err := workflowstore.PutPlan(ctx, tx, s.planWrite(issue, s.rows.planSteps[index]), daemon, s.rows.planAt[index]); err != nil {

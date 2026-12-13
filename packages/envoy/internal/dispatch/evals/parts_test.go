@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 )
 
-// TestADayRowsPartIsStoredAndReadBackWithNothingLost: a day row is its part (measures.DayPart)
+// TestADayRowsPartIsStoredAndReadBackWithNothingLost: a day row is its part (dayparts.Part)
 // beside its key and bookkeeping, and a row written with every field of its part set reads back
 // holding the same part, both as a stored row (scanDay) and as the window read the folds read
 // (DayWindowIn), with its key and bookkeeping kept, so a field added to the part and not to the
@@ -24,7 +24,7 @@ func TestADayRowsPartIsStoredAndReadBackWithNothingLost(t *testing.T) {
 	r := newRig(t)
 	day := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
 	lastAt, recordedAt := day.Add(17*time.Hour), day.Add(18*time.Hour)
-	part := measures.DayPart{
+	part := dayparts.Part{
 		Series: "minutes", Day: day, N: 3, Sum: new(12.5), Num: new(2.0), Den: new(3.0), Max: new(7.5),
 		Samples: []float64{2, 3, 7.5}, Counts: map[string]float64{"success": 2, "failure": 1},
 		LastValue: new(7.5), LastAt: &lastAt, LastRecordedAt: &recordedAt, LastReading: "0190c9a4-5c1e-7a00-8000-000000000001",
@@ -41,7 +41,7 @@ func TestADayRowsPartIsStoredAndReadBackWithNothingLost(t *testing.T) {
 		t.Fatalf("publish %s as %s's default repository: %v", repo, r.project, err)
 	}
 	owner := OwnerKey(repo, nil, nil)
-	row := DayRow{ProjectKey: owner, EvalID: EvalID(owner, SlugPRCI), Repo: repo, Listed: true, DayPart: part}
+	row := DayRow{ProjectKey: owner, EvalID: EvalID(owner, SlugPRCI), Repo: repo, Listed: true, Part: part}
 	tx, err := r.database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatalf("begin the write: %v", err)
@@ -55,8 +55,8 @@ func TestADayRowsPartIsStoredAndReadBackWithNothingLost(t *testing.T) {
 	}
 
 	stored := r.day(t, row.EvalID, part.Series, row.Repo, day)
-	if !reflect.DeepEqual(stored.DayPart, part) {
-		t.Errorf("the stored row's part reads back as\n%+v\nwant\n%+v", stored.DayPart, part)
+	if !reflect.DeepEqual(stored.Part, part) {
+		t.Errorf("the stored row's part reads back as\n%+v\nwant\n%+v", stored.Part, part)
 	}
 	if stored.ProjectKey != row.ProjectKey || stored.EvalID != row.EvalID || stored.Repo != row.Repo || !stored.Listed || stored.BuiltBy != testBuild {
 		t.Errorf("the stored row's key and bookkeeping are %+v, want those of %+v built by %s", stored, row, testBuild)

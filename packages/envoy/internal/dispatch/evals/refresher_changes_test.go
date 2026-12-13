@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -29,7 +31,7 @@ func (r *refresherRig) deliveryDays(t *testing.T) []DeliveryDay {
 	}
 	var days []DeliveryDay
 	for day := refresherToday.AddDate(0, 0, -5); day.Before(refresherToday); day = day.AddDate(0, 0, 1) {
-		reads, err := r.registry.readDeliveryDays(t.Context(), settings, []keptRepo{{name: settings.DeployRepo, deploys: true}}, []time.Time{measures.Midnight(day)}, nil)
+		reads, err := r.registry.readDeliveryDays(t.Context(), evaladapter.Settings(settings), []keptRepo{{name: settings.DeployRepo, deploys: true}}, []time.Time{dayparts.Midnight(day)}, nil)
 		if err != nil {
 			t.Fatalf("read the delivery rows of %s: %v", day.Format(time.DateOnly), err)
 		}
@@ -43,7 +45,7 @@ func runStart(t *testing.T, runs []delivery.DeliveryRun, id int64) time.Time {
 	t.Helper()
 	for _, run := range runs {
 		if run.RunID == id {
-			return measures.Midnight(run.StartedAt)
+			return dayparts.Midnight(run.StartedAt)
 		}
 	}
 	t.Fatalf("no run %d in the history", id)
@@ -210,9 +212,9 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 			}
 			earlier := b
 			earlier.MergedAt = new(b.MergedAt.AddDate(0, 0, -1))
-			if !measures.Midnight(*earlier.MergedAt).Before(historyStart) {
-				moved.member, movedDay = PullRequestMember(a.Repo, a.Number), measures.Midnight(*a.MergedAt)
-				redated.member, redatedDay = PullRequestMember(b.Repo, b.Number), measures.Midnight(*b.MergedAt)
+			if !dayparts.Midnight(*earlier.MergedAt).Before(historyStart) {
+				moved.member, movedDay = PullRequestMember(a.Repo, a.Number), dayparts.Midnight(*a.MergedAt)
+				redated.member, redatedDay = PullRequestMember(b.Repo, b.Number), dayparts.Midnight(*b.MergedAt)
 			}
 		}
 	}
@@ -334,7 +336,7 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 	mustMove := []string{line(walkDelivery, main, movedDay), line(walkDelivery, other, movedDay), line(walkDelivery, other, runDay(deploy.RunID))}
 	for _, check := range deliveries.Runs {
 		if check.Kind == delivery.DeliveryRunKindPRChecks && check.Repo == movedPR.Repo && check.PRNumber != nil && *check.PRNumber == movedPR.Number {
-			checkDay := lines(measures.Midnight(check.StartedAt), map[string]bool{main: true, other: true})
+			checkDay := lines(dayparts.Midnight(check.StartedAt), map[string]bool{main: true, other: true})
 			want = union(want, checkDay)
 			// A run still going adds no result to the rows, which its move leaves as they were.
 			if check.Conclusion != nil && (*check.Conclusion == delivery.DeliveryRunConclusionSuccess || *check.Conclusion == delivery.DeliveryRunConclusionFailure) {
@@ -359,21 +361,21 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 		update delivery_pull_requests set merged_at = $3, created_at = least(created_at, $3::timestamptz - interval '1 hour') where repo = $1 and number = $2
 	`, redatedPR.Repo, redatedPR.Number, newMerge)
 	prs[at(redated.member)] = redatedPR
-	want = union(lines(redatedDay, map[string]bool{main: true}), lines(measures.Midnight(newMerge), map[string]bool{main: true}),
+	want = union(lines(redatedDay, map[string]bool{main: true}), lines(dayparts.Midnight(newMerge), map[string]bool{main: true}),
 		runLines(runDay(newDeploy.RunID), deployedThen, runCounts(newDeploy.RunID)),
 		runLines(runDay(oldDeploy.RunID), shippedThen, runCounts(oldDeploy.RunID)))
 	// A change of the pull request names the start day of each of its PR-checks runs too, in its
 	// project, whose rows its merge does not move.
 	for _, check := range deliveries.Runs {
 		if check.Kind == delivery.DeliveryRunKindPRChecks && check.Repo == redatedPR.Repo && check.PRNumber != nil && *check.PRNumber == redatedPR.Number {
-			want = union(want, lines(measures.Midnight(check.StartedAt), map[string]bool{main: true}))
+			want = union(want, lines(dayparts.Midnight(check.StartedAt), map[string]bool{main: true}))
 		}
 	}
 	t.Logf("%s keeps recorded run %d (started %s) after its merge-time correction", redated.member, oldDeploy.RunID,
 		runDay(oldDeploy.RunID).Format(time.DateOnly))
 	redatedBefore := before
 	before = r.expectDays(t, "a pull request merged a day earlier", before, keyDays(want, before),
-		[]string{line(walkDelivery, main, redatedDay), line(walkDelivery, main, measures.Midnight(newMerge))})
+		[]string{line(walkDelivery, main, redatedDay), line(walkDelivery, main, dayparts.Midnight(newMerge))})
 	for _, row := range movedRows(redatedBefore, before) {
 		if isOwner(row.ProjectKey) {
 			t.Errorf("a merge-time correction rewrote unchanged deploy-owner rows: %s", rowFacts(row))
@@ -429,7 +431,7 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 				continue
 			}
 			touched++
-			want = union(want, lines(measures.Midnight(*pr.MergedAt), map[string]bool{countsFor(pr): true}))
+			want = union(want, lines(dayparts.Midnight(*pr.MergedAt), map[string]bool{countsFor(pr): true}))
 			for _, other := range []int64{then.by[member], now.by[member]} {
 				if other != 0 && other != id {
 					want = union(want, runLines(runDay(other), then.runs[other], now.runs[other]))
@@ -460,7 +462,7 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 		for _, apply := range applies {
 			if stopped.RunID != 0 || apply.RunID == run.RunID || !slices.ContainsFunc(prs, func(pr delivery.DeliveryPullRequest) bool {
 				return now.by[PullRequestMember(pr.Repo, pr.Number)] == apply.RunID && projectOf(pr) != "" &&
-					(!earlier || measures.Midnight(*pr.MergedAt).Before(runDay(apply.RunID)))
+					(!earlier || dayparts.Midnight(*pr.MergedAt).Before(runDay(apply.RunID)))
 			}) {
 				continue
 			}
@@ -482,7 +484,7 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 	var mergeDays []string
 	for _, pr := range prs {
 		if now.by[PullRequestMember(pr.Repo, pr.Number)] == stopped.RunID && projectOf(pr) != "" {
-			mergeDays = append(mergeDays, line(walkDelivery, projectOf(pr), measures.Midnight(*pr.MergedAt)))
+			mergeDays = append(mergeDays, line(walkDelivery, projectOf(pr), dayparts.Midnight(*pr.MergedAt)))
 		}
 	}
 	t.Logf("run %d (started %s) stops counting its %d attributed pull requests, merged on %v", stopped.RunID, runDay(stopped.RunID).Format(time.DateOnly), shipped, mergeDays)
@@ -769,7 +771,7 @@ func TestAPullRequestsIssueMoveMovesItsPRChecksRunsWithinOnePass(t *testing.T) {
 		for _, run := range deliveries.Runs {
 			if run.Kind == delivery.DeliveryRunKindPRChecks && run.PRNumber != nil && *run.PRNumber == pr.Number {
 				runs = append(runs, RunMember(run.Repo, run.RunID))
-				elsewhere = elsewhere || !measures.Midnight(run.StartedAt).Equal(measures.Midnight(*pr.MergedAt))
+				elsewhere = elsewhere || !dayparts.Midnight(run.StartedAt).Equal(dayparts.Midnight(*pr.MergedAt))
 			}
 		}
 		if elsewhere {
@@ -968,7 +970,7 @@ func TestADayWithNoInputReadsZeroFromItsSeriesFirstInputDayOnAndNoDataBeforeIt(t
 	started := map[time.Time]bool{}
 	for _, run := range deliveries.Runs {
 		if run.Repo == repo && run.Kind == delivery.DeliveryRunKindDeploy {
-			started[measures.Midnight(run.StartedAt)] = true
+			started[dayparts.Midnight(run.StartedAt)] = true
 		}
 	}
 	deployDays := slices.SortedFunc(maps.Keys(started), time.Time.Compare)
@@ -1017,7 +1019,7 @@ func TestADayWithNoInputReadsZeroFromItsSeriesFirstInputDayOnAndNoDataBeforeIt(t
 		if err != nil {
 			t.Fatalf("read %s over %s: %v", evalID, day.Format(time.DateOnly), err)
 		}
-		values := SeriesValuesOf(entry, rows, firsts[evalID], window, nil)
+		values := r.registry.SeriesValuesOf(entry, rows, firsts[evalID], window, nil)
 		if len(values) == 0 {
 			t.Fatalf("%s states no listed series", evalID)
 		}
@@ -1025,7 +1027,7 @@ func TestADayWithNoInputReadsZeroFromItsSeriesFirstInputDayOnAndNoDataBeforeIt(t
 	}
 	stored := r.dayRows(t)
 	row := func(day time.Time) (DayRow, bool) {
-		held, found := stored[rowKey(DayRow{ProjectKey: main, EvalID: evalID, DeployRepo: repo, DayPart: measures.DayPart{Series: measures.SeriesDeploys, Day: day}})]
+		held, found := stored[rowKey(DayRow{ProjectKey: main, EvalID: evalID, DeployRepo: repo, Part: dayparts.Part{Series: measures.SeriesDeploys, Day: day}})]
 		return held, found
 	}
 	if held, found := row(first); found {

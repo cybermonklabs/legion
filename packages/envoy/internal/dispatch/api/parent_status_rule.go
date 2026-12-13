@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -63,7 +64,7 @@ func (rule ParentStatusRule) On() bool { return rule.on }
 // parentStatusRuleActor is Dispatch's own system actor for R24 and R25. R25's fix writes as it,
 // and it is the author of the comment that each option of a status change and each change of
 // the fix leaves. A status that an option writes stays the caller's.
-var parentStatusRuleActor = model.Actor{Kind: "system", ID: "parent-status-rule"}
+var parentStatusRuleActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "parent-status-rule"}}
 
 // issueWriter is who makes a write of an issue, as refuseIssueWritePlan judges it.
 type issueWriter struct {

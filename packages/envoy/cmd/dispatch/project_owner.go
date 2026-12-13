@@ -7,6 +7,7 @@ import (
 	"io"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -16,11 +17,11 @@ import (
 
 // projectOwnerActor is who a project's event names as giving it to its new owner when an operator
 // runs `envoy-dispatch project-owner`.
-var projectOwnerActor = model.Actor{Kind: "system", ID: "envoy-dispatch project-owner"}
+var projectOwnerActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "envoy-dispatch project-owner"}}
 
 // projectOwnerFallbackActor is who a project's event names as giving it to its owner when the boot
 // gives a project with no owner to DISPATCH_PROJECT_OWNER_FALLBACK's full member.
-var projectOwnerFallbackActor = model.Actor{Kind: "system", ID: "DISPATCH_PROJECT_OWNER_FALLBACK"}
+var projectOwnerFallbackActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "DISPATCH_PROJECT_OWNER_FALLBACK"}}
 
 // giveOwnerlessProject is the boot's giver (store.EnsureProjectOwners): project key goes to owner when
 // it still has no owner, with the project.access_changed event and project_access_changes record

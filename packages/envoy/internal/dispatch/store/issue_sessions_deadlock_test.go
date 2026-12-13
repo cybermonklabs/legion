@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -179,7 +180,7 @@ func appendSessionEvent(ctx context.Context, broker *events.Broker, tx pgx.Tx, i
 	return broker.Append(ctx, tx, model.Event{
 		IssueKey: &ik,
 		Type:     "comment.created",
-		Actor:    model.Actor{Kind: "session", ID: sessionID},
+		Actor:    model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: sessionID}},
 		Payload:  map[string]any{},
 	})
 }
@@ -1096,8 +1097,8 @@ func TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch(t *testing.
 
 		broker := events.NewBroker()
 		ikA, ikB := "A", "B"
-		evA := model.Event{IssueKey: &ikA, Type: "comment.created", Actor: model.Actor{Kind: "session", ID: "S1"}, Payload: map[string]any{}}
-		evB := model.Event{IssueKey: &ikB, Type: "comment.created", Actor: model.Actor{Kind: "session", ID: "S2"}, Payload: map[string]any{}}
+		evA := model.Event{IssueKey: &ikA, Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "S1"}}, Payload: map[string]any{}}
+		evB := model.Event{IssueKey: &ikB, Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "S2"}}, Payload: map[string]any{}}
 		if err := broker.LockOwners(ctx, writer, evA, evB); err != nil {
 			t.Fatalf("LockOwners: %v", err)
 		}
@@ -1201,8 +1202,8 @@ func TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch(t *testing.
 
 		broker := events.NewBroker()
 		ikA, ikB := "A", "B"
-		evA := model.Event{IssueKey: &ikA, Type: "comment.created", Actor: model.Actor{Kind: "session", ID: "S1"}, Payload: map[string]any{}}
-		evB := model.Event{IssueKey: &ikB, Type: "comment.created", Actor: model.Actor{Kind: "session", ID: "S2"}, Payload: map[string]any{}}
+		evA := model.Event{IssueKey: &ikA, Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "S1"}}, Payload: map[string]any{}}
+		evB := model.Event{IssueKey: &ikB, Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "S2"}}, Payload: map[string]any{}}
 		if err := broker.LockOwners(ctx, writer, evA, evB); err != nil {
 			t.Fatalf("LockOwners: %v", err)
 		}
@@ -1355,8 +1356,8 @@ func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
 
 		broker := events.NewBroker()
 		ikB, ikA := "B", "A"
-		evB := model.Event{IssueKey: &ikB, Type: "comment.created", Actor: model.Actor{Kind: "session", ID: "S"}, Payload: map[string]any{}}
-		evA := model.Event{IssueKey: &ikA, Type: "comment.created", Actor: model.Actor{Kind: "session", ID: "S"}, Payload: map[string]any{}}
+		evB := model.Event{IssueKey: &ikB, Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "S"}}, Payload: map[string]any{}}
+		evA := model.Event{IssueKey: &ikA, Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "S"}}, Payload: map[string]any{}}
 		if err := broker.LockOwners(ctx, writer, evB, evA); err != nil {
 			t.Fatalf("LockOwners: %v", err)
 		}

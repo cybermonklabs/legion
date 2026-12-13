@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -96,7 +97,7 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	asker := model.Actor{Kind: "session", ID: "session-asker"}
+	asker := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-asker"}}
 	askID := seedAsk(t, database, "T-1", asker, "Which region goes first?")
 	// The ask route appends the ask's ask.opened with its row, the event the answer route reads
 	// the ask's identity from (events.OpenedEventIDs).
@@ -179,7 +180,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", nil)
-			askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "session-asker"}, "Which region goes first?")
+			askID := seedAsk(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-asker"}}, "Which region goes first?")
 			seedFollower(t, database, askID, "session-follower")
 			text := "East first."
 			ask := model.Ask{
@@ -187,7 +188,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 				Answer: &model.AskAnswer{User: "alice", Selected: []string{}, Text: &text, At: time.Now().UTC()},
 			}
 			event := appendEvent(t, database, broker, model.Event{
-				IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
+				IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 				Payload: model.AskAnsweredEventPayload{
 					AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""),
 					NamedTargets:    tc.named,
@@ -229,7 +230,7 @@ func countOf(values []string, value string) int {
 func TestTheRolesAnAnswerNamesAreRolesItsEventAddresses(t *testing.T) {
 	t.Parallel()
 	event := model.Event{
-		ID: 41, IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
+		ID: 41, IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: map[string]any{
 			"id":            "ask-1",
 			"named_targets": []any{"session:session-named", "role:answer-reviewer"},

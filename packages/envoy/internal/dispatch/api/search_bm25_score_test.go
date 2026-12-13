@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,7 +42,7 @@ func TestTheBM25ReadScoresItsCandidatesFromOneScanOfTheIndex(t *testing.T) {
 		createInteractionIssue(t, handler, fmt.Sprintf("ORRERY%c", 'A'+at), fmt.Sprintf("Survey %d", at), spec)
 	}
 	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+		who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, viewer: everyProjectViewer}
 
 	plan := explainBM25Read(t, ctx, database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
 	var scans, texts []explaintest.Node
@@ -268,7 +269,7 @@ func TestBM25FilteredSearchSkipsAllKindScoreScan(t *testing.T) {
 		t.Fatal("ask kind not recognized")
 	}
 	base := searchParameters{text: "orrery", limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+		who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, viewer: everyProjectViewer}
 	since, until := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
 	for _, tc := range []struct {
 		name               string

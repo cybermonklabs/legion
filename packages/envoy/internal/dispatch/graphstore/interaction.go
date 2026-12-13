@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -117,7 +118,7 @@ func InteractionFacts(run Interaction) ([]Node, []Tuple) {
 // answer, a reader that ends the run at its deadline, or the sweep - which acts for no person, as
 // the command that adds a lens kind does (lensKindWriter). The run's author asked the question;
 // no frame is their writing.
-var FrameWriter = model.Actor{Kind: "system", ID: "going"}
+var FrameWriter = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "going"}}
 
 // NodeRowLockSQL takes one node's graph_nodes row `for no key update`, $1 its kind and $2 its id:
 // the lock a writer takes of the one node whose own facts it reads and then appends to, so two

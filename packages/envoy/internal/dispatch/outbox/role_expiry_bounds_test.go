@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -88,7 +89,7 @@ func TestAWindowPostedAgainAfterItsMarkWasLostHoldsOneMessage(t *testing.T) {
 	rig := newRoleRig(t)
 	const role = "undelivered-mark-lost"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	outbox.scan(ctx, unfenced{})
 	expireToTheBound(t, rig, outbox, role, event.ID)

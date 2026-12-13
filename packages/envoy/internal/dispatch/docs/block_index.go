@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1412,7 +1413,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
 		if publishes {
 			if err := s.events.QueueAppend(b, model.Event{
-				Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
+				Type: "references.published", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "block-index"}},
 				Payload: payload,
 			}, func(event model.Event) { published = event }); err != nil {
 				return err

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -37,7 +38,7 @@ func TestAFollowersNodeAndItsBaseTuplesNameOneEvent(t *testing.T) {
 		{"a follow whose caller appends none", "follow-uncaused-session", graphstore.NoEvent},
 	} {
 		t.Run(run.name, func(t *testing.T) {
-			who := model.Actor{Kind: "session", ID: run.session}
+			who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: run.session}}
 			runFollow(t, database, run.name, func(ctx context.Context, tx pgx.Tx) error {
 				followed, err := Follow(ctx, tx, ask, run.session, who, followLockAt, graphstore.NoEvent)
 				if err != nil {

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -152,7 +153,7 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndOnlyAPersonTurnsItOff(t *test
 		t.Errorf("the shared token's PUT answers proven_sessions false, want true")
 	}
 	requireSetting(t, "after the shared token's PUT", true, 1)
-	requireWriter(t, "the shared token's PUT", model.Actor{Kind: "session", ID: writer}, true)
+	requireWriter(t, "the shared token's PUT", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: writer}}, true)
 	if !answeredProvenSessions(t, "the shared token's second PUT", http.StatusOK, turnOn(t)) {
 		t.Errorf("the shared token's second PUT answers proven_sessions false, want true")
 	}
@@ -162,7 +163,7 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndOnlyAPersonTurnsItOff(t *test
 	turnOff := func(t *testing.T) *httptest.ResponseRecorder {
 		return rig.serve(brokerRequest(t, http.MethodDelete, path, nil, "Bearer "+personal, ""))
 	}
-	person := model.Actor{Kind: "user", ID: brokerTestPerson, Proven: true}
+	person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: brokerTestPerson, Proven: true}}
 	if answeredProvenSessions(t, "the personal token's DELETE", http.StatusOK, turnOff(t)) {
 		t.Errorf("the personal token's DELETE answers proven_sessions true, want false")
 	}
@@ -180,7 +181,7 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndOnlyAPersonTurnsItOff(t *test
 		t.Errorf("the PUT of a broker token scoped to OTHER answers proven_sessions false, want true")
 	}
 	requireSetting(t, "after the PUT of a broker token scoped to OTHER", true, 3)
-	requireWriter(t, "the PUT of a broker token scoped to OTHER", model.Actor{Kind: "session", ID: brokerTestSession, Proven: true}, true)
+	requireWriter(t, "the PUT of a broker token scoped to OTHER", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: brokerTestSession, Proven: true}}, true)
 	if !answeredProvenSessions(t, "the PUT of a broker token scoped to "+project, http.StatusOK, rig.serve(caller.presenting(t, http.MethodPut, path, own, nil))) {
 		t.Errorf("the PUT of a broker token scoped to %s answers proven_sessions false, want true", project)
 	}

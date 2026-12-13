@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -217,7 +218,7 @@ func TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the removal's time: %v", err)
 	}
-	gone := graphstore.ArtifactNode(first.RefKey, "CLK", "", model.Actor{Kind: "user", ID: "alice"}, goneAt)
+	gone := graphstore.ArtifactNode(first.RefKey, "CLK", "", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, goneAt)
 	gone.State = graphstore.StateGone
 	if err := graphstore.Write(ctx, removal, []graphstore.Node{gone}, nil); err != nil {
 		t.Fatalf("state the node gone: %v", err)

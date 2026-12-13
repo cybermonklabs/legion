@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -34,7 +35,7 @@ import (
 // eviction).
 func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 	t.Parallel()
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	const connection = 7
 	for _, closer := range []struct {
 		name string
@@ -188,7 +189,7 @@ func editHandoverRoomAsPeer(service *Service, artifactID string, edit func(*pmdo
 func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 	t.Parallel()
 	const ask = ":::ask{#transport urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n:::\n"
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	// closeWithABrowserJoining closes the document's room and connects a browser in the window
 	// between that close and the service's settling of the room's record, so the room the browser
 	// opens loads onto the record the close is still to settle. It answers the record the service
@@ -295,7 +296,7 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 // editor on its version and events rather than SettlementActor.
 func TestARoomLoadedOntoAKeptRecordTakesTheStoredEditSource(t *testing.T) {
 	t.Parallel()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
@@ -348,7 +349,7 @@ func TestARoomLoadedOntoAKeptRecordTakesTheStoredEditSource(t *testing.T) {
 // the browser-test harness truncates next is not held for good.
 func TestQuiesceDropsAnEditSourceRecordedWhileItClosesTheRooms(t *testing.T) {
 	t.Parallel()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
@@ -598,7 +599,7 @@ func TestAFailedRoomsUpdatesEndOrMoveWithTheRecordThatReplacesIt(t *testing.T) {
 	// persistence never took, which ygo hands on after the eviction clears that failure. Each
 	// carries a browser's credit, as the room's update observer gives it, and the second is a
 	// browser's own update, since the adapter appends it for real.
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	service.addConnection(artifactID, 11, bob)
 	hold := &roomHold{}
 	// A browser's update names the peer ygo applied it for; a nil origin is ygo's own cleanup,

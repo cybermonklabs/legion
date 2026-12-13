@@ -19,6 +19,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -229,7 +230,7 @@ func seedDeliverySettings(t *testing.T, ctx context.Context, pool *store.Pool) D
 		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
 		PopulationAuthors:    []string{"octocat"},
 		ExcludedRepos:        []string{"acme/playground"},
-	}, model.Actor{Kind: "system", ID: "delivery-test"})
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "delivery-test"}})
 	if err != nil {
 		t.Fatalf("seed delivery_settings: %v", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -81,7 +82,7 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 
 	start := rig.mark()
 	titled := appendHubEvent(t, rig, projectOwner("HUB").event("user_state.updated",
-		model.Actor{Kind: "session", ID: named, Origin: &model.ActorOrigin{SessionTitle: "Release sender"}}, map[string]any{}))
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: named, Origin: &dispatchwire.ActorOrigin{SessionTitle: "Release sender"}}}, map[string]any{}))
 	rig.waitForEvent(t, start, "the titled write on the hub's feed", func(note deliveryHubNote) bool {
 		return note.what == "event" && note.eventID == titled.ID
 	})
@@ -141,7 +142,7 @@ func writeWithoutATitle(t *testing.T, rig *hubRig, session string) {
 	t.Helper()
 	start := rig.mark()
 	written := appendHubEvent(t, rig, projectOwner("HUB").event("user_state.updated",
-		model.Actor{Kind: "session", ID: session}, map[string]any{}))
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}, map[string]any{}))
 	rig.waitForEvent(t, start, "the write carrying no origin on the hub's feed", func(note deliveryHubNote) bool {
 		return note.what == "event" && note.eventID == written.ID
 	})

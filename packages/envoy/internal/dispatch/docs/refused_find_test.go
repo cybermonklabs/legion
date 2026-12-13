@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -639,7 +640,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 				}
 				return []model.EditOp{{Op: "replace", Find: find, With: with, Occurrence: occurrence}}
 			}
-			actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+			actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 			service, artifactID := newTestService(t)
 			seedServiceText(t, service, artifactID, test.markdown)
 			before, _ := latestVersionOf(t, service.store, artifactID)
@@ -698,7 +699,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 // (`**a** ***it* b**`), the refusal names the find that spells both spans, which is taken.
 func TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt(t *testing.T) {
 	t.Parallel()
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	// refused is the refusal of a replace of find with NEW in a document seeded with markdown,
 	// which it leaves as it was.
 	refused := func(t *testing.T, markdown, find string) *ErrFindCrossesSpan {
@@ -962,7 +963,7 @@ func cutLinkWrittenAsItsTextCases() []cutLinkWrittenAsItsTextCase {
 // for another; the row sends it, a replace's with `X`, and reads the document that leaves.
 func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 	t.Parallel()
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	for _, test := range cutLinkWrittenAsItsTextCases() {
 		t.Run(test.op+" "+test.name, func(t *testing.T) {
 			edit := func(find, with string) []model.EditOp {
@@ -1024,7 +1025,7 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 // reads the document back, then the one link the live paragraph holds: its text and its href.
 func TestAFindOverTheWholeTextOfALinkWrittenAsItsOwnTextWritesTheNewLink(t *testing.T) {
 	t.Parallel()
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	for _, test := range []struct {
 		name, markdown, find, with, want string
 		// link is the text of the one link the document then holds, and href where it goes.
@@ -1192,7 +1193,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 		})
 	}
 
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	checked, skipped, ran := 0, 0, 0
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {

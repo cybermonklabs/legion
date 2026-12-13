@@ -18,6 +18,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
@@ -1166,7 +1167,7 @@ func liveFixtureEvent() model.Event {
 		Project:   "ACME",
 		Seq:       7,
 		Type:      "comment.created",
-		Actor:     model.Actor{Kind: "user", ID: "octocat@example.com"},
+		Actor:     model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "octocat@example.com"}},
 		Notify:    true,
 		CreatedAt: time.Date(2026, 10, 14, 9, 30, 0, 0, time.UTC),
 		Payload:   json.RawMessage(`{"id":"3f2b1c8e-5a44-4a1e-9c6f-0a1b2c3d4e5f","body":"` + liveFixtureEventBody + `"}`),

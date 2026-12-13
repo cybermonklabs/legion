@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -106,7 +107,7 @@ func TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt(t *testing.T) {
 		t.Helper()
 		atWrite := rig.handBacksOf()[held]
 		wroteAt := time.Now()
-		if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+		if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 			t.Fatalf("point INFRA at %s: %v", name, err)
 		}
 		rig.wakeUp()
@@ -136,7 +137,7 @@ func TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt(t *testing.T) {
 
 	b := newFakeDaemon(t, "")
 	b.stalls(stall)
-	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", b.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", b.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("point INFRA at B: %v", err)
 	}
 	rig.wakeUp()
@@ -196,7 +197,7 @@ func TestAHeldMessageOfTheStoreASettingNamedBeforeWritesNothingWhenTheNewURLServ
 	})
 
 	relocated := newFakeDaemon(t, daemonState("INFRA", 13, inPhase("implementing")))
-	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", relocated.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", relocated.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("point INFRA at the URL its daemon moved to: %v", err)
 	}
 	rig.wakeUp()
@@ -297,7 +298,7 @@ func TestASecondWriteOfAnotherDaemonKeepsTheReleaseOfAMessageStillOut(t *testing
 	// INFRA), and answers the messages that INFRA's cursor records as released after the write.
 	write := func(name string, named *fakeDaemon) []int64 {
 		t.Helper()
-		if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+		if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 			t.Fatalf("point INFRA at %s: %v", name, err)
 		}
 		released := cursorOf(t, rig.database, "INFRA").releasedHolders
@@ -463,7 +464,7 @@ func TestAWriteBackToADaemonMarkedAsNoDaemonOfTheProjectAppliesItsMessages(t *te
 	rig, b := markedRig(t)
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	b.serves(daemonStateIn("INFRA", 30, inPhase("testing"), bStore, bRun))
-	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", b.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", b.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("point INFRA back at B: %v", err)
 	}
 	if c := cursorOf(t, rig.database, "INFRA"); len(c.foreignStateIDs) != 0 || c.previousStateID == nil || *c.previousStateID != cStore {

@@ -19,6 +19,7 @@ import (
 	"weak"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -399,7 +400,7 @@ func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID
 
 	outcome, err := joinedApplyOps(service, docID, []model.EditOp{
 		{Op: "replace", Find: heapAgentOld, With: heapAgentNew},
-	}, model.Actor{Kind: "session", ID: "heap-agent"}, nil)
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "heap-agent"}}, nil)
 	if err != nil {
 		t.Fatalf("agent edit on %s: %v", docID, err)
 	}

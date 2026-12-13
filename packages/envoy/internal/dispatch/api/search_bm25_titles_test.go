@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -79,7 +80,7 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		read, err := readBM25ForTest(ctx, tx, searchParameters{text: c.q, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, time.Minute)
+		read, err := readBM25ForTest(ctx, tx, searchParameters{text: c.q, limit: searchDefaultLimit, who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, viewer: everyProjectViewer}, time.Minute)
 		_ = tx.Rollback(ctx)
 		if err != nil {
 			t.Fatalf("read %q: %v", c.q, err)
@@ -126,7 +127,7 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		q      string
 		titled int
 	}{{"orrery gears", 2}, {"orrery", contracts.SearchKindDepth}} {
-		parameters := searchParameters{text: c.q, kinds: issues, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+		parameters := searchParameters{text: c.q, kinds: issues, limit: searchDefaultLimit, who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, viewer: everyProjectViewer}
 		read := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(parameters), parameters)
 		titled := 0
 		for _, list := range read.lists {

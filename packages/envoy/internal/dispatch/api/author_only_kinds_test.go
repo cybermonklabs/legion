@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -122,10 +123,10 @@ func TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee(t *testin
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "PAGE", "A person's page", "# Spec\n\nA passage.\n")
 	public := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark alice wrote for everyone."}, "alice")
-	alicesPrivate := seedAuthorOnlyComment(t, database, issue.Key, model.Actor{Kind: "user", ID: "alice"}, "A remark alice keeps.")
-	carolsPrivate := seedAuthorOnlyComment(t, database, issue.Key, model.Actor{Kind: "user", ID: "carol"}, "A remark carol keeps.")
-	alicesLens := writeAuthorOnlyLens(t, database, issue.Key, model.Actor{Kind: "user", ID: "alice"}, "A verdict alice keeps.")
-	cookieRun, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "",
+	alicesPrivate := seedAuthorOnlyComment(t, database, issue.Key, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "A remark alice keeps.")
+	carolsPrivate := seedAuthorOnlyComment(t, database, issue.Key, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}, "A remark carol keeps.")
+	alicesLens := writeAuthorOnlyLens(t, database, issue.Key, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "A verdict alice keeps.")
+	cookieRun, err := server.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "",
 		"Which risk did alice's cookie ask about?\nA second line no title shows.")
 	if err != nil {
 		t.Fatalf("record the run alice's cookie asked: %v", err)

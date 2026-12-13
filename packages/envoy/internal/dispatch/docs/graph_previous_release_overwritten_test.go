@@ -6,6 +6,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -78,12 +79,12 @@ func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t
 	defer ledger.Discard()
 	if _, err := service.ApplyOps(joined, document, []model.EditOp{{
 		Op: "replace", Find: "Tail of overwritten.", With: "Tail of overwritten, edited through this build.",
-	}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+	}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil); err != nil {
 		t.Fatalf("edit %s through this build: %v", document, err)
 	}
 	// The edit route's named version (api's editArtifact), in the edit's own transaction.
 	before := latestVersionNumber(t, service, document)
-	written, err := service.NamedVersion(joined, document, "This build's version after the previous release's", model.Actor{Kind: "user", ID: "alice"})
+	written, err := service.NamedVersion(joined, document, "This build's version after the previous release's", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	if err != nil {
 		t.Fatalf("write this build's version of %s: %v", document, err)
 	}

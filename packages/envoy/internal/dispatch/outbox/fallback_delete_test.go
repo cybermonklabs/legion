@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -264,7 +265,7 @@ func TestAFallbackPassPublishesNoCopyHeldAfterItsCommentWasDeleted(t *testing.T)
 			// is resumed past the lease, so the scan holds s1's copy as a row.
 			route := "session:s1"
 			seedIssue(t, deps.Store, "T-1", &route)
-			alice := model.Actor{Kind: "user", ID: "alice"}
+			alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			commentID := seedComment(t, deps.Store, "T-1", alice, "@s1 are you there?", nil)
 			appendEvent(t, deps.Store, deps.Broker, model.Event{
 				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,

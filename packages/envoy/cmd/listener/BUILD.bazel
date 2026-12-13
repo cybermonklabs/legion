@@ -490,6 +490,7 @@ go_test(
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

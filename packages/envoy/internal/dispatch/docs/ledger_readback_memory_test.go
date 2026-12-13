@@ -7,6 +7,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -53,7 +54,7 @@ func TestAnUploadsReadBackTreeGoesWhenItsRequestEnds(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
-	if _, err := service.ReplaceText(joined, artifactID, uploadedReadBackText, model.Actor{Kind: "user", ID: "alice"}, liveDocumentToken(t, service, artifactID)); err != nil {
+	if _, err := service.ReplaceText(joined, artifactID, uploadedReadBackText, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, liveDocumentToken(t, service, artifactID)); err != nil {
 		t.Fatalf("upload the document: %v", err)
 	}
 	read, kept := ledger.readBacks[artifactID]
@@ -121,7 +122,7 @@ func TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds(t *testing.T) {
 			// transaction a failure left open.
 			defer func() { _ = tx.Rollback(ctx) }()
 			joined, ledger := service.Join(ctx, tx)
-			if _, err := service.ReplaceText(joined, artifactID, uploadedReadBackText, model.Actor{Kind: "user", ID: "alice"}, liveDocumentToken(t, service, artifactID)); err != nil {
+			if _, err := service.ReplaceText(joined, artifactID, uploadedReadBackText, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, liveDocumentToken(t, service, artifactID)); err != nil {
 				t.Fatalf("upload the document: %v", err)
 			}
 			write := ledger.live[artifactID]

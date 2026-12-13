@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,7 +34,7 @@ func recordedAskAuthors(t *testing.T, database *store.Store, artifactID string) 
 // pending-settlement row names her as its latest edit source.
 func makeAliceTheLatestEditSource(t *testing.T, service *Service, artifactID string) model.Actor {
 	t.Helper()
-	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice-on-task-a"}}
 	editAsBrowserPeer(t, service, artifactID, 2, alice, appendBlocks(t, "Alice's later line.\n"))
 	waitForLandedAppends(t, service, artifactID)
 	_, lastActor, err := readOwedSettlement(context.Background(), service.store.Pool, artifactID)
@@ -61,7 +62,7 @@ func requireNoRecordedAskAuthors(t *testing.T, database *store.Store, artifactID
 func TestAnAskBlockTypedOnOneProcessIsItsTypistsWhenAnotherProcessSettlesIt(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-a"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-a"}}
 	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, bob,
 		appendBlocks(t, ":::ask{#bob-ask urgency=\"med\" multiple=\"false\"}\nWhich region goes first?\n:::\n"))
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
@@ -85,7 +86,7 @@ func TestAnAskBlockTypedOnOneProcessIsItsTypistsWhenAnotherProcessSettlesIt(t *t
 func TestALiveWritesAskBlockKeepsItsWriterWhenAnotherProcessSettlesIt(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	agent := model.Actor{Kind: "session", ID: "session-agent-writer"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-agent-writer"}}
 	writeThroughLedger(t, pair.taskA, pair.artifactID, agent,
 		":::ask{#agent-ask urgency=\"high\" multiple=\"false\"}\nShip it today?\n:::\n", withoutVersion)
 	if recorded := recordedAskAuthors(t, pair.database, pair.artifactID); recorded["agent-ask"] != agent {
@@ -111,7 +112,7 @@ func TestASeededAskBlockIsTheSeedersWhenAnotherProcessSettlesIt(t *testing.T) {
 	artifactID := createDocument(t, database, "")
 	taskA, _ := newTestServiceInstance(t, database)
 	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
-	seeder := model.Actor{Kind: "user", ID: "seed"}
+	seeder := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "seed"}}
 	seedServiceText(t, taskA, artifactID, ":::ask{#seeded-ask urgency=\"med\" multiple=\"false\"}\nWho owns the rollout?\n:::\n")
 	if recorded := recordedAskAuthors(t, database, artifactID); recorded["seeded-ask"] != seeder {
 		t.Fatalf("doc_ask_block_authors after the seed = %+v, want seeded-ask recorded as the seeder", recorded)
@@ -139,7 +140,7 @@ func TestASeededAskBlockIsTheSeedersWhenAnotherProcessSettlesIt(t *testing.T) {
 func TestAStampedAskBlockKeepsItsAuthorWhenAnotherProcessSettlesIt(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-a"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-a"}}
 	const question = "Which transport do we pick?"
 	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, bob,
 		appendBlockWithCraftedID(t, ":::ask{urgency=\"high\" multiple=\"false\"}\n"+question+"\n:::\n", "bad\x00id"))
@@ -176,8 +177,8 @@ func TestAStampedAskBlockKeepsItsAuthorWhenAnotherProcessSettlesIt(t *testing.T)
 func TestASettlementsStampCarriesTheAuthorAnotherProcessRecorded(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
-	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice-on-task-a"}}
 	const question = "Who signs off on the launch?"
 	pair.leaveTaskABehind(t, 1, bob, ":::ask{#shared urgency=\"med\" multiple=\"false\"}\n"+question+"\n:::\n")
 	if recorded := recordedAskAuthors(t, pair.database, pair.artifactID); recorded["shared"] != bob {
@@ -201,7 +202,7 @@ func TestASettlementsStampCarriesTheAuthorAnotherProcessRecorded(t *testing.T) {
 func TestASettlementDeletesTheRecordedAuthorOfABlockGoneFromTheDocument(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-a"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-a"}}
 	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, bob,
 		appendBlocks(t, ":::ask{#gone-ask urgency=\"low\" multiple=\"false\"}\nStill needed?\n:::\n"))
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)

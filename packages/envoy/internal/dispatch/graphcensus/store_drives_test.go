@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -128,7 +129,7 @@ func graphstoreDrives(t *testing.T) []StoreDrive {
 			t.Fatalf("commit %s: %v", what, err)
 		}
 	}
-	dana := model.Actor{Kind: "user", ID: "Dana"}
+	dana := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Dana"}}
 	var comment string
 	var commented time.Time
 	return []StoreDrive{{
@@ -245,7 +246,7 @@ func runAndCatalogueDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	pass := func(backfill func(context.Context, *store.Store) (KindBackfill, error)) func(*testing.T) {
 		return func(t *testing.T) {
 			t.Helper()

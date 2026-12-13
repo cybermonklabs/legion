@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,7 +40,7 @@ func insertAsk(t *testing.T, tx pgx.Tx, issueKey, question string, options ...mo
 	t.Helper()
 	ask := model.Ask{
 		IssueKey: &issueKey,
-		Author:   model.Actor{Kind: "user", ID: "alice"},
+		Author:   model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Question: question,
 		Options:  options,
 		State:    "open",

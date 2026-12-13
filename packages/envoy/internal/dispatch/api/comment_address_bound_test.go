@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,7 +48,7 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 	}
 
 	commentID := "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f40"
-	author := model.Actor{Kind: "user", ID: "alice"}
+	author := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -108,7 +109,7 @@ func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T)
 	issue := createSpecIssue(t, handler, "CA", "A paragraph of the spec.\n")
 
 	pastSession := randText(3000) // incompressible and past the bound: its node key and authored_by tuple exceed the btree on old code
-	author := model.Actor{Kind: "session", ID: pastSession}
+	author := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: pastSession}}
 	commentID := "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f41"
 
 	tx, err := database.Pool.Begin(ctx)

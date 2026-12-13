@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -152,7 +153,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			const role, stale, next = "reviewer", "ses_stale_holder", "ses_next_holder"
 			rig.claimRegisteredAt(t, role, stale, session.LiveWindow+time.Minute)
 			recv := rig.receiver(t, next)
-			alice := model.Actor{Kind: "user", ID: "alice"}
+			alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			earlier := rig.routedEvent(t, "T-1", role, alice)
 
 			holding(t, rig.deps()).scan(ctx, unfenced{})
@@ -256,7 +257,7 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 	broker := events.NewBroker()
 	route := "session:s1"
 	seedIssue(t, database, "T-1", &route)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	earlier := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
 		Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0202", IssueKey: new("T-1"), Body: "earlier"},

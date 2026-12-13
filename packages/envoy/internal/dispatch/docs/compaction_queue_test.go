@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -27,7 +28,7 @@ import (
 // itself, so a document written only one way is compacted too.
 func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T) {
 	t.Parallel()
-	agent := model.Actor{Kind: "session", ID: "agent"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent"}}
 	for _, writers := range []struct {
 		name  string
 		write func(t *testing.T, service *Service, artifactID string, index int)
@@ -584,7 +585,7 @@ func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testin
 	<-held
 	wrote := make(chan error, 1)
 	go func() {
-		_, err := joinedReplaceText(service, artifactID, "Replaced.\n", model.Actor{Kind: "session", ID: "agent"})
+		_, err := joinedReplaceText(service, artifactID, "Replaced.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent"}})
 		wrote <- err
 	}()
 	select {

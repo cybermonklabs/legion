@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -89,7 +90,7 @@ func writeIndexedDocument(t *testing.T, database *store.Store, service *Service,
 		t.Fatalf("create document %s: %v", slug, err)
 	}
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		written, err := service.SeedText(ctx, id, markdown, model.Actor{Kind: "user", ID: "alice"})
+		written, err := service.SeedText(ctx, id, markdown, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 		if err != nil {
 			return err
 		}
@@ -122,10 +123,10 @@ func writeIndexedDocument(t *testing.T, database *store.Store, service *Service,
 func editIndexedDocument(t *testing.T, service *Service, artifactID string, ops ...model.EditOp) {
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		if _, err := service.ApplyOps(ctx, artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+		if _, err := service.ApplyOps(ctx, artifactID, ops, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil); err != nil {
 			return err
 		}
-		result, err := service.SnapshotVersion(ctx, artifactID, model.Actor{Kind: "user", ID: "alice"})
+		result, err := service.SnapshotVersion(ctx, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 		if err == nil && !result.Wrote {
 			t.Errorf("the edit of %s wrote no version", artifactID)
 		}
@@ -311,7 +312,7 @@ func stateAttributeOf(t *testing.T, database *store.Store, typeName, attrName st
 	defer tx.Rollback(ctx)
 	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
 		FromKind: "attribute", FromID: typeName + "/" + attrName, Kind: "attribute_of", ToKind: "supertag", ToID: typeName,
-		At: time.Now(), Who: model.Actor{Kind: "system", ID: "block-schema-seed"}, SourceEvent: graphstore.NoEvent, Asserted: asserted,
+		At: time.Now(), Who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "block-schema-seed"}}, SourceEvent: graphstore.NoEvent, Asserted: asserted,
 	}}); err != nil {
 		t.Fatalf("state the attribute_of of %s/%s %t: %v", typeName, attrName, asserted, err)
 	}
@@ -347,7 +348,7 @@ func TestABrowserWrittenPointerToADisallowedTypeIsStoredAndNotListed(t *testing.
 	target := writeIndexedDocument(t, database, service, "target", ":::callout{#k1 kind=\"note\" title=\"\"}\nA callout.\n:::\n")
 	checks := writeIndexedDocument(t, database, service, "checks", "First.\n")
 
-	browserReplaceText(t, service, checks, claimPointing("c1", "dispatch://CORE-1/artifact/target#b-k1", "It holds."), model.Actor{Kind: "user", ID: "bob"})
+	browserReplaceText(t, service, checks, claimPointing("c1", "dispatch://CORE-1/artifact/target#b-k1", "It holds."), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 	waitForLandedAppends(t, service, checks)
 	state := service.room(checks)
 	state.mu.Lock()
@@ -492,7 +493,7 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 				return tree
 			})
 			if err := joinedWrite(service, func(ctx context.Context) error {
-				result, err := service.SnapshotVersion(ctx, checks, model.Actor{Kind: "user", ID: "bob"})
+				result, err := service.SnapshotVersion(ctx, checks, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 				if err == nil && !result.Wrote {
 					t.Errorf("the repeated id wrote no version of checks.md")
 				}
@@ -555,7 +556,7 @@ func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
 				return tree
 			})
 			if err := joinedWrite(service, func(ctx context.Context) error {
-				result, err := service.SnapshotVersion(ctx, checks, model.Actor{Kind: "user", ID: "bob"})
+				result, err := service.SnapshotVersion(ctx, checks, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 				if err == nil && !result.Wrote {
 					t.Errorf("the claim's new id wrote no version of checks.md")
 				}

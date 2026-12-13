@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -382,7 +383,7 @@ func requireProjectComplete(t *testing.T, database *store.Store, want []string, 
 func requireTheRollTicksObjectPassLockOrder(t *testing.T) {
 	database, _ := blockIndexService(t)
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	now := time.Now()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(ctx, tx, []graphstore.Node{

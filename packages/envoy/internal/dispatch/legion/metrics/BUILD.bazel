@@ -15,8 +15,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/metrics",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/dayparts",
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/workflowstore",
@@ -59,9 +59,10 @@ go_test(
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dispatch/benchtime",
-        "//packages/envoy/internal/dispatch/delivery/measures",
+        "//packages/envoy/internal/dispatch/dayparts",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legionseed",

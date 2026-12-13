@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -55,10 +56,10 @@ type creditMentionFixture struct {
 // and the predicate does not read at all; that is a row of its own here.
 func TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy(t *testing.T) {
 	t.Parallel()
-	sami := model.Actor{Kind: "user", ID: "sami"}
-	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
-	credit := model.Actor{Kind: "session", ID: "session-credit"}
-	other := model.Actor{Kind: "session", ID: "session-other"}
+	sami := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}
+	claimant := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}}
+	credit := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-credit"}}
+	other := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-other"}}
 	for _, tc := range []struct {
 		name string
 		// arrange seeds the comment, its mention attempts and the events of it, on an issue
@@ -307,9 +308,9 @@ func checkEventHeldForItsMention(t *testing.T, database *store.Store, event mode
 func TestACreditThisReadResolvedTheRoleMentionToKeepsItsCopy(t *testing.T) {
 	t.Parallel()
 	const role = "held-by-the-session-the-document-credits"
-	sami := model.Actor{Kind: "user", ID: "sami"}
-	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
-	credit := model.Actor{Kind: "session", ID: "ses_credits_the_document_and_holds_the_role"}
+	sami := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}
+	claimant := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}}
+	credit := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_credits_the_document_and_holds_the_role"}}
 	target := "role:" + role
 
 	rig := newRoleRig(t)

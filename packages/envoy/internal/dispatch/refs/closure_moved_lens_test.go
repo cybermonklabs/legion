@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,7 +28,7 @@ func writeLensNode(t *testing.T, database *store.Store, state string) {
 		t.Fatalf("begin the lens's write: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	writer, at := model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC()
+	writer, at := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, time.Now().UTC()
 	node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, tx, graphstore.KindLens, movedLens)
 	if err != nil {
 		t.Fatalf("read the lens %s: %v", movedLens, err)
@@ -90,7 +91,7 @@ func TestTheClosureAnswersTheLensACitedDocumentMovedTo(t *testing.T) {
 	defer moveTx.Rollback(ctx)
 	if err := graphstore.Write(ctx, moveTx, nil, []graphstore.Tuple{{
 		FromKind: graphstore.KindArtifact, FromID: movedRef, Kind: graphstore.TupleMovedTo, ToKind: graphstore.KindLens, ToID: movedLens,
-		At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: true,
+		At: time.Now().UTC(), Who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
 		t.Fatalf("move %s to the lens: %v", movedRef, err)
 	}

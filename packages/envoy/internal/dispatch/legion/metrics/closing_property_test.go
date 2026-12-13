@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -121,7 +121,7 @@ func seedClosingHistory(t *testing.T) closingHistory {
 		t.Fatalf("read the close of %s: %v", waitedOn, err)
 	}
 	awaiting, unread := closedAt.Add(-5*time.Hour), closedAt.Add(-4*time.Hour)
-	if midnight := measures.Midnight(unread).AddDate(0, 0, 1); !closedAt.After(midnight.Add(time.Hour)) {
+	if midnight := dayparts.Midnight(unread).AddDate(0, 0, 1); !closedAt.After(midnight.Add(time.Hour)) {
 		t.Fatalf("%s closes at %s, within an hour of the midnight %s after its read with no phase at %s, so its child's rate is measured after the wait ends",
 			waitedOn, closedAt.UTC(), midnight, unread.UTC())
 	}
@@ -135,7 +135,7 @@ func seedClosingHistory(t *testing.T) closingHistory {
 // between: a minute, two hours and three days after it, and a minute on either side of the first
 // UTC midnight at least two hours after it.
 func closingMoments(asOf time.Time) []time.Time {
-	midnight := measures.Midnight(asOf.Add(2*time.Hour)).AddDate(0, 0, 1)
+	midnight := dayparts.Midnight(asOf.Add(2*time.Hour)).AddDate(0, 0, 1)
 	return []time.Time{
 		asOf.Add(time.Minute), asOf.Add(2 * time.Hour), asOf.Add(72 * time.Hour),
 		midnight.Add(-time.Minute), midnight.Add(time.Minute),

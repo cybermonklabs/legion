@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 )
 
 // TestARefusedDeploysReadOfADayCostsThatDayAloneAndKeepsItsLeadTimes: a deploy repository has
@@ -159,7 +161,7 @@ func TestARefusedDeploysReadOfADayCostsThatDayAloneAndKeepsItsLeadTimes(t *testi
 						t.Fatalf("%s: %s names %v refused, want the deploy runs on main of %s past a bound of %d", what,
 							over.Format(time.DateOnly), read.refused, alphaRepo, runsPerWindowBound)
 					}
-					if window := read.refused[0]; !window.From.Equal(over) || !window.To.Equal(over.AddDate(0, 0, 1)) || window.Repo != alphaRepo ||
+					if window := evaladapter.DeliveryRefusedWindow(read.refused[0]); !window.From.Equal(over) || !window.To.Equal(over.AddDate(0, 0, 1)) || window.Repo != alphaRepo ||
 						window.Rows != delivery.RefusedDeployRuns || window.Bound != runsPerWindowBound {
 						t.Errorf("%s: %s names %s refused, want the deploy runs on main of %s in its window, past a bound of %d", what,
 							over.Format(time.DateOnly), window, alphaRepo, runsPerWindowBound)
@@ -192,7 +194,7 @@ func TestARefusedDeploysReadOfADayCostsThatDayAloneAndKeepsItsLeadTimes(t *testi
 				t.Fatalf("%d deploy runs were created from %s on, want the deploys of the %d days alone", len(given.Runs), first.Format(time.DateOnly), len(days))
 			}
 			kept := []keptRepo{{name: alphaRepo, deploys: true, since: first.AddDate(0, 0, -1)}}
-			oracle, err := r.registry.readDeliveryDays(ctx, settings, kept, days, map[string]*delivery.ApplyRows{alphaRepo: &given})
+			oracle, err := r.registry.readDeliveryDays(ctx, evaladapter.Settings(settings), kept, days, map[string]ports.ApplyRows{alphaRepo: evaladapter.ApplyRows(&given)})
 			if err != nil {
 				t.Fatalf("read the three days with the deploy runs created from %s on: %v", first.Format(time.DateOnly), err)
 			}
@@ -200,18 +202,18 @@ func TestARefusedDeploysReadOfADayCostsThatDayAloneAndKeepsItsLeadTimes(t *testi
 			leadTime("the read with the apply rows given", oracle[c.over])
 			for i, day := range days {
 				var want []DayRow
-				for _, row := range ZeroDeliveryDay(settings, project, day, []string{alphaRepo}).Rows {
+				for _, row := range r.registry.ZeroDeliveryDay(evaladapter.Settings(settings), project, day, []string{alphaRepo}).Rows {
 					if i != c.over || row.DeployRepo != alphaRepo || !slices.Contains(deployEvals, slugOf(project, row.EvalID)) {
 						want = append(want, row)
 					}
 				}
-				if got, wanted := keys(oracle[i].zeros(settings, project)), keys(want); !slices.Equal(got, wanted) {
+				if got, wanted := keys(oracle[i].zeros(evaladapter.Settings(settings), project)), keys(want); !slices.Equal(got, wanted) {
 					t.Errorf("the read with the apply rows given: %s: the zero rows are\n\t%s\nwant\n\t%s", day.Format(time.DateOnly),
 						strings.Join(got, "\n\t"), strings.Join(wanted, "\n\t"))
 				}
 			}
 
-			reads, err := r.registry.readDeliveryDays(ctx, settings, kept, days, nil)
+			reads, err := r.registry.readDeliveryDays(ctx, evaladapter.Settings(settings), kept, days, nil)
 			if err != nil {
 				t.Fatalf("read the three days with no apply rows given: %v, want the refused day to cost that day alone", err)
 			}
@@ -223,8 +225,8 @@ func TestARefusedDeploysReadOfADayCostsThatDayAloneAndKeepsItsLeadTimes(t *testi
 					t.Errorf("%s: the read with no apply rows given builds the rows\n\t%s\nand the items %v\nwant the rows of the read with the apply rows given\n\t%s\nand its items %v",
 						what, strings.Join(allFacts(got.Rows), "\n\t"), got.Members, strings.Join(allFacts(want.Rows), "\n\t"), want.Members)
 				}
-				if got, want := slices.SortedFunc(slices.Values(reads[i].zeros(settings, project)), rowOrder),
-					slices.SortedFunc(slices.Values(oracle[i].zeros(settings, project)), rowOrder); !reflect.DeepEqual(got, want) {
+				if got, want := slices.SortedFunc(slices.Values(reads[i].zeros(evaladapter.Settings(settings), project)), rowOrder),
+					slices.SortedFunc(slices.Values(oracle[i].zeros(evaladapter.Settings(settings), project)), rowOrder); !reflect.DeepEqual(got, want) {
 					t.Errorf("%s: the read with no apply rows given holds the zero rows\n\t%s\nwant those of the read with the apply rows given\n\t%s",
 						what, strings.Join(keys(got), "\n\t"), strings.Join(keys(want), "\n\t"))
 				}

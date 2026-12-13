@@ -16,6 +16,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -162,7 +163,7 @@ func TestAJobIntakeRecordsTheConfiguredProductionApplyStep(t *testing.T) {
 	settings := seedDeliverySettings(t, ctx, pool)
 	const step = "Run ./.github/actions/apply"
 	settings.ProductionApplyStepName = new(step)
-	if _, err := PutSettings(ctx, pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
+	if _, err := PutSettings(ctx, pool, settings, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "test"}}); err != nil {
 		t.Fatalf("set production apply step: %v", err)
 	}
 	seedRunningDeployRun(t, ctx, pool)

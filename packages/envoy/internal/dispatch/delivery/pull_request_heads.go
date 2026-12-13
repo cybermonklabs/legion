@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -429,7 +430,7 @@ const AttributionEventType = "issue.pull_request_attribution_changed"
 // system actor, which keeps the event out of inboxes and routed delivery; the outbox publishes
 // it on the issue's subject as it does every unpublished event, and the event feed and the
 // event log carry it.
-var AttributionEventActor = model.Actor{Kind: "system", ID: "delivery-attribution"}
+var AttributionEventActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "delivery-attribution"}}
 
 // IssuePullRequestAttributionEventPayload is an issue.pull_request_attribution_changed event's
 // payload: the pull request (its repository, number and URL), the issue it left and the issue it

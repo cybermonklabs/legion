@@ -224,7 +224,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	// none for it and the create loads no room.
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	seeded, err := s.registry().EnsureTx(documentCtx, tx, ledger, input.Key, input.Name)
+	seeded, err := s.evalRegistry.EnsureTx(documentCtx, tx, ledger, input.Key, input.Name)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false

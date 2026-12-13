@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -93,7 +94,7 @@ func requireMapJSON(t *testing.T, what string, value any, want string) {
 // first, so a layout that leans on their order reads them wrongly. B2a changed last, so it
 // decides the active_at of B2 and of B. B2 is claimed and carries a priority of its own.
 func mapSeed() ([]issueMapNode, []issueMapLink, map[string]issueMapOutsideIssue, *model.IssueClaim) {
-	claim := &model.IssueClaim{Actor: model.Actor{Kind: "agent", ID: "worker"}, At: mapAt(5)}
+	claim := &model.IssueClaim{Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "agent", ID: "worker"}}, At: mapAt(5)}
 	nodes := []issueMapNode{
 		{Key: "B2a", Parent: "B2", Title: "B2a", Status: "todo", Rank: "f", UpdatedAt: mapAt(9)},
 		{Key: "C1", Parent: "C", Title: "C1", Status: "todo", Rank: "g", UpdatedAt: mapAt(6)},

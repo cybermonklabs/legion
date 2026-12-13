@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -258,7 +259,7 @@ func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 		t.Errorf("the lens on the finding stands on %v, want the finding as a lens_block", got)
 	}
 	for login, want := range map[string][]string{"alice": {onFinding.Address, hiddenLens.Address}, "bob": {onFinding.Address}} {
-		counts, err := refs.BacklinkCounts(t.Context(), rig.database.Pool, model.Actor{Kind: "user", ID: login},
+		counts, err := refs.BacklinkCounts(t.Context(), rig.database.Pool, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}},
 			graphstore.KindLensBlock, []string{finding.ID}, nil)
 		if err != nil {
 			t.Fatalf("count the finding's backlinks as %s: %v", login, err)

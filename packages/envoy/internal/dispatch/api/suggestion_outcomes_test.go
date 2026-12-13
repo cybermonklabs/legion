@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -206,7 +207,7 @@ func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 	// The pass the hub's LISTEN earned runs after the seed, so it sees the suggestion. Settle 0
 	// lets it judge on that pass, so it has no reason to ask for a later one.
 	sweep := startOutcomeSweep(t, "OIDLE", 0)
-	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{Kind: "user", ID: "alice"})
+	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	sweep.runWokenPass(t, "the pass the hub's LISTEN earned, after the seed").requireRest(t, sweep.clock)
 	storetest.RequireNoStatementsBecause(t, &sweep.counter.StatementCounter, 3*time.Second,
 		"the sweep pool with no events", "the loop's rest report covers its own work only; "+
@@ -223,7 +224,7 @@ func TestAnEventByTheActorOnTheSuggestedIssueWakesTheSweepAndMarksActedOn(t *tes
 	t.Parallel()
 	settle := suggestionOutcomeSchedule.settle
 	sweep := startIdleSweep(t, "OWAKE", settle)
-	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{Kind: "user", ID: "alice"})
+	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 
 	postOutcomeMessage(t, sweep.handler, sweep.target, "alice", "Adding the new detail here instead.")
 	ageSuggestionLog(t, sweep.database, 2*settle)
@@ -248,7 +249,7 @@ func TestWritesMomentsApartAreJudgedTogetherAsActedOn(t *testing.T) {
 	t.Parallel()
 	const settle = pastTheRun
 	sweep := startIdleSweep(t, "OTOGETHER", settle)
-	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{Kind: "user", ID: "alice"})
+	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 
 	postOutcomeMessage(t, sweep.handler, sweep.source, "alice", "Looking into this here first.")
 	comment := newestEventID(t, sweep.database, sweep.source, "message.created")
@@ -337,7 +338,7 @@ func TestAYoungSuggestionIsNotJudgedByAnOlderEventOfItsIssues(t *testing.T) {
 		t.Fatalf("open the young pass's transaction: %v", err)
 	}
 	defer func() { _ = pass.Rollback(context.Background()) }()
-	seedOutcomeSuggestion(t, database, source, target, model.Actor{Kind: "user", ID: "alice"})
+	seedOutcomeSuggestion(t, database, source, target, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	postOutcomeMessage(t, handler, source, "alice", "Looking into this here first.")
 
 	safe := safeHorizon(t, srv)
@@ -438,7 +439,7 @@ func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	target := createOutcomeIssue(t, handler, "OPAGE", "Target issue")
 	source := createOutcomeIssue(t, handler, "OPAGE", "Source issue")
 	noise := createOutcomeIssue(t, handler, "OPAGE", "Unrelated issue")
-	seedOutcomeSuggestion(t, database, source, target, model.Actor{Kind: "user", ID: "alice"})
+	seedOutcomeSuggestion(t, database, source, target, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	if err := sweepSuggestionOutcomes(t, srv); err != nil {
 		t.Fatalf("first sweep: %v", err)
 	}
@@ -450,7 +451,7 @@ func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	for range 4 {
-		event := issueOwner(noise).event("message.created", model.Actor{Kind: "user", ID: "bob"}, map[string]any{"body": "Unrelated progress."})
+		event := issueOwner(noise).event("message.created", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}, map[string]any{"body": "Unrelated progress."})
 		if _, err := deps.Events.Append(ctx, tx, event); err != nil {
 			t.Fatalf("append an unrelated event: %v", err)
 		}
@@ -544,7 +545,7 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 	if stillPending != oldSuggestions {
 		t.Fatalf("%d old suggestions are pending after the first sweep; want %d", stillPending, oldSuggestions)
 	}
-	seedOutcomeSuggestion(t, database, source, target, model.Actor{Kind: "user", ID: "alice"})
+	seedOutcomeSuggestion(t, database, source, target, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	postOutcomeMessage(t, handler, target, "alice", "Adding the new detail here instead.")
 	commented := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+activeDocument.ID+"/comments", map[string]any{
 		"body": "Progress on the active notes.",
@@ -714,7 +715,7 @@ func TestTheSuggestionSweepTrailsTheSafeHorizon(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `delete from write_suggestions where source_issue_key = $1`, source); err != nil {
 		t.Fatalf("clear the suggestions filing recorded: %v", err)
 	}
-	seedOutcomeSuggestion(t, database, source, target, model.Actor{Kind: "session", ID: "seed"})
+	seedOutcomeSuggestion(t, database, source, target, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "seed"}})
 
 	fake := clocktest.New(fakeClockEpoch)
 	schedule := sweepRunnerSchedule

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -783,7 +784,7 @@ func appendRound(ctx context.Context, pool *store.Pool, broker *events.Broker, i
 	started := time.Now()
 	_, err = broker.Append(ctx, tx, model.Event{
 		IssueKey: &issue, Type: "comment.created", Payload: map[string]any{},
-		Actor: model.Actor{Kind: "session", ID: session},
+		Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}},
 	})
 	appendTook = time.Since(started)
 	if err != nil {

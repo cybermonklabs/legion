@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -129,7 +130,7 @@ func TestARetiredDocumentsSettlementOpensNoAskForANewAskBlock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database, service := blockIndexService(t)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	// typeAskBlock writes document slug and types its ask block, q-<slug>, which it answers with
 	// the document.
 	typeAskBlock := func(slug string) (string, string) {

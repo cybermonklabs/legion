@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -152,7 +153,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		kept.issueCount = decodeBody[struct {
 			ReferencedByCount int `json:"referenced_by_count"`
 		}](t, issueRead).ReferencedByCount
-		counts, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: login}, graphstore.KindPerson, []string{alice}, nil)
+		counts, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}}, graphstore.KindPerson, []string{alice}, nil)
 		if err != nil {
 			t.Fatalf("count the backlinks of alice's person node as %s: %v", login, err)
 		}
@@ -176,7 +177,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 
 	before := map[string]runReads{alice: read(alice), bob: read(bob)}
 
-	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: alice}, "", words)
+	run, err := server.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: alice}}, "", words)
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
@@ -348,7 +349,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	// her own person node - the read behind GET /api/v1/references?to=, which a person node, with no
 	// dispatch:// address of its own, is read by here - answers the run at the far end of its
 	// authored_by with its excerpt, and none of its frames, which the run's own address alone answers.
-	into, err := refs.Edges(ctx, database.Pool, model.Actor{Kind: "user", ID: alice},
+	into, err := refs.Edges(ctx, database.Pool, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: alice}},
 		refs.Query{Direction: "in", Kind: graphstore.KindPerson, ID: alice})
 	if err != nil {
 		t.Fatalf("read alice's ?to= of her person node: %v", err)
@@ -401,7 +402,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	// under the same title with no run header takes the removed one's node, and neither
 	// document's references hold a changed_by_run, to either run: the removal retracted the
 	// earlier run's and appended none of its own, and the remake holds none.
-	earlier, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: alice}, "", "Make a notes document on the issue.")
+	earlier, err := server.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: alice}}, "", "Make a notes document on the issue.")
 	if err != nil {
 		t.Fatalf("record alice's earlier run: %v", err)
 	}
@@ -455,7 +456,7 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 	issue := createTestIssue(t, handler, "RFS", "The issue no refused run writes on")
 	record := func(asker string) goingRequest {
 		t.Helper()
-		run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: asker}, "", "What may "+asker+" write for?")
+		run, err := server.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: asker}}, "", "What may "+asker+" write for?")
 		if err != nil {
 			t.Fatalf("record %s's run: %v", asker, err)
 		}
@@ -621,7 +622,7 @@ func TestAWriteNamingARunInAnotherUuidSpellingIsAdmittedAsTheCanonicalID(t *test
 	server := directServer(deps)
 	ctx := context.Background()
 	issue := createTestIssue(t, handler, "RUU", "The issue a run named in every spelling writes on")
-	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "", "Write for me, however my run is spelled.")
+	run, err := server.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "", "Write for me, however my run is spelled.")
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
@@ -664,7 +665,7 @@ func TestAVersionWrittenForARunNamesTheBlocksItChanged(t *testing.T) {
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "RVB", "A spec a run edits",
 		":::requirement{#kept}\nThe kept words stay.\n:::\n\n:::requirement{#edited}\nThe first words.\n:::\n\n:::requirement{#dropped}\nThe dropped words.\n:::\n")
-	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "", "Edit the spec for me.")
+	run, err := server.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "", "Edit the spec for me.")
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}

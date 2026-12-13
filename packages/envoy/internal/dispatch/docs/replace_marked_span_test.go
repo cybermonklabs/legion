@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -325,7 +326,7 @@ func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 			seedServiceText(t, service, artifactID, test.markdown)
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 				{Op: "replace", Find: test.find, With: test.with},
-			}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+			}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil); err != nil {
 				t.Fatalf("replace %q with %q: %v", test.find, test.with, err)
 			}
 			requireDocument(t, service, artifactID, test.want, fmt.Sprintf("replace %q with %q in %q", test.find, test.with, test.markdown))
@@ -433,7 +434,7 @@ func TestReplaceAcrossAMarkedSpansEdgeIsRefused(t *testing.T) {
 			before, _ := latestVersionOf(t, service.store, artifactID)
 			_, err := joinedApplyOps(service, artifactID, []model.EditOp{
 				{Op: "replace", Find: test.find, With: test.with},
-			}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+			}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil)
 			var crossed *ErrFindCrossesSpan
 			if !errors.As(err, &crossed) || crossed.Kind() != test.kind || crossed.Span.Text != test.span || (test.markup != "" && spanMarkup(t, service, artifactID, crossed.Span) != test.markup) {
 				t.Fatalf("replace %q with %q in %q = %v, want it refused for crossing the %s %q", test.find, test.with, test.markdown, err, test.kind, test.span)
@@ -466,7 +467,7 @@ func TestAReplaceFindThatSpellsASpansOwnMarkupOverThePartItCoversIsTaken(t *test
 		plain  = "I wrote [one two](https://a.example/1) today.\n"
 		titled = "I wrote [one two](https://a.example/1 \"Spec\") today.\n"
 	)
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	for _, test := range []struct {
 		name, markdown, find, with string
 		// want is the document the replace leaves.
@@ -553,7 +554,7 @@ func TestADeleteOfAFindThatSpellsALinkDeletesWhatItNamed(t *testing.T) {
 			service, artifactID := newTestService(t)
 			seedServiceText(t, service, artifactID, linkDocument)
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Find: spelling.quote}},
-				model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+				model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil); err != nil {
 				t.Fatalf("delete %q in %q: %v, want it taken", spelling.quote, linkDocument, err)
 			}
 			requireDocument(t, service, artifactID, spelling.deleted, fmt.Sprintf("delete %q in %q", spelling.quote, linkDocument))
@@ -597,7 +598,7 @@ func TestAnAnchorFindsItsBlockWhateverItSpellsALinkWith(t *testing.T) {
 				seedServiceText(t, service, artifactID, markdown)
 				moved := blockIDOfText(t, liveTree(t, service, artifactID), "Moved.")
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{op.edit(spelling.quote, moved)},
-					model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+					model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil); err != nil {
 					t.Fatalf("%s after %q in %q: %v, want it taken", op.op, spelling.quote, markdown, err)
 				}
 				requireDocument(t, service, artifactID, op.landed, fmt.Sprintf("%s after %q in %q", op.op, spelling.quote, markdown))
@@ -676,7 +677,7 @@ func TestADeleteOrAnAnchorAcrossASpansEdgeIsTaken(t *testing.T) {
 				seedServiceText(t, service, artifactID, markdown)
 				moved := blockIDOfText(t, liveTree(t, service, artifactID), "Moved.")
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{op.edit(shape.quote, moved)},
-					model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+					model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil); err != nil {
 					t.Fatalf("%s %q in %q: %v, want it taken", op.op, shape.quote, markdown, err)
 				}
 				requireDocument(t, service, artifactID, op.want(shape.paragraph, shape.deleted), fmt.Sprintf("%s %q in %q", op.op, shape.quote, markdown))
@@ -722,11 +723,11 @@ func TestAcceptedSuggestionInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			seedServiceText(t, service, artifactID, test.markdown)
-			spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+			spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}}}
 			if _, err := joinedMarkQuote(service, artifactID, spec, test.quote, nil); err != nil {
 				t.Fatalf("suggest over %q: %v", test.quote, err)
 			}
-			if err := joinedAcceptSuggestion(service, artifactID, "s1", test.accepted, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			if err := joinedAcceptSuggestion(service, artifactID, "s1", test.accepted, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 				t.Fatalf("accept %q over %q: %v", test.accepted, test.quote, err)
 			}
 			stored := storedMarkdown(t, service.store, artifactID)
@@ -774,12 +775,12 @@ func TestAnAcceptedSuggestionOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *test
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			seedServiceText(t, service, artifactID, test.markdown)
-			spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+			spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}}}
 			if _, err := joinedMarkQuote(service, artifactID, spec, test.quote, nil); err != nil {
 				t.Fatalf("suggest over %q: %v", test.quote, err)
 			}
 			before := liveTree(t, service, artifactID)
-			err := joinedAcceptSuggestion(service, artifactID, "s1", test.accepted, model.Actor{Kind: "user", ID: "alice"})
+			err := joinedAcceptSuggestion(service, artifactID, "s1", test.accepted, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 			if test.want != "" {
 				if err != nil {
 					t.Fatalf("accept %q over %q in %q: %v, want it taken", test.accepted, test.quote, test.markdown, err)

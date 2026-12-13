@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,9 +26,9 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", new("role:reviewer"))
 	ctx := context.Background()
-	asker := model.Actor{Kind: "session", ID: "session-asker"}
-	helper := model.Actor{Kind: "session", ID: "session-helper"}
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	asker := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-asker"}}
+	helper := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-helper"}}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 	askID := seedAsk(t, database, "T-1", asker, "Which database backs the queue?")
 	at := databaseNow(t, database).UTC()

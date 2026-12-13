@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 const actorWriter = "session-actor-writer"
@@ -298,7 +298,7 @@ func TestAnActSessionWithALoneCRWarnsAndKeepsItsTrimAndNoOp(t *testing.T) {
 						}
 						return agentRequest(t, handler, method, path, body, token.Token)
 					}
-					actOf := func(ask string) *model.ActorAct {
+					actOf := func(ask string) *dispatchwire.ActorAct {
 						if state == "answered" {
 							return storedAskAnswer(t, database, ask).Act
 						}

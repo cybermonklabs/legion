@@ -75,7 +75,7 @@ keywords = ["dsp_"]
 //     nothing else, or those digits and the period of a sentence they end, which the rule reads
 //     as part of the secret.
 //   - A personal token's id in a Dispatch act, the JSON member `"token_id":"<uuid>"`
-//     (model.ActorAct's TokenID, packages/envoy/internal/dispatch/model/model.go): the id of the
+//     (dispatchwire.ActorAct's TokenID, packages/envoy/dispatchwire/actor.go): the id of the
 //     token an actor acted under, not the token. The match must be, from its start, the member's
 //     name and the canonical lowercase UUID with nothing else around them, in one of two forms:
 //     the member as JSON writes it, its colon and the UUID in quotes; or the member as the

@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -82,7 +83,7 @@ func TestCreatingAProjectSeedsItsEvalsAndItsEvalsDocument(t *testing.T) {
 			Markdown string                `json:"markdown"`
 			Blocks   []model.ArtifactBlock `json:"blocks"`
 		}](t, response)
-		page, err := evals.New(database, nil, nil, nil).Current(t.Context(), []string{"SEED"}, "", 100, 0)
+		page, err := evals.New(database, nil, evaladapter.Delivery(nil)).Current(t.Context(), []string{"SEED"}, "", 100, 0)
 		if err != nil {
 			t.Fatalf("read the project's evals: %v", err)
 		}

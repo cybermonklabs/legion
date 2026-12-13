@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -562,8 +563,8 @@ func appendEvents(ctx context.Context, r *report, o driveOptions, token string, 
 			Actor model.Actor `json:"actor"`
 		}{
 			Title: fmt.Sprintf("%s · bench edit %d", target.Title, index+1),
-			Actor: model.Actor{Kind: "session", ID: fmt.Sprintf("s-%s-%s-bench-%d", role, target.Key, index+1),
-				Origin: &model.ActorOrigin{SessionTitle: "Legion " + role + " · " + target.Key}},
+			Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: fmt.Sprintf("s-%s-%s-bench-%d", role, target.Key, index+1),
+				Origin: &dispatchwire.ActorOrigin{SessionTitle: "Legion " + role + " · " + target.Key}}},
 		})
 		if err != nil {
 			r.fail("event %d on %s: %v", index+1, target.Key, err)

@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -216,9 +217,9 @@ func TestASettlementsListedEditIsNotOwedAgainWhenItsHeldAppendLands(t *testing.T
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	agent := model.Actor{Kind: "session", ID: "agent-session"}
-	bob := model.Actor{Kind: "session", ID: "bob-session"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "bob-session"}}
 	// A landed change past the latest version, so the settlement has content to version.
 	writeThroughLedger(t, service, artifactID, agent, "Agent's paragraph.\n", withoutVersion)
 	waitForLandedAppends(t, service, artifactID)
@@ -264,9 +265,9 @@ func TestABrowserEditBeforeAVersionCommitsLeavesOnlyItsOwnAuthorOwed(t *testing.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	versioner := model.Actor{Kind: "session", ID: "versioner-session"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
+	versioner := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "versioner-session"}}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, appendBlocks(t, "Alice's paragraph.\n"))
 	waitForLandedAppends(t, service, artifactID)
 
@@ -365,14 +366,14 @@ func playTwoProcesses(t *testing.T, seed int64) {
 		task, name := tasks[index], names[index]
 		switch op := random.IntN(6); {
 		case op < 3:
-			peer := model.Actor{Kind: "user", ID: fmt.Sprintf("peer-%02d", len(peers))}
+			peer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: fmt.Sprintf("peer-%02d", len(peers))}}
 			peers = append(peers, peer)
 			t.Logf("step %d: %s edits on task %s", step, peer.ID, name)
 			editAsBrowserPeer(t, task, artifactID, connection.Add(1), peer, appendBlocks(t, peer.ID+"'s paragraph.\n"))
 			waitForLandedAppends(t, task, artifactID)
 		case op == 3:
 			t.Logf("step %d: task %s names a version", step, name)
-			commitNamedVersion(t, task, artifactID, model.Actor{Kind: "session", ID: "versioner-" + name})
+			commitNamedVersion(t, task, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "versioner-" + name}})
 		case op == 4:
 			t.Logf("step %d: task %s settles", step, name)
 			settleCurrentGeneration(t, task, artifactID)
@@ -384,7 +385,7 @@ func playTwoProcesses(t *testing.T, seed int64) {
 		}
 	}
 	for index, task := range tasks {
-		commitNamedVersion(t, task, artifactID, model.Actor{Kind: "session", ID: "sweeper-" + names[index]})
+		commitNamedVersion(t, task, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "sweeper-" + names[index]}})
 	}
 
 	for _, peer := range peers {
@@ -427,8 +428,8 @@ func arrangeNoVersionSettlement(t *testing.T, service *Service, artifactID strin
 func TestAnAuthorANoVersionSettlementDidNotListSurvivesARestart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	bob := model.Actor{Kind: "session", ID: "bob-session"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "bob-session"}}
 	arrangeNoVersionSettlement(t, service, artifactID, alice)
 
 	restarted, _ := newTestServiceInstance(t, service.store)
@@ -444,7 +445,7 @@ func TestARoomWhoseSettlementWroteNoVersionIsReleasedWhenIdle(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
 	artifactID := createDocument(t, database, "# First")
-	arrangeNoVersionSettlement(t, service, artifactID, model.Actor{Kind: "user", ID: "alice"})
+	arrangeNoVersionSettlement(t, service, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 
 	waitFor(t, 30*time.Second, "the idle room to be evicted", func() bool {
 		return service.srv.GetDoc(artifactID) == nil && !slices.Contains(service.srv.Rooms(), artifactID)
@@ -466,15 +467,15 @@ func TestAnAuthorAnotherProcessLandedIsListedOnce(t *testing.T) {
 	taskA, _ := newTestServiceInstance(t, database)
 	taskB, _ := newTestServiceInstance(t, database)
 	seedServiceText(t, taskA, artifactID, "First.\n\nSecond.\n")
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	editAsConnectedPeer(t, taskB, artifactID, 1, alice, appendBlocks(t, "Alice's paragraph.\n"))
 	waitForLandedAppends(t, taskB, artifactID)
 
-	onA := commitNamedVersion(t, taskA, artifactID, model.Actor{Kind: "session", ID: "versioner-A"})
+	onA := commitNamedVersion(t, taskA, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "versioner-A"}})
 	if !slices.Contains(onA.Authors, alice) {
 		t.Fatalf("task A's version lists %+v, want alice, whose edit landed", onA.Authors)
 	}
-	onB := commitNamedVersion(t, taskB, artifactID, model.Actor{Kind: "session", ID: "versioner-B"})
+	onB := commitNamedVersion(t, taskB, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "versioner-B"}})
 	if slices.Contains(onB.Authors, alice) {
 		t.Fatalf("task B's next version lists %+v, want no alice: task A's version %d listed her", onB.Authors, onA.Number)
 	}
@@ -488,7 +489,7 @@ func TestALoadNeverWaitsForTheDocumentLock(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	writeThroughLedger(t, service, artifactID, model.Actor{Kind: "session", ID: "writer-session"}, "Writer's paragraph.\n", withoutVersion)
+	writeThroughLedger(t, service, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "writer-session"}}, "Writer's paragraph.\n", withoutVersion)
 	if owed, err := settlementPending(context.Background(), service.store.Pool, artifactID); err != nil || !owed {
 		t.Fatalf("the document owes a settlement = %v (%v), want true", owed, err)
 	}
@@ -530,9 +531,9 @@ func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	uploader := model.Actor{Kind: "session", ID: "uploader-session"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
+	uploader := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "uploader-session"}}
 	editAsConnectedPeer(t, service, artifactID, 1, bob, appendBlocks(t, "Bob's paragraph.\n"))
 	waitForLandedAppends(t, service, artifactID)
 
@@ -576,7 +577,7 @@ func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 		t.Fatalf("pending authors after the upload = %+v, want no bob: his edit was in its fork", owed)
 	}
 
-	next := commitNamedVersion(t, service, artifactID, model.Actor{Kind: "session", ID: "versioner-session"})
+	next := commitNamedVersion(t, service, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "versioner-session"}})
 	if !slices.Contains(next.Authors, alice) || slices.Contains(next.Authors, bob) {
 		t.Fatalf("the version after the upload lists %+v, want alice and not bob", next.Authors)
 	}
@@ -599,8 +600,8 @@ func TestAnUploadOnOneProcessClearsTheAuthorItReadFromTheStore(t *testing.T) {
 	if err := taskA.warmLiveDocument(ctx, artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
 	}
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
-	uploader := model.Actor{Kind: "session", ID: "uploader-on-task-a"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
+	uploader := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "uploader-on-task-a"}}
 	editAsConnectedPeer(t, taskB, artifactID, 1, bob, appendBlocks(t, "Bob's paragraph.\n"))
 	waitForLandedAppends(t, taskB, artifactID)
 	if owed := pendingAuthorRows(t, database, artifactID); !slices.Contains(owed, bob) {
@@ -617,7 +618,7 @@ func TestAnUploadOnOneProcessClearsTheAuthorItReadFromTheStore(t *testing.T) {
 	}
 
 	taskC, _ := newTestServiceInstance(t, database)
-	commitNamedVersion(t, taskC, artifactID, model.Actor{Kind: "session", ID: "versioner-on-task-c"})
+	commitNamedVersion(t, taskC, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "versioner-on-task-c"}})
 	if listed := countVersionAuthor(t, database, artifactID, bob); listed != 0 {
 		t.Fatalf("bob is listed on %d versions, want none: the upload that replaced his paragraph took his row", listed)
 	}
@@ -660,8 +661,8 @@ func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) 
 			t.Fatal("task A's room was evicted and reloaded during the appends")
 		}
 	}
-	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice-on-task-a"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 	const appends = 10_000
 	for index := range appends {
 		credited := creditOf(nil)
@@ -680,7 +681,7 @@ func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) 
 	keepResident()
 	t.Logf("before the upload: %d held entries past the loaded head", heldEntries(hold))
 
-	uploadOn(t, taskA, artifactID, "First.\n\nSecond, uploaded on task A.\n", model.Actor{Kind: "session", ID: "uploader-on-task-a"})
+	uploadOn(t, taskA, artifactID, "First.\n\nSecond, uploaded on task A.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "uploader-on-task-a"}})
 	held := heldEntries(hold)
 	t.Logf("after the upload: %d held entries past the loaded head", held)
 	if held > 1 {
@@ -709,8 +710,8 @@ func heldEntries(hold *roomHold) int {
 func TestUpsertPendingAuthorsRefusesAnAuthorNamedTwiceAtOneUpdate(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	carol := model.Actor{Kind: "user", ID: "carol"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
+	carol := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 	ctx := context.Background()
 	write := func(authors []pendingAuthor) error {
 		t.Helper()
@@ -765,8 +766,8 @@ func TestAJoinedWritesAuthorsAreRecordedByTheAppendsThatCreditedThem(t *testing.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	first := model.Actor{Kind: "session", ID: "first-session"}
-	second := model.Actor{Kind: "session", ID: "second-session"}
+	first := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "first-session"}}
+	second := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "second-session"}}
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -834,9 +835,9 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 		t.Fatal("task A's room lists no record of the updates it holds")
 	}
 	hold := &instance.hold
-	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
-	carol := model.Actor{Kind: "user", ID: "carol-on-task-a"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice-on-task-a"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
+	carol := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol-on-task-a"}}
 	// Two appends task A's room takes fold into its loaded head; an uncredited append of its own,
 	// which records no pending author, breaks the run, so carol's after it is held one by one.
 	// The room stands at the head throughout - it took every one of these appends - so the upload
@@ -857,7 +858,7 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 	defer tx.Rollback(ctx)
 	joined, ledger := taskA.Join(ctx, refusedCommitTx{Tx: tx})
 	const uploaded = "First.\n\nSecond, uploaded on task A.\n"
-	uploader := model.Actor{Kind: "session", ID: "uploader-on-task-a"}
+	uploader := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "uploader-on-task-a"}}
 	if _, err := taskA.ReplaceText(joined, artifactID, uploaded, uploader, liveDocumentToken(t, taskA, artifactID)); err != nil {
 		t.Fatalf("upload the replacement: %v", err)
 	}
@@ -890,7 +891,7 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 	if err := taskA.warmLiveDocument(ctx, artifactID); err != nil {
 		t.Fatalf("reload task A's room: %v", err)
 	}
-	dave := model.Actor{Kind: "user", ID: "dave-on-task-b"}
+	dave := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "dave-on-task-b"}}
 	appendCreditedTo(t, taskB, artifactID, creditOf(&dave, dave), nil)
 	uploadOn(t, taskA, artifactID, "First.\n\nSecond, uploaded again on task A.\n", uploader)
 	if owed := pendingAuthorRows(t, database, artifactID); len(owed) != 0 {
@@ -937,8 +938,8 @@ func TestAnUploadOnARoomLoadedFromACompactedHistoryConsumesExactlyItsRoomsAuthor
 	taskB, _ := newTestServiceInstance(t, database)
 	seedServiceText(t, taskB, artifactID, "First.\n\nSecond.\n")
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice-on-task-b"}
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice-on-task-b"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 	editAsConnectedPeer(t, taskB, artifactID, 1, alice, appendBlocks(t, "Alice's paragraph.\n"))
 	waitForLandedAppends(t, taskB, artifactID)
 	compactAged(t, NewPgVersioned(database), database, artifactID)
@@ -949,7 +950,7 @@ func TestAnUploadOnARoomLoadedFromACompactedHistoryConsumesExactlyItsRoomsAuthor
 		t.Fatalf("load task A's room from the compacted history: %v", err)
 	}
 
-	uploadOn(t, taskA, artifactID, "First.\n\nSecond, uploaded on task A.\n\nAlice's paragraph.\n", model.Actor{Kind: "session", ID: "uploader-on-task-a"})
+	uploadOn(t, taskA, artifactID, "First.\n\nSecond, uploaded on task A.\n\nAlice's paragraph.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "uploader-on-task-a"}})
 	if owed := pendingAuthorRows(t, database, artifactID); len(owed) != 0 {
 		t.Fatalf("pending authors after task A's upload = %+v, want none: its room held alice's folded edit", owed)
 	}
@@ -973,7 +974,7 @@ func TestAWriteAfterItsOwnTransactionsVersionStaysPending(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -1009,7 +1010,7 @@ func TestAPlainUploadsSettlementAddsNothingVisible(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	uploader := model.Actor{Kind: "session", ID: "uploader-session"}
+	uploader := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "uploader-session"}}
 	uploadOn(t, service, artifactID, "First.\n\nSecond, uploaded.\n", uploader)
 	uploaded := latestVersionNumber(t, service, artifactID)
 	if owed := pendingAuthorRows(t, service.store, artifactID); len(owed) != 0 {
@@ -1054,7 +1055,7 @@ func TestADiscardedNamedVersionMarksNothing(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 	edited := false
 	service.afterReadWarm = func(room string) {
@@ -1072,7 +1073,7 @@ func TestADiscardedNamedVersionMarksNothing(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
-	discarded, err := service.NamedVersion(joined, artifactID, "discarded", model.Actor{Kind: "session", ID: "discarded-session"})
+	discarded, err := service.NamedVersion(joined, artifactID, "discarded", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "discarded-session"}})
 	service.afterReadWarm = nil
 	if err != nil {
 		t.Fatalf("name the discarded version: %v", err)
@@ -1089,8 +1090,8 @@ func TestADiscardedNamedVersionMarksNothing(t *testing.T) {
 		t.Fatalf("pending authors after the discard = %+v, want alice", owed)
 	}
 
-	commitNamedVersion(t, service, artifactID, model.Actor{Kind: "session", ID: "first-versioner"})
-	commitNamedVersion(t, service, artifactID, model.Actor{Kind: "session", ID: "second-versioner"})
+	commitNamedVersion(t, service, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "first-versioner"}})
+	commitNamedVersion(t, service, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "second-versioner"}})
 	if listed := countVersionAuthor(t, service.store, artifactID, alice); listed != 1 {
 		t.Fatalf("alice is listed on %d versions, want exactly one", listed)
 	}
@@ -1108,7 +1109,7 @@ func TestAnEvictionDuringAVersionsCommitListsItsAuthorOnce(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 	edited := false
 	service.afterReadWarm = func(room string) {
@@ -1127,7 +1128,7 @@ func TestAnEvictionDuringAVersionsCommitListsItsAuthorOnce(t *testing.T) {
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	named, err := service.NamedVersion(joined, artifactID, "evicted", model.Actor{Kind: "session", ID: "versioner-session"})
+	named, err := service.NamedVersion(joined, artifactID, "evicted", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "versioner-session"}})
 	service.afterReadWarm = nil
 	if err != nil {
 		t.Fatalf("name the version: %v", err)
@@ -1155,7 +1156,7 @@ func TestAnEvictionDuringAVersionsCommitListsItsAuthorOnce(t *testing.T) {
 	if owed := pendingAuthorRows(t, service.store, artifactID); len(owed) != 0 {
 		t.Fatalf("pending authors after the commit = %+v, want none: the version listed alice", owed)
 	}
-	commitNamedVersion(t, service, artifactID, model.Actor{Kind: "session", ID: "next-versioner"})
+	commitNamedVersion(t, service, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "next-versioner"}})
 	if listed := countVersionAuthor(t, service.store, artifactID, alice); listed != 1 {
 		t.Fatalf("alice is listed on %d versions, want exactly one", listed)
 	}
@@ -1190,9 +1191,9 @@ func TestTwoVersionsBeforeAnAppendAsksForTheLockListItsAuthorOnce(t *testing.T) 
 		}
 	})
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	first := model.Actor{Kind: "session", ID: "first-versioner"}
-	second := model.Actor{Kind: "session", ID: "second-versioner"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
+	first := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "first-versioner"}}
+	second := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "second-versioner"}}
 
 	editAsConnectedPeer(t, service, artifactID, 1, bob, appendBlocks(t, "Bob's paragraph.\n"))
 	select {

@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -720,7 +721,7 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	parent := rig.file(t, "Parent closed with a comment", "in_progress", "")
 	child := rig.file(t, "Child that holds the close", "todo", parent)
 	body := "Dispatch closed this issue once " + child + " was done."
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	call := issueWriteCall{
 		writer:      issueWriter{actor: alice, human: true},
 		key:         parent,

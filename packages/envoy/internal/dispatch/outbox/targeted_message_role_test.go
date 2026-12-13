@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,7 +28,7 @@ func TestARoleTargetedMessageGivesItsRoleANodeAndAPage(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	target := "role:" + role
 	message := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.MessageEventPayload{Message: model.Message{
 			ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f30", IssueKey: new("T-1"), Body: "For the role alone.", Target: &target,
 		}},
@@ -74,7 +75,7 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 		broker := events.NewBroker()
 		route := "role:" + first
 		seedIssue(t, database, "T-1", &route)
-		routed := routeEvent(t, database, broker, model.Actor{Kind: "session", ID: "ses_routes_the_issue"}, first)
+		routed := routeEvent(t, database, broker, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_routes_the_issue"}}, first)
 		if routed.Notify {
 			t.Fatalf("a session's route change notifies, so its route would be a destination; the case needs one that is not")
 		}
@@ -93,7 +94,7 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 		broker := events.NewBroker()
 		route := "role:" + second
 		seedIssue(t, database, "T-1", &route)
-		alice := model.Actor{Kind: "user", ID: "alice"}
+		alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 		routedFirst := routeEvent(t, database, broker, alice, first)
 		routedSecond := routeEvent(t, database, broker, alice, second)
 
@@ -115,7 +116,7 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 		database := storetest.Open(t)
 		broker := events.NewBroker()
 		seedIssue(t, database, "T-1", nil)
-		alice := model.Actor{Kind: "user", ID: "alice"}
+		alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 		target := "role:" + mentioned
 		commentID := seedThreadComment(t, database, "T-1", "", alice, nil)
 		seedDelivery(t, database, commentID, target, reader, "sent")
@@ -141,7 +142,7 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 		broker := events.NewBroker()
 		route := "role:" + routed
 		seedIssue(t, database, "T-1", &route)
-		alice := model.Actor{Kind: "user", ID: "alice"}
+		alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 		targeted := appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: alice,
 			Payload: model.MessageEventPayload{Message: model.Message{

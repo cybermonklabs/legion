@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -131,7 +132,7 @@ func ownerPlan(c *consumer, issue string, generation int64, steps ...string) wor
 // given, in a transaction of its own.
 func writePlan(t *testing.T, c *consumer, write workflowstore.PlanWrite, at time.Time) {
 	t.Helper()
-	daemon := model.Actor{Kind: "session", ID: "legion-daemon:" + c.fixture.Project}
+	daemon := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "legion-daemon:" + c.fixture.Project}}
 	if err := pgx.BeginFunc(t.Context(), c.database.Pool, func(tx pgx.Tx) error {
 		_, err := workflowstore.PutPlan(t.Context(), tx, write, daemon, at)
 		return err
@@ -155,7 +156,7 @@ func planStep(c *consumer, issue string, place int, role string) workflowstore.S
 // given, in a transaction of its own.
 func writeRun(t *testing.T, c *consumer, write workflowstore.StepWrite, at time.Time) {
 	t.Helper()
-	daemon := model.Actor{Kind: "session", ID: "legion-daemon:" + c.fixture.Project}
+	daemon := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "legion-daemon:" + c.fixture.Project}}
 	if err := pgx.BeginFunc(t.Context(), c.database.Pool, func(tx pgx.Tx) error {
 		_, err := workflowstore.PutStep(t.Context(), tx, write, daemon, at)
 		return err

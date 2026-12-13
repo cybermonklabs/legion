@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -131,7 +132,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	}
 	writer, tree, fragment = nil, nil, nil
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	anchor, err := json.Marshal(model.Anchor{ArtifactID: issue.spec, MarkID: commentID, Version: 2, Quote: kept})
 	if err != nil {
 		t.Fatalf("encode the spec's comment anchor: %v", err)

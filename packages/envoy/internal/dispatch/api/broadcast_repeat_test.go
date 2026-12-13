@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -217,7 +218,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	lapsed, lapse := lapsedStore(t)
 	handler, database, deps := newTestServer(t, testServerOptions{store: lapsed, envoyURL: listener.URL})
 	direct := directServer(deps)
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	ctx := store.WithTransactionTracking(context.Background())
 
 	// The send as the stopped process left it: writeBroadcast commits the broadcast and one

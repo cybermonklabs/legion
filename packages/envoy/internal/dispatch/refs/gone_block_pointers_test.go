@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,7 +24,7 @@ func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
-	writer := model.Actor{Kind: "user", ID: "alice"}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	document := newParentDocument(t, database, "GONE", "gone-md")
 	const (
 		risk       = "9a5e0000-0000-4000-8000-000000000001"

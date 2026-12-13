@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -454,13 +455,13 @@ func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.
 func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
-	alice := model.ArtifactReview{State: "approved", Actor: model.Actor{Kind: "user", ID: "alice"}, CreatedAt: approvedAt}
-	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
-	approving := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: []string{model.ScopePerson, model.ScopeApprove}}
+	alice := model.ArtifactReview{State: "approved", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, CreatedAt: approvedAt}
+	narrow := &dispatchwire.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
+	approving := &dispatchwire.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: []string{model.ScopePerson, model.ScopeApprove}}
 	wave := askNodeOf(t, `:::ask{#wave urgency="med" multiple="false"}`+"\nHow many regions take the first wave?\n:::\n")
 	// answered is the block wave whose ask, a row of the document, by answers at with act, on its
 	// row and on its node, as asks.Settle writes them.
-	answered := func(by string, at time.Time, act *model.ActorAct) versionAsks {
+	answered := func(by string, at time.Time, act *dispatchwire.ActorAct) versionAsks {
 		user := model.CanonicalLogin(by)
 		return versionAsks{
 			nodes:   map[string]*pmdoc.Node{"wave": wave},
@@ -476,7 +477,7 @@ func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
 	copied.sources = map[string]copiedSource{"wave": {ask: copied.rows["wave"]}}
 	copied.rows = nil
 	session := alice
-	session.Actor = model.Actor{Kind: "session", ID: "alice"}
+	session.Actor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "alice"}}
 	for _, test := range []struct {
 		name   string
 		shown  versionAsks
@@ -762,7 +763,7 @@ func joined(t *testing.T, service *Service, op func(ctx context.Context, tx pgx.
 // build only the ones a version keeps, its state, answerer and time (R3).
 func answerBlockAs(t *testing.T, service *Service, artifactID, blockID, login string, selected []string) {
 	t.Helper()
-	person := model.Actor{Kind: "user", ID: login}
+	person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}}
 	at := time.Now().UTC()
 	change := asks.Answered(model.AskAnswer{User: login, Selected: selected, At: at})
 	change.Who, change.At = person, at
@@ -868,7 +869,7 @@ func TestAVersionHoldingARepeatedBlockIDCarriesNothing(t *testing.T) {
 			editLiveTree(t, service, artifactID, appendSecondRegionAsk(t))
 		}
 		joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+			_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}})
 			return err
 		})
 		return carriedReviews(t, database, artifactID)
@@ -913,7 +914,7 @@ func TestAnApprovalOfAFileVersionCarriesNothing(t *testing.T) {
 
 	answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
 	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+		_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}})
 		return err
 	})
 	var newest int
@@ -940,7 +941,7 @@ func TestAnApprovalOfAFileVersionCarriesNothing(t *testing.T) {
 func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesTheApproval(t *testing.T) {
 	t.Parallel()
 	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	for _, write := range []struct {
 		name    string
 		version func(ctx context.Context, service *Service, artifactID string) error
@@ -978,7 +979,7 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 
 			// Bob answers while the release before still serves: the roll window writes his answer,
 			// its options among it, into the live block.
-			bob := model.Actor{Kind: "user", ID: "bob"}
+			bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 			at := time.Now().UTC()
 			change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, At: at})
 			change.Who, change.At = bob, at
@@ -1036,7 +1037,7 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) {
 	t.Parallel()
 	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	serveTwoBuilds(t, service.store)
@@ -1055,7 +1056,7 @@ func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) 
 	if _, err := service.store.Pool.Exec(context.Background(), `delete from server_processes where schema_version < $1`, pmdoc.SchemaVersion()); err != nil {
 		t.Fatalf("remove the release before's process: %v", err)
 	}
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	at := time.Now().UTC()
 	change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, At: at})
 	change.Who, change.At = bob, at
@@ -1165,7 +1166,7 @@ func TestAnAnswerLeftOutOfItsBlockForWantOfRoomCarriesTheApproval(t *testing.T) 
 	}
 	approveStoredVersion(t, service.store, artifactID, approved, "alice")
 
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	at := time.Now().UTC()
 	change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, Text: &words, At: at})
 	change.Who, change.At = bob, at
@@ -1231,7 +1232,7 @@ func TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone(t *te
 		t.Fatalf("remove the release before's process: %v", err)
 	}
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+		_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}})
 		return err
 	}); err != nil {
 		t.Fatalf("name a version: %v", err)
@@ -1293,7 +1294,7 @@ func approvedBeforeOneBuild(t *testing.T, reason string) (*Service, string, int)
 func namedVersionByTheAgent(t *testing.T, service *Service, artifactID, summary string) int {
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		_, err := service.NamedVersion(ctx, artifactID, summary, model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+		_, err := service.NamedVersion(ctx, artifactID, summary, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}})
 		return err
 	}); err != nil {
 		t.Fatalf("name %q: %v", summary, err)
@@ -1357,7 +1358,7 @@ func TestARestoreOfACarriedVersionNamesTheVersionWhoseTextItHolds(t *testing.T) 
 		t.Fatalf("the review carried to version %d reads %q, want %q", dropped, reason, attributeRemovalReason(approved))
 	}
 	droppedText := latestVersionMarkdown(t, service, artifactID)
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	edit := func(find, with string) int {
 		t.Helper()
 		if err := joinedWrite(service, func(ctx context.Context) error {
@@ -1409,7 +1410,7 @@ func TestATransactionCannotCarryOneDocumentsApprovalTwice(t *testing.T) {
 	})
 	service.SetFormGate(formKept)
 	seedServiceText(t, service, artifactID, "Context\n")
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	// The approved version is one this service wrote, so the version named below restores its
 	// text byte for byte, which is what carries the approval (restoresApprovedText).
 	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
@@ -1456,7 +1457,7 @@ func TestAServiceBuiltWithNoFormGateCarriesNoApproval(t *testing.T) {
 		approveStoredVersion(t, database, artifactID, 1, "alice")
 		answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
 		joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+			_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}})
 			return err
 		})
 		return carriedReviews(t, database, artifactID)

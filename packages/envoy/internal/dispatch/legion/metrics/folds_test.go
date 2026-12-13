@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 )
 
 // sampleDay is a hand-built sample part of series on day 2026-11-<day>: values, and their sum.
-func sampleDay(day int, series string, values ...float64) measures.DayPart {
+func sampleDay(day int, series string, values ...float64) dayparts.Part {
 	sum := 0.0
 	for _, value := range values {
 		sum += value
@@ -17,7 +17,7 @@ func sampleDay(day int, series string, values ...float64) measures.DayPart {
 	if values == nil {
 		values = []float64{}
 	}
-	return measures.DayPart{
+	return dayparts.Part{
 		Series: series, Day: time.Date(2026, 11, day, 0, 0, 0, 0, time.UTC), N: len(values), Sum: &sum, Samples: values,
 	}
 }
@@ -42,7 +42,7 @@ func showFold(fold *SampleFold) string {
 // passes over a series of another name, and answers no value for a cut no part holds and for no
 // part at all; a zero part (a cut with no issue on its day) answers zero issues and no quantile.
 func TestFoldSlotWaitMergesTheDaysSamplesOfItsCut(t *testing.T) {
-	parts := []measures.DayPart{
+	parts := []dayparts.Part{
 		sampleDay(3, SeriesHours, 4, 0),
 		sampleDay(4, SeriesHours, 10),
 		sampleDay(3, CutSeries(SeriesHours, ScopeRoots), 4),
@@ -52,14 +52,14 @@ func TestFoldSlotWaitMergesTheDaysSamplesOfItsCut(t *testing.T) {
 	}
 	for _, one := range []struct {
 		name  string
-		parts []measures.DayPart
+		parts []dayparts.Part
 		cut   Scope
 		want  string
 	}{
 		{"every issue of both days", parts, ScopeAll, "n=3 sum=14 median=4 p90=8.8"},
 		{"the roots, one of them on a zero day", parts, ScopeRoots, "n=1 sum=4 median=4 p90=4"},
 		{"the children, whom no part holds", parts, ScopeChildren, "no value"},
-		{"a zero part alone", []measures.DayPart{sampleDay(5, SeriesHours)}, ScopeAll, "n=0 sum=0 median=none p90=none"},
+		{"a zero part alone", []dayparts.Part{sampleDay(5, SeriesHours)}, ScopeAll, "n=0 sum=0 median=none p90=none"},
 		{"no part at all", nil, ScopeAll, "no value"},
 	} {
 		if got := showFold(FoldSlotWait(one.parts, one.cut)); got != one.want {
@@ -74,7 +74,7 @@ func TestFoldSlotWaitMergesTheDaysSamplesOfItsCut(t *testing.T) {
 // zero; the no-role bar, which has no idle time, is never read; and a set holding no role of the
 // cut answers no value at all.
 func TestFoldIdleTimeAnswersEachRoleItsPartsHold(t *testing.T) {
-	parts := []measures.DayPart{
+	parts := []dayparts.Part{
 		sampleDay(3, "architect", 2, 0, 5),
 		sampleDay(4, "architect", 1),
 		sampleDay(3, "implementer", 0, 3),

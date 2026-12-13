@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -166,7 +167,7 @@ func answerAskOfBlock(t *testing.T, service *Service, artifactID, blockID string
 func askedTextAgentEdit(t *testing.T, service *Service, artifactID, find, with string) {
 	t.Helper()
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}},
-		model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil); err != nil {
 		t.Fatalf("the agent's edit of %q: %v", find, err)
 	}
 	waitForLandedAppends(t, service, artifactID)

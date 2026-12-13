@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -144,7 +145,7 @@ func TestANodeTakenGoneTakesItsWholePartOfSubtree(t *testing.T) {
 	}
 
 	settle := newSettleRig(t)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	// takeGone is alice's gone on the node name names at address, an error unless it is taken.
 	takeGone := func(name, address string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -468,7 +469,7 @@ func TestALensOnARemovedBlockOrARetiredDocumentNamesItsParent(t *testing.T) {
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := docs.RetireDocument(ctx, tx, notes.Artifact.ID, model.Actor{Kind: "user", ID: "alice"}, "The test retires the notes."); err != nil {
+	if _, err := docs.RetireDocument(ctx, tx, notes.Artifact.ID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "The test retires the notes."); err != nil {
 		t.Fatalf("retire %s: %v", document, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

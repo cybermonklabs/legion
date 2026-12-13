@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -669,7 +670,7 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	}
 	answered := checkOnTheSide(srv, t.Context(), relatedInput{
 		project: "STUCK", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer),
-		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
+		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}},
 		record: true,
 	})
 	waitForDatabaseLocks(t, lockTx, 1)
@@ -720,7 +721,7 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 	defer endRequest()
 	answered := checkOnTheSide(srv, request, relatedInput{
 		project: "GONE", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer),
-		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
+		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}},
 		record: true,
 	})
 	waitForDatabaseLocks(t, lockTx, 1)
@@ -763,7 +764,7 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 	entered := make(chan struct{})
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
-		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"},
+		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			func(ctx context.Context) (model.Viewer, error) {
 				calls.Add(1)
 				close(entered)
@@ -835,7 +836,7 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
-		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
+		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, func(ctx context.Context) (model.Viewer, error) {
 			return srv.viewerOf(httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx), model.BrowserActor("alice"))
 		})
 	}()
@@ -905,7 +906,7 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	}
 	suggestions := expireRelatedRecord(t, srv, clk, lockTx, relatedInput{
 		project: "MIGR", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer),
-		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
+		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}},
 		record: true,
 	})
 	if suggestions.Outcome != "not_made" || suggestions.Missing != "the search behind it did not answer within 500ms" {
@@ -1009,7 +1010,7 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 
 	expireRelatedRecord(t, srv, clk, lockTx, relatedInput{
 		project: "SHUT", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer),
-		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
+		source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}},
 		record: true,
 	})
 	if got := srv.relatedRecordRetrying.Load(); got != 1 {
@@ -1247,7 +1248,7 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	retraction := model.AskResolution{
 		Kind:   "retracted",
 		Reason: "removed from the document in version 2",
-		Actor:  model.Actor{Kind: "system", ID: "document-settlement"},
+		Actor:  model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "document-settlement"}},
 		At:     time.Now().UTC(),
 	}
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)

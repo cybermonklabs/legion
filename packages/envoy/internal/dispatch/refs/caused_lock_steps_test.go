@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -37,7 +38,7 @@ var (
 )
 
 // causedWriter is the writer of every version of the lock order test.
-var causedWriter = model.Actor{Kind: "user", ID: "alice"}
+var causedWriter = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 // TestCausedTakesTheStoreLockOrder holds graphstore.Uncaused.Caused, the step of a block index
 // pass that runs after its caller's event, to the lock order written on api/inbox_read.go's

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -111,7 +112,7 @@ func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 	route := "role:reviewer"
 	seedIssue(t, database, "T-1", &route)
 	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Route to the reviewer"},
 	})
 	stop := runRetriesHeld(t, outboxOn(database, client, broker))
@@ -260,7 +261,7 @@ func TestRunForwardsAGrantedRoleRoute(t *testing.T) {
 	route := "role:reviewer"
 	seedIssue(t, database, "T-1", &route)
 	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Route to the reviewer"},
 	})
 	stop := run(t, database, client, broker)
@@ -310,7 +311,7 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Only the issue topic"},
 	})
 	registry := metrics.New()
@@ -424,7 +425,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 	route := "session:33333333-3333-4333-8333-333333333333"
 	seedIssue(t, database, "T-1", &route)
 	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: map[string]any{"title": "A person renamed the issue"},
 	})
 	if !event.Notify {
@@ -557,7 +558,7 @@ func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 	// window, each to its own issue's topic under the denied notifications.dispatch. family. The
 	// actor is a session, so neither notifies and each has its owner topic alone: the only thing
 	// this test varies from the single-send case above is that the window carries two messages.
-	agent := model.Actor{Kind: "session", ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7"}}
 	first := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: agent,
 		Payload: map[string]any{"id": "comment-1", "body": "The first of two comments."},
@@ -622,7 +623,7 @@ func TestAPublishFailureThatEndsTheAttemptIsCountedOnce(t *testing.T) {
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "NATS is unreachable"},
 	})
 	registry := metrics.New()

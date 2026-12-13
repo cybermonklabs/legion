@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -80,7 +81,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 
-	reader := model.Actor{Kind: "user", ID: "alice"}
+	reader := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	counts, err := BacklinkCounts(ctx, database.Pool, reader, "issue", []string{"COST-1"}, nil)
 	if err != nil {
 		t.Fatalf("count the issue's backlinks: %v", err)
@@ -265,7 +266,7 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 		t.Fatalf("set the statement timeout: %v", err)
 	}
 
-	reader := model.Actor{Kind: "user", ID: "alice"}
+	reader := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	counts, err := BacklinkCounts(ctx, connection, reader, "ask", asks, AskBacklinkExclusions)
 	if err != nil {
 		t.Fatalf("count the asks' backlinks: %v", err)

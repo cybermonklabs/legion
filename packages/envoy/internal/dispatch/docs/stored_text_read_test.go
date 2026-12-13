@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -191,7 +192,7 @@ func TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp(t *testing.T)
 	service.settle = time.Hour
 	const written = "The quick brown fox.\n"
 	seedSettledDocument(t, service, artifactID, written)
-	spec := MarkSpec{Kind: MarkComment, ID: "comment-1", By: model.Actor{Kind: "session", ID: "session-0123456789abcdef"}}
+	spec := MarkSpec{Kind: MarkComment, ID: "comment-1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}}
 	if _, err := joinedMarkQuote(service, artifactID, spec, "brown", nil); err != nil {
 		t.Fatalf("anchor a comment: %v", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -596,7 +597,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 	database := parentDatabase(t)
 	ctx := context.Background()
 	document := newParentDocument(t, database, "COPY", "notes")
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the sources: %v", err)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -197,7 +198,7 @@ func (r *storeWriterRig) broadcastCopy() storeWriter {
 			takes: []tableLock{{"broadcasts", rowExclusiveMode}},
 		}}, objectNodeSteps("the copy", "messages", "insert into messages (")...),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
-			actor := model.Actor{Kind: "user", ID: "alice"}
+			actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			return storeWriterRun{write: func() error {
 				_, _, err := r.direct.writeBroadcast(ctx, actor, "A broadcast the lock steps hold.", "btw",
 					[]broadcastTarget{{sessionID: "s1", title: "planner"}}, []broadcastExclusion{})
@@ -373,7 +374,7 @@ func holdGoneTupleUnderTheNextEvents(refKey *string) func(t *testing.T, ctx cont
 			tuples[index] = graphstore.Tuple{
 				FromKind: graphstore.KindArtifact, FromID: *refKey, Kind: graphstore.AttributeState,
 				ToKind: graphstore.KindValue, ToID: graphstore.StateGone,
-				At: at, Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: drawn + 1 + int64(index), Asserted: true,
+				At: at, Who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, SourceEvent: drawn + 1 + int64(index), Asserted: true,
 			}
 		}
 		if err := graphstore.Write(ctx, holder, nil, tuples); err != nil {

@@ -24,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
@@ -1513,7 +1514,7 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 		name:  "the comment write",
 		table: "comments",
 		write: func(ctx context.Context, tx pgx.Tx) error {
-			stored, err := commentStored(ctx, tx, commentID, model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC(),
+			stored, err := commentStored(ctx, tx, commentID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, time.Now().UTC(),
 				graphstore.VisibilityProject, nil, &run.projectID, run.project, nil)
 			if err != nil {
 				return err
@@ -1998,7 +1999,7 @@ func requireTwoWritersOverOneNodeCommitInTurn(t *testing.T, ctx context.Context,
 		return []graphstore.Node{{
 			Kind: graphstore.KindComment, ID: held, Supertag: graphstore.KindComment,
 			Visibility: graphstore.VisibilityProject, State: state,
-			MadeAt: time.Now().UTC(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
+			MadeAt: time.Now().UTC(), MadeBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, SourceEvent: graphstore.NoEvent,
 		}}
 	}
 	first, err := run.database.Pool.Begin(ctx)

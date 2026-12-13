@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/persistence"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -37,7 +38,7 @@ func TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads(t *
 		Artifact model.Artifact `json:"artifact"`
 	}](t, created).Artifact
 	documentService := deps.Docs.(*docs.Service)
-	if _, err := replaceDocumentText(database, documentService, artifact.ID, "unsettled\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := replaceDocumentText(database, documentService, artifact.ID, "unsettled\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("write unsettled document update: %v", err)
 	}
 	if err := documentService.Evict(context.Background(), artifact.ID); err != nil {

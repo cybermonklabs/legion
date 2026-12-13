@@ -23,8 +23,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -551,7 +551,7 @@ func TestAReadingsWritesDayRowsGoInBoundedStatementsInKeyOrder(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	statements := &sentStatements{}
-	r.registry = New(storetest.TracedStore(t, r.database, statements), r.documents, r.registry.events, r.registry.attributor)
+	r.registry = New(storetest.TracedStore(t, r.database, statements), r.registry.documents, r.registry.delivery)
 	const slug, count = "wide-keys", 190
 	evalID := EvalID(r.project, slug)
 	day := at(3, 0, 0)
@@ -640,7 +640,7 @@ func TestAReadingsWritesDayRowsGoInBoundedStatementsInKeyOrder(t *testing.T) {
 		t.Fatalf("read the database's clock: %v", err)
 	}
 	changes := r.loggedChanges(t, "eval_days", heads)
-	if today := measures.Midnight(clock); len(changes) != 1 || changes[0].evalID != evalID || !changes[0].first.Equal(day) || !changes[0].last.Equal(today) {
+	if today := dayparts.Midnight(clock); len(changes) != 1 || changes[0].evalID != evalID || !changes[0].first.Equal(day) || !changes[0].last.Equal(today) {
 		t.Errorf("the write logged the eval_days changes %v, want one of %s from %s to %s", changes, evalID, day.Format(time.DateOnly), today.Format(time.DateOnly))
 	}
 	largest, what := largestStatement(sent)
@@ -689,7 +689,7 @@ func TestTheLargestReadingsBodyGoesInBoundedStatements(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	statements := &sentStatements{}
-	r.registry = New(storetest.TracedStore(t, r.database, statements), r.documents, r.registry.events, r.registry.attributor)
+	r.registry = New(storetest.TracedStore(t, r.database, statements), r.registry.documents, r.registry.delivery)
 	const slug, body = "wide-body", 1 << 20
 	evalID := EvalID(r.project, slug)
 	day := at(3, 0, 0)
@@ -776,7 +776,7 @@ func TestTheMostCorrectionsABodyHoldsGoInBoundedStatements(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	statements := &sentStatements{}
-	r.registry = New(storetest.TracedStore(t, r.database, statements), r.documents, r.registry.events, r.registry.attributor)
+	r.registry = New(storetest.TracedStore(t, r.database, statements), r.registry.documents, r.registry.delivery)
 	day := at(3, 0, 0)
 	for _, shape := range []struct {
 		slug  string
@@ -855,7 +855,7 @@ func TestAWeeksCorrectionOfSmallReadingsIsInsertedInOneStatement(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	statements := &sentStatements{}
-	r.registry = New(storetest.TracedStore(t, r.database, statements), r.documents, r.registry.events, r.registry.attributor)
+	r.registry = New(storetest.TracedStore(t, r.database, statements), r.registry.documents, r.registry.delivery)
 	const slug, count = "week-of-corrections", 1408
 	evalID := EvalID(r.project, slug)
 	reading := func(index int, value float64, replaces string) json.RawMessage {
@@ -883,7 +883,7 @@ func TestAWeeksCorrectionOfSmallReadingsIsInsertedInOneStatement(t *testing.T) {
 			inserts = append(inserts, statement)
 		}
 	}
-	recordedBy, err := json.Marshal(alice.Recorded())
+	recordedBy, err := json.Marshal(alice)
 	if err != nil {
 		t.Fatalf("encode the recorder: %v", err)
 	}
@@ -1089,7 +1089,7 @@ func TestADayRowPastItsSampleBoundIsRefusedNamingItsRow(t *testing.T) {
 	t.Logf("a batch onto %d values: %s at row %d: %s", held, refused.Code, refused.Rows[0].Index, refused.Rows[0].Message)
 
 	statements := &sentStatements{}
-	traced := New(storetest.TracedStore(t, r.database, statements), r.documents, r.registry.events, r.registry.attributor)
+	traced := New(storetest.TracedStore(t, r.database, statements), r.registry.documents, r.registry.delivery)
 	if _, err := traced.WriteReadings(t.Context(), batch(held, MaxDaySamples-held, day)); err != nil {
 		t.Fatalf("a batch filling the day row to %d values: %v", MaxDaySamples, err)
 	}
@@ -1390,7 +1390,7 @@ func TestAWeightedMeanRoundsEachProductAsEveryMachineDoes(t *testing.T) {
 		row(t, map[string]any{"series": "score", "row_kind": "run", "row_key": "b", "value": second, "n": int64(secondN), "measured_at": at(5, 10, 0)}))
 	day := r.day(t, evalID, "score", "", at(5, 0, 0))
 	entry := r.entries(t, evalID)[0]
-	mean := FoldStatistics(entry.Definition, entry.Series, []measures.DayPart{day.DayPart}, Range{From: at(5, 0, 0), To: at(6, 0, 0)})["score"]["mean"]
+	mean := r.registry.FoldStatistics(entry.Definition, entry.Series, []dayparts.Part{day.Part}, Range{From: at(5, 0, 0), To: at(6, 0, 0)})["score"]["mean"]
 	t.Logf("num %s over den %s, mean %s; rounded at each step %v, fused %v", showValue(day.Num), showValue(day.Den), showValue(mean), rounded, fused)
 	if !sameValue(day.Num, &rounded) || !sameValue(day.Den, new(firstN+secondN)) || !sameValue(mean, new(rounded/(firstN+secondN))) {
 		t.Errorf("the day row holds num %s over den %s and the day's mean is %s, want %v over %v and %v, each product rounded on its own",
@@ -1423,10 +1423,10 @@ func TestTheDaysLastSurvivesARefoldWhenTheLaterStartedOfTwoTiedWritesCommitsFirs
 		return row(t, fields)
 	}
 	early := r.write(t, slug, alice, minutes("early", 1, at(4, 8, 0), "")).Readings[0].ID
-	pause := joinPause{API: r.documents, reached: make(chan struct{}), release: make(chan struct{})}
+	pause := joinPause{Documents: r.registry.documents, reached: make(chan struct{}), release: make(chan struct{})}
 	let := sync.OnceFunc(func() { close(pause.release) })
 	t.Cleanup(let)
-	held := New(r.database, pause, r.registry.events, r.registry.attributor)
+	held := New(r.database, pause, r.registry.delivery)
 	firstDone := make(chan error, 1)
 	go func() {
 		_, err := held.WriteReadings(context.WithValue(ctx, joinPauseKey{}, true), Batch{Project: r.project, Slug: slug, Caller: alice, BuiltBy: testBuild,
@@ -1482,16 +1482,16 @@ type joinPauseKey struct{}
 // whose context carries joinPauseKey: so that write's transaction has begun, and its now() is
 // fixed, before it takes any lock. Every other call goes to the service it holds.
 type joinPause struct {
-	docs.API
+	ports.Documents
 	reached, release chan struct{}
 }
 
-func (p joinPause) Join(ctx context.Context, tx pgx.Tx) (context.Context, *docs.Ledger) {
+func (p joinPause) Join(ctx context.Context, tx pgx.Tx) (context.Context, ports.Ledger) {
 	if ctx.Value(joinPauseKey{}) != nil {
 		p.reached <- struct{}{}
 		<-p.release
 	}
-	return p.API.Join(ctx, tx)
+	return p.Documents.Join(ctx, tx)
 }
 
 // TestAWriteThatEmptiesADayRowWritesItsZeroRowBesideTheRowsItFills: one write's day rows are
@@ -1558,7 +1558,7 @@ func TestAReadingsWriteWritesTheZeroRowsItsReadingsLeaveOwed(t *testing.T) {
 	if err := r.database.Pool.QueryRow(ctx, `select now()`).Scan(&clock); err != nil {
 		t.Fatalf("read the database's clock: %v", err)
 	}
-	today := measures.Midnight(clock)
+	today := dayparts.Midnight(clock)
 	const slug = "first-fill"
 	evalID := EvalID(r.project, slug)
 	// held is each day the series holds its all-repositories row of, by the transaction that wrote
@@ -1573,7 +1573,7 @@ func TestAReadingsWriteWritesTheZeroRowsItsReadingsLeaveOwed(t *testing.T) {
 		var day time.Time
 		var xmin string
 		if _, err := pgx.ForEachRow(rows, []any{&day, &xmin}, func() error {
-			days[measures.Midnight(day)] = xmin
+			days[dayparts.Midnight(day)] = xmin
 			return nil
 		}); err != nil {
 			t.Fatalf("read the rows of %s: %v", evalID, err)
@@ -1874,8 +1874,8 @@ func TestALastWindowOverRepositoriesTakesTheLaterWriteOfATie(t *testing.T) {
 			name string
 			rows []WindowRow
 		}{{"as read", rows}, {"reversed", []WindowRow{rows[1], rows[0]}}} {
-			parts := []measures.DayPart{order.rows[0].Part, order.rows[1].Part}
-			got := FoldStatistics(entry.Definition, entry.Series, parts, window)["depth"]["value"]
+			parts := []dayparts.Part{order.rows[0].Part, order.rows[1].Part}
+			got := r.registry.FoldStatistics(entry.Definition, entry.Series, parts, window)["depth"]["value"]
 			t.Logf("the %d., rows %s: value %s", want.day, order.name, showValue(got))
 			if got == nil || *got != want.value {
 				t.Errorf("the window of the %d. over acme/a and acme/b, its rows %s, answers %s; want %g, the later write's, as the project's row holds",

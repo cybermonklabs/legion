@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -130,7 +131,7 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 				tc.issueSetup(r, key)
 			}
 			if tc.claim != "" {
-				r.claim(key, model.Actor{Kind: tc.claim, ID: "holder"})
+				r.claim(key, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: tc.claim, ID: "holder"}})
 			}
 			if tc.envoyUnset {
 				r.envoy = nil

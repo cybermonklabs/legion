@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 )
 
@@ -134,13 +134,6 @@ func evalCompareRange(compare *evals.Range) *evalRange {
 	return new(newEvalRange(*compare))
 }
 
-// registry is the eval registry over this server's database, writing `evals-md` through its
-// document service and its events through its broker, and attributing the pull requests its day
-// rows count through its Attributor (Deps.Attributor).
-func (s *server) registry() *evals.Store {
-	return evals.New(s.deps.Store, s.deps.Docs, s.deps.Events, s.deps.Attributor)
-}
-
 // evalRanges is the window and the compare range one eval read asked for: each as the whole UTC
 // days it covers, and each as the instants it was asked for, [from, to), whose end the
 // failing-jobs rows look back measures.FailingWindow from, as the Pipeline route looks back from
@@ -156,8 +149,8 @@ type evalRanges struct {
 // evalDaysOf is the UTC days [from, to) covers: from the midnight of from's day to the midnight
 // after the day of to's last instant, so a window ending inside a day covers that day.
 func evalDaysOf(from, to time.Time) evals.Range {
-	first := measures.Midnight(from)
-	return evals.Range{From: first, To: measures.Midnight(to.Add(-time.Nanosecond)).AddDate(0, 0, 1)}
+	first := dayparts.Midnight(from)
+	return evals.Range{From: first, To: dayparts.Midnight(to.Add(-time.Nanosecond)).AddDate(0, 0, 1)}
 }
 
 // evalRangeDays is the UTC days of days, a range of whole UTC days (evalDaysOf), oldest first, as

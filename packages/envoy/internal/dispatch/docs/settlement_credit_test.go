@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -37,7 +38,7 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testi
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // the issue closes before the edit's own settlement runs
-	actor := model.Actor{Kind: "session", ID: "asking-session"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "asking-session"}}
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 
 	writeAskBeforeClose(t, service, artifactID, actor)
@@ -61,7 +62,7 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // the issue closes before the edit's own settlement runs
 	ctx := context.Background()
-	actor := model.Actor{Kind: "session", ID: "restarted-asking-session"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "restarted-asking-session"}}
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 
 	writeAskBeforeClose(t, service, artifactID, actor)
@@ -117,7 +118,7 @@ func TestCommittedLedgerWritePersistsSettlementCreditWhenCallerContextCancelsAft
 	defer tx.Rollback(context.Background())
 	joined, ledger := service.Join(ctx, &cancelAfterCommitTx{Tx: tx, cancel: cancel})
 	defer ledger.Discard()
-	actor := model.Actor{Kind: "session", ID: "canceled-after-commit-session"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "canceled-after-commit-session"}}
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{
 		Op: "insert", After: "end", Markdown: ":::ask{#canceled-credit urgency=\"med\" multiple=\"false\"}\nWho wrote this?\n:::\n",
 	}}, actor, nil); err != nil {
@@ -145,7 +146,7 @@ func TestCloseAfterSettlementDoesNotRecreatePendingSettlementFromConsumedLastAct
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = 20 * time.Millisecond
-	actor := model.Actor{Kind: "session", ID: "settled-before-close-session"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "settled-before-close-session"}}
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 
 	writeAskBeforeClose(t, service, artifactID, actor)
@@ -175,9 +176,9 @@ func TestADocumentLoadsAPendingSettlementRowNamingAnotherLastActor(t *testing.T)
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // the seed's own settlement never runs
 	ctx := context.Background()
-	seed := model.Actor{Kind: "user", ID: "seed"}
+	seed := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "seed"}}
 	seedServiceText(t, service, artifactID, ":::ask{#null-pending-ask urgency=\"med\" multiple=\"false\"}\nWho asked?\n:::\n")
-	writer := model.Actor{Kind: "session", ID: "null-pending-writer"}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "null-pending-writer"}}
 	if _, err := service.store.Pool.Exec(ctx, `
 		update doc_settlements_pending set last_actor = $2::jsonb where artifact_id = $1
 	`, artifactID, writer); err != nil {
@@ -206,8 +207,8 @@ func TestTwoCreditedWritersBothSurviveACrashRestart(t *testing.T) {
 	service.settle = time.Hour // the writing process never settles them
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
-	first := model.Actor{Kind: "session", ID: "first-writer-session"}
-	second := model.Actor{Kind: "session", ID: "second-writer-session"}
+	first := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "first-writer-session"}}
+	second := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "second-writer-session"}}
 	writeThroughLedger(t, service, artifactID, first, "First writer's paragraph.\n", withoutVersion)
 	writeThroughLedger(t, service, artifactID, second, "Second writer's paragraph.\n", withoutVersion)
 
@@ -242,7 +243,7 @@ func TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit(t *testing.
 			service.settle = time.Hour
 			ctx := context.Background()
 			ids := createDocuments(t, database, 500)
-			writer := model.Actor{Kind: "session", ID: "closing-writer"}
+			writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "closing-writer"}}
 			for _, id := range ids {
 				service.recordActor(t, id, writer)
 			}
@@ -319,8 +320,8 @@ func TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // no settlement runs between the edits
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
-	alpha := model.Actor{Kind: "session", ID: "alpha-session"}
-	delta := model.Actor{Kind: "session", ID: "delta-session"}
+	alpha := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "alpha-session"}}
+	delta := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "delta-session"}}
 
 	writeThroughLedger(t, service, artifactID, alpha, "Alpha's paragraph.\n", withSnapshotVersion)
 	closeTestIssue(t, service)
@@ -339,8 +340,8 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterAReopen(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour // the issue closes before any settlement runs
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
-	versioned := model.Actor{Kind: "session", ID: "versioned-session"}
-	asking := model.Actor{Kind: "session", ID: "asking-session"}
+	versioned := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "versioned-session"}}
+	asking := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "asking-session"}}
 
 	writeThroughLedger(t, service, artifactID, versioned, "The versioned session's paragraph.\n", withNamedVersion)
 	writeAskBeforeClose(t, service, artifactID, asking)
@@ -367,8 +368,8 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart(t *testing.T) {
 	service.settle = time.Hour // the writing process never settles them
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
-	versioned := model.Actor{Kind: "session", ID: "versioned-session"}
-	asking := model.Actor{Kind: "user", ID: "asking-user"}
+	versioned := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "versioned-session"}}
+	asking := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "asking-user"}}
 
 	writeThroughLedger(t, service, artifactID, versioned, "The versioned session's paragraph.\n", withNamedVersion)
 	writeAskBeforeClose(t, service, artifactID, asking)
@@ -402,8 +403,8 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
 
-	agent := model.Actor{Kind: "session", ID: "agent-session"}
-	delta := model.Actor{Kind: "session", ID: "delta-session"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}
+	delta := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "delta-session"}}
 
 	// Hold the document's locks, in their order, for the whole agent transaction, from before
 	// carol edits, so her durable append queues behind it.
@@ -585,9 +586,9 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
 
-	dave := model.Actor{Kind: "user", ID: "dave", Proven: true}
-	agent := model.Actor{Kind: "session", ID: "agent-session"}
-	delta := model.Actor{Kind: "session", ID: "delta-session"}
+	dave := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "dave", Proven: true}}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}
+	delta := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "delta-session"}}
 
 	carol := connectBrowser(t, httpServer.URL, artifactID, "carol")
 	editAsBrowser(t, service, artifactID, carol, "# Decision\n\nContext.\n\nCarol's paragraph.\n")
@@ -659,8 +660,8 @@ func TestABrowserEditAfterAVersionsCaptureStaysOwed(t *testing.T) {
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
-	carol := model.Actor{Kind: "user", ID: "carol", Proven: true}
-	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	carol := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol", Proven: true}}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}
 
 	browser := connectBrowser(t, httpServer.URL, artifactID, carol.ID)
 	editAsBrowser(t, service, artifactID, browser, "# Decision\n\nContext.\n\nCarol's first paragraph.\n")
@@ -697,8 +698,8 @@ func TestAnUploadsFullReleaseClearsTheDurableRowOfAPendingAuthorItWasNeverCredit
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
-	bob := model.Actor{Kind: "user", ID: "bob", Proven: true}
-	uploader := model.Actor{Kind: "session", ID: "uploader-session"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob", Proven: true}}
+	uploader := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "uploader-session"}}
 
 	browser := connectBrowser(t, httpServer.URL, artifactID, bob.ID)
 	editAsBrowser(t, service, artifactID, browser, "First.\n\nSecond, bob.\n")
@@ -756,8 +757,8 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
-	bob := model.Actor{Kind: "user", ID: "bob", Proven: true}
-	uploader := model.Actor{Kind: "session", ID: "uploader-session"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob", Proven: true}}
+	uploader := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "uploader-session"}}
 
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -887,12 +888,12 @@ func TestABrowserEditAfterARoomReloadIsOwed(t *testing.T) {
 	}
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
-	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 
 	// Several versioned writes before the reload, each taking its own author out of what the
 	// document owes.
 	for round := range 5 {
-		agent := model.Actor{Kind: "session", ID: fmt.Sprintf("agent-%d", round)}
+		agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: fmt.Sprintf("agent-%d", round)}}
 		writeThroughLedger(t, service, artifactID, agent, fmt.Sprintf("Round %d.\n", round), withSnapshotVersion)
 	}
 	waitCtx, waitCancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -943,8 +944,8 @@ func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t
 	for round := range rounds {
 		login := fmt.Sprintf("round%d-browser", round)
 		browser := connectBrowser(t, httpServer.URL, artifactID, login)
-		agent := model.Actor{Kind: "session", ID: fmt.Sprintf("round%d-agent", round)}
-		authors = append(authors, model.Actor{Kind: "user", ID: login, Proven: true}, agent)
+		agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: fmt.Sprintf("round%d-agent", round)}}
+		authors = append(authors, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login, Proven: true}}, agent)
 
 		var wg sync.WaitGroup
 		wg.Add(2)
@@ -1035,8 +1036,8 @@ func TestABrowserEditAnotherTransactionsObserverReachesFirstIsCreditedExactly(t 
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.seed)
 			settleCurrentGeneration(t, service, artifactID)
-			bob := model.Actor{Kind: "user", ID: "bob"}
-			agent := model.Actor{Kind: "session", ID: "agent"}
+			bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
+			agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent"}}
 			service.addConnection(artifactID, 1, bob)
 
 			var release func()
@@ -1087,10 +1088,10 @@ func TestABrowserEditAnotherTransactionsObserverReachesFirstIsCreditedExactly(t 
 // be credited with, and an append no one is credited with keeps both.
 func TestAnAppendRecordsItsCreditInThePendingAuthors(t *testing.T) {
 	t.Parallel()
-	alice := model.Actor{Kind: "session", ID: "alice"}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	bobFromLaptop := model.Actor{Kind: "user", ID: "bob", Origin: &model.ActorOrigin{Host: "laptop"}}
-	carol := model.Actor{Kind: "session", ID: "carol"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "alice"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
+	bobFromLaptop := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob", Origin: &dispatchwire.ActorOrigin{Host: "laptop"}}}
+	carol := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "carol"}}
 	cases := []struct {
 		name           string
 		existing, next *testCredit
@@ -1228,7 +1229,7 @@ func TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n")
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	state := service.lockState(artifactID)
 	record := &inflightCredit{seq: state.creditSeq.Add(1), authors: map[string]model.Actor{actorKey(bob): bob}}
 	state.inflight[record.seq] = record

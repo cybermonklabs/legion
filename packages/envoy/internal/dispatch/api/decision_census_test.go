@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -205,7 +206,7 @@ func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	change := asks.Reopened()
-	change.Who, change.At, change.Event = model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC(), graphstore.NoEvent
+	change.Who, change.At, change.Event = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, time.Now().UTC(), graphstore.NoEvent
 	if settled, err := asks.Settle(ctx, tx, askID, change); err != nil || settled.State != asks.StateOpen || settled.Answer != nil {
 		t.Fatalf("reopen the ask: %+v, %v; want it open with no answer", settled, err)
 	}

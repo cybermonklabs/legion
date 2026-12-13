@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -407,7 +408,7 @@ func appendAdviceSystemEvent(t *testing.T, database *store.Store, issueKey strin
 	defer tx.Rollback(context.Background())
 	broker := events.NewBroker()
 	if _, err := broker.Append(context.Background(), tx, issueOwner(issueKey).event(
-		"system.test", model.Actor{Kind: "system", ID: "test-system"}, map[string]bool{"ok": true},
+		"system.test", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "test-system"}}, map[string]bool{"ok": true},
 	)); err != nil {
 		t.Fatalf("append system event: %v", err)
 	}

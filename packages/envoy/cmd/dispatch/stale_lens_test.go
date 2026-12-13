@@ -28,6 +28,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -134,7 +135,7 @@ func TestALensIsStaleOnceAnotherRowStandsAtItsDocumentsAddress(t *testing.T) {
 	roll.requireLensLive(t, first, lb, "the backfill", first.address)
 
 	if err := pgx.BeginFunc(ctx, roll.pool, func(tx pgx.Tx) error {
-		_, err := docs.RetireDocument(ctx, tx, first.b.id, model.Actor{Kind: "user", ID: dispatchTestLogin}, "The test retires B.")
+		_, err := docs.RetireDocument(ctx, tx, first.b.id, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: dispatchTestLogin}}, "The test retires B.")
 		return err
 	}); err != nil {
 		t.Fatalf("retire B, %s at %s: %v", first.b.id, first.address, err)

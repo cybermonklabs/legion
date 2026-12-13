@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
@@ -725,7 +726,7 @@ func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, secti
 			rows.Close()
 			return nil, fmt.Errorf("read a Keep of the decisions document of %s: %w", r.issue, err)
 		}
-		keep.keeper = model.Actor{Kind: "user", ID: model.CanonicalLogin(keep.keptBy)}
+		keep.keeper = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: model.CanonicalLogin(keep.keptBy)}}
 		if actor != nil && actor.Kind == "user" && model.CanonicalLogin(actor.ID) == keep.keeper.ID {
 			keep.keeper = *actor
 		}

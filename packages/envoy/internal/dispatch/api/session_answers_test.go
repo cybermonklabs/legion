@@ -19,6 +19,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -329,11 +330,11 @@ func (f *answersFixture) issuePlace(t *testing.T, item model.SessionAnswer, segm
 
 // answersAlice is alice, the person every test writes as, as an answer item's author: the list
 // builds that author from the answer's login and act alone, which carry no Proven mark.
-var answersAlice = model.Actor{Kind: "user", ID: "alice"}
+var answersAlice = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 // answersAliceProven is alice as the author of an item the list reads from a stored actor - a
 // comment, a message or a decline - which keeps the Proven mark her cookie gave the write.
-var answersAliceProven = model.Actor{Kind: "user", ID: "alice", Proven: true}
+var answersAliceProven = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 
 func TestSessionAnswersListsAPersonsAnswerToTheSessionsAsk(t *testing.T) {
 	t.Parallel()

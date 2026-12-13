@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -842,7 +843,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	if attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn {
 		present := body
 		present.State = "accepted"
-		accepter := setBy(actorIdentity(model.Actor{Kind: "session", ID: attempt.SessionID}))
+		accepter := setBy(actorIdentity(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: attempt.SessionID}}))
 		if putChangesNothing(body, present, accepter, actorIdentity(actor)) {
 			message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", id)
 			if err != nil {

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -16,7 +17,7 @@ import (
 // row above it each keep their own cell first, and no row loses a cell.
 func TestASuggestionInsideAShortRowPadsEachShortRowAtItsEnd(t *testing.T) {
 	t.Parallel()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	for _, test := range []struct {
 		name, kind string
 		decide     func(service *Service, artifactID string) error
@@ -67,7 +68,7 @@ func TestRejectingAnInsertIntoTheHeaderRowPadsOnlyThatRowAtItsStart(t *testing.T
 	}
 	assertLiveRowWidths(t, service, artifactID, 2, 2, 1)
 
-	if err := joinedRejectSuggestion(service, artifactID, "s1", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := joinedRejectSuggestion(service, artifactID, "s1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("reject: %v", err)
 	}
 

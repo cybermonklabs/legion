@@ -16,6 +16,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -239,7 +240,7 @@ func TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce(t *testing.T) {
 		t.Fatalf("first frame of a socket to a room outside the schema = %q (%v), want close %d before any sync", message, err, documentSchemaCloseCode)
 	}
 
-	if _, err := joinedReplaceText(service, artifactID, "Repaired.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, artifactID, "Repaired.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("repair the document by a replacement from markdown: %v", err)
 	}
 	admitSocket(t, server.URL, artifactID, "a socket to the repaired room")
@@ -294,7 +295,7 @@ func TestAPreloadOvertakenByTheRoomsLoadIsReleasedWhileItsSocketStaysOpen(t *tes
 
 	// The socket joined the room it never loaded, so what the room commits reaches it: the
 	// release above took its offer back, not its place in the room.
-	if _, err := joinedReplaceText(service, artifactID, "Overtaken.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, artifactID, "Overtaken.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("write the document the overtaken socket joined: %v", err)
 	}
 	_ = overtakenSocket.connection.SetReadDeadline(time.Now().Add(roomWait(t)))
@@ -404,7 +405,7 @@ func TestTheConnectionAndRoomCapsCountWithoutScanning(t *testing.T) {
 	// the browsers registered on its record move to the record that replaces it.
 	failed := resident[1]
 	const handedOver = 500
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	registered := uint64(1) << 40 // far above the ids the service gives real sockets
 	for range handedOver {
 		registered++

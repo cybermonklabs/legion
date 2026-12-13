@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -100,7 +101,7 @@ func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 	broker := events.NewBroker()
 	first := seedThreeDestinationEvent(t, database, broker)
 	second := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Next"}},
 	})
 	publisher := &heldPublisher{}
@@ -153,7 +154,7 @@ func TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest(t *testing.T)
 	broker := events.NewBroker()
 	first := seedThreeDestinationEvent(t, database, broker)
 	second := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Next"}},
 	})
 	publisher := &heldPublisher{}
@@ -367,7 +368,7 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 	// one destination.
 	deployed := func(key string, run int) model.Event {
 		return model.Event{
-			IssueKey: new(key), Type: "issue.deployed", Actor: model.Actor{Kind: "system", ID: "delivery-timeline"},
+			IssueKey: new(key), Type: "issue.deployed", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "delivery-timeline"}},
 			Payload: map[string]any{"repo": "acme/widgets", "number": 501, "run_id": run, "completed_at": "2024-01-01T02:10:00Z"},
 		}
 	}

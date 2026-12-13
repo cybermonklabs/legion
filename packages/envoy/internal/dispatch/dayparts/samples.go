@@ -1,4 +1,4 @@
-package measures
+package dayparts
 
 import (
 	"cmp"
@@ -7,21 +7,24 @@ import (
 	"sort"
 )
 
+// Quantile is p's quantile of ascending, non-empty sorted, linear between the two nearest ranks.
+// Each product is converted to float64, which rounds it before the subtraction or sum it feeds:
+// the Go spec lets a build fuse them into one instruction that rounds once. Rounding each step
+// keeps the last bit, and figures rounded from it, the same on every architecture.
+// The arithmetic is SortedSamples' Quantile's.
+func Quantile(sorted []float64, p float64) float64 {
+	return SortedSamples{merged: sorted, n: len(sorted)}.Quantile(p)
+}
+
 // SortedSamples is every sample of one series among a set of parts, in ascending order: the one
 // list a quantile reads (MergedSamples). It is that list merged and sorted, or, where each part's
 // samples already ascend and hold no -0 and no NaN (SortableSamples), the parts' lists as they
 // stand, of which each rank a fold reads is selected across the lists when it is read (At).
 //
-// The stored figures of cybermonklabs/legion#3976 fold one series' days into many ranges, each of
-// up to 85 days, so the fold sorts each day's samples once, and every range that holds the day
-// reads them sorted: a range's median and 90th percentile are two selections across its days'
-// lists, each of the two adjacent ranks a quantile reads (adjacent), where a merge and a sort of
-// every sample is paid again for each range. k8 measured selection on the bench's busiest quantile
-// series (dispatch://INFRA-2916, k8 phase C, qbench), one rank at a time: for the ranges a change
-// 60 days back rewrites, selection took 19-26 ms where the merge and sort took 108-227 ms, and the
-// two answered every range alike, bit for bit. A rank selected is the value the sort puts at that
-// rank: the lists hold no -0 and no NaN, and of the values left no two that compare equal differ in
-// their bits.
+// A stored series folds the same days into many ranges. Each day's samples can be sorted once,
+// and each range's quantiles selected across its days' lists rather than merging and sorting
+// every sample again. A rank selected is the value the sort puts at that rank: the lists hold
+// no -0 and no NaN, and of the values left no two that compare equal differ in their bits.
 type SortedSamples struct {
 	// merged is the sorted merge, nil where lists answers.
 	merged []float64
@@ -110,7 +113,7 @@ func interpolateQuantile(low, high, frac float64) float64 {
 // (SortedSamples), which answers every rank as the sort would; else it merges them, in the parts'
 // order, and sorts the merge. A part read for a request holds its samples in the order they were
 // stored, whose first descent ends the check.
-func MergedSamples(parts []DayPart, series string) SortedSamples {
+func MergedSamples(parts []Part, series string) SortedSamples {
 	var lists [][]float64
 	n, ascending := 0, true
 	for _, part := range parts {
@@ -172,11 +175,9 @@ func SortableSamples(samples []float64) bool {
 // round left only values below its pivot in the windows, this pivot among them. The value at rank
 // k+1 is the one the sort puts there, bit for bit, for the reason SortedSamples gives.
 func kth(lists [][]float64, k int) (float64, float64) {
-	// One allocation holds every list's window, which a round sorts by its middle value: a fold of
-	// a range's quantiles selects for each of them, and garbage collection was 13 % of the CPU of a
-	// pass that rewrites the stored figures (dispatch://INFRA-2916, phase H). A window names its
-	// list by index and holds no pointer, so the collector has nothing to scan in it and a sort
-	// moves it without a write barrier.
+	// One allocation holds every list's window, which a round sorts by its middle value. A window
+	// names its list by index and holds no pointer, so the collector has nothing to scan in it
+	// and a sort moves it without a write barrier.
 	windows := make([]listWindow, len(lists))
 	for i, list := range lists {
 		windows[i] = listWindow{list: i, hi: len(list)}

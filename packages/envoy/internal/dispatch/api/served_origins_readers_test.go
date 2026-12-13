@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -259,7 +260,7 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 			askID := decodeBody[struct {
 				Ask model.Ask `json:"ask"`
 			}](t, requested).Ask.ID
-			if _, err := replaceDocumentText(rig.database, rig.documents, issue.PrimaryArtifactID, "A revised spec.\n", model.Actor{Kind: "session", ID: "session-0123456789abcdef"}); err != nil {
+			if _, err := replaceDocumentText(rig.database, rig.documents, issue.PrimaryArtifactID, "A revised spec.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}); err != nil {
 				t.Fatalf("revise the spec: %v", err)
 			}
 			if named := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {

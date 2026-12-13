@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -48,8 +49,8 @@ func TestTheScopeFillStatesTheProjectAsATupleNotOnlyTheColumn(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 2, 7, 30, 0, 0, time.UTC)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	const session = "01a1e0fe-90a3-76fa-b47a-7d62f39b4601"
 	const owned = "22222222-2222-4222-8222-000000000001"
 	const conversed = "22222222-2222-4222-8222-000000000002"
@@ -162,7 +163,7 @@ func TestTheScopeFillGivesAnExistingBlockNodeItsDocumentsProject(t *testing.T) {
 	ctx := context.Background()
 	document := seedIssueDocument(t, database, "BLKS", "33333333-3333-4333-8333-000000000001", "First.\n\nSecond.\n")
 	made := time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	blockIDs := []string{"first", "second"}
 	blockNode := func(address, state string, at time.Time) graphstore.Node {
 		return graphstore.Node{

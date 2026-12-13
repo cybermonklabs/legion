@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -409,11 +410,11 @@ func TestAKeyBelongsToItsLogin(t *testing.T) {
 		human bool
 		want  string
 	}{
-		"a person":                {model.Actor{Kind: "user", ID: " Carol@Example.com "}, true, "carol@example.com"},
-		"that person's own token": {model.Actor{Kind: "session", Owner: &owner}, false, "carol@example.com"},
-		"a CI job's results token": {model.Actor{Kind: "session", Owner: &owner, Credential: &model.Credential{ResultsOnly: true, CI: run}},
+		"a person":                {model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: " Carol@Example.com "}}, true, "carol@example.com"},
+		"that person's own token": {model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", Owner: &owner}}, false, "carol@example.com"},
+		"a CI job's results token": {model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", Owner: &owner}, Credential: &model.Credential{ResultsOnly: true, CI: run}},
 			false, "ci-run:example-org/example-repo#97"},
-		"a service token":        {model.Actor{Service: &service}, false, "service:" + service},
+		"a service token":        {model.Actor{ActorRecord: dispatchwire.ActorRecord{Service: &service}}, false, "service:" + service},
 		"the shared agent token": {model.Actor{}, false, requestKeyAgentToken},
 	} {
 		if got := requestKeyLogin(test.actor, test.human); got != test.want {

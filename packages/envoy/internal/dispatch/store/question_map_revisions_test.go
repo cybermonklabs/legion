@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchwire"
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1013,7 +1014,7 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 
 	var sent storetest.SentStatements
 	watched := storetest.SentStore(t, db, &sent)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 	for _, tc := range []struct{ kind, id string }{
 		{"artifact", specID},

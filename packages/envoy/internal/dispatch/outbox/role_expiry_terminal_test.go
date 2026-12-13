@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -69,7 +70,7 @@ func TestANoteThatJoinsAPostedWindowGetsAMessageOfItsOwn(t *testing.T) {
 	rig := newRoleRig(t)
 	const role = "undelivered-late-note"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	outbox.scan(ctx, unfenced{})
 	expireToTheBound(t, rig, outbox, role, event.ID)
@@ -134,7 +135,7 @@ func TestAnEventWhoseCopiesAreAllGoneIsRecordedOnce(t *testing.T) {
 	rig := newRoleRig(t)
 	const role = "expiry-copies-gone"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	both := rig.routedEvent(t, "T-1", role, alice)
 	one := rig.laterEvent(t, "T-1", alice)
 	outbox := holding(t, rig.deps())
@@ -182,7 +183,7 @@ func TestAGoneCopyDoesNotEndAnEventItsSiblingDelivers(t *testing.T) {
 			rig := newRoleRig(t)
 			role := fmt.Sprintf("expiry-sibling-%v", held)
 			rig.silent(t, contracts.RoleTopicPrefix+role)
-			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+			event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 			outbox := holding(t, rig.deps())
 			outbox.scan(ctx, unfenced{})
 			lane := keptLane(t, rig.client, role)

@@ -12,8 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -115,13 +115,13 @@ func (r *refresh) nameDelivery(days *pageDays, read deliveryRead, project string
 	}
 	days.add(&namedDay{
 		project: project, day: read.Day, raw: read.Rows(project),
-		zeros: read.zeros(*r.settings, project),
+		zeros: read.zeros(r.settings, project),
 	})
 }
 
 // nameLegion reads project's Legion day and adds it to days, where days holds it not yet.
 func (r *refresh) nameLegion(ctx context.Context, days *pageDays, project string, day time.Time) error {
-	if _, found := days.days[projectDay{project: project, day: measures.Midnight(day)}]; found {
+	if _, found := days.days[projectDay{project: project, day: dayparts.Midnight(day)}]; found {
 		return nil
 	}
 	read, err := r.store.ReadLegionDay(ctx, project, day)
@@ -536,8 +536,8 @@ func (b *spanWrite) writeMembers(ctx context.Context, tx pgx.Tx) error {
 // the transaction-local setting dispatch.eval_days_cause to delivery.EvalDaysWrittenByRebuild
 // (markCause), as MarkSettingsRewrite sets the settings rewrite's. delivery.EvalDaysImmediate
 // names those changes: the rebuild's day rows arrive together, in one transaction.
-func MarkRebuild(ctx context.Context, tx pgx.Tx) error {
-	return markCause(ctx, tx, delivery.EvalDaysWrittenByRebuild, "the rebuild of a span")
+func (s *Store) MarkRebuild(ctx context.Context, tx pgx.Tx) error {
+	return markCause(ctx, tx, s.metadata.EvalDaysWrittenByRebuild, "the rebuild of a span")
 }
 
 // markCause sets, in tx, the transaction-local setting dispatch.eval_days_cause to cause, which
@@ -555,7 +555,7 @@ func markCause(ctx context.Context, tx pgx.Tx, cause, what string) error {
 // every writer of the two takes them in. A span that finds a repository's runs gone begins the
 // rebuild that is building again (replaceRebuild): every day of the repository goes, and building
 // them all again before the flip would be a whole rebuild in the flip's pass.
-func writeSpans(ctx context.Context, tx pgx.Tx, spans []*spanWrite) error {
+func (s *Store) writeSpans(ctx context.Context, tx pgx.Tx, spans []*spanWrite) error {
 	if len(spans) == 0 {
 		return nil
 	}
@@ -563,7 +563,7 @@ func writeSpans(ctx context.Context, tx pgx.Tx, spans []*spanWrite) error {
 	if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_custom_plan`); err != nil {
 		return fmt.Errorf("plan the rebuild of a span: %w", err)
 	}
-	if err := MarkRebuild(ctx, tx); err != nil {
+	if err := s.MarkRebuild(ctx, tx); err != nil {
 		return err
 	}
 	for _, one := range spans {
@@ -621,7 +621,7 @@ func (r *refresh) commitSpans(ctx context.Context, spans []*spanWrite) error {
 	}
 	began := time.Now()
 	if err := r.store.inTx(ctx, "the rebuild of a span", func(tx pgx.Tx) error {
-		return writeSpans(ctx, tx, spans)
+		return r.store.writeSpans(ctx, tx, spans)
 	}); err != nil {
 		return err
 	}
@@ -714,7 +714,7 @@ func (r *refresh) writeNamed(ctx context.Context, days *pageDays, kept *keptMove
 					return nil, err
 				}
 				b.days = append(b.days, day)
-				b.report = append(b.report, builtDay{family: family.walk, project: day.Project, day: measures.Midnight(day.Day)})
+				b.report = append(b.report, builtDay{family: family.walk, project: day.Project, day: dayparts.Midnight(day.Day)})
 			}
 			return b, nil
 		}
@@ -722,7 +722,7 @@ func (r *refresh) writeNamed(ctx context.Context, days *pageDays, kept *keptMove
 			return nil, err
 		}
 		for _, day := range written {
-			r.report.days[builtDay{family: family.walk, project: day.Project, day: measures.Midnight(day.Day)}] = true
+			r.report.days[builtDay{family: family.walk, project: day.Project, day: dayparts.Midnight(day.Day)}] = true
 		}
 		if len(trackMoves(days, firsts)) > 0 {
 			// A first input day moved on a day the stored rows are not whole through: the pass reads
@@ -796,7 +796,7 @@ func (r *refresh) trackKept(tracked map[string]map[evalKey]*trackedKey, covered 
 		span := covered[repo]
 		// Each owner's, a repository's own owner key among them (writeNamed).
 		for _, project := range r.owners {
-			for _, zero := range ZeroDeliveryDay(*r.settings, project, r.today, []string{repo}).Rows {
+			for _, zero := range r.store.ZeroDeliveryDay(r.settings, project, r.today, []string{repo}).Rows {
 				key := keyOf(zero)
 				if key.deployRepo != repo {
 					continue
@@ -859,14 +859,14 @@ func (r *refresh) compareSpan(ctx context.Context, b *spanWrite, built spanBuilt
 			return fmt.Errorf("read the stored rows of %s's span: %w", project, err)
 		}
 		for _, row := range held {
-			if built.days[spanDay{project: project, key: keyOf(row), day: measures.Midnight(row.Day)}] {
+			if built.days[spanDay{project: project, key: keyOf(row), day: dayparts.Midnight(row.Day)}] {
 				stored = append(stored, row)
 			}
 		}
 	}
 	moved := map[projectDay]bool{}
 	note := func(row *DayRow) {
-		day := measures.Midnight(row.Day)
+		day := dayparts.Midnight(row.Day)
 		moved[projectDay{project: row.ProjectKey, day: day}] = true
 	}
 	changed, gone := diffDayRows(stored, built.rows)
@@ -1008,9 +1008,9 @@ func deleteDayRows(ctx context.Context, tx pgx.Tx, rows []DayRow) error {
 // ReadCIRows' Checks), with the attribution lists of their pull requests (readAttribution).
 func (r *refresh) deliverySpanInput(ctx context.Context, tracked map[string]map[evalKey]*trackedKey, reach time.Time) (spanInput, error) {
 	pool := r.store.database.Pool
-	next := *r.settings
-	cards, production := measures.DeployCards(next), next.Production()
-	cardNames := measures.DeployCardJobNames(cards)
+	next := r.settings
+	cards, production := next.Cards(), next.Production()
+	cardNames := cards.JobNames(nil)
 	kept, err := r.keptRepos(ctx)
 	if err != nil {
 		return spanInput{}, err
@@ -1038,11 +1038,11 @@ func (r *refresh) deliverySpanInput(ctx context.Context, tracked map[string]map[
 	}
 	names := deployRepoNames(repos)
 	judged := slices.Compact(slices.Sorted(slices.Values(slices.Concat(production.JudgedJobNames(), cardNames))))
-	var history delivery.HistoryRows
+	var history ports.HistoryRows
 	checkDays := map[string]map[time.Time]bool{}
 	reads := []func(context.Context) error{
 		func(ctx context.Context) (err error) {
-			history, err = delivery.ReadHistoryRows(ctx, pool, names, judged, reach.AddDate(0, 0, 1))
+			history, err = r.store.delivery.HistoryRows(ctx, pool, names, judged, reach.AddDate(0, 0, 1))
 			return err
 		},
 		func(ctx context.Context) error {
@@ -1059,15 +1059,15 @@ func (r *refresh) deliverySpanInput(ctx context.Context, tracked map[string]map[
 	if err := store.ReadSideBySide(ctx, reads...); err != nil {
 		return spanInput{}, fmt.Errorf("read the delivery history for a span: %w", err)
 	}
-	prs := history.PullRequests
+	prs := history.PullRequests()
 	prsByDay := prsByMergeDay(prs)
-	attribute, err := readAttribution(ctx, r.store, prs, nil)
+	attribute, err := readAttribution(ctx, r.store, prs.All(), deliveryRuns())
 	if err != nil {
 		return spanInput{}, err
 	}
 	histories := make(map[string]repoHistory, len(repos))
 	for _, repo := range repos {
-		histories[repo.name] = historyOf(repo, history.Deploys[repo.name], prs, production)
+		histories[repo.name] = historyOf(repo, history.Deploys().Repo(repo.name), prs, production)
 	}
 	raw := func(ctx context.Context, day time.Time, active map[string]map[evalKey]*trackedKey) (map[string]ProjectDay, error) {
 		alone, as, ci := false, map[string]bool{}, map[string]bool{}
@@ -1085,11 +1085,11 @@ func (r *refresh) deliverySpanInput(ctx context.Context, tracked map[string]map[
 		}
 		read := deliveryRead{Day: day}
 		if alone {
-			one := DeliveryDay{Day: day, cards: cards}
+			one := DeliveryDay{store: r.store, Day: day, cards: cards}
 			for _, i := range prsByDay[day] {
-				// A partial row, whose opening is not known yet, as readDeliveryDays leaves it out.
-				if prs[i].CreatedAt != nil {
-					one.prs = append(one.prs, attribute.pullRequest(prs[i], nil, nil))
+				pr := prs.At(i)
+				if pr.Opened() {
+					one.prs = append(one.prs, attribute.pullRequest(pr, false, nil))
 				}
 			}
 			read.days = append(read.days, one)
@@ -1101,15 +1101,15 @@ func (r *refresh) deliverySpanInput(ctx context.Context, tracked map[string]map[
 			h := histories[name]
 			one := h.deliveryDay(day, cards, prs, prsByDay, attribute)
 			if ci[name] {
-				checks, err := delivery.ReadCheckRows(ctx, pool, name, day, day.AddDate(0, 0, 1))
+				checks, err := r.store.delivery.CheckRows(ctx, pool, name, day, day.AddDate(0, 0, 1))
 				if err != nil {
 					return nil, fmt.Errorf("read the CI runs of %s on %s: %w", name, day.Format(time.DateOnly), err)
 				}
-				checkAttribute, err := readAttribution(ctx, r.store, nil, checks.Runs)
+				checkAttribute, err := readAttribution(ctx, r.store, pullRequests(), checks.Runs().All())
 				if err != nil {
 					return nil, err
 				}
-				one.checks, one.checkJobs = checkAttribute.checkRuns(checks.Runs), checks.Jobs
+				one.checks, one.checkJobs = checkAttribute.checkRuns(checks.Runs()), checks.Jobs()
 			}
 			read.repos, read.days = append(read.repos, name), append(read.days, one)
 		}
@@ -1135,7 +1135,7 @@ func (r *refresh) deliverySpanInput(ctx context.Context, tracked map[string]map[
 			if key.deployRepo != "" {
 				as = []string{key.deployRepo}
 			}
-			rows = ZeroDeliveryDay(next, project, day, as).Rows
+			rows = r.store.ZeroDeliveryDay(next, project, day, as).Rows
 			zeroRows[key.deployRepo] = rows
 		}
 		return rowsOf(rows, key)
@@ -1150,14 +1150,14 @@ func (s *Store) checkDays(ctx context.Context, repo string, from, to time.Time) 
 	rows, err := s.database.Pool.Query(ctx, `
 		select distinct (started_at at time zone 'UTC')::date from delivery_runs
 		where repo = $1 and kind = $2 and started_at >= $3 and started_at < $4
-	`, repo, string(delivery.DeliveryRunKindPRChecks), from, to)
+	`, repo, s.metadata.RunKindPRChecks, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("read the days %s holds a PR-checks run on: %w", repo, err)
 	}
 	days := map[time.Time]bool{}
 	var day time.Time
 	if _, err := pgx.ForEachRow(rows, []any{&day}, func() error {
-		days[measures.Midnight(day)] = true
+		days[dayparts.Midnight(day)] = true
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the days %s holds a PR-checks run on: %w", repo, err)
@@ -1198,9 +1198,9 @@ func (r *refresh) legionSpanInput(tracked map[string]map[evalKey]*trackedKey, re
 				var at time.Time
 				if _, err := pgx.ForEachRow(found, []any{&closed, &at}, func() error {
 					if closed {
-						days.closed[measures.Midnight(at)] = true
+						days.closed[dayparts.Midnight(at)] = true
 					} else {
-						days.filed[measures.Midnight(at)] = true
+						days.filed[dayparts.Midnight(at)] = true
 					}
 					return nil
 				}); err != nil {
@@ -1216,7 +1216,7 @@ func (r *refresh) legionSpanInput(tracked map[string]map[evalKey]*trackedKey, re
 			for _, slug := range legionDaySlugs {
 				if legionHasInput(slug, days.closed[day], days.filed[day], since, day) {
 					// The row stands for the eval's input of the day, and is never written.
-					own.Rows = append(own.Rows, DayRow{ProjectKey: project, EvalID: EvalID(project, slug), DayPart: measures.DayPart{Day: day}})
+					own.Rows = append(own.Rows, DayRow{ProjectKey: project, EvalID: EvalID(project, slug), Part: dayparts.Part{Day: day}})
 				}
 			}
 			rows[project] = own

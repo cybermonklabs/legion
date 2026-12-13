@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -32,8 +33,8 @@ import (
 // searchItemsAuthor writes every item below and is the person a visibility row reserves an item's
 // node for; searchItemsReader is anybody else.
 var (
-	searchItemsAuthor = model.Actor{Kind: "user", ID: "alice"}
-	searchItemsReader = model.Actor{Kind: "user", ID: "bob"}
+	searchItemsAuthor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	searchItemsReader = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 )
 
 // searchItemsAuthorJSON is searchItemsAuthor as an item's author column holds it.

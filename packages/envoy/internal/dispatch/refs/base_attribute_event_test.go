@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -46,7 +47,7 @@ func TestTwoValuesOfOneBaseAttributeUnderOneEventAreBothHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
-	writer := model.Actor{Kind: "user", ID: "alice"}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	document := newParentDocument(t, database, "BASE", "base-attribute-md")
 
 	whole := blockDoc{markdown: "aa\nbb\n", blocks: []model.ArtifactBlock{

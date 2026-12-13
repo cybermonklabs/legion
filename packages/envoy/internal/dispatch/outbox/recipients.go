@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
@@ -150,7 +151,7 @@ func newRecipientFilter(event model.Event) *recipientFilter {
 }
 
 func (f *recipientFilter) keep(sessionID string) bool {
-	if f.seen[sessionID] || f.actor.SameAs(model.Actor{Kind: "session", ID: sessionID}) {
+	if f.seen[sessionID] || f.actor.SameAs(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: sessionID}}) {
 		return false
 	}
 	f.seen[sessionID] = true

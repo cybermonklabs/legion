@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -58,7 +59,7 @@ func TestAForwardWaitsForTwoUnnamedMentionsPastTheirLease(t *testing.T) {
 	rig.silent(t, contracts.RoleTopicPrefix+routed)
 	recv := rig.receiver(t, holder)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedIssue(t, rig.database, "T-1", &route)
 	body := "@" + firstTarget + " @" + secondTarget + " look"
 	commentID := seedComment(t, rig.database, "T-1", alice, body, nil)
@@ -145,7 +146,7 @@ func TestAForwardCarriesTheKeyOfAnUnnamedMentionPastItsLease(t *testing.T) {
 	rig.silent(t, contracts.RoleTopicPrefix+mentioned)
 	recv := rig.receiver(t, holder)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedIssue(t, rig.database, "T-1", &route)
 	body := "@" + target + " are you there?"
 	commentID := seedComment(t, rig.database, "T-1", alice, body, nil)

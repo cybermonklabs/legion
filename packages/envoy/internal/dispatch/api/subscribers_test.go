@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -490,7 +491,7 @@ func TestUnsubscribeIssueSessionRemovesTopicsAppendsEventAndNotifiesTheSession(t
 	if removed.Type != "subscription.removed" || !removed.Notify {
 		t.Fatalf("last event = %#v, want a notifying subscription.removed", removed)
 	}
-	if removed.Payload.SessionID != "planner" || removed.Payload.By != (model.Actor{Kind: "user", ID: "alice", Proven: true}) ||
+	if removed.Payload.SessionID != "planner" || removed.Payload.By != (model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}) ||
 		!reflect.DeepEqual(removed.Payload.Topics, []string{"notifications.dispatch.issue." + key + ".>"}) {
 		t.Fatalf("subscription.removed payload = %#v", removed.Payload)
 	}
@@ -708,7 +709,7 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 	issue := createInteractionIssue(t, handler, "TEST", "Removed once", "A spec")
 	ctx := context.Background()
 	own := issueOwner(issue.Key)
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	const session = "s1"
 	topics := []string{"notifications.dispatch.issue." + issue.Key}
 
@@ -802,7 +803,7 @@ func TestAnUnsubscribeQueuedBehindAnotherTakesItsPendingRequest(t *testing.T) {
 	} else if holdingXid != 0 {
 		t.Fatalf("%d backends wait on the owner lock holding a transaction id, want none", holdingXid)
 	}
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := events.NewBroker().Append(ctx, holder, issueOwner(key).event("subscription.remove_requested", actor,
 		subscriptionRemovedPayload{SessionID: "planner", By: actor, Topics: []string{topic}, Pending: true})); err != nil {
 		t.Fatalf("append the other unsubscribe's request: %v", err)

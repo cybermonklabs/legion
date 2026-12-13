@@ -15,6 +15,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -1929,7 +1930,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 	stored := bus.StoredMessage{Sequence: 11, Time: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
 	dropped := stored.Time.Add(time.Hour + time.Minute)
 	drop := keptRoleDrop{reason: deadLetterExpired}
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	body := phrase + "\n\nThe rest of the post."
 	// frame is the copy of event that the publish route kept from sender, with summary.
 	frame := func(t *testing.T, event model.Event, summary string) contracts.Envelope {

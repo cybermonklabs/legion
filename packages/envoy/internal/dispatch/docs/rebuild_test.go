@@ -11,6 +11,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/persistence"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -70,7 +71,7 @@ func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	report, written, err := service.RebuildDocument(joined, artifactID, markdown, model.Actor{Kind: "user", ID: "alice"})
+	report, written, err := service.RebuildDocument(joined, artifactID, markdown, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
@@ -118,7 +119,7 @@ func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	report, written, err := service.RebuildDocument(joined, artifactID, nil, model.Actor{Kind: "user", ID: "alice"})
+	report, written, err := service.RebuildDocument(joined, artifactID, nil, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	if err != nil {
 		t.Fatalf("rebuild document: %v", err)
 	}
@@ -602,7 +603,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 		}
 	})
 	seedServiceText(t, fresh, third, "before\n")
-	if _, err := joinedReplaceText(fresh, third, stored, model.Actor{Kind: "user", ID: "alice"}); !errors.As(err, &invalid) {
+	if _, err := joinedReplaceText(fresh, third, stored, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); !errors.As(err, &invalid) {
 		t.Fatalf("the same bytes written into another document: %v, want ErrInvalidAskBlock", err)
 	} else if !strings.Contains(err.Error(), "options and no question") {
 		t.Fatalf("leg 3 refused with %v, want the refusal to name the missing question", err)
@@ -610,7 +611,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	// The same bytes over the document that already holds that ask unchanged are stored,
 	// since a replacement is held to the ask rule for the asks it writes or changes
 	// (refuseChangedAsks), which is how main reads it too.
-	if _, err := joinedReplaceText(service, artifactID, stored, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, artifactID, stored, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("the same bytes over the document holding that ask: %v, want it stored", err)
 	}
 }
@@ -706,7 +707,7 @@ func TestTwoRebuildsOnTwoProcessesAtOnceReplaceTheHistoryOnce(t *testing.T) {
 	for _, service := range []*Service{taskA, taskB} {
 		go func() {
 			results <- joinedWrite(service, func(ctx context.Context) error {
-				_, _, err := service.RebuildDocument(ctx, artifactID, nil, model.Actor{Kind: "user", ID: "alice"})
+				_, _, err := service.RebuildDocument(ctx, artifactID, nil, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 				return err
 			})
 		}()

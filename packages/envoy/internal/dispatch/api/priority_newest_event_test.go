@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -966,7 +967,7 @@ func overlapEvent(key string) model.Event {
 	return model.Event{
 		IssueKey: new(key),
 		Type:     "test.overlap",
-		Actor:    model.Actor{Kind: "user", ID: "alice"},
+		Actor:    model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload:  map[string]any{},
 	}
 }

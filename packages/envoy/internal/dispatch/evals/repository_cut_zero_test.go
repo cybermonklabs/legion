@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 )
 
@@ -48,11 +48,11 @@ func TestARepositorysCutReadsAZeroOfEachSeriesItsDayHoldsNoRowOf(t *testing.T) {
 		t.Helper()
 		id := EvalID("EVAL", SlugLegionSplitting)
 		row := func(day time.Time, series string, samples ...float64) WindowRow {
-			return WindowRow{Range: RangeWindow, EvalID: id, Part: measures.SamplesPart(day, series, samples, nil), owner: "EVAL", repo: cut}
+			return WindowRow{Range: RangeWindow, EvalID: id, Part: dayparts.SamplesPart(day, series, samples, nil), owner: "EVAL", repo: cut}
 		}
 		rows := []WindowRow{row(days[0], a, 1, 2, 4), row(days[1], a, 3), row(days[1], b, 5, 7)}
 		values := map[string]SeriesValues{}
-		for _, value := range SeriesValuesOf(entry, rows, firsts, window, nil) {
+		for _, value := range newReadStore().SeriesValuesOf(entry, rows, firsts, window, nil) {
 			values[value.Series.Series] = value
 		}
 		for _, series := range []string{a, b} {

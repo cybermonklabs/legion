@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -514,7 +515,7 @@ func TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree(t *testing.T)
 	roster := listedRoster(t, served)
 	now := time.UnixMilli(lastSeen).Add(7 * time.Minute).UTC()
 	claim := func(kind, id string) *model.IssueClaim {
-		return &model.IssueClaim{Actor: model.Actor{Kind: kind, ID: id}, At: now}
+		return &model.IssueClaim{Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: kind, ID: id}}, At: now}
 	}
 	text := func(liveness model.IssueClaimLiveness) string {
 		part := func(value *time.Time) string {
@@ -595,7 +596,7 @@ func TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive(t *testing.T) {
 	// And the claim such a session holds is still its own, with no instant at which another
 	// agent may take it: nothing frees a live holder's claim by waiting.
 	now := time.UnixMilli(lastSeen).Add(time.Minute).UTC()
-	claim := &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "ses-old"}, At: now}
+	claim := &model.IssueClaim{Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses-old"}}, At: now}
 	liveness := roster.claimLiveness(claim, now)
 	if liveness.HolderState == nil || *liveness.HolderState != envoy.StateLive {
 		t.Fatalf("holder_state = %v, want live", liveness.HolderState)

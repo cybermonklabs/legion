@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -66,7 +67,7 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 	}
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, alice, nil); err != nil {
 		t.Fatalf("apply joined edit: %v", err)
 	}
@@ -111,7 +112,7 @@ func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
-	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil); err != nil {
 		t.Fatalf("apply joined edit: %v", err)
 	}
 	// The commit Ledger.commit makes: its write phase, with the settlement credit, then the
@@ -140,7 +141,7 @@ func TestARolledBackWriteIsNoAuthorOfTheNextVersion(t *testing.T) {
 		t.Fatalf("begin edit transaction: %v", err)
 	}
 	joined, ledger := service.Join(ctx, tx)
-	rolledBack := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	rolledBack := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	if _, err := service.ReplaceText(joined, artifactID, "rolled back", rolledBack, liveDocumentToken(t, service, artifactID)); err != nil {
 		t.Fatalf("replace text in the transaction: %v", err)
 	}
@@ -149,7 +150,7 @@ func TestARolledBackWriteIsNoAuthorOfTheNextVersion(t *testing.T) {
 	}
 	ledger.Discard()
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := joinedReplaceText(service, artifactID, "after", alice); err != nil {
 		t.Fatalf("replace text: %v", err)
 	}
@@ -176,7 +177,7 @@ func TestAJoinedWritesVersionNamesItsWriterNotAConnectedBrowser(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
-	browser := model.Actor{Kind: "user", ID: "alice"}
+	browser := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	connectionID := service.nextConnection.Add(1)
 	service.addConnection(artifactID, connectionID, browser)
 
@@ -191,7 +192,7 @@ func TestAJoinedWritesVersionNamesItsWriterNotAConnectedBrowser(t *testing.T) {
 	}
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	writer := model.Actor{Kind: "user", ID: "bob"}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "during"}}, writer, nil); err != nil {
 		t.Fatalf("apply joined edit: %v", err)
 	}
@@ -208,7 +209,7 @@ func TestAJoinedWritesVersionNamesItsWriterNotAConnectedBrowser(t *testing.T) {
 	}
 
 	service.removeConnection(artifactID, connectionID)
-	later := model.Actor{Kind: "user", ID: "carol"}
+	later := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 	if _, err := joinedReplaceText(service, artifactID, "after", later); err != nil {
 		t.Fatalf("replace text: %v", err)
 	}
@@ -248,7 +249,7 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 		t.Fatal("the browser's update never reached the room's persistence")
 	}
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	const markID = "00000000-0000-4000-8000-000000000605"
 	held := storedHead(t, database, artifactID)
 	cursor := service.cursorOf(service.srv.GetDoc(artifactID))

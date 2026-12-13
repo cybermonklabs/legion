@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -611,7 +612,7 @@ func TestTheListenerHearsTheTriggersItListensFor(t *testing.T) {
 		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
 		ProductionJobNames: []string{"widgets-release / widgets-release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
 		PopulationAuthors: []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "test"}); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "test"}}); err != nil {
 		t.Fatalf("PutSettings: %v", err)
 	}
 	for _, statement := range []string{

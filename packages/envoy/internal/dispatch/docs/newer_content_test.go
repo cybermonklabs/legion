@@ -12,6 +12,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -155,7 +156,7 @@ func TestAReplacementOverNewerContentIsRefusedAndKeepsTheElement(t *testing.T) {
 	}
 	replace := func(t *testing.T, service *Service, where string) {
 		t.Helper()
-		_, err := joinedReplaceText(service, artifactID, "replaced\n", model.Actor{Kind: "user", ID: "alice"})
+		_, err := joinedReplaceText(service, artifactID, "replaced\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 		if !errors.Is(err, ErrDocNewerContent) || errors.Is(err, ErrDocSchema) {
 			t.Fatalf("%s replacement: %v, want ErrDocNewerContent and not ErrDocSchema", where, err)
 		}
@@ -228,7 +229,7 @@ func TestAWriteOfATypedBlockThisBuildDoesNotKnowIsRefused(t *testing.T) {
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	writeCtx, ledger := service.Join(context.Background(), tx)
 	defer ledger.Discard()
-	_, err = service.SeedText(writeCtx, artifactID, "# Notes\n\n:::nosuch{#n1}\nA block of no declared type.\n:::\n", model.Actor{Kind: "user", ID: "writer"})
+	_, err = service.SeedText(writeCtx, artifactID, "# Notes\n\n:::nosuch{#n1}\nA block of no declared type.\n:::\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "writer"}})
 	if !errors.Is(err, ErrInvalidMarkdown) || !strings.Contains(err.Error(), `unknown typed block "nosuch"`) {
 		t.Fatalf("a write of the typed block nosuch answered %v, want ErrInvalidMarkdown naming the unknown typed block nosuch", err)
 	}

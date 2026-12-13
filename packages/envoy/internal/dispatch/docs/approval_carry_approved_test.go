@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -29,7 +30,7 @@ func TestAnApprovedVersionHoldingARepeatedBlockIDCarriesNothing(t *testing.T) {
 	t.Parallel()
 	database, service, artifactID := seededRegionDocument(t)
 	serveTwoBuilds(t, database)
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 
 	editLiveTree(t, service, artifactID, appendSecondRegionAsk(t))
 	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {

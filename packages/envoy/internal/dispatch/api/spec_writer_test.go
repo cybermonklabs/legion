@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -1492,7 +1493,7 @@ func TestSpecWriteLeavesAnchoredWritesAlone(t *testing.T) {
 		spec := rig.c.documents["spec.md"].id
 		for index, write := range anchored(rig) {
 			typed := specWriterText(rig.c.name, "spec.md") + fmt.Sprintf("\nA person's paragraph %d.\n", index+1)
-			if _, err := replaceDocumentText(rig.database, rig.served.deps.Docs, spec, typed, model.Actor{Kind: "user", ID: specWriterPerson}); err != nil {
+			if _, err := replaceDocumentText(rig.database, rig.served.deps.Docs, spec, typed, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: specWriterPerson}}); err != nil {
 				t.Fatalf("rig: a person types into %s's spec: %v", rig.c.key, err)
 			}
 			before := rig.versionsOf(t, spec)

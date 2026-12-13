@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -54,22 +55,22 @@ func TestTheCensusHoldsEachReasoningNodesAuthorToANode(t *testing.T) {
 		tuples               []graphstore.Tuple
 	}{
 		{kind: graphstore.KindLens, id: lens, visibility: graphstore.VisibilityProject,
-			madeBy: model.Actor{Kind: "user", ID: "alice"},
+			madeBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			tuples: []graphstore.Tuple{
 				{Kind: graphstore.TuplePartOf, ToKind: graphstore.KindIssue, ToID: "CORE-1"},
 				{Kind: graphstore.TupleHasKind, ToKind: graphstore.KindLensKind, ToID: graphstore.LensKindPreMortem},
 			}},
 		{kind: graphstore.KindRisk, id: risk, visibility: graphstore.VisibilityProject,
-			madeBy: model.Actor{Kind: "session", ID: proved, Owner: owner("carol"), Act: &model.ActorAct{Session: proved}},
+			madeBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: proved, Owner: owner("carol"), Act: &dispatchwire.ActorAct{Session: proved}}},
 			tuples: []graphstore.Tuple{{Kind: graphstore.TuplePartOf, ToKind: graphstore.KindLens, ToID: lens}}},
 		{kind: refs.BlockNodeKind, id: finding, visibility: graphstore.VisibilityAuthor,
-			madeBy: model.Actor{Kind: "session", Owner: owner("dave")},
+			madeBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", Owner: owner("dave")}},
 			tuples: []graphstore.Tuple{{Kind: graphstore.TuplePartOf, ToKind: graphstore.KindLens, ToID: lens}}},
 		{kind: graphstore.KindConstraint, id: constraint, visibility: graphstore.VisibilityProject,
-			madeBy: model.Actor{Kind: "session", ID: claimed},
+			madeBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: claimed}},
 			tuples: []graphstore.Tuple{{Kind: graphstore.TuplePartOf, ToKind: graphstore.KindIssue, ToID: "CORE-1"}}},
 		{kind: graphstore.KindConstraint, id: podConstraint, visibility: graphstore.VisibilityProject,
-			madeBy: model.Actor{Kind: "session", ID: podSession, Service: owner("system:serviceaccount:legion:worker-a")},
+			madeBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: podSession, Service: owner("system:serviceaccount:legion:worker-a")}},
 			tuples: []graphstore.Tuple{{Kind: graphstore.TuplePartOf, ToKind: graphstore.KindIssue, ToID: "CORE-1"}}},
 	} {
 		node := graphstore.Node{

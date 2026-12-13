@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -71,14 +72,14 @@ func TestASessionKeepsItsNameAfterAWriteThatCarriesNoTitle(t *testing.T) {
 
 	at := time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)
 	writeSessionEvent(t, ctx, pool, at, actorJSON(t, model.Actor{
-		Kind: "session", ID: named, Origin: &model.ActorOrigin{SessionTitle: "Release sender"},
+		ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: named, Origin: &dispatchwire.ActorOrigin{SessionTitle: "Release sender"}},
 	}))
-	writeSessionEvent(t, ctx, pool, at.Add(time.Minute), actorJSON(t, model.Actor{Kind: "session", ID: named}))
+	writeSessionEvent(t, ctx, pool, at.Add(time.Minute), actorJSON(t, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: named}}))
 	// An empty title reaches a row through a write that builds its actor in SQL rather than
 	// through json.Marshal, which drops the field: both must fail the read's title condition.
 	writeSessionEvent(t, ctx, pool, at.Add(2*time.Minute),
 		json.RawMessage(`{"kind":"session","id":"`+named+`","origin":{"session_title":""}}`))
-	writeSessionEvent(t, ctx, pool, at.Add(3*time.Minute), actorJSON(t, model.Actor{Kind: "session", ID: nameless}))
+	writeSessionEvent(t, ctx, pool, at.Add(3*time.Minute), actorJSON(t, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: nameless}}))
 
 	titles, err := ResolveSessionTitles(ctx, pool, []string{named, nameless})
 	if err != nil {

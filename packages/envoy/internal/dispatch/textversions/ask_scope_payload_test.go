@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,7 +29,7 @@ func TestAnAskPayloadWithItsScopeGivesTheSameVersion(t *testing.T) {
 		scopeID = "00000000-0000-4000-8000-0000000000d1"
 	)
 	issue := textversionstest.Issue
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	at := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	note := "Rotate before the freeze."
 	openedAsk := model.Ask{

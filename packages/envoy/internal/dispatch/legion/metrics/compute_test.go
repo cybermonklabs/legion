@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -1114,7 +1114,7 @@ func TestAMedianInterpolatesBetweenTheClosestRanks(t *testing.T) {
 		{"four", []float64{1, 2, 3, 4}, 2.5, 3.7},
 	} {
 		t.Run(one.name, func(t *testing.T) {
-			sorted := measures.MergedSamples([]measures.DayPart{{Series: "hours", Samples: one.values}}, "hours")
+			sorted := dayparts.MergedSamples([]dayparts.Part{{Series: "hours", Samples: one.values}}, "hours")
 			if got := quantile(sorted, 0.5); got != one.median {
 				t.Errorf("median of %v = %g, want %g", one.values, got, one.median)
 			}

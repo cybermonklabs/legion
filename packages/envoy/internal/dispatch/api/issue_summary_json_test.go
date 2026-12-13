@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -40,8 +41,8 @@ func TestIssueSummariesAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 		{"zero omitempty actor members and nonnil zero moved time", []model.IssueSummary{{
 			MovedAt: &zero, MovedBy: &model.Actor{},
 			CreatedBy: &model.Actor{
-				Origin: &model.ActorOrigin{}, Act: &model.ActorAct{Scopes: []string{}},
-				Owner: &empty, Service: &empty, Project: &empty,
+				ActorRecord: dispatchwire.ActorRecord{Origin: &dispatchwire.ActorOrigin{}, Act: &dispatchwire.ActorAct{Scopes: []string{}},
+					Owner: &empty, Service: &empty, Project: &empty},
 			},
 		}}},
 		{"non-UTC times with nanoseconds", []model.IssueSummary{{
@@ -81,10 +82,10 @@ func TestActorsAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 		{"every exported field", &filled},
 		{"nil actor", nil},
 		{"zero actor", &model.Actor{}},
-		{"empty origin", &model.Actor{Origin: &model.ActorOrigin{}}},
-		{"empty act and nil scopes", &model.Actor{Act: &model.ActorAct{}}},
-		{"empty act and empty scopes", &model.Actor{Act: &model.ActorAct{Scopes: []string{}}}},
-		{"nonnull empty string pointers", &model.Actor{Owner: &empty, Service: &empty, Project: &empty}},
+		{"empty origin", &model.Actor{ActorRecord: dispatchwire.ActorRecord{Origin: &dispatchwire.ActorOrigin{}}}},
+		{"empty act and nil scopes", &model.Actor{ActorRecord: dispatchwire.ActorRecord{Act: &dispatchwire.ActorAct{}}}},
+		{"empty act and empty scopes", &model.Actor{ActorRecord: dispatchwire.ActorRecord{Act: &dispatchwire.ActorAct{Scopes: []string{}}}}},
+		{"nonnull empty string pointers", &model.Actor{ActorRecord: dispatchwire.ActorRecord{Owner: &empty, Service: &empty, Project: &empty}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			want, err := json.Marshal(row.actor)

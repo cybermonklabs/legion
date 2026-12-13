@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -525,7 +526,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 		ID: uuid.NewString(), Issue: "LIVE-1", Project: new("LIVE"), Task: new("default"), Place: new(3),
 		Kind: new(workflowstore.StepKindStep), Role: new("tester"), Type: new("testing"),
 		Agent: new("legion-live-live-1-tester"), Generation: new(int64(1)), StartedAt: new(stepStart),
-	}, model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + "LIVE"}, time.Now()); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: legionDaemonSessionPrefix + "LIVE"}}, time.Now()); err != nil {
 		t.Fatalf("L-12: write run A: %v", err)
 	}
 	from = notesAt()

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -32,11 +33,11 @@ func TestAnAnsweredBlockAskReadsAnsweredInTheAsksOfItsDocumentsText(t *testing.T
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Answer typed ask", "Before\n")
-	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n", model.Actor{Kind: "session", ID: "session-1"}); err != nil {
+	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-1"}}); err != nil {
 		t.Fatalf("write ask block: %v", err)
 	}
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": "Ship it?", "actor": model.Actor{Kind: "session", ID: "session-1"},
+		"question": "Ship it?", "actor": model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-1"}},
 	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create indexed ask: status=%d body=%s", created.Code, created.Body.String())
@@ -76,12 +77,12 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Two forms of the text", "Before\n")
 	const stripped = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
-	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, stripped, model.Actor{Kind: "session", ID: "session-1"}); err != nil {
+	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, stripped, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-1"}}); err != nil {
 		t.Fatalf("write ask block: %v", err)
 	}
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Ship it?", "options": []map[string]string{{"label": "Ship", "description": "Now."}, {"label": "Hold", "description": "Later."}},
-		"actor": model.Actor{Kind: "session", ID: "session-1"},
+		"actor": model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-1"}},
 	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create indexed ask: status=%d body=%s", created.Code, created.Body.String())
@@ -1026,8 +1027,8 @@ func TestBlockAskIndexedAfterEditKeepsTheWritingActor(t *testing.T) {
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "edited", "Edited question?")
 	asks := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")
 	want := map[string]model.Actor{
-		"seeded": {Kind: "user", ID: "alice"},
-		"edited": {Kind: "session", ID: sessionActor()["id"].(string)},
+		"seeded": {ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
+		"edited": {ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: sessionActor()["id"].(string)}},
 	}
 	seen := 0
 	for _, ask := range decodeBody[[]model.Ask](t, asks) {

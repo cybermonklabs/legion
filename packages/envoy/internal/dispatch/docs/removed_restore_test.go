@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -69,10 +70,10 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 
 	// The three drops of the release before, each a version of its own recorded as that release
 	// recorded it, and the person's drop through this build's own write.
-	carol := model.Actor{Kind: "user", ID: "carol"}
+	carol := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 	owner := "dave"
-	scoped := model.Actor{Kind: "session", ID: "ses-scoped", Owner: &owner, Proven: true,
-		Act: &model.ActorAct{Session: "ses-scoped", SessionProven: true, Scopes: model.Scopes}}
+	scoped := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses-scoped", Owner: &owner, Proven: true,
+		Act: &dispatchwire.ActorAct{Session: "ses-scoped", SessionProven: true, Scopes: model.Scopes}}}
 	versionEvents := map[string]int64{}
 	dropAs := func(id string, authors *model.Actor, kept ...string) {
 		t.Helper()
@@ -265,7 +266,7 @@ func TestAnAnswerersOwnLaterDropOfHerAnsweredAskStays(t *testing.T) {
 	issue.replace(issue.spec, strings.Replace(head, "holds the corpus", "holds the whole corpus", 1)+block)
 	issue.replace(issue.spec, strings.Replace(head, "holds the corpus", "holds the whole corpus", 1))
 	dropped := latestVersionNumber(t, issue.service, issue.spec)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := issue.database.Pool.Exec(ctx, `update artifact_versions set authors = jsonb_build_array($3::jsonb) where artifact_id = $1 and number = $2`,
 		issue.spec, dropped, actorJSON(t, alice)); err != nil {
 		t.Fatalf("record version %d as alice's: %v", dropped, err)
@@ -308,7 +309,7 @@ func TestAPersonsBrowserDeletionOfAnAnsweredAskStaysThroughTheRestore(t *testing
 	issue := newRestoreIssue(t, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
 	before := latestVersionNumber(t, issue.service, issue.spec)
 	ask := issue.answer(issue.spec, "q-own", "The database we run.")
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	browserReplaceText(t, issue.service, issue.spec, head, alice)
 	settleCurrentGeneration(t, issue.service, issue.spec)
 	settled := latestVersionNumber(t, issue.service, issue.spec)
@@ -358,7 +359,7 @@ func TestAPersonsUnsettledBrowserDeletionOfAnAnsweredAskStaysThroughAnAgentsVers
 	t.Parallel()
 	ctx := context.Background()
 	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
-	agent := model.Actor{Kind: "session", ID: "session-unsettled-removal"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-unsettled-removal"}}
 	for _, test := range []struct {
 		name    string
 		version func(t *testing.T, issue *restoreIssue)
@@ -384,7 +385,7 @@ func TestAPersonsUnsettledBrowserDeletionOfAnAnsweredAskStaysThroughAnAgentsVers
 			issue := newRestoreIssue(t, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
 			before := latestVersionNumber(t, issue.service, issue.spec)
 			ask := issue.answer(issue.spec, "q-own", "The database we run.")
-			alice := model.Actor{Kind: "user", ID: "alice"}
+			alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			browserReplaceText(t, issue.service, issue.spec, head, alice)
 			test.version(t, issue)
 			if written := latestVersionNumber(t, issue.service, issue.spec); written != before+1 {

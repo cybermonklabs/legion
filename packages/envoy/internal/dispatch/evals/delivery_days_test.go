@@ -11,10 +11,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -74,7 +78,7 @@ func seedAttribution(t *testing.T, r rig) delivery.DeliverySettings {
 		DeployRepo: alphaRepo, DeployWorkflowPath: ".github/workflows/deploy.yml", ProductionJobNames: []string{production},
 		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml", PopulationAuthors: []string{"dev-ana"}, ExcludedRepos: []string{},
 	}
-	stored, err := delivery.PutSettings(ctx, pool, settings, model.Actor{Kind: "system", ID: "attribution-test"})
+	stored, err := delivery.PutSettings(ctx, pool, settings, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "attribution-test"}})
 	if err != nil {
 		t.Fatalf("write the delivery settings: %v", err)
 	}
@@ -145,7 +149,7 @@ func shipEvalHistory(t *testing.T, r rig, settings delivery.DeliverySettings, be
 	}
 	if _, created, err := delivery.RecordDeploy(t.Context(), r.database.Pool, displaymodel.Deploy{
 		Repo: settings.DeployRepo, Program: "earlier", Commit: fmt.Sprintf("%040x", 0xea), DeployedAt: before,
-		Source: "route", RecordedBy: model.Actor{Kind: "system", ID: "eval-history-test"},
+		Source: "route", RecordedBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "eval-history-test"}},
 	}); err != nil || !created {
 		t.Fatalf("record the fixture's earlier deploy: %v, created %t", err, created)
 	}
@@ -153,6 +157,7 @@ func shipEvalHistory(t *testing.T, r rig, settings delivery.DeliverySettings, be
 
 func TestDeliveryDaysAndHistoryUseStoredShippingAndLeadTimeEligibility(t *testing.T) {
 	t.Parallel()
+	registry := newReadStore()
 	day := attributionDay
 	settings := delivery.DeliverySettings{DeployRepo: alphaRepo}
 	runs := []delivery.DeliveryRun{
@@ -176,7 +181,7 @@ func TestDeliveryDaysAndHistoryUseStoredShippingAndLeadTimeEligibility(t *testin
 			FirstCommitAt: new(day.Add(7 * time.Hour)),
 			Deploy:        &delivery.PullRequestDeploy{DeployID: 3, DeployedAt: day.Add(15 * time.Hour), LeadTimed: true}},
 	}
-	attribute := attribution{lists: map[string]attributionList{}}
+	attribute := attribution{store: registry, lists: map[string]attributionList{}}
 	for _, pr := range prs {
 		attribute.lists[PullRequestMember(pr.Repo, pr.Number)] = attributionList{terminal: "EVAL"}
 	}
@@ -186,15 +191,17 @@ func TestDeliveryDaysAndHistoryUseStoredShippingAndLeadTimeEligibility(t *testin
 			CompletedAt: new(applies[i].CompletedAt), Conclusion: new(delivery.DeliveryJobConclusionSuccess)}}
 	}
 	settings.ProductionJobNames = []string{"production / apply"}
-	history := historyOf(keptRepo{name: alphaRepo}, delivery.RunsWithJobs{Runs: runs, Jobs: jobs}, prs, settings.Production())
+	population := evaladapter.Settings(settings)
+	pulls := evaladapter.PullRequests(prs)
+	history := historyOf(keptRepo{name: alphaRepo}, evaladapter.RunsWithJobs(delivery.RunsWithJobs{Runs: runs, Jobs: jobs}), pulls, population.Production())
 	for _, read := range []struct {
 		name string
 		day  DeliveryDay
 	}{
-		{"day", attribute.dayAs(day, nil, prs, repoReads{settings: settings,
-			deploys:  delivery.Deploys{Started: delivery.RunsWithJobs{Runs: runs}, Applies: applies},
-			shipping: map[int64]delivery.DeliveryRun{101: runs[0], 102: runs[1]}})},
-		{"history", history.deliveryDay(day, nil, prs, prsByMergeDay(prs), attribute)},
+		{"day", attribute.dayAs(day, nil, pulls, repoReads{settings: population,
+			deploys:  evaladapter.Deploys(delivery.Deploys{Started: delivery.RunsWithJobs{Runs: runs}, Applies: applies}),
+			shipping: map[int64]ports.Run{101: evaladapter.Run(&runs[0]), 102: evaladapter.Run(&runs[1])}, ci: evaladapter.CIRows(delivery.CIRows{})})},
+		{"history", history.deliveryDay(day, nil, pulls, prsByMergeDay(pulls), attribute)},
 	} {
 		for slug, minutes := range map[string][]float64{
 			SlugMergeToProduction: {240, 360}, SlugFirstCommitToProduction: {360, 480}, SlugOpenToProduction: {300, 420},
@@ -220,10 +227,10 @@ func TestDeliveryDaysAndHistoryUseStoredShippingAndLeadTimeEligibility(t *testin
 		}
 		foundRun := false
 		for _, deploy := range read.day.deploys {
-			if deploy.run.ID == 102 {
+			if deploy.run.ID() == 102 {
 				foundRun = true
-				if deploy.run.ShippedPRs != 2 {
-					t.Errorf("%s: run 102 ships %d pull requests, want both attributed pull requests, including the one with no lead time", read.name, deploy.run.ShippedPRs)
+				if deploy.shipped != 2 {
+					t.Errorf("%s: run 102 ships %d pull requests, want both attributed pull requests, including the one with no lead time", read.name, deploy.shipped)
 				}
 			}
 		}
@@ -244,7 +251,7 @@ func TestADeliveryDayLinksItsStoredDeployOutsideTheApplyWindow(t *testing.T) {
 	`, alphaRepo); err != nil {
 		t.Fatalf("move the attributed run before the merge day's apply window: %v", err)
 	}
-	reads, err := r.registry.readDeliveryDays(ctx, settings, []keptRepo{{name: alphaRepo, deploys: true}},
+	reads, err := r.registry.readDeliveryDays(ctx, evaladapter.Settings(settings), []keptRepo{{name: alphaRepo, deploys: true}},
 		[]time.Time{attributionDay}, nil)
 	if err != nil {
 		t.Fatalf("read the merge day: %v", err)
@@ -439,7 +446,7 @@ func TestEachDeliveryAndCIRowCountsForTheProjectItIsAttributedTo(t *testing.T) {
 	settings := seedAttribution(t, r)
 	ctx := t.Context()
 
-	reads, err := r.registry.readDeliveryDays(ctx, settings, []keptRepo{{name: alphaRepo, deploys: true}}, []time.Time{measures.Midnight(attributionDay)}, nil)
+	reads, err := r.registry.readDeliveryDays(ctx, evaladapter.Settings(settings), []keptRepo{{name: alphaRepo, deploys: true}}, []time.Time{dayparts.Midnight(attributionDay)}, nil)
 	if err != nil {
 		t.Fatalf("read the day: %v", err)
 	}
@@ -699,7 +706,7 @@ func TestARepositoryHoldsNoZeroRowAndARewriteThatEmptiesItsPartDeletesItsRow(t *
 	if _, err := delivery.PutSettings(ctx, pool, delivery.DeliverySettings{
 		DeployRepo: alphaRepo, DeployWorkflowPath: ".github/workflows/deploy.yml", ProductionJobNames: []string{production},
 		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml", PopulationAuthors: []string{"dev-ana"}, ExcludedRepos: []string{},
-	}, model.Actor{Kind: "system", ID: "zero-row-test"}); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "zero-row-test"}}); err != nil {
 		t.Fatalf("write the delivery settings: %v", err)
 	}
 	// Each pull request opens an hour before its merge, its first commit half an hour before that.
@@ -891,7 +898,7 @@ func TestAPullRequestsCandidatesMakeItsAttributionList(t *testing.T) {
 		{"two conditions, a repeat, a terminal and one after it", []delivery.ResolvedCandidate{
 			unowned("ALPHA"), elsewhere("GAMMA"), unowned("BETA"), unowned("ALPHA"), here("GAMMA"), unowned("DELTA")}, "ALPHA,BETA>GAMMA", false},
 	} {
-		list := attributionListOf(c.candidates)
+		list := attributionListOf(evaladapter.Candidates(c.candidates))
 		if got := list.String(); got != c.want || list.constant() != c.constant {
 			t.Errorf("%s: the list is %q (constant %t), want %q (constant %t)", c.name, got, list.constant(), c.want, c.constant)
 		}
@@ -928,7 +935,7 @@ func TestTheZeroDayIsTheBuildersDayWithNoRow(t *testing.T) {
 	t.Parallel()
 	day := attributionDay
 	settings := delivery.DeliverySettings{DeployRepo: alphaRepo, ProductionJobNames: []string{"production / apply"}, StagingE2EJobName: new("staging-e2e / run")}
-	zero := ZeroDeliveryDay(settings, "ALPHA", day, []string{alphaRepo})
+	zero := newReadStore().ZeroDeliveryDay(evaladapter.Settings(settings), "ALPHA", day, []string{alphaRepo})
 	for _, row := range zero.Rows {
 		want := ""
 		if readsDeployRepo(strings.TrimPrefix(row.EvalID, "ALPHA/")) {
@@ -955,7 +962,7 @@ func TestTheZeroDayIsTheBuildersDayWithNoRow(t *testing.T) {
 	}
 	built := ProjectDay{Project: "ALPHA", Day: day, Rows: []DayRow{{
 		ProjectKey: "ALPHA", EvalID: EvalID("ALPHA", SlugDeployFrequency), DeployRepo: alphaRepo, Listed: true,
-		DayPart: measures.DayPart{Series: measures.SeriesDeploys, Day: day, N: 4, Sum: new(4.0)},
+		Part: dayparts.Part{Series: measures.SeriesDeploys, Day: day, N: 4, Sum: new(4.0)},
 	}}}
 	merged := built.WithZeros(zero.Rows)
 	if len(merged.Rows) != len(zero.Rows) || !slices.Contains(allFacts(merged.Rows), "deploy-frequency deploys all: n=4 via=0 sum=4") {
@@ -1172,7 +1179,7 @@ func TestEachFilterOfWhatADayNoLongerHoldsReadsItsListOnce(t *testing.T) {
 		rows[i] = DayRow{
 			ProjectKey: "EVAL", EvalID: EvalID("EVAL", SlugDeployFrequency), DeployRepo: deployRepos[i%40],
 			Repo: fmt.Sprintf("acme/repo-%05d", i), Listed: true,
-			DayPart: measures.DayPart{Series: "deploys", Day: day, N: 1, Sum: new(1.0)},
+			Part: dayparts.Part{Series: "deploys", Day: day, N: 1, Sum: new(1.0)},
 		}
 	}
 	if err := r.registry.writeProjectDay(ctx, deliveryFamily, ProjectDay{Project: "EVAL", Day: day, Rows: rows, Members: members}, testBuild, true); err != nil {

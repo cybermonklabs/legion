@@ -8,6 +8,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -50,7 +51,9 @@ func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 		},
 		{
 			name: "connected browser",
-			hold: func(_ *Service, state *roomState) { state.connected[1] = model.Actor{Kind: "user", ID: "alice"} },
+			hold: func(_ *Service, state *roomState) {
+				state.connected[1] = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+			},
 		},
 		{
 			name: "persistence update",

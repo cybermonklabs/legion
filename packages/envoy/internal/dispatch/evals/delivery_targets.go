@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 )
 
 // The deployment-wide delivery answers (GET /api/v1/delivery/measures, the timeline's measures and
@@ -128,16 +128,13 @@ func VerdictOf(entry Entry, window map[string]Statistics) *Verdict {
 // (SeriesValuesOf) states of those evals but one, unowned-p0's `n`, its count of the window's stored
 // days, which a count of the issues open now has no figure of; a register write refuses that one as
 // a judge (deliveryJudges).
-func ResultStatistics(result measures.Result, unownedP0 int) map[string]map[string]Statistics {
-	spread := func(spread measures.Spread) Statistics {
-		return Statistics{"n": new(float64(spread.N)), "median": spread.MedianMinutes, "p90": spread.P90Minutes, "max": spread.MaxMinutes}
-	}
+func (s *Store) ResultStatistics(result ports.DeliveryResult, unownedP0 int) map[string]map[string]Statistics {
 	stats := map[string]map[string]Statistics{
-		SlugDeployFrequency:   {measures.SeriesDeploys: deployFrequencyOf(&result.DeployFrequency)},
-		SlugChangeFailRate:    changeFailureRateOf(result.ChangeFailureRate),
-		SlugMergeToProduction: {measures.SeriesMinutes: spread(result.LeadTime.MergeToProduction)},
-		SlugPROpenToMerge:     {measures.SeriesMinutes: spread(result.LeadTime.OpenedToMerge)},
-		SlugDeployRunSuccess:  {measures.SeriesRuns: deployRunSuccessOf(&result.DeployRunSuccess)},
+		SlugDeployFrequency:   {s.metadata.SeriesDeploys: result.DeployFrequency()},
+		SlugChangeFailRate:    s.changeFailureRateOf(result.ChangeFailureRate()),
+		SlugMergeToProduction: {s.metadata.SeriesMinutes: result.MergeToProduction()},
+		SlugPROpenToMerge:     {s.metadata.SeriesMinutes: result.OpenedToMerge()},
+		SlugDeployRunSuccess:  {s.metadata.SeriesRuns: result.DeployRunSuccess()},
 		SlugUnownedP0:         {SeriesUnownedP0: {"value": new(float64(unownedP0))}},
 	}
 	for _, series := range stats {
@@ -152,9 +149,9 @@ func ResultStatistics(result measures.Result, unownedP0 int) map[string]map[stri
 // judge of those evals (validateRegistration): a judge the delivery answers state no figure of
 // could never be judged over their figures, and would be a target written and then ignored there
 // (R5).
-var deliveryJudges = func() map[string][]string {
+func (s *Store) deliveryJudgesOf() map[string][]string {
 	judges := map[string][]string{}
-	for slug, series := range ResultStatistics(measures.Result{}, 0) {
+	for slug, series := range s.ResultStatistics(s.delivery.EmptyResult(), 0) {
 		for name, stats := range series {
 			for stat := range stats {
 				judges[slug] = append(judges[slug], name+"."+stat)
@@ -163,7 +160,7 @@ var deliveryJudges = func() map[string][]string {
 		slices.Sort(judges[slug])
 	}
 	return judges
-}()
+}
 
 // deliveryJudgeRanges is the range of targets each judge of deliveryJudges holds, by
 // `<series>.<stat>`: a target of a delivery eval that names its judges lies in the range of each
@@ -174,26 +171,26 @@ var deliveryJudges = func() map[string][]string {
 // runs.concluded is 300 concluded runs over the window. Each judge has its row by name, never by a
 // rule a new judge would fall under, and TestEveryDeliveryJudgeHasATargetRange holds every judge of
 // deliveryJudges to a row.
-var deliveryJudgeRanges = func() map[string]targetRange {
+func deliveryJudgeRangesOf(metadata ports.DeliveryMetadata) map[string]targetRange {
 	share, count := targetRanges[unitRatio], targetRanges["count"]
 	return map[string]targetRange{
-		"deploys.deploys": count, "deploys.per_day": count, "deploys.with_prs": count, "deploys.with_prs_per_day": count,
-		"per_deploy.rate": share, "per_deploy.confirmed": count, "per_deploy.pending": count, "per_deploy.rejected": count, "per_deploy.total": count,
-		"per_pr.rate": share, "per_pr.confirmed": count, "per_pr.pending": count, "per_pr.rejected": count, "per_pr.reverts": count, "per_pr.total": count,
-		"upper_bound.rate": share, "upper_bound.confirmed_or_pending": count,
-		"minutes.n": count, "minutes.median": count, "minutes.p90": count, "minutes.max": count,
-		"runs.rate": share, "runs.concluded": count, "runs.reached_production": count, "runs.cancelled": count,
-		"issues.value": count,
+		metadata.SeriesDeploys + ".deploys": count, metadata.SeriesDeploys + ".per_day": count, metadata.SeriesDeploys + ".with_prs": count, metadata.SeriesDeploys + ".with_prs_per_day": count,
+		metadata.SeriesPerDeploy + ".rate": share, metadata.SeriesPerDeploy + ".confirmed": count, metadata.SeriesPerDeploy + ".pending": count, metadata.SeriesPerDeploy + ".rejected": count, metadata.SeriesPerDeploy + ".total": count,
+		metadata.SeriesPerPR + ".rate": share, metadata.SeriesPerPR + ".confirmed": count, metadata.SeriesPerPR + ".pending": count, metadata.SeriesPerPR + ".rejected": count, metadata.SeriesPerPR + ".reverts": count, metadata.SeriesPerPR + ".total": count,
+		metadata.SeriesUpperBound + ".rate": share, metadata.SeriesUpperBound + ".confirmed_or_pending": count,
+		metadata.SeriesMinutes + ".n": count, metadata.SeriesMinutes + ".median": count, metadata.SeriesMinutes + ".p90": count, metadata.SeriesMinutes + ".max": count,
+		metadata.SeriesRuns + ".rate": share, metadata.SeriesRuns + ".concluded": count, metadata.SeriesRuns + ".reached_production": count, metadata.SeriesRuns + ".cancelled": count,
+		SeriesUnownedP0 + ".value": count,
 	}
-}()
+}
 
 // rangedJudges is the judges whose ranges definition's target lies in (CheckTarget): its
 // target_judges where it is an eval of deliveryJudges, each a statistic the delivery answers state a
 // figure of, and none of any other eval, whose target lies in its unit's range whatever it judges,
 // since a statistic of another eval that shares a judge's name (a CI eval's minutes.n) is no figure
 // of it.
-func rangedJudges(definition Definition) []string {
-	if _, delivered := deliveryJudges[definition.Slug]; !delivered {
+func (s *Store) rangedJudges(definition Definition) []string {
+	if _, delivered := s.deliveryJudges[definition.Slug]; !delivered {
 		return nil
 	}
 	return definition.TargetJudges
@@ -232,8 +229,8 @@ func (s *Store) DeployRepoEvals(ctx context.Context, deployRepo string, slugs []
 		if _, held := entries[slug]; held {
 			continue
 		}
-		if index := slices.IndexFunc(catalogue, func(entry catalogueEntry) bool { return entry.definition.Slug == slug }); index >= 0 {
-			entries[slug] = Entry{Definition: catalogue[index].definition, Series: catalogue[index].series}
+		if index := slices.IndexFunc(s.catalogue, func(entry catalogueEntry) bool { return entry.definition.Slug == slug }); index >= 0 {
+			entries[slug] = Entry{Definition: s.catalogue[index].definition, Series: s.catalogue[index].series}
 		}
 	}
 	return entries, nil
@@ -284,10 +281,10 @@ func projectEntries(ctx context.Context, tx pgx.Tx, project string, slugs []stri
 // slowest, from prCI, the pr-ci eval of the deploy repository's project
 // (DeployRepoEvals): SlowestJobsMinN of its job series' min_n, and measures.SlowestMinResults, the
 // min_n the catalogue seeds, where it holds no job series.
-func PipelineMinN(prCI Entry) int {
-	index := slices.IndexFunc(prCI.Series, func(series Series) bool { return series.Series == SeriesJobs })
+func (s *Store) PipelineMinN(prCI Entry) int {
+	index := slices.IndexFunc(prCI.Series, func(series Series) bool { return series.Series == s.seriesJobs })
 	if index < 0 {
-		return measures.SlowestMinResults
+		return s.metadata.SlowestMinResults
 	}
 	return SlowestJobsMinN(prCI.Series[index].MinN)
 }

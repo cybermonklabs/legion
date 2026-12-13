@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -44,7 +45,7 @@ func TestAnchorRefreshEventsDoNotWakeAgents(t *testing.T) {
 	t.Parallel()
 	broker := NewBroker()
 	for _, eventType := range []string{"comment.anchor_refreshed", "ask.anchor_refreshed"} {
-		if broker.Notify(model.Event{Type: eventType, Actor: model.Actor{Kind: "user", ID: "alice"}}) {
+		if broker.Notify(model.Event{Type: eventType, Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}}) {
 			t.Fatalf("%s must not notify", eventType)
 		}
 	}
@@ -62,8 +63,8 @@ func TestAnchorRefreshEventsDoNotWakeAgents(t *testing.T) {
 func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 	t.Parallel()
 	broker := NewBroker()
-	agent := model.Actor{Kind: "session", ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7"}
-	person := model.Actor{Kind: "user", ID: "alice"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7"}}
+	person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	type quietCase struct {
 		name  string
 		event model.Event
@@ -82,7 +83,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		{name: "per-viewer bookkeeping", event: model.Event{Type: "user_state.updated", Actor: person}, quiet: true},
 		{name: "a priority's write", event: model.Event{Type: "priority.updated", Actor: person, Payload: model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityChanged}}, quiet: true},
 		{name: "a late index's publication", event: model.Event{Type: "references.published", Actor: person}, quiet: true},
-		{name: "the daemon's change of an issue's role holders", event: model.Event{Type: "issue.role_holders_changed", Actor: model.Actor{Kind: "session", ID: "legion-daemon:ACME"}}, quiet: true},
+		{name: "the daemon's change of an issue's role holders", event: model.Event{Type: "issue.role_holders_changed", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "legion-daemon:ACME"}}}, quiet: true},
 		{
 			name: "a targeted message its session already had",
 			event: model.Event{Type: "message.created", Actor: person, Payload: model.MessageEventPayload{
@@ -205,19 +206,19 @@ func TestAppendSequencesArtifactOwnedEvents(t *testing.T) {
 	first := appendEvent(t, database, broker, model.Event{
 		ArtifactID: new(artifactID),
 		Type:       "comment.created",
-		Actor:      model.Actor{Kind: "user", ID: "alice"},
+		Actor:      model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload:    map[string]any{},
 	})
 	second := appendEvent(t, database, broker, model.Event{
 		ArtifactID: new(artifactID),
 		Type:       "comment.resolved",
-		Actor:      model.Actor{Kind: "user", ID: "alice"},
+		Actor:      model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload:    map[string]any{},
 	})
 	issueEvent := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("PP-1"),
 		Type:     "issue.updated",
-		Actor:    model.Actor{Kind: "user", ID: "alice"},
+		Actor:    model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload:  map[string]any{},
 	})
 
@@ -284,7 +285,7 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 	}{
 		{
 			name:  "neither owner nor agent target",
-			event: model.Event{Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}},
+			event: model.Event{Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: map[string]any{}},
 			want:  "ownerless event requires session target",
 		},
 		// The priority path is told by its payload, so a priority.updated whose payload is any
@@ -292,17 +293,17 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 		// and to naming its priority.
 		{
 			name:  "priority type without the priority payload",
-			event: model.Event{Type: "priority.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": "ship-the-daemon"}},
+			event: model.Event{Type: "priority.updated", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: map[string]any{"id": "ship-the-daemon"}},
 			want:  "ownerless event requires session target",
 		},
 		{
 			name:  "priority payload under another type",
-			event: model.Event{Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityChanged}},
+			event: model.Event{Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityChanged}},
 			want:  "ownerless priority event requires type priority.updated and a priority id",
 		},
 		{
 			name:  "priority payload naming no priority",
-			event: model.Event{Type: "priority.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.PriorityEventPayload{Change: model.PriorityChanged}},
+			event: model.Event{Type: "priority.updated", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: model.PriorityEventPayload{Change: model.PriorityChanged}},
 			want:  "ownerless priority event requires type priority.updated and a priority id",
 		},
 		{
@@ -321,7 +322,7 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 				IssueKey:   new("PP-1"),
 				ArtifactID: new(unlinkedID),
 				Type:       "comment.created",
-				Actor:      model.Actor{Kind: "user", ID: "alice"},
+				Actor:      model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 				Payload:    map[string]any{},
 			},
 			want: "at most one owner",
@@ -331,7 +332,7 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 			event: model.Event{
 				ArtifactID: new(linkedID),
 				Type:       "comment.created",
-				Actor:      model.Actor{Kind: "user", ID: "alice"},
+				Actor:      model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 				Payload:    map[string]any{},
 			},
 			want: "lock unlinked artifact for event",
@@ -362,7 +363,7 @@ func TestAppendWritesAPriorityEventWithNoOwnerAndNoWake(t *testing.T) {
 	log := &statementLog{}
 	traced := storetest.TracedStore(t, database, log).Pool
 	broker := NewBroker()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	planned := []model.Event{
 		{Type: "priority.updated", Actor: alice, Payload: model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityCreated}},
 		{Type: "priority.updated", Actor: alice, Payload: model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityChanged}},
@@ -435,7 +436,7 @@ func TestAppendWritesAReferencesPublishedEventWithNoOwner(t *testing.T) {
 	}
 	since := log.mark()
 	appended, err := broker.Append(t.Context(), tx, model.Event{
-		Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"}, Payload: payload,
+		Type: "references.published", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "block-index"}}, Payload: payload,
 	})
 	if err != nil {
 		t.Fatalf("append publication: %v", err)
@@ -485,13 +486,13 @@ func TestChildAndParentPatchesCompleteWithoutDeadlock(t *testing.T) {
 	ctx := testwait.Context(t)
 	broker := NewBroker()
 	childEvent := model.Event{
-		IssueKey: new("PP-2"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
+		IssueKey: new("PP-2"), Type: "issue.updated", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: map[string]any{},
 	}
 	childStatus := model.Event{
-		IssueKey: new("PP-1"), Type: "child.status", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
+		IssueKey: new("PP-1"), Type: "child.status", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: map[string]any{},
 	}
 	parentEvent := model.Event{
-		IssueKey: new("PP-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
+		IssueKey: new("PP-1"), Type: "issue.updated", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: map[string]any{},
 	}
 	childTx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -653,7 +654,7 @@ func TestConcurrentAppendsKeepOwnerSequencesDense(t *testing.T) {
 			name: "project document",
 			event: func() model.Event {
 				return model.Event{ArtifactID: new(artifactID), Type: "comment.created",
-					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}}
+					Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: map[string]any{}}
 			},
 			match:    `artifact_id = $1::uuid`,
 			lastSeq:  `select last_seq from artifacts where id = $1`,
@@ -663,7 +664,7 @@ func TestConcurrentAppendsKeepOwnerSequencesDense(t *testing.T) {
 			name: "issue",
 			event: func() model.Event {
 				return model.Event{IssueKey: new("DD-1"), Type: "comment.created",
-					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}}
+					Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: map[string]any{}}
 			},
 			match:    `issue_key = $1`,
 			lastSeq:  `select last_seq from issues where key = $1`,
@@ -739,7 +740,7 @@ func seedEventOwners(t *testing.T, database *store.Store) string {
 
 func issueUpdated(key string) model.Event {
 	return model.Event{
-		IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
+		IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: map[string]any{},
 	}
 }
 
@@ -834,7 +835,7 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := seedEventOwners(t, database)
 	broker := NewBroker()
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	for _, owner := range []struct {
 		name  string
 		event model.Event
@@ -912,7 +913,7 @@ func TestAMessageWithdrawnKeepsItsOwnerAndWakesNobody(t *testing.T) {
 	t.Parallel()
 	broker := NewBroker()
 	event := model.Event{
-		Type: "message.withdrawn", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Type: "message.withdrawn", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.MessageWithdrawnEventPayload{MessageID: "a-message", Attempt: 2,
 			SessionID: "stopped", Target: "session:recipient", TurnID: "turn"},
 	}

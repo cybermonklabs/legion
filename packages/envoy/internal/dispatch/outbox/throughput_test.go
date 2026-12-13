@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -90,7 +91,7 @@ func seedCommentReplyBacklog(t *testing.T, database *store.Store, broker *events
 	ctx := context.Background()
 	half := issues / 2
 	messageKeys, parents := seedLoadMessageIssues(t, database, half)
-	person := model.Actor{Kind: "user", ID: "alice"}
+	person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	personJSON, err := json.Marshal(person)
 	if err != nil {
 		t.Fatalf("encode the person: %v", err)
@@ -100,7 +101,7 @@ func seedCommentReplyBacklog(t *testing.T, database *store.Store, broker *events
 	for index := range half {
 		number := half + index + 1
 		commentKeys[index] = fmt.Sprintf("TT-%d", number)
-		claimant, err := json.Marshal(model.Actor{Kind: "session", ID: fmt.Sprintf("claimant-%d", index)})
+		claimant, err := json.Marshal(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: fmt.Sprintf("claimant-%d", index)}})
 		if err != nil {
 			t.Fatalf("encode the claimant: %v", err)
 		}
@@ -110,7 +111,7 @@ func seedCommentReplyBacklog(t *testing.T, database *store.Store, broker *events
 		`, commentKeys[index], number, claimant); err != nil {
 			t.Fatalf("create claimed issue %s: %v", commentKeys[index], err)
 		}
-		writer := model.Actor{Kind: "session", ID: fmt.Sprintf("writer-%d", index)}
+		writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: fmt.Sprintf("writer-%d", index)}}
 		document := seedDocument(t, database, new(commentKeys[index]), fmt.Sprintf("spec-%d", index), writer, []model.Actor{writer})
 		anchor, err := json.Marshal(anchorOn(document))
 		if err != nil {
@@ -157,7 +158,7 @@ func seedUnclaimedCommentBacklog(t *testing.T, database *store.Store, broker *ev
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`); err != nil {
 		t.Fatalf("create project: %v", err)
 	}
-	person := model.Actor{Kind: "user", ID: "alice"}
+	person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	personJSON, err := json.Marshal(person)
 	if err != nil {
 		t.Fatalf("encode the person: %v", err)
@@ -173,7 +174,7 @@ func seedUnclaimedCommentBacklog(t *testing.T, database *store.Store, broker *ev
 		`, keys[index], number); err != nil {
 			t.Fatalf("create issue %s: %v", keys[index], err)
 		}
-		writer := model.Actor{Kind: "session", ID: fmt.Sprintf("writer-%d", index)}
+		writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: fmt.Sprintf("writer-%d", index)}}
 		document := seedDocument(t, database, new(keys[index]), "spec", writer, []model.Actor{writer})
 		if _, err := database.Pool.Exec(ctx, `update artifacts set is_primary = true where id = $1`, document); err != nil {
 			t.Fatalf("make the document of %s primary: %v", keys[index], err)
@@ -188,7 +189,7 @@ func seedUnclaimedCommentBacklog(t *testing.T, database *store.Store, broker *ev
 		`, keys[index], personJSON, anchor).Scan(&roots[index]); err != nil {
 			t.Fatalf("create the thread root on %s: %v", keys[index], err)
 		}
-		seedComment(t, database, keys[index], model.Actor{Kind: "session", ID: fmt.Sprintf("replier-%d", index)}, "Done.", &roots[index])
+		seedComment(t, database, keys[index], model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: fmt.Sprintf("replier-%d", index)}}, "Done.", &roots[index])
 	}
 	comments := make([]loadComment, count)
 	for index := range comments {
@@ -290,7 +291,7 @@ func loadMessage(index int, key, parent string, reply bool) model.Event {
 		message.InReplyTo = new(parent)
 	}
 	return model.Event{
-		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new(key), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.MessageEventPayload{Message: message},
 	}
 }

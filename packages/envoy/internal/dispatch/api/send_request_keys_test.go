@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -60,7 +61,7 @@ func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testin
 // send_request_key. It answers the message's id.
 func sendStoredInTheColumn(t *testing.T, database *store.Store, key string) string {
 	t.Helper()
-	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
+	author, err := json.Marshal(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	if err != nil {
 		t.Fatal(err)
 	}

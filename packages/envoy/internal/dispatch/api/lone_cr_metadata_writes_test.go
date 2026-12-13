@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -65,7 +66,7 @@ func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 		"host": "host " + sent, "machine": "machine " + sent, "cwd": "/work " + sent,
 		"tmux": "tmux " + sent, "pane": "pane " + sent, "session_title": "title " + sent,
 	}
-	requireOrigin := func(t *testing.T, what string, held *model.ActorOrigin) {
+	requireOrigin := func(t *testing.T, what string, held *dispatchwire.ActorOrigin) {
 		t.Helper()
 		if held == nil {
 			t.Fatalf("%s stores no origin, want the one the body named", what)

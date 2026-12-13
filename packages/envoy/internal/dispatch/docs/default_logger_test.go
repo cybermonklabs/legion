@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -79,7 +80,7 @@ func TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine(t *testing.T)
 			ledger := ledgerFrom(ctx)
 			return ledger.Queue(func(b *store.WriteBatch) error {
 				return ledger.QueueReview(b, service.events, artifact, unstored, "approved", ReviewKindPerson,
-					model.Actor{Kind: "user", ID: "alice"}, nil, nil, func(written model.ArtifactReview, _ model.Event) {
+					model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil, nil, func(written model.ArtifactReview, _ model.Event) {
 						review = written
 					})
 			})

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -127,7 +128,7 @@ func TestASettlementThatOpensAnAskAndWritesAVersionStatesItsShapedTie(t *testing
 	settleCurrentGeneration(t, service, document)
 	rig := &docsWriterRig{database: database, service: service}
 	before := rig.versionCount(t, document)
-	service.addConnection(document, 1, model.Actor{Kind: "user", ID: "alice"})
+	service.addConnection(document, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	shaped := refs.BlockRef(refs.ArtifactRef(&coreIssue, "CORE", nil, slug, "doc", false), "r1")
 	editLiveTree(t, service, document, appendBlocks(t, ":::ask{#q-tie urgency=\"med\" multiple=\"false\" shaped=\""+shaped+"\"}\n"+
 		"Which store holds the corpus?\n:::\n"))
@@ -212,7 +213,7 @@ func TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound(t *testing.T)
 	}
 	document := writeDocumentThroughTheRequestPath(t, service, database, slug, "# Far\n\nThe corpus is far away.\n")
 	settleCurrentGeneration(t, service, document)
-	service.addConnection(document, 1, model.Actor{Kind: "user", ID: "alice"})
+	service.addConnection(document, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	shaped := refs.BlockRef(refs.ArtifactRef(&coreIssue, "CORE", nil, target, "doc", false), "r1")
 	editLiveTree(t, service, document, appendBlocks(t, ":::ask{#q-far urgency=\"med\" multiple=\"false\" shaped=\""+shaped+"\"}\n"+
 		"Which store holds the corpus?\n:::\n"))

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -86,7 +87,7 @@ func placeUploadComments(t *testing.T, service *Service, artifactID string, quot
 			table:        "comments",
 		})
 	}
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		for _, anchor := range placed {
 			if _, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: anchor.id, By: alice}, anchor.quote, nil); err != nil {
@@ -205,7 +206,7 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 				t.Fatalf("parse the upload: %v", err)
 			}
 
-			if _, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			if _, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 				t.Fatalf("upload: %v", err)
 			}
 			after := liveTree(t, service, artifactID)
@@ -311,7 +312,7 @@ func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testin
 			placeUploadAnchors(t, service, artifactID, []uploadAnchor{{kind: test.kind, quote: test.quote}})
 			before := liveTree(t, service, artifactID)
 
-			_, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{Kind: "user", ID: "alice"})
+			_, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 			if !errors.Is(err, ErrInvalidMarkdown) || errors.Is(err, ErrDocSchema) || errors.Is(err, ErrDocOutsideSchema) ||
 				!strings.Contains(err.Error(), test.want) {
 				t.Fatalf("the upload = %v, want ErrInvalidMarkdown saying %q", err, test.want)
@@ -350,7 +351,7 @@ func TestAnUploadCopyingAnAnchorsQuoteWhereItsMarkIsNotAllowedKeepsTheAnchorOnTh
 			seedServiceText(t, service, artifactID, test.seed)
 			placed := placeUploadAnchors(t, service, artifactID, []uploadAnchor{{kind: test.kind, quote: test.quote}})
 
-			if _, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			if _, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 				t.Fatalf("the upload = %v, want it taken", err)
 			}
 			tree := liveTree(t, service, artifactID)
@@ -473,7 +474,7 @@ func TestAnUploadChangingOneTokenWritesASmallUpdateOverOpenAnchors(t *testing.T)
 
 	rowsBefore, bytesBefore := durableHistory(t, service, artifactID)
 	for revision := 1; revision <= uploads; revision++ {
-		if _, err := joinedReplaceText(service, artifactID, document(revision), model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		if _, err := joinedReplaceText(service, artifactID, document(revision), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 			t.Fatalf("upload revision %d: %v", revision, err)
 		}
 	}

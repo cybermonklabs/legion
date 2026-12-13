@@ -23,6 +23,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -267,7 +268,7 @@ func seedDispatchDeliverySettings(t *testing.T, databaseURL string) {
 		ProductionJobNames:   []string{"release"},
 		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
 		PopulationAuthors:    []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "dispatch-permissions-test"})
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "dispatch-permissions-test"}})
 	require.NoError(t, err)
 }
 
@@ -431,7 +432,7 @@ func requireCommentQuietPublished(t *testing.T, process *cmdtest.Process, conn *
 	require.Contains(t, payload, "actor", "the comment frame names no actor: %s", envelope.Payload)
 	var wrote model.Actor
 	require.NoError(t, json.Unmarshal(payload["actor"], &wrote))
-	require.Equal(t, model.Actor{Kind: "session", ID: dispatchSessionID}, wrote)
+	require.Equal(t, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: dispatchSessionID}}, wrote)
 	require.Contains(t, payload, "quiet", "the comment frame carries no quiet field: %s", envelope.Payload)
 	var quiet bool
 	require.NoError(t, json.Unmarshal(payload["quiet"], &quiet))

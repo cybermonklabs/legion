@@ -11,12 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // documentID is the id of project's evals-md, failing the test when it has none.
@@ -37,17 +39,17 @@ func (r rig) documentID(t *testing.T, project string) string {
 type seededState struct {
 	versions, series, documentVersions int
 	text                               string
-	blocks                             []model.ArtifactBlock
+	blocks                             ports.Blocks
 }
 
 func (r rig) seededState(t *testing.T, project string) seededState {
 	t.Helper()
 	id := r.documentID(t, project)
-	text, _, err := r.documents.TextWithBlocks(t.Context(), id)
+	text, _, err := r.registry.documents.TextWithBlocks(t.Context(), id)
 	if err != nil {
 		t.Fatalf("read the %s document of %s: %v", DocumentSlug, project, err)
 	}
-	blocks, err := r.documents.Blocks(t.Context(), id)
+	blocks, err := r.registry.documents.Blocks(t.Context(), id)
 	if err != nil {
 		t.Fatalf("read the blocks of the %s document of %s: %v", DocumentSlug, project, err)
 	}
@@ -65,6 +67,7 @@ func (r rig) seededState(t *testing.T, project string) seededState {
 // catalogue's; and each of its series. It answers the project's state.
 func (r rig) requireSeeded(t *testing.T, project string) seededState {
 	t.Helper()
+	catalogue := r.registry.catalogue
 	state := r.seededState(t, project)
 	page := r.current(t, project)
 	if page.Total != len(catalogue) || len(page.Items) != len(catalogue) {
@@ -118,6 +121,7 @@ func (r rig) requireSeeded(t *testing.T, project string) seededState {
 func TestEnsureTwiceWritesOneVersionAndOneSectionPerEval(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
+	catalogue := r.registry.catalogue
 	first, err := r.registry.Ensure(t.Context(), r.project)
 	if err != nil {
 		t.Fatalf("seed %s: %v", r.project, err)
@@ -138,7 +142,7 @@ func TestEnsureTwiceWritesOneVersionAndOneSectionPerEval(t *testing.T) {
 	}
 	r.requireSeeded(t, r.project)
 	t.Logf("first seed %+v; %d versions, %d series versions, %d document versions, %d blocks; the second seed wrote %+v",
-		first, state.versions, state.series, state.documentVersions, len(state.blocks), second)
+		first, state.versions, state.series, state.documentVersions, state.blocks.Len(), second)
 }
 
 // TestEnsureAddsTheSectionsAProjectsDocumentLacks: a project whose evals-md exists with another
@@ -148,6 +152,7 @@ func TestEnsureTwiceWritesOneVersionAndOneSectionPerEval(t *testing.T) {
 func TestEnsureAddsTheSectionsAProjectsDocumentLacks(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
+	catalogue := r.registry.catalogue
 	if _, err := r.registry.Register(t.Context(), Registration{
 		Project: r.project, Slug: "review-latency", Caller: alice, Name: Set("Review latency"), DocText: Set("Alice's own method."),
 	}); err != nil {
@@ -216,27 +221,27 @@ func (r rig) deleteBlock(t *testing.T, artifactID, id string) {
 	defer tx.Rollback(ctx)
 	joined, ledger := r.documents.Join(ctx, tx)
 	defer ledger.Discard()
-	edit, err := r.documents.ApplyOps(joined, artifactID, []model.EditOp{{Op: "delete", Block: id}}, alice, nil)
-	if err != nil || edit.Applied == 0 {
-		t.Fatalf("delete block %s: %+v, %v", id, edit, err)
+	ops := r.registry.documents.NewEdits()
+	ops.Delete(id)
+	applied, _, err := ops.Apply(joined, artifactID, alice)
+	if err != nil || applied == 0 {
+		t.Fatalf("delete block %s: applied %d, %v", id, applied, err)
 	}
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}
 }
 
-// withCatalogue runs the rest of the test with the catalogue changed by change, as a later release
-// would change it, and puts the catalogue back when the test ends.
-func withCatalogue(t *testing.T, change func(entries []catalogueEntry)) {
+func withCatalogue(t *testing.T, registry *Store, change func(entries []catalogueEntry)) {
 	t.Helper()
-	saved := catalogue
-	changed := slices.Clone(catalogue)
+	saved := registry.catalogue
+	changed := slices.Clone(registry.catalogue)
 	for i := range changed {
 		changed[i].series = slices.Clone(changed[i].series)
 	}
 	change(changed)
-	catalogue = changed
-	t.Cleanup(func() { catalogue = saved })
+	registry.catalogue = changed
+	t.Cleanup(func() { registry.catalogue = saved })
 }
 
 // currentOf is project's current definition and series of slug, failing the test when it has
@@ -276,7 +281,7 @@ func showMinN(minN *int) string {
 // holding the release's unit and alice's min_n. Alice's method text stands, and a second seed
 // writes nothing.
 func TestAReleaseThatChangesAnEvalCarriesForwardWhatOthersSet(t *testing.T) {
-	// Not parallel: it changes the catalogue the whole process reads (withCatalogue).
+	t.Parallel()
 	r := newRig(t)
 	ctx := t.Context()
 	if _, err := r.registry.Ensure(ctx, r.project); err != nil {
@@ -293,7 +298,7 @@ func TestAReleaseThatChangesAnEvalCarriesForwardWhatOthersSet(t *testing.T) {
 	}
 	if _, err := r.registry.Register(ctx, Registration{
 		Project: r.project, Slug: SlugPRCI, Caller: alice,
-		Series: []SeriesChange{{Series: SeriesJobs, MinN: Set(&minN)}},
+		Series: []SeriesChange{{Series: r.registry.seriesJobs, MinN: Set(&minN)}},
 	}); err != nil {
 		t.Fatalf("alice's register write of %s: %v", SlugPRCI, err)
 	}
@@ -301,17 +306,17 @@ func TestAReleaseThatChangesAnEvalCarriesForwardWhatOthersSet(t *testing.T) {
 		for i := range entries {
 			if entries[i].definition.Slug == slug {
 				for j := range entries[i].series {
-					if entries[i].series[j].Series == SeriesJobs {
+					if entries[i].series[j].Series == r.registry.seriesJobs {
 						return &entries[i].series[j]
 					}
 				}
 			}
 		}
-		t.Fatalf("the catalogue's %s holds no series %s", slug, SeriesJobs)
+		t.Fatalf("the catalogue's %s holds no series %s", slug, r.registry.seriesJobs)
 		return nil
 	}
 
-	withCatalogue(t, func(entries []catalogueEntry) {
+	withCatalogue(t, r.registry, func(entries []catalogueEntry) {
 		for i := range entries {
 			if entries[i].definition.Slug == SlugDeployFrequency {
 				entries[i].definition.Name = "Deploys a day"
@@ -340,18 +345,18 @@ func TestAReleaseThatChangesAnEvalCarriesForwardWhatOthersSet(t *testing.T) {
 		t.Errorf("the release's series is version %d with unit %q, want version 2 holding the catalogue's unit", deploys.Version, deploys.Unit)
 	}
 	untouched, untouchedSeries := r.currentOf(t, SlugPRCI)
-	if jobs := untouchedSeries[SeriesJobs]; untouched.Version != 1 || jobs.Version != 2 || jobs.MinN == nil || *jobs.MinN != minN {
+	if jobs := untouchedSeries[r.registry.seriesJobs]; untouched.Version != 1 || jobs.Version != 2 || jobs.MinN == nil || *jobs.MinN != minN {
 		t.Errorf("%s, whose job series' min_n alone the release changed, is version %d with its job series at version %d and min_n %s, want version 1 and alice's series version 2 with min_n %d",
 			SlugPRCI, untouched.Version, jobs.Version, showMinN(jobs.MinN), minN)
 	}
 
-	withCatalogue(t, func(entries []catalogueEntry) { jobsOf(entries, SlugPRCI).Unit = "seconds" })
+	withCatalogue(t, r.registry, func(entries []catalogueEntry) { jobsOf(entries, SlugPRCI).Unit = "seconds" })
 	later, err := r.registry.Ensure(ctx, r.project)
 	if err != nil {
 		t.Fatalf("seed %s with the later release's catalogue: %v", r.project, err)
 	}
 	_, laterSeries := r.currentOf(t, SlugPRCI)
-	if jobs := laterSeries[SeriesJobs]; later.Versions != 1 || later.Series != 1 || jobs.Version != 3 || jobs.Unit != "seconds" || jobs.MinN == nil || *jobs.MinN != minN {
+	if jobs := laterSeries[r.registry.seriesJobs]; later.Versions != 1 || later.Series != 1 || jobs.Version != 3 || jobs.Unit != "seconds" || jobs.MinN == nil || *jobs.MinN != minN {
 		t.Errorf("the later release's seed wrote %+v and left %s's job series at version %d with unit %q and min_n %s, want version 3 holding the release's unit and alice's min_n %d",
 			later, SlugPRCI, jobs.Version, jobs.Unit, showMinN(jobs.MinN), minN)
 	}
@@ -447,7 +452,7 @@ func TestASeedFillsWhatNoWriteOfATakenOverEvalSet(t *testing.T) {
 	r.write(t, SlugMergeToProduction, alice, minutes)
 	r.write(t, SlugPROpenToMerge, alice, minutes)
 	r.write(t, SlugDeployFrequency, alice, row(t, map[string]any{"series": measures.SeriesDeploys, "row_kind": "deploy", "value": 3, "measured_at": at(4, 9, 0)}))
-	r.write(t, SlugPRCI, alice, row(t, map[string]any{"series": SeriesJobs, "row_kind": "run", "value": 4, "measured_at": at(4, 9, 0)}))
+	r.write(t, SlugPRCI, alice, row(t, map[string]any{"series": r.registry.seriesJobs, "row_kind": "run", "value": 4, "measured_at": at(4, 9, 0)}))
 	personal, turnedOff := 90.0, 10.0
 	for _, registration := range []Registration{
 		{Project: r.project, Slug: SlugMergeToProduction, Caller: alice, ComputationChange: ComputationChange{Unit: Set("hours")}},
@@ -479,13 +484,13 @@ func TestASeedFillsWhatNoWriteOfATakenOverEvalSet(t *testing.T) {
 	}
 	var minN *int
 	for _, series := range entryOf(t, SlugPRCI).series {
-		if series.Series == SeriesJobs {
+		if series.Series == r.registry.seriesJobs {
 			minN = series.MinN
 		}
 	}
-	if _, series := r.currentOf(t, SlugPRCI); minN == nil || series[SeriesJobs].MinN == nil || *series[SeriesJobs].MinN != *minN {
+	if _, series := r.currentOf(t, SlugPRCI); minN == nil || series[r.registry.seriesJobs].MinN == nil || *series[r.registry.seriesJobs].MinN != *minN {
 		t.Errorf("%s's series %s, which a reading registered with no min_n, holds min_n %s after the seed; want the catalogue's %s",
-			SlugPRCI, SeriesJobs, showMinN(series[SeriesJobs].MinN), showMinN(minN))
+			SlugPRCI, r.registry.seriesJobs, showMinN(series[r.registry.seriesJobs].MinN), showMinN(minN))
 	}
 }
 
@@ -589,18 +594,19 @@ func TestASeedLeavesAMethodAPersonSetAlone(t *testing.T) {
 // still logged.
 func TestTheSeedTakesNoCatalogueMinNAPersonSet(t *testing.T) {
 	t.Parallel()
+	jobs := newReadStore().seriesJobs
 	entry := entryOf(t, SlugPRCI)
 	var catalogued Series
 	for _, series := range entry.series {
-		if series.Series == SeriesJobs {
+		if series.Series == jobs {
 			catalogued = series
 		}
 	}
 	if catalogued.MinN == nil {
-		t.Fatalf("the catalogue states no min_n of %s's series %s, so the fill has nothing to write", SlugPRCI, SeriesJobs)
+		t.Fatalf("the catalogue states no min_n of %s's series %s, so the fill has nothing to write", SlugPRCI, jobs)
 	}
 	id := EvalID("EVAL", SlugPRCI)
-	registered := Series{EvalID: id, Series: SeriesJobs, Version: 1, SeriesComputation: SeriesComputation{Role: RoleHeadline, Agg: AggLast}}
+	registered := Series{EvalID: id, Series: jobs, Version: 1, SeriesComputation: SeriesComputation{Role: RoleHeadline, Agg: AggLast}}
 	for _, test := range []struct {
 		what    string
 		current Series
@@ -609,10 +615,10 @@ func TestTheSeedTakesNoCatalogueMinNAPersonSet(t *testing.T) {
 		{"a series a reading registered, which no person set a min_n on", registered, catalogued.MinN},
 		{"a series whose min_n a person set to none", withPersonsMinN(registered), nil},
 	} {
-		writes := seriesToWrite(id, entry.series, map[string]Series{SeriesJobs: test.current}, nil)
-		index := slices.IndexFunc(writes, func(series Series) bool { return series.Series == SeriesJobs })
+		writes := seriesToWrite(id, entry.series, map[string]Series{jobs: test.current}, nil)
+		index := slices.IndexFunc(writes, func(series Series) bool { return series.Series == jobs })
 		if index < 0 {
-			t.Fatalf("%s: the seed writes no version of %s", test.what, SeriesJobs)
+			t.Fatalf("%s: the seed writes no version of %s", test.what, jobs)
 		}
 		t.Logf("%s: the seed writes min_n %s, record %v", test.what, showMinN(writes[index].MinN), writes[index].SetByPerson)
 		if !sameMinN(writes[index].MinN, test.want) {
@@ -646,7 +652,7 @@ func (r rig) seedPass(t *testing.T, seeds *seeding) []string {
 // pass seeds EVAL alone, which then holds the release; a pass after it seeds nothing, and one
 // after a project is made by SQL seeds that project alone.
 func TestTheRefreshersFirstPassSeedsEveryProjectAndLaterPassesTheOwed(t *testing.T) {
-	// Not parallel: it changes the catalogue the whole process reads (withCatalogue).
+	t.Parallel()
 	r := newRig(t)
 	ctx := t.Context()
 	exec := func(what, statement string) {
@@ -659,7 +665,7 @@ func TestTheRefreshersFirstPassSeedsEveryProjectAndLaterPassesTheOwed(t *testing
 		t.Fatalf("seed %s: %v", r.project, err)
 	}
 	exec("make project BYSQL", `insert into projects (key, name, default_assignee) values ('BYSQL', 'Made by SQL', 'alice')`)
-	withCatalogue(t, func(entries []catalogueEntry) {
+	withCatalogue(t, r.registry, func(entries []catalogueEntry) {
 		for i := range entries {
 			if entries[i].definition.Slug == SlugDeployFrequency {
 				entries[i].definition.Name = "Deploys a day"
@@ -701,7 +707,7 @@ func TestTheRefreshersFirstPassSeedsEveryProjectAndLaterPassesTheOwed(t *testing
 	}
 	for _, project := range []string{"BYSQL", "LATER"} {
 		state := r.requireSeeded(t, project)
-		t.Logf("the refresher seeded %s: %d versions, %d series versions, %d blocks of %s", project, state.versions, state.series, len(state.blocks), DocumentSlug)
+		t.Logf("the refresher seeded %s: %d versions, %d series versions, %d blocks of %s", project, state.versions, state.series, state.blocks.Len(), DocumentSlug)
 	}
 }
 
@@ -816,9 +822,9 @@ func storedSeries(project string, rows []DayRow, into map[string]map[string]bool
 
 // seriesRow is the name of the eval_series row of slug's eval that defines the day rows stored
 // under series: SeriesJobs for one of pr-ci's job series, and series itself for any other.
-func seriesRow(slug, series string) string {
-	if slug == SlugPRCI && strings.HasPrefix(series, measures.JobSeriesPrefix) {
-		return SeriesJobs
+func (s *Store) seriesRow(slug, series string) string {
+	if slug == SlugPRCI && strings.HasPrefix(series, s.metadata.JobSeriesPrefix) {
+		return s.seriesJobs
 	}
 	return series
 }
@@ -829,6 +835,8 @@ func seriesRow(slug, series string) string {
 // may be; it answers how many series it compared.
 func requireCatalogueHolds(t *testing.T, written map[string]map[string]bool, want []string, unwritten map[string][]string) int {
 	t.Helper()
+	registry := newReadStore()
+	catalogue := registry.catalogue
 	compared := 0
 	for _, slug := range slices.Sorted(maps.Keys(written)) {
 		index := slices.IndexFunc(catalogue, func(entry catalogueEntry) bool { return entry.definition.Slug == slug })
@@ -838,7 +846,7 @@ func requireCatalogueHolds(t *testing.T, written map[string]map[string]bool, wan
 		}
 		rows := map[string]bool{}
 		for series := range written[slug] {
-			row := seriesRow(slug, series)
+			row := registry.seriesRow(slug, series)
 			rows[row] = true
 			if !slices.Contains(seriesNames(catalogue[index]), row) {
 				t.Errorf("%s: day rows of series %s are written, and the catalogue holds no series row %s of it", slug, series, row)
@@ -893,7 +901,7 @@ func TestEverySeriesTheDeliveryDaysWriteIsInTheCatalogue(t *testing.T) {
 	written := map[string]map[string]bool{}
 	days, rows := 0, 0
 	for day := fixture.From; day.Before(fixture.To); day = day.AddDate(0, 0, 1) {
-		reads, err := r.registry.readDeliveryDays(ctx, settings, []keptRepo{{name: settings.DeployRepo, deploys: true}}, []time.Time{measures.Midnight(day)}, nil)
+		reads, err := r.registry.readDeliveryDays(ctx, evaladapter.Settings(settings), []keptRepo{{name: settings.DeployRepo, deploys: true}}, []time.Time{dayparts.Midnight(day)}, nil)
 		if err != nil {
 			t.Fatalf("read the delivery day %s: %v", day.Format(time.DateOnly), err)
 		}
@@ -905,14 +913,14 @@ func TestEverySeriesTheDeliveryDaysWriteIsInTheCatalogue(t *testing.T) {
 		}
 		days++
 	}
-	storedSeries(fixture.Project, ZeroDeliveryDay(settings, fixture.Project, fixture.To, []string{settings.DeployRepo}).Rows, written)
+	storedSeries(fixture.Project, r.registry.ZeroDeliveryDay(evaladapter.Settings(settings), fixture.Project, fixture.To, []string{settings.DeployRepo}).Rows, written)
 	if err := r.registry.WriteUnownedP0Day(ctx, fixture.Project, fixture.To, testBuild); err != nil {
 		t.Fatalf("write the unowned-p0 row: %v", err)
 	}
 	storedSeries(fixture.Project, []DayRow{r.day(t, EvalID(fixture.Project, SlugUnownedP0), SeriesUnownedP0, "", fixture.To)}, written)
 	jobs := 0
 	for series := range written[SlugPRCI] {
-		if seriesRow(SlugPRCI, series) == SeriesJobs {
+		if r.registry.seriesRow(SlugPRCI, series) == r.registry.seriesJobs {
 			jobs++
 		}
 	}

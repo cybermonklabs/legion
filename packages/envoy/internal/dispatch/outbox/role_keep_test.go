@@ -14,6 +14,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -215,7 +216,7 @@ func keptRoleEvent(t *testing.T, key, role string) (*store.Store, *events.Broker
 	route := "role:" + role
 	seedIssue(t, database, key, &route)
 	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new(key), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f10", IssueKey: new(key), Body: "for the role"},
 	})
 	return database, broker, event
@@ -233,7 +234,7 @@ func TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder(t *testing.T) {
 	const role = "kept-unclaimed"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.AgentTopicPrefix+">")
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 
 	holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
@@ -266,7 +267,7 @@ func TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce(t *testing.T) 
 	rig := newRoleRig(t)
 	const role = "kept-retried"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	publisher := lostKeepAck(rig.client)
 	outbox := holding(t, rig.publisherOn(publisher))
 
@@ -305,7 +306,7 @@ func TestAKeptRoleRouteWhoseKeepFailedStaysPendingAndIsKeptOnTheRetry(t *testing
 	rig := newRoleRig(t)
 	const role = "kept-failed"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	outbox := holding(t, rig.publisherOn(failedKeep(rig.client)))
 
 	outbox.scan(context.Background(), unfenced{})
@@ -481,7 +482,7 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 	const key = "T-1"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	recv := rig.receiver(t, holder)
-	kept := rig.routedEvent(t, key, role, model.Actor{Kind: "user", ID: "alice"})
+	kept := rig.routedEvent(t, key, role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	claimed := make(chan error, 1)
 	publisher := claimedUnderTheKeep(rig.client, func() {
 		claimed <- rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true})
@@ -518,7 +519,7 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 	// agent subject: it is seeded and sent after the kept copy was handed over, which is what
 	// the holder must receive in that order.
 	next := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new(key), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "3b2f1a8c-5d44-4e7a-9b61-2c8f0a6d1e52", IssueKey: new(key), Body: "the issue's next event"},
 	})
 	outbox.scan(context.Background(), unfenced{})
@@ -565,7 +566,7 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane(t *te
 	const key = "T-1"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	recv := rig.receiver(t, holder)
-	earlier := rig.routedEvent(t, key, role, model.Actor{Kind: "user", ID: "alice"})
+	earlier := rig.routedEvent(t, key, role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 
 	// The issue's earlier event is kept while the role is unheld and stays on the lane: no
 	// claim lands in this scan, so its keep hands nothing over and no drain walks the lane.
@@ -576,7 +577,7 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane(t *te
 		t.Fatalf("the earlier event was not kept: attempt_count %d, publish_error %v", attempts, failure)
 	}
 	later := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new(key), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "6c1d9f20-7a83-4f15-8de4-19b70c3a5e88", IssueKey: new(key), Body: "the issue's later event"},
 	})
 	claimed := make(chan error, 1)
@@ -631,9 +632,9 @@ func TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder(t 
 	const key = "T-1"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	recv := rig.receiver(t, holder)
-	first := rig.routedEvent(t, key, role, model.Actor{Kind: "user", ID: "alice"})
+	first := rig.routedEvent(t, key, role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	second := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new(key), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "b7d3c6a1-0f52-4a39-8e77-9c4215db60fa", IssueKey: new(key), Body: "the issue's second event"},
 	})
 	claimed := make(chan error, 1)
@@ -705,9 +706,9 @@ func TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach(t *testi
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	toFirstHolder := rig.receiver(t, firstHolder)
 	toSecondHolder := rig.receiver(t, secondHolder)
-	first := rig.routedEvent(t, key, role, model.Actor{Kind: "user", ID: "alice"})
+	first := rig.routedEvent(t, key, role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	second := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new(key), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "d41f8a93-2b6e-4c18-9f05-7ae3061b24cd", IssueKey: new(key), Body: "the issue's second event"},
 	})
 	claimed := make(chan error, 2)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -1416,7 +1417,7 @@ func addPreviousClaimant(event model.Event, d *destinations) {
 		return
 	}
 	sessionID := payloadPreviousClaimSession(event.Payload)
-	if sessionID == "" || event.Actor.SameAs(model.Actor{Kind: "session", ID: sessionID}) {
+	if sessionID == "" || event.Actor.SameAs(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: sessionID}}) {
 		return
 	}
 	d.addSessions([]string{sessionID}, "publish claim change to")
@@ -1478,7 +1479,7 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	}
 	var sessionIDs []string
 	for _, follower := range followers {
-		if event.Actor.SameAs(model.Actor{Kind: "session", ID: follower}) {
+		if event.Actor.SameAs(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: follower}}) {
 			continue
 		}
 		sessionIDs = append(sessionIDs, follower)

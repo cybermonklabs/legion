@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -75,7 +76,7 @@ func TestTheReReadLeavesTheRowsAFillOfThisBuildAloneWrites(t *testing.T) {
 	createIssue(t, database, broker, 1, "Rotate the signing keys", "The brown fox jumps")
 	retitle := textversionstest.Project + "-1"
 	textversionstest.CommitEvents(t, database, broker, model.Event{IssueKey: &retitle, Type: "issue.updated",
-		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"key": retitle, "title": "Rotate the signing keys, then audit"}})
+		Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: map[string]any{"key": retitle, "title": "Rotate the signing keys, then audit"}})
 	long := longCommentBody()
 	comment := writePost(t, database, broker, kindComment, long)
 	correctPost(t, database, broker, kindComment, comment.id, "The rotation moved to the spec.", false)

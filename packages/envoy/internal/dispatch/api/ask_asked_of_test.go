@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -525,7 +526,7 @@ func TestAskAskedOf(t *testing.T) {
 			t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
 		}
 		if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "A revised spec",
-			model.Actor{Kind: "session", ID: "session-0123456789abcdef"}); err != nil {
+			model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}); err != nil {
 			t.Fatalf("revise the document: %v", err)
 		}
 		if named := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",

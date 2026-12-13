@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,12 +30,12 @@ func chooseThread(t *testing.T, database *store.Store, root, session string, fol
 // for a thread a session left. Each case's control is a session beside it that did not leave.
 func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 	t.Parallel()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	rooter := model.Actor{Kind: "session", ID: "session-rooter"}
-	leaver := model.Actor{Kind: "session", ID: "session-leaver"}
-	stayer := model.Actor{Kind: "session", ID: "session-stayer"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	claimant := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
+	rooter := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-rooter"}}
+	leaver := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-leaver"}}
+	stayer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-stayer"}}
 	for _, tc := range []struct {
 		name    string
 		arrange func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck

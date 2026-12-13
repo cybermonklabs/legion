@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -801,7 +802,7 @@ func TestResolveRecordsWhoAndWhen(t *testing.T) {
 	if resolved.Code != http.StatusOK {
 		t.Fatalf("resolve comment: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
-	assertResolution("resolve", decodeBody[model.Comment](t, resolved), model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+	assertResolution("resolve", decodeBody[model.Comment](t, resolved), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}})
 
 	acceptedSuggestion := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "accept", "anchor": map[string]any{"artifact": "spec", "quote": "before"}, "suggestion": map[string]string{"replace_with": "after"}, "actor": sessionActor(),
@@ -810,7 +811,7 @@ func TestResolveRecordsWhoAndWhen(t *testing.T) {
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept suggestion: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
-	assertResolution("accept", decodeBody[model.Comment](t, accepted), model.Actor{Kind: "user", ID: "alice", Proven: true})
+	assertResolution("accept", decodeBody[model.Comment](t, accepted), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}})
 
 	rejectedSuggestion := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "reject", "suggestion": map[string]string{"replace_with": "ignored"}, "actor": sessionActor(),
@@ -819,7 +820,7 @@ func TestResolveRecordsWhoAndWhen(t *testing.T) {
 	if rejected.Code != http.StatusOK {
 		t.Fatalf("reject suggestion: status=%d body=%s", rejected.Code, rejected.Body.String())
 	}
-	assertResolution("reject", decodeBody[model.Comment](t, rejected), model.Actor{Kind: "user", ID: "bob", Proven: true})
+	assertResolution("reject", decodeBody[model.Comment](t, rejected), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob", Proven: true}})
 }
 
 // What the API writes for a stored instant is the same text whatever zone the host runs in. The

@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
@@ -36,7 +38,7 @@ import (
 // evals.CountedIn), so the items are the rows the numbers fold, under the attribution the day
 // rows made (evals' delivery_days.go, "Attribution"). Every eval then answers its readings
 // (evals.ItemsIn, a reading logged under a computed eval's slug among them, which its value never
-// folds) and last its day rows (evals.EvalDaysIn, `day`).
+// folds) and last its day rows (evals.Store.EvalDaysIn, `day`).
 //
 // A row of the compare range carries range `compare`. The page runs across the row kinds in the
 // order above, the compare range's rows after the window's, and a row kind's rows in its own
@@ -146,7 +148,7 @@ type evalItemsRange struct {
 }
 
 // evalItemsRead is what a reader of one row kind reads for one range: the eval, the request and
-// the range, the delivery settings the delivery and CI rows are read under (evals.BuiltSettingsIn:
+// the range, the delivery settings the delivery and CI rows are read under (evals.Store.BuiltSettingsIn:
 // those the stored rows stand built under, so the items a row's value counts are read by the rule
 // that counted them), nil where the deployment has set none, which leaves no such row to read,
 // the reads the range's readers share (evalRangeReads), and tx, the answer's one snapshot, which
@@ -276,7 +278,7 @@ func (s *server) listProjectEvalItems(w http.ResponseWriter, r *http.Request) {
 // for the builds. It commits before the answer is encoded.
 func (s *server) readEvalItems(ctx context.Context, project, slug string, request evalItemsRequest) (evalItemsResponse, error) {
 	evalID := evals.EvalID(project, slug)
-	tx, err := s.registry().BeginSnapshot(ctx)
+	tx, err := s.evalRegistry.BeginSnapshot(ctx)
 	if err != nil {
 		return evalItemsResponse{}, fmt.Errorf("begin the read of the items of eval %s: %w", evalID, err)
 	}
@@ -333,9 +335,14 @@ func (s *server) evalItemSources(ctx context.Context, tx pgx.Tx, project string,
 			days: *request.ranges.compare, start: request.ranges.compareFrom, end: request.ranges.compareTo, label: evals.RangeCompare,
 		})
 	}
-	settings, err := evals.BuiltSettingsIn(ctx, tx)
+	builtSettings, err := s.evalRegistry.BuiltSettingsIn(ctx, tx)
 	if err != nil {
 		return nil, err
+	}
+	var settings *delivery.DeliverySettings
+	if builtSettings != nil {
+		current := evaladapter.DeliverySettings(builtSettings)
+		settings = &current
 	}
 	kept := func(kind string) bool {
 		if request.sort != "" {
@@ -404,12 +411,12 @@ func (s *server) evalItemSources(ctx context.Context, tx pgx.Tx, project string,
 	return sources, nil
 }
 
-// evalDaysOf is the eval's day rows of read's range (evals.EvalDaysIn, of the request's series
+// evalDaysOf is the eval's day rows of read's range (evals.Store.EvalDaysIn, of the request's series
 // and repositories, and of the deploy repository recorded with the rows where the eval reads it),
 // read once a range (evalRangeReads): the day-row source and pr-ci's job rows both read them.
 func (s *server) evalDaysOf(ctx context.Context, read evalItemsRead) ([]evals.DayRow, error) {
 	if !read.shared.read {
-		days, err := evals.EvalDaysIn(ctx, read.tx, read.entry.Definition, read.deployRepo(), read.request.series, read.repos, read.rng.days)
+		days, err := s.evalRegistry.EvalDaysIn(ctx, read.tx, read.entry.Definition, read.deployRepo(), read.request.series, read.repos, read.rng.days)
 		if err != nil {
 			return nil, err
 		}
@@ -420,7 +427,7 @@ func (s *server) evalDaysOf(ctx context.Context, read evalItemsRead) ([]evals.Da
 
 // deployRepo is the deploy repository the rows stand recorded under, "" where the deployment has
 // set none: the repository whose rows and items a read of an eval that reads it reads
-// (evals.DeployRepoOf, evals.BuiltSettingsIn).
+// (evals.DeployRepoOf, evals.Store.BuiltSettingsIn).
 func (read evalItemsRead) deployRepo() string {
 	if read.settings == nil {
 		return ""
@@ -735,7 +742,7 @@ func (s *server) pullRequestItemRows(ctx context.Context, read evalItemsRead) ([
 			pr.Deploy = nil
 		}
 		measured := measures.PROf(pr)
-		day, one := measures.Midnight(*pr.MergedAt), []measures.PR{measured}
+		day, one := dayparts.Midnight(*pr.MergedAt), []measures.PR{measured}
 		rows = append(rows, evalItemRow{
 			RowKey:  measured.ID,
 			RowKind: evalRowPullRequest,
@@ -759,7 +766,7 @@ func (s *server) pullRequestItemRows(ctx context.Context, read evalItemsRead) ([
 }
 
 // sampleOf is the one value a day part built over one item holds, nil where the item added none.
-func sampleOf(parts []measures.DayPart) *float64 {
+func sampleOf(parts []dayparts.Part) *float64 {
 	for _, part := range parts {
 		if len(part.Samples) > 0 {
 			return new(part.Samples[0])
@@ -841,31 +848,32 @@ func (s *server) runItemRows(ctx context.Context, read evalItemsRead) ([]evalIte
 	if err != nil {
 		return nil, err
 	}
-	card, isCard := evals.CardOf(read.entry.Definition.Slug)
+	card, isCard := s.evalRegistry.CardOf(read.entry.Definition.Slug)
+	cardID := measures.DeployJobCardID(card)
 	runs, jobs := ci.Checks.Runs, ci.Checks.Jobs
 	if isCard {
 		runs, jobs = ci.Deploys.Runs, ci.Deploys.Jobs
 	}
 	cardIndex := -1
 	if isCard {
-		cardIndex = slices.IndexFunc(cards, func(c measures.DeployJobCard) bool { return c.CardID == card })
+		cardIndex = slices.IndexFunc(cards, func(c measures.DeployJobCard) bool { return c.CardID == cardID })
 	}
 	var rows []evalItemRow
 	for _, run := range runs {
 		if !members[evals.RunMember(run.Repo, run.RunID)] {
 			continue
 		}
-		day, one := measures.Midnight(run.StartedAt), []delivery.DeliveryRun{run}
-		var parts []measures.DayPart
+		day, one := dayparts.Midnight(run.StartedAt), []delivery.DeliveryRun{run}
+		var parts []dayparts.Part
 		extra := map[string]any{}
 		if isCard {
 			if cardIndex < 0 {
 				continue
 			}
-			parts = measures.DeployJobsDay(day, one, jobs, cards)[card]
+			parts = measures.DeployJobsDay(day, one, jobs, cards)[cardID]
 			extra["job"] = strings.Join(cards[cardIndex].JobNames, " or ")
 		} else {
-			parts = slices.DeleteFunc(measures.PRChecksDay(day, one, jobs), func(part measures.DayPart) bool {
+			parts = slices.DeleteFunc(measures.PRChecksDay(day, one, jobs), func(part dayparts.Part) bool {
 				return part.Series != measures.SeriesMinutes
 			})
 			extra["jobs"] = len(jobs[run.RunID])
@@ -878,7 +886,7 @@ func (s *server) runItemRows(ctx context.Context, read evalItemsRead) ([]evalIte
 
 // outcomeOf is the outcome a timing part built over one result counts, "" where it counts none (a
 // result skipped, or still running).
-func outcomeOf(parts []measures.DayPart) string {
+func outcomeOf(parts []dayparts.Part) string {
 	for _, part := range parts {
 		for _, outcome := range []string{measures.CountSuccess, measures.CountFailure, measures.CountCancelled} {
 			if part.Counts[outcome] > 0 {
@@ -901,7 +909,8 @@ func outcomeOf(parts []measures.DayPart) string {
 // the items route reads as the same days: the range's whole days are a day longer where it starts
 // inside one, and past the 84 days the route takes where it was 84 days long.
 func (s *server) jobItemRows(ctx context.Context, read evalItemsRead) ([]evalItemRow, error) {
-	index := slices.IndexFunc(read.entry.Series, func(series evals.Series) bool { return series.Series == evals.SeriesJobs })
+	jobsSeries := s.evalRegistry.SeriesJobs()
+	index := slices.IndexFunc(read.entry.Series, func(series evals.Series) bool { return series.Series == jobsSeries })
 	if index < 0 {
 		return nil, nil
 	}
@@ -912,14 +921,14 @@ func (s *server) jobItemRows(ctx context.Context, read evalItemsRead) ([]evalIte
 	if err != nil {
 		return nil, err
 	}
-	var parts []measures.DayPart
+	var parts []dayparts.Part
 	newest := map[string]time.Time{}
 	for _, day := range days {
 		name, job := strings.CutPrefix(day.Series, measures.JobSeriesPrefix)
 		if !job {
 			continue
 		}
-		parts = append(parts, day.DayPart)
+		parts = append(parts, day.Part)
 		if day.Day.After(newest[name]) {
 			newest[name] = day.Day
 		}
@@ -936,7 +945,7 @@ func (s *server) jobItemRows(ctx context.Context, read evalItemsRead) ([]evalIte
 			cells = append(cells, jobCell{job.Name, job.Total})
 		}
 	} else {
-		byJob := map[string][]measures.DayPart{}
+		byJob := map[string][]dayparts.Part{}
 		for _, part := range parts {
 			name := strings.TrimPrefix(part.Series, measures.JobSeriesPrefix)
 			// The job's parts as the timing fold reads a series: its minutes.

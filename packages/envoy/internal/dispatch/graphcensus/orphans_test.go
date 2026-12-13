@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,7 +34,7 @@ const orphanIssue = "ORPH-1"
 func seedOrphan(t *testing.T, database *store.Store, slug string, lenses ...string) (string, int64) {
 	t.Helper()
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	ref := orphanIssue + "/" + slug
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
@@ -103,7 +104,7 @@ func seedOrphan(t *testing.T, database *store.Store, slug string, lenses ...stri
 func seedBeneath(t *testing.T, database *store.Store, lens, risk string) string {
 	t.Helper()
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	at := time.Now().UTC()
 	finding := graphstore.FindingID(lens, "first")
 	var nodes []graphstore.Node
@@ -176,7 +177,7 @@ func TestTheOrphanSweepLosesNothingOfACreateItRacesWith(t *testing.T) {
 	create := &lockstep.Hold{Name: "a create of " + ref + " that wrote its node and its row"}
 	lockstep.Begin(t, database, create)
 	created := graphstore.PlanUncaused([]graphstore.Node{graphstore.ArtifactNode(
-		ref, "ORPH", "", model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC())}, nil)
+		ref, "ORPH", "", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, time.Now().UTC())}, nil)
 	if err := store.RunWrite(ctx, create.Tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, created)
 		return nil
@@ -380,7 +381,7 @@ func TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedOrphanIssueWithAsks(t, database, 1)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ELSEWHERE', 'Elsewhere', 'alice')`); err != nil {
 			return err
@@ -451,7 +452,7 @@ func TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock(t *testing.T) {
 	ctx := context.Background()
 	seedOrphanIssueWithAsks(t, database, 1)
 	writeEveryOwedNode(t, database)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ELSEWHERE', 'Elsewhere', 'alice')`); err != nil {
 			return err
@@ -525,7 +526,7 @@ func TestRowsWhoseNodeIsGoneInAnotherProjectOpenNoTransaction(t *testing.T) {
 	seedOrphanIssueWithAsks(t, database, 0)
 	writeEveryOwedNode(t, database)
 	const movedRows = 20
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ELSEWHERE', 'Elsewhere', 'alice')`); err != nil {
 			return err
@@ -625,7 +626,7 @@ func TestARowWhoseNodeStandsInAnotherProjectHoldsBackNoOtherRow(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedOrphanIssueWithAsks(t, database, 0)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ELSEWHERE', 'Elsewhere', 'alice')`); err != nil {
 			return err
@@ -677,7 +678,7 @@ func TestTheBackfillRunsEveryPassPastARowWhoseNodeStandsInAnotherProject(t *test
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedOrphanIssueWithAsks(t, database, 0)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	at := time.Now().UTC().Add(-time.Hour)
 	const comment = "44444444-4444-4444-8444-0000000000aa"
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -739,7 +740,7 @@ func seedOrphanIssueWithAsks(t *testing.T, database *store.Store, asks int) {
 			return err
 		}
 		if err := graphstore.Write(ctx, tx, []graphstore.Node{
-			graphstore.IssueNode(orphanIssue, "ORPH", model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC()),
+			graphstore.IssueNode(orphanIssue, "ORPH", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, time.Now().UTC()),
 		}, nil); err != nil {
 			return err
 		}

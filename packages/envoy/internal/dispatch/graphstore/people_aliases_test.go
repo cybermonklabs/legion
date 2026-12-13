@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -28,27 +29,27 @@ func TestOnlyASessionTheServerProvedEarnsAnAlias(t *testing.T) {
 	}{
 		{
 			name:    "a broker-issued token's session, acting as its person",
-			actor:   model.Actor{Kind: "user", ID: "carol", Act: &model.ActorAct{Session: "s-proved", Scopes: model.Scopes}},
+			actor:   model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol", Act: &dispatchwire.ActorAct{Session: "s-proved", Scopes: model.Scopes}}},
 			aliases: []string{"s-proved>carol"},
 			nodes:   []string{"person/carol"},
 		},
 		{
 			name: "a personal token's claimed session, acting as its person",
-			actor: model.Actor{Kind: "user", ID: "carol", Act: &model.ActorAct{
+			actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol", Act: &dispatchwire.ActorAct{
 				Session: "s-claimed", TokenID: "token-1", TokenName: "laptop", Scopes: model.Scopes,
-			}},
+			}}},
 			nodes: []string{"person/carol"},
 		},
 		{
 			name: "a session the broker proved a person's, writing as itself",
-			actor: model.Actor{Kind: "session", ID: "s-own", Owner: &owner,
-				Act: &model.ActorAct{Session: "s-own", Scopes: model.Scopes}},
+			actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s-own", Owner: &owner,
+				Act: &dispatchwire.ActorAct{Session: "s-own", Scopes: model.Scopes}}},
 			aliases: []string{"s-own>carol"},
 			nodes:   []string{"session/s-own", "person/carol"},
 		},
 		{
 			name:  "a session a body named, on a token that names its owner",
-			actor: model.Actor{Kind: "session", ID: "s-named", Owner: &owner},
+			actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s-named", Owner: &owner}},
 			nodes: []string{"session/s-named"},
 		},
 	} {

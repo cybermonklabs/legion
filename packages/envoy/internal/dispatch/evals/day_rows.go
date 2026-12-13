@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 )
 
 // The computed day rows' write, shared by every family of computed
@@ -81,20 +81,20 @@ func (p ProjectDay) WithZeros(zeros []DayRow) ProjectDay {
 // deletes its row, and the delete logs its change as any other. unowned-p0's rows, whose 0 is a
 // count, are WriteUnownedP0Day's, and never pass through here.
 func repositoryRows(rows []DayRow) []DayRow {
-	return slices.DeleteFunc(rows, func(row DayRow) bool { return emptyPart(row.DayPart) })
+	return slices.DeleteFunc(rows, func(row DayRow) bool { return emptyPart(row.Part) })
 }
 
 // emptyPart reports whether part is a zero part, as a day builder builds it of a cut that holds no
-// input of its series (measures/parts.go): no sample, n 0, via_repository 0, and its sum,
+// input of its series (dayparts/parts.go): no sample, n 0, via_repository 0, and its sum,
 // numerator, denominator, largest value, last value and every count 0 or none, as a fold adds them
-// (measures.ValueOrZero). Beside other parts it adds nothing to their fold; alone it folds to zero
+// (dayparts.ValueOrZero). Beside other parts it adds nothing to their fold; alone it folds to zero
 // counts, where a fold of no part of the series reads no value.
-func emptyPart(part measures.DayPart) bool {
+func emptyPart(part dayparts.Part) bool {
 	if part.N != 0 || len(part.Samples) != 0 || part.ViaRepository != 0 {
 		return false
 	}
 	for _, value := range []*float64{part.Sum, part.Num, part.Den, part.Max, part.LastValue} {
-		if measures.ValueOrZero(value) != 0 {
+		if dayparts.ValueOrZero(value) != 0 {
 			return false
 		}
 	}
@@ -191,7 +191,7 @@ func (s *Store) writeDays(ctx context.Context, family dayFamily, days []ProjectD
 // projects.
 func daysNamed(days []ProjectDay) string {
 	if len(days) == 1 {
-		return days[0].Project + " on " + measures.Midnight(days[0].Day).Format(time.DateOnly)
+		return days[0].Project + " on " + dayparts.Midnight(days[0].Day).Format(time.DateOnly)
 	}
 	projects := map[string]bool{}
 	for _, day := range days {
@@ -204,7 +204,7 @@ func daysNamed(days []ProjectDay) string {
 // day or an eval slugs does not name, a row whose deploy repository is set where its eval is not
 // keyed by one or the other way round, and an item of a family families does not name.
 func checkProjectDay(what string, day ProjectDay, slugs, families []string) error {
-	date := measures.Midnight(day.Day)
+	date := dayparts.Midnight(day.Day)
 	for _, row := range day.Rows {
 		slug := slugOf(day.Project, row.EvalID)
 		if keyed := readsDeployRepo(slug); keyed != (row.DeployRepo != "") {
@@ -248,7 +248,7 @@ func writeDayRowsIn(ctx context.Context, tx pgx.Tx, days []ProjectDay, slugs []s
 func writtenDays(days []ProjectDay) (projects []string, dates []time.Time) {
 	projects, dates = make([]string, len(days)), make([]time.Time, len(days))
 	for i, day := range days {
-		projects[i], dates[i] = day.Project, measures.Midnight(day.Day)
+		projects[i], dates[i] = day.Project, dayparts.Midnight(day.Day)
 	}
 	return projects, dates
 }
@@ -383,7 +383,7 @@ type memberRun struct {
 func memberRuns(days []ProjectDay, families []string) []memberRun {
 	var ordered []dayMember
 	for _, day := range days {
-		date := measures.Midnight(day.Day)
+		date := dayparts.Midnight(day.Day)
 		for _, member := range day.Members {
 			ordered = append(ordered, dayMember{project: day.Project, day: date, Member: member})
 		}
@@ -488,7 +488,7 @@ func (s *Store) leftDays(ctx context.Context, days []ProjectDay, families []stri
 			}
 			var one projectDay
 			if _, err := pgx.ForEachRow(rows, []any{&one.project, &one.day}, func() error {
-				left = append(left, projectDay{project: one.project, day: measures.Midnight(one.day)})
+				left = append(left, projectDay{project: one.project, day: dayparts.Midnight(one.day)})
 				return nil
 			}); err != nil {
 				return nil, fmt.Errorf("read the days the items of %s left: %w", daysNamed(days), err)
@@ -892,7 +892,7 @@ func dayRowKey(row *DayRow) []string {
 	if row == nil {
 		return nil
 	}
-	return []string{row.ProjectKey, row.EvalID, row.DeployRepo, row.Series, row.Repo, measures.Midnight(row.Day).Format(time.DateOnly)}
+	return []string{row.ProjectKey, row.EvalID, row.DeployRepo, row.Series, row.Repo, dayparts.Midnight(row.Day).Format(time.DateOnly)}
 }
 
 // dayRowKeys is the keys of rows as the six arrays a statement takes them in, index-aligned: their
@@ -903,7 +903,7 @@ func dayRowKeys(rows []*DayRow) (projects, evals, deployRepos, series, repos []s
 	series, repos, days = make([]string, count), make([]string, count), make([]time.Time, count)
 	for i, row := range rows {
 		projects[i], evals[i], deployRepos[i] = row.ProjectKey, row.EvalID, row.DeployRepo
-		series[i], repos[i], days[i] = row.Series, row.Repo, measures.Midnight(row.Day)
+		series[i], repos[i], days[i] = row.Series, row.Repo, dayparts.Midnight(row.Day)
 	}
 	return projects, evals, deployRepos, series, repos, days
 }
@@ -988,7 +988,7 @@ func dayRowRuns(rows []DayRow, builtBy string, updates bool, base int) (iter.Seq
 	for i, index := range order {
 		row := &rows[index]
 		projects[i], evals[i], deployRepos[i], series[i], repos[i] = row.ProjectKey, row.EvalID, row.DeployRepo, row.Series, row.Repo
-		days[i], listed[i] = measures.Midnight(row.Day), row.Listed
+		days[i], listed[i] = dayparts.Midnight(row.Day), row.Listed
 		if updates && i > 0 && projects[i] == projects[i-1] && evals[i] == evals[i-1] && deployRepos[i] == deployRepos[i-1] &&
 			series[i] == series[i-1] && repos[i] == repos[i-1] && days[i].Equal(days[i-1]) {
 			return nil, fmt.Errorf("write the day rows of %s: two rows of eval %s, writer %s, deploy repository %q, series %q and repository %q on %s, and an upsert writes a row once",

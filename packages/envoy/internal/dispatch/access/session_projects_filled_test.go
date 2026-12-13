@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -43,7 +44,7 @@ func TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed ses_pub's pair and ses_unrecorded's listener record: %v", err)
 	}
-	aliceSession := model.Actor{Kind: "session", ID: "ses_alice", Owner: new(alice), Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_alice"}}
+	aliceSession := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_alice", Owner: new(alice)}, Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_alice"}}
 	resolve := func(name string, actor model.Actor) model.Viewer {
 		t.Helper()
 		viewer, err := Resolve(ctx, database.Pool, actor)
@@ -141,7 +142,7 @@ func TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing
 	`); err != nil {
 		t.Fatalf("seed ses_refilled's pair and ses_listed's listener record: %v", err)
 	}
-	bobSession := model.Actor{Kind: "session", ID: "ses_bob", Owner: new(bob), Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_bob"}}
+	bobSession := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_bob", Owner: new(bob)}, Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_bob"}}
 	resolve := func(name string, actor model.Actor) model.Viewer {
 		t.Helper()
 		viewer, err := Resolve(ctx, database.Pool, actor)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -147,7 +148,7 @@ func writeDocumentWithItsNode(t *testing.T, database *store.Store, slug string) 
 	ctx := context.Background()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if err := graphstore.Write(ctx, tx, []graphstore.Node{graphstore.ArtifactNode(
-			"CORE-1/"+slug, "CORE", "", model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC())}, nil); err != nil {
+			"CORE-1/"+slug, "CORE", "", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, time.Now().UTC())}, nil); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `

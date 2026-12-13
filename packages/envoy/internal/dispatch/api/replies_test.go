@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -233,7 +234,7 @@ func TestMyRepliesListsAnAnswerSomeoneElseGave(t *testing.T) {
 	if row.Kind != "ask" || row.Subject != "Which region?" || row.Reply.Kind != "answer" || row.Reply.ID != ask.ID {
 		t.Fatalf("row = %#v, want the ask with its answer as the reply", row)
 	}
-	if row.Reply.Author != (model.Actor{Kind: "user", ID: "bob"}) || row.Reply.FirstLine != "eu-west-1 - Closest to the users." {
+	if row.Reply.Author != (model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}) || row.Reply.FirstLine != "eu-west-1 - Closest to the users." {
 		t.Fatalf("reply = %#v, want bob's answer with its option and text", row.Reply)
 	}
 	if bob := getMyReplies(t, handler, "bob", ""); bob.Total != 0 {

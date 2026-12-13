@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -84,7 +85,7 @@ func TestEditNoticeAPersonsSettledEditOpensAndExtendsTheWindow(t *testing.T) {
 	}
 	before := latestVersionNumber(t, service, artifactID)
 
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
 	settleCurrentGeneration(t, service, artifactID)
 	first := latestVersionNumber(t, service, artifactID)
@@ -100,7 +101,7 @@ func TestEditNoticeAPersonsSettledEditOpensAndExtendsTheWindow(t *testing.T) {
 	}
 	requireDueWithin(t, row, 30*time.Second, 2*time.Second)
 
-	bob := model.Actor{Kind: "user", ID: "bob@example.com"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 2, bob, replaceRun("Second.", "Second, edited."))
 	settleCurrentGeneration(t, service, artifactID)
 	second := latestVersionNumber(t, service, artifactID)
@@ -129,8 +130,8 @@ func TestEditNoticeNamesThePersonWhoEditedLast(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
-	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
+	zoe := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "zoe@example.com"}}
+	adam := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "adam@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 1, zoe, replaceRun("First.", "First, by zoe."))
 	editAsConnectedPeer(t, service, artifactID, 2, adam, replaceRun("Second.", "Second, by adam."))
 	settleCurrentGeneration(t, service, artifactID)
@@ -153,7 +154,7 @@ func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t
 	service.editNoticeQuiet = 500 * time.Millisecond
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
 	service.afterSettleVersionWrite = func(room string) error {
 		if room == artifactID {
@@ -185,12 +186,12 @@ func TestEditNoticeAnAgentsNamedVersionNamesThePersonWhoEditedLast(t *testing.T)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
-	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
+	zoe := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "zoe@example.com"}}
+	adam := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "adam@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 1, zoe, replaceRun("First.", "First, by zoe."))
 	editAsConnectedPeer(t, service, artifactID, 2, adam, replaceRun("Second.", "Second, by adam."))
 	waitForLandedAppends(t, service, artifactID)
-	commitNamedVersion(t, service, artifactID, model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+	commitNamedVersion(t, service, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}})
 	row, open := readEditNotice(t, service, artifactID)
 	if !open {
 		t.Fatal("the named version that captured two people's edits opened no edit notice")
@@ -207,12 +208,12 @@ func TestEditNoticeASnapshotVersionNamesThePersonWhoEditedLast(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
-	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
+	zoe := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "zoe@example.com"}}
+	adam := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "adam@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 1, zoe, replaceRun("First.", "First, by zoe."))
 	editAsConnectedPeer(t, service, artifactID, 2, adam, replaceRun("Second.", "Second, by adam."))
 	waitForLandedAppends(t, service, artifactID)
-	snapshotAndCommitVersion(t, service, artifactID, model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+	snapshotAndCommitVersion(t, service, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}})
 	row, open := readEditNotice(t, service, artifactID)
 	if !open {
 		t.Fatal("the snapshot version that captured two people's edits opened no edit notice")
@@ -239,7 +240,7 @@ func TestEditNoticeAnAgentsSettledEditOpensNone(t *testing.T) {
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	before := latestVersionNumber(t, service, artifactID)
-	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	session := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	editAsConnectedPeer(t, service, artifactID, 1, session, replaceRun("First.", "First, by the agent."))
 	settleCurrentGeneration(t, service, artifactID)
 	if latest := latestVersionNumber(t, service, artifactID); latest != before+1 {
@@ -258,7 +259,7 @@ func TestEditNoticeANamedVersionByAPersonOverTheirOwnEditOpensTheWindow(t *testi
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
 	waitForLandedAppends(t, service, artifactID)
 	before := latestVersionNumber(t, service, artifactID)
@@ -282,7 +283,7 @@ func TestEditNoticeAnAgentOnlyNamedVersionOpensNone(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	session := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "replace", Find: "First.", With: "First, by the agent."},
 	}, session, nil); err != nil {
@@ -304,11 +305,11 @@ func TestEditNoticeAnAgentsNamedVersionThatCapturesAPersonsEditOpensTheWindow(t 
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
 	waitForLandedAppends(t, service, artifactID)
 	before := latestVersionNumber(t, service, artifactID)
-	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	session := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	commitNamedVersion(t, service, artifactID, session)
 	named := latestVersionNumber(t, service, artifactID)
 	if named != before+1 {
@@ -333,11 +334,11 @@ func TestEditNoticeASnapshotVersionThatCapturesAPersonsEditOpensTheWindow(t *tes
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
 	waitForLandedAppends(t, service, artifactID)
 	before := latestVersionNumber(t, service, artifactID)
-	snapshotAndCommitVersion(t, service, artifactID, model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+	snapshotAndCommitVersion(t, service, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}})
 	snapshot := latestVersionNumber(t, service, artifactID)
 	if snapshot != before+1 {
 		t.Fatalf("snapshot version = %d, want %d", snapshot, before+1)
@@ -447,7 +448,7 @@ func TestEditNoticeSweepSendsADueNotice(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
 	settleCurrentGeneration(t, service, artifactID)
 	edited := latestVersionNumber(t, service, artifactID)
@@ -495,7 +496,7 @@ func TestEditNoticeSweepOwnsAProjectDocumentsNoticeByTheDocument(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
 	document := createProjectDocument(t, service.store, "First.")
-	addPersonsVersion(t, service.store, document, 2, "Second.\n", model.Actor{Kind: "user", ID: "alice@example.com"})
+	addPersonsVersion(t, service.store, document, 2, "Second.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}})
 	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 1 {
 		t.Fatalf("sweep = %d sent, %v; want 1 sent", sent, err)
 	}
@@ -513,7 +514,7 @@ func TestEditNoticeSweepSendsNothingForANoticeMovedBehindItsClaim(t *testing.T) 
 	t.Parallel()
 	service, _ := newTestService(t)
 	document := createProjectDocument(t, service.store, "First.")
-	addPersonsVersion(t, service.store, document, 2, "Second.\n", model.Actor{Kind: "user", ID: "alice@example.com"})
+	addPersonsVersion(t, service.store, document, 2, "Second.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}})
 	ctx := context.Background()
 	service.afterEditNoticeRead = func(artifactID string) {
 		if _, err := service.store.Pool.Exec(ctx, `
@@ -562,7 +563,7 @@ func TestEditNoticeSweepLeavesANoticeThatIsNotDue(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice@example.com"}, replaceRun("First.", "First, edited."))
+	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}, replaceRun("First.", "First, edited."))
 	settleCurrentGeneration(t, service, artifactID)
 	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 0 {
 		t.Fatalf("sweep = %d sent, %v; want none sent", sent, err)
@@ -583,7 +584,7 @@ func TestEditNoticeSweepCutsALongDiff(t *testing.T) {
 	before := strings.Repeat("The export runs at 02:00 UTC on every weekday.\n\n", 120)
 	after := strings.Repeat("The export runs at 04:00 UTC on every weekday.\n\n", 120)
 	document := createIssueDocument(t, service.store, 2, before)
-	addPersonsVersion(t, service.store, document, 2, after, model.Actor{Kind: "user", ID: "alice@example.com"})
+	addPersonsVersion(t, service.store, document, 2, after, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}})
 	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 1 {
 		t.Fatalf("sweep = %d sent, %v; want 1 sent", sent, err)
 	}
@@ -627,7 +628,7 @@ func TestEditNoticeSweepDropsANoticeOnAClosedIssue(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
 	document := createIssueDocument(t, service.store, 4, "First.")
-	addPersonsVersion(t, service.store, document, 2, "Second.\n", model.Actor{Kind: "user", ID: "alice@example.com"})
+	addPersonsVersion(t, service.store, document, 2, "Second.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}})
 	if _, err := service.store.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-4'`); err != nil {
 		t.Fatalf("close the issue: %v", err)
 	}
@@ -659,7 +660,7 @@ func TestEditNoticeSweepOfTwoServicesSendsEachNoticeOnce(t *testing.T) {
 	ids := make([]string, documents)
 	for index := range ids {
 		ids[index] = createIssueDocument(t, database, index+1, fmt.Sprintf("Document %d.", index))
-		addPersonsVersion(t, database, ids[index], 2, fmt.Sprintf("Document %d, edited.\n", index), model.Actor{Kind: "user", ID: "alice@example.com"})
+		addPersonsVersion(t, database, ids[index], 2, fmt.Sprintf("Document %d, edited.\n", index), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}})
 	}
 	var wg sync.WaitGroup
 	start := make(chan struct{})
@@ -702,13 +703,13 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 	service.editNoticeQuiet = 500 * time.Millisecond
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
 	settleCurrentGeneration(t, service, artifactID)
 	aliceVersion := latestVersionNumber(t, service, artifactID)
 	makeEditNoticeDue(t, service.store, artifactID)
 
-	bob := model.Actor{Kind: "user", ID: "bob@example.com"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 2, bob, replaceRun("Second.", "Second, edited."))
 	type sweepResult struct {
 		sent int
@@ -800,7 +801,7 @@ func TestEditNoticeSweepSkipsDeletedArtifact(t *testing.T) {
 	service, _ := newTestServiceTo(t, logger)
 	gone := createIssueDocument(t, service.store, 5, "Gone.")
 	kept := createIssueDocument(t, service.store, 6, "Kept.")
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	addPersonsVersion(t, service.store, gone, 2, "Gone, edited.\n", alice)
 	addPersonsVersion(t, service.store, kept, 2, "Kept, edited.\n", alice)
 	if _, err := service.store.Pool.Exec(context.Background(), `
@@ -877,7 +878,7 @@ func TestEditNoticeAnAnswerAloneSendsNone(t *testing.T) {
 	t.Parallel()
 	service, artifactID, askID, settle, _ := blockAskHarness(t)
 	serveTwoBuilds(t, service.store)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	answerDecision(t, service, artifactID, askID, alice)
 	settle()
 	if _, open := readEditNotice(t, service, artifactID); !open {
@@ -901,7 +902,7 @@ func TestEditNoticeAResolveAloneSendsNone(t *testing.T) {
 	t.Parallel()
 	service, artifactID, askID, settle, _ := blockAskHarness(t)
 	serveTwoBuilds(t, service.store)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	change := asks.Resolved(model.AskResolution{Kind: "resolved", Reason: "Waived.", Actor: alice, At: time.Now().UTC()})
 	change.Who, change.At = alice, time.Now().UTC()
 	settleAskAs(t, service, artifactID, "decision", askID, alice, change)
@@ -923,7 +924,7 @@ func TestEditNoticeAResolveAloneSendsNone(t *testing.T) {
 func TestEditNoticeAnAnswerAndATypedEditSendOne(t *testing.T) {
 	t.Parallel()
 	service, artifactID, askID, settle, _ := blockAskHarness(t)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	answerDecision(t, service, artifactID, askID, alice)
 	settle()
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("no drift.", "no drift at all."))
@@ -966,7 +967,7 @@ func TestEditNoticeAPersonsRebuildOpensTheWindow(t *testing.T) {
 func TestEditNoticeAPersonsQuestionEditSendsOne(t *testing.T) {
 	t.Parallel()
 	service, artifactID, _, settle, _ := blockAskHarness(t)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		_, err := service.SetAskBlockText(ctx, artifactID, "decision", AskBlockEdit{Question: new("Which transport, gRPC or REST?")}, alice)
 		return err
@@ -999,14 +1000,14 @@ func TestOutsideReviewColdAgentVersionLastHuman(t *testing.T) {
 	first.settle = time.Hour
 	seedServiceText(t, first, artifactID, "First.\n\nSecond.\n\nThird.\n")
 	settleCurrentGeneration(t, first, artifactID)
-	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
-	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
+	zoe := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "zoe@example.com"}}
+	adam := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "adam@example.com"}}
 	editAsConnectedPeer(t, first, artifactID, 1, zoe, replaceRun("First.", "First, by zoe."))
 	editAsConnectedPeer(t, first, artifactID, 2, adam, replaceRun("Second.", "Second, by adam."))
 	waitForLandedAppends(t, first, artifactID)
 	second := New(Deps{Store: storetest.SecondProcess(t, first.store), Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = second.Shutdown(context.Background()) })
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	if err := joinedWrite(second, func(ctx context.Context) error {
 		if _, err := second.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Third.", With: "Third, by agent."}}, agent, nil); err != nil {
 			return err
@@ -1035,8 +1036,8 @@ func TestOutsideReviewJoinedHumanEditLastHuman(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
-	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
+	zoe := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "zoe@example.com"}}
+	adam := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "adam@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 1, zoe, replaceRun("First.", "First, by zoe."))
 	waitForLandedAppends(t, service, artifactID)
 	if err := joinedWrite(service, func(ctx context.Context) error {
@@ -1068,8 +1069,8 @@ func TestEditNoticeTwoConnectedOneEditsNamesNobody(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
-	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
+	adam := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "adam@example.com"}}
+	zoe := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "zoe@example.com"}}
 	// Adam only watches; zoe types. Adam's id sorts first, so a notice naming him is the defect.
 	service.addConnection(artifactID, 1, adam)
 	service.addConnection(artifactID, 2, zoe)
@@ -1092,8 +1093,8 @@ func TestEditNoticeASessionPeerEditingBesideAConnectedPersonNamesNobody(t *testi
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	adam := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "adam@example.com"}}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	service.addConnection(artifactID, 1, adam)
 	service.addConnection(artifactID, 2, agent)
 	testcleanup.Add(t, func() { service.removeConnection(artifactID, 1); service.removeConnection(artifactID, 2) })
@@ -1115,8 +1116,8 @@ func TestEditNoticeABrowserEditAfterAJoinedWriteNamesTheBrowserEditor(t *testing
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
-	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
+	adam := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "adam@example.com"}}
+	zoe := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "zoe@example.com"}}
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{
 			{Op: "replace", Find: "First.", With: "First, by adam's API write."},
@@ -1154,7 +1155,7 @@ func TestEditNoticeARebuildNamesThePersonWhoRebuiltIt(t *testing.T) {
 	artifactID := createDocument(t, database, "before\n")
 	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
+	zoe := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "zoe@example.com"}}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into doc_pending_authors (artifact_id, actor_kind, actor_id, actor, written_through)
 		values ($1, 'user', $2, $3, 1)
@@ -1207,8 +1208,8 @@ func TestEditNoticeAnAgentsCommittedEditAfterAPersonsLandedEditNamesThePerson(t 
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, typed by alice."))
 	waitForLandedAppends(t, service, artifactID)
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
@@ -1234,8 +1235,8 @@ func TestEditNoticeAnAgentsNamedVersionAfterItsCommittedEditNamesThePerson(t *te
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, typed by alice."))
 	waitForLandedAppends(t, service, artifactID)
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
@@ -1265,8 +1266,8 @@ func TestEditNoticeAClosedAndReopenedIssueNamesTheLaterBrowserEditor(t *testing.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
-	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
+	adam := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "adam@example.com"}}
+	zoe := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "zoe@example.com"}}
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{
 			{Op: "replace", Find: "First.", With: "First, by adam's API write."},
@@ -1304,8 +1305,8 @@ func TestEditNoticeAnUnnamedVersionAfterASentNoticeIsInTheNextNotice(t *testing.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n\nThird.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
-	bob := model.Actor{Kind: "user", ID: "bob@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob@example.com"}}
 	sendNow := func(what string) {
 		t.Helper()
 		if _, err := service.store.Pool.Exec(context.Background(),
@@ -1356,8 +1357,8 @@ func TestEditNoticeATwoPeerEditThatLandedClearsTheStoredPerson(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
-	bob := model.Actor{Kind: "user", ID: "bob@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, typed by alice."))
 	waitForLandedAppends(t, service, artifactID)
 	if person := storedLastPerson(t, service, artifactID); person == nil || *person != alice {
@@ -1399,8 +1400,8 @@ func storedLastPerson(t *testing.T, service *Service, artifactID string) *model.
 func TestEditNoticeAVersionFromTheStoreNamesNoEditInFlightInTheRoom(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
-	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice-on-task-a"}}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 	if person := storedLastPerson(t, pair.taskA, pair.artifactID); person == nil || *person != bob {
 		t.Fatalf("the stored latest person sender after bob's edit = %+v, want bob", person)
@@ -1415,7 +1416,7 @@ func TestEditNoticeAVersionFromTheStoreNamesNoEditInFlightInTheRoom(t *testing.T
 	release := holdObserver(t, pair.taskA, pair.artifactID, &pair.taskA.afterCreditUpdate, func() error {
 		return crdt.ApplyUpdateV1(room, update, "peer")
 	})
-	version := commitNamedVersion(t, pair.taskA, pair.artifactID, model.Actor{Kind: "session", ID: "versioner-a"})
+	version := commitNamedVersion(t, pair.taskA, pair.artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "versioner-a"}})
 	release()
 	pair.taskA.removeConnection(pair.artifactID, 2)
 	if slices.Contains(version.Authors, alice) || !slices.Contains(version.Authors, bob) {

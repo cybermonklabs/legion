@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -334,7 +335,7 @@ func TestEveryWriteThatMovesNoTextStandsOnADeletedPost(t *testing.T) {
 	// no text to the post. Its message is a person's direct send to the session, on no issue,
 	// which this change never deletes; the delete that the accept stands after is the mark on
 	// the row, written here as the one route that could write it refuses an issue-less message.
-	direct := seedConversationMessage(t, database, model.Actor{Kind: "user", ID: "alice"},
+	direct := seedConversationMessage(t, database, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		"take this as your turn", "session:session-0123456789abcdef")
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)

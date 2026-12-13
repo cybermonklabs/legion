@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,7 +32,7 @@ func appendOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 	lowEvent, err := broker.Append(ctx, open, model.Event{
 		IssueKey: new(first),
 		Type:     "test.concurrent",
-		Actor:    model.Actor{Kind: "session", ID: "seed"},
+		Actor:    model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "seed"}},
 		Payload:  map[string]any{},
 	})
 	if err != nil {
@@ -45,7 +46,7 @@ func appendOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 	highEvent, err := broker.Append(ctx, committed, model.Event{
 		IssueKey: new(second),
 		Type:     "test.concurrent",
-		Actor:    model.Actor{Kind: "session", ID: "seed"},
+		Actor:    model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "seed"}},
 		Payload:  map[string]any{},
 	})
 	if err != nil {

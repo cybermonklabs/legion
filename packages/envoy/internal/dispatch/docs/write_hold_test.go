@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,7 +38,7 @@ func TestSnapshotReusesTheTransactionsRenderedDocument(t *testing.T) {
 	joinedCtx, ledger := service.Join(ctx, tx)
 	testcleanup.Add(t, ledger.Discard)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
 		Op: "replace", Find: "before", With: "after",
 	}}, alice, nil); err != nil {
@@ -83,7 +84,7 @@ func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.
 	joinedCtx, ledger := service.Join(ctx, tx)
 	testcleanup.Add(t, ledger.Discard)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
 		Op: "replace", Find: "before", With: "after",
 	}}, alice, nil); err != nil {
@@ -168,7 +169,7 @@ func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 // carrying storedQuote as the quote its row remembers.
 func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, storedQuote string) {
 	t.Helper()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
 		Kind: MarkAsk, ID: askID, By: alice,
 	}, quote, nil); err != nil {
@@ -218,7 +219,7 @@ func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	seedServiceText(t, service, artifactID, "before the anchored quote and after")
 
 	askID := "00000000-0000-4000-8000-0000000000a1"
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedAnchoredAsk(t, service, artifactID, askID, "anchored quote", "anchored quote")
 
 	ctx := context.Background()
@@ -266,7 +267,7 @@ func TestAnEditAnnouncesEachChangedAnchorOnce(t *testing.T) {
 	seedServiceText(t, service, artifactID, "before the anchored quote and after")
 
 	askID := "00000000-0000-4000-8000-0000000000a2"
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedAnchoredAsk(t, service, artifactID, askID, "anchored quote", "stale quote")
 
 	ctx := context.Background()
@@ -321,7 +322,7 @@ func TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn(t *testing.T) {
 	seedServiceText(t, service, artifactID, "before the anchored quote and after")
 
 	askID := "00000000-0000-4000-8000-0000000000a3"
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedAnchoredAsk(t, service, artifactID, askID, "anchored quote", "anchored quote")
 
 	// The browser rewrites the document, dropping the marked text. Nothing else refreshes the
@@ -391,7 +392,7 @@ func TestFormattingTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testi
 	joinedCtx, ledger := service.Join(ctx, tx)
 	testcleanup.Add(t, ledger.Discard)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
 		Op: "replace", Find: "before", With: "after",
 	}}, alice, nil); err != nil {

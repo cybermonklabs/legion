@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -180,7 +181,7 @@ func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key str
 		}
 	}
 	rows, err := tx.Query(ctx, `explain (costs off) `+decisionEntriesRead(), key,
-		refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), entryFactKinds, pmdoc.WaitingTypes())
+		refs.VisibilityArg(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}), entryFactKinds, pmdoc.WaitingTypes())
 	if err != nil {
 		t.Fatalf("read the plan of the entries statement: %v", err)
 	}

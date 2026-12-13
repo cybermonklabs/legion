@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -83,7 +84,7 @@ func TestRewritingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing
 	if err != nil || ask == nil {
 		t.Fatalf("read the open approval request = %v, %v", ask, err)
 	}
-	mover := model.Actor{Kind: "user", ID: "alice"}
+	mover := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	// What a version move would reword the request to: its one document at a second version,
 	// with the version its agent last handed to the human unchanged.
 	moved := []model.AskApprovalDocument{{ArtifactID: artifactID, Name: "document.md", Version: 2, RequestedVersion: 1}}

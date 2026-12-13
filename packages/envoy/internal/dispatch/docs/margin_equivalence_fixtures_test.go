@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -28,10 +29,10 @@ import (
 // The people of the flows: alice wrote every seeded comment, carol makes every flow's write, and
 // bob and dana are the browsers whose edits land before and during a flow.
 var (
-	equivalenceAuthor = model.Actor{Kind: "user", ID: "alice"}
-	flowActor         = model.Actor{Kind: "user", ID: "carol"}
-	browserEditor     = model.Actor{Kind: "user", ID: "bob"}
-	lateEditor        = model.Actor{Kind: "user", ID: "dana"}
+	equivalenceAuthor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	flowActor         = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
+	browserEditor     = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
+	lateEditor        = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "dana"}}
 )
 
 // Fixed clocks for every row and record a flow writes, so the two databases hold the same values

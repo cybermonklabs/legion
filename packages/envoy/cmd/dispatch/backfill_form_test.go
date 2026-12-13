@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -111,7 +112,7 @@ func leaveAnswerUnsettled(t *testing.T, database *store.Store, written string) s
 	server := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	backfillJoinedWrite(t, database, server, func(ctx context.Context, _ pgx.Tx) error {
-		_, err := server.SeedText(ctx, artifactID, markdown, model.Actor{Kind: "user", ID: "seed"})
+		_, err := server.SeedText(ctx, artifactID, markdown, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "seed"}})
 		return err
 	})
 	server.SettleNow(artifactID)
@@ -133,7 +134,7 @@ func leaveAnswerUnsettled(t *testing.T, database *store.Store, written string) s
 	// answer state, on the ask's node and its row (asks.Settle), and into the block in step with
 	// them (docs.Service.KeepAskBlockInStep), which leaves the document owing a settlement.
 	at := time.Now().UTC()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	backfillJoinedWrite(t, database, server, func(ctx context.Context, tx pgx.Tx) error {
 		var askID string
 		if err := tx.QueryRow(ctx, `select id::text from asks where block_artifact_id = $1 and block_id = 'region'`, artifactID).Scan(&askID); err != nil {

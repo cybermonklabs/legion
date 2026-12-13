@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -93,7 +94,7 @@ func seedReasoning(t *testing.T, ctx context.Context, database *store.Store) {
 	)
 	finding := graphstore.KindLens + "/" + lens + "#census-finding"
 	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	node := func(kind, id string) graphstore.Node {
 		return graphstore.Node{
 			Kind: kind, ID: id, Supertag: kind, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,

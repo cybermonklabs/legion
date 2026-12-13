@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1186,7 +1187,7 @@ func (d *retiredDocument) assertWindowedByTheRule(t *testing.T, database *store.
 func retireKeepingTyping(t *testing.T, database *store.Store, service *Service, document, name, text, typed string, versions int) {
 	t.Helper()
 	ctx := context.Background()
-	browserReplaceText(t, service, document, text, model.Actor{Kind: "user", ID: "alice"})
+	browserReplaceText(t, service, document, text, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	retireAsItStands(t, database, document, name)
 	settleCurrentGeneration(t, service, document)
 	var stored, pending int
@@ -1214,7 +1215,7 @@ func retireAsItStands(t *testing.T, database *store.Store, document, name string
 		t.Fatalf("begin the retirement of %s: %v", name, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, document, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "The test retires it."); err != nil {
 		t.Fatalf("retire %s: %v", name, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

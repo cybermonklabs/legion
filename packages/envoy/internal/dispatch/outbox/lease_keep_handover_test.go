@@ -7,6 +7,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -95,7 +96,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	row.working = startProcess(t, "working", storetest.SecondProcess(t, rig.database), url, counter)
 
 	row.gate.arm(0)
-	routed := routedEvents(t, rig.database, row.held.broker, "T-2", keepHandoverRole, model.Actor{Kind: "user", ID: "alice"}, kept)
+	routed := routedEvents(t, rig.database, row.held.broker, "T-2", keepHandoverRole, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, kept)
 	for _, event := range routed {
 		row.held.broker.Publish(event)
 	}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -47,7 +48,7 @@ func appendFeedEvents(t *testing.T, database *store.Store, owner model.Event, ty
 	for index, kind := range types {
 		event := owner
 		event.Type = kind
-		event.Actor = model.Actor{Kind: "session", ID: "seed-session-0123456789"}
+		event.Actor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "seed-session-0123456789"}}
 		event.Payload = map[string]any{"n": index}
 		written, err := broker.Append(ctx, tx, event)
 		if err != nil {

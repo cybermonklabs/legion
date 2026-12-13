@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 )
@@ -143,7 +143,7 @@ func TestALegionDayWritesEachEvalInEveryCutAndRepositoryAndRecordsItsIssues(t *t
 	}
 	delivery := ProjectDay{Project: "EVAL", Day: day, Rows: []DayRow{{
 		ProjectKey: "EVAL", EvalID: EvalID("EVAL", SlugDeployFrequency), DeployRepo: "acme/web", Listed: true,
-		DayPart: measures.DayPart{Series: "deploys", Day: day, N: 1, Sum: new(1.0)},
+		Part: dayparts.Part{Series: "deploys", Day: day, N: 1, Sum: new(1.0)},
 	}}, Members: []Member{{Family: KindDelivery, DeployRepo: "acme/web", RowKey: RunMember("acme/web", 7), Repo: "acme/web"}}}
 	if err := r.registry.writeProjectDay(ctx, deliveryFamily, delivery, testBuild, true); err != nil {
 		t.Fatalf("write the day's delivery row: %v", err)
@@ -343,7 +343,7 @@ func TestTheZeroLegionDayIsTheBuildersDayWithNoInput(t *testing.T) {
 
 	r := newRig(t)
 	refused := ProjectDay{Project: "EVAL", Day: day, Rows: []DayRow{{
-		ProjectKey: "EVAL", EvalID: EvalID("EVAL", SlugDeployFrequency), Listed: true, DayPart: measures.DayPart{Series: "deploys", Day: day},
+		ProjectKey: "EVAL", EvalID: EvalID("EVAL", SlugDeployFrequency), Listed: true, Part: dayparts.Part{Series: "deploys", Day: day},
 	}}}
 	if err := r.registry.writeProjectDay(t.Context(), legionFamily, refused, testBuild, true); err == nil {
 		t.Errorf("the Legion write took a deploy-frequency row, want it refused")

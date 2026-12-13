@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -48,7 +49,7 @@ const r3Project = "RULE"
 
 // r3Reader is the credential each statement of the test is bound to, as the route binds the
 // acting person's (searchParameters.who): alice, who reads every search of the test.
-var r3Reader = model.Actor{Kind: "user", ID: "alice"}
+var r3Reader = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 // r3KeywordTables are the keyword table, its cursor and its marks, whose rows the dump that A and
 // B are restored from leaves out, so each of them is filled from no row.

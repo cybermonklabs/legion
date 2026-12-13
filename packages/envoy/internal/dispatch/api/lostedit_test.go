@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -79,7 +80,7 @@ func TestALostWriteIsRefusedWithItsOperationsAndParticipants(t *testing.T) {
 			name: "an edit names its operations",
 			err: &docs.ErrEditLost{
 				Ops:          []int{0, 2},
-				Participants: []model.Actor{{Kind: "user", ID: "alice"}},
+				Participants: []model.Actor{{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}},
 			},
 			want: map[string]any{
 				"code":         "EDIT_LOST_TO_CONCURRENT_CHANGE",

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -411,9 +412,9 @@ func TestAWindowEndingAtMidnightHasNoEmptyTrailingDay(t *testing.T) {
 // TestQuantileIsLinearBetweenRanks is the prototype's collector/tests/test_pipeline.py:52-57.
 func TestQuantileIsLinearBetweenRanks(t *testing.T) {
 	values := []float64{10, 20, 30, 40, 60}
-	assertFloat(t, "Quantile(0.9)", Quantile(values, 0.9), 52)
-	assertFloat(t, "Quantile(0.5)", Quantile(values, 0.5), 30)
-	assertFloat(t, "Quantile of one", Quantile([]float64{7}, 0.9), 7)
+	assertFloat(t, "Quantile(0.9)", dayparts.Quantile(values, 0.9), 52)
+	assertFloat(t, "Quantile(0.5)", dayparts.Quantile(values, 0.5), 30)
+	assertFloat(t, "Quantile of one", dayparts.Quantile([]float64{7}, 0.9), 7)
 }
 
 func optionalBool(b *bool) any {
@@ -529,7 +530,7 @@ func TestKPIStatus(t *testing.T) {
 	})
 }
 
-// TestQuantileRoundsEachStepOnEveryArchitecture: Quantile rounds its rank and the step it adds
+// TestQuantileRoundsEachStepOnEveryArchitecture: dayparts.Quantile rounds its rank and the step it adds
 // to a float64 each, as the prototype's Python and d3's JavaScript do, so a build that fuses a
 // product with the subtraction or the sum it feeds into one instruction that rounds once (arm64's
 // FNMSUBD and FMADDD, which the Go spec allows) answers what an amd64 build answers. Each case is
@@ -562,10 +563,10 @@ func TestQuantileRoundsEachStepOnEveryArchitecture(t *testing.T) {
 		{"fifty-four runs", minutes(checks...), 22.35, 22.4},
 	}
 	for _, c := range cases {
-		if got := Quantile(c.sorted, 0.9); got != c.p90 {
+		if got := dayparts.Quantile(c.sorted, 0.9); got != c.p90 {
 			t.Errorf("%s: Quantile(0.9) = %.17g, want %.17g", c.name, got, c.p90)
 		}
-		cell := FoldTiming([]DayPart{SamplesPart(time.Date(2026, 7, 6, 0, 0, 0, 0, time.UTC), SeriesMinutes, c.sorted, nil)})
+		cell := FoldTiming([]dayparts.Part{dayparts.SamplesPart(time.Date(2026, 7, 6, 0, 0, 0, 0, time.UTC), SeriesMinutes, c.sorted, nil)})
 		if cell.P90Minutes == nil || *cell.P90Minutes != c.cell {
 			t.Errorf("%s: FoldTiming's p90_minutes = %v, want %v", c.name, show(cell.P90Minutes), c.cell)
 		}

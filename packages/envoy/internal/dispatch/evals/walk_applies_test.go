@@ -5,10 +5,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 )
 
 // TestADaysPartOfAWalksDeployRunsIsTheDaysOwnRead: the deploy runs one read reads from a first
@@ -66,7 +68,7 @@ func TestAReadOfSeveralDaysAnswersEachDaysOwnReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the delivery settings: %v", err)
 	}
-	repos, err := readDeployRepos(ctx, pool)
+	repos, err := r.registry.readDeployRepos(ctx, pool)
 	if err != nil {
 		t.Fatalf("read the repositories that hold a delivery run: %v", err)
 	}
@@ -97,7 +99,7 @@ func TestAReadOfSeveralDaysAnswersEachDaysOwnReads(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the CI runs of %d days: %v", len(days), err)
 		}
-		reads, err := r.registry.readDeliveryDays(ctx, settings, repos, days, nil)
+		reads, err := r.registry.readDeliveryDays(ctx, evaladapter.Settings(settings), repos, days, nil)
 		if err != nil {
 			t.Fatalf("read the delivery rows of %d days: %v", len(days), err)
 		}
@@ -129,7 +131,7 @@ func TestAReadOfSeveralDaysAnswersEachDaysOwnReads(t *testing.T) {
 				t.Errorf("%s: the read of %d days holds %d PR-checks and %d push runs of the day, the day's own read %d and %d, and they differ",
 					what, len(days), len(ci[i].Checks.Runs), len(ci[i].Deploys.Runs), len(ownCI.Checks.Runs), len(ownCI.Deploys.Runs))
 			}
-			walked := map[string]*delivery.ApplyRows{}
+			walked := map[string]ports.ApplyRows{}
 			for _, repo := range repos {
 				one := settings
 				one.DeployRepo = repo.name
@@ -137,9 +139,9 @@ func TestAReadOfSeveralDaysAnswersEachDaysOwnReads(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: read the deploy runs of %s from the day on: %v", what, repo.name, err)
 				}
-				walked[repo.name] = &applies
+				walked[repo.name] = evaladapter.ApplyRows(&applies)
 			}
-			own, err := r.registry.readDeliveryDays(ctx, settings, repos, []time.Time{day}, walked)
+			own, err := r.registry.readDeliveryDays(ctx, evaladapter.Settings(settings), repos, []time.Time{day}, walked)
 			if err != nil {
 				t.Fatalf("%s: read the delivery rows with every deploy run from the day on: %v", what, err)
 			}

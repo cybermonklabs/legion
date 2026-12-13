@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -158,7 +159,7 @@ func TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction(t *testing.T
 	rig := newGoingRig(t)
 	runWritesSeen(t, rig.database)
 	ctx := context.Background()
-	asker := model.Actor{Kind: "user", ID: "run-asker@example.com"}
+	asker := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "run-asker@example.com"}}
 	run, err := rig.server.recordGoingRequest(ctx, asker, "TEST", "who asked this?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
@@ -309,9 +310,9 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 	pool := rig.database.Pool
 	alice, bob := "run-reader-alice@example.com", "run-reader-bob@example.com"
 	token := func(owner string) model.Actor {
-		return model.Actor{Kind: "session", Owner: &owner, Credential: &model.Credential{TokenID: "token-of-" + owner}}
+		return model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", Owner: &owner}, Credential: &model.Credential{TokenID: "token-of-" + owner}}
 	}
-	aliceToken, aliceCookie, bobToken := token(alice), model.Actor{Kind: "user", ID: alice}, token(bob)
+	aliceToken, aliceCookie, bobToken := token(alice), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: alice}}, token(bob)
 
 	asked, err := rig.server.recordGoingRequest(ctx, aliceToken, "", "what did my token ask?")
 	if err != nil {
@@ -442,7 +443,7 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 		}
 	}
 	// The run is read as any run is: by the credential that asked it.
-	if _, found, err := refs.Node(ctx, pool, model.Actor{Kind: "user", ID: "older-pod-asker@example.com"}, graphstore.KindInteraction, id, true); err != nil || !found {
+	if _, found, err := refs.Node(ctx, pool, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "older-pod-asker@example.com"}}, graphstore.KindInteraction, id, true); err != nil || !found {
 		t.Fatalf("the asker reads the run the older pod recorded: found %t, %v", found, err)
 	}
 }

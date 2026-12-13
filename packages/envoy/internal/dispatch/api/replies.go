@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -1035,7 +1036,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []displaymodel.MyReply
 		}
 		reply := &read[rowOf[id]].Reply
 		reply.Kind = "answer"
-		reply.Author = model.Actor{Kind: "user", ID: ask.Answer.User}
+		reply.Author = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: ask.Answer.User}}
 		var line []string
 		if selected := strings.Join(ask.Answer.Selected, ", "); selected != "" {
 			line = append(line, selected)

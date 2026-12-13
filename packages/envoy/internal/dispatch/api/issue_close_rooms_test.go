@@ -16,6 +16,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -129,7 +130,7 @@ func TestClosingAnIssueClosesItsRoomsFromItsCommit(t *testing.T) {
 
 	waitForDocumentConnectionClose(t, connection)
 	if _, err := replaceDocumentText(
-		database, documentService, issue.PrimaryArtifactID, "after", model.Actor{Kind: "user", ID: "alice"},
+		database, documentService, issue.PrimaryArtifactID, "after", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 	); !errors.Is(err, docs.ErrIssueClosed) {
 		t.Fatalf("write to the closed issue's document = %v, want ErrIssueClosed", err)
 	}

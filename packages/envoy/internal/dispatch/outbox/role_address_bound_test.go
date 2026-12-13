@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -44,19 +45,19 @@ func TestADeliveredRoleIsLeftOutPastTheAddressBound(t *testing.T) {
 	blowsTarget := "role:" + blowsBound
 
 	atMsg := appendEvent(t, database, broker, model.Event{
-		IssueKey: &issueKey, Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: &issueKey, Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.MessageEventPayload{Message: model.Message{
 			ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f30", IssueKey: &issueKey, Body: "At the bound.", Target: &atTarget,
 		}},
 	})
 	overMsg := appendEvent(t, database, broker, model.Event{
-		IssueKey: &issueKey, Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: &issueKey, Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.MessageEventPayload{Message: model.Message{
 			ID: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", IssueKey: &issueKey, Body: "One byte over.", Target: &overTarget,
 		}},
 	})
 	blowsMsg := appendEvent(t, database, broker, model.Event{
-		IssueKey: &issueKey, Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: &issueKey, Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.MessageEventPayload{Message: model.Message{
 			ID: "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f", IssueKey: &issueKey, Body: "The role the bug met.", Target: &blowsTarget,
 		}},
@@ -101,7 +102,7 @@ func TestADeliveredRoleIsLeftOutPastTheAddressBound(t *testing.T) {
 
 	// A record after the over-bound one drains too: the stream is not stuck on it.
 	nextMsg := appendEvent(t, database, broker, model.Event{
-		IssueKey: &issueKey, Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: &issueKey, Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.MessageEventPayload{Message: model.Message{
 			ID: "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e", IssueKey: &issueKey, Body: "The next record.",
 		}},

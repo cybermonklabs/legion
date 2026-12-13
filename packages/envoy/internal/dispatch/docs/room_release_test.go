@@ -13,6 +13,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -159,7 +160,7 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 	t.Parallel()
 	service, id := newTestService(t)
-	actor := model.Actor{Kind: "session", ID: "seeding-session"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "seeding-session"}}
 	released := false
 	service.afterStateLookup = func(room string) {
 		if room != id || released {
@@ -288,7 +289,7 @@ func appendThroughAPI(t *testing.T, service *Service, id string) {
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	ops := []model.EditOp{{Op: "insert", After: "end", Markdown: "Room cap probe."}}
-	if _, err := service.ApplyOps(joined, id, ops, model.Actor{Kind: "session", ID: "agent"}, nil); err != nil {
+	if _, err := service.ApplyOps(joined, id, ops, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent"}}, nil); err != nil {
 		t.Fatalf("edit document %s: %v", id, err)
 	}
 	if err := ledger.Commit(ctx); err != nil {

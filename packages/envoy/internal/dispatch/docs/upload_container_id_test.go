@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -176,7 +177,7 @@ func uploadDocumentVersion(t *testing.T, database *store.Store, service *Service
 // sentinel, as writeIndexedDocument's does. It returns any error rather than failing the test, so
 // a goroutine may call it.
 func uploadDocumentVersionErr(service *Service, artifactID, markdown string) error {
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	return joinedWrite(service, func(ctx context.Context) error {
 		precondition, err := replacementPrecondition(ctx, service, artifactID)
 		if err != nil {

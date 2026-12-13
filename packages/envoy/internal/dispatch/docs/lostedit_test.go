@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -17,7 +18,7 @@ import (
 
 const lostEditDocument = "Alpha paragraph.\n\nBravo paragraph.\n"
 
-var lostEditAgent = model.Actor{Kind: "session", ID: "agent"}
+var lostEditAgent = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent"}}
 
 // editInFlight is one agent edit held open between the operations and the version render, the
 // window a browser's concurrent change merges into (LEGION-269's first window). The browser write
@@ -154,7 +155,7 @@ func TestAnEditIsRefusedWhenAConcurrentChangeRemovesItsTextBeforeTheVersion(t *t
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := lostEditService(t)
-			browser := model.Actor{Kind: "user", ID: "alice"}
+			browser := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			service.addConnection(artifactID, service.nextConnection.Add(1), browser)
 
 			edit := startEditInFlight(t, service, artifactID, model.EditOp{
@@ -367,7 +368,7 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 			}
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
-			human := model.Actor{Kind: "user", ID: "alice"}
+			human := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			if err := service.AcceptSuggestion(joined, artifactID, "s1", "Omega", human); err != nil {
 				t.Fatalf("accept the suggestion: %v", err)
 			}
@@ -439,7 +440,7 @@ func TestABatchNamesOnlyTheOperationsWhoseTextWentMissing(t *testing.T) {
 func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 	t.Parallel()
 	service, artifactID := lostEditService(t)
-	browser := model.Actor{Kind: "user", ID: "alice"}
+	browser := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	service.addConnection(artifactID, service.nextConnection.Add(1), browser)
 	edit := startEditInFlight(t, service, artifactID, model.EditOp{
 		Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
@@ -447,7 +448,7 @@ func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 	// A mark whose author carries more text than a document's anchor marks may hold: the growth
 	// weigh refuses it once it has moved the fork, so the operation abandons the fork and leaves
 	// the transaction the update its first edit appended.
-	heavy := model.Actor{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
+	heavy := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}}
 	if _, err := service.MarkQuote(edit.ctx, artifactID, MarkSpec{Kind: MarkComment, ID: "c-heavy", By: heavy}, "Bravo", nil); !errors.Is(err, ErrDocumentTooLarge) {
 		t.Fatalf("the heavy mark answered %v, want the growth refusal that abandons the fork", err)
 	}

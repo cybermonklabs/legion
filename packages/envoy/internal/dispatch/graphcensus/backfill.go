@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -30,7 +31,7 @@ const backfillBatch = 200
 // run is nobody's act: a row written before the store existed has a writer of its own only
 // where the row itself records one, and inventing one from anywhere else would state a fact no
 // row holds.
-var backfillActor = model.Actor{Kind: "system", ID: "dispatch-backfill-graph-store"}
+var backfillActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "dispatch-backfill-graph-store"}}
 
 // KindBackfill is what the run did for one kind.
 type KindBackfill struct {

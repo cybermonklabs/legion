@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -256,19 +257,19 @@ func TestWriteAnswersNameEventDestinations(t *testing.T) {
 		{"createIssueAskV2", "/api/v2/issues/{issue}/asks", func(f *recipientFixture) any { return map[string]any{"question": "Which route is correct?"} }, false, false},
 		{"createIssueCommentV2", "/api/v2/issues/{issue}/comments", func(f *recipientFixture) any { return map[string]any{"body": "New review."} }, false, false},
 		{"replyCommentV2", "/api/v2/comments/{mentioned}/replies", func(f *recipientFixture) any {
-			return map[string]any{"body": "Mention answer.", "attempt": 1, "actor": model.Actor{Kind: "session", ID: "recipient"}}
+			return map[string]any{"body": "Mention answer.", "attempt": 1, "actor": model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "recipient"}}}
 		}, true, false},
 		{"createIssueMessageV2", "/api/v2/issues/{issue}/messages", func(f *recipientFixture) any { return map[string]any{"body": "Issue delivery."} }, false, false},
 		{"replyMessageV2", "/api/v2/messages/{direct}/replies", func(f *recipientFixture) any {
-			return map[string]any{"body": "Direct answer.", "attempt": 1, "actor": model.Actor{Kind: "session", ID: "recipient"}}
+			return map[string]any{"body": "Direct answer.", "attempt": 1, "actor": model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "recipient"}}}
 		}, true, false},
 		{"createAgentMessageV2", "/api/v2/agents/recipient/messages", func(f *recipientFixture) any { return map[string]any{"body": "Direct delivery.", "delivery": "btw"} }, false, false},
 		{"createAgentMessage", "/api/v1/agents/recipient/messages", func(f *recipientFixture) any { return map[string]any{"body": "Direct delivery.", "delivery": "btw"} }, false, false},
 		{"replyComment", "/api/v1/comments/{mentioned}/reply", func(f *recipientFixture) any {
-			return map[string]any{"body": "Mention answer.", "attempt": 1, "actor": model.Actor{Kind: "session", ID: "recipient"}}
+			return map[string]any{"body": "Mention answer.", "attempt": 1, "actor": model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "recipient"}}}
 		}, true, false},
 		{"replyMessage", "/api/v1/messages/{direct}/reply", func(f *recipientFixture) any {
-			return map[string]any{"body": "Direct answer.", "attempt": 1, "actor": model.Actor{Kind: "session", ID: "recipient"}}
+			return map[string]any{"body": "Direct answer.", "attempt": 1, "actor": model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "recipient"}}}
 		}, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -596,7 +597,7 @@ func TestWriteRecipientsCrossPreferenceReplayKeepsOld204(t *testing.T) {
 			f := newRecipientFixture(t)
 			path := "/api/v1/asks/" + f.ask + "/followers/recipient"
 			key := uuid.NewString()
-			body := map[string]any{"actor": model.Actor{Kind: "session", ID: "recipient"}}
+			body := map[string]any{"actor": model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "recipient"}}}
 			for _, prefers := range []bool{firstPrefers, !firstPrefers, firstPrefers} {
 				response := f.request(t, http.MethodPut, path, body, true, key, prefers)
 				if !prefers {
@@ -621,7 +622,7 @@ func TestWriteRecipientsObserveDocumentCreatedAsks(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
 	response := f.request(t, http.MethodPost, "/api/v1/artifacts/"+f.projectDocument+"/approval-requests", map[string]any{
-		"actor": model.Actor{Kind: "session", ID: "recipient"},
+		"actor": model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "recipient"}},
 	}, true, uuid.NewString(), false)
 	answer := audienceOf(t, response)
 	if !answer.Known || !slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool { return item.Kind == "person" && item.ID == "alice" }) {

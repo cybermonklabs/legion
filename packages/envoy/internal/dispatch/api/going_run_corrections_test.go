@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,7 +25,7 @@ func newCorrectionRunRig(t *testing.T, project string) correctionRunRig {
 	t.Helper()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, project, "The issue whose posts a run corrects")
-	run, err := directServer(deps).recordGoingRequest(context.Background(), model.Actor{Kind: "user", ID: "alice"}, "", "Correct my posts on the issue.")
+	run, err := directServer(deps).recordGoingRequest(context.Background(), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "", "Correct my posts on the issue.")
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
@@ -65,7 +66,7 @@ func (r correctionRunRig) requireOneChangeByRun(t *testing.T, what, kind, id, ev
 			what, r.run, kind, id, held)
 	}
 	mark := held[0]
-	if alice := (model.Actor{Kind: "user", ID: "alice"}); !mark.Who.SameAs(alice) {
+	if alice := (model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); !mark.Who.SameAs(alice) {
 		t.Errorf("the changed_by_run of %s/%s is signed by %+v, want alice, who made %s", kind, id, mark.Who, what)
 	}
 	var cause string

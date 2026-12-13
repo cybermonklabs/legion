@@ -20,7 +20,7 @@ import (
 //
 // HISTORICAL_TREE_SHAPES in packages/contracts is the one inventory of the answer's members, and
 // TestHistoricalTreeFieldInventory in internal/dispatch/api holds the types that write the answer
-// to it. They reuse Decision of this package and model.Actor, model.ActorOrigin, model.ActorAct,
+// to it. They reuse Decision of this package and model.Actor, dispatchwire.ActorOrigin, dispatchwire.ActorAct,
 // model.Anchor, model.AskOption, model.DecisionLink, model.DecisionKeep, model.GraphNode,
 // model.NodeParent, model.BlockPin and model.CheckResultRetracted, so a field added to any of them
 // fails that test until the inventory says whether a stored version records it.

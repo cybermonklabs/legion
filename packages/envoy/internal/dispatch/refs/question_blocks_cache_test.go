@@ -10,6 +10,7 @@ import (
 	"unsafe"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -51,7 +52,7 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	pool := database.Pool
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 	mustExec := func(sql string, args ...any) {
 		t.Helper()

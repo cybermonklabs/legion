@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -40,7 +41,7 @@ func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		var err error
 		stored, err = service.SetAskBlockText(ctx, artifactID, "flip",
-			AskBlockEdit{Question: &rewritten, QuestionMarkdown: true}, model.Actor{Kind: "system", ID: "dispatch-reviewer"})
+			AskBlockEdit{Question: &rewritten, QuestionMarkdown: true}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "dispatch-reviewer"}})
 		return err
 	}); err != nil {
 		t.Fatalf("the rewrite's write: %v", err)
@@ -99,7 +100,7 @@ func TestSetAskBlockTextWritesAPlainQuestionAsText(t *testing.T) {
 	var stored AskBlockText
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		var err error
-		stored, err = service.SetAskBlockText(ctx, artifactID, "flip", AskBlockEdit{Question: &question}, model.Actor{Kind: "user", ID: "alice"})
+		stored, err = service.SetAskBlockText(ctx, artifactID, "flip", AskBlockEdit{Question: &question}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 		return err
 	}); err != nil {
 		t.Fatalf("the plain edit: %v", err)

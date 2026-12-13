@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -168,7 +169,7 @@ func ShownDays(now time.Time) []string {
 
 // WindowStart is midnight UTC of the first shown day (pipeline.py:60-63).
 func WindowStart(now time.Time) time.Time {
-	return Midnight(now).AddDate(0, 0, -(ShownDayCount - 1))
+	return dayparts.Midnight(now).AddDate(0, 0, -(ShownDayCount - 1))
 }
 
 // roundTo is Python's round(x, places), which the prototype's collector applies: it rounds the
@@ -185,7 +186,7 @@ func roundTo(x float64, places int) float64 {
 
 // timingPart is a timing series' part of one day, from its results that day: the minutes of the
 // timed ones (success or failure, with a known duration), and how many ended in each outcome.
-func timingPart(day time.Time, series string, samples []sample) DayPart {
+func timingPart(day time.Time, series string, samples []sample) dayparts.Part {
 	var minutes []float64
 	counts := map[string]float64{CountSuccess: 0, CountFailure: 0, CountCancelled: 0}
 	for _, result := range samples {
@@ -201,14 +202,14 @@ func timingPart(day time.Time, series string, samples []sample) DayPart {
 			minutes = append(minutes, *result.minutes)
 		}
 	}
-	return SamplesPart(day, series, minutes, counts)
+	return dayparts.SamplesPart(day, series, minutes, counts)
 }
 
 // cellOf is series' parts folded into one Cell (pipeline.py:80-92): the median and p90 of the
 // merge of their minutes to one decimal, each outcome summed, and the success rate to four.
-func cellOf(parts []DayPart, series string) Cell {
-	sorted := MergedSamples(parts, series)
-	counts := FoldSeries(parts, series).Counts
+func cellOf(parts []dayparts.Part, series string) Cell {
+	sorted := dayparts.MergedSamples(parts, series)
+	counts := dayparts.FoldSeries(parts, series).Counts
 	result := Cell{
 		N:         sorted.Len(),
 		Success:   int(counts[CountSuccess]),
@@ -228,13 +229,13 @@ func cellOf(parts []DayPart, series string) Cell {
 // FoldTiming is a CI eval over parts (pr-ci's runs, staging-e2e, staging-deploy and
 // production-deploy): its SeriesMinutes parts folded into one Cell. Its median, p90 and success
 // rate are nil when no part holds a result.
-func FoldTiming(parts []DayPart) Cell {
+func FoldTiming(parts []dayparts.Part) Cell {
 	return cellOf(parts, SeriesMinutes)
 }
 
 // timingByDay is parts on each shown day folded alone by fold, and the shown days' parts folded
 // together (pipeline.py:95-106), by foldShownDays.
-func timingByDay(parts []DayPart, days []string, fold func([]DayPart) Cell) Timing {
+func timingByDay(parts []dayparts.Part, days []string, fold func([]dayparts.Part) Cell) Timing {
 	perDay, total := foldShownDays(parts, days, fold, func(day string, partial bool, cell Cell) Day {
 		return Day{Day: day, Partial: partial, Cell: cell}
 	})
@@ -244,10 +245,10 @@ func timingByDay(parts []DayPart, days []string, fold func([]DayPart) Cell) Timi
 // foldShownDays is parts on each shown day folded alone by fold, each as dayOf states it, and the
 // shown days' parts folded together: a part of a day not shown is dropped, and the last day is
 // partial.
-func foldShownDays[C, D any](parts []DayPart, days []string, fold func([]DayPart) C, dayOf func(day string, partial bool, cell C) D) ([]D, C) {
+func foldShownDays[C, D any](parts []dayparts.Part, days []string, fold func([]dayparts.Part) C, dayOf func(day string, partial bool, cell C) D) ([]D, C) {
 	byDay := partsByDay(parts)
 	perDay := make([]D, len(days))
-	var shown []DayPart
+	var shown []dayparts.Part
 	for i, d := range days {
 		perDay[i] = dayOf(d, i == len(days)-1, fold(byDay[d]))
 		shown = append(shown, byDay[d]...)
@@ -298,7 +299,7 @@ func elapsedMinutes(start, end *time.Time) *float64 {
 // prototype stores its seconds. A run still running adds nothing until it concludes, when its day
 // is built again. The failing-jobs table is no part of a day: it is FailingJobs' read of the 24
 // hours before a window's end, over the same runs and jobs.
-func PRChecksDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob) []DayPart {
+func PRChecksDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob) []dayparts.Part {
 	runSamples := make([]sample, 0, len(runs))
 	jobSamples := map[string][]sample{}
 	for _, run := range runs {
@@ -326,7 +327,7 @@ func PRChecksDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int64
 			jobSamples[job.Name] = append(jobSamples[job.Name], sample{outcome: jobOutcome, minutes: minutes})
 		}
 	}
-	parts := []DayPart{timingPart(day, SeriesMinutes, runSamples)}
+	parts := []dayparts.Part{timingPart(day, SeriesMinutes, runSamples)}
 	for _, name := range slices.Sorted(maps.Keys(jobSamples)) {
 		parts = append(parts, timingPart(day, JobSeriesPrefix+name, jobSamples[name]))
 	}
@@ -335,8 +336,8 @@ func PRChecksDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int64
 
 // jobTimings is each PR-checks job's timing by name over the shown days: each job series of
 // pr-ci's parts, folded per day and over the shown days.
-func jobTimings(parts []DayPart, days []string) map[string]Timing {
-	bySeries := map[string][]DayPart{}
+func jobTimings(parts []dayparts.Part, days []string) map[string]Timing {
+	bySeries := map[string][]dayparts.Part{}
 	for _, part := range parts {
 		if strings.HasPrefix(part.Series, JobSeriesPrefix) {
 			bySeries[part.Series] = append(bySeries[part.Series], part)
@@ -344,7 +345,7 @@ func jobTimings(parts []DayPart, days []string) map[string]Timing {
 	}
 	timings := make(map[string]Timing, len(bySeries))
 	for series, jobParts := range bySeries {
-		timings[strings.TrimPrefix(series, JobSeriesPrefix)] = timingByDay(jobParts, days, func(parts []DayPart) Cell { return cellOf(parts, series) })
+		timings[strings.TrimPrefix(series, JobSeriesPrefix)] = timingByDay(jobParts, days, func(parts []dayparts.Part) Cell { return cellOf(parts, series) })
 	}
 	return timings
 }
@@ -354,7 +355,7 @@ func jobTimings(parts []DayPart, days []string) map[string]Timing {
 // sorted by median read: every job with minResults timed results over the shown days, the job
 // series' min_n, and at least one, by its median over those days, slowest first, then by name,
 // each with its cell of every shown day; never nil.
-func FoldSlowestJobs(parts []DayPart, days []string, minResults int) []JobTiming {
+func FoldSlowestJobs(parts []dayparts.Part, days []string, minResults int) []JobTiming {
 	slowest := []JobTiming{}
 	for name, timing := range jobTimings(parts, days) {
 		// N counts the timed results, so a job with none, which a minResults of 0 would keep, has
@@ -374,9 +375,9 @@ func FoldSlowestJobs(parts []DayPart, days []string, minResults int) []JobTiming
 }
 
 // prChecksParts is pr-ci's parts of each shown day, built from the runs started on it.
-func prChecksParts(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, days []string) []DayPart {
+func prChecksParts(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, days []string) []dayparts.Part {
 	midnights, byDay := onShownDays(runs, func(run delivery.DeliveryRun) time.Time { return run.StartedAt }, days)
-	var parts []DayPart
+	var parts []dayparts.Part
 	for i, d := range midnights {
 		parts = append(parts, PRChecksDay(d, byDay[i], jobsByRun)...)
 	}
@@ -510,7 +511,7 @@ func DeployCardJobNames(cards []DeployJobCard) []string {
 // is not counted, adds nothing; every card gets a part. A run adds no more than one result to a
 // card, from its Production.Job. A name two cards follow counts for the first. A run whose job is
 // still running adds nothing until the job concludes, when its day is built again.
-func DeployJobsDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, cards []DeployJobCard) map[DeployJobCardID][]DayPart {
+func DeployJobsDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, cards []DeployJobCard) map[DeployJobCardID][]dayparts.Part {
 	samples := make([][]sample, len(cards))
 	cardOf := map[string]int{}
 	for i, card := range cards {
@@ -546,9 +547,9 @@ func DeployJobsDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int
 			samples[i] = append(samples[i], result)
 		}
 	}
-	parts := make(map[DeployJobCardID][]DayPart, len(cards))
+	parts := make(map[DeployJobCardID][]dayparts.Part, len(cards))
 	for i, card := range cards {
-		parts[card.CardID] = []DayPart{timingPart(day, SeriesMinutes, samples[i])}
+		parts[card.CardID] = []dayparts.Part{timingPart(day, SeriesMinutes, samples[i])}
 	}
 	return parts
 }
@@ -560,7 +561,7 @@ func DeployJobsDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int
 // its job field is its names joined by " or ".
 func DeployJobs(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, cards []DeployJobCard, days []string) map[DeployJobCardID]DeployJobTiming {
 	midnights, byDay := onShownDays(runs, func(run delivery.DeliveryRun) time.Time { return run.StartedAt }, days)
-	parts := make(map[DeployJobCardID][]DayPart, len(cards))
+	parts := make(map[DeployJobCardID][]dayparts.Part, len(cards))
 	for i, d := range midnights {
 		for card, cardParts := range DeployJobsDay(d, byDay[i], jobsByRun, cards) {
 			parts[card] = append(parts[card], cardParts...)
@@ -575,7 +576,7 @@ func DeployJobs(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.Deli
 
 // leadTimeByDay is parts on each shown day folded alone by FoldLeadTime, and the shown days' parts
 // folded together, by foldShownDays.
-func leadTimeByDay(parts []DayPart, days []string) LeadTimeTiming {
+func leadTimeByDay(parts []dayparts.Part, days []string) LeadTimeTiming {
 	perDay, total := foldShownDays(parts, days, FoldLeadTime, func(day string, partial bool, cell LeadTimeCell) LeadTimeDay {
 		return LeadTimeDay{Day: day, Partial: partial, LeadTimeCell: cell}
 	})
@@ -590,7 +591,7 @@ func leadTimeByDay(parts []DayPart, days []string) LeadTimeTiming {
 // merged on no shown day adds nothing.
 func LeadTimes(prs []PR, days []string) (mergeToProduction, openedToMerge LeadTimeTiming) {
 	midnights, byDay := onShownDays(prs, func(pr PR) time.Time { return pr.MergedAt }, days)
-	var merged, opened []DayPart
+	var merged, opened []dayparts.Part
 	for i, d := range midnights {
 		merged = append(merged, MergeToProductionDay(d, byDay[i])...)
 		opened = append(opened, OpenToMergeDay(d, byDay[i])...)

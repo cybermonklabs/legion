@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -198,7 +199,7 @@ func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoo
 	pair.leaveReaderBehind(t, "the writer's edit", func() {
 		if _, err := joinedApplyOps(pair.writer, pair.artifactID, []model.EditOp{
 			{Op: "replace", Find: "Second.", With: written},
-		}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+		}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil); err != nil {
 			t.Fatalf("edit through the writer: %v", err)
 		}
 	})
@@ -281,7 +282,7 @@ func TestAReadOfARoomBehindTheHeadHoldingItsOwnUpdateReadsTheStoreAndThatUpdate(
 	pair.leaveReaderBehind(t, "the writer's edit", func() {
 		if _, err := joinedApplyOps(pair.writer, pair.artifactID, []model.EditOp{
 			{Op: "replace", Find: "Second.", With: written},
-		}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+		}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil); err != nil {
 			t.Fatalf("edit through the writer: %v", err)
 		}
 	})
@@ -433,7 +434,7 @@ func TestTheTokenOfARoomBehindTheHeadHoldingItsOwnUpdateIsTheWholeDocuments(t *t
 	t.Parallel()
 	pair := newReadPair(t)
 	ctx := context.Background()
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	const written = "Second, written on the other process."
 	const typed = "Typed into the room behind the head."
 

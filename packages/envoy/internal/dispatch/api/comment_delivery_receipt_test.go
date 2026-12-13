@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -179,7 +180,7 @@ func TestInitialMentionDeliveryDoesNotAppendAfterReplyConsumesPending(t *testing
 		comment,
 		event,
 		ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1"), attemptSessionID: "s1"},
-		model.Actor{Kind: "user", ID: "alice"},
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		attemptClaim{attempt: 1},
 		direct.newTakeoverRetry(),
 	)
@@ -251,7 +252,7 @@ func TestInitialMentionDeliveryReturnsFailedAttemptAfterErrorReplyConsumesPendin
 		comment,
 		event,
 		ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1"), attemptSessionID: "s1"},
-		model.Actor{Kind: "user", ID: "alice"},
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		attemptClaim{attempt: 1},
 		direct.newTakeoverRetry(),
 	)
@@ -382,7 +383,7 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 		ctx, stored, model.CommentDelivery{
 			CommentID: stored.ID, Target: "session:s1", Attempt: 1, Delivery: "steer", SessionID: &session,
 		},
-		model.Actor{Kind: "user", ID: "alice"}, attemptClaim{attempt: 1, claimedAt: lapsed},
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, attemptClaim{attempt: 1, claimedAt: lapsed},
 		sendOutcome{envelopeID: &envelope},
 	)
 	if err != nil {

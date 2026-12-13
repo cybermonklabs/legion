@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -135,7 +136,7 @@ func movePartOf(t *testing.T, database *store.Store, issue, kind, id, toKind, to
 	}
 	moved := graphstore.Tuple{
 		FromKind: kind, FromID: id, Kind: graphstore.TuplePartOf, ToKind: place[0].ToKind, ToID: place[0].ToID,
-		At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
+		At: time.Now().UTC(), Who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, SourceEvent: graphstore.NoEvent,
 	}
 	placed := moved
 	placed.ToKind, placed.ToID, placed.Asserted = toKind, toID, true

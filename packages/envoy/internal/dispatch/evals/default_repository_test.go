@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -88,7 +89,7 @@ func TestADeployCountsOnceInEachProjectWhoseIssueOrDefaultRepositoryItReaches(t 
 	at := func(hour, minute int) time.Time {
 		return day.Add(time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute)
 	}
-	actor := model.Actor{Kind: "system", ID: "default-repository-test"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "default-repository-test"}}
 	r.exec(t, "the projects", `insert into projects (key, name, default_assignee, next_number, default_repo)
 		values ('ALPHA', 'Alpha', 'alice', 2, $1), ('BETA', 'Beta', 'alice', 1, $1)`, alphaRepo)
 	r.exec(t, "the issue", `insert into issues (key, project_key, number, title, status, rank, repo, created_by, created_at)
@@ -177,7 +178,7 @@ func seedPierAndQuay(t *testing.T, r *refresherRig) time.Time {
 	ctx, pool := t.Context(), r.database.Pool
 	day := refresherToday.AddDate(0, 0, -1)
 	at := func(hour int) time.Time { return day.Add(time.Duration(hour) * time.Hour) }
-	actor := model.Actor{Kind: "system", ID: "default-repository-test"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "default-repository-test"}}
 	r.exec(t, "the projects", `insert into projects (key, name, default_assignee, next_number, default_repo)
 		values ('PIER', 'Pier', 'alice', 2, $1), ('QUAY', 'Quay', 'alice', 1, $2)`, pierRepo, quayRepo)
 	r.exec(t, "the issue", `insert into issues (key, project_key, number, title, status, rank, created_by, created_at)
@@ -390,7 +391,7 @@ func TestAMoveLocksThePublishedDefaultsInTheOrderOfTheirKeys(t *testing.T) {
 	committed := make(chan error, 1)
 	go func() {
 		committed <- pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			_, err := publishDefaults(ctx, tx, r.build, work.defaults)
+			_, err := r.registry.publishDefaults(ctx, tx, r.build, work.defaults)
 			return err
 		})
 	}()
@@ -444,7 +445,7 @@ func TestAMoveJudgesByTheDeployRepositoryTheDeliverySettingsName(t *testing.T) {
 	if _, err := delivery.PutSettings(ctx, pool, delivery.DeliverySettings{
 		DeployRepo: "acme/next", DeployWorkflowPath: ".github/workflows/deploy.yml", ProductionJobNames: []string{"production / apply"},
 		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml", PopulationAuthors: []string{"dev-ana"}, ExcludedRepos: []string{},
-	}, model.Actor{Kind: "system", ID: "default-repository-test"}); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "default-repository-test"}}); err != nil {
 		t.Fatalf("write the delivery settings: %v", err)
 	}
 	r.exec(t, "stand the rows built under another deploy repository", `
@@ -460,7 +461,7 @@ func TestAMoveJudgesByTheDeployRepositoryTheDeliverySettingsName(t *testing.T) {
 	}
 	seq := r.latestSeq(t)
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		_, err := publishDefaults(ctx, tx, r.build, work.defaults)
+		_, err := r.registry.publishDefaults(ctx, tx, r.build, work.defaults)
 		return err
 	}); err != nil {
 		t.Fatalf("commit the move: %v", err)

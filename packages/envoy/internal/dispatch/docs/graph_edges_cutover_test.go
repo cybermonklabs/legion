@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1321,7 +1322,7 @@ const (
 func writeTheStoreClass(t *testing.T, database *store.Store) []graphEdgeRow {
 	t.Helper()
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	const (
 		lens       = "5a1e0000-0000-4000-8000-000000000001"
 		trigger    = "5a1e0000-0000-4000-8000-000000000002"
@@ -1425,7 +1426,7 @@ func seededStoreClass(t *testing.T, database *store.Store) []graphEdgeRow {
 func writeVersionAsAnOlderBuild(t *testing.T, database *store.Store, service *Service, artifactID, name, markdown string) {
 	t.Helper()
 	ctx := context.Background()
-	browserReplaceText(t, service, artifactID, markdown, model.Actor{Kind: "user", ID: "alice"})
+	browserReplaceText(t, service, artifactID, markdown, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	waitForLandedAppends(t, service, artifactID)
 	live, _, err := service.TextWithBlocks(ctx, artifactID)
 	if err != nil {
@@ -1651,7 +1652,7 @@ func seedAskArmsFixture(t *testing.T, database *store.Store, service *Service) a
 	issue := "CORE-1"
 	ask, opened, err := createAskBlock(ctx, tx, fixture.document, artifactOwner{IssueKey: &issue, Project: "CORE", Slug: "choices"},
 		askBlock{id: "made", question: "Opened by this release?", options: []model.AskOption{}, urgency: "med"},
-		model.Actor{Kind: "session", ID: createdAskSession})
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: createdAskSession}})
 	if err != nil {
 		t.Fatalf("open the ask block: %v", err)
 	}

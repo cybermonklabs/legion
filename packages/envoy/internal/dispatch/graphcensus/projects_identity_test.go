@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -44,7 +45,7 @@ func TestADocumentAtAnOrphanedNodesAddressIsNamedGoneWhateverItsTime(t *testing.
 			ctx := context.Background()
 			const ref = "IDEN-1/notes-md"
 			at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
-			alice := model.Actor{Kind: "user", ID: "alice"}
+			alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			seedIdentityIssue(t, database, at, alice)
 			first := insertIdentityDocument(t, database, "alice", at)
 			firstEvent := graphstore.NoEvent

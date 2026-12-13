@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -93,7 +94,7 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		t.Fatalf("name OTHER's channel: %v", err)
 	}
 	broker := events.NewBroker()
-	by := model.Actor{Kind: "user", ID: hiddenEmail}
+	by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: hiddenEmail}}
 	steps := []struct {
 		name string
 		run  func(tx pgx.Tx) error

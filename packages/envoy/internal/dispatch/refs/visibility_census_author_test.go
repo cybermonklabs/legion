@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -63,7 +64,7 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 		t.Errorf("Node is no read of the graph that takes the acting person as an argument: the reads that do are %v", viewing)
 	}
 
-	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
+	alice, bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	at := time.Date(2026, 11, 16, 1, 0, 0, 0, time.UTC)
 	const issue = "CENSUS-1"
 	node := func(kind, id, visibility string, attributes graphstore.Attributes) graphstore.Node {

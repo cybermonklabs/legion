@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -147,7 +148,7 @@ func TestSettlementRepairCreditsTheAuthorOfAnEditItsVersionHolds(t *testing.T) {
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
 	answerBlockAsk(t, service, artifactID)
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	service.addConnection(artifactID, 1, bob)
 
 	var edited atomic.Bool
@@ -184,7 +185,7 @@ func TestSettlementRepairCreditsNoAuthorOfAnEditMadeWhileItsVersionRenders(t *te
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
 	answer := answerBlockAsk(t, service, artifactID)
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	service.addConnection(artifactID, 1, bob)
 
 	var edited atomic.Bool
@@ -533,7 +534,7 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 			return nil
 		}, "before, edited\n\nadded\n", false},
 		{"Shutdown with an editor connected", func(service *Service, artifactID string) error {
-			service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "editor"})
+			service.addConnection(artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "editor"}})
 			return service.Shutdown(context.Background())
 		}, "", false},
 	} {
@@ -787,7 +788,7 @@ func answerBlockAsk(t *testing.T, service *Service, artifactID string) model.Ask
 	t.Helper()
 	answer := model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
 	change := asks.Answered(answer)
-	change.Who, change.At = model.Actor{Kind: "user", ID: "alice"}, answer.At
+	change.Who, change.At = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, answer.At
 	settleTheDocumentsAsk(t, service, artifactID, change)
 	return answer
 }
@@ -797,7 +798,7 @@ func answerBlockAsk(t *testing.T, service *Service, artifactID string) model.Ask
 func reopenBlockAsk(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	change := asks.Reopened()
-	change.Who, change.At = model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC()
+	change.Who, change.At = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, time.Now().UTC()
 	settleTheDocumentsAsk(t, service, artifactID, change)
 }
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -106,7 +107,7 @@ func (r *docsWriterRig) settledAskTies() docsWriter {
 			slug := r.fresh("lock-steps-ties")
 			document := r.settledDocument(t, ctx, slug, "# Ties\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 			session, block := r.fresh("lock-steps-asker"), r.fresh("lock-ties")
-			asker := model.Actor{Kind: "session", ID: session}
+			asker := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}
 			shaped := refs.BlockRef(refs.ArtifactRef(&coreIssue, "CORE", nil, slug, "doc", false), "r1")
 			r.editAsVersion(t, ctx, document, asker, ":::ask{#"+block+` urgency="high" multiple="false" shaped="`+shaped+`"}`+
 				"\nWhich store does "+block+" read?\n:::\n")
@@ -226,7 +227,7 @@ func (r *docsWriterRig) settledCopy(t *testing.T, ctx context.Context) docsWrite
 			if err := r.settle(ctx, copied); err != nil {
 				t.Fatalf("settle the copy's classification: %v", err)
 			}
-			r.editAsVersion(t, ctx, copied, model.Actor{Kind: "session", ID: r.fresh("lock-steps-copier")}, "A paragraph after the copy.\n")
+			r.editAsVersion(t, ctx, copied, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: r.fresh("lock-steps-copier")}}, "A paragraph after the copy.\n")
 			r.awaitDurable(t, copied)
 			return docsRun{document: copied, write: func() error {
 				if err := r.settle(ctx, copied); err != nil {
@@ -320,7 +321,7 @@ func (r *docsWriterRig) settledDecision() docsWriter {
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			document := r.settledDocument(t, ctx, r.fresh("lock-steps-decision"), "# Decision\n\nContext.\n")
 			session, block := r.fresh("lock-steps-decider"), r.fresh("lock-decision")
-			decider := model.Actor{Kind: "session", ID: session}
+			decider := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}
 			if _, err := joinedApplyOps(r.service, document, []model.EditOp{{Op: "insert", After: "end",
 				Markdown: ":::decision{#" + block + "}\nWe chose the store for " + block + ".\n:::\n"}}, decider, nil); err != nil {
 				t.Fatalf("write decision %s as %s: %v", block, session, err)
@@ -392,7 +393,7 @@ func (r *docsWriterRig) settledCarry() docsWriter {
 			document := r.settledDocument(t, ctx, slug, "# Carry\n\nContext.\n")
 			approver := r.fresh("lock-approver")
 			approveStoredVersion(t, r.database, document, 1, approver)
-			agent := model.Actor{Kind: "session", ID: r.fresh("lock-steps-agent")}
+			agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: r.fresh("lock-steps-agent")}}
 			if err := joinedWrite(r.service, func(ctx context.Context) error {
 				if _, err := r.service.ApplyOps(ctx, document, []model.EditOp{{Op: "replace", Find: "Context.", With: "Context, edited."}}, agent, nil); err != nil {
 					return err
@@ -403,7 +404,7 @@ func (r *docsWriterRig) settledCarry() docsWriter {
 				t.Fatalf("version the agent's edit of %s: %v", slug, err)
 			}
 			request = r.openMarkedApprovalRequest(t, ctx, document, slug+".md", agent, 2)
-			alice := model.Actor{Kind: "user", ID: "alice"}
+			alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			if _, err := joinedApplyOps(r.service, document, []model.EditOp{{Op: "replace", Find: "Context, edited.", With: "Context."}}, alice, nil); err != nil {
 				t.Fatalf("undo the agent's edit of %s: %v", slug, err)
 			}

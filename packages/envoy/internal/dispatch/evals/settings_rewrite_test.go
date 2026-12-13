@@ -16,6 +16,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
@@ -69,9 +72,9 @@ func newSettingsHistory(t *testing.T, batch int) (*refresherRig, deliveryseed.Fi
 }
 
 // putSettings saves settings as actor, as PUT /api/v1/settings/delivery does.
-func (r *refresherRig) putSettings(t *testing.T, settings delivery.DeliverySettings, actor model.Actor) {
+func (r *refresherRig) putSettings(t *testing.T, settings delivery.DeliverySettings, actor dispatchwire.ActorRecord) {
 	t.Helper()
-	if _, err := delivery.PutSettings(t.Context(), r.database.Pool, settings, actor); err != nil {
+	if _, err := delivery.PutSettings(t.Context(), r.database.Pool, settings, model.Actor{ActorRecord: actor}); err != nil {
 		t.Fatalf("save the delivery settings: %v", err)
 	}
 }
@@ -329,7 +332,7 @@ func TestASettingsChangeRewritesInOnePassWhatAWholeWalkWrites(t *testing.T) {
 	for _, step := range steps {
 		prev := settings
 		step.change(&settings)
-		slugs, _ := settingsMoves(prev, settings)
+		slugs, _ := rewriting.registry.settingsMoves(evaladapter.Settings(prev), evaladapter.Settings(settings))
 		rewriting.putSettings(t, settings, alice)
 		walking.putSettings(t, settings, alice)
 
@@ -478,7 +481,7 @@ func TestASettingsChangeThatMovesNoEvalWritesNothing(t *testing.T) {
 	for _, change := range []struct {
 		name          string
 		change        func(*delivery.DeliverySettings)
-		actor         model.Actor
+		actor         dispatchwire.ActorRecord
 		logs, records bool
 	}{
 		{"the deploy workflow's path", func(s *delivery.DeliverySettings) { s.DeployWorkflowPath = ".github/workflows/deploy-next.yml" }, alice, true, false},
@@ -563,7 +566,7 @@ func TestASettingsChangeThatMovesNoEvalWritesNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if recorded == nil || !sameBuiltSettings(*recorded, settings) {
+		if recorded == nil || !sameBuiltSettings(*recorded, evaladapter.Settings(settings).Built()) {
 			t.Fatalf("%s: the rows stand built under %+v, want the new settings, production jobs %v", change.name, recorded, settings.ProductionJobNames)
 		}
 	}
@@ -881,7 +884,7 @@ func TestASettingsChangeReadsTheJobsOfTheCardsItMovesAlone(t *testing.T) {
 		prev := settings
 		change.change(&settings)
 		moves := slices.Sorted(slices.Values(change.moves))
-		if slugs, _ := settingsMoves(prev, settings); !slices.Equal(slugs, moves) {
+		if slugs, _ := r.registry.settingsMoves(evaladapter.Settings(prev), evaladapter.Settings(settings)); !slices.Equal(slugs, moves) {
 			t.Fatalf("%s moves %v, and the check needs %v", change.name, slugs, moves)
 		}
 		r.putSettings(t, settings, alice)
@@ -1012,7 +1015,7 @@ func TestAProductionRuleChangeDuringTheFirstWalkRewritesWhatAWholeWalkWrites(t *
 	walking.putSettings(t, settings, alice)
 	report, _ := rewriting.pass(t)
 	built := builtDeliveryDays(report)
-	for day := measures.Midnight(deliveries.From); day.Before(refresherToday); day = day.AddDate(0, 0, 1) {
+	for day := dayparts.Midnight(deliveries.From); day.Before(refresherToday); day = day.AddDate(0, 0, 1) {
 		if !slices.Contains(built, day.Format(time.DateOnly)) {
 			t.Errorf("the pass after the step built the days %v, and not %s, a day of the history", built, day.Format(time.DateOnly))
 		}
@@ -1045,7 +1048,7 @@ func TestAPageWriteAfterARewriteOfEveryDayKeepsTheZeroRowsOfARepositoryItDidNotR
 		rigs[i].now = rigs[i].now.AddDate(0, 0, 1)
 	}
 	rewriting, walking := rigs[0], rigs[1]
-	checksOnly, third := deliveries.Repos[2], measures.Midnight(deliveries.From).AddDate(0, 0, 2)
+	checksOnly, third := deliveries.Repos[2], dayparts.Midnight(deliveries.From).AddDate(0, 0, 2)
 	settings := deliveries.Settings
 	settings.ProductionApplyStepName = new(settingsApplyStep)
 	for _, r := range rigs {
@@ -1381,7 +1384,7 @@ func TestAProductionRuleChangeKeepsRecordedLeadTimesAndMatchesAWholeWalk(t *test
 	for _, row := range shipped {
 		span = span.widen(row.Day)
 	}
-	if !measures.Midnight(span.last).Equal(refresherToday) {
+	if !dayparts.Midnight(span.last).Equal(refresherToday) {
 		t.Errorf("the lead times' rows end on %s, want today's zero rows, %s", span.last.Format(time.DateOnly), refresherToday.Format(time.DateOnly))
 	}
 	rewriting.expectSameAsWalk(t, "the history's production job named", walking)
@@ -1989,7 +1992,7 @@ func TestADaysMembersPastTheBoundGoInSeveralStatements(t *testing.T) {
 	}
 	live.settle(t)
 	check("the walk")
-	day := measures.Midnight(*crowded.MergedAt)
+	day := dayparts.Midnight(*crowded.MergedAt)
 	members := live.memberLines(t)
 	if len(members) < copies {
 		t.Fatalf("the walk recorded %d members, want the %d pull requests of %s among them", len(members), copies, day.Format(time.DateOnly))
@@ -2060,7 +2063,7 @@ func TestASeededSeriesOfSpanChangesLandsInOnePassEachAsAWholeWalkHoldsThem(t *te
 		if at == nil {
 			return time.Time{}, false
 		}
-		return measures.Midnight(*at), true
+		return dayparts.Midnight(*at), true
 	}
 	var added []string
 	runDays := `select count(distinct (started_at at time zone 'UTC')::date) from delivery_runs where repo = $1`
@@ -2254,7 +2257,7 @@ func (r *refresherRig) earlyDeploys(t *testing.T, deliveries deliveryseed.Fixtur
 		t.Fatal("the history holds no deploy that reached production")
 	}
 	template := deliveries.Applies[0].RunID
-	back := int(measures.Midnight(runStart(t, deliveries.Runs, template)).Sub(deliveries.From).Hours()/24) + 2
+	back := int(dayparts.Midnight(runStart(t, deliveries.Runs, template)).Sub(deliveries.From).Hours()/24) + 2
 	repo, production := deliveries.DeployRepo, deliveries.Settings.ProductionJobNames
 	r.copyRunBack(t, repo, template, earlyFirstRun, back, production, false)
 	r.copyRunBack(t, repo, template, earlyFailedRun, back, production, true)
@@ -2422,12 +2425,12 @@ func TestARunsRemovalKeepsStoredShippingAttribution(t *testing.T) {
 	}
 	for _, day := range live.deliveryDays(t) {
 		for _, deploy := range day.deploys {
-			if deploy.run.ID == runID {
+			if deploy.run.ID() == runID {
 				t.Errorf("the deleted run %d remains in the delivery population", runID)
 			}
 			for _, pr := range deploy.ships {
 				if _, held := shipped[pr.member]; held {
-					t.Errorf("run %d acquired %s after its attributed run %d was removed", deploy.run.ID, pr.member, runID)
+					t.Errorf("run %d acquired %s after its attributed run %d was removed", deploy.run.ID(), pr.member, runID)
 				}
 			}
 		}
@@ -2491,11 +2494,11 @@ func TestTheReadsSettingsMoveWithTheCommitThatBringsTheRowsToThem(t *testing.T) 
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
-		built, err := BuiltSettingsIn(t.Context(), r.database.Pool)
+		built, err := r.registry.BuiltSettingsIn(t.Context(), r.database.Pool)
 		if err != nil || built == nil {
 			t.Fatalf("%s: the settings a read takes are %v (%v)", what, built, err)
 		}
-		return repo, *built
+		return repo, evaladapter.DeliverySettings(built)
 	}
 	plain := r.registry
 	prints := &commitPrints{t: t, rig: r.rig, snapshot: func() string {
@@ -2516,14 +2519,14 @@ func TestTheReadsSettingsMoveWithTheCommitThatBringsTheRowsToThem(t *testing.T) 
 		was := settings
 		change.change(&settings)
 		r.putSettings(t, settings, alice)
-		if repo, built := read(change.name + ", before the pass"); repo != was.DeployRepo || !sameBuiltSettings(built, was) {
+		if repo, built := read(change.name + ", before the pass"); repo != was.DeployRepo || !sameBuiltSettings(evaladapter.Settings(built).Built(), evaladapter.Settings(was).Built()) {
 			t.Errorf("%s: before the pass a read takes the deploy repository %s and the production jobs %v, want the old ones, %s and %v",
 				change.name, repo, built.ProductionJobNames, was.DeployRepo, was.ProductionJobNames)
 		}
 		rowsBefore, before := rows.read(), prints.read()
 		r.pass(t)
 		after := prints.read()
-		if repo, built := read(change.name + ", after the pass"); repo != settings.DeployRepo || !sameBuiltSettings(built, settings) {
+		if repo, built := read(change.name + ", after the pass"); repo != settings.DeployRepo || !sameBuiltSettings(evaladapter.Settings(built).Built(), evaladapter.Settings(settings).Built()) {
 			t.Errorf("%s: after the pass a read takes the deploy repository %s and the production jobs %v, want the new ones, %s and %v",
 				change.name, repo, built.ProductionJobNames, settings.DeployRepo, settings.ProductionJobNames)
 		}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -498,7 +499,7 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	go func() {
 		defer close(finished)
 		checked <- srv.decisionBlockChecks(context.Background(), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
-			model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
+			model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, func(ctx context.Context) (model.Viewer, error) {
 				return srv.viewerOf(httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx), model.BrowserActor("alice"))
 			})
 	}()

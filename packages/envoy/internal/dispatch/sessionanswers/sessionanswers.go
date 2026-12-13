@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -531,7 +532,7 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		item.At = current.At
 		// The answer's own act, which a comment's or a message's author carries in its stored
 		// JSON: the person answered, and the agent that answered for them is named beside them.
-		item.Author = model.Actor{Kind: "user", ID: current.User, Act: current.Act}
+		item.Author = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: current.User, Act: current.Act}}
 		if current.Text != nil {
 			item.Text = *current.Text
 		}

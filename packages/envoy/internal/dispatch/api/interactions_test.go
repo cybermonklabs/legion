@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -495,12 +496,12 @@ func TestClosedIssueAsksCannotBeAnsweredOrShown(t *testing.T) {
 	}
 	// The close withdrew the ask; an answer on the closed issue is still refused, and leaves the
 	// close's record as it was.
-	requireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{Kind: "user", ID: "alice", Proven: true})
+	requireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}})
 	answer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{}, "alice")
 	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), `"code":"ISSUE_CLOSED"`) {
 		t.Fatalf("answer ask on closed issue: status=%d body=%s", answer.Code, answer.Body.String())
 	}
-	requireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{Kind: "user", ID: "alice", Proven: true})
+	requireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}})
 	inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox?project=TEST", nil, "alice")
 	if inbox.Code != http.StatusOK || strings.Contains(inbox.Body.String(), ask.ID) {
 		t.Fatalf("closed issue ask appeared in inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
@@ -712,7 +713,7 @@ func TestAnchorsCaptureAnUnnamedVersionWhenLiveTextChanged(t *testing.T) {
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Dirty document", "The quick brown fox")
-	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The clever brown fox", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The clever brown fox", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("change live document: %v", err)
 	}
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -1189,7 +1190,7 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 		commentEvent.Deliveries == nil || len(commentEvent.Mentions) != 0 || len(commentEvent.Deliveries) != 0 ||
 		commentEvent.ArtifactName != "spec.md" || commentEvent.ProjectKey != "TEST" ||
 		commentEvent.ArtifactSlug != "spec" ||
-		commentEvent.Event.Actor != (model.Actor{Kind: "user", ID: "alice", Proven: true}) ||
+		commentEvent.Event.Actor != (model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}) ||
 		commentEvent.Event.Notify || commentEvent.Event.CreatedAt.IsZero() || commentEvent.Event.Seq == 0 ||
 		acceptedSuggestionSeq == 0 || commentEvent.Event.Seq >= acceptedSuggestionSeq {
 		t.Fatalf("comment.anchor_refreshed payload = %#v, want full orphaned earlier-comment payload", commentEvent)
@@ -1210,7 +1211,7 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 		askEvent.AnchorArtifact.Project != "TEST" || askEvent.AnchorArtifact.Slug != "spec" ||
 		askEvent.AnchorArtifact.Name != "spec.md" || !askEvent.AnchorArtifact.Primary ||
 		askEvent.OpenedEventID == nil || !askEvent.CreatedAt.Equal(ask.CreatedAt) ||
-		askEvent.Event.Actor != (model.Actor{Kind: "user", ID: "alice", Proven: true}) || askEvent.Event.Notify ||
+		askEvent.Event.Actor != (model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}) || askEvent.Event.Notify ||
 		askEvent.Event.CreatedAt.IsZero() || askEvent.Event.Seq == 0 || askEvent.Event.Seq >= acceptedSuggestionSeq ||
 		askEvent.Event.Seq == commentEvent.Event.Seq {
 		t.Fatalf("ask.anchor_refreshed payload = %#v, want full orphaned ask payload", askEvent)
@@ -1315,7 +1316,7 @@ func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 		t.Fatalf("create suggestion: status=%d body=%s", created.Code, created.Body.String())
 	}
 	comment := decodeBody[model.Comment](t, created)
-	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The quick fox", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The quick fox", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("delete suggestion mark text: %v", err)
 	}
 	awaitArtifactVersionOn(t, handler, issue.PrimaryArtifactID, 2, documentClock)
@@ -1357,7 +1358,7 @@ func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
 		t.Fatalf("create suggestion: status=%d body=%s", created.Code, created.Body.String())
 	}
 	comment := decodeBody[model.Comment](t, created)
-	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The quick fox", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The quick fox", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("delete suggestion mark text: %v", err)
 	}
 	awaitArtifactVersionOn(t, handler, issue.PrimaryArtifactID, 2, documentClock)
@@ -1405,7 +1406,7 @@ func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
 		t.Fatalf("create suggestion: status=%d body=%s", created.Code, created.Body.String())
 	}
 	comment := decodeBody[model.Comment](t, created)
-	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The quick fox", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The quick fox", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("delete suggestion mark text: %v", err)
 	}
 	awaitArtifactVersionOn(t, handler, issue.PrimaryArtifactID, 2, documentClock)
@@ -1562,7 +1563,7 @@ func TestSuggestionAcceptClearsPendingAuthorBeforeNextVersion(t *testing.T) {
 	result := decodeBody[struct {
 		Version *model.Version `json:"version"`
 	}](t, next)
-	if result.Version == nil || len(result.Version.Authors) != 1 || result.Version.Authors[0] != (model.Actor{Kind: "session", ID: "session-0123456789abcdef"}) {
+	if result.Version == nil || len(result.Version.Authors) != 1 || result.Version.Authors[0] != (model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}) {
 		t.Fatalf("next version authors = %#v, want only the next session editor", result.Version)
 	}
 }
@@ -1573,7 +1574,7 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 	t.Parallel()
 	documentService, handler, database := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Upload timing", "First.\n\nSecond.\n")
-	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
 	testcleanup.Add(t, peer.close)
 
@@ -1626,8 +1627,8 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 // own edit.
 func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
 	t.Parallel()
-	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	session := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 	documentService, handler, _ := browserDocumentService(t)
 	for _, test := range []struct {
 		name        string
@@ -1737,7 +1738,7 @@ func TestUploadClearsItsUploaderBeforeNextVersion(t *testing.T) {
 	result := decodeBody[struct {
 		Version *model.Version `json:"version"`
 	}](t, next)
-	if result.Version == nil || len(result.Version.Authors) != 1 || result.Version.Authors[0] != (model.Actor{Kind: "session", ID: "session-0123456789abcdef"}) {
+	if result.Version == nil || len(result.Version.Authors) != 1 || result.Version.Authors[0] != (model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}) {
 		t.Fatalf("next version = %#v, want one crediting only the next session editor", result.Version)
 	}
 }
@@ -2008,7 +2009,7 @@ func TestAskThreadRepliesStoredAndReturnedInOrder(t *testing.T) {
 
 	nestedReply := model.Comment{
 		IssueKey: new(issue.Key),
-		Author:   model.Actor{Kind: "session", ID: "session-0123456789abcdef"},
+		Author:   model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}},
 		Body:     "Why option A?",
 		ReplyTo:  &firstReply.ID,
 	}
@@ -2211,7 +2212,7 @@ func TestDoneIssueRejectsEveryMutation(t *testing.T) {
 		"question": "Later ask", "actor": sessionActor(),
 	}))
 	// The close withdrew the open ask; its answer is refused with the rest.
-	requireWithdrawn(t, handler, issue.Key, askID, model.Actor{Kind: "user", ID: "alice", Proven: true})
+	requireWithdrawn(t, handler, issue.Key, askID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}})
 	assertClosed("ask answer", dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{}, "alice"))
 	assertClosed("ask resolution", sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", map[string]any{
 		"kind": "retracted", "reason": "Later retraction.", "actor": sessionActor(),
@@ -2610,7 +2611,7 @@ func TestGetCommentReturnsReplyChain(t *testing.T) {
 	first := createComment("first reply", &root.ID)
 	nested := model.Comment{
 		IssueKey: new(issue.Key),
-		Author:   model.Actor{Kind: "session", ID: "session-0123456789abcdef"},
+		Author:   model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}},
 		Body:     "nested reply",
 		ReplyTo:  &first.ID,
 	}
@@ -2847,13 +2848,13 @@ func TestResolveAskRejectsInvalidInputAndClosedIssues(t *testing.T) {
 		t.Fatalf("close issue: status=%d body=%s", response.Code, response.Body.String())
 	}
 	// The close withdrew the ask, and its record stays the close's.
-	requireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{Kind: "user", ID: "alice", Proven: true})
+	requireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}})
 	if response := sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/resolve", map[string]any{
 		"kind": "resolved", "reason": "Found the answer.", "actor": sessionActor(),
 	}); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ISSUE_CLOSED"`) {
 		t.Fatalf("resolve ask on closed issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	requireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{Kind: "user", ID: "alice", Proven: true})
+	requireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}})
 }
 
 func TestInboxGroupsAsksWaitingOnTheirAskerAfterThoseNeedingAHuman(t *testing.T) {

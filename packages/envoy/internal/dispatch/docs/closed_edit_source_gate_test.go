@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -19,8 +20,8 @@ func TestAPendingClearThatFindsTheRowGoneLeavesTheKeptEditor(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
-	bob := model.Actor{Kind: "user", ID: "bob@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob@example.com"}}
 	keep := func(actor model.Actor) {
 		t.Helper()
 		encoded, err := encodeActor(&actor)

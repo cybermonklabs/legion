@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -93,7 +94,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 							if err := database.Pool.QueryRow(ctx, `select node_kind, node_address, kind, to_kind, to_id, created_at from block_refs where artifact_id = $1 and to_id = $2`, document.ID, targetKey).Scan(&tuple.FromKind, &tuple.FromID, &tuple.Kind, &tuple.ToKind, &tuple.ToID, &tuple.At); err != nil {
 								t.Fatal(err)
 							}
-							tuple.Who, tuple.Asserted = model.Actor{Kind: "system", ID: "block-index"}, true
+							tuple.Who, tuple.Asserted = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "block-index"}}, true
 							tx, err := database.Pool.Begin(ctx)
 							if err != nil {
 								t.Fatal(err)

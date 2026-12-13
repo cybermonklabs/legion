@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -138,7 +139,7 @@ func TestAStatementOfDayRowsHoldsAtMostItsBoundAsPgxEncodesIt(t *testing.T) {
 	}
 	most := func(index int) DayRow {
 		return DayRow{ProjectKey: "EVAL", EvalID: EvalID("EVAL", long(index, 200)), DeployRepo: long(index, 200), Repo: long(index, 200), Listed: true,
-			DayPart: measures.DayPart{
+			Part: dayparts.Part{
 				Series: long(index, 200), Day: far, N: math.MinInt32, Sum: new(-math.MaxFloat64), Num: new(-math.MaxFloat64),
 				Den: new(-math.MaxFloat64), Max: new(-math.MaxFloat64), Samples: widest(64), Counts: counts, LastValue: new(-math.MaxFloat64),
 				LastAt: &lastAt, LastRecordedAt: &lastAt, LastReading: "ffffffff-ffff-ffff-ffff-ffffffffffff", ViaRepository: math.MinInt32,
@@ -146,7 +147,7 @@ func TestAStatementOfDayRowsHoldsAtMostItsBoundAsPgxEncodesIt(t *testing.T) {
 	}
 	short := func(index int) DayRow {
 		return DayRow{ProjectKey: "EVAL", EvalID: EvalID("EVAL", fmt.Sprintf("%06d", index)),
-			DayPart: measures.DayPart{Series: "s", Day: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}}
+			Part: dayparts.Part{Series: "s", Day: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}}
 	}
 	statementsOf := func(rows []DayRow) [][]any {
 		statements, err := dayRowStatements(rows, build, true)
@@ -242,7 +243,7 @@ func TestTwoDayRowsOfOneKeyAreRefusedByAnUpsertBeforeAnyStatement(t *testing.T) 
 	day := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
 	rowOf := func(series, repo string, at time.Time, n int) DayRow {
 		return DayRow{ProjectKey: "EVAL", EvalID: EvalID("EVAL", "lead-time"), DeployRepo: "Acme/deploy", Repo: repo, Listed: true,
-			DayPart: measures.DayPart{Series: series, Day: at, N: n, Sum: new(float64(n))}}
+			Part: dayparts.Part{Series: series, Day: at, N: n, Sum: new(float64(n))}}
 	}
 	rows := []DayRow{
 		rowOf("Queue", "acme/web", day.Add(9*time.Hour), 1), rowOf("latency", "", day, 2),
@@ -332,7 +333,7 @@ func TestAWriteOfDayRowsPastTheBoundIsCutIntoStatementsInKeyOrder(t *testing.T) 
 							day := start.AddDate(0, 0, offset)
 							value := shift + float64(len(rows))/7
 							lastAt, recordedAt := day.Add(17*time.Hour), day.Add(18*time.Hour)
-							row := DayRow{ProjectKey: r.project, EvalID: evalID, DeployRepo: deployRepo, Repo: repo, Listed: true, DayPart: measures.DayPart{
+							row := DayRow{ProjectKey: r.project, EvalID: evalID, DeployRepo: deployRepo, Repo: repo, Listed: true, Part: dayparts.Part{
 								Series: series, Day: day, N: 40, Sum: new(value * 40), Num: new(value), Den: new(3.0), Max: new(value + 13),
 								Counts: map[string]float64{"success": value, "failure": 1}, LastValue: new(value), LastAt: &lastAt, LastRecordedAt: &recordedAt,
 								LastReading: fmt.Sprintf("0190c9a4-5c1e-7a00-8000-%012d", len(rows)), ViaRepository: 1,
@@ -504,7 +505,7 @@ func TestAWriteOfSeveralProjectsDaysDeletesWhatEachNoLongerHoldsAcrossItsRuns(t 
 		written := ProjectDay{Project: project, Day: day}
 		for i := from; i < rows-less; i++ {
 			written.Rows = append(written.Rows, DayRow{ProjectKey: project, EvalID: EvalID(project, SlugDeployFrequency), DeployRepo: "acme/deploy",
-				Repo: fmt.Sprintf("acme/r%05d-%s", i, pad), Listed: true, DayPart: measures.DayPart{Series: measures.SeriesDeploys, Day: day, N: 1, Sum: new(1.0)}})
+				Repo: fmt.Sprintf("acme/r%05d-%s", i, pad), Listed: true, Part: dayparts.Part{Series: measures.SeriesDeploys, Day: day, N: 1, Sum: new(1.0)}})
 		}
 		for i := from; i < items-less; i++ {
 			written.Members = append(written.Members, Member{Family: KindDelivery, DeployRepo: "acme/deploy",

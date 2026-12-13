@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -268,7 +269,7 @@ func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T
 	}](t, first).Ask.ID
 	if _, err := replaceDocumentText(database, documentService,
 		issue.PrimaryArtifactID, "A revised spec",
-		model.Actor{Kind: "session", ID: "s-architect"}); err != nil {
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s-architect"}}); err != nil {
 		t.Fatalf("revise document: %v", err)
 	}
 	if named := dispatchRequest(t, handler, http.MethodPost,

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
@@ -68,7 +69,7 @@ func seedPipelineRun(t *testing.T, pool *store.Pool, run delivery.DeliveryRun, j
 func seedPipelineFixture(t *testing.T, database *store.Store, settings delivery.DeliverySettings) {
 	t.Helper()
 	pool := database.Pool
-	if _, err := delivery.PutSettings(t.Context(), pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
+	if _, err := delivery.PutSettings(t.Context(), pool, settings, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "test"}}); err != nil {
 		t.Fatalf("seed settings: %v", err)
 	}
 	prRun := func(id int64, day, hour int, minutes float64, conclusion, event string, jobs ...pipelineFixtureJob) {
@@ -332,7 +333,7 @@ func TestGetDeliveryPipelineComputesTheFixture(t *testing.T) {
 	// A pipeline with no staging end-to-end gate: its card goes, and nothing else changes.
 	settings := pipelineSettings()
 	settings.StagingE2EJobName = nil
-	if _, err := delivery.PutSettings(t.Context(), pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
+	if _, err := delivery.PutSettings(t.Context(), pool, settings, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "test"}}); err != nil {
 		t.Fatalf("clear staging_e2e_job_name: %v", err)
 	}
 	raw, without := getDeliveryPipeline(t, handler, "at="+pipelineAt)

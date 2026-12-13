@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -354,7 +354,7 @@ func TestARegisterWriteThatUnlistsASeriesBesideAReadingsWriteUnlistsEveryRow(t *
 	if err := r.database.Pool.QueryRow(t.Context(), `select now()`).Scan(&clock); err != nil {
 		t.Fatalf("read the database's clock: %v", err)
 	}
-	requireDepthRows(t, r, slug, 6+int(measures.Midnight(clock).Sub(at(6, 0, 0)).Hours()/24))
+	requireDepthRows(t, r, slug, 6+int(dayparts.Midnight(clock).Sub(at(6, 0, 0)).Hours()/24))
 	if day := r.day(t, EvalID(r.project, slug), "depth", "", at(4, 0, 0)); day.N != 2 {
 		t.Errorf("the 4th holds n %d, want both its readings", day.N)
 	}
@@ -409,7 +409,7 @@ func TestTheFillOfANewDayWaitsForAFirstReadingItCannotSeeYet(t *testing.T) {
 			if err := r.database.Pool.QueryRow(t.Context(), `select now()`).Scan(&clock); err != nil {
 				t.Fatalf("read the database's clock: %v", err)
 			}
-			read, next := measures.Midnight(clock).AddDate(0, 0, -2), measures.Midnight(clock).AddDate(0, 0, 1)
+			read, next := dayparts.Midnight(clock).AddDate(0, 0, -2), dayparts.Midnight(clock).AddDate(0, 0, 1)
 			const slug = "new-day"
 			holder := pauseInserts(t, r, "eval_days", "new.built_by = 'registering'")
 			writeErr, fillErr := race(t, holder,
@@ -677,14 +677,16 @@ func (f firstRegistrations) run(t *testing.T, queuedSlugs ...string) {
 		}
 		joined, ledger := r.documents.Join(ctx, tx)
 		defer ledger.Discard()
-		applied, err := r.documents.ApplyOps(joined, documentID, []model.EditOp{{Op: "insert", After: "end", Markdown: note}}, alice, nil)
+		ops := r.registry.documents.NewEdits()
+		ops.Insert("end", note)
+		_, changed, err := ops.Apply(joined, documentID, alice)
 		if err != nil {
 			return err
 		}
-		if !applied.Changed {
+		if !changed {
 			return errors.New("the edit changed nothing")
 		}
-		if _, err := r.documents.SnapshotVersion(joined, documentID, alice); err != nil {
+		if _, err := r.documents.SnapshotVersion(joined, documentID, model.Actor{ActorRecord: alice}); err != nil {
 			return err
 		}
 		return ledger.Commit(ctx)

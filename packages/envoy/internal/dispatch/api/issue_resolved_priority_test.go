@@ -34,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -797,7 +798,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 			DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
 			ProductionJobNames: []string{"release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
 			PopulationAuthors: []string{"octocat"},
-		}, model.Actor{Kind: "system", ID: "test"}); err != nil {
+		}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "test"}}); err != nil {
 			t.Fatalf("seed the delivery settings: %v", err)
 		}
 		merged := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -1143,7 +1144,7 @@ func TestARefusedMoveClearOrCreateWritesNothingElseOfItsRequest(t *testing.T) {
 		spec := readResolved(t, rig.handler, key).PrimaryArtifactID
 		if _, err := replaceDocumentText(rig.database, rig.served.deps.Docs, spec,
 			"Context\n\n:::ask{#p0-close urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::\n",
-			model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
+			model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: brokerTestPerson}}); err != nil {
 			t.Fatalf("rig: a person types a decision block into %s's spec: %v", seed.name(key), err)
 		}
 		before := rig.readResolvedStates(t, kept...)

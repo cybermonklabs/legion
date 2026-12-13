@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -89,11 +90,11 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 	start := time.Now().UTC().Truncate(time.Microsecond)
 	steps := []step{
 		{value: "the block as it was first written", far: "CORE/plan", at: start,
-			who: model.Actor{Kind: "user", ID: "alice"}, event: 11},
+			who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, event: 11},
 		{value: "the block after Bob rewrote its first line", far: "CORE/plan-v2", at: start.Add(time.Minute),
-			who: model.Actor{Kind: "user", ID: "bob"}, event: 12},
+			who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}, event: 12},
 		{value: "the block as the agent left it", far: "CORE/plan-v3", at: start.Add(2 * time.Minute),
-			who: model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, event: 13},
+			who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, event: 13},
 	}
 	// The document the block is part of, so the block's document_blocks row has a row to key on.
 	// The log the steps are counted against is read after these rows are written.

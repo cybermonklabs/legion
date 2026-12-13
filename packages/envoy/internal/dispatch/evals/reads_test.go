@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -165,7 +166,7 @@ func TestEachEvalReadsTheDayRowsOfItsOwnWriter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: read the first days: %v", test.as, err)
 		}
-		items, err := EvalDaysIn(t.Context(), r.database.Pool, test.entry.Definition, "", "", nil, window)
+		items, err := r.registry.EvalDaysIn(t.Context(), r.database.Pool, test.entry.Definition, "", "", nil, window)
 		if err != nil {
 			t.Fatalf("%s: read the items' day rows: %v", test.as, err)
 		}
@@ -200,7 +201,7 @@ func TestTheItemsDayOfTheDefaultRepositoryCombinesItsParts(t *testing.T) {
 	`, r.project, definition.EvalID, repo, legionfacts.DefaultRepo, day); err != nil {
 		t.Fatal(err)
 	}
-	days, err := EvalDaysIn(ctx, pool, definition, "", "", []string{repo, "acme/api"}, Range{From: day, To: day.AddDate(0, 0, 1)})
+	days, err := r.registry.EvalDaysIn(ctx, pool, definition, "", "", []string{repo, "acme/api"}, Range{From: day, To: day.AddDate(0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +229,7 @@ func TestItemsDayRowsSendSamplesOnlyForPRCIJobs(t *testing.T) {
 	`, r.project, definition.EvalID, repo, day, job); err != nil {
 		t.Fatal(err)
 	}
-	days, err := EvalDaysIn(ctx, pool, definition, repo, "", nil, Range{From: day, To: day.AddDate(0, 0, 1)})
+	days, err := r.registry.EvalDaysIn(ctx, pool, definition, repo, "", nil, Range{From: day, To: day.AddDate(0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,8 +238,8 @@ func TestItemsDayRowsSendSamplesOnlyForPRCIJobs(t *testing.T) {
 	}
 	for _, row := range days {
 		if row.Series == job {
-			row.DayPart.Series = measures.SeriesMinutes
-			cell := measures.FoldTiming([]measures.DayPart{row.DayPart})
+			row.Part.Series = measures.SeriesMinutes
+			cell := measures.FoldTiming([]dayparts.Part{row.Part})
 			if cell.MedianMinutes == nil || *cell.MedianMinutes != 4 {
 				t.Errorf("job median = %s, want 4", showValue(cell.MedianMinutes))
 			}
@@ -389,8 +390,8 @@ func (r *refresherRig) listedValues(t *testing.T, project string, window Range, 
 	stated, folded = map[string][]SeriesValues{}, map[string][]SeriesValues{}
 	for _, entry := range page.Items {
 		id := entry.Definition.EvalID
-		folded[id] = SeriesValuesOf(entry, slices.Clone(byEval[id]), firsts[id], window, compare)
-		stated[id] = built.Withhold(entry.Definition, SeriesValuesOf(entry, slices.Clone(byEval[id]), firsts[id], window, compare), window, compare)
+		folded[id] = r.registry.SeriesValuesOf(entry, slices.Clone(byEval[id]), firsts[id], window, compare)
+		stated[id] = built.Withhold(entry.Definition, r.registry.SeriesValuesOf(entry, slices.Clone(byEval[id]), firsts[id], window, compare), window, compare)
 	}
 	return stated, folded, page.Items
 }

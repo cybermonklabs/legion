@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -1995,7 +1996,7 @@ func TestAProjectWithoutAStartingPointIsReadOnceAndNothingReadsItAgain(t *testin
 	linux := newFakeDaemon(t, daemonState("LINUX", 20, planning("LINUX")))
 	seedLegionProject(t, rig.database, "INFRA", infra.URL)
 	seedProject(t, rig.database, "LINUX")
-	actor := model.Actor{Kind: "user", ID: "alice@example.com"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 
 	// The durable's first creation.
 	rig.start()
@@ -3222,7 +3223,7 @@ func TestARepointedSettingWhoseFirstReadFailsAppliesNoMessageOfTheDaemonItNamedB
 
 	named := newFakeDaemon(t, "")
 	named.refuses(http.StatusServiceUnavailable)
-	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("point INFRA at the named daemon: %v", err)
 	}
 	rig.wakeUp()

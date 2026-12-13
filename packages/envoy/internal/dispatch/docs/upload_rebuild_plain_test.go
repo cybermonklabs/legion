@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -97,7 +98,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	appendUpdates(t, NewPgVersioned(service.store), artifactID, stored)
 	stored = nil
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, kept, nil); err != nil {
 		t.Fatalf("mark the comment's anchor: %v", err)
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -74,7 +75,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 		t.Fatalf("begin the write that holds the author's person node: %v", err)
 	}
 	defer other.Rollback(context.Background())
-	who := model.Actor{Kind: "user", ID: brokerTestPerson}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: brokerTestPerson}}
 	at := time.Now().UTC()
 	if err := graphstore.Write(ctx, other, []graphstore.Node{
 		graphstore.PersonNode(brokerTestPerson, who, at, graphstore.NoEvent),

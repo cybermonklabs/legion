@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -37,7 +38,7 @@ func TestAFindSpellingASpansMarkupInsideItWithAWithOfTheSameMarkupIsTaken(t *tes
 			seedServiceText(t, service, artifactID, test.markdown)
 			before, _ := latestVersionOf(t, service.store, artifactID)
 			what := fmt.Sprintf("replace %q with %q in %q", test.find, test.with, test.markdown)
-			_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: test.find, With: test.with}}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+			_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: test.find, With: test.with}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil)
 			if test.want == "" {
 				var crosses *ErrFindCrossesSpan
 				if !errors.As(err, &crosses) {

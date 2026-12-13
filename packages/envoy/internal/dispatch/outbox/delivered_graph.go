@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -16,7 +17,7 @@ import (
 // graphWriter is who the node and tuple store records as the writer of what a batch delivered.
 // The event's own actor wrote the thing; that it reached a session is this process's fact and
 // nobody's act, as the schema seed's writer is the seed (migration 20261109051232).
-var graphWriter = model.Actor{Kind: "system", ID: "dispatch-outbox"}
+var graphWriter = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "dispatch-outbox"}}
 
 type graphWrite struct {
 	nodes  []graphstore.Node

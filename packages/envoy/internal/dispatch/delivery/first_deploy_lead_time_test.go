@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -33,7 +35,7 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 		t.Helper()
 		deploy, created, err := delivery.RecordDeploy(ctx, pool, displaymodel.Deploy{
 			Repo: repo, Program: "widgets", Commit: fmt.Sprintf("%040x", commit), DeployedAt: deployedAt,
-			Source: "route", RecordedBy: model.Actor{Kind: "system", ID: "test"},
+			Source: "route", RecordedBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "test"}},
 		})
 		if err != nil || !created {
 			t.Fatalf("record the deploy at %s: %v, created %t", deployedAt.Format(time.RFC3339), err, created)
@@ -87,7 +89,7 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 	}
 	builders := []struct {
 		name  string
-		build func(time.Time, []measures.PR) []measures.DayPart
+		build func(time.Time, []measures.PR) []dayparts.Part
 	}{
 		{"merge to production", measures.MergeToProductionDay},
 		{"first commit to production", measures.FirstCommitToProductionDay},

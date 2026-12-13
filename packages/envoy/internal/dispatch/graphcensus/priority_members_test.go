@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -25,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var priorityMembersActor = model.Actor{Kind: "user", ID: "alice"}
+var priorityMembersActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 // projectionCensus is the census of one stored projection against its walk, as
 // CensusPriorityMembers and CensusIssueResolved answer it.

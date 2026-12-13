@@ -10,10 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -47,12 +49,12 @@ func TestMain(m *testing.M) {
 const testBuild = "test-build"
 
 var (
-	alice = model.Actor{Kind: "user", ID: "alice"}
+	alice = dispatchwire.ActorRecord{Kind: "user", ID: "alice"}
 	// implementer is a Legion implementer's session acting with bob's agent token, as a worker
 	// session's write reaches the registry.
-	implementer = model.Actor{
+	implementer = dispatchwire.ActorRecord{
 		Kind: "session", ID: "session-implementer", Owner: new("bob"),
-		Origin: &model.ActorOrigin{SessionTitle: "Legion implementer · EVAL-7"},
+		Origin: &dispatchwire.ActorOrigin{SessionTitle: "Legion implementer · EVAL-7"},
 	}
 )
 
@@ -79,7 +81,11 @@ func newRig(t *testing.T) rig {
 	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('EVAL', 'Evaluation', 'alice')`); err != nil {
 		t.Fatalf("make project EVAL: %v", err)
 	}
-	return rig{database: database, documents: documents, registry: New(database, documents, broker, delivery.NewAttributor(refs.Renames{})), project: "EVAL"}
+	return rig{database: database, documents: documents, registry: New(database, evaladapter.Documents(documents, broker), evaladapter.Delivery(delivery.NewAttributor(refs.Renames{}))), project: "EVAL"}
+}
+
+func newReadStore() *Store {
+	return New(nil, nil, evaladapter.Delivery(delivery.NewAttributor(refs.Renames{})))
 }
 
 // row is one reading as a caller's JSON body carries it.
@@ -108,7 +114,7 @@ func (r rig) count(t *testing.T, statement string, args ...any) int {
 }
 
 // write logs rows under slug as caller and fails the test unless the write is stored.
-func (r rig) write(t *testing.T, slug string, caller model.Actor, rows ...json.RawMessage) Written {
+func (r rig) write(t *testing.T, slug string, caller dispatchwire.ActorRecord, rows ...json.RawMessage) Written {
 	t.Helper()
 	written, err := r.registry.WriteReadings(t.Context(), Batch{Project: r.project, Slug: slug, Rows: rows, Caller: caller, BuiltBy: testBuild})
 	if err != nil {
@@ -156,7 +162,7 @@ func (r rig) current(t *testing.T, projects ...string) Page[Entry] {
 
 // document answers the text and the blocks of the project's evals-md, failing the test when the
 // project has none.
-func (r rig) document(t *testing.T) (string, []model.ArtifactBlock) {
+func (r rig) document(t *testing.T) (string, ports.Blocks) {
 	t.Helper()
 	var id string
 	if err := r.database.Pool.QueryRow(t.Context(), `
@@ -164,7 +170,7 @@ func (r rig) document(t *testing.T) (string, []model.ArtifactBlock) {
 	`, r.project, DocumentSlug).Scan(&id); err != nil {
 		t.Fatalf("find the %s document of %s: %v", DocumentSlug, r.project, err)
 	}
-	text, blocks, err := r.documents.TextWithBlocks(t.Context(), id)
+	text, blocks, err := r.registry.documents.TextWithBlocks(t.Context(), id)
 	if err != nil {
 		t.Fatalf("read the %s document of %s: %v", DocumentSlug, r.project, err)
 	}

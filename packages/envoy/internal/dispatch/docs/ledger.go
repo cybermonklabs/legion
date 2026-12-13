@@ -281,7 +281,7 @@ var ErrQueueSealed = errors.New("docs: the transaction's write queue is sealed: 
 // joined to the ledger queues each of its own writes here at the point it makes it, so the batch
 // carries the transaction's statements, the document operations' and the route's, in the order
 // they were made. It refuses a ledger no caller joined and a sealed one (ErrQueueSealed).
-func (l *Ledger) Queue(step WriteStep) error {
+func (l *Ledger) Queue(step func(*store.WriteBatch) error) error {
 	if l.tx == nil {
 		return errUnjoined
 	}
@@ -305,7 +305,7 @@ func (l *Ledger) Queue(step WriteStep) error {
 // returned it (store.WriteBatch.Send), a callback's error unchanged, so a caller still tells a
 // typed refusal apart with errors.Is. It refuses a ledger no caller joined and a sealed one
 // (ErrQueueSealed), as Queue does.
-func (l *Ledger) AfterWrites(step WriteStep) error {
+func (l *Ledger) AfterWrites(step func(*store.WriteBatch) error) error {
 	if l.tx == nil {
 		return errUnjoined
 	}

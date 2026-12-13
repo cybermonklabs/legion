@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -23,7 +24,7 @@ import (
 // and the event.
 func previousReleaseReview(t *testing.T, ctx context.Context, tx pgx.Tx, broker *events.Broker, artifact model.Artifact, version int, state string, reason *string) (string, model.Event) {
 	t.Helper()
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
 		t.Fatalf("encode the review actor: %v", err)
@@ -42,7 +43,7 @@ func previousReleaseReview(t *testing.T, ctx context.Context, tx pgx.Tx, broker 
 // it inserts a review.
 func appendPreviousReleaseReviewEvent(t *testing.T, ctx context.Context, tx pgx.Tx, broker *events.Broker, artifact model.Artifact, version int, state string, reason *string) model.Event {
 	t.Helper()
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	eventType := "artifact.approved"
 	if state == "changes_requested" {
 		eventType = "artifact.changes_requested"
@@ -227,7 +228,7 @@ func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousReleaseWritesIt(t *tes
 	reviseDocument(t, handler, spec, "A second spec", "A third spec", 3)
 	artifact := decodeBody[model.Artifact](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+spec, nil, "alice"))
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 	carriesOne, carriesTwo := restoreSentence(1), restoreSentence(2)
 
 	tx, err := database.Pool.Begin(ctx)

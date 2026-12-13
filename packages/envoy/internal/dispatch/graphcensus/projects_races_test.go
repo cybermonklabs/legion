@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -17,7 +18,7 @@ func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testi
 	database := storetest.Open(t)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
-	seedIdentityIssue(t, database, at, model.Actor{Kind: "user", ID: "alice"})
+	seedIdentityIssue(t, database, at, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	first := insertIdentityDocument(t, database, "alice", at)
 	insertCreateEvent(t, database, 1, first)
 	kind := objectKindOf(t, graphstore.KindArtifact)
@@ -50,7 +51,7 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
-	seedIdentityIssue(t, database, at, model.Actor{Kind: "user", ID: "alice"})
+	seedIdentityIssue(t, database, at, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	const id = "11111111-1111-4111-8111-111111111111"
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (id, issue_key, author, body, created_at)
@@ -104,7 +105,7 @@ func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
-	seedIdentityIssue(t, database, at, model.Actor{Kind: "user", ID: "alice"})
+	seedIdentityIssue(t, database, at, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	const removed, standing = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
 	for _, id := range []string{removed, standing} {
 		if _, err := database.Pool.Exec(ctx, `
@@ -145,7 +146,7 @@ func TestObjectRowStandsReadsTheRowsOfAnAskAndAMessage(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
-	seedIdentityIssue(t, database, at, model.Actor{Kind: "user", ID: "alice"})
+	seedIdentityIssue(t, database, at, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	const ask, absent = "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"
 	if _, err := database.Pool.Exec(ctx, `
 		insert into asks (id, issue_key, author, question, created_at)

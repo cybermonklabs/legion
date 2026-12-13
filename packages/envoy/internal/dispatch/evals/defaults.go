@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -148,7 +147,7 @@ func judgingProject(defaults map[string]string, deployRepo string) string {
 // write of the commit lands together, so a read answers the old defaults or the new ones. It
 // answers how many projects the commit moved, which the page logs once it commits
 // (movePublished.log).
-func publishDefaults(ctx context.Context, tx pgx.Tx, build string, move *defaultsMove) (movePublished, error) {
+func (s *Store) publishDefaults(ctx context.Context, tx pgx.Tx, build string, move *defaultsMove) (movePublished, error) {
 	projects := slices.AppendSeq(make([]string, 0, len(move.live)), maps.Keys(move.live))
 	slices.Sort(projects)
 	repos := make([]string, len(projects))
@@ -196,13 +195,13 @@ func publishDefaults(ctx context.Context, tx pgx.Tx, build string, move *default
 	moved = slices.Compact(moved)
 	for _, project := range moved {
 		if _, err := tx.Exec(ctx, `select delivery_change_log_pending($1, $2, $3, null, null, null)`,
-			delivery.ChangeKindEvalDays, delivery.EvalDaysWrittenByDefaults, project); err != nil {
+			s.metadata.ChangeKindEvalDays, s.metadata.EvalDaysWrittenByDefaults, project); err != nil {
 			return movePublished{}, fmt.Errorf("log the default repository %s publishes: %w", project, err)
 		}
 	}
 	if move.judgingWas != move.judge {
 		if _, err := tx.Exec(ctx, `select delivery_change_log_pending($1, $2, $3, $4, null, null)`,
-			delivery.ChangeKindEvalDays, delivery.EvalDaysWrittenByDefaults, move.deployRepo, delivery.DefaultsJudgingRef); err != nil {
+			s.metadata.ChangeKindEvalDays, s.metadata.EvalDaysWrittenByDefaults, move.deployRepo, s.metadata.DefaultsJudgingRef); err != nil {
 			return movePublished{}, fmt.Errorf("log the change of the project whose published default is the deploy repository: %w", err)
 		}
 	}

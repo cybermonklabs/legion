@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -33,11 +34,11 @@ func TestAnEditWhoseForkWentAndWhoseRoomHasCommittedIsRefusedAsUnavailable(t *te
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document's room: %v", err)
 	}
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	// A mark whose author carries more text than a document's anchor marks may hold: the growth
 	// weigh refuses it once the write has moved the fork, so the operation abandons the fork
 	// (liveOperation.abandon) and leaves the transaction the update it appended before it.
-	heavy := model.Actor{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
+	heavy := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}}
 
 	refusal := joinedWrite(service, func(ctx context.Context) error {
 		first := []model.EditOp{{Op: "replace", Find: "First.", With: "First, agent."}}

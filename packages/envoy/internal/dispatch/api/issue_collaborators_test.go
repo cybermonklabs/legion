@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -588,7 +589,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 	t.Run("the stored holder is current when an overlapping write recorded it earlier", func(t *testing.T) {
 		t.Parallel()
 		key := createInteractionIssue(t, handler, "LAPS", "Overlapping writes", "spec").Key
-		daemon := model.Actor{Kind: "session", ID: legionDaemonSessionOf(key)}
+		daemon := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: legionDaemonSessionOf(key)}}
 		t1 := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
 		t2 := t1.Add(50 * time.Millisecond)
 		a := issueRoleHolderRecord{Role: "implementer", Session: "ses-a", RecordedAt: t2}

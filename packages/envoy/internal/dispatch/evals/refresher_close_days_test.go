@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 )
@@ -34,7 +34,7 @@ func (r *refresherRig) factsMarks(t *testing.T, seq int64, project, issue string
 		}
 		for _, at := range []*time.Time{change.TOld, change.TNew} {
 			if at != nil {
-				marked = append(marked, line(walkLegion, project, measures.Midnight(*at)))
+				marked = append(marked, line(walkLegion, project, dayparts.Midnight(*at)))
 			}
 		}
 	}
@@ -82,7 +82,7 @@ func TestAFactsChangeMarksAndRewritesTheIssuesCloseDaysAlone(t *testing.T) {
 	r.pass(t)
 	workFirst, workLast := legionHistoryDay(1).Add(20*time.Hour), history.d1.Add(6*time.Hour)
 	closedLater := legionHistoryDay(5).Add(9 * time.Hour)
-	legionDay := func(day time.Time) string { return line(walkLegion, "EVAL", measures.Midnight(day)) }
+	legionDay := func(day time.Time) string { return line(walkLegion, "EVAL", dayparts.Midnight(day)) }
 
 	worked := history.rows["EVAL-3"]
 	worked.WorkFirstAt, worked.WorkLastAt, worked.WorkHours = &workFirst, &workLast, 5

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -73,12 +74,12 @@ func TestAnUnnamedRoleMentionPinnedToTheThreadAuthorShowsItTheCommentTwice(t *te
 	wrote := rig.receiver(t, author)
 	claims := rig.receiver(t, claimant)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedIssue(t, rig.database, "T-1", &route)
 	// The claim is another session's, so the copy the owner's own work names is not the thread
 	// author's: that is the difference between 2 of 20 and 0 of 20.
-	claimIssue(t, rig.database, "T-1", model.Actor{Kind: "session", ID: claimant})
-	rootID := seedComment(t, rig.database, "T-1", model.Actor{Kind: "session", ID: author}, "Who is on this?", nil)
+	claimIssue(t, rig.database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: claimant}})
+	rootID := seedComment(t, rig.database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: author}}, "Who is on this?", nil)
 	body := "@" + target + " are you there?"
 	commentID := seedComment(t, rig.database, "T-1", alice, body, &rootID)
 	comment := appendEvent(t, rig.database, rig.broker, model.Event{
@@ -183,12 +184,12 @@ func TestAnUnnamedRoleMentionPinnedToAFollowerShowsItTheCommentTwice(t *testing.
 	follows := rig.receiver(t, follower)
 	claims := rig.receiver(t, claimant)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedIssue(t, rig.database, "T-1", nil)
 	// The claim is another session's, so the copy the owner's own work names is not the
 	// follower's: that copy waits for the attempt, and this one does not.
-	claimIssue(t, rig.database, "T-1", model.Actor{Kind: "session", ID: claimant})
-	askID := seedAsk(t, rig.database, "T-1", model.Actor{Kind: "session", ID: follower}, "Who is on this?")
+	claimIssue(t, rig.database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: claimant}})
+	askID := seedAsk(t, rig.database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: follower}}, "Who is on this?")
 	body := "@" + target + " are you there?"
 	commentID := seedComment(t, rig.database, "T-1", alice, body, nil)
 	comment := appendEvent(t, rig.database, rig.broker, model.Event{
@@ -281,11 +282,11 @@ func TestAnUnnamedRoleMentionPinnedToAPrimaryDocumentAuthorShowsItTheCommentTwic
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	wrote := rig.receiver(t, writer)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	// No route and no session claimant: that is the issue whose comments reach the sessions its
 	// primary document credits (takesPrimaryAuthors).
 	seedIssue(t, rig.database, "T-1", nil)
-	writerActor := model.Actor{Kind: "session", ID: writer}
+	writerActor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: writer}}
 	seedSpec(t, rig.database, "T-1", writerActor, []model.Actor{writerActor})
 	body := "@" + target + " are you there?"
 	commentID := seedComment(t, rig.database, "T-1", alice, body, nil)

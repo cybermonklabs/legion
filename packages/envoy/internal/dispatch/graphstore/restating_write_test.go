@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,7 +29,7 @@ func TestARestatingWriteKeepsTheValuesItDoesNotOwn(t *testing.T) {
 	ctx := context.Background()
 	seedSupertags(t, ctx, database, authorOnlyTestKind)
 	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 	for _, marked := range []string{StateProposed, StateSettled, StateOvertaken} {
 		t.Run(marked, func(t *testing.T) {
@@ -123,7 +124,7 @@ func TestARestatingWriteKeepsTheValuesItDoesNotOwn(t *testing.T) {
 // it again must not undo.
 func TestEveryObjectWriterRestatesItsNode(t *testing.T) {
 	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	comment, _ := CommentFacts(nil, "11111111-1111-4111-8111-111111111111", who, at, NoEvent, "", "", "CORE", nil)
 	for name, node := range map[string]Node{
 		"IssueNode":    IssueNode("CORE-1", "CORE", who, at),
@@ -153,7 +154,7 @@ func TestARestatingWriteKeepsTheStoredAttributes(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 	stored := Node{
 		Kind: KindSession, ID: "restated-attributes", Supertag: KindSession,

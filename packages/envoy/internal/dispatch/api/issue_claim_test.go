@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1245,9 +1246,9 @@ func whileTheRowIsHeld(
 		t.Fatalf("the request answered %d before it queued behind the issue's owner lock: %s", response.Code, response.Body.String())
 	}
 	holderActor := model.Actor{
-		Kind:   "session",
-		ID:     holder,
-		Origin: &model.ActorOrigin{SessionTitle: "worker " + holder},
+		ActorRecord: dispatchwire.ActorRecord{Kind: "session",
+			ID:     holder,
+			Origin: &dispatchwire.ActorOrigin{SessionTitle: "worker " + holder}},
 	}
 	if err := writeIssueClaim(ctx, tx, key, &holderActor); err != nil {
 		t.Fatalf("move the claim to %s: %v", holder, err)

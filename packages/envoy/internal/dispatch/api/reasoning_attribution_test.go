@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -130,7 +131,7 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 			// Attribution is no proof: the record names the session and proves nobody, so the
 			// one rule reads the node as nobody's, and the session the body named is no author.
 			if graphstore.ProvesAuthor(node.MadeBy) ||
-				graphstore.SameAuthor(node.MadeBy, model.Actor{Kind: "session", ID: bearerSession, Proven: true}) {
+				graphstore.SameAuthor(node.MadeBy, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: bearerSession, Proven: true}}) {
 				t.Errorf("%s/%s, made by %+v, proves an author under the one rule, want nobody", written.kind, written.id, node.MadeBy)
 			}
 		}
@@ -172,10 +173,10 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 		// The one rule reads the pod's write as its workload's: the session beside it is not
 		// proven, so the pod's token is its author and the session the body named is not.
 		subject := workload
-		if !graphstore.SameAuthor(node.MadeBy, model.Actor{Service: &subject}) {
+		if !graphstore.SameAuthor(node.MadeBy, model.Actor{ActorRecord: dispatchwire.ActorRecord{Service: &subject}}) {
 			t.Errorf("the pod's project lens, made by %+v, is not the workload %s's under the one rule", node.MadeBy, workload)
 		}
-		if graphstore.SameAuthor(node.MadeBy, model.Actor{Kind: "session", ID: podSession, Proven: true}) {
+		if graphstore.SameAuthor(node.MadeBy, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: podSession, Proven: true}}) {
 			t.Errorf("the pod's project lens, made by %+v, is the session %s's under the one rule, want the workload's", node.MadeBy, podSession)
 		}
 		requireAuthor(t, "the pod's read of its project lens", readLens(t, project.Address, asToken(podToken)).Author, podSession)

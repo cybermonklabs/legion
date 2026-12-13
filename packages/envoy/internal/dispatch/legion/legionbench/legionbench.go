@@ -46,6 +46,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -79,7 +80,7 @@ const (
 var repos = []string{"acme/infra-platform", "acme/infra-api", "acme/infra-web"}
 
 // actor is the actor every row this package writes that records one names.
-var actor = model.Actor{Kind: "system", ID: "legionbench"}
+var actor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "legionbench"}}
 
 // Spec is one load: the moment the history ends, the seed of every draw, the scale, the run rate,
 // the daemon INFRA's setting names, and whether the load must leave the facts for the server's

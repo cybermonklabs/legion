@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 )
 
 // runsPerWindowBound is delivery's maxRunsPerWindow, the most PR-checks runs ReadCIDays answers for
@@ -70,20 +72,21 @@ func TestARefusedCIReadOfADayWritesNoRowOfItsCIEvalsAndEveryRowOfTheNextDay(t *t
 		t.Fatalf("seed the second day's jobs: %v", err)
 	}
 
-	reads, err := r.registry.readDeliveryDays(ctx, settings, []keptRepo{{name: alphaRepo, deploys: true, since: first.AddDate(0, 0, -1)}}, days, nil)
+	reads, err := r.registry.readDeliveryDays(ctx, evaladapter.Settings(settings), []keptRepo{{name: alphaRepo, deploys: true, since: first.AddDate(0, 0, -1)}}, days, nil)
 	if err != nil {
 		t.Fatalf("read the two days: %v, want no refusal to fail the read", err)
 	}
 	if len(reads) != len(days) || len(reads[0].days) != 2 || len(reads[1].days) != 2 {
 		t.Fatalf("the read answered %d days, want %d, each read alone and with %s", len(reads), len(days), alphaRepo)
 	}
-	refusedCI := slices.IndexFunc(reads[0].refused, func(window delivery.RefusedWindow) bool {
+	refusedCI := slices.IndexFunc(reads[0].refused, func(view ports.RefusedWindow) bool {
+		window := evaladapter.DeliveryRefusedWindow(view)
 		return window.Repo == alphaRepo && window.Rows == delivery.RefusedPRChecksRuns
 	})
 	if refusedCI < 0 {
 		t.Fatalf("the first day names %v refused, want the PR-checks runs of %s past a bound of %d", reads[0].refused, alphaRepo, runsPerWindowBound)
 	}
-	if bound := reads[0].refused[refusedCI].Bound; bound != runsPerWindowBound {
+	if bound := reads[0].refused[refusedCI].Bound(); bound != runsPerWindowBound {
 		t.Fatalf("the refusal names a bound of %d, but the seed put one run past %d", bound, runsPerWindowBound)
 	}
 	if len(reads[1].refused) != 0 {
@@ -112,12 +115,12 @@ func TestARefusedCIReadOfADayWritesNoRowOfItsCIEvalsAndEveryRowOfTheNextDay(t *t
 	written := make([]ProjectDay, len(days))
 	for i, day := range days {
 		var want []DayRow
-		for _, row := range ZeroDeliveryDay(settings, project, day, []string{alphaRepo}).Rows {
+		for _, row := range r.registry.ZeroDeliveryDay(evaladapter.Settings(settings), project, day, []string{alphaRepo}).Rows {
 			if day.Equal(second) || row.DeployRepo != alphaRepo || !slices.Contains(ciEvals, slugOf(project, row.EvalID)) {
 				want = append(want, row)
 			}
 		}
-		zeros := reads[i].zeros(settings, project)
+		zeros := reads[i].zeros(evaladapter.Settings(settings), project)
 		if got, wanted := keys(zeros), keys(want); !slices.Equal(got, wanted) {
 			t.Errorf("%s: the zero rows are\n\t%s\nwant\n\t%s", day.Format(time.DateOnly), strings.Join(got, "\n\t"), strings.Join(wanted, "\n\t"))
 		}

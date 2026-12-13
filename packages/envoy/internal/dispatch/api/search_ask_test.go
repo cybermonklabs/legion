@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -177,7 +178,7 @@ func TestSearchAskHitsCarryTheirAnswerState(t *testing.T) {
 	})
 	retraction := model.AskResolution{
 		Kind: "retracted", Reason: "removed from the document in version 3",
-		Actor: model.Actor{Kind: "system", ID: "document-settlement"}, At: time.Now().UTC(),
+		Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "document-settlement"}}, At: time.Now().UTC(),
 	}
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent

@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -116,13 +117,13 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 func repairActor(id string) model.Actor {
 	owner, service := "alice", "legion"
 	return model.Actor{
-		Kind: "session",
-		ID:   id,
-		Origin: &model.ActorOrigin{
-			Host: "devbox", Machine: "machine-1", Cwd: "/work", Tmux: "main", Pane: "%1", SessionTitle: "Closer",
-		},
-		Owner:   &owner,
-		Service: &service,
+		ActorRecord: dispatchwire.ActorRecord{Kind: "session",
+			ID: id,
+			Origin: &dispatchwire.ActorOrigin{
+				Host: "devbox", Machine: "machine-1", Cwd: "/work", Tmux: "main", Pane: "%1", SessionTitle: "Closer",
+			},
+			Owner:   &owner,
+			Service: &service},
 	}
 }
 
@@ -286,7 +287,7 @@ func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.
 	awaitSettled(t, f.database, issue.PrimaryArtifactID)
 
 	// An earlier closer, then the latest one, whom the records must name.
-	earlier := model.Actor{Kind: "user", ID: "bob"}
+	earlier := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	closeWithoutWithdrawing(t, f, issue.Key, &earlier, time.Now().Add(-2*time.Hour))
 	reopenWithoutRestoring(t, f, issue.Key, "todo", earlier)
 	closer := repairActor("session-latest-closer")
@@ -453,7 +454,7 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
 	for _, ask := range asks {
-		requireWithdrawn(t, f.handler, issue.Key, ask, model.Actor{Kind: "user", ID: "alice", Proven: true})
+		requireWithdrawn(t, f.handler, issue.Key, ask, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}})
 	}
 	// The close's writes leave the spec's settlement armed, and a settlement armed before a reopen
 	// outlives the reopen's close of the room and loads the room again (docs' settlement.take), so
@@ -465,7 +466,7 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 	reopener := repairActor("session-reopener")
 	reopenWithoutRestoring(t, f, issue.Key, "in_progress", reopener)
 	// A later edit of the reopened issue is no reopen.
-	appendIssueEvent(t, f, issue.Key, "issue.updated", "in_progress", model.Actor{Kind: "user", ID: "bob"})
+	appendIssueEvent(t, f, issue.Key, "issue.updated", "in_progress", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 	opened := map[string]int{}
 	for _, ask := range asks {
 		opened[ask] = askEventCount(t, f.database, ask, "ask.opened")
@@ -834,7 +835,7 @@ func unreadableRepairFixture(t *testing.T, address string) (repairFixture, strin
 			return nil
 		})
 	})
-	closer := model.Actor{Kind: "user", ID: "alice"}
+	closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
 	return f, issue.Key, askID
 }
@@ -906,7 +907,7 @@ func TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog(t *testing.T) {
 	// Both issues have open asks, so the repair visits them in key order: PRIV before ZZZZ.
 	next := createInteractionIssue(t, f.handler, "ZZZZ", "Not reached before the deadline", "Before.\n")
 	nextAsk := createSessionAsk(t, f.handler, next.Key, "Should this remain open?")
-	closer := model.Actor{Kind: "user", ID: "alice"}
+	closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	closeWithoutWithdrawing(t, f, next.Key, &closer, time.Now().Add(-time.Hour))
 	fake := clocktest.New(time.Now())
 	recorded := &logtest.Recorder{}

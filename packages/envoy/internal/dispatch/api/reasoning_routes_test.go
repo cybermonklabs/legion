@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -758,7 +759,7 @@ func TestALensOnABlockOfACommentStandsOnItWhereEveryReaderKeysIt(t *testing.T) {
 	}
 
 	for login, want := range map[string][]string{"alice": {lens.Address, hidden.Address}, "bob": {lens.Address}} {
-		counts, err := refs.BacklinkCounts(t.Context(), rig.database.Pool, model.Actor{Kind: "user", ID: login},
+		counts, err := refs.BacklinkCounts(t.Context(), rig.database.Pool, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}},
 			refs.ItemComment.BlockKind(), []string{node}, nil)
 		if err != nil {
 			t.Fatalf("count the comment block's backlinks as %s: %v", login, err)

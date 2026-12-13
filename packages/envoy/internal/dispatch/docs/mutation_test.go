@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,7 +31,7 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
-		Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"},
+		Kind: MarkSuggestion, ID: "s1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}},
 	}, "brown", nil); err != nil {
 		t.Fatalf("mark a suggestion: %v", err)
 	}
@@ -43,7 +44,7 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 		return updates
 	}
 	updates := countUpdates()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	unjoined := context.Background()
 	token, err := service.currentToken(unjoined, artifactID)
 	if err != nil {
@@ -105,7 +106,7 @@ func TestSeedTextStoresTreeAndReturnsCanonicalMarkdown(t *testing.T) {
 	}
 	seedCtx, ledger := service.Join(context.Background(), tx)
 	defer ledger.Discard()
-	canonical, err := service.SeedText(seedCtx, artifactID, "## Database\nUse SQLite", model.Actor{Kind: "user", ID: "seed"})
+	canonical, err := service.SeedText(seedCtx, artifactID, "## Database\nUse SQLite", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "seed"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +148,7 @@ func TestSeedTextRollsBackWithCreatingTransaction(t *testing.T) {
 		t.Fatalf("begin seed transaction: %v", err)
 	}
 	seedCtx, ledger := service.Join(context.Background(), tx)
-	if _, err := service.SeedText(seedCtx, artifactID, "# Rolled back", model.Actor{Kind: "user", ID: "seed"}); err != nil {
+	if _, err := service.SeedText(seedCtx, artifactID, "# Rolled back", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "seed"}}); err != nil {
 		t.Fatalf("seed text: %v", err)
 	}
 	if err := tx.Rollback(context.Background()); err != nil {
@@ -168,7 +169,7 @@ func TestReplaceTextUpdatesLiveDocumentAndSettlesVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "# First")
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	if _, err := joinedReplaceText(service, artifactID, "# Replaced", actor); err != nil {
 		t.Fatalf("replace text: %v", err)
 	}
@@ -201,7 +202,7 @@ func TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne(t *testing.
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "before\n")
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	replace := func(markdown string, precondition *model.EditPrecondition) error {
 		return joinedWrite(service, func(ctx context.Context) error {
 			_, err := service.ReplaceText(ctx, artifactID, markdown, alice, precondition)
@@ -240,7 +241,7 @@ func TestReplaceTextWithTransactionRollsBackUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin replace transaction: %v", err)
 	}
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	joined, ledger := service.Join(ctx, tx)
 	if _, err := service.ReplaceText(joined, artifactID, "# Rolled back", actor, liveDocumentToken(t, service, artifactID)); err != nil {
 		t.Fatalf("replace text: %v", err)
@@ -283,7 +284,7 @@ func TestTransactionalApplySchedulesSettlementAfterCommit(t *testing.T) {
 		t.Fatalf("begin transactional edit: %v", err)
 	}
 	joined, ledger := service.Join(ctx, tx)
-	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil); err != nil {
 		t.Fatalf("apply transactional edit: %v", err)
 	}
 	if err := ledger.commit(ctx); err != nil {
@@ -306,7 +307,7 @@ func TestTransactionalApplyRefreshesAnchoredComment(t *testing.T) {
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
 		Kind: MarkComment,
 		ID:   commentID,
-		By:   model.Actor{Kind: "user", ID: "alice"},
+		By:   model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 	}, "target", nil); err != nil {
 		t.Fatalf("mark anchored comment: %v", err)
 	}
@@ -334,7 +335,7 @@ func TestTransactionalApplyRefreshesAnchoredComment(t *testing.T) {
 	joined, ledger := service.Join(context.Background(), tx)
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{
 		{Op: "insert", Markdown: "before ", Before: "target"},
-	}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil); err != nil {
 		t.Fatalf("apply transactional edit: %v", err)
 	}
 	if err := ledger.commit(context.Background()); err != nil {
@@ -368,7 +369,7 @@ func TestClosedIssueRejectsLiveEditsAndNamedVersions(t *testing.T) {
 	if _, err := service.store.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close document issue: %v", err)
 	}
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, actor, nil)
 	if !errors.Is(err, ErrIssueClosed) {
 		t.Fatalf("edit closed document error = %v, want ErrIssueClosed", err)
@@ -402,7 +403,7 @@ func TestALiveWriteIsRefusedWhileItsRoomsRecordReadsItsIssueClosedThoughTheOwner
 	requireRecordClosed(t, service, artifactID)
 	writeIssueClosed(t, database, "DOC-1", false)
 
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	edit := []model.EditOp{{Op: "replace", Find: "before", With: "after"}}
 	if _, err := joinedApplyOps(service, artifactID, edit, actor, nil); !errors.Is(err, ErrIssueClosed) {
 		t.Fatalf("edit of a document whose room's record reads its issue closed, the issue open again = %v, want ErrIssueClosed", err)
@@ -425,7 +426,7 @@ func TestClosedIssueTakesOnlyCommentMarksUnderWithCommentMarks(t *testing.T) {
 	if _, err := service.store.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close document issue: %v", err)
 	}
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	comment := MarkSpec{Kind: MarkComment, ID: "c1", By: actor}
 	if _, err := joinedMarkQuote(service, artifactID, comment, "before", nil); !errors.Is(err, ErrIssueClosed) {
 		t.Fatalf("comment mark without WithCommentMarks on a closed issue = %v, want ErrIssueClosed", err)
@@ -481,8 +482,8 @@ func TestNamedVersionIncludesTrackedActorsAndResetsRoom(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "before")
-	connected := model.Actor{Kind: "user", ID: "alice"}
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	connected := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	service.recordActor(t, artifactID, connected)
 	namedResult, err := namedVersion(t, service, artifactID, "checkpoint", actor)
 	version := namedResult.Version
@@ -503,8 +504,8 @@ func TestSnapshotVersionDoesNotAttributeUnchangedDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "# First")
-	snapshotter := model.Actor{Kind: "user", ID: "alice"}
-	editor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	snapshotter := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	editor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 
 	tx, err := service.store.Pool.Begin(context.Background())
 	if err != nil {
@@ -543,7 +544,7 @@ func TestSnapshotVersionWritesNoVersionForAnotherRenderersMarkdownOfUnchangedCon
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	snapshot := func() VersionResult {
 		t.Helper()
 		tx, err := service.store.Pool.Begin(ctx)
@@ -593,7 +594,7 @@ func TestSnapshotVersionWritesNoVersionForAnotherRendererVersionsSpellingOfTheSa
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	snapshot := func() VersionResult {
 		t.Helper()
 		var result VersionResult
@@ -629,8 +630,8 @@ func TestCommittedSnapshotAndNamedVersionsClearPendingAuthors(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
-	editor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	snapshotter := model.Actor{Kind: "user", ID: "alice"}
+	editor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
+	snapshotter := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := joinedReplaceText(service, artifactID, "after", editor); err != nil {
 		t.Fatalf("edit before snapshot: %v", err)
 	}
@@ -677,8 +678,8 @@ func TestVersionCaptureDoesNotClearAuthorsFromLaterEdits(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
-	first := model.Actor{Kind: "user", ID: "alice"}
-	second := model.Actor{Kind: "user", ID: "bob"}
+	first := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	second := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	if _, err := joinedReplaceText(service, artifactID, "first", first); err != nil {
 		t.Fatalf("first edit: %v", err)
 	}
@@ -733,10 +734,10 @@ func TestNamedVersionKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *test
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	service.addConnection(artifactID, 1, bob)
 	editAsPeer(t, service, artifactID, replaceRun("First.", "First, bob."))
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -783,9 +784,9 @@ func TestNamedVersionCreditsNoAuthorOfAnEditMadeAfterItsForkRead(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	service.addConnection(artifactID, 1, bob)
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -842,11 +843,11 @@ func TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := joinedReplaceText(service, artifactID, "First, alice.\n\nSecond.\n", alice); err != nil {
 		t.Fatalf("alice's edit: %v", err)
 	}
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	service.addConnection(artifactID, 1, bob)
 
 	ctx := context.Background()
@@ -884,7 +885,7 @@ func TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T)
 		t.Fatalf("latest version = %d, want %d, which already holds Bob's edit", latest, snapshot.Version.Number)
 	}
 	const both = "First, alice.\n\nSecond, bob.\n"
-	carol := model.Actor{Kind: "user", ID: "carol"}
+	carol := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 	if _, err := joinedReplaceText(service, artifactID, both+"\nThird, carol.\n", carol); err != nil {
 		t.Fatalf("carol's edit: %v", err)
 	}
@@ -904,8 +905,8 @@ func TestColdSnapshotCapturesFirstEditAfterWarm(t *testing.T) {
 	if err := service.srv.Apply(context.Background(), artifactID, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {}); err != nil && !errors.Is(err, ygws.ErrNoChanges) {
 		t.Fatalf("warm cold document: %v", err)
 	}
-	editor := model.Actor{Kind: "user", ID: "alice"}
-	snapshotter := model.Actor{Kind: "user", ID: "bob"}
+	editor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	snapshotter := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	editDone := make(chan error, 1)
 	go func() {
 		editDone <- func() error {
@@ -948,7 +949,7 @@ func TestReplaceTextAcceptsUnchangedEmptyDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "")
-	if _, err := joinedReplaceText(service, artifactID, "", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, artifactID, "", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("replace unchanged empty document: %v", err)
 	}
 }
@@ -968,7 +969,7 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 	settleCurrentGeneration(t, service, artifactID)
-	closer := model.Actor{Kind: "user", ID: "carol"}
+	closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 	withdrawn := []model.Ask{withdrawnAsk(blockAskOn(t, service, artifactID, "region"), closer)}
 
 	settled := liveWritesOf(t, service, artifactID)
@@ -1053,7 +1054,7 @@ func TestRefreshAnchorsClosesRowsBeforeUpdating(t *testing.T) {
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
 		Kind: MarkAsk,
 		ID:   askID,
-		By:   model.Actor{Kind: "user", ID: "alice"},
+		By:   model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 	}, "after", nil); err != nil {
 		t.Fatalf("mark ask: %v", err)
 	}
@@ -1079,7 +1080,7 @@ func TestRefreshAnchorsClosesRowsBeforeUpdating(t *testing.T) {
 	if _, err := service.events.Append(context.Background(), tx, model.Event{
 		IssueKey: new("DOC-1"),
 		Type:     "ask.opened",
-		Actor:    model.Actor{Kind: "user", ID: "alice"},
+		Actor:    model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload:  model.NewAskEventPayload(model.Ask{ID: askID}, model.ReferenceChanges{}, ""),
 	}); err != nil {
 		t.Fatalf("record opened ask event: %v", err)
@@ -1090,7 +1091,7 @@ func TestRefreshAnchorsClosesRowsBeforeUpdating(t *testing.T) {
 	`, "00000000-0000-4000-8000-000000000005", commentAnchor); err != nil {
 		t.Fatalf("create anchored comment: %v", err)
 	}
-	if err := service.refreshAnchors(context.Background(), tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := service.refreshAnchors(context.Background(), tx, artifactID, liveTree(t, service, artifactID), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("refresh anchors after closing rows: %v", err)
 	}
 
@@ -1124,10 +1125,10 @@ func TestNamedVersionIndexesDocumentReferences(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
-	if _, err := joinedReplaceText(service, artifactID, "See dispatch://DOC-1/artifact/spec.", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, artifactID, "See dispatch://DOC-1/artifact/spec.", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("replace document text: %v", err)
 	}
-	if _, err := namedVersion(t, service, artifactID, "reference", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := namedVersion(t, service, artifactID, "reference", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("write named version: %v", err)
 	}
 	var references int
@@ -1147,10 +1148,10 @@ func TestNamedVersionIndexesServerURLDocumentReferences(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
-	if _, err := joinedReplaceText(service, artifactID, "See https://dispatch.example/issues/DOC-1/spec.", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, artifactID, "See https://dispatch.example/issues/DOC-1/spec.", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("replace document text: %v", err)
 	}
-	if _, err := namedVersion(t, service, artifactID, "reference", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := namedVersion(t, service, artifactID, "reference", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("write named version: %v", err)
 	}
 	var references int
@@ -1179,7 +1180,7 @@ func TestSettledVersionNamesChangedReferenceTargets(t *testing.T) {
 		t.Fatalf("create cited ask: %v", err)
 	}
 	seedServiceText(t, service, artifactID, "# First")
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := joinedReplaceText(service,
 		artifactID, "# First\n\nWaiting on dispatch://DOC-1/ask/"+askID+".", actor); err != nil {
 		t.Fatalf("replace text: %v", err)
@@ -1218,7 +1219,7 @@ func TestVersionWritersReportChangedReferenceTargets(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "# First\n\nPending.")
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	issueKey := "DOC-1"
 	askIDs := make([]string, 0, 2)
 	for _, question := range []string{"Snapshot cites this?", "Named version cites this?"} {

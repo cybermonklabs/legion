@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,7 +30,7 @@ func TestTheBlockRefBackfillTakesAPublishedRowsCauseFromItsEvent(t *testing.T) {
 			}
 			defer tx.Rollback(ctx)
 			broker := events.NewBroker()
-			version, err := broker.Append(ctx, tx, model.Event{ArtifactID: &document, Type: "artifact.version", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"artifact_id": document, "version": map[string]any{"number": 1}}})
+			version, err := broker.Append(ctx, tx, model.Event{ArtifactID: &document, Type: "artifact.version", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: map[string]any{"artifact_id": document, "version": map[string]any{"number": 1}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -41,14 +42,14 @@ func TestTheBlockRefBackfillTakesAPublishedRowsCauseFromItsEvent(t *testing.T) {
 			}
 			publication := version
 			if kind != "other event" {
-				publication, err = broker.Append(ctx, tx, model.Event{Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"}, Payload: payload})
+				publication, err = broker.Append(ctx, tx, model.Event{Type: "references.published", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "block-index"}}, Payload: payload})
 				if err != nil {
 					t.Fatal(err)
 				}
 			}
 			at := time.Now().UTC().Truncate(time.Microsecond)
 			address := refKey + "#p1"
-			if err := graphstore.Write(ctx, tx, []graphstore.Node{{Kind: "block", ID: address, Supertag: "block", Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "PUB", MadeAt: at, MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: version.ID}}, nil); err != nil {
+			if err := graphstore.Write(ctx, tx, []graphstore.Node{{Kind: "block", ID: address, Supertag: "block", Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "PUB", MadeAt: at, MadeBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, SourceEvent: version.ID}}, nil); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := tx.Exec(ctx, `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, created_at, changed_at) values ($1, 'p1', $2, 'paragraph', 'sum', 'A mention.', 1, $3, $3)`, document, address, at); err != nil {

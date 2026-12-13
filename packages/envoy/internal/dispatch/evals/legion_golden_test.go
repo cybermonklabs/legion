@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -354,7 +354,7 @@ func compareLegionWindows(t *testing.T, r rig, project string, windows []goldenR
 		if err != nil {
 			t.Fatalf("read the day rows of %s: %v", window.Window.Name, err)
 		}
-		parts := map[string][]measures.DayPart{}
+		parts := map[string][]dayparts.Part{}
 		for _, row := range read {
 			slug := strings.TrimPrefix(row.EvalID, project+"/")
 			parts[slug] = append(parts[slug], row.Part)
@@ -388,7 +388,7 @@ func compareLegionWindows(t *testing.T, r rig, project string, windows []goldenR
 }
 
 // compareFolds compares every number of report with the folds of parts in cut.
-func compareFolds(check *legionCheck, parts map[string][]measures.DayPart, cut metrics.Scope, report goldenReport) {
+func compareFolds(check *legionCheck, parts map[string][]dayparts.Part, cut metrics.Scope, report goldenReport) {
 	finished := float64(report.Finished)
 
 	work := metrics.FoldWorkTime(parts[SlugLegionWorkTime], cut)
@@ -517,8 +517,8 @@ type splittingWeek struct {
 // splittingWeeks is legion-splitting over parts in cut week by week: parts grouped by the UTC
 // Monday their day's week begins on, each group folded (metrics.FoldSplitting), oldest first, a
 // week kept where it holds a filing or a finished issue.
-func splittingWeeks(parts []measures.DayPart, cut metrics.Scope) []splittingWeek {
-	byWeek := map[time.Time][]measures.DayPart{}
+func splittingWeeks(parts []dayparts.Part, cut metrics.Scope) []splittingWeek {
+	byWeek := map[time.Time][]dayparts.Part{}
 	for _, part := range parts {
 		day := part.Day.UTC().Truncate(24 * time.Hour)
 		monday := day.AddDate(0, 0, -((int(day.Weekday()) + 6) % 7))

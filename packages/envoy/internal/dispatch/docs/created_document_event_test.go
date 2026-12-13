@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,7 +32,7 @@ func TestACreatedDocumentsEventNamesItAndCausesItsNodeAndBlocks(t *testing.T) {
 		}
 		row := NewArtifact{
 			Project: &project, RefPrefix: project, Slug: "created-md", Name: "created.md",
-			CreatedBy: model.Actor{Kind: "user", ID: "alice"},
+			CreatedBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		}
 		var err error
 		artifact, written, err = CreateDocument(ctx, f.service, row, seed)

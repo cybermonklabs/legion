@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -428,7 +429,7 @@ func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.
 	// Keep a stale needs tuple asserted while issue_links changes.
 	const staleNeedsKind = "needs"
 	now := time.Now().UTC()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(ctx, tx,
 			[]graphstore.Node{

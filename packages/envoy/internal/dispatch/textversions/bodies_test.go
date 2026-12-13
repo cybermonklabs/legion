@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -516,7 +517,7 @@ func TestAnIssueEventBeforeAnyVersionOfItsIssueIsWarnedOfOnce(t *testing.T) {
 		created := createIssue(t, database, broker, 3, "Retire the old keys", "# Retirement\n\nRetire each key the rotation replaced.")
 		project, missing := textversionstest.Project, textversionstest.Project+"-4"
 		retitled := textversionstest.CommitEvents(t, database, broker, model.Event{ProjectKey: &project, Type: "issue.updated",
-			Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"key": missing, "title": "Audit the verifiers again"}})[0]
+			Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: map[string]any{"key": missing, "title": "Audit the verifiers again"}})[0]
 
 		got, _ := requireWarnedOnceByItsBatch(t, database, readLoggedEvents(t, database, created, retitled),
 			"names an issue the log never created and the database does not hold", missing, retitled)
@@ -772,7 +773,7 @@ func appendCommentEvent(t *testing.T, tx pgx.Tx, broker *events.Broker, eventTyp
 // the owner, as the routes write them.
 func appendOwnedCommentEvent(t *testing.T, tx pgx.Tx, broker *events.Broker, owner commentOwner, eventType, id, body string, createdAt time.Time) int64 {
 	t.Helper()
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	payload := model.CommentEventPayload{Comment: model.Comment{
 		ID: id, IssueKey: owner.issue, ArtifactID: owner.document, Author: actor, CreatedAt: createdAt,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},

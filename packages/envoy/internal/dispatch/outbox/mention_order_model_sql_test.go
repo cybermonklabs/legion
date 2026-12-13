@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,7 +31,7 @@ func TestTheModelsCopyRuleIsTheSQLRule(t *testing.T) {
 	broker := events.NewBroker()
 	const lastSeq = 4
 	route := "session:s1"
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seed := func(t *testing.T, key string) ([]int64, model.Event) {
 		t.Helper()
 		message := func(id, body string) model.Event {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -847,7 +848,7 @@ func kindArray(kinds []string) string {
 func writeSupertagIntoTheCrowdedNode(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	at := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	const event = 9200001
 	node := Node{
 		Kind: "supertag", ID: crowdedSupertagID, Supertag: "supertag",
@@ -885,8 +886,8 @@ func probeAsOf() time.Time { return probeStart().Add(150 * time.Minute) }
 func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	start := probeStart()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	for _, write := range []struct {
 		event  int64
 		nodes  []Node
@@ -979,7 +980,7 @@ func writeOneLongValue(t *testing.T, ctx context.Context, pool *store.Pool) stri
 	t.Helper()
 	value := randomValue(t, longValueBytes)
 	at := probeStart()
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	node := Node{
 		Kind: longValueKind, ID: longValueID, Supertag: "block",
 		Visibility: VisibilityProject, State: StateLive,
@@ -1034,7 +1035,7 @@ func subtreeBeneath() []string {
 func writeSubtree(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	at := time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	const placed, moved = 9300001, 9300002
 	node := func(kind, id, state string) Node {
 		return Node{

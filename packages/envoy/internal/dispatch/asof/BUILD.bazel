@@ -45,6 +45,7 @@ go_test(
     tags = ["external"],  # keep
     deps = [
         ":asof",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/prioritystore",

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -156,12 +157,12 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)
 	database := writes.database
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	writes.createIssue(t, "CENS-1", 1, "U", alice)
 
-	session := model.Actor{Kind: "session", ID: "ses_lock_steps"}
-	zed := model.Actor{Kind: "user", ID: "zed"}
-	amy := model.Actor{Kind: "user", ID: "amy"}
+	session := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_lock_steps"}}
+	zed := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "zed"}}
+	amy := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "amy"}}
 	type seededComment struct {
 		id    string
 		by    model.Actor
@@ -287,7 +288,7 @@ func requireTheRoleBatchLockOrder(t *testing.T) {
 	const role = "lock-steps-role"
 	writes := newAddressingWrites(t)
 	database := writes.database
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	writes.createIssue(t, "CENS-1", 1, "U", alice)
 	routed := writes.route(t, "CENS-1", role, alice)
 	page := graphstore.RolePageID(role)

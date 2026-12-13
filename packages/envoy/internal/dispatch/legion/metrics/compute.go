@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -693,9 +693,9 @@ func tablePhase(phase string) string {
 }
 
 // quantile is the q-th quantile of samples in ascending order, "linear interpolation between the
-// closest ranks", and zero for none: the delivery measures' own rule (measures.Quantile), rounded
+// closest ranks", and zero for none: dayparts.Quantile's rule, rounded
 // as every number of a fold is.
-func quantile(sorted measures.SortedSamples, q float64) float64 {
+func quantile(sorted dayparts.SortedSamples, q float64) float64 {
 	if sorted.Len() == 0 {
 		return 0
 	}

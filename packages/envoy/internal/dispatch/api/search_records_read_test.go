@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -423,7 +424,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		t.Fatalf("begin the access writes: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	by := model.Actor{Kind: "user", ID: "alice"}
+	by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
 		t.Fatalf("name carol on SEEN's access list: %v", err)
 	}
@@ -561,7 +562,7 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 		t.Fatalf("begin the access writes: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	by := model.Actor{Kind: "user", ID: "alice"}
+	by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
 		t.Fatalf("name carol on SEEN's access list: %v", err)
 	}
@@ -653,7 +654,7 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 		t.Fatalf("begin the access writes: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	by := model.Actor{Kind: "user", ID: "alice"}
+	by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
 		t.Fatalf("give VAULT to alice: %v", err)
 	}
@@ -717,7 +718,7 @@ func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 		t.Fatalf("begin the access writes: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "ROSTER", access.PrincipalPerson, carol, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "ROSTER", access.PrincipalPerson, carol, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("name carol on ROSTER's access list: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -766,7 +767,7 @@ func TestASearchRecordOfABrokerTokenIsHeldToThePersonRuleOfWhomItActsFor(t *test
 		t.Fatalf("begin the access writes: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, _, err := access.AddPrincipal(ctx, tx, rig.deps.Events, "ROSTER", access.PrincipalPerson, carol, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, _, err := access.AddPrincipal(ctx, tx, rig.deps.Events, "ROSTER", access.PrincipalPerson, carol, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("name carol on ROSTER's access list: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

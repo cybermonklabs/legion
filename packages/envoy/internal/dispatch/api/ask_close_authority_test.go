@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -105,7 +106,7 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 		}
 	}
 	other := map[string]any{"kind": "session", "id": closeAuthorityOther}
-	asker := model.Actor{Kind: "session", ID: closeAuthorityAsker}
+	asker := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: closeAuthorityAsker}}
 
 	for _, row := range []struct {
 		name  string
@@ -144,7 +145,7 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 		inBrowser := openRequest(t)
 		requireTaken(t, "alice's resolve in her browser",
 			dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+inBrowser+"/resolve", closeOnV1("resolved", nil), "alice"), http.StatusOK)
-		requireClosed(t, inBrowser, "resolved", model.Actor{Kind: "user", ID: "alice"})
+		requireClosed(t, inBrowser, "resolved", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 		// The person scope alone, without approve: closing a request records no review.
 		token := mintPersonalToken(t, handler, "alice", actingTokenName, []string{model.ScopePerson})
 		byToken := openRequest(t)
@@ -152,7 +153,7 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 			agentRequest(t, handler, http.MethodPut, "/api/v2/asks/"+byToken+"/state", closeOnV2("resolved", other), token.Token), http.StatusOK)
 		// Recorded as the session it names, as a close always was: only an edit of another
 		// session's ask is recorded as the person.
-		requireClosed(t, byToken, "resolved", model.Actor{Kind: "session", ID: closeAuthorityOther})
+		requireClosed(t, byToken, "resolved", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: closeAuthorityOther}})
 	})
 
 	t.Run("row 8: a token of another project on a private project answers as an ask nobody has", func(t *testing.T) {
@@ -224,10 +225,10 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 	t.Run("row 10: B closes a question that is no approval request, as before", func(t *testing.T) {
 		resolved := openAskAs(t, handler, issue.Key, closeAuthorityAsker, "Which transport, resolved by another session?")
 		requireTaken(t, "B's resolve of A's question on /api/v1", onV1(resolved, closeOnV1("resolved", other)), http.StatusOK)
-		requireClosed(t, resolved, "resolved", model.Actor{Kind: "session", ID: closeAuthorityOther})
+		requireClosed(t, resolved, "resolved", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: closeAuthorityOther}})
 		retracted := openAskAs(t, handler, issue.Key, closeAuthorityAsker, "Which transport, retracted by another session?")
 		requireTaken(t, "B's retraction of A's question on /api/v2", onV2(retracted, closeOnV2("retracted", other)), http.StatusOK)
-		requireClosed(t, retracted, "retracted", model.Actor{Kind: "session", ID: closeAuthorityOther})
+		requireClosed(t, retracted, "retracted", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: closeAuthorityOther}})
 	})
 
 	t.Run("row 11: the v2 route row declares NOT_AUTHOR", func(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -53,7 +54,7 @@ func copiedAskSource(t *testing.T, service *Service, document string) map[string
 		t.Fatalf("source asks = %v, want three", ids)
 	}
 	answerAskOnItsNode(t, service, ids["copy-answered"], model.AskAnswer{User: "alice", Selected: []string{"Yes"}, At: time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)})
-	resolveAskOnItsNode(t, service, ids["copy-resolved"], model.AskResolution{Kind: "resolved", Reason: "Waived.", Actor: model.Actor{Kind: "user", ID: "alice"}, At: time.Now().UTC()})
+	resolveAskOnItsNode(t, service, ids["copy-resolved"], model.AskResolution{Kind: "resolved", Reason: "Waived.", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, At: time.Now().UTC()})
 	return ids
 }
 
@@ -64,7 +65,7 @@ func copiedAskSource(t *testing.T, service *Service, document string) map[string
 func answerAskOnItsNode(t *testing.T, service *Service, askID string, answer model.AskAnswer) {
 	t.Helper()
 	change := asks.Answered(answer)
-	change.Who, change.At = model.Actor{Kind: "user", ID: answer.User}, answer.At
+	change.Who, change.At = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: answer.User}}, answer.At
 	settleAskOnItsNode(t, service, askID, change)
 }
 
@@ -195,7 +196,7 @@ func TestACopysSourceDocumentIsTheSourceAsksPartOf(t *testing.T) {
 	arms, params, err := graphstore.WriteArms(1, nil, nil, []graphstore.Claim{{
 		FromKind: graphstore.KindAsk, FromID: source, Kind: graphstore.TuplePartOf,
 		ToKind: graphstore.KindArtifact, ToID: elsewhereKey,
-		At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
+		At: time.Now().UTC(), Who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, SourceEvent: graphstore.NoEvent,
 	}})
 	if err != nil {
 		t.Fatalf("build the move of the source ask's node: %v", err)
@@ -627,7 +628,7 @@ func TestADocumentEditOfADecidedAsksWordingIsWrittenBackAndLeavesItsRow(t *testi
 			})
 		},
 		"upload": func(t *testing.T, service *Service, document string) {
-			if _, err := joinedReplaceText(service, document, "Context\n\n"+tuesdayBlock, model.Actor{Kind: "session", ID: "uploader"}); err != nil {
+			if _, err := joinedReplaceText(service, document, "Context\n\n"+tuesdayBlock, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "uploader"}}); err != nil {
 				t.Fatalf("upload the reworded document: %v", err)
 			}
 		},
@@ -1125,7 +1126,7 @@ func TestACopyAnAgentsEditDropsStatesNoCopiedFrom(t *testing.T) {
 		}
 	}
 
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the agent's edit: %v", err)
@@ -1483,7 +1484,7 @@ func answerSource(ctx context.Context, service *Service, original string, source
 // (closeSourceGate) until between has returned, so the statements after the rows run only then.
 // It returns its error rather than failing the test, so it can run off the test's goroutine.
 func closeSource(ctx context.Context, service *Service, original, blockID string, source model.Ask, answer *model.AskAnswer, between func()) error {
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin closing the source: %w", err)

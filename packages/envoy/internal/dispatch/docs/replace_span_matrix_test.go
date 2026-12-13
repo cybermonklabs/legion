@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -859,7 +860,7 @@ func TestAReplaceOverEachPlaceOfEachSpanKindAnswersAsR2Says(t *testing.T) {
 		"R2c": {pmdoc.SpellsAnotherLink, pmdoc.SpellsAnotherLinkAlone, pmdoc.RemovesAnotherLink},
 		"R2d": {pmdoc.CutsLinkWrittenAsItsText},
 	}
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	for _, row := range replaceSpanRows() {
 		t.Run(fmt.Sprintf("%s, %s, %s, with %s", row.span, row.place, row.markup, row.mark), func(t *testing.T) {
 			t.Parallel()

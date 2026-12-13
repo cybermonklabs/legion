@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -260,7 +261,7 @@ func writeAskBatch(ctx context.Context, database *store.Store, batch []askBatchR
 		case state == asks.StateResolved && resolution != nil:
 			who, at = resolution.Actor, resolution.At
 		case answer != nil:
-			who, at = model.Actor{Kind: "user", ID: answer.User, Act: answer.Act}, answer.At
+			who, at = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: answer.User, Act: answer.Act}}, answer.At
 		}
 		answerNodes, answerFacts, err := asks.AnswerFacts(id, state, answer, resolution, who, at, settled)
 		if err != nil {

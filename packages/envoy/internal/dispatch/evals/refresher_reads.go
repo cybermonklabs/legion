@@ -10,9 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -95,7 +93,7 @@ func (s *Store) readRefresherEvents(ctx context.Context, after, safe int64, limi
 		if unowned[project] {
 			continue
 		}
-		held, err := delivery.CountUnownedP0(ctx, s.database.Pool, project)
+		held, err := s.delivery.CountUnownedP0(ctx, s.database.Pool, project)
 		if err != nil {
 			return eventPage{}, fmt.Errorf("count the unowned P0 issues of %s: %w", project, err)
 		}
@@ -143,7 +141,7 @@ func (s *Store) deliveryItemDays(ctx context.Context, prs map[string]pullRequest
 			from unnest($1::text[], $2::int[]) as given(repo, number)
 			join delivery_runs run on run.repo = given.repo and run.pr_number = given.number
 			where run.kind = $3 and run.event = 'pull_request'
-		`, repos, numbers, string(delivery.DeliveryRunKindPRChecks))
+		`, repos, numbers, s.metadata.RunKindPRChecks)
 		if err != nil {
 			return nil, fmt.Errorf("read the PR-checks runs of %d changed pull requests: %w", len(members), err)
 		}
@@ -151,7 +149,7 @@ func (s *Store) deliveryItemDays(ctx context.Context, prs map[string]pullRequest
 		var id int64
 		var started time.Time
 		if _, err := pgx.ForEachRow(rows, []any{&repo, &id, &started}, func() error {
-			member, day := RunMember(repo, id), measures.Midnight(started)
+			member, day := RunMember(repo, id), dayparts.Midnight(started)
 			at[member], checks[member] = &day, true
 			return nil
 		}); err != nil {
@@ -192,7 +190,7 @@ func collectDays(rows pgx.Rows, at map[string]*time.Time) error {
 	var member string
 	var moment time.Time
 	_, err := pgx.ForEachRow(rows, []any{&member, &moment}, func() error {
-		day := measures.Midnight(moment)
+		day := dayparts.Midnight(moment)
 		at[member] = &day
 		return nil
 	})
@@ -223,7 +221,7 @@ func (s *Store) owedDays(ctx context.Context, projects []string) ([]owedDay, err
 		}
 		var one owedDay
 		if _, err := pgx.ForEachRow(rows, []any{&one.project, &one.family, &one.day}, func() error {
-			one.day = measures.Midnight(one.day)
+			one.day = dayparts.Midnight(one.day)
 			owed = append(owed, one)
 			return nil
 		}); err != nil {
@@ -332,7 +330,7 @@ func collectHeld(rows pgx.Rows, what string) ([]heldMember, error) {
 	var held []heldMember
 	var one heldMember
 	if _, err := pgx.ForEachRow(rows, []any{&one.project, &one.member, &one.day, &one.shippedBy}, func() error {
-		one.day = measures.Midnight(one.day)
+		one.day = dayparts.Midnight(one.day)
 		held = append(held, one)
 		return nil
 	}); err != nil {
@@ -363,7 +361,7 @@ func (s *Store) subtreeFilingDays(ctx context.Context, keys []string) ([]project
 	var project string
 	var filed time.Time
 	if _, err := pgx.ForEachRow(rows, []any{&project, &filed}, func() error {
-		days = append(days, projectDay{project: project, day: measures.Midnight(filed)})
+		days = append(days, projectDay{project: project, day: dayparts.Midnight(filed)})
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the filings below %d issues: %w", len(keys), err)
@@ -400,7 +398,7 @@ func (s *Store) subtreeCloseDays(ctx context.Context, keys []string) ([]projectD
 	var project string
 	var closed time.Time
 	if _, err := pgx.ForEachRow(rows, []any{&project, &closed}, func() error {
-		days = append(days, projectDay{project: project, day: measures.Midnight(closed)})
+		days = append(days, projectDay{project: project, day: dayparts.Midnight(closed)})
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the closes below %d issues: %w", len(keys), err)
@@ -457,7 +455,7 @@ func (s *Store) firstDays(ctx context.Context, zeros map[string][]DayRow, before
 		var key evalKey
 		var day time.Time
 		if _, err := pgx.ForEachRow(read, []any{&project, &key.eval, &key.deployRepo, &day}, func() error {
-			day = measures.Midnight(day)
+			day = dayparts.Midnight(day)
 			if since, held := first[project][key]; !held || day.Before(since) {
 				first[project][key] = day
 			}
@@ -497,7 +495,7 @@ func (s *Store) heldDays(ctx context.Context, family string, projects, slugs []s
 		var project string
 		var day time.Time
 		if _, err := pgx.ForEachRow(rows, []any{&project, &day}, func() error {
-			held[builtDay{family: family, project: project, day: measures.Midnight(day)}] = true
+			held[builtDay{family: family, project: project, day: dayparts.Midnight(day)}] = true
 			return nil
 		}); err != nil {
 			return nil, fmt.Errorf("read the days holding %s rows from %s through %s: %w", family, from.Format(time.DateOnly), through.Format(time.DateOnly), err)
@@ -519,7 +517,7 @@ func (s *Store) deliveryInputStart(ctx context.Context, repos []string) (*time.T
 				cross join lateral (select least(
 					(select min(started_at) from delivery_runs where repo = kept.repo and kind = $2),
 					(select min(started_at) from delivery_runs where repo = kept.repo and kind = $3)) as first) runs))
-	`, nonNil(repos), string(delivery.DeliveryRunKindDeploy), string(delivery.DeliveryRunKindPRChecks)).Scan(&earliest); err != nil {
+	`, nonNil(repos), s.metadata.RunKindDeploy, s.metadata.RunKindPRChecks).Scan(&earliest); err != nil {
 		return nil, fmt.Errorf("read the first delivery input: %w", err)
 	}
 	return earliest, nil
@@ -634,7 +632,7 @@ func (r *refresh) awaitRegistrations(ctx context.Context, project string) error 
 		return fmt.Errorf("begin the wait for %s's registrations: %w", project, err)
 	}
 	defer tx.Rollback(ctx)
-	if err := docs.LockProjectArtifacts(ctx, tx, project); err != nil {
+	if err := r.store.documents.LockProjectArtifacts(ctx, tx, project); err != nil {
 		return err
 	}
 	var document string

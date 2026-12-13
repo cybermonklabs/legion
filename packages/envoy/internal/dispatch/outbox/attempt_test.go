@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -64,9 +65,9 @@ func seedThreeDestinationEvent(t *testing.T, database *store.Store, broker *even
 	t.Helper()
 	route := "role:reviewer"
 	seedIssue(t, database, "T-1", &route)
-	root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "writer"}, "Draft", nil)
+	root := seedComment(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "writer"}}, "Draft", nil)
 	return appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.CommentEventPayload{Comment: model.Comment{
 			ID: "reply", IssueKey: new("T-1"), Body: "Reviewed", ReplyTo: &root,
 		}},
@@ -83,7 +84,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	broker := events.NewBroker()
 	event := seedThreeDestinationEvent(t, database, broker)
 	next := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Next"},
 	})
 	unreachable := fmt.Errorf("bus: %w: waiting for NATS to reconnect: context deadline exceeded", bus.ErrUnavailable)
@@ -213,16 +214,16 @@ func TestEveryDenialNamesItsDestination(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	reply := seedThreeDestinationEvent(t, database, broker)
-	askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "asker"}, "Ship it?")
+	askID := seedAsk(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "asker"}}, "Ship it?")
 	seedFollower(t, database, askID, "follower")
 	askReply := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.CommentEventPayload{Comment: model.Comment{
 			ID: "answer", IssueKey: new("T-1"), Body: "Yes", AskID: &askID,
 		}},
 	})
 	claim := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "issue.claimed", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "issue.claimed", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: map[string]any{
 			"key":            "T-1",
 			"previous_claim": map[string]any{"actor": map[string]any{"kind": "session", "id": "claimant"}},

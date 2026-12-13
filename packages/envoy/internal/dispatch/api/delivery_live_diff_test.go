@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -1031,7 +1032,7 @@ func TestDiffAgainstAPagesRevsAfterReconnect(t *testing.T) {
 	nowBody := liveTimelineOf(to, []delivery.DeliveryPRView{retitled, livePR(3), livePR(5)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{})
 	nowBody.SessionGroups = []delivery.SessionGroup{{
 		ID: "8b1f0e64-58c4-4a3b-9b1e-6f4b2a8d1c11", Name: "Planners", Sessions: []string{"s-1"},
-		CreatedBy: model.Actor{Kind: "user", ID: "alice"}, CreatedAt: to, UpdatedBy: model.Actor{Kind: "user", ID: "alice"}, UpdatedAt: to,
+		CreatedBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, CreatedAt: to, UpdatedBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, UpdatedAt: to,
 	}}
 	now := mustEncodeLive(t, deliveryLiveTimeline, nowBody)
 

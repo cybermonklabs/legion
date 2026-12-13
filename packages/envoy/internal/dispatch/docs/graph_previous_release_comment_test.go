@@ -6,6 +6,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -60,8 +61,8 @@ func TestACommentThePreviousReleaseWritesAfterTheBackfillReachesTheStore(t *test
 	// and a reply to it, and leaves.
 	registerProcess(t, database, "")
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
-	person := model.Actor{Kind: "user", ID: "Bob"}
-	session := model.Actor{Kind: "session", ID: "previous-release-replying-session"}
+	person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Bob"}}
+	session := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "previous-release-replying-session"}}
 	comment, commented := commentAsThePreviousRelease(t, database, person, "", "A remark the previous release wrote after the backfill.")
 	reply, answered := commentAsThePreviousRelease(t, database, session, comment, "A reply the previous release wrote after the backfill.")
 	written := map[string]struct {

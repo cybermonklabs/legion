@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -88,7 +89,7 @@ func TestAForwardPastItsBoundIsHeldAsARowAndStopsHoldingTheHoldersLaterEvents(t 
 	rig.silent(t, roleTopic)
 	recv := rig.receiver(t, holder)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedIssue(t, rig.database, "T-1", &route)
 	body := "@" + firstTarget + " @" + secondTarget + " look"
 	commentID := seedComment(t, rig.database, "T-1", alice, body, nil)

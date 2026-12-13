@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -182,7 +183,7 @@ func TestResultRoleOfReadsTheBySessionSet(t *testing.T) {
 		{Role: "tester", Session: "ses-own"},
 	})
 	for _, session := range []string{"ses-own", "ses-keyed"} {
-		role, err := resultRoleOf(context.Background(), database.Pool, issue, model.Actor{Kind: "session", ID: session})
+		role, err := resultRoleOf(context.Background(), database.Pool, issue, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}})
 		if err != nil {
 			t.Fatalf("resultRoleOf for %s: %v", session, err)
 		}
@@ -3895,7 +3896,7 @@ func assertDerived(t *testing.T, check displaymodel.CheckBlock, id int64, run, c
 	}
 	result := check.Results[0]
 	completedAt, _ := time.Parse(time.RFC3339, ciRunCompletedAt)
-	want := model.Actor{Kind: "github_app", ID: "github-actions"}
+	want := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "github_app", ID: "github-actions"}}
 	if result.ID != fmt.Sprintf("ci-run:%d", id) || result.Role != "ci" || result.Actor.Kind != want.Kind ||
 		result.Actor.ID != want.ID || result.Session != "" || result.Run != run || result.Verdict != verdict ||
 		result.CommitSHA != sha || !result.CreatedAt.Equal(completedAt) ||

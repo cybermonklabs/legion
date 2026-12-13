@@ -10,6 +10,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -153,7 +154,7 @@ func TestAnExpiredOutboxCopyIsKeptAgainAndReachesAHolderThatClaimsTheRoleInTime(
 	rig := newRoleRig(t)
 	const role, holder = "expiry-kept-again", "ses_expiry_claims_in_time"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	key := fmt.Sprintf("dispatch-%d", event.ID)
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
@@ -220,7 +221,7 @@ func TestARoleNeverHeldEndsRecordedUndeliveredOnTheIssueAfterTheBound(t *testing
 	const role = "expiry-never-held"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.AgentTopicPrefix+">")
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
 
@@ -275,7 +276,7 @@ func TestTheSameExpiryNoticeTwiceReopensTheRowOnce(t *testing.T) {
 	rig := newRoleRig(t)
 	const role = "expiry-noticed-twice"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
 	lane := keptLane(t, rig.client, role)
@@ -462,7 +463,7 @@ func (w failingKeepsWindow) PublishStoredAsync(subject string, item contracts.En
 func expiredOnce(t *testing.T, rig *roleRig, outbox *Outbox, role string) model.Event {
 	t.Helper()
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	outbox.scan(context.Background(), unfenced{})
 	lane := keptLane(t, rig.client, role)
 	if len(lane) != 1 {
@@ -505,7 +506,7 @@ func TestTheOutboxsCountDecidesAnExpirysAttempt(t *testing.T) {
 	rig := newRoleRig(t)
 	const role = "expiry-attempt-count"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
 	lane := keptLane(t, rig.client, role)
@@ -537,7 +538,7 @@ func TestANoticeForACopyTheOutboxNeverKeptIsPassedOver(t *testing.T) {
 	const role, other = "expiry-notice-routed", "expiry-notice-elsewhere"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.RoleTopicPrefix+other)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
 	lane := keptLane(t, rig.client, role)
@@ -588,7 +589,7 @@ func TestANoticeWhoseRoleIsNoRoleNameIsPassedOver(t *testing.T) {
 	rig := newRoleRig(t)
 	const role, invalid = "expiry-notice-valid", "Not-A-Role"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
 	lane := keptLane(t, rig.client, role)

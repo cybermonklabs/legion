@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -41,7 +42,7 @@ type LensKind struct {
 // lensKindWriter is who a lens kind added after the seed is made by: the command that adds one
 // (`envoy-dispatch lens-kind-add`), which runs with the database credential alone and acts for no
 // person. The seed's own nodes are made by the migration's writer, `lens-catalogue`.
-var lensKindWriter = model.Actor{Kind: "system", ID: "lens-kind-add"}
+var lensKindWriter = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "lens-kind-add"}}
 
 // ErrLensKindHeld refuses a lens kind whose id the catalogue already holds, at any state: a kind
 // is added once, and a second add of the same id would give it a second source. What a write is

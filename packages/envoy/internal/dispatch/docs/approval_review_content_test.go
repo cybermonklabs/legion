@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,7 +55,7 @@ func writeHashReview(t *testing.T, database *store.Store, artifact model.Artifac
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		return QueueReview(b, events.NewBroker(), artifact, version, "approved", ReviewKindPerson,
-			model.Actor{Kind: "user", ID: "alice"}, nil, nil, func(written model.ArtifactReview, appended model.Event) {
+			model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil, nil, func(written model.ArtifactReview, appended model.Event) {
 				review, event = written, appended
 			})
 	}); err != nil {

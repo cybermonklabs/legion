@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,8 +24,8 @@ func TestAFollowMarksTheFollowerRowAnEarlierBuildWroteWithNoNode(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	ask := seedFollowLockAsk(t, database)
-	writeFollowLockNode(t, database, graphstore.AskNode(ask, "FLOCK", nil, model.Actor{Kind: "user", ID: "alice"}, followLockAt))
-	who := model.Actor{Kind: "session", ID: "follow-mark-session"}
+	writeFollowLockNode(t, database, graphstore.AskNode(ask, "FLOCK", nil, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, followLockAt))
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "follow-mark-session"}}
 	since := followLockAt.Add(-time.Hour)
 	if _, err := database.Pool.Exec(ctx, `insert into ask_followers (ask_id, session_id, since) values ($1, $2, $3)`,
 		ask, who.ID, since); err != nil {
@@ -81,8 +82,8 @@ func TestAFollowWhoseStatementDisagreesWithItsPlanIsRefusedWithoutTheSession(t *
 	ctx := context.Background()
 	database := storetest.Open(t)
 	ask := seedFollowLockAsk(t, database)
-	writeFollowLockNode(t, database, graphstore.AskNode(ask, "FLOCK", nil, model.Actor{Kind: "user", ID: "alice"}, followLockAt))
-	who := model.Actor{Kind: "session", ID: "follow-plan-session"}
+	writeFollowLockNode(t, database, graphstore.AskNode(ask, "FLOCK", nil, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, followLockAt))
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "follow-plan-session"}}
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

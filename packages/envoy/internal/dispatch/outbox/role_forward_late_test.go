@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -65,7 +66,7 @@ func TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery(t *testing.T) {
 	rig.claim(t, role, first, session.SessionEntry{SelfSubscribed: true})
 	rig.receiver(t, first)
 	next := rig.receiver(t, second)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 
 	publisher := &heldForward{Client: rig.client, subject: contracts.LegacyAgentSubject(first),
 		entered: make(chan struct{}), release: make(chan struct{})}

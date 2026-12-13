@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
@@ -37,7 +38,7 @@ func seedNarrowingFixture(t *testing.T, database *store.Store) delivery.Delivery
 		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
 		ProductionJobNames: []string{"release / release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
 		PopulationAuthors: []string{"octocat", "hubot"},
-	}, model.Actor{Kind: "system", ID: "test"})
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "test"}})
 	if err != nil {
 		t.Fatalf("seed settings: %v", err)
 	}

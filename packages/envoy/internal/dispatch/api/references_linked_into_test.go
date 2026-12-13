@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -168,7 +169,7 @@ func TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks(t *testing
 
 // linkedIntoReader is who the test's reads read as: alice, as the route records the person its
 // requests name (issueReferencesRequest).
-var linkedIntoReader = model.Actor{Kind: "user", ID: "alice", Proven: true}
+var linkedIntoReader = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 
 // closureRead reads the references of issue as the route reads them, refs.Closure for alice in a
 // transaction of its own on the issue's database, but with no budget (the route's inClosureRead),

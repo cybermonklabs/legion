@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -57,7 +58,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		}
 		var supplied *model.Actor
 		if session != "" {
-			supplied = &model.Actor{Kind: "session", ID: session}
+			supplied = &model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}
 		}
 		recorded, err = served.actorFrom(request, supplied)
 		if err != nil {

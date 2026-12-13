@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,7 +32,7 @@ func TestLedgerObservesOnlySuccessfullyCommittedEvents(t *testing.T) {
 			sink := eventSink(ctx)
 			var id int64
 			if err := ledger.Queue(func(batch *store.WriteBatch) error {
-				return service.events.QueueAppend(batch, model.Event{IssueKey: issueKey, Type: "artifact.edited", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": "observer-probe"}}, func(event model.Event) { id = event.ID; sink(event) })
+				return service.events.QueueAppend(batch, model.Event{IssueKey: issueKey, Type: "artifact.edited", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: map[string]any{"id": "observer-probe"}}, func(event model.Event) { id = event.ID; sink(event) })
 			}); err != nil {
 				t.Fatal(err)
 			}

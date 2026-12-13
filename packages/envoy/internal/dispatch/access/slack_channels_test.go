@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -70,7 +71,7 @@ func TestSetSlackChannelsStoresASortedList(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	broker := events.NewBroker()
-	by := model.Actor{Kind: "user", ID: olga}
+	by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: olga}}
 
 	var answer model.ProjectAccess
 	var event model.Event
@@ -141,7 +142,7 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	broker := events.NewBroker()
-	by := model.Actor{Kind: "user", ID: olga}
+	by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: olga}}
 	// write writes PUB's list in a transaction that sleeps first, and answers the clock just
 	// before the write and just after it, with what the write answered.
 	write := func(channels ...string) (before, after time.Time, answer model.ProjectAccess, event model.Event) {
@@ -241,7 +242,7 @@ func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) 
 	// brokerToken is a person's access token the secrets broker issued, with no list, as the API
 	// resolves it (api/broker_token.go's brokerTokenActor): the person scope alone, since no
 	// broker-issued token holds approve (brokerPersonScopes), and Proven.
-	brokerToken := model.Actor{Kind: "session", ID: "ses_olga", Owner: new(olga), Credential: &model.Credential{Scopes: []string{model.ScopePerson}, Session: "ses_olga"}, Proven: true}
+	brokerToken := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_olga", Owner: new(olga), Proven: true}, Credential: &model.Credential{Scopes: []string{model.ScopePerson}, Session: "ses_olga"}}
 	for _, row := range []struct {
 		name   string
 		caller model.Actor
@@ -260,7 +261,7 @@ func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) 
 			t.Fatalf("%s: resolve: %v", row.name, err)
 		}
 		// The owner's write runs as the caller's person; the refusal is written for the caller.
-		by := model.Actor{Kind: "user", ID: viewer.Person}
+		by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: viewer.Person}}
 		err = inTx(t, database, func(tx pgx.Tx) error {
 			_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0SHARED001"}, by, &viewer)
 			return err
@@ -273,7 +274,7 @@ func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) 
 		}
 	}
 	if err := inTx(t, database, func(tx pgx.Tx) error {
-		_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0SHARED001"}, model.Actor{Kind: "user", ID: olga}, nil)
+		_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0SHARED001"}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: olga}}, nil)
 		return err
 	}); !errors.Is(err, ErrSlackChannelShared) || err.Error() != hidden {
 		t.Errorf("a write handed no viewer = %v, want ErrSlackChannelShared reading %q", err, hidden)

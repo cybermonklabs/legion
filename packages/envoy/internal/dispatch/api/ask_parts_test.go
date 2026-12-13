@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -418,7 +419,7 @@ func rewordAsAnEarlierRelease(t *testing.T, database *store.Store, issueKey stri
 	payload, err := json.Marshal(map[string]any{
 		"id":        ask.ID,
 		"previous":  model.NewAskEditPrevious(ask),
-		"edited_by": model.Actor{Kind: "session", ID: "session-0123456789abcdef"},
+		"edited_by": model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}},
 	})
 	if err != nil {
 		t.Fatalf("encode the rewording's payload: %v", err)
@@ -640,8 +641,8 @@ func TestAnAskPartCarriesTheFactsOfEveryNode(t *testing.T) {
 		t.Fatalf("the answer part was written at %v, want the answer's time %v", answeredAt, answer.Answer.At)
 	}
 	requireFacts(t, "the answer part", readNode(t, handler, askPartRef(issue.Key, ask.ID, "b3")), nodeFacts{
-		MadeBy: actorNames([]model.Actor{{Kind: "user", ID: "alice"}}), MadeAt: &answeredAt,
-		ChangedBy: actorNames([]model.Actor{{Kind: "user", ID: "alice"}}), ChangedAt: &answeredAt,
+		MadeBy: actorNames([]model.Actor{{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}}), MadeAt: &answeredAt,
+		ChangedBy: actorNames([]model.Actor{{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}}), ChangedAt: &answeredAt,
 		Parent: &model.NodeParent{Kind: "ask", ID: ask.ID, Ref: askRef}, ParentVersion: &answered,
 	})
 }

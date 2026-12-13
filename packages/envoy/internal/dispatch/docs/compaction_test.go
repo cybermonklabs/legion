@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -338,7 +339,7 @@ func TestACompactionReadsTheCursorASettlementMovedInsideIt(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n")
-	if _, err := joinedReplaceText(service, artifactID, "Second.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, artifactID, "Second.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("write a content update: %v", err)
 	}
 	rows := storedRows(t, service.store, artifactID)
@@ -546,7 +547,7 @@ func TestAJoinedWriteCommitsWhileACompactionIsInsideItsFold(t *testing.T) {
 	duringCompactionFold(persist, artifactID, func() {
 		done := make(chan error, 1)
 		go func() {
-			_, err := joinedReplaceText(service, artifactID, "Replaced.\n", model.Actor{Kind: "session", ID: "agent"})
+			_, err := joinedReplaceText(service, artifactID, "Replaced.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent"}})
 			done <- err
 		}()
 		select {

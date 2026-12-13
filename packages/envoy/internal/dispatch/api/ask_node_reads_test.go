@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -63,7 +64,7 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	words := "REST, as the platform speaks."
 	answer := model.AskAnswer{User: "alice", Selected: []string{"REST"}, Text: &words, At: time.Date(2026, 11, 21, 9, 30, 0, 0, time.UTC)}
 	change := asks.Recorded(asks.StateAnswered, &answer, nil)
-	change.Who, change.At, change.Event = model.Actor{Kind: "user", ID: "alice"}, answer.At, graphstore.NoEvent
+	change.Who, change.At, change.Event = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, answer.At, graphstore.NoEvent
 	settleAskAsTheCatchUp(t, database, askID, change)
 	if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', answer = null where id = $1`, askID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", askID, err)
@@ -288,7 +289,7 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 
 	const reply = "the Reply row whose newest write is the ask's answer (GET /api/v1/me/replies, answerReplyRows)"
 	row := replyRow(t, getMyReplies(t, handler, "bob", ""), issueAsk)
-	if row.Reply.Kind != "answer" || row.Reply.Author != (model.Actor{Kind: "user", ID: "alice"}) || row.Reply.FirstLine != "eu-west-1 - Closest to the users." {
+	if row.Reply.Kind != "answer" || row.Reply.Author != (model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}) || row.Reply.FirstLine != "eu-west-1 - Closest to the users." {
 		t.Errorf("%s shows %#v on ask %s, want alice's answer as its node holds it, %q", reply, row.Reply, issueAsk, "eu-west-1 - Closest to the users.")
 	}
 	const unread = "the Reply row's unread count (GET /api/v1/me/replies unread_count, myRepliesPageRest)"

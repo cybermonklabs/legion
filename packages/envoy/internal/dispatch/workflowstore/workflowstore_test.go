@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,7 +25,7 @@ import (
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // daemon is the one writer of a step record: the session of the project's Legion daemon.
-var daemon = model.Actor{Kind: "session", ID: "legion-daemon:LEG"}
+var daemon = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "legion-daemon:LEG"}}
 
 // t0 is the moment every test's clock starts at. A step's times live in the node's attributes
 // and in its value tuples as text, so they come back as they were written.

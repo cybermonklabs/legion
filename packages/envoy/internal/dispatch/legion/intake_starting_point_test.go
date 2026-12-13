@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -55,7 +56,7 @@ func TestAMessageOfADaemonTheSettingNoLongerNamesLeavesTheNamedDaemonsEventsAppl
 
 	// The setting moves to a daemon that serves the rig's store and run at 5.
 	named := newFakeDaemon(t, daemonState("INFRA", 5, strings.Replace(planning("INFRA"), `"planning"`, `"implementing"`, 1)))
-	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("point INFRA at the named daemon: %v", err)
 	}
 	rig.wakeUp()
@@ -382,7 +383,7 @@ func TestTwoWritesOfTheSettingTenSecondsApartStartTheirReadsAMinuteApart(t *test
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	write := func(daemon *fakeDaemon) {
 		t.Helper()
-		if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+		if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 			t.Fatalf("write INFRA's setting: %v", err)
 		}
 		rig.wakeUp()
@@ -437,7 +438,7 @@ func TestADeleteAndAWriteOfTheSettingWithinAMinuteStartTheirReadsAMinuteApart(t 
 	if deleted, err := DeleteSettings(t.Context(), rig.database.Pool, "INFRA"); err != nil || !deleted {
 		t.Fatalf("delete INFRA's setting: deleted %v, %v", deleted, err)
 	}
-	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", b.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", b.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("write INFRA's setting naming B: %v", err)
 	}
 	rig.wakeUp()
@@ -479,7 +480,7 @@ func TestATakeOverThatFindsTheStartingReadNotDueDefersOneCallThatMakesIt(t *test
 	b := newFakeDaemon(t, daemonStateIn("INFRA", 20, inPhase("implementing"), bStore, bRun))
 	rig.clock.advance(10 * time.Second)
 	rig.stop()
-	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", b.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", b.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("write INFRA's setting naming B: %v", err)
 	}
 	rig.start()
@@ -532,7 +533,7 @@ func TestADeferredCallThatFindsTheStartingReadNotDueDefersNoOtherCall(t *testing
 	b := newFakeDaemon(t, daemonStateIn("INFRA", 20, inPhase("implementing"), bStore, bRun))
 	write := func() {
 		t.Helper()
-		if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", b.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+		if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", b.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 			t.Fatalf("write INFRA's setting naming B: %v", err)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
@@ -275,7 +276,7 @@ func (c *planCase) ran(generation int64, hours float64, tasks ...[]string) {
 		write.Source = new(workflowstore.PlanSourceOwner)
 		write.Document = workflowstore.PlanDocument{ArtifactID: uuid.NewString(), Version: 1}
 	}
-	daemon := model.Actor{Kind: "session", ID: "legion-daemon:" + c.project}
+	daemon := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "legion-daemon:" + c.project}}
 	if err := pgx.BeginFunc(c.t.Context(), c.pool, func(tx pgx.Tx) error {
 		_, err := workflowstore.PutPlan(c.t.Context(), tx, write, daemon, c.hour(hours))
 		return err
@@ -301,7 +302,7 @@ func (c *planCase) stepRan(role string, place int, from, to float64, returned bo
 	if returned {
 		ended.Result, ended.ReturnedTo = new(workflowstore.ResultFailed), new(1)
 	}
-	daemon := model.Actor{Kind: "session", ID: "legion-daemon:" + c.project}
+	daemon := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "legion-daemon:" + c.project}}
 	for _, write := range []struct {
 		step  workflowstore.StepWrite
 		hours float64

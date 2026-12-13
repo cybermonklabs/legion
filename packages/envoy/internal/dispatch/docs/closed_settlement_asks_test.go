@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -118,8 +119,8 @@ func TestASettlementAfterACloseWakesNobody(t *testing.T) {
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n\nThird.\n")
 	settleCurrentGeneration(t, service, artifactID)
 
-	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
-	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
+	adam := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "adam@example.com"}}
+	zoe := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "zoe@example.com"}}
 	service.addConnection(artifactID, 1, adam)
 	service.addConnection(artifactID, 2, zoe)
 	editAsPeer(t, service, artifactID, replaceRun("First.", "First, typed by one of two people."))
@@ -130,7 +131,7 @@ func TestASettlementAfterACloseWakesNobody(t *testing.T) {
 		t.Fatalf("the version over the two people's edit left %d held edit notices, want one", held)
 	}
 
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	const alicesEdit = "Second, typed by alice before the close."
 	editAsConnectedPeer(t, service, artifactID, 3, alice, replaceRun("Second.", alicesEdit))
 	waitForLandedAppends(t, service, artifactID)
@@ -183,7 +184,7 @@ func TestASettlementAfterACloseWakesNobody(t *testing.T) {
 		t.Fatalf("the sweep after the reopen sent %d notices (%d in the log), want none for the edit the closed issue's settlement saved", sent, len(edits))
 	}
 
-	bob := model.Actor{Kind: "user", ID: "bob@example.com"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 4, bob, replaceRun("Third.", "Third, typed by bob after the reopen."))
 	settleCurrentGeneration(t, service, artifactID)
 	row, open := readEditNotice(t, service, artifactID)
@@ -257,7 +258,7 @@ func TestAClosedIssuesDocumentStillRefusesAPersonsWrite(t *testing.T) {
 	f.resume(t)
 	f.requireSettledFromTheStore(t, before)
 	f.waitForNoSettlement(t)
-	person := model.Actor{Kind: "user", ID: "alice"}
+	person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	stored := readDocumentWrites(t, f.database, f.artifactID)
 
 	_, err := joinedApplyOps(f.service, f.artifactID, []model.EditOp{
@@ -355,7 +356,7 @@ func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 	// stays under it: the one move that fires the settle moves the fake past no send's bound.
 	b.settle = roomSyncSendTimeout / 2
 
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	b.addConnection(pair.artifactID, 1, bob)
 	editAsPeer(t, b, pair.artifactID, appendBlocks(t, ":::ask{#unheard-close urgency=\"med\" multiple=\"false\"}\nAsked where the close is not heard?\n:::\n"))
 	b.removeConnection(pair.artifactID, 1)
@@ -459,7 +460,7 @@ func settleReturnedAskBlockWhileClosed(t *testing.T) (*Service, string, model.Ac
 	if ask := blockAskOn(t, service, artifactID, "returning-ask"); ask.State != "open" {
 		t.Fatalf("the seeded ask block's ask reads %s, want open", ask.State)
 	}
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, WithoutAskBlocks)
 	settleCurrentGeneration(t, service, artifactID)
 	if ask := blockAskOn(t, service, artifactID, "returning-ask"); !settlementRetracted(ask) {
@@ -584,7 +585,7 @@ func TestAReopenForgetsTheKeptEditorOfADocumentThatOwesNothing(t *testing.T) {
 	}
 
 	lastEvent := latestEventID(t, service.store)
-	reopener := model.Actor{Kind: "user", ID: "carol"}
+	reopener := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		_, err := service.ApplyOps(withLifecycleWrite(ctx), artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "Written by the server after the reopen.\n"}}, reopener, nil)
 		return err
@@ -623,7 +624,7 @@ func settleEditWhileClosed(t *testing.T) (*Service, string, model.Actor) {
 		t.Fatalf("load the document's room while DOC-1 is open: %v", err)
 	}
 	closeDOC1Ahead(t, service.store)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	service.addConnection(artifactID, 1, alice)
 	editAsPeer(t, service, artifactID, replaceRun("Context.", "Context, typed by alice inside the close margin."))
 	service.removeConnection(artifactID, 1)

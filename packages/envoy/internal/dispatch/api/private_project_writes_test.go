@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -108,7 +109,7 @@ func (rig *privateProjectRig) makePrivate(t *testing.T) {
 		t.Fatalf("begin the visibility write: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	by := model.Actor{Kind: "user", ID: brokerTestPerson}
+	by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: brokerTestPerson}}
 	if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, privateTestProject, brokerTestPerson, by); err != nil {
 		t.Fatalf("give %s to %s: %v", privateTestProject, brokerTestPerson, err)
 	}

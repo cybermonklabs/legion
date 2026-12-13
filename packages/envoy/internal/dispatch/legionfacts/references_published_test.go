@@ -3,6 +3,7 @@ package legionfacts
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -17,7 +18,7 @@ func TestAReferencesPublishedEventChangesNoFact(t *testing.T) {
 	}
 	defer tx.Rollback(t.Context())
 	written, err := events.NewBroker().Append(t.Context(), tx, model.Event{
-		Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
+		Type: "references.published", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "block-index"}},
 		Payload: model.ReferencesPublishedEventPayload{ArtifactID: "00000000-0000-4000-8000-000000000001", Version: 1},
 	})
 	if err != nil {

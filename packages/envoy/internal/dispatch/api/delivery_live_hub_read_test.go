@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -327,7 +328,7 @@ func TestASessionTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *test
 	rig.passQuiet(t)
 	point.wait(t, "recompute read")
 	appendHubEvent(t, rig, projectOwner("HUB").event("user_state.updated",
-		model.Actor{Kind: "session", ID: session, Origin: &model.ActorOrigin{SessionTitle: "Hub reader"}}, map[string]any{}))
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session, Origin: &dispatchwire.ActorOrigin{SessionTitle: "Hub reader"}}}, map[string]any{}))
 	rig.waitForEventCursor(t, eventHead(t, rig.database), "the session's titled event while the read is held")
 	point.proceed()
 

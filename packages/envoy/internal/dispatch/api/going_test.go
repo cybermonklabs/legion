@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -34,7 +35,7 @@ func newGoingRig(t *testing.T) goingRig {
 }
 
 // goingAsker is the actor every run here is recorded for.
-var goingAsker = model.Actor{Kind: "user", ID: "alice"}
+var goingAsker = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 // record stores one run, failing the test if it cannot.
 func (rig goingRig) record(t *testing.T, words string) goingRequest {

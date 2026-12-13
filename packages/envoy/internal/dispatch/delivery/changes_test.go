@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -576,7 +577,7 @@ func TestRunJobAndGroupAndSettingsChangesAreLogged(t *testing.T) {
 		t.Fatalf("a finished job logged %+v, want one run_job of a pr_checks run", changes)
 	}
 
-	actor := model.Actor{Kind: "system", ID: "delivery-test"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "delivery-test"}}
 	before = latestChange(t, ctx, pool)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -654,7 +655,7 @@ func TestTheSameSettingsSavedByAnotherPersonLogNoChange(t *testing.T) {
 	settings := seedDeliverySettings(t, ctx, pool)
 	listener := listenConn(t, ctx, pool, SettingsChannel)
 	before := latestChange(t, ctx, pool)
-	saved, err := PutSettings(ctx, pool, settings, model.Actor{Kind: "user", ID: "someone-else"})
+	saved, err := PutSettings(ctx, pool, settings, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "someone-else"}})
 	if err != nil {
 		t.Fatalf("save the same settings as another person: %v", err)
 	}
@@ -673,7 +674,7 @@ func TestTheSameSettingsSavedByAnotherPersonLogNoChange(t *testing.T) {
 	}
 
 	settings.PRChecksRollupJobName = new("checks-complete")
-	if _, err := PutSettings(ctx, pool, settings, model.Actor{Kind: "user", ID: "a-third-person"}); err != nil {
+	if _, err := PutSettings(ctx, pool, settings, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "a-third-person"}}); err != nil {
 		t.Fatalf("save a new roll-up job: %v", err)
 	}
 	if notification := nextNotification(t, listener, "the changed roll-up job's notification"); notification.Payload != "" {

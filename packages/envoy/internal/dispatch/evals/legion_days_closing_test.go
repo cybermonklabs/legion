@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -51,7 +51,7 @@ func TestTheLegionDayRowsOfTheStoredRowsAreTheComputationsOnBothSidesOfAMidnight
 		t.Fatalf("read the first observations of %s: %v", project, err)
 	}
 
-	midnight := measures.Midnight(now).AddDate(0, 0, 1)
+	midnight := dayparts.Midnight(now).AddDate(0, 0, 1)
 	days := []time.Time{midnight.AddDate(0, 0, -2), midnight.AddDate(0, 0, -1)}
 	compared := 0
 	for _, moment := range []time.Time{midnight.Add(-time.Minute), midnight.Add(time.Minute)} {
@@ -86,7 +86,7 @@ func TestTheLegionDayRowsOfTheStoredRowsAreTheComputationsOnBothSidesOfAMidnight
 			computed := LegionDay{Project: project, Day: day}
 			var keys []string
 			for _, filing := range filings {
-				if measures.Midnight(filing.At).Equal(day) {
+				if dayparts.Midnight(filing.At).Equal(day) {
 					computed.filed = append(computed.filed, legionfacts.Filing{Project: project, IssueFiling: filing})
 					keys = append(keys, filing.Key)
 				}

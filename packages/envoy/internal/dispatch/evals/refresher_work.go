@@ -2,7 +2,6 @@ package evals
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -13,9 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -120,13 +119,13 @@ type refresh struct {
 	absent   map[string]bool
 	// settings is nil where no delivery settings exist, which leaves the delivery and CI rows
 	// unwritten: without them no production rule judges a run and no deploy card follows a job.
-	settings *delivery.DeliverySettings
+	settings ports.PopulationSettings
 	// builtUnder is the delivery settings the stored delivery and CI rows stand built under
 	// (eval_days_settings), read by the pass's first page that has settings (builtRead) and moved by
 	// each of its pages that brings the rows to the settings it reads (syncSettings); nil where
 	// none are recorded. keptUnder is the repositories the rows stand built for, read with it and
 	// moved by each page that reads another set (syncKept).
-	builtUnder *delivery.DeliverySettings
+	builtUnder *ports.BuiltSettings
 	keptUnder  []keptRepo
 	builtRead  bool
 	// first is the first input day of each project's series the store holds (storedFirst), read
@@ -162,7 +161,7 @@ type refresh struct {
 	staging    *stageBatch
 	// walkApplies is the deploy runs of each kept repository the delivery walk's batch read once
 	// from walkAppliesFrom on (deliveryWalkDay), for the pass's walk alone.
-	walkApplies     map[string]*delivery.ApplyRows
+	walkApplies     map[string]ports.ApplyRows
 	walkAppliesFrom time.Time
 	// walkHeld is each project's day of each walk's batch that holds rows of the walk's family,
 	// which the walk writes whether or not it builds a row of it (heldDays).
@@ -231,15 +230,11 @@ func (r *refresh) load(ctx context.Context, seeds *seeding) error {
 
 // loadSettings reads the delivery settings, nil where none exist yet.
 func (r *refresh) loadSettings(ctx context.Context) error {
-	settings, err := delivery.GetSettings(ctx, r.store.database.Pool)
-	switch {
-	case errors.Is(err, delivery.ErrNoSettings):
-		r.settings = nil
-	case err != nil:
+	settings, err := r.store.delivery.Settings(ctx, r.store.database.Pool)
+	if err != nil {
 		return fmt.Errorf("read the delivery settings: %w", err)
-	default:
-		r.settings = &settings
 	}
+	r.settings = settings
 	return nil
 }
 
@@ -273,7 +268,7 @@ type pageWork struct {
 	// record moves the deploy repository a read of the evals takes (DeployRepoIn), or none was
 	// recorded and the page read a change of the settings row: the commit then says that the day
 	// rows stand at the settings (markSettingsApplied), and otherwise says nothing.
-	built           *delivery.DeliverySettings
+	built           ports.PopulationSettings
 	settingsApplied bool
 	// kept is the repositories that hold a delivery run commitPage records in eval_days_settings,
 	// nil where they are the ones recorded, and keptWas those the rows stood built for until then
@@ -315,21 +310,21 @@ func (w *pageWork) restartAll(reason string) {
 // addChange records what change touches (refresher_work.go's list above). A ref that names no row
 // (a pull request number or a run id that is no number, or a pull request number past the 32 bits
 // delivery_pull_requests.number holds) names nothing.
-func (w *pageWork) addChange(change delivery.Change) {
+func (w *pageWork) addChange(change ports.Change) {
 	switch change.Kind {
-	case delivery.ChangeKindPullRequest:
+	case ports.PullRequestChange:
 		if parsed, err := strconv.ParseInt(change.Ref, 10, 32); err == nil {
 			number := int(parsed)
 			w.prs[PullRequestMember(change.Repo, number)] = pullRequestRef{repo: change.Repo, number: number}
 		}
-	case delivery.ChangeKindRun, delivery.ChangeKindRunJob:
+	case ports.RunChange, ports.RunJobChange:
 		if id, err := strconv.ParseInt(change.Ref, 10, 64); err == nil {
 			w.runs[RunMember(change.Repo, id)] = runRef{repo: change.Repo, id: id}
 		}
-	case delivery.ChangeKindSettings:
+	case ports.SettingsChange:
 		// The page reads the settings again and rewrites what they moved (syncSettings).
 		w.settings = true
-	case delivery.ChangeKindIssueFacts, delivery.ChangeKindIssueFilings:
+	case ports.IssueFactsChange, ports.IssueFilingsChange:
 		// Each names its Legion days itself, in its project: a facts change the issue's close day
 		// before and after it, a filing change the filing's day before and after it, nil where
 		// there is none.
@@ -338,7 +333,7 @@ func (w *pageWork) addChange(change delivery.Change) {
 				if w.legion[change.Repo] == nil {
 					w.legion[change.Repo] = map[time.Time]bool{}
 				}
-				w.legion[change.Repo][measures.Midnight(*at)] = true
+				w.legion[change.Repo][dayparts.Midnight(*at)] = true
 			}
 		}
 	}
@@ -405,7 +400,7 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 	var moved feedCursors
 	full := false
 	if !committed {
-		head, err := delivery.ChangesHead(ctx, r.store.database.Pool)
+		head, err := r.store.delivery.ChangesHead(ctx, r.store.database.Pool)
 		if err != nil {
 			return false, fmt.Errorf("read the head of the delivery changes: %w", err)
 		}
@@ -415,27 +410,27 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 		parts.mark(partChanges)
 	} else {
 		after := cursors.changes
-		lost, err := delivery.CursorLost(ctx, r.store.database.Pool, after, checked)
+		lost, err := r.store.delivery.CursorLost(ctx, r.store.database.Pool, after, checked)
 		if err != nil {
 			return false, fmt.Errorf("read the delivery change at %d: %w", after.Seq, err)
 		}
 		if lost {
-			if moved.changes, err = delivery.ChangesHead(ctx, r.store.database.Pool); err != nil {
+			if moved.changes, err = r.store.delivery.ChangesHead(ctx, r.store.database.Pool); err != nil {
 				return false, fmt.Errorf("read the head of the delivery changes: %w", err)
 			}
 			moved.changes.ReadAt = checked
 			work.restartAll(rebuildCursor)
 		} else {
-			changes, err := delivery.ChangesSince(ctx, r.store.database.Pool, after.Seq, limit)
+			changes, err := r.store.delivery.ChangesSince(ctx, r.store.database.Pool, after.Seq, limit)
 			if err != nil {
 				return false, fmt.Errorf("read the delivery changes after %d: %w", after.Seq, err)
 			}
-			moved.changes = after.Through(changes, limit, checked)
-			for _, change := range changes {
+			moved.changes = changes.Through(after, limit, checked)
+			for change := range changes.All() {
 				work.addChange(change)
 			}
-			full = len(changes) == limit
-			parts.changes += len(changes)
+			full = changes.Len() == limit
+			parts.changes += changes.Len()
 		}
 		parts.mark(partChanges)
 		events, err := r.store.readRefresherEvents(ctx, cursors.events, safe, limit)
@@ -835,7 +830,7 @@ func (r *refresh) nameDeliveryItems(ctx context.Context, days *pageDays, items [
 // keeps (readDeployRepos), read once a page (refresh.deployRepos).
 func (r *refresh) keptRepos(ctx context.Context) ([]keptRepo, error) {
 	if r.deployRepos == nil {
-		repos, err := readDeployRepos(ctx, r.store.database.Pool)
+		repos, err := r.store.readDeployRepos(ctx, r.store.database.Pool)
 		if err != nil {
 			return nil, err
 		}
@@ -847,8 +842,8 @@ func (r *refresh) keptRepos(ctx context.Context) ([]keptRepo, error) {
 // readDelivery is the delivery rows of day (readDeliveryDays) with each kept repository as the
 // deploy repository (keptRepos), read once a page (refresh.reads), each repository's deploy runs
 // taken from applies where it holds them.
-func (r *refresh) readDelivery(ctx context.Context, day time.Time, applies map[string]*delivery.ApplyRows) (deliveryRead, error) {
-	day = measures.Midnight(day)
+func (r *refresh) readDelivery(ctx context.Context, day time.Time, applies map[string]ports.ApplyRows) (deliveryRead, error) {
+	day = dayparts.Midnight(day)
 	if read, ok := r.reads[day]; ok {
 		return read, nil
 	}
@@ -877,10 +872,10 @@ func (r *refresh) readDeliveries(ctx context.Context, days []time.Time) error {
 // it again, or a walk or a rebuild reaches it, whose read refuses it again while the window holds
 // more than the bound, and builds it whole once it holds no more; a settings rewrite or a span,
 // which read the whole history with no such bound (delivery.HistoryRows), build it from every row.
-func (r *refresh) readDays(ctx context.Context, days []time.Time, applies map[string]*delivery.ApplyRows) error {
+func (r *refresh) readDays(ctx context.Context, days []time.Time, applies map[string]ports.ApplyRows) error {
 	unread := make([]time.Time, 0, len(days))
 	for _, day := range days {
-		day = measures.Midnight(day)
+		day = dayparts.Midnight(day)
 		if _, ok := r.reads[day]; !ok {
 			unread = append(unread, day)
 		}
@@ -894,14 +889,14 @@ func (r *refresh) readDays(ctx context.Context, days []time.Time, applies map[st
 	if err != nil {
 		return err
 	}
-	reads, err := r.store.readDeliveryDays(ctx, *r.settings, kept, unread, applies)
+	reads, err := r.store.readDeliveryDays(ctx, r.settings, kept, unread, applies)
 	if err != nil {
 		return err
 	}
 	for i, read := range reads {
 		for _, window := range read.refused {
 			slog.Warn("dispatch: the eval day-row refresher drops a delivery day's rows of the evals a window past the bound decides",
-				"day", read.Day.Format(time.DateOnly), "window", window.Window(), "repo", window.Repo, "bound", window.Bound,
+				"day", read.Day.Format(time.DateOnly), "window", window.Window(), "repo", window.Repo(), "bound", window.Bound(),
 				"evals", strings.Join(refusedEvals(window), ","), "reason", window.String())
 		}
 		r.noteOwners(read.owners())
@@ -994,7 +989,7 @@ func (r *refresh) buildDelivery(ctx context.Context, read deliveryRead, project 
 	built.Rows = dropUnshipped(built.Rows, first, read.Day)
 	var zeros []DayRow
 	if begunBy(first, read.Day) {
-		zeros = zerosFrom(read.zeros(*r.settings, project), first, read.Day)
+		zeros = zerosFrom(read.zeros(r.settings, project), first, read.Day)
 	}
 	day := built.WithZeros(zeros)
 	if len(day.Rows) == 0 && !r.walkHeld[key] {
@@ -1287,7 +1282,7 @@ func (r *refresh) readFirsts(ctx context.Context, family string, projects []stri
 			return nil, err
 		}
 		for _, project := range projects {
-			zeros[project] = ZeroDeliveryDay(*r.settings, project, r.today, deployRepoNames(kept)).Rows
+			zeros[project] = r.store.ZeroDeliveryDay(r.settings, project, r.today, deployRepoNames(kept)).Rows
 		}
 	case walkLegion:
 		for _, project := range projects {
@@ -1577,7 +1572,7 @@ func earliestOf(earliest *time.Time, first map[evalKey]time.Time) *time.Time {
 	if earliest == nil {
 		return nil
 	}
-	day := measures.Midnight(*earliest)
+	day := dayparts.Midnight(*earliest)
 	return &day
 }
 
@@ -1597,13 +1592,12 @@ func (r *refresh) deliveryWalkDay(ctx context.Context, day time.Time) error {
 		if err != nil {
 			return err
 		}
-		applies := make([]delivery.ApplyRows, len(kept))
+		applies := make([]ports.ApplyRows, len(kept))
 		reads := make([]func(context.Context) error, len(kept))
 		for i, repo := range kept {
-			settings := *r.settings
-			settings.DeployRepo = repo.name
+			settings := r.settings.WithDeployRepo(repo.name)
 			reads[i] = func(ctx context.Context) (err error) {
-				if applies[i], err = delivery.ReadApplyRows(ctx, r.store.database.Pool, settings, day); err != nil {
+				if applies[i], err = r.store.delivery.ApplyRows(ctx, r.store.database.Pool, settings, day); err != nil {
 					return fmt.Errorf("read the deploy runs of %s from %s on: %w", repo.name, day.Format(time.DateOnly), err)
 				}
 				return nil
@@ -1612,9 +1606,9 @@ func (r *refresh) deliveryWalkDay(ctx context.Context, day time.Time) error {
 		if err := store.ReadSideBySide(ctx, reads...); err != nil {
 			return err
 		}
-		r.walkApplies = make(map[string]*delivery.ApplyRows, len(kept))
+		r.walkApplies = make(map[string]ports.ApplyRows, len(kept))
 		for i, repo := range kept {
-			r.walkApplies[repo.name] = &applies[i]
+			r.walkApplies[repo.name] = applies[i]
 		}
 		r.walkAppliesFrom = day
 	}

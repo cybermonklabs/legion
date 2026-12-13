@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,7 +39,7 @@ const (
 
 var (
 	pointerAt  = time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
-	pointerWho = model.Actor{Kind: "user", ID: "alice"}
+	pointerWho = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 )
 
 // pointerFixture is the store the rules are tried over: one issue's spec holding a requirement,

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -71,7 +72,7 @@ func seedEndedPreventions(t *testing.T, database *store.Store) endedPreventions 
 	_, notesKey := document("notes")
 	seed.retiredCheck, seed.goneCheck, seed.keptCheck = retiredKey+"#chk", notesKey+"#dropped", notesKey+"#kept"
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	at := time.Date(2026, 11, 18, 9, 46, 0, 0, time.UTC)
 	node := func(kind, id string) graphstore.Node {
 		return graphstore.Node{

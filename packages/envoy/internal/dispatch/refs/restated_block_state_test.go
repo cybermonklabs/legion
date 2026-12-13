@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,7 +26,7 @@ func TestAReindexLeavesAProposedRequirementProposed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
-	writer := model.Actor{Kind: "user", ID: "alice"}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	document := newParentDocument(t, database, "PROP", "proposed-md")
 	const requirement = "r-ship"
 
@@ -103,7 +104,7 @@ const laterBlockState = graphstore.StateProposed
 func TestAWriteOfANodeAgainKeepsTheValuesItDoesNotOwn(t *testing.T) {
 	t.Parallel()
 	database := parentDatabase(t)
-	writer := model.Actor{Kind: "user", ID: "alice"}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	document := newParentDocument(t, database, "KEEP", "kept-md")
 	const requirement, other = "r-ship", "b"
 
@@ -138,7 +139,7 @@ func TestAWriteOfANodeAgainKeepsTheValuesItDoesNotOwn(t *testing.T) {
 	first := index(1, withRequirement("We ship it.", "bb"))
 	visibility := requireBlockState(t, document, requirement, graphstore.StateLive, "", []string{graphstore.StateLive})
 
-	markBlockState(t, document, requirement, laterBlockState, model.Actor{Kind: "user", ID: "bob"}, first.at.Add(time.Second))
+	markBlockState(t, document, requirement, laterBlockState, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}, first.at.Add(time.Second))
 	states := []string{graphstore.StateLive, laterBlockState}
 	requireBlockState(t, document, requirement, laterBlockState, visibility, states)
 

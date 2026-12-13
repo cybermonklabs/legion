@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -41,7 +42,7 @@ func TestSetOwnerToTheCurrentOwnerWritesNothing(t *testing.T) {
 	broker := events.NewBroker()
 	beforeEvents, beforeRecords, _ := ownerChanges(t, database, "PUB")
 	committed(t, database, func(tx pgx.Tx) error {
-		access, event, err := SetOwner(context.Background(), tx, broker, "PUB", " Olga@Example.com ", model.Actor{Kind: "user", ID: olga})
+		access, event, err := SetOwner(context.Background(), tx, broker, "PUB", " Olga@Example.com ", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: olga}})
 		if err != nil {
 			return err
 		}
@@ -57,7 +58,7 @@ func TestSetOwnerToTheCurrentOwnerWritesNothing(t *testing.T) {
 	}
 	// Control: a change to another owner appends one event and one record.
 	committed(t, database, func(tx pgx.Tx) error {
-		_, _, err := SetOwner(context.Background(), tx, broker, "PUB", carol, model.Actor{Kind: "user", ID: olga})
+		_, _, err := SetOwner(context.Background(), tx, broker, "PUB", carol, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: olga}})
 		return err
 	})
 	if appended, records, owner := ownerChanges(t, database, "PUB"); appended != beforeEvents+1 || records != beforeRecords+1 || owner != carol {
@@ -81,7 +82,7 @@ func TestTheBootsGrantIsRecordedAsTheCommandsIs(t *testing.T) {
 		t.Fatalf("seed a project with no owner: %v", err)
 	}
 	broker := events.NewBroker()
-	boot := model.Actor{Kind: "system", ID: "DISPATCH_PROJECT_OWNER_FALLBACK"}
+	boot := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "DISPATCH_PROJECT_OWNER_FALLBACK"}}
 	committed(t, database, func(tx pgx.Tx) error { return GiveOwnerless(ctx, tx, broker, "STRAY", carol, boot) })
 	if appended, records, owner := ownerChanges(t, database, "STRAY"); appended != 1 || records != 1 || owner != carol {
 		t.Fatalf("after the grant: %d event(s), %d record(s), owner %q; want one event, one record and carol", appended, records, owner)

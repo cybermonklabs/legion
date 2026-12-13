@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -98,7 +99,7 @@ func TestSettlingAnIssuesDocumentsRetriesASettlementThatStoppedShort(t *testing.
 	fake := clocktest.New(time.Now())
 	service, artifactID := newSettleRetryService(t, fake)
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
-	actor := model.Actor{Kind: "session", ID: "retried-asking-session"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "retried-asking-session"}}
 	writeThroughLedger(t, service, artifactID, actor, freshBlock, withoutVersion)
 
 	// The first attempt stops short before its commit; the next commits.
@@ -146,7 +147,7 @@ func TestSettlingAnIssuesDocumentsGivesUpOnASettlementThatNeverLands(t *testing.
 	fake := clocktest.New(time.Now())
 	service, artifactID := newSettleRetryService(t, fake)
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
-	writeThroughLedger(t, service, artifactID, model.Actor{Kind: "session", ID: "stalled-session"}, freshBlock, withoutVersion)
+	writeThroughLedger(t, service, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "stalled-session"}}, freshBlock, withoutVersion)
 
 	var attempts atomic.Int32
 	service.afterSettleWarm = func(room string) {

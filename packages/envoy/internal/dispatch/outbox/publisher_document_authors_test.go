@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -84,10 +85,10 @@ func anchorOn(artifactID string) map[string]any {
 // the credits of a document are left out (addAuthorRoutes).
 func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 	t.Parallel()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	editor := model.Actor{Kind: "session", ID: "session-editor"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
+	editor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-editor"}}
 	for _, tc := range []struct {
 		name string
 		// arrange seeds what the event is about and returns it with the slug of its document
@@ -170,7 +171,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			name: "a document only people wrote reaches no session",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", alice, []model.Actor{alice}, []model.Actor{bob})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "carol"}, Payload: map[string]any{
+				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}, Payload: map[string]any{
 					"id": "00000000-0000-0000-0000-000000000005", "anchor": anchorOn(doc),
 				}}, ""
 			},
@@ -302,7 +303,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			name: "a reply on a project document reaches its thread's author and the document's writer",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, nil, "plan", writer, []model.Actor{writer})
-				root := seedDocumentComment(t, database, doc, model.Actor{Kind: "session", ID: "session-root"})
+				root := seedDocumentComment(t, database, doc, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-root"}})
 				return model.Event{ArtifactID: new(doc), Project: "TT", Type: "comment.created", Actor: alice, Payload: map[string]any{
 					"id": "00000000-0000-0000-0000-000000000008", "reply_to": root,
 				}}, "plan"
@@ -391,8 +392,8 @@ func TestAddAuthorRoutesSkipsTheCommenterAmongTheDocumentsWriters(t *testing.T) 
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	editor := model.Actor{Kind: "session", ID: "session-editor"}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
+	editor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-editor"}}
 	doc := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer, editor})
 	event := model.Event{
 		IssueKey: new("T-1"),
@@ -415,9 +416,9 @@ func TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce(t *testing.T) {
 	database := storetest.Open(t)
 	route := "role:reviewer"
 	seedIssue(t, database, "T-1", &route)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	editor := model.Actor{Kind: "session", ID: "session-editor"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
+	editor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-editor"}}
 	spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer}, []model.Actor{editor, writer}, []model.Actor{alice})
 	event := model.Event{
 		ID: 100, CreatedAt: fixtureTime, IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
@@ -461,11 +462,11 @@ func TestAPersonsSpecEditOnAClaimedIssueStillReachesEachSessionThatWroteIt(t *te
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
-	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
+	claimant := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}}
 	claimIssue(t, database, "T-1", claimant)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	editor := model.Actor{Kind: "session", ID: "session-editor"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
+	editor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-editor"}}
 	spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer}, []model.Actor{editor})
 	event := model.Event{
 		ID: 100, CreatedAt: fixtureTime, IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,

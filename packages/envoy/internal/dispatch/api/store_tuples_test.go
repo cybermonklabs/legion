@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -83,7 +84,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 			graphstore.VisibilityProject, graphstore.StateLive)
 	case !node.MadeAt.Equal(written.CreatedAt):
 		t.Fatalf("the node was made at %s, and its record at %s", node.MadeAt, written.CreatedAt)
-	case !node.MadeBy.SameAs(model.Actor{Kind: "session", ID: writer}):
+	case !node.MadeBy.SameAs(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: writer}}):
 		t.Fatalf("the node was made by %+v, want the session that wrote it", node.MadeBy)
 	case node.SourceEvent != event:
 		t.Fatalf("the node's cause is event %d, want %d", node.SourceEvent, event)
@@ -155,7 +156,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 		{graphstore.KindSession, session},
 		{graphstore.KindPage, graphstore.RolePageID(role)},
 	} {
-		read, found, err := refs.Node(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"},
+		read, found, err := refs.Node(ctx, database.Pool, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			named.kind, named.id, false)
 		if err != nil || !found {
 			t.Fatalf("the one reader answers no %s node for %q: found=%t err=%v",
@@ -228,7 +229,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	}
 	// A kind the map does not declare gets no count at all: the count refuses it rather than
 	// answering the mention arms alone, which would be a count silently low.
-	if counts, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"},
+	if counts, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		"supertag", []string{"block"}, nil); err == nil {
 		t.Errorf("a backlink count of the undeclared kind supertag answered %v and no refusal", counts)
 	}
@@ -360,7 +361,7 @@ func writeAgentNodes(t *testing.T, database *store.Store, person, role, session 
 	}
 	defer tx.Rollback(ctx)
 	at := time.Now().UTC()
-	who := model.Actor{Kind: "system", ID: "store-tuples-test"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "store-tuples-test"}}
 	nodes := []graphstore.Node{
 		graphstore.PageNode(graphstore.RolePageID(role), who, at, graphstore.NoEvent),
 		graphstore.PersonNode(person, who, at, graphstore.NoEvent),
@@ -616,8 +617,8 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 	const claimed = "019a1c0b-4444-7000-8000-000000000004"
 	owner := person
 	brokered := model.Actor{
-		Kind: "session", ID: proved, Owner: &owner,
-		Credential: &model.Credential{Scopes: model.Scopes, Session: proved},
+		ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: proved, Owner: &owner},
+		Credential:  &model.Credential{Scopes: model.Scopes, Session: proved},
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/X/comments", nil)
 	actor, err := bearerSessionActor(request, brokered, nil)
@@ -629,10 +630,10 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 	}
 	// A personal token proves its person and no session: the session is the one its body named,
 	// and that is a session it merely claims.
-	personal := model.Actor{Owner: &owner, Credential: &model.Credential{Scopes: model.Scopes, TokenID: "t-1"}}
+	personal := model.Actor{ActorRecord: dispatchwire.ActorRecord{Owner: &owner}, Credential: &model.Credential{Scopes: model.Scopes, TokenID: "t-1"}}
 	claimedActor, err := bearerSessionActor(request,
-		model.Actor{Kind: "session", Owner: personal.Owner, Credential: personal.Credential},
-		&model.Actor{Kind: "session", ID: claimed})
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", Owner: personal.Owner}, Credential: personal.Credential},
+		&model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: claimed}})
 	if err != nil {
 		t.Fatalf("resolve the personal token: %v", err)
 	}

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -49,7 +50,7 @@ func TestAHistoryThatDoesNotDecodeIsRefusedNamingItsReasonOnce(t *testing.T) {
 			_, _, admission := service.loadTree(context.Background(), storeCut())
 			_, coldWrite := joinedApplyOps(service, storeCut(),
 				[]model.EditOp{{Op: "replace", Find: "first", With: "second"}},
-				model.Actor{Kind: "user", ID: "alice"}, nil)
+				model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil)
 			for what, err := range map[string]error{
 				"the room's load":        service.warmLiveDocument(context.Background(), artifactID),
 				"the cold read":          coldRead,

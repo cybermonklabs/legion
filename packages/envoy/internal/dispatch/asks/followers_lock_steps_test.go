@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,7 +38,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 	ask := seedFollowLockAsk(t, database)
 
 	t.Run("a follow of a new session waits at the session's node row", func(t *testing.T) {
-		who := model.Actor{Kind: "session", ID: "follow-lock-new"}
+		who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "follow-lock-new"}}
 		node := graphstore.SessionNode(who.ID, who, followLockAt, graphstore.NoEvent)
 		// The node is new, so it is held as a row another transaction inserted and has not
 		// committed: the follow's insert of that key waits to learn whether it commits.
@@ -63,7 +64,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 	})
 
 	t.Run("a follow of a session the store holds takes no row of it and Caused moves nothing", func(t *testing.T) {
-		who := model.Actor{Kind: "session", ID: "follow-lock-known"}
+		who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "follow-lock-known"}}
 		// Another write made the node at the sentinel and appended no event; the follow's own
 		// event is no cause of it.
 		writeFollowLockNode(t, database, graphstore.SessionNode(who.ID, who, followLockAt, graphstore.NoEvent))

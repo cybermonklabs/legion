@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -87,7 +88,7 @@ func versionAnchorRefreshTrips(t *testing.T, changed int) int {
 	traced := storetest.TracedStore(t, database, tracer)
 	artifactID := createDocument(t, traced, "# First")
 	service, _ := newTestServiceInstance(t, traced)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 	rows := make([]anchoredRow, anchorRefreshMarks)
 	var text strings.Builder

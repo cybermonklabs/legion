@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -26,8 +27,8 @@ import (
 
 // privateAuthor writes the nodes these tests reserve, and privateReader is anybody else.
 var (
-	privateAuthor = model.Actor{Kind: "user", ID: "alice"}
-	privateReader = model.Actor{Kind: "user", ID: "bob"}
+	privateAuthor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	privateReader = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 )
 
 // reserveForAuthor reserves the store's node of kind and id for privateAuthor, as the rows a

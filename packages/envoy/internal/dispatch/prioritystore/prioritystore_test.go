@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,8 +22,8 @@ func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // The two writers of these tests: a person and a session, the two shapes an actor is recorded in.
 var (
-	alice = model.Actor{Kind: "user", ID: "alice@example.com"}
-	bob   = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	alice = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
+	bob   = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 )
 
 // A tuple as the log holds it, read straight from the table rather than through this package, for

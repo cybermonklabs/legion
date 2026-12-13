@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -119,7 +120,7 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		rig := newRoleRig(t)
 		const role = "expiry-takeover-notice"
 		rig.silent(t, contracts.RoleTopicPrefix+role)
-		event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+		event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 		deps := rig.deps()
 		armed := armTakeover(t, rig.database, &deps)
 		outbox := holding(t, deps)
@@ -152,7 +153,7 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		rig := newRoleRig(t)
 		const role = "expiry-takeover-cannot-keep"
 		rig.silent(t, contracts.RoleTopicPrefix+role)
-		event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+		event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 		deps := rig.deps()
 		armed := armTakeover(t, rig.database, &deps)
 		outbox := holding(t, deps)
@@ -199,7 +200,7 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	rig.database = tracedStore(t, database, backendPIDTrace{record, renewal})
 	const role = "expiry-record-waits"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	deps := rig.deps()
 	var finalLock atomic.Bool
 	deps.holdLocked = func() { finalLock.Store(true) }

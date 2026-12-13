@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,7 +35,7 @@ var badParties = []string{"session:a b", "session:a\tb", "session:a\u00a0b", " s
 // holds through Write.
 func TestPartiesValueRefusesAPartyThatHoldsWhiteSpace(t *testing.T) {
 	at := time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	for _, party := range badParties {
 		if value, err := PartiesValue([]string{PartySession("ok"), party}); !errors.Is(err, ErrBadParty) {
 			t.Errorf("PartiesValue of %q answered %q, %v, want ErrBadParty", party, value, err)
@@ -55,7 +56,7 @@ func TestAWriteBetweenAPartyThatHoldsWhiteSpaceWritesNothing(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	bad := MessageNode("44444444-4444-4444-8444-000000000001", "", []string{PartySession("a b")}, who, at)
 	for name, write := range map[string]func(pgx.Tx) error{
 		"Write": func(tx pgx.Tx) error { return Write(ctx, tx, []Node{bad}, nil) },

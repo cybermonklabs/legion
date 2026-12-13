@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,7 +28,7 @@ import (
 func TestTheBackfillCausesACommentByTheEventThatStoredIt(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	writes.createIssue(t, "CENS-1", 1, "U", alice)
 
 	var stored string
@@ -131,14 +132,14 @@ func requireCommentCause(t *testing.T, database *store.Store, comment string, ca
 func TestTheBackfillStatesWhatAuthoredStatesOfEveryCommentAuthor(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)
-	writes.createIssue(t, "CENS-1", 1, "U", model.Actor{Kind: "user", ID: "alice"})
+	writes.createIssue(t, "CENS-1", 1, "U", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	bob := "bob"
 	authors := []model.Actor{
-		{Kind: "user", ID: "carol", Act: &model.ActorAct{Session: "ses_carol_proved"}},
-		{Kind: "user", ID: "Dave"},
-		{Kind: "session", ID: "ses_erin", Owner: &bob, Act: &model.ActorAct{Session: "ses_erin"}},
-		{Kind: "user", ID: "frank"},
-		{Kind: "user", ID: "frank"},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol", Act: &dispatchwire.ActorAct{Session: "ses_carol_proved"}}},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Dave"}},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_erin", Owner: &bob, Act: &dispatchwire.ActorAct{Session: "ses_erin"}}},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "frank"}},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "frank"}},
 		{},
 	}
 	type writtenComment struct {

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -129,7 +130,7 @@ func TestABoundSendTakesAnUnpinnedAttemptAndPinsTheSessionItsTargetResolvedTo(t 
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.server.URL})
 	direct := directServer(deps)
 	issue := createInteractionIssue(t, handler, "TEST", "For whoever reviews", "before")
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	author, err := json.Marshal(alice)
 	if err != nil {
 		t.Fatalf("encode the author: %v", err)
@@ -175,7 +176,7 @@ func TestABoundSendOfADeletedMessageWithNoAttemptOpensNoneAndSendsNothing(t *tes
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.server.URL})
 	direct := directServer(deps)
 	issue := createInteractionIssue(t, handler, "TEST", "A deleted message no attempt was opened for", "before")
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	author, err := json.Marshal(alice)
 	if err != nil {
 		t.Fatalf("encode the author: %v", err)

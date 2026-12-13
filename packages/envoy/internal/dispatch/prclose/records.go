@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -321,7 +322,7 @@ func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL stri
 	}
 	event, err := c.broker.Append(ctx, tx, model.Event{
 		IssueKey: &row.issue, Type: PullRequestClosedEventType,
-		Actor: model.Actor{Kind: "system", ID: "pull-request-close"},
+		Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "pull-request-close"}},
 		Payload: IssuePullRequestClosedEventPayload{
 			Repo: row.repo, Number: row.number, URL: row.url, Rule: row.rule, Status: row.attempt.status, Since: row.enteredAt.UTC(),
 			CommentID: *row.attempt.commentID, CommentURL: commentURL,

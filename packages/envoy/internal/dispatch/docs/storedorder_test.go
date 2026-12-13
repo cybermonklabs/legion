@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	ygsync "github.com/reearth/ygo/sync"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -34,8 +35,8 @@ import (
 var storedOrderRounds = flag.Int("stored-order-rounds", 12, "rounds of agent writes TestStoredOrderSoak runs under typing peers")
 
 var (
-	storedOrderAgent = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	storedOrderBob   = model.Actor{Kind: "user", ID: "bob"}
+	storedOrderAgent = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
+	storedOrderBob   = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 )
 
 // craftedHistory writes a document's stored rows directly, for the checker's boundary test: each
@@ -623,7 +624,7 @@ func TestStoredOrderSettlementOverAnUnstoredEdit(t *testing.T) {
 func TestStoredOrderSnapshotOverAnUnstoredEdit(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := joinedReplaceText(service, artifactID, "First, alice.\n\nSecond.\n", alice); err != nil {
 		t.Fatalf("alice's edit: %v", err)
 	}
@@ -689,7 +690,7 @@ func TestStoredOrderAcceptWithABrowserEditBetweenItsOperations(t *testing.T) {
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: storedOrderAgent}, "First", nil); err != nil {
 		t.Fatalf("mark the suggestion: %v", err)
 	}
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	service.addConnection(artifactID, 1, storedOrderBob)
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		if err := service.AcceptSuggestion(ctx, artifactID, "s1", "Primary", alice); err != nil {

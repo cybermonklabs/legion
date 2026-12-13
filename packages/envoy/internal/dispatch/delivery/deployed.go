@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,7 +24,7 @@ const DeployedEventType = "issue.deployed"
 // the deploy the timeline observed. Broker.Notify is false for a system actor, which keeps the event
 // out of inboxes and routed delivery only; the outbox publishes it on the issue's subject as it does
 // every unpublished event, and the event feed and the event log carry it, whoever the actor is.
-var DeployedEventActor = model.Actor{Kind: "system", ID: "delivery-timeline"}
+var DeployedEventActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "delivery-timeline"}}
 
 // IssueDeployedEventPayload holds the pull request, the production run that shipped it, and
 // the time that run's production job completed in UTC. The Legion daemon decodes this payload.

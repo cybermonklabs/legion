@@ -15,6 +15,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -451,7 +452,7 @@ func TestColdReadAfterAnEditSeesTheEdit(t *testing.T) {
 	// The cold read above answered the token this replacement names, so the write adds no read
 	// of its own to the count.
 	if _, err := joinedReplaceTextNaming(service, artifactID, "# Heading\n\nafter\n",
-		model.Actor{Kind: "user", ID: "alice"}, &model.EditPrecondition{Document: before.token}); err != nil {
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, &model.EditPrecondition{Document: before.token}); err != nil {
 		t.Fatalf("replace document text: %v", err)
 	}
 	if err := service.Evict(context.Background(), artifactID); err != nil {
@@ -656,7 +657,7 @@ func TestColdReadOnOneServiceSeesAnotherServicesWrite(t *testing.T) {
 	if text, err := reader.Text(context.Background(), artifactID); err != nil || text != "# Heading\n\nbefore\n" {
 		t.Fatalf("reader before write = %q (%v), want before", text, err)
 	}
-	if _, err := joinedReplaceText(writer, artifactID, "# Heading\n\nafter\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(writer, artifactID, "# Heading\n\nafter\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("writer replace: %v", err)
 	}
 	if text, err := reader.Text(context.Background(), artifactID); err != nil || text != "# Heading\n\nafter\n" {
@@ -825,7 +826,7 @@ func TestAnAgentsTextReadOfAColdDocumentReadsItsAsksOnTheCachedRead(t *testing.T
 	service := newReadCacheService(t, database, persistence)
 	seedServiceText(t, service, artifactID, "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{"Yes"}, At: at})
 	change.Who, change.At = alice, at

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
@@ -148,7 +149,7 @@ func TestARunsChangedVerdictIsRewrittenThoughThePassFailsBeforeIt(t *testing.T) 
 			continue
 		}
 		day := runStart(t, deliveries.Runs, run)
-		if !day.After(measures.Midnight(deliveries.From)) {
+		if !day.After(dayparts.Midnight(deliveries.From)) {
 			continue
 		}
 		picked, oldDay, shippedRun = pr, day, run
@@ -295,7 +296,7 @@ func TestAChangeBeforeTheFirstWalkWritesNoZeroRowOnADayWithInput(t *testing.T) {
 	if opened == nil {
 		t.Fatalf("the history holds no merged pull request of %s", main)
 	}
-	day := measures.Midnight(*opened.MergedAt)
+	day := dayparts.Midnight(*opened.MergedAt)
 	open := func(rig *refresherRig) {
 		t.Helper()
 		rig.exec(t, "open "+PullRequestMember(opened.Repo, opened.Number)+" an hour earlier", `
@@ -376,7 +377,7 @@ func TestAPageWritingAnUnbuiltDayWritesEveryOwnerKeyOfTheDay(t *testing.T) {
 	if opened == nil {
 		t.Fatalf("the history holds no merged pull request of %s", main)
 	}
-	day := measures.Midnight(*opened.MergedAt)
+	day := dayparts.Midnight(*opened.MergedAt)
 	r.exec(t, "open "+PullRequestMember(opened.Repo, opened.Number)+" an hour earlier", `
 		update delivery_pull_requests set created_at = created_at - interval '1 hour' where repo = $1 and number = $2
 	`, opened.Repo, opened.Number)

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,12 +39,12 @@ func mentionOf(sessionID string) []model.Mention {
 // reads every topic it reached, in order.
 func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	t.Parallel()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
-	asker := model.Actor{Kind: "session", ID: "session-asker"}
-	other := model.Actor{Kind: "session", ID: "session-other"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	messenger := model.Actor{Kind: "session", ID: "session-messenger"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	claimant := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}}
+	asker := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-asker"}}
+	other := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-other"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
+	messenger := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-messenger"}}
 	const (
 		issueTopic     = "notifications.dispatch.issue.T-1."
 		claimantTopic  = "notifications.agent.session-claimant"
@@ -280,7 +281,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 		},
 		{
 			name:  "a person's comment on an issue a person claimed reaches no claimant",
-			claim: &model.Actor{Kind: "user", ID: "bob"},
+			claim: &model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}},
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				return commentEvent("comment.created", alice, model.Comment{Body: "Ship it."}), ""
 			},
@@ -561,10 +562,10 @@ func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-claimant"})
-	askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "session-asker"}, "Ship it?")
+	claimIssue(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}})
+	askID := seedAsk(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-asker"}}, "Ship it?")
 	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"},
 	})
 	// The asker's follower route comes after the claimant's, so failing it ends the first attempt

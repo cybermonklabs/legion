@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -408,8 +409,8 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 	)
 	ctx := context.Background()
 	rig := newRoleCensusRig(t)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	agent := model.Actor{Kind: "session", ID: "ses_census_routing_agent"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_census_routing_agent"}}
 
 	// The measured case: routed, published, re-routed, published again.
 	rig.createIssue(t, "CENS-1", 1, "U", alice)

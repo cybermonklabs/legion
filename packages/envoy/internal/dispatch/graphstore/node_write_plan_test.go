@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -76,7 +77,7 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 	keys := explaintest.NewIndexKeys(pool)
 
 	at := time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	const document, cause = "PLAN-1/spec", int64(9700001)
 	nodes := make([]Node, planBatchNodes)
 	memberships := make([]Tuple, planBatchNodes)
@@ -161,7 +162,7 @@ func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 	keys := explaintest.NewIndexKeys(pool)
 
 	at := time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC)
-	who := model.Actor{Kind: "system", ID: "dispatch-outbox"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "dispatch-outbox"}}
 	const before, cause = int64(9800001), int64(9800002)
 	logged := make([]Tuple, 0, planBatchRoles)
 	claims := make([]Claim, 0, 2*planBatchRoles)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -694,7 +695,7 @@ func (e *ErrInvalidAskBlock) Unwrap() error { return e.Reason }
 // change nobody made in their name. It is also the actor of each repair event a settlement of a
 // closed issue's document appends (planRepairs): a system actor's event notifies nobody, and such
 // a settlement wakes nobody.
-var SettlementActor = model.Actor{Kind: "system", ID: "document-settlement"}
+var SettlementActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "document-settlement"}}
 
 // SettlementRetractionReason opens the reason of every retraction settlement writes, followed by
 // the version the block left in.

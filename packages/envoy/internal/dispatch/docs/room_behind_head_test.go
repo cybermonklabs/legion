@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -116,7 +117,7 @@ func requireRoomStillWrites(t *testing.T, service *Service, artifactID string, c
 	before := storedHead(t, service.store, artifactID)
 	atHead := service.srv.GetDoc(artifactID) != nil && !roomBehind(t, service, artifactID)
 	editAsConnectedPeer(t, service, artifactID, connection,
-		model.Actor{Kind: "user", ID: fmt.Sprintf("peer-%d", connection)}, appendBlocks(t, text+"\n"))
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: fmt.Sprintf("peer-%d", connection)}}, appendBlocks(t, text+"\n"))
 	deadline := time.Now().Add(roomWait(t))
 	for time.Now().Before(deadline) {
 		if strings.Contains(storedMarkdown(t, service.store, artifactID), text) {
@@ -148,8 +149,8 @@ func requireRoomStillWrites(t *testing.T, service *Service, artifactID string, c
 func TestASettlementFromARoomBehindTheHeadCatchesItUpAndTheNextSettlesBoth(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice-on-task-a"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 	// Task A's room has an unversioned change of its own, so a settlement of it writes a version;
 	// then task B's edit leaves it behind the head.
 	editAsConnectedPeer(t, pair.taskA, pair.artifactID, 1, alice, appendBlocks(t, "Alice's paragraph.\n"))
@@ -212,7 +213,7 @@ func TestASettlementFromARoomBehindTheHeadCatchesItUpAndTheNextSettlesBoth(t *te
 func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 	pair.leaveTaskABehind(t, 2, bob, "Bob's paragraph.\n")
 	versions := latestVersionNumber(t, pair.taskA, pair.artifactID)
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
@@ -304,7 +305,7 @@ func TestASettlementFromARoomBehindTheHeadKeepsItsRoomWithWorkInFlightOnIt(t *te
 	} {
 		t.Run(inFlight.name, func(t *testing.T) {
 			pair := newProcessPair(t)
-			bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+			bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 			pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 			versions := latestVersionNumber(t, pair.taskA, pair.artifactID)
 			room := pair.taskA.srv.GetDoc(pair.artifactID)
@@ -363,7 +364,7 @@ func TestAWriteOpeningWhileAReplacedRoomClosesIsRefused(t *testing.T) {
 		t.Run(closer.name, func(t *testing.T) {
 			pair := newProcessPair(t)
 			pair.replaceTaskAsHistory(t)
-			agent := model.Actor{Kind: "session", ID: "agent-session"}
+			agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}
 			insert := []model.EditOp{{Op: "insert", Markdown: "Agent's paragraph.", After: "Bob's paragraph."}}
 			var windowErr error
 			var reached atomic.Bool
@@ -389,7 +390,7 @@ func TestAWriteOpeningWhileAReplacedRoomClosesIsRefused(t *testing.T) {
 			if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
 				t.Fatalf("task A's room failed: %v", err)
 			}
-			commitNamedVersion(t, pair.taskA, pair.artifactID, model.Actor{Kind: "session", ID: "versioner-a"})
+			commitNamedVersion(t, pair.taskA, pair.artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "versioner-a"}})
 			markdown, cursor := latestVersionOf(t, pair.database, pair.artifactID)
 			for _, want := range []string{"Bob's paragraph.", "Agent's paragraph."} {
 				if !strings.Contains(markdown, want) {
@@ -488,7 +489,7 @@ func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 			if live := pair.taskA.srv.GetDoc(pair.artifactID); live != replacement {
 				t.Fatal("the close of the retired room closed the room that replaced it")
 			}
-			agent := model.Actor{Kind: "session", ID: "agent-session"}
+			agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}
 			insert := []model.EditOp{{Op: "insert", Markdown: "Agent's paragraph.", After: "Bob's paragraph."}}
 			if _, err := joinedApplyOps(pair.taskA, pair.artifactID, insert, agent, nil); err != nil {
 				t.Fatalf("a write on the room that replaced the closed one: %v", err)
@@ -584,7 +585,7 @@ func TestACloseOfAReplacedRoomThatFailsLiftsItsReservation(t *testing.T) {
 	if reloading {
 		t.Fatal("the refused close left its reservation on the room, which refuses every write")
 	}
-	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}
 	insert := []model.EditOp{{Op: "insert", Markdown: "Agent's paragraph.", After: "Bob's paragraph."}}
 	if _, err := joinedApplyOps(pair.taskA, pair.artifactID, insert, agent, nil); err != nil {
 		t.Fatalf("a write after the refused close: %v", err)
@@ -815,7 +816,7 @@ func TestARoomReservedForTheInstanceItReplacedIsTriedAgain(t *testing.T) {
 	first := pair.taskA.srv.GetDoc(pair.artifactID)
 	// A browser that stays connected, as the reconnecting one does, holds the record across the
 	// first instance's close.
-	pair.taskA.addConnection(pair.artifactID, 99, model.Actor{Kind: "user", ID: "reader"})
+	pair.taskA.addConnection(pair.artifactID, 99, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "reader"}})
 
 	state := pair.taskA.lockState(pair.artifactID)
 	reservation, reserved := pair.taskA.reserveRoomCloseLocked(pair.artifactID, state, first)
@@ -965,7 +966,7 @@ func TestAWriteOpenedWhileASettlementRunsArmsItWhenItEnds(t *testing.T) {
 	} {
 		t.Run(writer.name, func(t *testing.T) {
 			pair := newProcessPair(t)
-			pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "Bob's paragraph.\n")
+			pair.leaveTaskABehind(t, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}, "Bob's paragraph.\n")
 			versions := latestVersionNumber(t, pair.taskA, pair.artifactID)
 			stale := pair.taskA.srv.GetDoc(pair.artifactID)
 			pair.taskA.settle = 20 * time.Millisecond
@@ -1088,10 +1089,10 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 func TestANamedVersionFromARoomBehindTheHeadRecordsTheStoredDocument(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 
-	versioner := model.Actor{Kind: "session", ID: "versioner-a"}
+	versioner := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "versioner-a"}}
 	version := commitNamedVersion(t, pair.taskA, pair.artifactID, versioner)
 	markdown, cursor := latestVersionOf(t, pair.database, pair.artifactID)
 	if stored := storedMarkdown(t, pair.database, pair.artifactID); markdown != stored {
@@ -1114,8 +1115,8 @@ func TestANamedVersionFromARoomBehindTheHeadRecordsTheStoredDocument(t *testing.
 func TestAnEditInFlightOnARoomBehindTheHeadIsListedOnlyOnceItIsStored(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
-	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice-on-task-a"}}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
@@ -1124,7 +1125,7 @@ func TestAnEditInFlightOnARoomBehindTheHeadIsListedOnlyOnceItIsStored(t *testing
 	release := holdObserver(t, pair.taskA, pair.artifactID, &pair.taskA.afterCreditUpdate, func() error {
 		return crdt.ApplyUpdateV1(room, update, "peer")
 	})
-	inFlight := commitNamedVersion(t, pair.taskA, pair.artifactID, model.Actor{Kind: "session", ID: "versioner-a"})
+	inFlight := commitNamedVersion(t, pair.taskA, pair.artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "versioner-a"}})
 	release()
 	pair.taskA.removeConnection(pair.artifactID, 2)
 	if slices.Contains(inFlight.Authors, alice) {
@@ -1135,7 +1136,7 @@ func TestAnEditInFlightOnARoomBehindTheHeadIsListedOnlyOnceItIsStored(t *testing
 	}
 
 	resendUntilStored(t, pair.taskA, pair.artifactID, 2, alice, peer)
-	commitNamedVersion(t, pair.taskA, pair.artifactID, model.Actor{Kind: "session", ID: "sweeper-a"})
+	commitNamedVersion(t, pair.taskA, pair.artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "sweeper-a"}})
 	for _, author := range []model.Actor{alice, bob} {
 		if listed := countVersionAuthor(t, pair.database, pair.artifactID, author); listed != 1 {
 			t.Errorf("%s is listed on %d versions, want exactly one", author.ID, listed)
@@ -1155,9 +1156,9 @@ func TestAnEditInFlightOnARoomBehindTheHeadIsListedOnlyOnceItIsStored(t *testing
 func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
-	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
-	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice-on-task-a"}}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
@@ -1181,7 +1182,7 @@ func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 	}
 
 	resendUntilStored(t, pair.taskA, pair.artifactID, 2, alice, peer)
-	commitNamedVersion(t, pair.taskA, pair.artifactID, model.Actor{Kind: "session", ID: "sweeper-a"})
+	commitNamedVersion(t, pair.taskA, pair.artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "sweeper-a"}})
 	for _, author := range []model.Actor{alice, bob} {
 		if listed := countVersionAuthor(t, pair.database, pair.artifactID, author); listed != 1 {
 			t.Errorf("%s is listed on %d versions, want exactly one", author.ID, listed)
@@ -1200,7 +1201,7 @@ func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 func TestAnOpenAskIsNotRetractedByASettlementFromARoomBehindTheHead(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
 	}
@@ -1244,11 +1245,11 @@ func askState(t *testing.T, database *store.Store, artifactID, blockID string) s
 func TestAnUploadFromARoomBehindTheHeadReplacesTheStoredDocument(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 
 	const uploaded = "First.\n\nSecond, uploaded on task A.\n"
-	uploadOn(t, pair.taskA, pair.artifactID, uploaded, model.Actor{Kind: "session", ID: "uploader-on-task-a"})
+	uploadOn(t, pair.taskA, pair.artifactID, uploaded, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "uploader-on-task-a"}})
 	markdown, _ := latestVersionOf(t, pair.database, pair.artifactID)
 	if markdown != uploaded {
 		t.Fatalf("the upload's version = %q, want %q", markdown, uploaded)
@@ -1265,12 +1266,12 @@ func TestAnUploadFromARoomBehindTheHeadReplacesTheStoredDocument(t *testing.T) {
 func TestAnEditFromARoomBehindTheHeadTakesTheColdPathAndSucceeds(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 
 	if _, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{
 		{Op: "insert", Markdown: "Agent's paragraph.", After: "Bob's paragraph."},
-	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}, nil); err != nil {
 		t.Fatalf("an agent's edit on a room behind the head: %v", err)
 	}
 	stored := storedMarkdown(t, pair.database, pair.artifactID)
@@ -1287,7 +1288,7 @@ func TestAnEditFromARoomBehindTheHeadTakesTheColdPathAndSucceeds(t *testing.T) {
 func TestARoomLoadedAfterAnotherProcessesAppendStandsAtTheHead(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 	// The room the seed left on task A would be the one behind the head; this test is about the
 	// load that replaces it.
 	if err := pair.taskA.Evict(context.Background(), pair.artifactID); err != nil {
@@ -1312,7 +1313,7 @@ func TestARoomWritesAgainAfterItsOwnBrowserAppend(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, appendBlocks(t, "Alice's paragraph.\n"))
+	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, appendBlocks(t, "Alice's paragraph.\n"))
 	waitForLandedAppends(t, service, artifactID)
 	requireRoomStillWrites(t, service, artifactID, 2)
 }
@@ -1330,7 +1331,7 @@ func TestARoomWritesAgainAfterACommittedWritePublishesIntoIt(t *testing.T) {
 	}
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
-	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}, nil); err != nil {
 		t.Fatalf("an agent's edit into the resident room: %v", err)
 	}
 	if roomBehind(t, service, artifactID) {
@@ -1424,12 +1425,12 @@ func TestAColdWriteAppendsUnderABrowserThatOpenedBehindItsRead(t *testing.T) {
 			return
 		}
 		opened = true
-		editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"},
+		editAsConnectedPeer(t, service, artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			appendBlocks(t, "Alice's paragraph.\n"))
 	}
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
-	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}, nil); err != nil {
 		t.Fatalf("a cold write under a browser that opened behind its read: %v", err)
 	}
 	if !opened {
@@ -1473,7 +1474,7 @@ func TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused(t *testing.T) 
 	}
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
-	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}, nil); err != nil {
 		t.Fatalf("an agent's edit into the resident room: %v", err)
 	}
 	if !appended {
@@ -1552,7 +1553,7 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 		written <- joinedWrite(service, func(ctx context.Context) error {
 			if err := service.ProjectMark(ctx, artifactID, "mark-in-the-window", MarkRecord{
 				Kind: "comment", By: "user:bob", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Text: "note",
-			}, model.Actor{Kind: "user", ID: "bob"}); err != nil {
+			}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}); err != nil {
 				return err
 			}
 			write := joinedLiveWrite(ctx, artifactID)
@@ -1826,9 +1827,9 @@ func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testin
 	t.Parallel()
 	pair := newProcessPair(t)
 	classes, room := recordClasses(t, pair.taskA, pair.artifactID)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 	pair.leaveTaskABehindWith(t, 1, bob, withoutTopLevelBlock("Second."))
-	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice-on-task-a"}}
 	var cold bool
 	if err := joinedWrite(pair.taskA, func(ctx context.Context) error {
 		if err := pair.taskA.ProjectMark(ctx, pair.artifactID, "comment-on-task-a", MarkRecord{
@@ -1896,7 +1897,7 @@ func TestAMarginWriteFromAWarmForkKeepsTheRenderingOfTheRoomItWasForkedFrom(t *t
 	t.Parallel()
 	pair := newProcessPair(t)
 	classes, room := recordClasses(t, pair.taskA, pair.artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice-on-task-a"}}
 	const goneAsk = "ask-block-the-document-does-not-hold"
 	state := pair.taskA.lockState(pair.artifactID)
 	if state.askAuthors == nil {
@@ -2006,7 +2007,7 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	defer ledger.Discard()
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{
 		{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
-	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}, nil); err != nil {
 		t.Fatalf("apply the write while the room loads: %v", err)
 	}
 	if write := joinedLiveWrite(joined, artifactID); write == nil || !write.cold {
@@ -2148,9 +2149,9 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 func TestARoomBehindTheHeadKeepsWritingAndCatchesUp(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob"}, "Bob writes on the other process.\n")
+	pair.leaveTaskABehind(t, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}, "Bob writes on the other process.\n")
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
-	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 2, model.Actor{Kind: "user", ID: "alice"},
+	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 2, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		appendBlocks(t, "Alice types on the room behind the head.\n"))
 	if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
 		t.Fatalf("the room behind the head failed on its browser's edit: %v", err)

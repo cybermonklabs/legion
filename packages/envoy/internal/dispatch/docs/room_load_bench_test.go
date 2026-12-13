@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,7 +28,7 @@ const roomLoadYoung = 15
 // projection stores it, and nothing reads it against a clock.
 const roomLoadCommentCreatedAt = "2026-10-28T00:00:00Z"
 
-var roomLoadActor = model.Actor{Kind: "user", ID: "alice"}
+var roomLoadActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 // BenchmarkRoomLoad measures what a document's room load runs: the persistence adapter's LoadDoc
 // and the room's load hook's decode of the state it read into a fresh document

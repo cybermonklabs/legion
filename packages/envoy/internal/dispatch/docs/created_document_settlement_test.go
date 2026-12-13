@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -48,7 +49,7 @@ func newCreatedDocuments(t *testing.T) *createdDocuments {
 func (f *createdDocuments) create(t *testing.T, issue, slug, markdown string) (model.Artifact, WrittenText) {
 	t.Helper()
 	project := "DOC"
-	row := NewArtifact{Project: &project, RefPrefix: project, Slug: slug, Name: slug + ".md", CreatedBy: model.Actor{Kind: "user", ID: "alice"}}
+	row := NewArtifact{Project: &project, RefPrefix: project, Slug: slug, Name: slug + ".md", CreatedBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}}
 	if issue != "" {
 		row.IssueKey, row.RefPrefix = &issue, issue
 	}
@@ -124,7 +125,7 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 	ctx := context.Background()
 	f := newCreatedDocuments(t)
 	database, service := f.database, f.service
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 	plain, plainWritten := f.create(t, "", "plain-md", "# Evals of Documents\n\nOne section for each eval.\n\n"+
 		"## review-latency\n\n:::callout{#method-1}\nCounts the hours to a first review.\n\n- Only merged pull requests.\n:::\n")
@@ -236,7 +237,7 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 	ctx := context.Background()
 	f := newCreatedDocuments(t)
 	database, service := f.database, f.service
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	const heldCheck = `negative_control="Break the build and watch the run fail."`
 	for _, test := range []struct {
 		name, issue, slug, seed string

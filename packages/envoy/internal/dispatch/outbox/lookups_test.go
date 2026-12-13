@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -24,12 +25,12 @@ func TestLoadPrimaryDocumentAuthorsReadsEveryIssueOfABatchInOneQuery(t *testing.
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	seedSecondIssue(t, database, "T-2")
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	editor := model.Actor{Kind: "session", ID: "session-editor"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
+	editor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-editor"}}
 	seedSpec(t, database, "T-1", alice, []model.Actor{writer, alice}, []model.Actor{editor, writer})
 	seedSpec(t, database, "T-2", editor)
-	seedDocument(t, database, new("T-1"), "notes", model.Actor{Kind: "session", ID: "session-notes"})
+	seedDocument(t, database, new("T-1"), "notes", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-notes"}})
 
 	authors, err := loadPrimaryDocumentAuthors(context.Background(), database.Pool, []string{"T-1", "T-2", "T-9"})
 	if err != nil {
@@ -55,11 +56,11 @@ func TestLoadCommentRecipientsReadsEveryThreadOfABatchInOneQuery(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	rooter := model.Actor{Kind: "session", ID: "session-rooter"}
-	replier := model.Actor{Kind: "session", ID: "session-replier"}
-	keeper := model.Actor{Kind: "session", ID: "session-keeper"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
+	rooter := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-rooter"}}
+	replier := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-replier"}}
+	keeper := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-keeper"}}
 	spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer, alice}, nil, []model.Actor{keeper})
 	first := seedThreadComment(t, database, "T-1", spec, alice, nil)
 	seedThreadComment(t, database, "T-1", "", replier, &first)

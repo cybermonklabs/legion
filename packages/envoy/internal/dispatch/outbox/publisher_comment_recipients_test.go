@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -96,12 +97,12 @@ type recipientCheck struct {
 // claimant's copy is #2225's (addClaimantRoute); the thread's sessions are #2366's.
 func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 	t.Parallel()
-	sami := model.Actor{Kind: "user", ID: "sami"}
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	rooter := model.Actor{Kind: "session", ID: "session-rooter"}
-	replier := model.Actor{Kind: "session", ID: "session-replier"}
+	sami := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	claimant := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
+	rooter := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-rooter"}}
+	replier := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-replier"}}
 	for _, tc := range []struct {
 		name    string
 		route   *string
@@ -196,7 +197,7 @@ func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 		{
 			name: "a person's claim adds no recipient",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
-				claimIssue(t, database, "T-1", model.Actor{Kind: "user", ID: "bob"})
+				claimIssue(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 				root := seedThreadComment(t, database, "T-1", "", alice, nil)
 				seedThreadComment(t, database, "T-1", "", replier, &root)
 				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
@@ -211,7 +212,7 @@ func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 			// issue having a claim at all, rather than on the claimant being a session, would drop it.
 			name: "a person's claim leaves the credits of the thread's document in",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
-				claimIssue(t, database, "T-1", model.Actor{Kind: "user", ID: "bob"})
+				claimIssue(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 				spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer})
 				root := seedThreadComment(t, database, "T-1", spec, alice, nil)
 				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
@@ -305,12 +306,12 @@ func seedSpec(t *testing.T, database *store.Store, issueKey string, creator mode
 // with no id, which have no topic.
 func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *testing.T) {
 	t.Parallel()
-	sami := model.Actor{Kind: "user", ID: "sami"}
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	specWriter := model.Actor{Kind: "session", ID: "session-spec"}
-	editor := model.Actor{Kind: "session", ID: "session-editor"}
-	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
-	replier := model.Actor{Kind: "session", ID: "session-replier"}
+	sami := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	specWriter := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-spec"}}
+	editor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-editor"}}
+	claimant := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}}
+	replier := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-replier"}}
 	specSessions := []string{specWriter.ID, editor.ID}
 	for _, tc := range []struct {
 		name    string
@@ -366,7 +367,7 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 		{
 			name: "a person's comment in an ask's thread reaches the spec's sessions and the followers",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker, spec string) []recipientCheck {
-				askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "session-asker"}, "Ship it?")
+				askID := seedAsk(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-asker"}}, "Ship it?")
 				created := appendCommentEvent(t, database, broker, "comment.created", sami,
 					model.Comment{ID: "8f14e45f-ceea-467a-9c1e-1b4d9a3f1c2b", AskID: &askID})
 				return []recipientCheck{{event: created, want: append(slices.Clone(specSessions), "session-asker")}}
@@ -375,7 +376,7 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 		{
 			name: "on an issue a person claimed, a person's comment reaches the spec's sessions",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker, spec string) []recipientCheck {
-				claimIssue(t, database, "T-1", model.Actor{Kind: "user", ID: "bob"})
+				claimIssue(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 				comment := seedThreadComment(t, database, "T-1", "", sami, nil)
 				created := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: comment})
 				return []recipientCheck{{event: created, want: specSessions}}
@@ -418,7 +419,7 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 			name: "in one batch, a comment on each of two issues reaches that issue's spec's sessions",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker, spec string) []recipientCheck {
 				seedSecondIssue(t, database, "T-2")
-				seedSpec(t, database, "T-2", model.Actor{Kind: "session", ID: "session-other"})
+				seedSpec(t, database, "T-2", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-other"}})
 				first := seedThreadComment(t, database, "T-1", "", sami, nil)
 				second := seedThreadComment(t, database, "T-2", "", sami, nil)
 				onFirst := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: first})
@@ -437,7 +438,7 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", tc.route)
 			spec := seedSpec(t, database, "T-1", specWriter,
-				[]model.Actor{specWriter}, []model.Actor{alice, {Kind: "session"}}, []model.Actor{editor, specWriter})
+				[]model.Actor{specWriter}, []model.Actor{alice, {ActorRecord: dispatchwire.ActorRecord{Kind: "session"}}}, []model.Actor{editor, specWriter})
 			checkSessionRecipients(t, database, tc.arrange(t, database, broker, spec))
 		})
 	}
@@ -478,7 +479,7 @@ func readEventRow(t *testing.T, database *store.Store, eventID int64) eventRow {
 func appendIssueMessage(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 	t.Helper()
 	return appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "message-1", IssueKey: new("T-1"), Body: "Next"}},
 	})
 }
@@ -489,9 +490,9 @@ func appendIssueMessage(t *testing.T, database *store.Store, broker *events.Brok
 // retry sends only the rest. The batch's other events publish as they would have.
 func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTopic(t *testing.T) {
 	t.Parallel()
-	sami := model.Actor{Kind: "user", ID: "sami"}
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
+	sami := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
 	commentTopic := "notifications.dispatch.issue.T-1.comment.created"
 	messageTopic := "notifications.dispatch.issue.T-1.message.created"
 	for _, tc := range []struct {
@@ -516,7 +517,7 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 			name:  "a reply's thread sessions, on a routed claimed issue",
 			route: new("role:reviewer"),
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
-				claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-claimant"})
+				claimIssue(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}})
 				spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer})
 				breakDocumentCredits(t, database, spec)
 				root := seedThreadComment(t, database, "T-1", spec, alice, nil)
@@ -533,7 +534,7 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 			// before the thread's read ends the list.
 			name: "a reply's thread sessions, on an issue nobody routes or claims, after its spec's writers",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
-				seedSpec(t, database, "T-1", model.Actor{Kind: "session", ID: "session-primary"}, []model.Actor{{Kind: "session", ID: "session-primary"}})
+				seedSpec(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-primary"}}, []model.Actor{{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-primary"}}})
 				notes := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer})
 				breakDocumentCredits(t, database, notes)
 				root := seedThreadComment(t, database, "T-1", notes, alice, nil)
@@ -578,8 +579,8 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 // and holds nothing back.
 func TestAReplyToAnIDThatIsNoUUIDReachesNoThreadSessionAndPublishes(t *testing.T) {
 	t.Parallel()
-	sami := model.Actor{Kind: "user", ID: "sami"}
-	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
+	sami := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}
+	claimant := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}}
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", new("role:reviewer"))
@@ -639,10 +640,10 @@ func makeDue(t *testing.T, database *store.Store, events ...model.Event) {
 // so the later event waits for the retry whatever the repaired read would have said.
 func TestALaterEventReachesNoSessionTheFailedRecipientReadOfAnEarlierOneMissedBeforeIt(t *testing.T) {
 	t.Parallel()
-	sami := model.Actor{Kind: "user", ID: "sami"}
-	rooter := model.Actor{Kind: "session", ID: "session-rooter"}
-	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
+	sami := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}
+	rooter := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-rooter"}}
+	claimant := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
 	for _, tc := range []struct {
 		name string
 		// arrange returns the event whose recipient read fails, the later event that reaches
@@ -764,12 +765,12 @@ func TestALaterEventReachesNoSessionTheFailedRecipientReadOfAnEarlierOneMissedBe
 // here each id alone, once Postgres refuses it).
 func TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopies(t *testing.T) {
 	t.Parallel()
-	sami := model.Actor{Kind: "user", ID: "sami"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
-	rooter := model.Actor{Kind: "session", ID: "session-rooter"}
-	other := model.Actor{Kind: "session", ID: "session-other"}
-	credited := model.Actor{Kind: "session", ID: "session-credited"}
+	sami := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
+	claimant := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}}
+	rooter := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-rooter"}}
+	other := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-other"}}
+	credited := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-credited"}}
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
@@ -837,14 +838,14 @@ func TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopie
 // reply names.
 func TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead(t *testing.T) {
 	t.Parallel()
-	sami := model.Actor{Kind: "user", ID: "sami"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	other := model.Actor{Kind: "session", ID: "session-other"}
+	sami := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
+	other := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-other"}}
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	seedSecondIssue(t, database, "T-2")
-	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-claimant"})
+	claimIssue(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}})
 	spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer})
 	breakDocumentCredits(t, database, spec)
 	root := seedThreadComment(t, database, "T-1", spec, writer, nil)
@@ -905,10 +906,10 @@ func waitOut(t *testing.T, database *store.Store, event model.Event, reached ...
 // own, so no due event asks the earlier event's recipient read.
 func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOwe(t *testing.T) {
 	t.Parallel()
-	sami := model.Actor{Kind: "user", ID: "sami"}
-	reached := model.Actor{Kind: "session", ID: "session-reached"}
-	unreached := model.Actor{Kind: "session", ID: "session-unreached"}
-	stalled := model.Actor{Kind: "session", ID: "session-stalled"}
+	sami := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}
+	reached := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-reached"}}
+	unreached := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-unreached"}}
+	stalled := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-stalled"}}
 	topic := "notifications.dispatch.issue.T-1.comment.created"
 	// reply appends sami's reply in a new thread on the document on names, or on none, whose root
 	// author writes and each of members then replies in, and returns its event.
@@ -1009,8 +1010,8 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 // even though the earlier event's role route is resolved to that same holder in the batch.
 func TestAnEarlierEventsReachedRoleRouteDoesNotNameTheRolesCurrentHolder(t *testing.T) {
 	t.Parallel()
-	sami := model.Actor{Kind: "user", ID: "sami"}
-	holder := model.Actor{Kind: "session", ID: roleHolder}
+	sami := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}
+	holder := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: roleHolder}}
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", new("role:reviewer"))
@@ -1059,8 +1060,8 @@ func TestAnEarlierEventsReachedRoleRouteDoesNotNameTheRolesCurrentHolder(t *test
 // were still due.
 func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) {
 	t.Parallel()
-	sami := model.Actor{Kind: "user", ID: "sami"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
+	sami := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
 	assertReleased := func(t *testing.T, database *store.Store, events ...model.Event) {
 		t.Helper()
 		for _, event := range events {

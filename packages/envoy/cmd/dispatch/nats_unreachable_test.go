@@ -21,6 +21,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -455,7 +456,7 @@ func seedDeliverySettings(t *testing.T, database *store.Store) {
 		DeployWorkflowPath:   ".github/workflows/deploy.yaml",
 		PRChecksWorkflowPath: ".github/workflows/pr.yaml",
 		ProductionJobNames:   []string{"production"},
-	}, model.Actor{Kind: "user", ID: dispatchTestLogin}); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: dispatchTestLogin}}); err != nil {
 		t.Fatalf("seed the delivery settings: %v", err)
 	}
 }

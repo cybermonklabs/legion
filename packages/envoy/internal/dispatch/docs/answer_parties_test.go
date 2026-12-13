@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -102,7 +103,7 @@ func TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain(t *testing.T) {
 	}
 	answered := model.Ask{ID: askID, IssueKey: issueKey, ArtifactID: ownerArtifact, State: "answered", Answer: &answer}
 	if _, err := service.events.Append(ctx, tx, model.Event{
-		IssueKey: issueKey, ArtifactID: ownerArtifact, Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: issueKey, ArtifactID: ownerArtifact, Type: "ask.answered", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.AskAnsweredEventPayload{
 			AskEventPayload: model.NewAskEventPayload(answered, model.ReferenceChanges{}, ""),
 			NamedTargets:    []string{"session:session-planner", "role:reviewer"},
@@ -189,7 +190,7 @@ func TestACarriedApprovalTellsNoNamedParty(t *testing.T) {
 	if err != nil || open == nil || open.ID != askID {
 		t.Fatalf("read the open request = %+v, %v; want ask %s", open, err, askID)
 	}
-	if err := answerApprovalAsk(queued, tx, events.NewBroker(), artifactID, open, model.Actor{Kind: "user", ID: "alice"},
+	if err := answerApprovalAsk(queued, tx, events.NewBroker(), artifactID, open, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		namedPartiesText, "", testOrigins, func(model.Event) {}); err != nil {
 		t.Fatalf("carry the approval: %v", err)
 	}

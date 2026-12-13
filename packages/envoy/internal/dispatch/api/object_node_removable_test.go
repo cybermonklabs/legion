@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -40,7 +41,7 @@ func TestEveryDocumentARemovalCanTakeIsReadByItsCreateEvent(t *testing.T) {
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "SHP", "The shapes of a document", "The spec.\n")
 	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	var held, removable int
 	for index, shape := range documentShapes() {
 		name := fmt.Sprintf("%s %s primary=%t role=%q", shape.owner, shape.kind, shape.primary, shape.role)

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -21,7 +22,7 @@ func TestLiveVersionsDoNotStoreLoneCR(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
 	service.settle = time.Hour
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	for _, entry := range []struct {
 		name, seed string
 		edit       func(*pmdoc.Node) *pmdoc.Node

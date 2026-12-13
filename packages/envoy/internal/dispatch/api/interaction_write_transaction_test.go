@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -277,7 +278,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 	ctx := context.Background()
 	pool := database.Pool
 	installInteractionWriteProbes(t, database)
-	asker := model.Actor{Kind: "user", ID: "alice"}
+	asker := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	record := func(words string) (goingRequest, error) { return server.recordGoingRequest(ctx, asker, "TEST", words) }
 
 	// The record, failed before its row and after it.
@@ -429,7 +430,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 // the other, with no gap, each held as a frame value.
 func requireTwoFrameWritersQueueAtTheRunsNode(t *testing.T, server *server, database *store.Store) {
 	ctx := context.Background()
-	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "TEST", "Which writer takes which frame?")
+	run, err := server.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "TEST", "Which writer takes which frame?")
 	if err != nil {
 		t.Fatalf("record the run two writers append to: %v", err)
 	}

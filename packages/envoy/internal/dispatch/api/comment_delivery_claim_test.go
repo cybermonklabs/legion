@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -176,7 +177,7 @@ func TestConcurrentMentionRetryResolvesNewAttemptUnderLock(t *testing.T) {
 	second := make(chan deliveryResult, 1)
 	go func() {
 		attempt, held, err := direct.deliverResolvedCommentMention(
-			context.Background(), comment, event, stale, model.Actor{Kind: "user", ID: "alice"}, attemptClaim{}, direct.newTakeoverRetry(),
+			context.Background(), comment, event, stale, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, attemptClaim{}, direct.newTakeoverRetry(),
 		)
 		first <- deliveryResult{attempt: attempt, held: held, err: err}
 	}()
@@ -186,7 +187,7 @@ func TestConcurrentMentionRetryResolvesNewAttemptUnderLock(t *testing.T) {
 	mu.Unlock()
 	go func() {
 		attempt, held, err := direct.deliverResolvedCommentMention(
-			context.Background(), comment, event, stale, model.Actor{Kind: "user", ID: "bob"}, attemptClaim{}, direct.newTakeoverRetry(),
+			context.Background(), comment, event, stale, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}, attemptClaim{}, direct.newTakeoverRetry(),
 		)
 		second <- deliveryResult{attempt: attempt, held: held, err: err}
 	}()

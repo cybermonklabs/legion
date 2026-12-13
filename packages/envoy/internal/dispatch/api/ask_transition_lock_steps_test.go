@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -112,7 +113,7 @@ func (r *storeWriterRig) askAnswer() storeWriter {
 				"/api/v1/issues/"+r.issue+"/asks", map[string]any{"question": r.fresh("Which way do the lock steps answer, number") + "?"}, "alice"))).ID
 			login := r.fresh("lock-answerer")
 			return storeWriterRun{
-				made: graphstore.PersonNode(login, model.Actor{Kind: "user", ID: login}, time.Now().UTC(), graphstore.NoEvent),
+				made: graphstore.PersonNode(login, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}}, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
 					return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
 						map[string]any{"text": "This way."}, login), http.StatusOK)
@@ -220,7 +221,7 @@ func (r *storeWriterRig) decisionKeep(t *testing.T, ctx context.Context) storeWr
 	if err != nil {
 		t.Fatalf("load %s: %v", name, err)
 	}
-	decision, found, err := r.direct.readDecisionNode(ctx, r.database.Pool, model.Actor{Kind: "user", ID: "alice"}, document, "d1")
+	decision, found, err := r.direct.readDecisionNode(ctx, r.database.Pool, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, document, "d1")
 	if err != nil || !found {
 		t.Fatalf("read the decision d1 of %s: found %t, %v", name, found, err)
 	}
@@ -244,7 +245,7 @@ func (r *storeWriterRig) decisionKeep(t *testing.T, ctx context.Context) storeWr
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			login := r.fresh("lock-keeper")
 			return storeWriterRun{
-				made: graphstore.PersonNode(login, model.Actor{Kind: "user", ID: login}, time.Now().UTC(), graphstore.NoEvent),
+				made: graphstore.PersonNode(login, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}}, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
 					return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+choices.id+"/blocks/d1/keep",
 						map[string]any{"text_sha256": decision.TextSHA256}, login), http.StatusOK)

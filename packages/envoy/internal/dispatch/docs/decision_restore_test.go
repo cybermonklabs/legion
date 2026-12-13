@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -161,7 +162,7 @@ func (issue *restoreIssue) document(slug, name string, primary bool, role, markd
 		t.Fatalf("create document %s: %v", slug, err)
 	}
 	if err := joinedWrite(issue.service, func(ctx context.Context) error {
-		written, err := issue.service.SeedText(ctx, id, markdown, model.Actor{Kind: "user", ID: "alice"})
+		written, err := issue.service.SeedText(ctx, id, markdown, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 		if err != nil {
 			return err
 		}
@@ -187,7 +188,7 @@ func (issue *restoreIssue) document(slug, name string, primary bool, role, markd
 // agentOfTheReleaseBefore is the session the fixtures' writes of the release before are made as:
 // that release refused no write that dropped an answered ask's block, and recorded a bearer's
 // write as the session it named, with no act of a person.
-var agentOfTheReleaseBefore = model.Actor{Kind: "session", ID: "session-of-the-release-before"}
+var agentOfTheReleaseBefore = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-of-the-release-before"}}
 
 // replace writes markdown over document and its version as the release before's agent wrote one
 // (agentOfTheReleaseBefore), and settles it: the drop of an answered ask's block the restore
@@ -203,7 +204,7 @@ func (issue *restoreIssue) replace(document, markdown string) {
 // it.
 func (issue *restoreIssue) replaceAsPerson(document, markdown string) {
 	issue.t.Helper()
-	issue.write(document, markdown, model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) context.Context { return ctx })
+	issue.write(document, markdown, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, func(ctx context.Context) context.Context { return ctx })
 }
 
 // write writes markdown over document as actor, in a context mark gives, with its version, whose
@@ -235,7 +236,7 @@ func (issue *restoreIssue) answer(document, blockID, text string) string {
 	t := issue.t
 	t.Helper()
 	ask := blockAskOn(t, issue.service, document, blockID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	at := time.Now().UTC()
 	change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{}, Text: &text, At: at})
 	change.Who, change.At = alice, at
@@ -687,8 +688,8 @@ func TestTheConversionWritesAKeepAsTheActorItsEventRecorded(t *testing.T) {
 	if proven == "" || unnamed == "" {
 		t.Fatalf("the decisions document's sections are %v, want the two headings", headings)
 	}
-	alice := model.Actor{Kind: "user", ID: "alice", Proven: true,
-		Act: &model.ActorAct{Session: "session-alice", SessionProven: true, Scopes: []string{model.ScopePerson}}}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true,
+		Act: &dispatchwire.ActorAct{Session: "session-alice", SessionProven: true, Scopes: []string{model.ScopePerson}}}}
 	recorded, err := json.Marshal(alice)
 	if err != nil {
 		t.Fatal(err)
@@ -729,7 +730,7 @@ func TestTheConversionWritesAKeepAsTheActorItsEventRecorded(t *testing.T) {
 		want    model.Actor
 	}{
 		{proven, alice},
-		{unnamed, model.Actor{Kind: "user", ID: "bob"}},
+		{unnamed, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}},
 	} {
 		address := moves[issue.refKey(decisions)+"#"+test.heading]
 		if address == "" {
@@ -976,7 +977,7 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 	const rowless = "q-closed"
 	const block = "\n:::ask{#" + rowless + " urgency=\"med\" multiple=\"false\"}\nWas this asked after the close?\n:::\n"
 	const resolved = `state="resolved"`
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	closeAMinuteAhead := func(t *testing.T, issue *restoreIssue) {
 		t.Helper()
 		if _, err := issue.database.Pool.Exec(context.Background(), `update issues set closed_at = now() + interval '1 minute' where key = 'DOC-1'`); err != nil {
@@ -1204,7 +1205,7 @@ func TestAVersionWrittenOnAFleetOfOneBuildHoldsNoneOfTheEightOnABlockWithNoAskRo
 	waitForLandedAppends(t, issue.service, issue.spec)
 
 	before := latestVersionNumber(t, issue.service, issue.spec)
-	if _, err := commentAnchor(issue.service, issue.spec, "c1", "The corpus is written once.", model.Actor{Kind: "user", ID: "bob"}); err != nil {
+	if _, err := commentAnchor(issue.service, issue.spec, "c1", "The corpus is written once.", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}); err != nil {
 		t.Fatalf("bob's comment on the closed issue: %v", err)
 	}
 	rows, err := issue.database.Pool.Query(ctx, `
@@ -1291,7 +1292,7 @@ func TestEveryAskBlockOfADecisionsDocumentMovesAndTheSectionThatHeldItConverts(t
 	ask := func(id string) string {
 		return ":::ask{#" + id + " urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 	}
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	for _, test := range []struct {
 		name, markdown, block string
 		// settle is what happens to the ask before the pass, on its row and its node.
@@ -1590,7 +1591,7 @@ func TestTheRestoreDeclinesAnAnsweredAskAPersonDeletedFromTheDecisionsDocumentSi
 		t.Fatalf("the finder reads %+v (%v), want the moving ask %s", work, err, deleted)
 	}
 	browserReplaceText(t, issue.service, decisions, "# Decisions\n\n## Which line names a moved block\n\nThe census names each move.\n",
-		model.Actor{Kind: "user", ID: "alice"})
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	settleCurrentGeneration(t, issue.service, decisions)
 	version := latestVersionNumber(t, issue.service, decisions)
 	removals := heldRemovalsOf(t, issue, deleted)
@@ -1640,7 +1641,7 @@ func TestTheRestoreWritesBackNoAnsweredAskAPersonsBrowserDeletedFromTheDecisions
 	deleted := issue.answer(decisions, "q-doc", "The census names each move.")
 	before := latestVersionNumber(t, issue.service, decisions)
 	browserReplaceText(t, issue.service, decisions, "# Decisions\n\n## Which line names a moved block\n\nThe census names each move.\n",
-		model.Actor{Kind: "user", ID: "alice"})
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	if version := latestVersionNumber(t, issue.service, decisions); version != before {
 		t.Fatalf("the decisions document stands at version %d after alice's browser deletion, want %d: its settlement has not run", version, before)
 	}
@@ -1676,7 +1677,7 @@ func TestAConversionThatRetiresTheDecisionsDocumentFirstVersionsAPersonsUnsettle
 		"# Decisions\n\n:::ask{#q-doc urgency=\"low\" multiple=\"false\"}\nWhich line names a block that moved?\n:::\n")
 	deleted := issue.answer(decisions, "q-doc", "The census names each move.")
 	before := latestVersionNumber(t, issue.service, decisions)
-	browserReplaceText(t, issue.service, decisions, "# Decisions\n", model.Actor{Kind: "user", ID: "alice"})
+	browserReplaceText(t, issue.service, decisions, "# Decisions\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	if version := latestVersionNumber(t, issue.service, decisions); version != before {
 		t.Fatalf("the decisions document stands at version %d after alice's browser deletion, want %d: its settlement has not run", version, before)
 	}
@@ -1768,7 +1769,7 @@ func TestTheRestoreWritesBackTheBytesOfTheAskBlockAPersonApproved(t *testing.T) 
 		t.Run(test.name, func(t *testing.T) {
 			issue := newRestoreIssue(t, head+block(approvedLink))
 			ask := blockAskOn(t, issue.service, issue.spec, "q-bytes")
-			alice := model.Actor{Kind: "user", ID: "alice"}
+			alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			at := time.Now().UTC()
 			change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{"Archive"}, At: at})
 			change.Who, change.At = alice, at
@@ -1996,7 +1997,7 @@ func (issue *restoreIssue) answerArmingCopies(document, blockID, text string) (s
 	t := issue.t
 	t.Helper()
 	ask := blockAskOn(t, issue.service, document, blockID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	at := time.Now().UTC()
 	change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{}, Text: &text, At: at})
 	change.Who, change.At = alice, at

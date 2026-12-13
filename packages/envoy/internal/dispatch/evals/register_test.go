@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -91,6 +91,8 @@ func TestATargetChangeWritesANewVersionAndCopiesEveryOtherFieldForward(t *testin
 // whose range it is outside.
 func TestATargetLiesInTheRangeItsEvalsUnitHolds(t *testing.T) {
 	t.Parallel()
+	registry := newReadStore()
+	catalogue := registry.catalogue
 	frequency, success := entryOf(t, SlugDeployFrequency).definition.Unit, entryOf(t, SlugDeployRunSuccess).definition.Unit
 	if frequency != unitDeploysPerDay || success != unitRatio {
 		t.Fatalf("deploy-frequency is in %q and deploy-run-success in %q, want %q and %q", frequency, success, unitDeploysPerDay, unitRatio)
@@ -120,7 +122,7 @@ func TestATargetLiesInTheRangeItsEvalsUnitHolds(t *testing.T) {
 	below := map[string]bool{}
 	for _, row := range rows {
 		target := row.target
-		err := CheckTarget(row.unit, &target)
+		err := registry.CheckTarget(row.unit, &target)
 		if row.taken {
 			if err != nil {
 				t.Errorf("a target of %v in %q is refused %v, want it taken", row.target, row.unit, err)
@@ -137,10 +139,10 @@ func TestATargetLiesInTheRangeItsEvalsUnitHolds(t *testing.T) {
 		}
 		t.Logf("%v in %q: %s", row.target, row.unit, refused.Message)
 	}
-	if err := CheckTarget(unitRatio, nil); err != nil {
+	if err := registry.CheckTarget(unitRatio, nil); err != nil {
 		t.Errorf("an off target in ratio is refused %v, want it taken", err)
 	}
-	if err := CheckTarget(unitRatio, nil, "runs.rate"); err != nil {
+	if err := registry.CheckTarget(unitRatio, nil, "runs.rate"); err != nil {
 		t.Errorf("an off target judged by runs.rate is refused %v, want it taken", err)
 	}
 	for _, unit := range slices.Sorted(maps.Keys(targetRanges)) {
@@ -175,7 +177,7 @@ func TestATargetLiesInTheRangeItsEvalsUnitHolds(t *testing.T) {
 	}
 	for _, row := range judged {
 		target := row.target
-		err := CheckTarget(row.unit, &target, row.judges...)
+		err := registry.CheckTarget(row.unit, &target, row.judges...)
 		if row.names == "" {
 			if err != nil {
 				t.Errorf("a target of %v in %q judged by %v is refused %v, want it taken", row.target, row.unit, row.judges, err)
@@ -195,7 +197,7 @@ func TestATargetLiesInTheRangeItsEvalsUnitHolds(t *testing.T) {
 			continue
 		}
 		seeded++
-		if err := CheckTarget(entry.definition.Unit, entry.definition.Target, rangedJudges(entry.definition)...); err != nil {
+		if err := registry.CheckTarget(entry.definition.Unit, entry.definition.Target, registry.rangedJudges(entry.definition)...); err != nil {
 			t.Errorf("the catalogue seeds %s with a target outside its range in %q judged by %v: %v", entry.definition.Slug, entry.definition.Unit, entry.definition.TargetJudges, err)
 		}
 	}
@@ -207,19 +209,21 @@ func TestATargetLiesInTheRangeItsEvalsUnitHolds(t *testing.T) {
 // is nonnegative. Use an unbounded unit so a missing judge range cannot pass by fallback.
 func TestEveryDeliveryJudgeHasATargetRange(t *testing.T) {
 	t.Parallel()
+	registry := newReadStore()
+	deliveryJudges := registry.deliveryJudges
 	rates := []string{"per_deploy.rate", "per_pr.rate", "runs.rate", "upper_bound.rate"}
 	taken := map[string]bool{}
 	for _, slug := range slices.Sorted(maps.Keys(deliveryJudges)) {
 		for _, judge := range deliveryJudges[slug] {
 			taken[judge] = true
 			below, edge, above := -1.0, 1.0, 2.0
-			if err := CheckTarget("", &below, judge); err == nil {
+			if err := registry.CheckTarget("", &below, judge); err == nil {
 				t.Errorf("%s accepted a negative target for %s", slug, judge)
 			}
-			if err := CheckTarget("", &edge, judge); err != nil {
+			if err := registry.CheckTarget("", &edge, judge); err != nil {
 				t.Errorf("%s refused a target of 1 for %s: %v", slug, judge, err)
 			}
-			if err := CheckTarget("", &above, judge); (err != nil) != slices.Contains(rates, judge) {
+			if err := registry.CheckTarget("", &above, judge); (err != nil) != slices.Contains(rates, judge) {
 				t.Errorf("%s judged by %s at 2: %v; only a rate must refuse it", slug, judge, err)
 			}
 		}
@@ -560,11 +564,11 @@ func TestARegisterWriteOfAComputedEvalNamingItsComputationIsRefused(t *testing.T
 		t.Errorf("the write of a person's method left the method %q (found %t, %v), want alice's", method, found, err)
 	}
 	ranked, err := r.registry.Register(ctx, Registration{Project: r.project, Slug: SlugPRCI, Caller: alice,
-		Series: []SeriesChange{{Series: SeriesJobs, MinN: Set(&minN)}}})
+		Series: []SeriesChange{{Series: r.registry.seriesJobs, MinN: Set(&minN)}}})
 	if err != nil {
 		t.Fatalf("a write of the min_n of %s's job series: %v", SlugPRCI, err)
 	}
-	if jobs := ranked.Series[slices.IndexFunc(ranked.Series, func(one Series) bool { return one.Series == SeriesJobs })]; jobs.MinN == nil || *jobs.MinN != minN {
+	if jobs := ranked.Series[slices.IndexFunc(ranked.Series, func(one Series) bool { return one.Series == r.registry.seriesJobs })]; jobs.MinN == nil || *jobs.MinN != minN {
 		t.Errorf("the write of %s's job series' min_n left min_n %s, want %d", SlugPRCI, showMinN(jobs.MinN), minN)
 	}
 
@@ -677,7 +681,7 @@ func TestAMinNIsTakenOnlyOnTheSeriesAReadRanksBy(t *testing.T) {
 	}{
 		{SlugDeployFrequency, []SeriesChange{{Series: measures.SeriesDeploys, MinN: Set(&minN)}}, "series[0].min_n"},
 		{SlugMergeToProduction, []SeriesChange{{Series: measures.SeriesMinutes, MinN: Set[*int](nil)}}, "series[0].min_n"},
-		{SlugPRCI, []SeriesChange{{Series: SeriesJobs, MinN: Set(&minN)}, {Series: measures.SeriesMinutes, MinN: Set(&minN)}}, "series[1].min_n"},
+		{SlugPRCI, []SeriesChange{{Series: r.registry.seriesJobs, MinN: Set(&minN)}, {Series: measures.SeriesMinutes, MinN: Set(&minN)}}, "series[1].min_n"},
 		{"review-time", []SeriesChange{{Series: "minutes", MinN: Set(&minN)}}, "series[0].min_n"},
 		{"review-time", []SeriesChange{{Series: "minutes", MinN: Set[*int](nil)}}, "series[0].min_n"},
 	} {
@@ -695,12 +699,12 @@ func TestAMinNIsTakenOnlyOnTheSeriesAReadRanksBy(t *testing.T) {
 		t.Logf("refused %s on %s: %s", refused.Field, test.slug, refused.Message)
 	}
 	ranked, err := r.registry.Register(ctx, Registration{Project: r.project, Slug: SlugPRCI, Caller: alice,
-		Series: []SeriesChange{{Series: SeriesJobs, MinN: Set(&minN)}}})
+		Series: []SeriesChange{{Series: r.registry.seriesJobs, MinN: Set(&minN)}}})
 	if err != nil {
 		t.Fatalf("a min_n on pr-ci's job series: %v", err)
 	}
 	_, stored := r.currentOf(t, SlugPRCI)
-	jobs := stored[SeriesJobs]
+	jobs := stored[r.registry.seriesJobs]
 	if !ranked.Wrote || jobs.MinN == nil || *jobs.MinN != minN {
 		t.Errorf("a min_n of %d on pr-ci's job series wrote %t and left min_n %s, want it stored", minN, ranked.Wrote, showMinN(jobs.MinN))
 	}
@@ -943,7 +947,7 @@ func TestAVersionPastItsBoundIsRefusedNamingItsLargestField(t *testing.T) {
 	}
 	_, err := r.registry.WriteReadings(ctx, Batch{Project: r.project, Slug: slug, Caller: alice, BuiltBy: testBuild, Rows: rows(text(MaxVersionBytes))})
 	check("a reading registering its series under a unit of the bound's bytes", err, "unit", 1)
-	writer := model.Actor{Kind: "session", ID: "session-wordy", Origin: &model.ActorOrigin{Cwd: "/" + text(MaxVersionBytes)}}
+	writer := dispatchwire.ActorRecord{Kind: "session", ID: "session-wordy", Origin: &dispatchwire.ActorOrigin{Cwd: "/" + text(MaxVersionBytes)}}
 	_, err = r.registry.WriteReadings(ctx, Batch{Project: r.project, Slug: slug + "-writer", Caller: writer, BuiltBy: testBuild, Rows: []json.RawMessage{good(t)}})
 	check("a first reading by a session whose actor passes the bound", err, "actor", -1)
 	if after := stored(); after != held {

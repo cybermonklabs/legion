@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -196,7 +197,7 @@ func seedDryRunDocument(t *testing.T, database *store.Store, service *docs.Servi
 	`, slug, name, primary, role).Scan(&id); err != nil {
 		t.Fatalf("create document %s: %v", slug, err)
 	}
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	for index, markdown := range versions {
 		write := func() error {
 			tx, err := database.Pool.Begin(ctx)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
@@ -35,7 +36,7 @@ import (
 var refresherNow = deliveryseed.DefaultNow.Add(12 * time.Hour)
 
 // refresherToday is refresherNow's UTC day.
-var refresherToday = measures.Midnight(refresherNow)
+var refresherToday = dayparts.Midnight(refresherNow)
 
 // refresherRig is one test's refresher over a database of its own: the registry rig, the event
 // horizon a pass reads the log through, the moment and the build its passes run as, the days a
@@ -476,7 +477,7 @@ func TestTheFirstPassWalksEveryFamilyFromItsFirstInputDayWithZeroRows(t *testing
 		legion.Project).Scan(&firstClaim); err != nil {
 		t.Fatalf("read the first claim observation of %s: %v", legion.Project, err)
 	}
-	idleFrom := measures.Midnight(firstClaim)
+	idleFrom := dayparts.Midnight(firstClaim)
 	if idleFrom.Before(firstClaim) {
 		idleFrom = idleFrom.AddDate(0, 0, 1)
 	}
@@ -503,7 +504,7 @@ func TestTheFirstPassWalksEveryFamilyFromItsFirstInputDayWithZeroRows(t *testing
 			t.Errorf("%s holds no all-repositories row", name)
 			continue
 		}
-		if want := measures.Midnight(series.first); !days[0].Equal(want) {
+		if want := dayparts.Midnight(series.first); !days[0].Equal(want) {
 			t.Errorf("%s's first row is of %s, want its first input day %s", name, days[0].Format(time.DateOnly), want.Format(time.DateOnly))
 		}
 		if missing, gap := contiguous(days, refresherToday); gap {
@@ -583,7 +584,7 @@ func TestTheTickPrunesChangesOlderThanTheirRetention(t *testing.T) {
 		t.Errorf("after the pass the log keeps %v of the two changes, want the one 23 hours old", kept)
 	}
 	want := keptAt.Add(delivery.ChangeRetention + pruneSlack)
-	if midnight := measures.Midnight(r.now).AddDate(0, 0, 1); midnight.Before(want) {
+	if midnight := dayparts.Midnight(r.now).AddDate(0, 0, 1); midnight.Before(want) {
 		want = midnight
 	}
 	if !next.Equal(want) {
@@ -734,7 +735,7 @@ func (l *refresherLoop) awaitRan(t *testing.T, n int) {
 // rig's documents, events and attributor: the registry of a check that reads what a write sends.
 func (r rig) tracedStore(t *testing.T, tracer pgx.QueryTracer) *Store {
 	t.Helper()
-	return New(storetest.TracedStore(t, r.database, tracer), r.documents, r.registry.events, r.registry.attributor)
+	return New(storetest.TracedStore(t, r.database, tracer), r.registry.documents, r.registry.delivery)
 }
 
 // workTime is EVAL's legion-work-time n of each day, of its all-repositories rows of hours, by the
@@ -1107,7 +1108,7 @@ func TestAWalkBatchThatStopsForAWakeKeepsItsDaysForTheNextPass(t *testing.T) {
 	if err != nil || first == nil {
 		t.Fatalf("read EVAL's first Legion input day: %v (%v)", err, first)
 	}
-	start := measures.Midnight(*first)
+	start := dayparts.Midnight(*first)
 	days := int(refresherToday.Sub(start)/(24*time.Hour)) + 1
 	closed := legionHistoryDay(8)
 	if !start.AddDate(0, 0, 1).Before(closed) || days <= 2*r.batch {
@@ -1118,7 +1119,7 @@ func TestAWalkBatchThatStopsForAWakeKeepsItsDaysForTheNextPass(t *testing.T) {
 		if next == nil {
 			return 0
 		}
-		return int(measures.Midnight(*next).Sub(start) / (24 * time.Hour))
+		return int(dayparts.Midnight(*next).Sub(start) / (24 * time.Hour))
 	}
 	holder := pauseInserts(t, r.rig, "eval_days", fmt.Sprintf("new.project_key = 'EVAL' and new.day = '%s'", start.AddDate(0, 0, 1).Format(time.DateOnly)))
 

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -662,7 +663,7 @@ func writeCostStoreWrite(t *testing.T, arm *costArm, nodes, relations int64) (ti
 		return 0, 0, 0
 	}
 	ctx := context.Background()
-	actor := model.Actor{Kind: "user", ID: costLogin}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: costLogin}}
 	at := time.Now().UTC()
 	batch := make([]graphstore.Node, 0, nodes)
 	for index := range int(nodes) {

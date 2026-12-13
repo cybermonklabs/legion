@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -43,7 +44,7 @@ func seedAttributedHistory(t *testing.T, ctx context.Context, pool *store.Pool) 
 		ProductionJobNames: []string{"release / release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
 		PopulationAuthors: []string{"octocat"},
 	}
-	if _, err := delivery.PutSettings(ctx, pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
+	if _, err := delivery.PutSettings(ctx, pool, settings, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "test"}}); err != nil {
 		t.Fatalf("seed settings: %v", err)
 	}
 	merged := time.Date(2024, 5, 1, 10, 0, 0, 0, time.UTC)
@@ -70,7 +71,7 @@ func seedAttributedHistory(t *testing.T, ctx context.Context, pool *store.Pool) 
 	}
 	legion, created, err := delivery.RecordDeploy(ctx, pool, displaymodel.Deploy{
 		Repo: "acme/legion", Program: "legion", Commit: fmt.Sprintf("%040x", 0x1e), DeployedAt: merged.Add(5 * time.Hour),
-		Source: "route", RecordedBy: model.Actor{Kind: "user", ID: "alice"},
+		Source: "route", RecordedBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 	})
 	if err != nil || !created {
 		t.Fatalf("record the deploy of acme/legion: %v, created %t", err, created)
@@ -119,7 +120,7 @@ func recordDeployBefore(t *testing.T, pool *store.Pool, repo string, deployedAt 
 	t.Helper()
 	if _, created, err := delivery.RecordDeploy(t.Context(), pool, displaymodel.Deploy{
 		Repo: repo, Program: "earlier", Commit: fmt.Sprintf("%040x", 0xea), DeployedAt: deployedAt,
-		Source: "route", RecordedBy: model.Actor{Kind: "user", ID: "alice"},
+		Source: "route", RecordedBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 	}); err != nil || !created {
 		t.Fatalf("record a deploy of %s at %s: %v, created %t", repo, deployedAt.Format(time.RFC3339), err, created)
 	}

@@ -40,6 +40,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -610,7 +611,7 @@ func appendAskOpenings(ctx context.Context, tx pgx.Tx, issueKey, what, statement
 	}
 	broker := events.NewBroker()
 	issue := issueKey
-	actor := model.Actor{Kind: "user", ID: "shape-seed"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "shape-seed"}}
 	for _, ask := range opened {
 		if _, err := broker.Append(ctx, tx, model.Event{
 			IssueKey: &issue, Type: "ask.opened", Actor: actor,

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,7 +22,7 @@ import (
 // receipt: a row whose own log says another event recorded it.
 func TestASettlesNodeAndItsBaseTuplesNameOneEvent(t *testing.T) {
 	database := storetest.Open(t)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
 	const receipt = int64(9500001)
 	const session = "caused-base-attributes"

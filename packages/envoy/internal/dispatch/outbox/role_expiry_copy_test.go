@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -28,8 +29,8 @@ func TestANoticeThatNamesNoCopyOfItsEventIsPassedOver(t *testing.T) {
 	rig := newRoleRig(t)
 	const role = "expiry-notice-copy"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	first := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	second := rig.routedEvent(t, "T-2", role, model.Actor{Kind: "user", ID: "alice"})
+	first := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
+	second := rig.routedEvent(t, "T-2", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
 	firstCopy, secondCopy := newestCopyOf(t, rig, role, first.ID), newestCopyOf(t, rig, role, second.ID)
@@ -156,8 +157,8 @@ func TestAnExpiredCopyWhoseSequenceHoldsAnotherCopyIsGone(t *testing.T) {
 	rig := newRoleRig(t)
 	const role = "expiry-copy-replaced"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	first := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	second := rig.routedEvent(t, "T-2", role, model.Actor{Kind: "user", ID: "alice"})
+	first := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
+	second := rig.routedEvent(t, "T-2", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
 	firstCopy, secondCopy := newestCopyOf(t, rig, role, first.ID), newestCopyOf(t, rig, role, second.ID)

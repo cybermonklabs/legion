@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -39,7 +40,7 @@ func earlierEventAndComment(t *testing.T, database *store.Store, broker *events.
 	t.Helper()
 	route := "session:s1"
 	seedIssue(t, database, "T-1", &route)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	earlier = appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
 		Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0101", IssueKey: new("T-1"), Body: "earlier"},
@@ -129,7 +130,7 @@ func TestAnEarlierEventTheOutboxHasNotRecordedHoldsAMentionCopy(t *testing.T) {
 // hold nothing in either row.
 func TestTheCopyRuleReadsTheNewestEventOfADocumentOrAProject(t *testing.T) {
 	t.Parallel()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	for _, owner := range []struct {
 		name string
 		// seed writes the owner and answers an event of it, its type and payload to be set, and
@@ -220,7 +221,7 @@ func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testin
 				payload["pending"] = true
 			}
 			appendEvent(t, database, broker, model.Event{
-				IssueKey: new("T-1"), Type: "subscription.remove_requested", Actor: model.Actor{Kind: "session", ID: "s9"}, Payload: payload,
+				IssueKey: new("T-1"), Type: "subscription.remove_requested", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s9"}}, Payload: payload,
 			})
 			by, err := copyHolder(ctx, Deps{Store: database}, comment.ID, contracts.LegacyAgentSubject("s1"), "s1")
 			if err != nil {
@@ -385,7 +386,7 @@ func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	earlier, _, _ := earlierEventAndComment(t, database, broker)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	s1 := contracts.LegacyAgentSubject("s1")
 	// rowOf is each held row, "<comment id> <destination>" as the trigger below writes it, by the
 	// id of its comment's event, which a read of the rule for the row is bound to.

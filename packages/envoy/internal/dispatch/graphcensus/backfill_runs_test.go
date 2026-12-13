@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -104,8 +105,8 @@ func runFrameValues(t *testing.T, database *store.Store, run string) int64 {
 func TestTheBackfillMendsWhatAnOlderPodWroteOfARun(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	carol := model.Actor{Kind: "user", ID: "Carol"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	carol := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Carol"}}
 
 	recorded := olderPodRun(t, database, alice, "CORE", "who answers this?", "Half an ", "answer.")
 	framed := olderPodRun(t, database, alice, "", "and this one?", "One ")
@@ -244,13 +245,13 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 		authoredBy string
 	}
 	runs := []run{
-		{"a person's cookie", model.Actor{Kind: "user", ID: "Alice"}, "CORE", []string{"Half an ", "answer."}, "person:alice"},
-		{"a session proved its owner's", model.Actor{Kind: "session", ID: "sess-carol", Owner: &carol,
-			Act: &model.ActorAct{Session: "sess-carol"}}, "", []string{"One."}, "session:sess-carol"},
-		{"a personal token", model.Actor{Kind: "session", Owner: &dave,
-			Act: &model.ActorAct{Session: "claimed-in-a-body", TokenID: "tok-1"}}, "", nil, "person:dave"},
-		{"a person whose act names a session the server proved", model.Actor{Kind: "user", ID: "erin",
-			Act: &model.ActorAct{Session: "sess-erin"}}, "", []string{"Two."}, "person:erin"},
+		{"a person's cookie", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Alice"}}, "CORE", []string{"Half an ", "answer."}, "person:alice"},
+		{"a session proved its owner's", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "sess-carol", Owner: &carol,
+			Act: &dispatchwire.ActorAct{Session: "sess-carol"}}}, "", []string{"One."}, "session:sess-carol"},
+		{"a personal token", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", Owner: &dave,
+			Act: &dispatchwire.ActorAct{Session: "claimed-in-a-body", TokenID: "tok-1"}}}, "", nil, "person:dave"},
+		{"a person whose act names a session the server proved", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "erin",
+			Act: &dispatchwire.ActorAct{Session: "sess-erin"}}}, "", []string{"Two."}, "person:erin"},
 		{"nobody", model.Actor{}, "", []string{"Three."}, ""},
 	}
 	ids := make([]string, len(runs))
@@ -360,7 +361,7 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 // (backfillRuns), so a lock another pass of Backfill takes is not read as this batch's.
 func requireTheOwedRunLockOrder(t *testing.T) {
 	database := storetest.Open(t)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	run := olderPodRun(t, database, alice, "", "who answers this?", "One ")
 	request := lockstep.HoldRow(t, database, &lockstep.Hold{
 		Name: "the run's going_requests row", Step: lockstep.StepProjection, Taken: true,
@@ -407,7 +408,7 @@ func requireTheOwedRunLockOrder(t *testing.T) {
 // gave its node, to which an older pod then appended a frame with no value.
 func requireTheRunFramesLockOrder(t *testing.T) {
 	database := storetest.Open(t)
-	run := olderPodRun(t, database, model.Actor{Kind: "user", ID: "alice"}, "", "and this one?", "One ")
+	run := olderPodRun(t, database, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "", "and this one?", "One ")
 	giveRunItsNode(t, database, run)
 	appendOlderPodFrame(t, database, run, 2, "two.")
 	request := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the run's going_requests row", Step: lockstep.StepProjection},
@@ -434,7 +435,7 @@ func requireTheRunFramesLockOrder(t *testing.T) {
 // The run is one this build gave its node, whose row an older pod deleted.
 func requireTheGoneRunLockOrder(t *testing.T) {
 	database := storetest.Open(t)
-	run := olderPodRun(t, database, model.Actor{Kind: "user", ID: "carol"}, "", "asked and deleted an hour on", "Gone ")
+	run := olderPodRun(t, database, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}, "", "asked and deleted an hour on", "Gone ")
 	giveRunItsNode(t, database, run)
 	if _, err := database.Pool.Exec(context.Background(), `delete from going_requests where id = $1::uuid`, run); err != nil {
 		t.Fatalf("delete run %s as an older pod's sweep does: %v", run, err)

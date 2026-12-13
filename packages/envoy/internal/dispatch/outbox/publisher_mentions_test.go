@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -124,7 +125,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
-	rootID := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "mentioned"}, "Root comment", nil)
+	rootID := seedComment(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "mentioned"}}, "Root comment", nil)
 	routeSuppression := func(id string) map[string]any {
 		return map[string]any{
 			"id":                          id,
@@ -212,7 +213,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 				ID:        100,
 				IssueKey:  new("T-1"),
 				Type:      "comment.created",
-				Actor:     model.Actor{Kind: "user", ID: "alice"},
+				Actor:     model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 				Payload:   tc.payload,
 				Notify:    true,
 				CreatedAt: fixtureTime,
@@ -240,7 +241,7 @@ func TestCommentRouteSuppressionAppliesOnlyToTheCreationRoute(t *testing.T) {
 		ID:        101,
 		IssueKey:  new("T-1"),
 		Type:      "comment.created",
-		Actor:     model.Actor{Kind: "user", ID: "alice"},
+		Actor:     model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Notify:    true,
 		CreatedAt: fixtureTime,
 		Payload: map[string]any{
@@ -279,7 +280,7 @@ func TestCommentRouteSuppressionFollowsTheResolvedHolder(t *testing.T) {
 		ID:        102,
 		IssueKey:  new("T-1"),
 		Type:      "comment.created",
-		Actor:     model.Actor{Kind: "user", ID: "alice"},
+		Actor:     model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Notify:    true,
 		CreatedAt: fixtureTime,
 		Payload: map[string]any{
@@ -322,7 +323,7 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
-	rootID := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "s1"}, "Root comment", nil)
+	rootID := seedComment(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}}, "Root comment", nil)
 	unpinned := []any{map[string]any{"target": "session:s1", "delivery": "steer", "session_id": nil}}
 	commentNumber := 0
 	for _, tc := range []struct {
@@ -358,7 +359,7 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 			publisher := &recordingPublisher{}
 			deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
 			err := publish(ctx, deps, model.Event{
-				ID: 103, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				ID: 103, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 				Payload: payload, Notify: true, CreatedAt: fixtureTime,
 			}, "", routing{route: route}, map[string]struct{}{})
 			if !errors.Is(err, tc.wantErr) {
@@ -411,7 +412,7 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 			seedDelivery(t, database, commentID, "role:reviewer", sessionID, tc.delivery)
 			publisher := &recordingPublisher{}
 			err := publish(ctx, withHeldRoles(Deps{Store: database, Publisher: publisher}), model.Event{
-				ID: 104, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				ID: 104, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 				Payload: map[string]any{
 					"id":               commentID,
 					"mentions":         []any{map[string]any{"target": "role:reviewer", "delivery": "steer", "session_id": nil}},
@@ -474,8 +475,8 @@ func TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent(t *testing.T) {
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", nil)
-			claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-claimant"})
-			alice := model.Actor{Kind: "user", ID: "alice"}
+			claimIssue(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}})
+			alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			commentID := seedComment(t, database, "T-1", alice, "@session-claimant ship it.", nil)
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
@@ -553,10 +554,10 @@ func TestACreditedSessionsPendingMentionDefersTheEventOfAClaimedIssue(t *testing
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
+	claimant := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}}
 	claimIssue(t, database, "T-1", claimant)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
 	notes := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer})
 	commentID := seedThreadComment(t, database, "T-1", notes, alice, nil)
 	event := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
@@ -612,9 +613,9 @@ func TestACreditedSessionWhoseMentionFailsAfterTheBatchReadsItTakesTheCopy(t *te
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-claimant"})
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
+	claimIssue(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}})
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-writer"}}
 	notes := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer})
 	commentID := seedThreadComment(t, database, "T-1", notes, alice, nil)
 	event := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
@@ -703,11 +704,11 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 			broker := events.NewBroker()
 			route := "role:reviewer"
 			seedIssue(t, database, "T-1", &route)
-			claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-claimant"})
-			alice := model.Actor{Kind: "user", ID: "alice"}
+			claimIssue(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}})
+			alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			// A reply to a session's comment: its destinations are the issue topic, the role
 			// route, the claimant route and then the author route.
-			root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "writer"}, "Draft", nil)
+			root := seedComment(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "writer"}}, "Draft", nil)
 			commentID := seedComment(t, database, "T-1", alice, "@session-claimant ship it.", &root)
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
@@ -762,12 +763,12 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 	}{
 		{
 			name:  "the claim moved to another session",
-			moved: model.Actor{Kind: "session", ID: "session-new"},
+			moved: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-new"}},
 			want:  []string{issueTopic, "notifications.agent.session-new"},
 		},
 		{
 			name:  "the claim moved to a person",
-			moved: model.Actor{Kind: "user", ID: "bob"},
+			moved: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}},
 			want:  []string{issueTopic},
 		},
 	} {
@@ -777,9 +778,9 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", nil)
-			claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-old"})
+			claimIssue(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-old"}})
 			event := appendEvent(t, database, broker, model.Event{
-				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 				Payload: model.MessageEventPayload{Message: model.Message{
 					ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Ship it.",
 				}},
@@ -867,7 +868,7 @@ func TestAnAbandonedMentionIsSettledByTheOutboxOrLeftToTheClaimThatTookItFirst(t
 			commentID := "00000000-0000-0000-0003-000000000001"
 			seedMentionDelivery(t, database, commentID, "s1", tc.seeded)
 			event := model.Event{
-				ID: 105, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				ID: 105, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 				Payload: map[string]any{
 					"id":                          commentID,
 					"mentions":                    mentionsOf("s1"),
@@ -1029,7 +1030,7 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 			broker := events.NewBroker()
 			route := "session:s1"
 			seedIssue(t, database, "T-1", &route)
-			alice := model.Actor{Kind: "user", ID: "alice"}
+			alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			commentID := seedComment(t, database, "T-1", alice, "@s1 are you there?", nil)
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
@@ -1162,7 +1163,7 @@ func seedHeldFallbackCopy(ctx context.Context, t *testing.T, deps Deps) string {
 	t.Helper()
 	route := "session:s1"
 	seedIssue(t, deps.Store, "T-1", &route)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	commentID := seedComment(t, deps.Store, "T-1", alice, "@s1 are you there?", nil)
 	appendEvent(t, deps.Store, deps.Broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
@@ -1662,7 +1663,7 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 				payload["suppressed_route_session_id"] = "mentioned"
 			}
 			event := model.Event{
-				ID: 106, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				ID: 106, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 				Payload: payload, Notify: true, CreatedAt: fixtureTime,
 			}
 			publisher := &recordingPublisher{}

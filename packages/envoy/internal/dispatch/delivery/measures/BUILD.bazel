@@ -6,12 +6,12 @@ go_library(
         "measures.go",
         "parts.go",
         "pipeline.go",
-        "samples.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/measures",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/internal/dispatch/dayparts",
         "//packages/envoy/internal/dispatch/delivery",
     ],
 )
@@ -22,12 +22,12 @@ go_test(
         "measures_test.go",
         "parts_test.go",
         "pipeline_test.go",
-        "samples_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":measures"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/internal/dispatch/dayparts",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/ordertest",
     ],

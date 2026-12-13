@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/persistence"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -44,7 +45,7 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 			var write *liveWrite
 			var ledger *Ledger
 			err := joinedWrite(service, func(ctx context.Context) error {
-				if _, err := service.ApplyOps(ctx, artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, precondition); err != nil {
+				if _, err := service.ApplyOps(ctx, artifactID, ops, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, precondition); err != nil {
 					return err
 				}
 				if service.srv.GetDoc(artifactID) != nil {
@@ -101,7 +102,7 @@ func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
 	}
 	const writes = 5
 	for i := 1; i <= writes; i++ {
-		if _, err := joinedReplaceText(service, artifactID, fmt.Sprintf("Write %d of an agent, with no browser open.\n", i), model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		if _, err := joinedReplaceText(service, artifactID, fmt.Sprintf("Write %d of an agent, with no browser open.\n", i), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 			t.Fatalf("write %d: %v", i, err)
 		}
 		testwait.Until(t, fmt.Sprintf("write %d to settle and its settlement to end", i), func() (string, bool) {
@@ -193,7 +194,7 @@ func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
 
 			ops := []model.EditOp{{Op: "replace", Find: "Bravo", With: "Charlie"}}
 			err := joinedWrite(service, func(ctx context.Context) error {
-				if _, err := service.ApplyOps(ctx, artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+				if _, err := service.ApplyOps(ctx, artifactID, ops, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil); err != nil {
 					return err
 				}
 				room := service.srv.GetDoc(artifactID)
@@ -237,7 +238,7 @@ func closeDocumentRoom(t *testing.T, service *Service, artifactID string) {
 // documentToken is the whole-document token a guarded edit passes.
 func documentToken(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
-	outcome, err := joinedApplyOps(service, artifactID, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
+	outcome, err := joinedApplyOps(service, artifactID, nil, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil)
 	if err != nil {
 		t.Fatalf("read the document's token: %v", err)
 	}

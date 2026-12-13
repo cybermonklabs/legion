@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -90,7 +91,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 		"> a quote\n>\n> - with a list\n\n1. first\n2. second\n",
 		"# Title\n\n- [ ] task\n- [x] done\n\nTail.\n",
 	}
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	type writerResult struct {
 		writes int
 		last   string
@@ -328,7 +329,7 @@ func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 	service.srv.RoomIdleTimeout = 2 * time.Second
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 
 	resident := func() bool { return slices.Contains(service.srv.Rooms(), artifactID) }
 	leaves := func(touch string) {
@@ -456,7 +457,7 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 		trees = append(trees, tree)
 	}
 	ctx := context.Background()
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	deadline := time.Now().Add(2 * time.Second)
 	failures := make(chan error, 3)
 	var writes, projections atomic.Int64
@@ -562,7 +563,7 @@ func TestAnEvictedRoomsRenderingGoesWithIt(t *testing.T) {
 	}
 	if err := joinedProjectMark(service, artifactID, "projection", MarkRecord{
 		Kind: "comment", By: "user:bob", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Text: "note",
-	}, model.Actor{Kind: "user", ID: "bob"}); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.Blocks(ctx, artifactID); err != nil {
@@ -901,7 +902,7 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 					written <- err
 					return
 				}
-				if _, err := service.ReplaceText(joined, artifactID, "after", model.Actor{Kind: "user", ID: "alice"}, precondition); err != nil {
+				if _, err := service.ReplaceText(joined, artifactID, "after", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, precondition); err != nil {
 					written <- err
 					return
 				}
@@ -1009,7 +1010,7 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 		}
 		return text.String()
 	}
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	for _, paragraphs := range []int{20, 50, 200} {
 		t.Run(fmt.Sprintf("%d paragraphs", paragraphs), func(t *testing.T) {
 			service, database := newRetiringRoomService(t, nil)

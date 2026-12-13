@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -454,8 +455,8 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 		credential.ReadOnly = true
 	}
 	return model.Actor{
-		Kind:       "session",
-		Owner:      &owner,
+		ActorRecord: dispatchwire.ActorRecord{Kind: "session",
+			Owner: &owner},
 		Credential: credential,
 	}, nil
 }

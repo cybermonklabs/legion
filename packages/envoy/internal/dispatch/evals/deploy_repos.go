@@ -9,8 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -149,7 +148,7 @@ type keptRepo struct {
 // statement walks delivery_runs' primary key from one repository to the next (repo, run_id), one
 // probe each, and reads delivery_runs_kind_started_at's first entry of each repository and kind,
 // so it reads a handful of index entries however many runs there are.
-func readDeployRepos(ctx context.Context, q store.Queryer) ([]keptRepo, error) {
+func (s *Store) readDeployRepos(ctx context.Context, q store.Queryer) ([]keptRepo, error) {
 	rows, err := q.Query(ctx, `
 		with recursive held as (
 			(select repo from delivery_runs order by repo limit 1)
@@ -163,14 +162,14 @@ func readDeployRepos(ctx context.Context, q store.Queryer) ([]keptRepo, error) {
 			from held where held.repo is not null
 		)
 		select repo, deploy is not null, least(deploy, checks) from first
-	`, string(delivery.DeliveryRunKindDeploy), string(delivery.DeliveryRunKindPRChecks))
+	`, s.metadata.RunKindDeploy, s.metadata.RunKindPRChecks)
 	if err != nil {
 		return nil, fmt.Errorf("read the repositories that hold a delivery run: %w", err)
 	}
 	var repos []keptRepo
 	var one keptRepo
 	if _, err := pgx.ForEachRow(rows, []any{&one.name, &one.deploys, &one.since}, func() error {
-		one.since = measures.Midnight(one.since)
+		one.since = dayparts.Midnight(one.since)
 		repos = append(repos, one)
 		return nil
 	}); err != nil {

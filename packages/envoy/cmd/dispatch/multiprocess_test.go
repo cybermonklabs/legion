@@ -57,6 +57,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -3308,7 +3309,7 @@ func seedMergedPullRequestSettings(t *testing.T, database *store.Store) {
 		PRChecksWorkflowPath: ".github/workflows/pr.yaml",
 		ProductionJobNames:   []string{"production"},
 		PopulationAuthors:    []string{mergedPullRequestAuthor},
-	}, model.Actor{Kind: "user", ID: dispatchTestLogin}); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: dispatchTestLogin}}); err != nil {
 		t.Fatalf("seed the delivery settings: %v", err)
 	}
 }
@@ -3741,7 +3742,7 @@ func addPopulationAuthor(t *testing.T, database *store.Store, author string) {
 	}
 	settings.PopulationAuthors = append(settings.PopulationAuthors, author)
 	if _, err := delivery.PutSettings(context.Background(), database.Pool, settings,
-		model.Actor{Kind: "user", ID: dispatchTestLogin}); err != nil {
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: dispatchTestLogin}}); err != nil {
 		t.Fatalf("add %s to the delivery population: %v", author, err)
 	}
 }
@@ -5461,7 +5462,7 @@ func editBody(t *testing.T, find, with, token string, agent bool) string {
 		body.Precondition = &model.EditPrecondition{Document: token}
 	}
 	if agent {
-		body.Actor = &model.Actor{Kind: "session", ID: multiprocessAgentSession}
+		body.Actor = &model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: multiprocessAgentSession}}
 	}
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -6503,7 +6504,7 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 	pair.a.patchIssueStatus(t, issueKey, "done")
 	versionBefore, markdownBefore, authorsBefore := latestVersion(t, pair.database, artifactID)
 	if !strings.Contains(markdownBefore, "Context late") ||
-		!slices.ContainsFunc(decodeAuthors(t, versionBefore, authorsBefore), model.Actor{Kind: "user", ID: "bob"}.SameAs) {
+		!slices.ContainsFunc(decodeAuthors(t, versionBefore, authorsBefore), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}.SameAs) {
 		t.Fatalf("version %d, the one the close left, does not hold bob's keystroke credited to him: it credits %s and reads:\n%s",
 			versionBefore, authorsBefore, markdownBefore)
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -90,13 +91,13 @@ func TestUploadRenderOnceCountsTheRendersOfAnUpload(t *testing.T) {
 	// it, and the room's update observer classifies its update by the rendering it published.
 	settleCurrentGeneration(t, service, artifactID)
 	const beforeUpload = "The quick brown fox jumps.\n"
-	if _, err := joinedReplaceText(service, artifactID, beforeUpload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, artifactID, beforeUpload, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("warm the room with a first upload: %v", err)
 	}
 
 	renders := countRenders(t)
 	const uploadedText = "The quick brown dog.\n"
-	uploaded, err := joinedReplaceText(service, artifactID, uploadedText, model.Actor{Kind: "user", ID: "alice"})
+	uploaded, err := joinedReplaceText(service, artifactID, uploadedText, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	rendered := renders()
 	if err != nil {
 		t.Fatalf("upload the replacement: %v", err)

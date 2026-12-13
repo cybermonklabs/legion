@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -219,7 +220,7 @@ func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 	peer := connectBrowserPeer(t, documentService, spec)
 
 	closeArtifactIssue(t, handler, issue.Key)
-	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 	requireWithdrawn(t, handler, issue.Key, withdrawn, alice)
 	if got := readBlockAsk(t, handler, answered); got.State != "answered" {
 		t.Fatalf("the decision answered before the close reads %s after it, want answered", got.State)
@@ -298,7 +299,7 @@ func TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen(t *testing.
 	peer.appendParagraph(t, ":::ask{#closed-decision urgency=\"med\" multiple=\"false\"}\nAsked while the issue is closed?\n:::\n")
 	peer.barrier(t)
 	awaitStoredUpdates(t, database, spec, stored+1)
-	author := model.Actor{Kind: "user", ID: "alice"}
+	author := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if err := documentService.ResumeOwedSettlementsForTest(ctx, 0); err != nil {
 		t.Fatalf("resume the closed issue's owed settlements: %v", err)
 	}

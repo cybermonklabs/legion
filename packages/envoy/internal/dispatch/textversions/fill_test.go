@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -399,7 +400,7 @@ func TestAFillStopsAtAnEventItsRulesCannotRead(t *testing.T) {
 	var unreadable model.Event
 	textversionstest.Commit(t, database, func(tx pgx.Tx) {
 		appended, err := broker.Append(ctx, tx, model.Event{IssueKey: &key, Type: "comment.created",
-			Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString(), "issue_key": key}})
+			Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: map[string]any{"id": uuid.NewString(), "issue_key": key}})
 		if err != nil {
 			t.Fatalf("append the unreadable event: %v", err)
 		}
@@ -432,7 +433,7 @@ func TestAnIssueWithAnEmptyPrimaryDocumentIDHasVersionsThatNameNone(t *testing.T
 	ctx := t.Context()
 	key := textversionstest.Issue
 	event := func(eventType, title string) model.Event {
-		return model.Event{IssueKey: &key, Type: eventType, Actor: model.Actor{Kind: "user", ID: "alice"},
+		return model.Event{IssueKey: &key, Type: eventType, Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			Payload: map[string]any{"key": key, "title": title, "primary_artifact_id": ""}}
 	}
 	ids := textversionstest.CommitEvents(t, database, broker,
@@ -471,7 +472,7 @@ func TestOnlyAnIDTheFillCastsMustBeAUUID(t *testing.T) {
 	t.Parallel()
 	const canonical = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
 	key := otherIssue
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	issueEvent := func(eventType string) func(primary string) model.Event {
 		return func(primary string) model.Event {
 			return model.Event{IssueKey: &key, Type: eventType, Actor: actor,
@@ -933,7 +934,7 @@ func commitComment(t *testing.T, database *store.Store, broker *events.Broker, i
 // startedAt, the event appended through the broker, and answers its id.
 func appendComment(t *testing.T, tx pgx.Tx, broker *events.Broker, issue string, startedAt time.Time) int64 {
 	t.Helper()
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	appended, err := broker.Append(t.Context(), tx, model.Event{IssueKey: &issue, Type: "comment.created", Actor: actor,
 		Payload: model.CommentEventPayload{Comment: model.Comment{
 			ID: uuid.NewString(), IssueKey: &issue, Author: actor, Body: "The signing keys rotate on Monday.", CreatedAt: startedAt,

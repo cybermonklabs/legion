@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -312,7 +313,7 @@ func publishing(processes ...*process) []string {
 func writeMessage(t *testing.T, p *process, body string) model.Event {
 	t.Helper()
 	event := appendEvent(t, p.store, p.broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: body},
 	})
 	p.broker.Publish(event)
@@ -439,7 +440,7 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 
 	// Committed on another process's pool, and published to no broker this outbox hears.
 	fresh := appendEvent(t, other, events.NewBroker(), model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "fresh", IssueKey: new("T-1"), Body: "fresh"},
 	})
 	// The 12 s window above showed this outbox scans on nothing periodic, so a claim at all after
@@ -522,7 +523,7 @@ func appendBackedOffEvent(t *testing.T, database *store.Store, wait time.Duratio
 	}
 	defer tx.Rollback(ctx)
 	event, err := events.NewBroker().Append(ctx, tx, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "backed-off", IssueKey: new("T-1"), Body: "backed off"},
 	})
 	if err != nil {
@@ -1053,7 +1054,7 @@ func TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore(t *testin
 	seedIssue(t, database, "T-1", nil)
 	for index := range 3 {
 		appendEvent(t, database, broker, model.Event{
-			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			Payload: model.Message{ID: fmt.Sprintf("message-%d", index), IssueKey: new("T-1"), Body: "fenced"},
 		})
 	}
@@ -1194,7 +1195,7 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	other := uuid.New()
 	holdRow(t, database, other)
 	appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "recorded under another's hold"},
 	})
 
@@ -1405,7 +1406,7 @@ func seedFallbackBacklog(t *testing.T, database *store.Store, broker *events.Bro
 	const body = "a comment the outbox held copies of"
 	ctx := context.Background()
 	seedIssue(t, database, "T-1", nil)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	commentID := seedComment(t, database, "T-1", alice, body, nil)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,

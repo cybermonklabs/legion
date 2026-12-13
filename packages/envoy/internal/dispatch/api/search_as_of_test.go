@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -616,7 +617,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 			args := slices.Clone(every.Args)
 			args[cutArgDepth] = depth
 			// The acting credential, which the caller's viewer follows (searchMeaningQueryArguments).
-			args[len(args)-2] = refs.VisibilityArg(model.Actor{Kind: "user", ID: side.reader})
+			args[len(args)-2] = refs.VisibilityArg(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: side.reader}})
 			run := searchAnswer{SearchResponse: cutReadResponse(t, w.database, explaintest.Statement{SQL: side.sql, Args: args}, 0)}
 			for _, items := range arms {
 				if crowded := items.filler != ""; crowded != (depth == contracts.SearchKindDepth) {

@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -293,7 +294,7 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	}
 	t.Cleanup(reader.Close)
 
-	routed := routedEvent(t, row.database, row.held.broker, "T-2", expiryPassRole, model.Actor{Kind: "user", ID: "alice"})
+	routed := routedEvent(t, row.database, row.held.broker, "T-2", expiryPassRole, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	row.held.broker.Publish(routed)
 	waitFor(t, "the holder publishing the event routed to the role", func() bool {
 		return publishedAt(t, row.database, routed.ID) != nil

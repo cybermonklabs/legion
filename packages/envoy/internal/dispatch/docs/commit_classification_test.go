@@ -33,6 +33,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -1236,8 +1237,8 @@ type liveCommitRow struct {
 }
 
 var (
-	classifiedAlice = model.Actor{Kind: "user", ID: "alice"}
-	classifiedAgent = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	classifiedAlice = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	classifiedAgent = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 )
 
 const (
@@ -1861,7 +1862,7 @@ func liveCommitRows() []liveCommitRow {
 			settleCurrentGeneration(t, room.service, room.artifactID)
 			waitForLandedAppends(t, room.service, room.artifactID)
 			from, _ := room.marks(t)
-			closer := model.Actor{Kind: "user", ID: "carol"}
+			closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 			region := blockAskOn(t, room.service, room.artifactID, "region")
 			writeIssueAskStates(t, room.service, []model.Ask{withdrawnAsk(region, closer)}, closer, false)
 			room.stream.awaitEntries(t, from+1)
@@ -2517,7 +2518,7 @@ func checkStoredOnce(t *testing.T, room *classifiedRoom, head int64, from int) [
 // once. Both trees.
 func TestAReadPointDeliversEveryCommitBeforeIt(t *testing.T) {
 	t.Parallel()
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 	held := holdEveryObserver(t, room.service, room.artifactID)
 	room.load(t)

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -126,7 +127,7 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 			map[string]any{"status": "todo"}, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("reopen the issue: status=%d body=%s", response.Code, response.Body.String())
 		}
-		requireLeftResolved(t, tree.handler, tree.database, issue.Key, seq, request, strings.Join(fault.lines(2), "\n"), model.Actor{Kind: "user", ID: "alice"})
+		requireLeftResolved(t, tree.handler, tree.database, issue.Key, seq, request, strings.Join(fault.lines(2), "\n"), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 		requireTheAnswerOnTheNode(t, tree.database, "a reopen's resolution of an approval request for the form", request, "ask.resolved")
 	})
 

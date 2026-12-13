@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -86,7 +87,7 @@ func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 		t.Fatalf("history bodies = %q and %q, want \"second body\" then \"first body\": newest first",
 			history.Entries[0].Body, history.Entries[1].Body)
 	}
-	author := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	author := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	for index, entry := range history.Entries {
 		if !entry.EditedBy.SameAs(author) {
 			t.Fatalf("entry %d was replaced by %#v, want the editing session %#v", index, entry.EditedBy, author)

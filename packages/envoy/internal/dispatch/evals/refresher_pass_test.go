@@ -13,10 +13,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -514,7 +515,7 @@ func TestAPassOverDeliveryInputWithNoProjectSucceeds(t *testing.T) {
 		DeployRepo: "acme/deploy", DeployWorkflowPath: ".github/workflows/deploy.yml",
 		ProductionJobNames: []string{"production / apply"}, ProductionApplyStepName: &apply,
 		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-	}, alice); err != nil {
+	}, model.Actor{ActorRecord: alice}); err != nil {
 		t.Fatalf("store the delivery settings: %v", err)
 	}
 	started := refresherToday.AddDate(0, 0, -2).Add(8 * time.Hour)
@@ -611,7 +612,7 @@ func TestAProjectMadeAfterAPassLoadedItsProjectsGetsTheDaysOfTheInputThatCountsF
 	if moved == nil {
 		t.Fatalf("the history holds no merged pull request of %s", main)
 	}
-	day := measures.Midnight(*moved.MergedAt)
+	day := dayparts.Midnight(*moved.MergedAt)
 
 	pass := r.registry.newRefresh(r.build, r.now, r.batch)
 	if err := pass.load(ctx, r.seeds); err != nil {
@@ -859,7 +860,7 @@ func TestACorrectionThatEmptiesASeriesFirstDaysLeavesNoRowBeforeItsFirstReading(
 		if err != nil {
 			t.Fatalf("read %s over %s: %v", evalID, day.Format(time.DateOnly), err)
 		}
-		for _, values := range SeriesValuesOf(entry, rows, firsts[evalID], window, nil) {
+		for _, values := range r.registry.SeriesValuesOf(entry, rows, firsts[evalID], window, nil) {
 			if values.Series.Series == "minutes" {
 				return values
 			}

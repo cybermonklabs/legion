@@ -14,9 +14,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -269,7 +269,7 @@ func TestARebuildThatMovesValuesLandsInOneCommit(t *testing.T) {
 	wrote := recordWrites(t, r.rig)
 	prints := &commitPrints{t: t, rig: r.rig}
 	before := prints.read()
-	r.registry = New(storetest.TracedStore(t, r.database, prints), r.documents, r.registry.events, r.registry.attributor)
+	r.registry = New(storetest.TracedStore(t, r.database, prints), r.registry.documents, r.registry.delivery)
 	r.release("release-build")
 	passes, _ := r.settle(t)
 	after := prints.read()
@@ -471,7 +471,7 @@ func TestAFreshDatabasesFirstWalkCommitsDayByDay(t *testing.T) {
 	r.batch = 2
 	r.seedHistories(t)
 	trace := &dayCommits{open: map[*pgx.Conn]int{}, writing: map[*pgx.Conn]bool{}}
-	r.registry = New(storetest.TracedStore(t, r.database, trace), r.documents, r.registry.events, r.registry.attributor)
+	r.registry = New(storetest.TracedStore(t, r.database, trace), r.registry.documents, r.registry.delivery)
 	for _, statement := range []string{
 		`create table evals_test_days (txid bigint not null, project_key text not null, eval_id text not null, day date not null)`,
 		`create function evals_test_record_day() returns trigger language plpgsql as $$
@@ -844,7 +844,7 @@ func TestTheFlipSendsNoArrayAndTheStagingStaysUnderTheBound(t *testing.T) {
 	r.exec(t, "move the main project's members of the last day", `update eval_day_members set repo = repo || '-moved' where project_key = $1 and day = $2`,
 		deliveries.Project, deliveries.To.AddDate(0, 0, -1))
 	statements := &rebuildStatements{}
-	r.registry = New(storetest.TracedStore(t, r.database, statements), r.documents, r.registry.events, r.registry.attributor)
+	r.registry = New(storetest.TracedStore(t, r.database, statements), r.registry.documents, r.registry.delivery)
 	r.release("release-build")
 	r.settle(t)
 	if len(statements.flip) != len(flipStatements) {
@@ -1187,7 +1187,7 @@ func TestAMemberThatMovesAfterItWasStagedIsCountedOnce(t *testing.T) {
 	left := deliveries.From.AddDate(0, 0, 2)
 	var pr *delivery.DeliveryPullRequest
 	for i, one := range deliveries.PullRequests {
-		if namesIssueOf(deliveries, one) && one.MergedAt != nil && !one.Partial && measures.Midnight(*one.MergedAt).Equal(left) {
+		if namesIssueOf(deliveries, one) && one.MergedAt != nil && !one.Partial && dayparts.Midnight(*one.MergedAt).Equal(left) {
 			pr = &deliveries.PullRequests[i]
 			break
 		}

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -266,12 +267,12 @@ func TestAuthor(t *testing.T) {
 		actor model.Actor
 		want  string
 	}{
-		{model.Actor{Kind: "session", ID: "s-writer"}, "the writer agent"},
-		{model.Actor{Kind: "user", ID: "sami", Act: &model.ActorAct{Session: "s-writer"}}, "the writer agent"},
-		{model.Actor{Kind: "user", ID: "sami"}, "person sami"},
-		{model.Actor{Kind: "user", ID: "sami", Act: &model.ActorAct{Session: "s-other"}}, "another agent"},
-		{model.Actor{Kind: "session", ID: "s-other"}, "another agent"},
-		{model.Actor{Kind: "system", ID: "dispatch"}, "Dispatch"},
+		{model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s-writer"}}, "the writer agent"},
+		{model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami", Act: &dispatchwire.ActorAct{Session: "s-writer"}}}, "the writer agent"},
+		{model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}, "person sami"},
+		{model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami", Act: &dispatchwire.ActorAct{Session: "s-other"}}}, "another agent"},
+		{model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s-other"}}, "another agent"},
+		{model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "dispatch"}}, "Dispatch"},
 	} {
 		if got := Author(test.actor, "s-writer"); got != test.want {
 			t.Errorf("Author(%+v) = %q, want %q", test.actor, got, test.want)

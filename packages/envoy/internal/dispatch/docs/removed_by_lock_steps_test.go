@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -75,7 +76,7 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			block := r.fresh("lock-removed")
-			r.editAsVersion(t, ctx, r.asked, model.Actor{Kind: "session", ID: r.fresh("lock-steps-asker")}, askBlockMarkdown(block))
+			r.editAsVersion(t, ctx, r.asked, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: r.fresh("lock-steps-asker")}}, askBlockMarkdown(block))
 			r.awaitDurable(t, r.asked)
 			if err := r.settle(ctx, r.asked); err != nil {
 				t.Fatalf("settle the ask block %s: %v", block, err)
@@ -83,7 +84,7 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
 			answerIndexedAsk(t, r.service, r.asked, block)
 			r.awaitDurable(t, r.asked)
 			login := r.fresh("lock-remover")
-			person := model.Actor{Kind: "user", ID: login}
+			person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}}
 			return docsRun{
 				document: r.asked,
 				made:     graphstore.PersonNode(login, person, time.Now().UTC(), graphstore.NoEvent),

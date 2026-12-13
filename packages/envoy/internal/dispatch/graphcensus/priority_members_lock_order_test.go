@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,8 +46,8 @@ import (
 const lockOrderSession = "ses_lock_order"
 
 var lockOrderActor = model.Actor{
-	Kind: "session", ID: lockOrderSession,
-	Origin: &model.ActorOrigin{SessionTitle: "The lock-order session"},
+	ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: lockOrderSession,
+		Origin: &dispatchwire.ActorOrigin{SessionTitle: "The lock-order session"}},
 }
 
 // openLockOrderStore is a store of the test's own with project and one live priority, both named

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,7 +30,7 @@ func TestARunsChangedByRunFromADocumentIsListedInBothDirectionsAndCounted(t *tes
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
+	alice, bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	const (
 		project = "RUNDOC"

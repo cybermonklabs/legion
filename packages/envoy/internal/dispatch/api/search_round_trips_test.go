@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -122,7 +123,7 @@ func TestAnswererSearchReadsItsEngineOnce(t *testing.T) {
 	origin := searchorigin.ForAnswerRun(httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil))
 	response, err := served.runSearch(ctx, origin, searchParameters{
 		text: "outbox latency", limit: searchDefaultLimit, keywordsOnly: true,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer,
+		who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, viewer: everyProjectViewer,
 	})
 	if err != nil {
 		t.Fatal(err)

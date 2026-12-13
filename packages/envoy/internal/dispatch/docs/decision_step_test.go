@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -34,7 +35,7 @@ const catchUpCommit = "1150115011501150115011501150115011501150"
 const catchUpFixCommit = "5570557055705570557055705570557055705570"
 
 // catchUpAlice is the person who answers, resolves and follows in these tests.
-var catchUpAlice = model.Actor{Kind: "user", ID: "alice"}
+var catchUpAlice = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 // catchUpSession is the session the release before puts on an ask as a follower.
 const catchUpSession = "session-catch-up-follower"

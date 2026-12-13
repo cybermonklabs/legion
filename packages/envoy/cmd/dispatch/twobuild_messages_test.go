@@ -24,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -216,7 +217,7 @@ func seedPullRequestSettings(t *testing.T, builds *twoBuilds) {
 		PRChecksWorkflowPath: ".github/workflows/pr.yaml",
 		ProductionJobNames:   []string{"production"},
 		PopulationAuthors:    []string{"octocat"},
-	}, model.Actor{Kind: "user", ID: dispatchTestLogin}); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: dispatchTestLogin}}); err != nil {
 		t.Fatalf("seed the delivery settings: %v", err)
 	}
 }

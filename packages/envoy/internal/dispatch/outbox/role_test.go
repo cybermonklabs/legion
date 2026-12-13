@@ -16,6 +16,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -504,7 +505,7 @@ func TestARoleRouteIsForwardedToASelfSubscribedHolderAndPublishedOnTheStreamsAck
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	recv := rig.receiver(t, holder)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 
 	holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
@@ -539,7 +540,7 @@ func TestARoleRouteToAHolderWithAServingPortIsPublishedOnTheStreamsAcknowledgeme
 	const role, holder = "reviewer", "ses_serving"
 	rig.claim(t, role, holder, session.SessionEntry{Port: 40123})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 
 	holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
@@ -562,7 +563,7 @@ func TestARoleRouteToAHolderWithNoServingPortIsPublishedOnTheStreamsAcknowledgem
 	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_consumer_delivery"
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	rig.claim(t, role, holder, session.SessionEntry{Delivery: session.DeliveryConsumer})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	first := rig.routedEvent(t, "T-1", role, alice)
@@ -594,7 +595,7 @@ func TestARoleRouteWithNoClaimIsPublishedWithNothingSentToASession(t *testing.T)
 	const role = "unclaimed"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.AgentTopicPrefix+">")
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 
 	holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
@@ -621,7 +622,7 @@ func TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder(t *tes
 	const role = "unclaimed"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.AgentTopicPrefix+">")
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	holder := holding(t, rig.deps()).instance
 
 	first, err := scanBatch(ctx, Deps{Store: rig.database, Publisher: rig.client, Broker: rig.broker}, unfenced{}, holder)
@@ -662,7 +663,7 @@ func TestARoleRouteWhoseHolderIsGoneKeepsTheClaimAndIsPublished(t *testing.T) {
 	claimedAt := rig.roleClaim(t, role).ClaimedAt
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.LegacyAgentSubject(holder))
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 
 	holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
@@ -697,7 +698,7 @@ func TestARoleRouteToAnUnresponsiveHolderStaysPending(t *testing.T) {
 	rig.claimRegisteredAt(t, role, holder, session.LiveWindow+time.Minute)
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.LegacyAgentSubject(holder))
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 
 	holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
@@ -750,7 +751,7 @@ func TestARoleRouteIsJudgedOnTheWindowsDispatchWasGiven(t *testing.T) {
 			claimedAt := rig.roleClaim(t, tc.role).ClaimedAt
 			rig.silent(t, contracts.RoleTopicPrefix+tc.role)
 			rig.silent(t, contracts.LegacyAgentSubject(tc.holder))
-			event := rig.routedEvent(t, "T-"+tc.role, tc.role, model.Actor{Kind: "user", ID: "alice"})
+			event := rig.routedEvent(t, "T-"+tc.role, tc.role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 
 			holding(t, rig.depsJudgedBy(tc.windows)).scan(context.Background(), unfenced{})
 
@@ -789,7 +790,7 @@ func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *t
 	claimedAt := rig.roleClaim(t, role).ClaimedAt
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.LegacyAgentSubject(holder))
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	js, err := rig.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -839,7 +840,7 @@ func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T)
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.LegacyAgentSubject(holder))
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "session", ID: holder})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: holder}})
 	if _, err := rig.database.Pool.Exec(context.Background(), `update events set notify = true where id = $1`, event.ID); err != nil {
 		t.Fatalf("mark the event to notify: %v", err)
 	}
@@ -899,7 +900,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 		holders[fmt.Sprintf("lane-%02d", i)] = holderOf(i)
 		key := fmt.Sprintf("T-%d", i+1)
 		written[i] = model.Event{
-			IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			IssueKey: new(key), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			Payload: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d", i+1), IssueKey: new(key), Body: "for the role"},
 		}
 	}
@@ -944,7 +945,7 @@ func TestAForwardHeldByItsHoldersResolutionIsAWaitNotAFailure(t *testing.T) {
 	rig.claimRegisteredAt(t, role, holder, session.LiveWindow+time.Minute)
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.LegacyAgentSubject(holder))
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	deps, registry := rig.countingDeps(t)
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
@@ -984,7 +985,7 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.narrowAgentCapture(t)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	deps, registry := rig.countingDeps(t)
 	topicAck := make(chan error, 1)
 	deps.Publisher = reportTopicAck{Publisher: rig.client, result: topicAck}
@@ -1067,7 +1068,7 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 	rig := newRoleRigOn(t, url, client, testnats.Connect(t, url))
 	const role, holder = "reviewer", "ses_stream_full"
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	deps, registry := rig.countingDeps(t)
 	bustest.FillStream(t, client)
 
@@ -1120,7 +1121,7 @@ func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	rig := newRoleRigWithAckClock(t, clocktest.New(time.Time{}))
 	const role, holder = "reviewer", "ses_wrong_stream"
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	const topic = "notifications.dispatch.issue.T-1.message.created"
 	if _, err := rig.database.Pool.Exec(ctx,
 		`update events set published_destinations = array[$2::text] where id = $1`, event.ID, topic,
@@ -1188,7 +1189,7 @@ func seedHeldRoleFallbackCopy(ctx context.Context, t *testing.T, deps Deps, role
 	t.Helper()
 	route := "role:" + role
 	seedIssue(t, deps.Store, "T-1", &route)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	commentID := seedComment(t, deps.Store, "T-1", alice, "@s1 are you there?", nil)
 	appendEvent(t, deps.Store, deps.Broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
@@ -1226,7 +1227,7 @@ func seedHeldRoleFallbackCopyMentioningTwo(
 	t.Helper()
 	route := "role:" + role
 	seedIssue(t, deps.Store, "T-1", &route)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	body := "@" + first + " @" + second + " are you there?"
 	commentID := seedComment(t, deps.Store, "T-1", alice, body, nil)
 	appendEvent(t, deps.Store, deps.Broker, model.Event{
@@ -1452,7 +1453,7 @@ func TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey(t *testi
 	deps := rig.deps()
 	route := "role:" + role
 	seedIssue(t, deps.Store, "T-1", &route)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	commentID := seedComment(t, deps.Store, "T-1", alice, "@s1 are you there?", nil)
 	appendEvent(t, deps.Store, deps.Broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
@@ -1498,7 +1499,7 @@ func TestARoleCopyKeptForARoleNobodyHoldsCarriesTheFailedMentionsKey(t *testing.
 		RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
 	route := "role:" + role
 	seedIssue(t, database, "T-1", &route)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	commentID := seedComment(t, database, "T-1", alice, "@s1 are you there?", nil)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
@@ -1563,7 +1564,7 @@ func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *te
 	recv := rig.receiver(t, second)
 	route := "role:" + role
 	seedIssue(t, rig.database, key, &route)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	body := "@" + first + " @" + second + " are you there?"
 	commentID := seedComment(t, rig.database, key, alice, body, nil)
 	// The route resolved to the first mentioned session when the comment was written, so the
@@ -1643,7 +1644,7 @@ func TestAKeptCopyHandedToAHolderWhoseMentionLandedCarriesItsOwnMentionsKey(t *t
 	recv := rig.receiver(t, second)
 	route := "role:" + role
 	seedIssue(t, rig.database, key, &route)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	body := "@" + first + " @" + second + " are you there?"
 	commentID := seedComment(t, rig.database, key, alice, body, nil)
 	// The route is the role itself and no mention of it, so the comment suppresses nothing and
@@ -1706,7 +1707,7 @@ func roleRoutedMentioningComment(
 	const key = "T-1"
 	route := "role:" + role
 	seedIssue(t, database, key, &route)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	body, mentions := "", []model.Mention(nil)
 	for _, sessionID := range mentioned {
 		body += "@" + sessionID + " "
@@ -1864,7 +1865,7 @@ func TestALaterEventIsNotKeptBeforeACopyWaitingOnACommentsMentions(t *testing.T)
 		RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
 	_, comment := roleRoutedMentioningComment(t, database, broker, "unheld-ordered", "pending", mentioned)
 	update := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: map[string]any{"title": "Renamed while the mention was in flight"},
 	})
 	if !update.Notify {
@@ -2084,10 +2085,10 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	rig.silent(t, roleTopic)
 	recv := rig.receiver(t, holder)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	issue := new("T-1")
 	seedIssue(t, rig.database, "T-1", new("role:"+role))
-	claimIssue(t, rig.database, "T-1", model.Actor{Kind: "session", ID: holder})
+	claimIssue(t, rig.database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: holder}})
 	body := "@" + bystander + " @" + unanswered + " are you there?"
 	commentID := seedComment(t, rig.database, "T-1", alice, body, nil)
 	// The bystander's mention is what has the batch read the comment's attempts at all
@@ -2287,10 +2288,10 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 		pinned = rig.receiver(t, holder)
 		other = rig.receiver(t, bystander)
 
-		alice := model.Actor{Kind: "user", ID: "alice"}
+		alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 		route := target
 		seedIssue(t, rig.database, "T-1", &route)
-		claimIssue(t, rig.database, "T-1", model.Actor{Kind: "session", ID: holder})
+		claimIssue(t, rig.database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: holder}})
 		body := "@" + target + " are you there?"
 		commentID = seedComment(t, rig.database, "T-1", alice, body, nil)
 		comment = appendEvent(t, rig.database, rig.broker, model.Event{
@@ -2312,7 +2313,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 		`); err != nil {
 			t.Fatalf("create the other owner's issue: %v", err)
 		}
-		claimIssue(t, rig.database, "T-2", model.Actor{Kind: "session", ID: bystander})
+		claimIssue(t, rig.database, "T-2", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: bystander}})
 		apartBody := "@" + elsewhere + " and you?"
 		apartID := seedComment(t, rig.database, "T-2", alice, apartBody, nil)
 		apart = appendEvent(t, rig.database, rig.broker, model.Event{

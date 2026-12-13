@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -403,7 +404,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
-	writer := model.Actor{Kind: "user", ID: "alice"}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	nested := newParentDocument(t, database, "NEST", "nested-md")
 
 	first := nested.writeVersion(t, 1, nestedDocument("tail one\n").markdown, writer)
@@ -563,7 +564,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	// versions are another writer's, so a membership stated by the first version's writer
 	// fails. leaf is a block another block holds, so its new row, inserted with no parent, must
 	// also project the parent the store still asserts for it.
-	restorer := model.Actor{Kind: "user", ID: "bob"}
+	restorer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	firstMembership := nested.currentMembership(t, "leaf")
 	withoutLeaf := nestedDocument("tail two\n")
 	withoutLeaf.blocks = slices.DeleteFunc(withoutLeaf.blocks, func(block model.ArtifactBlock) bool { return block.ID == "leaf" })
@@ -638,7 +639,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	}
 	// The version that moves the block is another writer's, so a tuple stated with the first
 	// version's writer fails here as one stated with its time or its event does.
-	moved := mover.writeVersion(t, 2, moverMarkdown, model.Actor{Kind: "user", ID: "carol"})
+	moved := mover.writeVersion(t, 2, moverMarkdown, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}})
 	_, stated = mover.indexVersion(t, 2, moverUnderRight(), moved)
 	// The new parent and the retraction of the one the block left are each the moving version's:
 	// its time, its writer and the event that recorded it, read off that version's own rows.
@@ -818,7 +819,7 @@ func TestAPreStoreDocumentTakesItsNodesAtItsNextVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
-	writer := model.Actor{Kind: "user", ID: "alice"}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	document := newParentDocument(t, database, "PRIOR", "pre-store-md")
 
 	first := document.writeVersion(t, 1, nestedDocument("tail one\n").markdown, writer)
@@ -830,7 +831,7 @@ func TestAPreStoreDocumentTakesItsNodesAtItsNextVersion(t *testing.T) {
 	// The version changes top2's text alone, so top1, mid and leaf are blocks this pass writes
 	// no document_blocks row for at all.
 	changed := nestedDocument("tail two\n")
-	indexer := model.Actor{Kind: "user", ID: "bob"}
+	indexer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	second := document.writeVersion(t, 2, changed.markdown, indexer)
 	won, stated := document.indexVersion(t, 2, changed, second)
 	if !won {
@@ -896,7 +897,7 @@ func TestAPreStoreDocumentTakesItsNodesAtItsNextVersion(t *testing.T) {
 func TestABlockPastTheAddressBoundKeepsARowThatNamesNoNode(t *testing.T) {
 	t.Parallel()
 	database := parentDatabase(t)
-	writer := model.Actor{Kind: "user", ID: "alice"}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	document := newParentDocument(t, database, "LONGKEY", strings.Repeat("l", MaxBlockNodeBytes))
 	if len(document.refKey) <= MaxBlockNodeBytes {
 		t.Fatalf("the document's ref_key is %d bytes, want more than the bound %d so that no block of it is a node",
@@ -947,7 +948,7 @@ func TestAPassTheFenceRefusesCommitsNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
-	writer := model.Actor{Kind: "user", ID: "alice"}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	document := newParentDocument(t, database, "FENCE", "fenced-md")
 	first := document.writeVersion(t, 1, nestedDocument("tail one\n").markdown, writer)
 	if won, _ := document.indexVersion(t, 1, nestedDocument("tail one\n"), first); !won {

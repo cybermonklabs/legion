@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -38,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -676,7 +679,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 // value for each handler concern. New fields belong to the state file for their concern, so
 // independent work does not converge on this declaration.
 type server struct {
-	deps Deps
+	deps         Deps
+	evalRegistry *evals.Store
 	// searchItemsFilled holds that the search items fill has finished, once a search has read it
 	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
 	searchItemsFilled atomic.Bool
@@ -1060,9 +1064,13 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
-	s := &server{deps: deps, lifetime: lifetime, listAnswers: newListAnswerCache(), rosters: rosterCache{
-		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
-	}}
+	s := &server{
+		deps: deps, lifetime: lifetime, listAnswers: newListAnswerCache(),
+		evalRegistry: evals.New(deps.Store, evaladapter.Documents(deps.Docs, deps.Events), evaladapter.Delivery(deps.Attributor)),
+		rosters: rosterCache{
+			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
+		},
+	}
 	s.issueMapWalkLimit = issueMapWalkBound
 	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
 	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()
@@ -1687,7 +1695,7 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
 	// A person at a browser is the person, so their cookie holds every scope and names no agent
 	// that acted for them. The cookie proved the login, so the actor is Proven.
-	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, nil
+	return model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login, Proven: true}, Credential: personCredential}, true, nil
 }
 
 // credentialKind is the credential a request presents, as credentialOf names it.
@@ -1774,7 +1782,7 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 	accesslog.Note(r.Context(), accesslog.KindService, claims.Subject)
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
 	// workload and no person, so it acts as nobody.
-	return model.Actor{Service: &claims.Subject, Credential: scopelessCredential}, false, nil
+	return model.Actor{ActorRecord: dispatchwire.ActorRecord{Service: &claims.Subject}, Credential: scopelessCredential}, false, nil
 }
 
 // actorFrom is the actor a write records: the caller optionalActor resolved, or, for a bearer
@@ -1882,7 +1890,7 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		// proves nothing about whose it is (R14).
 		if actor.Owner != nil && *actor.Owner != "" && authenticated.Credential != nil &&
 			authenticated.Credential.Session == authenticated.ID {
-			actor.Act = &model.ActorAct{
+			actor.Act = &dispatchwire.ActorAct{
 				Session:       authenticated.ID,
 				SessionProven: true,
 				Scopes:        actScopes(authenticated.Credential),
@@ -1897,11 +1905,11 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 	warnOfALoneCR(r, "actor.id", supplied.ID)
 	accesslog.Note(r.Context(), accesslog.KindSession, supplied.ID)
 	return model.Actor{
-		Kind:    "session",
-		ID:      supplied.ID,
-		Origin:  supplied.Origin,
-		Owner:   authenticated.Owner,
-		Service: authenticated.Service,
+		ActorRecord: dispatchwire.ActorRecord{Kind: "session",
+			ID:      supplied.ID,
+			Origin:  supplied.Origin,
+			Owner:   authenticated.Owner,
+			Service: authenticated.Service},
 		// No Credential: this actor is one a handler records and compares, and a stored actor
 		// was decoded from JSON, which carries none (model.Actor.Recorded). A layer that needs
 		// the request's own credential reads it from optionalActor (callerHoldsScope).
@@ -2418,7 +2426,7 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	if actor.Owner != nil {
 		person = *actor.Owner
 	}
-	var act *model.ActorAct
+	var act *dispatchwire.ActorAct
 	if credential.TokenID != "" || credential.Session != "" {
 		sent := requestSessionSent(r)
 		warnOfALoneCR(r, "session", sent)
@@ -2432,7 +2440,7 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 			}
 			session = named
 		}
-		act = &model.ActorAct{
+		act = &dispatchwire.ActorAct{
 			Session: session,
 			// Only the session the credential itself proved; one a personal token's `?session=`
 			// names is the caller's word.
@@ -2444,7 +2452,7 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	}
 	// Proven: every credential that holds the person scope proves its person - the cookie its
 	// login, a personal or broker-issued token the owner it names.
-	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}, true
+	return model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}}, true
 }
 
 // actSessionFromBody records on actor's act the session the request body names, for the

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -43,16 +44,16 @@ func TestAWholeLinkWrittenAsItsOwnTextReplacedByWordsThatAreNoAddressKeepsNoLink
 			what := fmt.Sprintf("replace %q with %q in %q", test.find, test.with, test.markdown)
 			if test.accept {
 				what = fmt.Sprintf("accept %q over %q in %q", test.with, test.find, test.markdown)
-				spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+				spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}}}
 				if _, err := joinedMarkQuote(service, artifactID, spec, test.find, nil); err != nil {
 					t.Fatalf("suggest over %q: %v", test.find, err)
 				}
-				if err := joinedAcceptSuggestion(service, artifactID, "s1", test.with, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				if err := joinedAcceptSuggestion(service, artifactID, "s1", test.with, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 					t.Fatalf("%s: %v, want it taken", what, err)
 				}
 			} else {
 				ops := []model.EditOp{{Op: "replace", Find: test.find, With: test.with}}
-				if _, err := joinedApplyOps(service, artifactID, ops, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+				if _, err := joinedApplyOps(service, artifactID, ops, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}, nil); err != nil {
 					t.Fatalf("%s: %v, want it taken", what, err)
 				}
 			}

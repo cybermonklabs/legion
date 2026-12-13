@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -120,7 +121,7 @@ func TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom(t *testing.T) {
 	writeIssueClosed(t, service.store, "DOC-1", true)
 	hold.Store(true)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	anchored, err := commentAnchor(service, artifactID, "c1", "before", alice)
 	if err != nil {
 		t.Fatalf("a comment's anchor on the closed issue, with no room of the document: %v", err)
@@ -191,7 +192,7 @@ func TestAnAnchoredCommentOnAClosedIssueIsWrittenWhileItsRoomHoldsAnUnstoredUpda
 	seedServiceText(t, service, artifactID, "before the close")
 	waitForLandedAppends(t, service, artifactID)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	holdOneRoomUpdate(t, held, func() {
 		browserReplaceText(t, service, artifactID, "before the close\n\ntyped in the room\n", alice)
 	})
@@ -245,7 +246,7 @@ func TestAnAnchoredCommentOnAClosedIssuePinsAStoredVersionWhileItsRoomHoldsAnUns
 	waitForLandedAppends(t, service, artifactID)
 
 	// The mark the later comment anchors to, placed while the issue is open.
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := commentAnchor(service, artifactID, "c1", "before", alice); err != nil {
 		t.Fatalf("the comment's anchor while the issue is open: %v", err)
 	}
@@ -373,7 +374,7 @@ func TestAMarkOnlyAClosedIssuesRoomHoldsIsNoAnchor(t *testing.T) {
 	artifactID := createDocument(t, database, "before the close")
 	service, held := closedIssueRoomService(t, database, artifactID)
 	seedServiceText(t, service, artifactID, "before the close")
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	// A stored change the latest version does not hold, so a version taken here writes a row:
 	// the count below says whether this anchor wrote one.
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
@@ -433,7 +434,7 @@ func TestAMarkAClosedIssuesRoomTookInsideTheMarginStillAnchors(t *testing.T) {
 	seedServiceText(t, service, artifactID, "before the close")
 	waitForLandedAppends(t, service, artifactID)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	holdOneRoomUpdate(t, held, browserCommentMark(t, service, artifactID, "b1", "typed"))
 	// The close lands while the room's append of that mark is still held, so the room took it
 	// inside the margin; the append then goes through.

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,7 +34,7 @@ func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	at := time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	const cause = int64(9800001)
 	const cut = 64
 	cutAppendsAt(t, cut)

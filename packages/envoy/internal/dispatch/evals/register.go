@@ -16,8 +16,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // Registration is one register write: the eval it names, how the version is written, who writes
@@ -52,7 +52,7 @@ import (
 type Registration struct {
 	Project string
 	Slug    string
-	Caller  model.Actor
+	Caller  dispatchwire.ActorRecord
 
 	ComputationChange
 	DocBlock        Field[string]
@@ -277,7 +277,7 @@ type Registered struct {
 // section of its own for an eval of the catalogue whose doc_block names no block (ensure), would
 // replace what the write set the next time it seeds the project (R5).
 func (s *Store) Register(ctx context.Context, change Registration) (Registered, error) {
-	if err := validateRegistration(change); err != nil {
+	if err := s.validateRegistration(change); err != nil {
 		return Registered{}, err
 	}
 	evalID := EvalID(change.Project, change.Slug)
@@ -300,14 +300,14 @@ func (s *Store) Register(ctx context.Context, change Registration) (Registered, 
 				return fieldRefusal(CodeFieldComputed, field,
 					"%s is a field of the computation of %s, which its code defines (source %s): a register write of a computed eval sets "+
 						"its target, target_inclusive and target_judges, the min_n of %s's series %s, owner_role, person, issue_key, links, state, replaced_by, doc_text and doc_block",
-					field, evalID, current.Source, SlugPRCI, SeriesJobs)
+					field, evalID, current.Source, SlugPRCI, s.seriesJobs)
 			}
 		}
 		for index, one := range change.Series {
-			if one.MinN.Set && !rankedByMinN(current, one.Series) {
+			if one.MinN.Set && !s.rankedByMinN(current, one.Series) {
 				return fieldRefusal(CodeFieldInvalid, fmt.Sprintf("series[%d].min_n", index),
 					"series %s of %s: min_n is the fewest timed results a job needs before it is ranked among %s's slowest jobs, and no read ranks this series by one: only %s's series %s takes a min_n",
-					one.Series, evalID, SlugPRCI, SlugPRCI, SeriesJobs)
+					one.Series, evalID, SlugPRCI, SlugPRCI, s.seriesJobs)
 			}
 		}
 		if !current.Computed() {
@@ -320,7 +320,7 @@ func (s *Store) Register(ctx context.Context, change Registration) (Registered, 
 			next = firstDefinition(change.Project, change.Slug, change.Caller)
 		}
 		change.applyTo(&next, w.now)
-		next.Version, next.WrittenVia, next.WrittenBy, next.CreatedAt = current.Version+1, ViaRegister, change.Caller.Recorded(), w.now
+		next.Version, next.WrittenVia, next.WrittenBy, next.CreatedAt = current.Version+1, ViaRegister, change.Caller, w.now
 		// Every version the write would store is judged here (CheckTarget, definitionTooLarge,
 		// seriesTooLarge), after the copy forward and before the document work and the inserts
 		// below, so a refused write stores nothing. The definition's version is stored where the
@@ -335,7 +335,7 @@ func (s *Store) Register(ctx context.Context, change Registration) (Registered, 
 		block := uuid.NewString()
 		writesDefinition := !found || change.DocText.Set || !sameDefinition(current, next)
 		if writesDefinition || change.Target.Set || change.Unit.Set || change.TargetJudges.Set {
-			if err := CheckTarget(next.Unit, next.Target, rangedJudges(next)...); err != nil {
+			if err := s.CheckTarget(next.Unit, next.Target, s.rangedJudges(next)...); err != nil {
 				return err
 			}
 		}
@@ -541,8 +541,8 @@ func versionTooLargeReason(version string, size int, field string) string {
 // slowest (SlowestJobsMinN, PipelineMinN). No rule of any other series, a logged eval's included,
 // reads a min_n, so a register write of one elsewhere would be stored and then ignored (R5) and is
 // refused instead.
-func rankedByMinN(definition Definition, series string) bool {
-	return definition.Computed() && definition.Slug == SlugPRCI && series == SeriesJobs
+func (s *Store) rankedByMinN(definition Definition, series string) bool {
+	return definition.Computed() && definition.Slug == SlugPRCI && series == s.seriesJobs
 }
 
 // relistDays writes series' listing into every day row the readings write keeps of it (writer
@@ -586,7 +586,7 @@ func relistDays(ctx context.Context, tx pgx.Tx, definition Definition, series Se
 
 // firstDefinition is the definition an eval registered for the first time starts from, before
 // the write's own fields: logged, an experiment, active, with no target, owned by caller.
-func firstDefinition(project, slug string, caller model.Actor) Definition {
+func firstDefinition(project, slug string, caller dispatchwire.ActorRecord) Definition {
 	role, person := ownerOf(caller)
 	return Definition{
 		EvalID:       EvalID(project, slug),
@@ -621,7 +621,7 @@ func firstSeries(evalID, name string, first, listed bool, unit string) Series {
 // works as, read from the session title its actor carries (legion.ParseSessionTitle), and the
 // person its credential names (a person's own login, or the person who owns an agent token).
 // Either is "" where the caller carries none.
-func ownerOf(caller model.Actor) (role, person string) {
+func ownerOf(caller dispatchwire.ActorRecord) (role, person string) {
 	if caller.Kind == "session" && caller.Origin != nil {
 		if title, ok := legion.ParseSessionTitle(caller.Origin.SessionTitle); ok {
 			role = title.Role
@@ -744,7 +744,7 @@ var (
 // version, and log a change row, for each entry that changes it, and relist its day rows for each
 // that moves its listing, in the one transaction that holds the eval's lock: a body of a megabyte
 // holds some 30,000 entries.
-func validateRegistration(change Registration) error {
+func (s *Store) validateRegistration(change Registration) error {
 	if !slugPattern.MatchString(change.Slug) {
 		return fieldRefusal(CodeSlugInvalid, "slug", "slug %q is not lower-case letters, digits and hyphens starting with a letter or a digit", change.Slug)
 	}
@@ -784,7 +784,7 @@ func validateRegistration(change Registration) error {
 			if !found || validSeriesName(series) != nil || stat == "" {
 				return fieldRefusal(CodeFieldInvalid, fmt.Sprintf("target_judges[%d]", index), "target judge %q is not <series>.<stat>", judge)
 			}
-			if taken, delivered := deliveryJudges[change.Slug]; delivered && !slices.Contains(taken, judge) {
+			if taken, delivered := s.deliveryJudges[change.Slug]; delivered && !slices.Contains(taken, judge) {
 				return fieldRefusal(CodeFieldInvalid, fmt.Sprintf("target_judges[%d]", index),
 					"target judge %q names no figure the delivery measures and the Pipeline state of %s, so no verdict over their figures could judge it: %s takes %s",
 					judge, change.Slug, change.Slug, strings.Join(taken, ", "))
@@ -886,7 +886,7 @@ var targetRanges = map[string]targetRange{
 // the target alone. nil where the target is off (nil), within every range, or any finite number of
 // a unit that states no range. It is the one statement of the rule: every write of a target calls
 // it on the version it will store, the register write (Store.Register).
-func CheckTarget(unit string, target *float64, judges ...string) error {
+func (s *Store) CheckTarget(unit string, target *float64, judges ...string) error {
 	if target == nil {
 		return nil
 	}
@@ -895,10 +895,10 @@ func CheckTarget(unit string, target *float64, judges ...string) error {
 		return fieldRefusal(CodeFieldInvalid, fieldTarget, "target %v is no finite number, so no reading could meet or miss it", value)
 	}
 	if len(judges) == 0 {
-		return targetOutside(value, unit, "")
+		return s.targetOutside(value, unit, "")
 	}
 	for _, judge := range judges {
-		if err := targetOutside(value, unit, judge); err != nil {
+		if err := s.targetOutside(value, unit, judge); err != nil {
 			return err
 		}
 	}
@@ -909,11 +909,11 @@ func CheckTarget(unit string, target *float64, judges ...string) error {
 // (deliveryJudgeRanges), or, where judge is "" or holds no range of its own, of unit
 // (targetRanges), naming the judge or the unit (CheckTarget); nil within it, or where neither
 // states a range.
-func targetOutside(value float64, unit, judge string) error {
+func (s *Store) targetOutside(value float64, unit, judge string) error {
 	var bounds targetRange
 	var ranged bool
 	if judge != "" {
-		bounds, ranged = deliveryJudgeRanges[judge]
+		bounds, ranged = s.deliveryJudgeRanges[judge]
 	}
 	if !ranged {
 		bounds, ranged = targetRanges[unit]

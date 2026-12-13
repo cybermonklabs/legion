@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,7 +24,7 @@ import (
 // project's row after its lock: row first, that is a deadlock Postgres breaks by aborting one of
 // the two. Once the holder commits, the write must commit.
 func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
-	by := model.Actor{Kind: "user", ID: olga}
+	by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: olga}}
 	writeProjectRow := func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error {
 		if _, err := tx.Exec(ctx, `set local lock_timeout = '3s'`); err != nil {
 			return err

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -22,7 +23,7 @@ type runDocumentRig struct {
 }
 
 // runDocumentAuthor is alice, who asks the run of every runDocumentRig and reads what it changed.
-var runDocumentAuthor = model.Actor{Kind: "user", ID: "alice"}
+var runDocumentAuthor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 // newRunDocumentRig is a server of its own, with alice's issue on project and her run.
 func newRunDocumentRig(t *testing.T, project string) runDocumentRig {

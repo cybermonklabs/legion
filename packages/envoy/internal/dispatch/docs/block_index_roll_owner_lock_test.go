@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,7 +36,7 @@ func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)
 	cursor := blockIndexEventCursor(t, database, "")
-	comment, created := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Bob"}, "",
+	comment, created := commentAsThePreviousRelease(t, database, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Bob"}}, "",
 		"A remark whose row names its node before the tick reads its event.")
 	if created <= cursor {
 		t.Fatalf("the comment's event %d is not after this build's cursor %d, so this test proves nothing", created, cursor)

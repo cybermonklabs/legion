@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -18,7 +19,7 @@ func TestRunPublishesPersistedAskOpenedEventID(t *testing.T) {
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"),
 		Type:     "ask.opened",
-		Actor:    model.Actor{Kind: "session", ID: "session-1"},
+		Actor:    model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-1"}},
 		Payload: model.NewAskEventPayload(model.Ask{
 			ID:       "5a660655-04ad-4ce0-8a9b-93dd03c412b7",
 			IssueKey: new("T-1"),

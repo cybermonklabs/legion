@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -140,7 +141,7 @@ type closer struct {
 var closers = []closer{
 	{
 		name:  "a person",
-		actor: model.Actor{Kind: "user", ID: "alice"},
+		actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		send: func(t *testing.T, handler http.Handler, issue string, body map[string]any) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, body, "alice")
 		},
@@ -153,7 +154,7 @@ var closers = []closer{
 func sessionCloser(name, id string) closer {
 	return closer{
 		name:  name,
-		actor: model.Actor{Kind: "session", ID: id},
+		actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: id}},
 		send: func(t *testing.T, handler http.Handler, issue string, body map[string]any) *httptest.ResponseRecorder {
 			withActor := map[string]any{"actor": map[string]any{"kind": "session", "id": id}}
 			for key, value := range body {
@@ -435,7 +436,7 @@ func TestClosingAnIssueWithdrawsADecisionBlockNotYetSettled(t *testing.T) {
 				if ask.Author.Kind != "session" || ask.Author.ID != sessionActor()["id"] {
 					t.Fatalf("withdrawn decision's author = %#v, want the session that wrote it", ask.Author)
 				}
-				requireWithdrawn(t, handler, issue.Key, id, model.Actor{Kind: "user", ID: "alice", Proven: true})
+				requireWithdrawn(t, handler, issue.Key, id, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}})
 				return
 			}
 			if id != "" {
@@ -605,7 +606,7 @@ func TestClosingAnIssueWithdrawsADecisionBlockPastedUnderARepeatedID(t *testing.
 			if closed.Code != http.StatusOK {
 				t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 			}
-			closer := model.Actor{Kind: "user", ID: "alice", Proven: true}
+			closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 			requireWithdrawn(t, handler, issue.Key, original, closer)
 			live := liveTree(t, documentService, issue.PrimaryArtifactID)
 			if strings.Contains(live, `state="open"`) {
@@ -752,7 +753,7 @@ func TestClosingAnIssueWithdrawsADecisionBlockWhoseRoomAnotherProcessLeftBehind(
 	if ask.Author.Kind != "session" || ask.Author.ID != sessionActor()["id"] {
 		t.Fatalf("withdrawn decision's author = %#v, want the session that wrote it", ask.Author)
 	}
-	requireWithdrawn(t, handler, issue.Key, id, model.Actor{Kind: "user", ID: "alice", Proven: true})
+	requireWithdrawn(t, handler, issue.Key, id, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}})
 	requireLiveText(t, handler, issue.PrimaryArtifactID,
 		"Written on the other process.",
 		`#late-decision state="resolved"`,
@@ -1160,7 +1161,7 @@ func TestACloseSweepThatWaitedOutAReopenWritesNothing(t *testing.T) {
 	}
 	swept := make(chan error, 1)
 	go func() {
-		swept <- served.sweepClosedIssueAsksTx(ctx, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
+		swept <- served.sweepClosedIssueAsksTx(ctx, issue.Key, nil, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	}()
 	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the close's sweep", swept); early {
 		t.Fatalf("the sweep answered %v while this test held the issue's owner lock: it decided on the issue "+

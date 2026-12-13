@@ -3,7 +3,7 @@ package metrics
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -96,7 +96,7 @@ func ProjectFactsClosed(population *Population, wanted map[string]bool) map[stri
 // closingMoment is the first of the two moments an issue whose newest input is asOf is computed
 // at: the UTC midnight after it, which is after asOf and at most a day on.
 func closingMoment(asOf time.Time) time.Time {
-	return measures.Midnight(asOf).AddDate(0, 0, 1)
+	return dayparts.Midnight(asOf).AddDate(0, 0, 1)
 }
 
 // growthBetween is how fast each fact grew from first to later, which were computed growthSpan

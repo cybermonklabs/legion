@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -178,7 +179,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	// Only the browser's own Send has a transcript row to correlate. Take the key from
 	// the claim, not the body or a header the keyed-write layer did not accept.
 	if claim, ok := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); ok &&
-		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.login}) {
+		ownsSendRequestKey(actor, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: claim.login}}) {
 		messageInput.sendRequestKey = &claim.key
 	}
 	message, _, err := s.createStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor)

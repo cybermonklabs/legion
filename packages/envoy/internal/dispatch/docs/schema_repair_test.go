@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -65,7 +66,7 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 	if _, err := second.Text(context.Background(), artifactID); !errors.Is(err, ErrDocOutsideSchema) {
 		t.Fatalf("read crafted tree after restart: %v, want ErrDocOutsideSchema", err)
 	}
-	if _, err := joinedReplaceText(second, artifactID, "repaired\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(second, artifactID, "repaired\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("replace unreadable document after restart: %v", err)
 	}
 	if text, err := second.Text(context.Background(), artifactID); err != nil || text != "repaired\n" {
@@ -108,7 +109,7 @@ func TestSchemaRepairRefusesAReplacementThatNamesAToken(t *testing.T) {
 			t.Errorf("shutdown second service: %v", err)
 		}
 	})
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	named := &model.EditPrecondition{Document: "sha256:" + strings.Repeat("a", 64)}
 	if _, err := joinedReplaceTextNaming(second, artifactID, "repaired\n", alice, named); !errors.Is(err, ErrPreconditionUnavailable) {
 		t.Fatalf("a repair naming a token = %v, want ErrPreconditionUnavailable", err)
@@ -151,12 +152,12 @@ func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
 			t.Errorf("shutdown second service: %v", err)
 		}
 	})
-	_, err := joinedReplaceText(second, artifactID, "replacement without the ask\n", model.Actor{Kind: "user", ID: "alice"})
+	_, err := joinedReplaceText(second, artifactID, "replacement without the ask\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	var invalid *ErrInvalidAskBlock
 	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "keep") {
 		t.Fatalf("replacement dropping the open ask: %v, want ErrInvalidAskBlock naming keep", err)
 	}
-	if _, err := joinedReplaceText(second, artifactID, ask+"\nRepaired.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(second, artifactID, ask+"\nRepaired.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("replacement retaining the open ask: %v", err)
 	}
 	var state string
@@ -186,7 +187,7 @@ func TestAnAgentsRepairIsRefusedOnlyForTheAnsweredAsksTheDocumentStillHeld(t *te
 		t.Fatalf("alice's removal of q-gone left the removals %+v, want one to alice", removals)
 	}
 	writeSchemaInvalidElement(t, issue.service, issue.spec)
-	agent := model.Actor{Kind: "session", ID: "ses-repairing-agent"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses-repairing-agent"}}
 
 	_, err := joinedReplaceText(issue.service, issue.spec, head+"Repaired without either ask.\n", agent)
 	var refused *ErrAnsweredAskKept
@@ -229,7 +230,7 @@ func TestSchemaRepairRefusesAnAskBlockTheContentRuleRefuses(t *testing.T) {
 			if test.unreadable {
 				writeSchemaInvalidElement(t, service, artifactID)
 			}
-			_, err := joinedReplaceText(service, artifactID, broken, model.Actor{Kind: "user", ID: "alice"})
+			_, err := joinedReplaceText(service, artifactID, broken, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 			var invalid *ErrInvalidAskBlock
 			if !errors.As(err, &invalid) {
 				t.Fatalf("replace with an ask block holding only a list: %v, want ErrInvalidAskBlock", err)

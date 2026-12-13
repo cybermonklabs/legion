@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -778,7 +779,7 @@ func TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock
 		marked <- marking{owed: owed, err: err}
 	}()
 	waitForHeldOwnerLock(t, writer, store.IssueOwner(*owner.IssueKey), marked)
-	if _, err := RetireDocument(ctx, hold, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, hold, document, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "The test retires it."); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
 	if err := hold.Commit(ctx); err != nil {

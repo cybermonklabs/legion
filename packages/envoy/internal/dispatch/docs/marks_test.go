@@ -14,6 +14,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,7 +28,7 @@ func TestMarkQuoteWritesMarkAndReturnsCoveredText(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
-	spec := MarkSpec{Kind: MarkAsk, ID: "ask-1", By: model.Actor{Kind: "session", ID: "s1"}}
+	spec := MarkSpec{Kind: MarkAsk, ID: "ask-1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}}}
 
 	anchored, err := joinedMarkQuote(service, artifactID, spec, "brown", nil)
 	if err != nil || anchored.Quote != "brown" {
@@ -69,7 +70,7 @@ func TestMarkQuoteJoinsTheCallerTransaction(t *testing.T) {
 	if _, err := service.MarkQuote(joined, artifactID, MarkSpec{
 		Kind: MarkComment,
 		ID:   "c1",
-		By:   model.Actor{Kind: "user", ID: "alice"},
+		By:   model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 	}, "quick", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +334,7 @@ func TestMarkQuoteKeepsAnotherRecordOfTheKindOnTheSameText(t *testing.T) {
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	for _, step := range []struct{ id, quote string }{{"c1", "quick brown"}, {"c2", "brown"}} {
 		anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
-			Kind: MarkComment, ID: step.id, By: model.Actor{Kind: "session", ID: "s1"},
+			Kind: MarkComment, ID: step.id, By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}},
 		}, step.quote, nil)
 		if err != nil || anchored.Quote != step.quote {
 			t.Fatalf("MarkQuote(%s) = %q, %v", step.id, anchored.Quote, err)
@@ -363,18 +364,18 @@ func TestAcceptSuggestionReplacesMarkedTextAndRemovesTheMark(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
-	spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+	spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}}}
 	if _, err := joinedMarkQuote(service, artifactID, spec, "brown", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := joinedAcceptSuggestion(service, artifactID, "s1", "*red*", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := joinedAcceptSuggestion(service, artifactID, "s1", "*red*", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatal(err)
 	}
 	waitForDocumentText(t, service, artifactID, "The quick *red* fox\n")
 	if _, _, ok := pmdoc.FindMark(liveTree(t, service, artifactID), "proofSuggestion", "s1"); ok {
 		t.Fatal("mark survived accept")
 	}
-	if err := joinedAcceptSuggestion(service, artifactID, "s1", "x", model.Actor{Kind: "user", ID: "alice"}); !errors.Is(err, ErrAnchorOrphaned) {
+	if err := joinedAcceptSuggestion(service, artifactID, "s1", "x", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); !errors.Is(err, ErrAnchorOrphaned) {
 		t.Fatalf("second accept err = %v", err)
 	}
 }
@@ -392,11 +393,11 @@ func TestEditsBesideAPlainWebAddressInTheirParagraphAreAccepted(t *testing.T) {
 		tree.Children[0].Children = []*pmdoc.Node{{Type: "text", Text: "The quick fox x;https://x.test jumps over the lazy dog"}}
 		return tree
 	})
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "quick", With: "slow"}}, alice, nil); err != nil {
 		t.Fatalf("replace beside the address: %v", err)
 	}
-	spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+	spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}}}
 	if _, err := joinedMarkQuote(service, artifactID, spec, "lazy", nil); err != nil {
 		t.Fatalf("suggest beside the address: %v", err)
 	}
@@ -417,7 +418,7 @@ func TestRejectSuggestionInCodeGivesBackTheCode(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::callout{#c1 kind=\"note\" title=\"T\"}\n```\nabc added\n```\n:::\n")
 	browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", " added", testInsertMarkAttrs("ins", "user:bob"))
-	if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("reject: %v", err)
 	}
 	waitForDocumentText(t, service, artifactID, ":::callout{#c1 kind=\"note\" title=\"T\"}\n```\nabc\n```\n:::\n")
@@ -461,7 +462,7 @@ func TestRejectSuggestionDeletesTheInsertsText(t *testing.T) {
 			for _, run := range test.runs {
 				browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, testInsertMarkAttrs("ins", "user:bob"))
 			}
-			if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 				t.Fatalf("reject: %v", err)
 			}
 			waitForDocumentText(t, service, artifactID, test.want)
@@ -504,7 +505,7 @@ func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = joinedRejectSuggestion(service, artifactID, "ins", model.Actor{Kind: "user", ID: "alice"})
+			err = joinedRejectSuggestion(service, artifactID, "ins", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 			var invalid *ErrInvalidOp
 			if !errors.As(err, &invalid) || invalid.Field != "anchor" || !strings.Contains(invalid.Reason, test.says) || !strings.Contains(invalid.Reason, "accept the suggestion") {
 				t.Fatalf("reject: %v, want an invalid anchor saying %q and offering to accept the suggestion", err, test.says)
@@ -531,7 +532,7 @@ func TestRejectSuggestionEmptyingATaskAboveABlockStoresThePlainItem(t *testing.T
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.spec)
 			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "QQ", testInsertMarkAttrs("ins", "user:bob"))
-			if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 				t.Fatalf("reject: %v", err)
 			}
 			waitForDocumentText(t, service, artifactID, test.want)
@@ -547,15 +548,15 @@ func TestRejectSuggestionIsKindAware(t *testing.T) {
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
 		Kind: MarkSuggestion,
 		ID:   "rep",
-		By:   model.Actor{Kind: "session", ID: "s1"},
+		By:   model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}},
 	}, "this", nil); err != nil {
 		t.Fatal(err)
 	}
 	browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "that", testInsertMarkAttrs("ins", "user:bob"))
-	if err := joinedRejectSuggestion(service, artifactID, "rep", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := joinedRejectSuggestion(service, artifactID, "rep", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatal(err)
 	}
 	// The space the rejected insert leaves at the paragraph's end is kept, as a reference.
@@ -580,7 +581,7 @@ func TestProjectMarkWritesProofStoredMark(t *testing.T) {
 			At:   "2026-09-10T00:01:00Z",
 		}},
 	}
-	if err := joinedProjectMark(service, artifactID, "c1", record, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := joinedProjectMark(service, artifactID, "c1", record, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -742,7 +743,7 @@ func TestSettleSweepsUnrecordedMarksAfterTTL(t *testing.T) {
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	browserMark(t, service, artifactID, "proofComment", "dangling", "quick")
 	browserMarkWithAttrs(t, service, artifactID, "proofAuthored", "fox", testRecordMarkAttrs("auth", "user:bob"))
-	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "carol"})
+	service.addConnection(artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}})
 	resolvedCommentID := insertAnchoredComment(t, service, artifactID, "brown")
 	if _, err := service.store.Pool.Exec(context.Background(), `update comments set resolved = true where id = $1`, resolvedCommentID); err != nil {
 		t.Fatalf("resolve recorded comment: %v", err)
@@ -781,7 +782,7 @@ func TestAnUnrecordedMarkOfAConnectedAuthorIsKept(t *testing.T) {
 			service, artifactID, age := newUnrecordedMarkService(t)
 			seedServiceText(t, service, artifactID, "The quick brown fox")
 			browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", testRecordMarkAttrs("composing", test.by))
-			service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
+			service.addConnection(artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 
 			settleCurrentGeneration(t, service, artifactID)
 			for _, elapsed := range []time.Duration{markSweepTTL, 2 * markSweepTTL, 3 * markSweepTTL} {
@@ -802,7 +803,7 @@ func TestAnUnrecordedMarkIsSweptOneTTLAfterItsAuthorDisconnects(t *testing.T) {
 	service, artifactID, age := newUnrecordedMarkService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", testRecordMarkAttrs("abandoned", "bob"))
-	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
+	service.addConnection(artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 	settleCurrentGeneration(t, service, artifactID)
 	age(2 * markSweepTTL)
 	settleCurrentGeneration(t, service, artifactID)
@@ -830,7 +831,7 @@ func TestAnUnrecordedMarkOutlivesASweepRunJustAfterItsAuthorDropped(t *testing.T
 	service, artifactID, age := newUnrecordedMarkService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", testRecordMarkAttrs("composing", "bob"))
-	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
+	service.addConnection(artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 	age(markSweepTTL)
 	settleCurrentGeneration(t, service, artifactID)
 
@@ -860,13 +861,13 @@ func TestAnUnrecordedMarkOutlivesItsDropDeadlineWhenItsAuthorComesBack(t *testin
 	service, artifactID, age := newUnrecordedMarkService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", testRecordMarkAttrs("composing", "bob"))
-	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
+	service.addConnection(artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 	settleCurrentGeneration(t, service, artifactID)
 
 	age(markSweepTTL / 2)
 	service.removeConnection(artifactID, 1)
 	age(markSweepTTL)
-	service.addConnection(artifactID, 2, model.Actor{Kind: "user", ID: "bob"})
+	service.addConnection(artifactID, 2, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 	for _, elapsed := range []time.Duration{2 * markSweepTTL, 3 * markSweepTTL} {
 		age(elapsed)
 		settleCurrentGeneration(t, service, artifactID)
@@ -884,8 +885,8 @@ func TestAnUnrecordedMarkAgesFromItsAuthorsLastBrowserNotTheFirstToClose(t *test
 	service, artifactID, age := newUnrecordedMarkService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", testRecordMarkAttrs("composing", "bob"))
-	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
-	service.addConnection(artifactID, 2, model.Actor{Kind: "user", ID: "bob"})
+	service.addConnection(artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
+	service.addConnection(artifactID, 2, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 	settleCurrentGeneration(t, service, artifactID)
 
 	age(markSweepTTL / 2)
@@ -912,7 +913,7 @@ func TestAnUnrecordedMarkWithNoAuthorIsSweptAtItsTTL(t *testing.T) {
 	service, artifactID, age := newUnrecordedMarkService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("anonymous")}})
-	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
+	service.addConnection(artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 
 	settleCurrentGeneration(t, service, artifactID)
 	age(markSweepTTL)
@@ -990,7 +991,7 @@ func TestCompactionRetainsContentClassificationAcrossMarkUpdates(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "before")
-			if _, err := joinedReplaceText(service, artifactID, "after", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			if _, err := joinedReplaceText(service, artifactID, "after", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 				t.Fatalf("write content update: %v", err)
 			}
 			waitForPersistedProofText(t, service.store, artifactID, "after\n")
@@ -1052,7 +1053,7 @@ func TestCompactionRetainsUncoveredContentBeyondVersionCursor(t *testing.T) {
 		browserMarkWithAttrs(t, service, artifactID, "proofAuthored", "before", testRecordMarkAttrs(fmt.Sprintf("before-mark-%d", index), "user:alice"))
 	}
 	waitForPersistedUpdates(t, service, artifactID, 3)
-	if _, err := joinedReplaceText(service, artifactID, "after", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, artifactID, "after", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("write uncovered content update: %v", err)
 	}
 	waitForPersistedProofText(t, service.store, artifactID, "after\n")
@@ -1088,7 +1089,7 @@ func TestProjectMarkRearmsPendingSettlement(t *testing.T) {
 	joined, ledger := service.Join(context.Background(), tx)
 	if err := service.ProjectMark(joined, artifactID, "c1", MarkRecord{
 		Kind: "comment", By: "user:alice", CreatedAt: "2026-09-10T00:00:00Z", Text: "note",
-	}, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("project mark: %v", err)
 	}
 	if err := ledger.commit(context.Background()); err != nil {
@@ -1127,7 +1128,7 @@ func TestTransactionalMarkWritesSettleWithoutAVersion(t *testing.T) {
 	}
 	defer tx.Rollback(context.Background())
 	ctx, ledger := service.Join(context.Background(), tx)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: "c1", By: alice}, "quick", nil); err != nil {
 		t.Fatalf("mark quote: %v", err)
 	}
@@ -1156,7 +1157,7 @@ func TestReplaceTextReanchorsOpenRows(t *testing.T) {
 	outerID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000003", "quick brown")
 	innerID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000004", "brown")
 
-	if _, err := joinedReplaceText(service, artifactID, "A quick brown dog and a slow brown cat", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, artifactID, "A quick brown dog and a slow brown cat", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("replace text: %v", err)
 	}
 	// The replacement's own transaction refreshes the anchors against the tree it leaves
@@ -1227,7 +1228,7 @@ func TestAReplaceKeepsTheAnchorOverItsWholeCurrentExtent(t *testing.T) {
 			defer ledger.Discard()
 			if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{
 				Op: "replace", Find: test.find, With: test.with,
-			}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+			}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil); err != nil {
 				t.Fatalf("replace %q with %q: %v", test.find, test.with, err)
 			}
 			if err := ledger.Commit(ctx); err != nil {
@@ -1260,11 +1261,11 @@ func TestAnAcceptedSuggestionStaysInsideTheCommentAroundIt(t *testing.T) {
 	seedServiceText(t, service, artifactID, "The quick brown fox jumps over the lazy dog")
 	commentID := insertAnchoredComment(t, service, artifactID, "quick brown fox jumps")
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
-		Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"},
+		Kind: MarkSuggestion, ID: "s1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}},
 	}, "brown", nil); err != nil {
 		t.Fatalf("mark the suggestion: %v", err)
 	}
-	if err := joinedAcceptSuggestion(service, artifactID, "s1", "red", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := joinedAcceptSuggestion(service, artifactID, "s1", "red", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("accept the suggestion: %v", err)
 	}
 	tree := liveTree(t, service, artifactID)
@@ -1286,12 +1287,12 @@ func TestAcceptingOneOfTwoSuggestionsOverAWordKeepsTheOther(t *testing.T) {
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	for _, id := range []string{"earlier", "later"} {
 		if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
-			Kind: MarkSuggestion, ID: id, By: model.Actor{Kind: "session", ID: "s1"},
+			Kind: MarkSuggestion, ID: id, By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}},
 		}, "fox", nil); err != nil {
 			t.Fatalf("mark suggestion %s: %v", id, err)
 		}
 	}
-	if err := joinedAcceptSuggestion(service, artifactID, "later", "dog", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := joinedAcceptSuggestion(service, artifactID, "later", "dog", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("accept the later suggestion: %v", err)
 	}
 	tree := liveTree(t, service, artifactID)
@@ -1318,7 +1319,7 @@ func markedAnchor(t *testing.T, service *Service, artifactID string, kind MarkKi
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
 		Kind: kind,
 		ID:   id,
-		By:   model.Actor{Kind: "user", ID: "alice"},
+		By:   model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 	}, quote, nil); err != nil {
 		t.Fatalf("mark %q with %s mark %s: %v", quote, kind, id, err)
 	}
@@ -1344,7 +1345,7 @@ func insertAnchoredAsk(t *testing.T, service *Service, artifactID, quote string)
 		t.Fatalf("begin opened ask event: %v", err)
 	}
 	if _, err := service.events.Append(context.Background(), tx, model.Event{
-		IssueKey: new("DOC-1"), Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.NewAskEventPayload(model.Ask{ID: id}, model.ReferenceChanges{}, ""),
+		IssueKey: new("DOC-1"), Type: "ask.opened", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: model.NewAskEventPayload(model.Ask{ID: id}, model.ReferenceChanges{}, ""),
 	}); err != nil {
 		_ = tx.Rollback(context.Background())
 		t.Fatalf("append opened ask event: %v", err)
@@ -1550,11 +1551,11 @@ func TestAcceptSuggestionBesideABlockTheParserAlreadyRefuses(t *testing.T) {
 	if _, err := pmdoc.ReadBack(before); err == nil {
 		t.Fatal("the footnote definition in a callout reads back; the test needs a document the parser refuses")
 	}
-	spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+	spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}}}
 	if _, err := joinedMarkQuote(service, artifactID, spec, "Body.", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := joinedAcceptSuggestion(service, artifactID, "s1", "Changed.", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := joinedAcceptSuggestion(service, artifactID, "s1", "Changed.", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("accept beside a block the parser already refuses: %v", err)
 	}
 	after := liveTree(t, service, artifactID)
@@ -1587,11 +1588,11 @@ func TestAcceptSuggestionInAFootnoteDefinitionWhoseReferenceIsGone(t *testing.T)
 	if back, err := pmdoc.ReadBack(liveTree(t, service, artifactID)); err != nil || len(back.Children) != 2 || back.Children[1].Type != "footnote_definition" {
 		t.Fatalf("the unreferenced definition reads back as %#v (%v), want the paragraph and the definition", back, err)
 	}
-	spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+	spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}}}
 	if _, err := joinedMarkQuote(service, artifactID, spec, "Body.", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := joinedAcceptSuggestion(service, artifactID, "s1", "Changed.", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := joinedAcceptSuggestion(service, artifactID, "s1", "Changed.", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("accept in a footnote definition whose reference is gone: %v", err)
 	}
 	definition := liveTree(t, service, artifactID).Children[1]
@@ -1629,11 +1630,11 @@ func TestAcceptSuggestionLeavesCodeItDoesNotWrite(t *testing.T) {
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.spec)
 			editLiveTree(t, service, artifactID, codeWithMarkedBreak(test.code))
-			spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+			spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}}}
 			if _, err := joinedMarkQuote(service, artifactID, spec, test.quote, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := joinedAcceptSuggestion(service, artifactID, "s1", test.with, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			if err := joinedAcceptSuggestion(service, artifactID, "s1", test.with, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 				t.Fatalf("accept: %v", err)
 			}
 			if _, _, ok := pmdoc.FindMark(liveTree(t, service, artifactID), "proofComment", "c1"); !ok {
@@ -1667,11 +1668,11 @@ func TestAcceptSuggestionLeavesASiblingItemsSpread(t *testing.T) {
 		item.Attrs.Core = attrs
 		return tree
 	})
-	spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+	spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}}}
 	if _, err := joinedMarkQuote(service, artifactID, spec, "Body.", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := joinedAcceptSuggestion(service, artifactID, "s1", "Changed.", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := joinedAcceptSuggestion(service, artifactID, "s1", "Changed.", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
 	attrs, _ := sibling(liveTree(t, service, artifactID)).Attrs.Core.(pmdoc.ListItemAttrs)
@@ -1712,12 +1713,12 @@ func TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell(t *test
 					return tree
 				})
 			}
-			spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+			spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}}}
 			if _, err := joinedMarkQuote(service, artifactID, spec, "Body.", nil); err != nil {
 				t.Fatal(err)
 			}
 			before := liveTree(t, service, artifactID)
-			err := joinedAcceptSuggestion(service, artifactID, "s1", test.with, model.Actor{Kind: "user", ID: "alice"})
+			err := joinedAcceptSuggestion(service, artifactID, "s1", test.with, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 			if test.says == "" {
 				if err != nil {
 					t.Fatalf("accept: %v", err)
@@ -1757,11 +1758,11 @@ func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
 	// Not parallel: it sets pmdoc's block ID generator, which every parse in the process draws from
 	// (pmdoc.SetBlockIDGenerator in installCounterIDs).
 	const seed = ":::callout{#note}\nOriginal.\n:::\n\n:::callout{kind=\"warning\"}\nCopy.\n:::\n\nThe quick brown fox\n"
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	accept := func(quote, replacement string) func(*testing.T, *Service, string) error {
 		return func(t *testing.T, service *Service, artifactID string) error {
 			if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
-				Kind: MarkSuggestion, ID: "rep", By: model.Actor{Kind: "session", ID: "s1"},
+				Kind: MarkSuggestion, ID: "rep", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}},
 			}, quote, nil); err != nil {
 				return err
 			}
@@ -1853,7 +1854,7 @@ func insertAnchorRow(t *testing.T, service *Service, artifactID, kind, id, markI
 			t.Fatalf("insert anchored ask: %v", err)
 		}
 		if _, err := service.events.Append(ctx, tx, model.Event{
-			IssueKey: new("DOC-1"), Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "alice"},
+			IssueKey: new("DOC-1"), Type: "ask.opened", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			Payload: model.NewAskEventPayload(model.Ask{ID: id}, model.ReferenceChanges{}, ""),
 		}); err != nil {
 			t.Fatalf("append opened ask event: %v", err)
@@ -1895,7 +1896,7 @@ func refreshLiveAnchors(t *testing.T, service *Service, artifactID string) ([]an
 	if err != nil {
 		t.Fatalf("list open anchors: %v", err)
 	}
-	if err := service.refreshAnchors(joined, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := service.refreshAnchors(joined, tx, artifactID, tree, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("refresh anchors: %v", err)
 	}
 	// The refresh's events are appended in the transaction's write phase, at Commit (INFRA-636),
@@ -1931,7 +1932,7 @@ func TestRefreshAnchorsRefreshesEveryRowSharingAMark(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
-		Kind: MarkComment, ID: "shared", By: model.Actor{Kind: "user", ID: "alice"},
+		Kind: MarkComment, ID: "shared", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 	}, "brown", nil); err != nil {
 		t.Fatalf("mark the shared comment: %v", err)
 	}
@@ -1974,7 +1975,7 @@ func TestAnAnchorOnACarriageReturnStoresItsQuoteWithALineFeed(t *testing.T) {
 	seedServiceText(t, service, artifactID, "Intro.\n\nOne&#13;two.\n")
 	const covered, quoted = "One\rtwo.", "One\ntwo."
 	const markID, rowID = "carriage", "00000000-0000-4000-8000-0000000000c1"
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: markID, By: alice}, covered, nil)
 	if err != nil {
 		t.Fatalf("mark %q: %v", covered, err)
@@ -2018,7 +2019,7 @@ func TestAcceptSuggestionSkipsItsMarkIDForRowsOfEveryType(t *testing.T) {
 	// No settlement may run: it refreshes without the accept's skip.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox jumps")
-	by := model.Actor{Kind: "session", ID: "s1"}
+	by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s1"}}
 	// The ask's mark shares the suggestion's id, so the ask row would read "quick" if refreshed.
 	for _, mark := range []struct {
 		spec  MarkSpec
@@ -2041,7 +2042,7 @@ func TestAcceptSuggestionSkipsItsMarkIDForRowsOfEveryType(t *testing.T) {
 	insertAnchorRow(t, service, artifactID, "ask", askID, "s1", "stale ask")
 	insertAnchorRow(t, service, artifactID, "comment", controlID, "control", "stale control")
 
-	if err := joinedAcceptSuggestion(service, artifactID, "s1", "red", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if err := joinedAcceptSuggestion(service, artifactID, "s1", "red", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("accept the suggestion: %v", err)
 	}
 	for _, row := range []struct {
@@ -2068,7 +2069,7 @@ func TestRefreshAnchorsFollowsAMarkRemovedRestoredAndRemovedAgain(t *testing.T) 
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
-		Kind: MarkComment, ID: "c1", By: model.Actor{Kind: "user", ID: "alice"},
+		Kind: MarkComment, ID: "c1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 	}, "brown", nil); err != nil {
 		t.Fatalf("mark the comment: %v", err)
 	}
@@ -2135,7 +2136,7 @@ func TestRefreshAnchorsAnnouncesEveryKindInRowOrder(t *testing.T) {
 	for _, row := range rows {
 		kind := map[string]MarkKind{"ask": MarkAsk, "comment": MarkComment, "suggestion": MarkSuggestion}[row.kind]
 		if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
-			Kind: kind, ID: row.id, By: model.Actor{Kind: "user", ID: "alice"},
+			Kind: kind, ID: row.id, By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		}, row.quote, nil); err != nil {
 			t.Fatalf("mark %s %s: %v", row.kind, row.id, err)
 		}
@@ -2236,7 +2237,7 @@ func TestMarkQuoteReturnsTheWrittenMarksAnchor(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.text)
-			spec := MarkSpec{Kind: MarkComment, ID: "c1", By: model.Actor{Kind: "user", ID: "alice"}}
+			spec := MarkSpec{Kind: MarkComment, ID: "c1", By: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}}
 			anchored, err := joinedMarkQuote(service, artifactID, spec, test.quote, nil)
 			if err != nil {
 				t.Fatalf("MarkQuote(%q): %v", test.quote, err)

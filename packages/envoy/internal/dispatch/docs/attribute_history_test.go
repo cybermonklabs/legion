@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -202,7 +203,7 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 		{"version 3, which brings subject back", historyFirst},
 		{"version 4, which moves subject under holder", historyMoved},
 	} {
-		if _, err := joinedReplaceText(service, document, step.markdown, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		if _, err := joinedReplaceText(service, document, step.markdown, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 			t.Fatalf("edit the document %s records: %v", step.what, err)
 		}
 		written, event := writeVersionThroughTheRealPath(t, service, document, step.what)

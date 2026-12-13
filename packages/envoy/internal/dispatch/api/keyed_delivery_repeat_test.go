@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -26,7 +27,7 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 
 	// What the stopped process committed: the message, and its key holding it, with no attempt
 	// and no stored answer.
-	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
+	author, err := json.Marshal(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	if err != nil {
 		t.Fatal(err)
 	}

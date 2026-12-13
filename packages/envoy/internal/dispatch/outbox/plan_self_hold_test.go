@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -53,10 +54,10 @@ func TestAWaitingCopyHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	rig.silent(t, roleTopic)
 	recv := rig.receiver(t, holder)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	route := "role:" + role
 	seedIssue(t, rig.database, "T-1", &route)
-	rootID := seedComment(t, rig.database, "T-1", model.Actor{Kind: "session", ID: holder}, "Who is on this?", nil)
+	rootID := seedComment(t, rig.database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: holder}}, "Who is on this?", nil)
 	body := "@" + first + " @" + second + " are you there?"
 	commentID := seedComment(t, rig.database, "T-1", alice, body, &rootID)
 	comment := appendEvent(t, rig.database, rig.broker, model.Event{

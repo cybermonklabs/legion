@@ -1,4 +1,4 @@
-package measures
+package dayparts
 
 import (
 	"math"
@@ -12,12 +12,12 @@ import (
 
 // sortedParts is one series' days as the stored figures' fold holds them: each day's samples
 // sorted.
-func sortedParts(series string, days [][]float64) []DayPart {
-	parts := make([]DayPart, len(days))
+func sortedParts(series string, days [][]float64) []Part {
+	parts := make([]Part, len(days))
 	for index, samples := range days {
 		sorted := slices.Clone(samples)
 		slices.Sort(sorted)
-		parts[index] = DayPart{Series: series, Day: time.Date(2026, 1, 1+index, 0, 0, 0, 0, time.UTC), Samples: sorted}
+		parts[index] = Part{Series: series, Day: time.Date(2026, 1, 1+index, 0, 0, 0, 0, time.UTC), Samples: sorted}
 	}
 	return parts
 }
@@ -106,7 +106,7 @@ func TestAPartNotSortedMergesEveryPart(t *testing.T) {
 	if selected := MergedSamples(parts, "minutes"); selected.lists == nil {
 		t.Fatal("a fold over parts whose samples are all sorted merges them")
 	}
-	parts[1] = DayPart{Series: "minutes", Samples: []float64{5, 2}}
+	parts[1] = Part{Series: "minutes", Samples: []float64{5, 2}}
 	merged := MergedSamples(parts, "minutes")
 	if merged.lists != nil {
 		t.Fatalf("a fold over a part whose samples are not sorted selects across the lists %v", merged.lists)
@@ -117,7 +117,7 @@ func TestAPartNotSortedMergesEveryPart(t *testing.T) {
 		}
 	}
 	negativeZero := math.Copysign(0, -1)
-	parts[1] = DayPart{Series: "minutes", Samples: []float64{negativeZero, 0}}
+	parts[1] = Part{Series: "minutes", Samples: []float64{negativeZero, 0}}
 	if signed := MergedSamples(parts, "minutes"); signed.lists != nil {
 		t.Fatalf("a fold over a part whose sorted list holds a -0 selects across the lists %v", signed.lists)
 	}

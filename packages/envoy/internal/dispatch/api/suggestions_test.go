@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -331,7 +332,7 @@ func TestRelatedCheckRespectsDeadlineUnderLock(t *testing.T) {
 		"project": "DEADLINE", "title": "Should the service use REST or GraphQL?",
 	})
 
-	source := suggestionSource{kind: "ask", issueKey: issue, askID: "locked-probe", actor: model.Actor{Kind: "user", ID: "alice"}}
+	source := suggestionSource{kind: "ask", issueKey: issue, askID: "locked-probe", actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}}
 	suggestions := suggestionsBehindLock(t, deps, "asks", "DEADLINE", "Should the service use REST or GraphQL for its public API?", source)
 	if suggestions.Outcome != "not_made" || suggestions.Missing != "the search behind it did not answer within 5s" {
 		t.Fatalf("suggestions = %+v, want not made for time: the allowance ended while the search waited behind the lock on asks", suggestions)
@@ -352,7 +353,7 @@ func TestRelatedCheckRespectsDeadlineWhenProjectLookupIsLocked(t *testing.T) {
 		"project": "LOCKEDPROJ", "title": "Should the service use REST or GraphQL?",
 	})
 
-	source := suggestionSource{kind: "ask", issueKey: issue, askID: "locked-project-probe", actor: model.Actor{Kind: "user", ID: "alice"}}
+	source := suggestionSource{kind: "ask", issueKey: issue, askID: "locked-project-probe", actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}}
 	suggestions := suggestionsBehindLock(t, deps, "issues", "", "Should the service use REST or GraphQL for its public API?", source)
 	if suggestions.Outcome != "not_made" || suggestions.Missing != "the project lookup behind it did not answer within 5s" {
 		t.Fatalf("suggestions = %+v, want not made for time: the allowance ended while the project lookup waited behind the lock on issues", suggestions)

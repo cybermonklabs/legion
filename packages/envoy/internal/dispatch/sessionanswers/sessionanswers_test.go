@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -299,7 +300,7 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		case "broadcast":
 			message.inReplyTo = broadcast
 		case "act":
-			message.author.Act = &model.ActorAct{Session: answersAsker}
+			message.author.Act = &dispatchwire.ActorAct{Session: answersAsker}
 		case "target":
 			message.target = new("session:" + answersAsker)
 		}

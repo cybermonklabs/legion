@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -507,7 +508,7 @@ var askScopeScenarios = map[string]askScopeScenario{
 		request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, reopened.PrimaryArtifactID, nil)).Ask.ID
 		reparentFormIssue(t, tree.handler, reopened.Key, tree.root)
 		seq := reopenFormIssue(t, tree, reopened.Key)
-		requireLeftResolved(t, tree.handler, tree.database, reopened.Key, seq, request, strings.Join(fault.lines(1), "\n"), model.Actor{Kind: "user", ID: "alice"})
+		requireLeftResolved(t, tree.handler, tree.database, reopened.Key, seq, request, strings.Join(fault.lines(1), "\n"), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 		return map[byte]scopedAsk{scopeShapeIssueOnly: {id: request, scope: reopened.PrimaryArtifactID, database: tree.database}}
 	}},
 }

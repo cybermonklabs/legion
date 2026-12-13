@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -53,7 +54,7 @@ func TestABaseAttributeThatMovesIsStatedInTheLog(t *testing.T) {
 	ctx := context.Background()
 	seedSupertags(t, ctx, database, authorOnlyTestKind)
 	at := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	node := Node{
 		Kind: authorOnlyTestKind, ID: "base-attribute-move", Supertag: authorOnlyTestKind,
 		Visibility: VisibilityProject, State: StateLive,
@@ -103,7 +104,7 @@ func TestAWriteThatWaitedOnANodeStatesTheStateItMoved(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	node := Node{
 		Kind: KindPerson, ID: "state-interleaved", Supertag: "person",
 		Visibility: VisibilityProject, State: StateLive,

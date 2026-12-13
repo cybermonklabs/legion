@@ -3,6 +3,7 @@ package docs
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -74,7 +75,7 @@ func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T
 
 			code := blockIDOfType(t, liveTree(t, service, artifactID), "code_block")
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Block: code}},
-				model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+				model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil); err != nil {
 				t.Fatalf("delete the code block: %v", err)
 			}
 			settleCurrentGeneration(t, service, artifactID)

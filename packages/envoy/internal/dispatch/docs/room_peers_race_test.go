@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -38,7 +39,7 @@ func TestThreeBrowsersAndTheAPIEditOneRoomAtOnce(t *testing.T) {
 		}
 		return total
 	}
-	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}
 	words := [2]string{"before", "during"}
 	edits := 0
 	overlapping(t, func() bool {

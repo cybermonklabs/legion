@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -210,10 +211,10 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 			t.Fatalf("%s is made by %+v (held %t, %v), want %+v: the test's premise is who wrote each requirement", blockID, node.MadeBy, held, err, author)
 		}
 	}
-	secondAgent := model.Actor{Kind: "session", ID: secondSession, Owner: &secondPerson, Proven: true}
-	sharedBearer := model.Actor{Kind: "session", ID: sessionActor()["id"].(string)}
+	secondAgent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: secondSession, Owner: &secondPerson, Proven: true}}
+	sharedBearer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: sessionActor()["id"].(string)}}
 	for blockID, author := range map[string]model.Actor{
-		"r-first":    {Kind: "session", ID: firstSession, Owner: &firstPerson, Proven: true},
+		"r-first":    {ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: firstSession, Owner: &firstPerson, Proven: true}},
 		"r-second-a": secondAgent,
 		"r-second-b": secondAgent,
 		"r-shared":   sharedBearer,
@@ -270,11 +271,11 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		}
 	}
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	requireSettled("alice's cookie", "r-second-a",
 		dispatchRequest(t, rig.handler, http.MethodPost, settlePath(requirement("r-second-a")), nil, "alice"), alice)
 	requireSettled("the first agent", "r-first",
-		asFirst(http.MethodPost, settlePath(requirement("r-first")), map[string]any{}), model.Actor{Kind: "session", ID: firstSession})
+		asFirst(http.MethodPost, settlePath(requirement("r-first")), map[string]any{}), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: firstSession}})
 
 	if response := asFirst(http.MethodPost, settlePath(requirement("r-second-b")), map[string]any{}); response.Code != http.StatusForbidden {
 		t.Fatalf("the first agent's settle of the second agent's proposal %s answers %d %s, want 403 %s naming the node id",
@@ -299,7 +300,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	}
 	aliceLogin := "alice"
 	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, refs.BlockNodeKind, refKey+"#r-token"); err != nil || !held ||
-		!node.MadeBy.SameCredential(model.Actor{Kind: "session", ID: firstTokenSession, Owner: &aliceLogin}) {
+		!node.MadeBy.SameCredential(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: firstTokenSession, Owner: &aliceLogin}}) {
 		t.Fatalf("r-token is made by %+v (held %t, %v), want the session alice's first token named, hers", node.MadeBy, held, err)
 	}
 	if response := writeStateAs(t, rig.handler, issue.Key, requirement("r-token"), graphstore.StateProposed, "alice"); response.Code != http.StatusOK {
@@ -312,7 +313,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	requireNodeState(t, rig.handler, requirement("r-token"), graphstore.StateProposed)
 	requireSettled("alice's second personal token without the person scope", "r-token",
 		asAliceToken(secondToken, secondTokenSession, http.MethodPost, settlePath(requirement("r-token")), map[string]any{}),
-		model.Actor{Kind: "session", ID: secondTokenSession})
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: secondTokenSession}})
 
 	requireRefusedSettle("alice's settle of a node already settled", "r-second-a",
 		dispatchRequest(t, rig.handler, http.MethodPost, settlePath(requirement("r-second-a")), nil, "alice"),
@@ -345,7 +346,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		t.Fatalf("mark r-second-c proposed: status=%d body=%s", response.Code, response.Body.String())
 	}
 	requireSettled("the second agent", "r-second-c",
-		asSecond(http.MethodPost, settlePath(requirement("r-second-c")), map[string]any{}), model.Actor{Kind: "session", ID: secondSession})
+		asSecond(http.MethodPost, settlePath(requirement("r-second-c")), map[string]any{}), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: secondSession}})
 
 	// A broker session acting for alice writes a proposal and moves it into proposed, and another
 	// session of hers settles it: neither holds the person scope, and the one author rule names
@@ -356,12 +357,12 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	if written := asAliceFirst(http.MethodPost, edits, insert("r-alice")); written.Code != http.StatusOK {
 		t.Fatalf("write the requirement of alice's first broker session: status=%d body=%s", written.Code, written.Body.String())
 	}
-	requireMadeBy("r-alice", model.Actor{Kind: "session", ID: aliceFirstSession, Owner: &aliceLogin, Proven: true})
+	requireMadeBy("r-alice", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: aliceFirstSession, Owner: &aliceLogin, Proven: true}})
 	if response := asAliceFirst(http.MethodPost, stateRoute("r-alice"), toState(graphstore.StateProposed)); response.Code != http.StatusOK {
 		t.Fatalf("mark r-alice proposed: status=%d body=%s", response.Code, response.Body.String())
 	}
 	requireSettled("alice's second broker session", "r-alice",
-		asAliceSecond(http.MethodPost, settlePath(requirement("r-alice")), map[string]any{}), model.Actor{Kind: "session", ID: aliceSecondSession})
+		asAliceSecond(http.MethodPost, settlePath(requirement("r-alice")), map[string]any{}), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: aliceSecondSession}})
 
 	// alice writes a Verification document whose one check serves r-live, and marks the check
 	// proposed: a question still open, which serves no requirement yet.
@@ -453,7 +454,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	}
 	requireNodeState(t, rig.handler, requirement("r-first"), graphstore.StateLive)
 	if newest := newestStateTuple(t, rig.database, refs.BlockNodeKind, refKey+"#r-first"); newest.ToID != graphstore.StateLive ||
-		!newest.Who.SameAs(model.Actor{Kind: "session", ID: firstSession}) {
+		!newest.Who.SameAs(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: firstSession}}) {
 		t.Fatalf("r-first's newest state tuple is %s written by %+v, want live written by the first agent", newest.ToID, newest.Who)
 	}
 
@@ -620,11 +621,11 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 	}
 
 	owner, subject := "bob", "system:serviceaccount:legion:worker-a"
-	bobsProject := propose(bob, graphstore.VisibilityProject, model.Actor{Kind: "session", ID: bob.session, Owner: &owner})
-	bobsOwn := propose(bob, graphstore.VisibilityAuthor, model.Actor{Kind: "session", Owner: &owner})
-	podsProject := propose(workerA, graphstore.VisibilityProject, model.Actor{Kind: "session", ID: workerA.session, Service: &subject})
-	podsOwn := propose(workerA, graphstore.VisibilityAuthor, model.Actor{Service: &subject})
-	sharedProject := propose(shared, graphstore.VisibilityProject, model.Actor{Kind: "session", ID: shared.session})
+	bobsProject := propose(bob, graphstore.VisibilityProject, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: bob.session, Owner: &owner}})
+	bobsOwn := propose(bob, graphstore.VisibilityAuthor, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", Owner: &owner}})
+	podsProject := propose(workerA, graphstore.VisibilityProject, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: workerA.session, Service: &subject}})
+	podsOwn := propose(workerA, graphstore.VisibilityAuthor, model.Actor{ActorRecord: dispatchwire.ActorRecord{Service: &subject}})
+	sharedProject := propose(shared, graphstore.VisibilityProject, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: shared.session}})
 
 	// A body's proven mark proves nothing: the session a pod's body names, claiming its credential
 	// proved it, is recorded with no mark, so it is no session's own write but the workload's.
@@ -636,7 +637,7 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 		t.Fatalf("worker a's lens with a body claiming proven: status=%d body=%s", claimed.Code, claimed.Body.String())
 	}
 	if node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, database.Pool, graphstore.KindLens, decodeBody[lensInvoked](t, claimed).ID); err != nil || !held ||
-		node.MadeBy.Proven || !node.MadeBy.SameCredential(model.Actor{Kind: "session", ID: workerA.session, Service: &subject}) {
+		node.MadeBy.Proven || !node.MadeBy.SameCredential(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: workerA.session, Service: &subject}}) {
 		t.Fatalf("the lens whose body claimed proven is made by %+v (held %t, %v), want the body's session with no mark", node.MadeBy, held, err)
 	}
 	for address, whose := range map[string]string{podsOwn: "the lens it reserved for itself", podsProject: "its project lens"} {
@@ -735,7 +736,7 @@ func TestABrokerSessionOfAWorkloadIsNotThatWorkload(t *testing.T) {
 	lensID := decodeBody[lensInvoked](t, written).ID
 	lens := graphstore.KindLens + "/" + lensID
 	if node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, rig.database.Pool, graphstore.KindLens, lensID); err != nil || !held ||
-		!node.MadeBy.SameCredential(model.Actor{Service: &workload}) || node.MadeBy.Proven {
+		!node.MadeBy.SameCredential(model.Actor{ActorRecord: dispatchwire.ActorRecord{Service: &workload}}) || node.MadeBy.Proven {
 		t.Fatalf("the pod's lens is made by %+v (held %t, %v), want the workload with no proven mark", node.MadeBy, held, err)
 	}
 	if marked := pod.send(http.MethodPost, statePath(issue, lens, "state"), map[string]any{"state": graphstore.StateProposed}); marked.Code != http.StatusOK {

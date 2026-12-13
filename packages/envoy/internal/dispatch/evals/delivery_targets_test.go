@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
@@ -22,8 +24,10 @@ import (
 // there.
 func TestEveryJudgeADeliveryTargetTakesIsStatedByTheDeliveryAnswers(t *testing.T) {
 	t.Parallel()
-	spread := measures.Spread{MedianMinutes: new(30.0), P90Minutes: new(50.0), MaxMinutes: new(70.0)}
-	result := measures.Result{
+	registry := newReadStore()
+	catalogue := registry.catalogue
+	spread := measures.Spread{N: 5, MedianMinutes: new(30.0), P90Minutes: new(50.0), MaxMinutes: new(70.0)}
+	result := &measures.Result{
 		DeployFrequency: measures.DeployFrequency{SuccessfulDeploys: 14, DeploysWithPRs: 7, PerDay: 2, WithPRsPerDay: 1},
 		LeadTime:        measures.LeadTime{MergeToProduction: spread, OpenedToMerge: spread},
 		ChangeFailureRate: measures.ChangeFailureRate{
@@ -35,9 +39,9 @@ func TestEveryJudgeADeliveryTargetTakesIsStatedByTheDeliveryAnswers(t *testing.T
 		},
 		DeployRunSuccess: measures.DeployRunSuccess{Concluded: 10, ReachedProduction: 9, Cancelled: 1, Rate: new(0.9)},
 	}
-	result.LeadTime.MergeToProduction.N, result.LeadTime.OpenedToMerge.N = 5, 5
-	answer := ResultStatistics(result, 2)
-	pipeline := LeadTimeStatistics(measures.LeadTimeCell{N: 5, MedianMinutes: new(30.0), P90Minutes: new(50.0), MaxMinutes: new(70.0)})
+	cell := &measures.LeadTimeCell{N: 5, MedianMinutes: new(30.0), P90Minutes: new(50.0), MaxMinutes: new(70.0)}
+	answer := registry.ResultStatistics(evaladapter.Result(result), 2)
+	pipeline := LeadTimeStatistics(evaladapter.LeadTime(cell))
 	taken, refused := 0, 0
 	for _, slug := range DeliveryTargetSlugs {
 		index := slices.IndexFunc(catalogue, func(entry catalogueEntry) bool { return entry.definition.Slug == slug })
@@ -45,11 +49,11 @@ func TestEveryJudgeADeliveryTargetTakesIsStatedByTheDeliveryAnswers(t *testing.T
 			t.Fatalf("the catalogue holds no %s", slug)
 		}
 		entry := catalogue[index]
-		read := FoldStatistics(entry.definition, entry.series, nil, Range{})
+		read := registry.FoldStatistics(entry.definition, entry.series, nil, Range{})
 		for _, series := range entry.series {
 			for _, stat := range slices.Sorted(maps.Keys(read[series.Series])) {
 				judge := series.Series + "." + stat
-				err := validateRegistration(Registration{Slug: slug, TargetJudges: Set([]string{judge})})
+				err := registry.validateRegistration(Registration{Slug: slug, TargetJudges: Set([]string{judge})})
 				if err != nil {
 					if answer[slug][series.Series][stat] != nil {
 						t.Errorf("%s judged by %s: the measures answer states it, but the register write refused it: %v", slug, judge, err)
@@ -107,11 +111,12 @@ func TestVerdictAtInsideAndPastTheTarget(t *testing.T) {
 
 func TestChangeFailureRateWithNoInputHasNoCounts(t *testing.T) {
 	t.Parallel()
-	for _, parts := range [][]measures.DayPart{
+	registry := newReadStore()
+	for _, parts := range [][]dayparts.Part{
 		nil,
-		{{Series: measures.SeriesPerDeploy}, {Series: measures.SeriesPerPR}, {Series: measures.SeriesUpperBound}},
+		{{Series: registry.metadata.SeriesPerDeploy}, {Series: registry.metadata.SeriesPerPR}, {Series: registry.metadata.SeriesUpperBound}},
 	} {
-		got := changeFailureRateOf(measures.FoldChangeFailureRate(parts))
+		got := registry.changeFailureRateOf(registry.delivery.ChangeFailureRate(parts))
 		want := map[string]Statistics{
 			"per_deploy":  {"rate": nil, "confirmed": nil, "pending": nil, "rejected": nil, "total": nil},
 			"per_pr":      {"rate": nil, "confirmed": nil, "pending": nil, "rejected": nil, "reverts": nil, "total": nil},

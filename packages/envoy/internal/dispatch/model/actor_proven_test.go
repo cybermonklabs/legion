@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"reflect"
 	"testing"
 )
@@ -20,22 +21,22 @@ func TestAnActorsProvenMarkRoundTripsAndIsWrittenOnlyWhenTrue(t *testing.T) {
 	}{
 		{
 			"a session its credential proved",
-			Actor{Kind: "session", ID: "ses_1", Owner: &owner, Proven: true},
+			Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_1", Owner: &owner, Proven: true}},
 			`{"kind":"session","id":"ses_1","owner":"alice@example.com","proven":true}`,
 		},
 		{
 			"a session a request only named",
-			Actor{Kind: "session", ID: "ses_1", Owner: &owner},
+			Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_1", Owner: &owner}},
 			`{"kind":"session","id":"ses_1","owner":"alice@example.com"}`,
 		},
 		{
 			"a person whose agent's session its credential proved",
-			Actor{Kind: "user", ID: owner, Proven: true, Act: &ActorAct{Session: "ses_1", SessionProven: true, Scopes: []string{ScopePerson}}},
+			Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: owner, Proven: true, Act: &dispatchwire.ActorAct{Session: "ses_1", SessionProven: true, Scopes: []string{ScopePerson}}}},
 			`{"kind":"user","id":"alice@example.com","act":{"session":"ses_1","session_proven":true,"scopes":["person"]},"proven":true}`,
 		},
 		{
 			"a person whose agent named its own session",
-			Actor{Kind: "user", ID: owner, Proven: true, Act: &ActorAct{Session: "ses_1", TokenID: "tok_1"}},
+			Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: owner, Proven: true, Act: &dispatchwire.ActorAct{Session: "ses_1", TokenID: "tok_1"}}},
 			`{"kind":"user","id":"alice@example.com","act":{"session":"ses_1","token_id":"tok_1"},"proven":true}`,
 		},
 	} {
@@ -65,7 +66,7 @@ func TestAnActorsProvenMarkRoundTripsAndIsWrittenOnlyWhenTrue(t *testing.T) {
 		t.Fatalf("a row written before the mark decodes as proven: %+v", before)
 	}
 
-	proven := Actor{Kind: "session", ID: "ses_1", Proven: true, Credential: &Credential{Session: "ses_1"}}
+	proven := Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_1", Proven: true}, Credential: &Credential{Session: "ses_1"}}
 	if recorded := proven.Recorded(); recorded.Credential != nil || !recorded.Proven {
 		t.Fatalf("Recorded() = %+v, want the credential dropped and the mark kept", recorded)
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -52,7 +53,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 	}{
 		{
 			name:  "its authored_by tuple",
-			actor: model.Actor{Kind: "user", ID: "authored-relation"},
+			actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "authored-relation"}},
 			held: func(login, thing string, actor model.Actor, event int64) Tuple {
 				return Tuple{
 					FromKind: "comment", FromID: thing, Kind: TupleAuthoredBy, ToKind: KindPerson, ToID: login,
@@ -64,7 +65,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 			// A login stored in a spelling that is not its canonical one is recorded as that
 			// spelling, a value, so this author's write takes the value arm too.
 			name:  "its recorded_as value",
-			actor: model.Actor{Kind: "user", ID: "Authored-Value"},
+			actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Authored-Value"}},
 			held: func(login, _ string, actor model.Actor, event int64) Tuple {
 				return Tuple{
 					FromKind: KindPerson, FromID: login, Kind: TupleRecordedAs, ToKind: KindValue, ToID: actor.ID,
@@ -105,7 +106,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 	}
 
 	t.Run("QueueAuthored takes no row of an author the store already holds", func(t *testing.T) {
-		actor := model.Actor{Kind: "user", ID: "authored-again"}
+		actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "authored-again"}}
 		login := model.CanonicalLogin(actor.ID)
 		first, second := int64(9400011), int64(9400012)
 		runPeopleWrite(t, ctx, database, "the author's first write", func(ctx context.Context, tx pgx.Tx) error {
@@ -144,7 +145,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 	})
 
 	t.Run("the settle waits at a new session's node", func(t *testing.T) {
-		who := model.Actor{Kind: "user", ID: "alice"}
+		who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 		const receipt = int64(9400101)
 		node := SessionNode("reached-new", who, peopleLockAt, receipt)
 		holder, release := beginHolder(t, ctx, database)
@@ -163,7 +164,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 	})
 
 	t.Run("the settle appends its base attributes after the session's node", func(t *testing.T) {
-		who := model.Actor{Kind: "user", ID: "alice"}
+		who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 		const receipt = int64(9400102)
 		node := SessionNode("reached-attributes", who, peopleLockAt, receipt)
 		visibility := Tuple{
@@ -190,7 +191,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 	})
 
 	t.Run("the settle takes no row of a session the store already holds", func(t *testing.T) {
-		who := model.Actor{Kind: "user", ID: "alice"}
+		who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 		const first, second = int64(9400103), int64(9400104)
 		node := SessionNode("reached-again", who, peopleLockAt, first)
 		runPeopleWrite(t, ctx, database, "the session's first settle", settleWrite(node.ID, who, first))

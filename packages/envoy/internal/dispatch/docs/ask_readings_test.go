@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -57,7 +58,7 @@ func TestAReadingInAnAskWithNoAnswerIsRefused(t *testing.T) {
 	}
 	want := `reading "r1" stands in the ask dispatch://` + issueKey + `/ask/` + askID +
 		`, and that ask has no answer yet: a reading reads a decision, and an ask is one only once a person answers it, so write the reading after the answer`
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 
 	_, err := joinedReplaceText(service, artifactID, shipAskWithReading("ship"), actor)
 	var invalid *ErrInvalidAskBlock
@@ -116,7 +117,7 @@ func TestAReadingInAnAnsweredAskWhoseRowNamesNoNodeIsTaken(t *testing.T) {
 		t.Fatalf("the ask's row reads %q and its node states it answered %t (%v), want the answer on the row alone", state, stated, err)
 	}
 
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	if _, err := joinedReplaceText(service, artifactID, shipAskWithReading("ship"), actor); err != nil {
 		t.Fatalf("a new version holding a reading in the answered ask whose row names no node = %v, want it taken", err)
 	}
@@ -146,7 +147,7 @@ func TestAReadingInACopyOfAnAnsweredAskIsKept(t *testing.T) {
 	requireCopyKeptWithReading(t, service, edited, source.ID, "the copy a browser wrote the reading into")
 
 	written := createIssueDocument(t, service.store, 1, "# Copy")
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		_, err := service.SeedText(ctx, written, "Record\n\n"+shipAskWithReading("ship"), actor)
 		return err
@@ -232,7 +233,7 @@ func TestACopyFlaggedForItsReadingStaysACopyOfItsSource(t *testing.T) {
 		// source's answer is taken back before the person declines it.
 		{"its source declined", asks.StateResolved, func(t *testing.T, service *Service, original, source string) {
 			reopenBlockAsk(t, service, original)
-			resolveAskOnItsNode(t, service, source, model.AskResolution{Kind: model.AskResolutionDeclined, Reason: "Not now.", Actor: model.Actor{Kind: "user", ID: "alice"}, At: time.Now().UTC()})
+			resolveAskOnItsNode(t, service, source, model.AskResolution{Kind: model.AskResolutionDeclined, Reason: "Not now.", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, At: time.Now().UTC()})
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -300,7 +301,7 @@ func TestARetractedAnsweredAskReturningWithAReadingIsRestored(t *testing.T) {
 			editLiveTree(t, service, artifactID, appendBlocks(t, shipAskWithReading("ship")))
 		}},
 		{"a new version", func(t *testing.T, service *Service, artifactID string) {
-			actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+			actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 			if _, err := joinedReplaceText(service, artifactID, "Context\n\n"+shipAskWithReading("ship"), actor); err != nil {
 				t.Fatalf("a new version bringing the retracted answered ask back with a reading = %v, want it taken", err)
 			}
@@ -345,7 +346,7 @@ func TestARetractedAnsweredAskReturningWithAReadingIsRestored(t *testing.T) {
 func answerAsRecorded(t *testing.T, service *Service, artifactID, blockID string, selected []string) {
 	t.Helper()
 	ask := blockAskOn(t, service, artifactID, blockID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	answer := model.AskAnswer{User: alice.ID, Selected: selected, At: time.Now().UTC()}
 	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
 		owner, _, err := lockArtifactOwner(ctx, tx, artifactID)

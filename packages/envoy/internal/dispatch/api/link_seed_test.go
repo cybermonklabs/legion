@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -304,7 +305,7 @@ func writeLinkSeed(t testing.TB, tx pgx.Tx, issues linkSeedIssues) linkSeed {
 	mention("future", "x#y", "issue", issue)
 
 	return linkSeed{
-		Author: model.Actor{Kind: "user", ID: "alice"},
-		Reader: model.Actor{Kind: "user", ID: "bob"},
+		Author: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
+		Reader: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}},
 	}
 }

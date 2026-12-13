@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -225,7 +226,7 @@ func writeOwedShapes(t *testing.T, database *store.Store, document, comment stri
 	ctx := context.Background()
 	address := refKeyOf(t, database, document)
 	now := time.Now().UTC()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	decision := func(block, state string) graphstore.Node {
 		return graphstore.Node{
 			Kind: refs.BlockNodeKind, ID: address + "#" + block, Supertag: refs.DecisionSupertag,

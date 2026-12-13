@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -189,7 +190,7 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 	seedIssue(t, database, "T-1", &route)
 	write := func(body string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
-			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: body},
 		})
 	}
@@ -281,10 +282,10 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 		defer mu.Unlock()
 		return slices.Clone(arrivals)
 	}
-	first := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	first := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	write := func(body string) model.Event {
 		return appendEvent(t, rig.database, rig.broker, model.Event{
-			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
 		})
 	}
@@ -494,7 +495,7 @@ func (r sessionOrderRig) views(t *testing.T, session string) (bySubject map[stri
 func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool) {
 	rig := newSessionOrderRig(t)
 	rig.refuse(t, dispatchTopicPrefix)
-	agent, person := model.Actor{Kind: "session", ID: "agent-other"}, model.Actor{Kind: "user", ID: "alice"}
+	agent, person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-other"}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	first := rig.write(t, agent, "first, by an agent")
 	var second model.Event
 	if oneBatch {
@@ -560,7 +561,7 @@ func keepsTheOrderOnTheSessionsOwnSubject(t *testing.T) {
 	t.Parallel()
 	rig := newSessionOrderRig(t)
 	rig.refuse(t, contracts.AgentTopicPrefix)
-	person := model.Actor{Kind: "user", ID: "alice"}
+	person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	first := rig.write(t, person, "first, by a person")
 	stop, retryNow := stageBlockedRetry(t, wiredOutbox(t, rig.database, rig.client, rig.client, rig.broker), first.ID, nil)
 	defer stop()
@@ -607,7 +608,7 @@ func keepsTheOrderOnTheSessionsOwnSubject(t *testing.T) {
 func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.T-1.message.created"
-	agent, person := model.Actor{Kind: "session", ID: "agent-other"}, model.Actor{Kind: "user", ID: "alice"}
+	agent, person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-other"}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	for _, tc := range []struct {
 		name  string
 		route *string
@@ -618,7 +619,7 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 		earlier   int
 	}{
 		{name: "the issue's session route", route: new("session:S"), copyTopic: contracts.LegacyAgentSubject("S"), earlier: 1},
-		{name: "the issue's claimant", claim: &model.Actor{Kind: "session", ID: "S"}, copyTopic: contracts.LegacyAgentSubject("S"), earlier: 1},
+		{name: "the issue's claimant", claim: &model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "S"}}, copyTopic: contracts.LegacyAgentSubject("S"), earlier: 1},
 		{name: "a role's holder by its forward", route: new("role:reviewer"), copyTopic: roleTopic, earlier: 1},
 		{name: "behind a topic send that was held back itself", route: new("session:S"), copyTopic: contracts.LegacyAgentSubject("S"), earlier: 2},
 	} {
@@ -712,7 +713,7 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 // NATS refused the first one's.
 func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 	const topic = "notifications.dispatch.issue.T-1.message.created"
-	agent, person := model.Actor{Kind: "session", ID: "agent-other"}, model.Actor{Kind: "user", ID: "alice"}
+	agent, person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-other"}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	session := contracts.LegacyAgentSubject("S")
 	for _, earlier := range []int{1, 2} {
 		t.Run(fmt.Sprintf("%d earlier events", earlier), func(t *testing.T) {
@@ -783,8 +784,8 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
 		})
 	}
-	first := write(model.Actor{Kind: "session", ID: "agent-other"}, "first, by an agent")
-	second := write(model.Actor{Kind: "user", ID: "alice"}, "second, by a person")
+	first := write(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-other"}}, "first, by an agent")
+	second := write(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "second, by a person")
 	publisher := &heldPublisher{}
 	stop := run(t, database, publisher, broker)
 	defer stop()
@@ -877,7 +878,7 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		t.Helper()
 		seedIssue(t, database, "T-1", nil)
 		return appendEvent(t, database, events.NewBroker(), model.Event{
-			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "acknowledge me"},
 		})
 	}
@@ -1046,16 +1047,16 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "claimant"})
+	claimIssue(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "claimant"}})
 	seedSecondIssue(t, database, "T-2")
-	seedSpec(t, database, "T-2", model.Actor{Kind: "session", ID: "primary-author"})
+	seedSpec(t, database, "T-2", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "primary-author"}})
 	// Seven events of each index and the one reply on the second issue below: at most batchSize, so
 	// one batch reads them all whatever batchSize is.
 	const each = (batchSize - 1) / 7
 	var seeded []model.Event
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	for index := range each {
-		writer := model.Actor{Kind: "session", ID: fmt.Sprintf("writer-%d", index)}
+		writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: fmt.Sprintf("writer-%d", index)}}
 		root := seedComment(t, database, "T-1", writer, "Draft", nil)
 		reply := uuid.NewString()
 		// Every other reply's mention of its thread's author reached the author; the rest failed,
@@ -1078,23 +1079,23 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 			IssueKey: new("T-1"), Type: "comment.resolved", Actor: alice,
 			Payload: map[string]any{"id": root},
 		})
-		askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: fmt.Sprintf("asker-%d", index)}, "Ship it?")
+		askID := seedAsk(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: fmt.Sprintf("asker-%d", index)}}, "Ship it?")
 		seedFollower(t, database, askID, fmt.Sprintf("follower-%d", index))
 		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
 			Payload: map[string]any{"id": askID, "question": "Ship it?"},
 		})
-		message := seedMessage(t, database, "T-1", model.Actor{Kind: "session", ID: fmt.Sprintf("sender-%d", index)}, "Status?", nil)
+		message := seedMessage(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: fmt.Sprintf("sender-%d", index)}}, "Status?", nil)
 		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: alice,
 			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Fine", InReplyTo: &message},
 		})
-		document := seedDocument(t, database, new("T-1"), fmt.Sprintf("notes-%d", index), model.Actor{Kind: "session", ID: fmt.Sprintf("author-%d", index)})
+		document := seedDocument(t, database, new("T-1"), fmt.Sprintf("notes-%d", index), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: fmt.Sprintf("author-%d", index)}})
 		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
 			Payload: map[string]any{"id": uuid.NewString(), "body": "A note", "anchor": anchorOn(document)},
 		})
-		edited := seedDocument(t, database, new("T-1"), fmt.Sprintf("spec-%d", index), model.Actor{Kind: "session", ID: fmt.Sprintf("spec-author-%d", index)})
+		edited := seedDocument(t, database, new("T-1"), fmt.Sprintf("spec-%d", index), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: fmt.Sprintf("spec-author-%d", index)}})
 		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
 			Payload: map[string]any{"artifact_id": edited, "name": "spec.md", "from_version": 1, "to_version": 2, "editors": []any{alice.ID}},
@@ -1106,7 +1107,7 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 	}
 	// A reply on the second issue to a message there: the message authors are a kind the first
 	// issue's events ask too, so a scan that read the lookups once per owner would run it twice.
-	otherMessage := seedMessage(t, database, "T-2", model.Actor{Kind: "session", ID: "other-sender"}, "Status?", nil)
+	otherMessage := seedMessage(t, database, "T-2", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "other-sender"}}, "Status?", nil)
 	seeded = append(seeded, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: alice,
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "Fine", InReplyTo: &otherMessage},
@@ -1202,7 +1203,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	edits := make([]model.Event, n)
 	for index := range n {
 		issueKey := fmt.Sprintf("T-%d", index+1)
@@ -1214,7 +1215,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 				t.Fatalf("create issue %s: %v", issueKey, err)
 			}
 		}
-		author := model.Actor{Kind: "session", ID: fmt.Sprintf("author-%d", index)}
+		author := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: fmt.Sprintf("author-%d", index)}}
 		document := seedDocument(t, database, new(issueKey), "spec", author, []model.Actor{author})
 		if index == n/3 {
 			breakDocumentCredits(t, database, document)
@@ -1257,7 +1258,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 // many destinations it has, a published event costs its row exactly one update.
 func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 	t.Parallel()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	for _, tc := range []struct {
 		destinations int
 		seed         func(t *testing.T, database *store.Store, broker *events.Broker) model.Event
@@ -1269,7 +1270,7 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 			})
 		}},
 		{3, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
-			root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "writer"}, "Draft", nil)
+			root := seedComment(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "writer"}}, "Draft", nil)
 			return appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
 				Payload: model.CommentEventPayload{Comment: model.Comment{
@@ -1278,7 +1279,7 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 			})
 		}},
 		{7, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
-			askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "asker"}, "Ship it?")
+			askID := seedAsk(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "asker"}}, "Ship it?")
 			for index := range 4 {
 				seedFollower(t, database, askID, fmt.Sprintf("follower-%d", index))
 			}
@@ -1532,7 +1533,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		written := make([]model.Event, 10)
 		for index := range written {
 			written[index] = model.Event{
-				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 				Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: fmt.Sprintf("fresh %d", index)},
 			}
 		}
@@ -1830,7 +1831,7 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 	}
 	message := func(issue string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
-			IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			IssueKey: new(issue), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			Payload: model.Message{ID: uuid.NewString(), IssueKey: new(issue), Body: "lost"},
 		})
 	}

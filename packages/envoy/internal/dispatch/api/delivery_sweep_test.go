@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -480,7 +481,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	// The listener client's call window runs on a held clock, which nothing moves, so a loaded
 	// machine cannot cut off the pass's send to the stand-in, which answers it at once.
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), tracer: at})
-	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
+	author, err := json.Marshal(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +546,7 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	// The listener client's call window runs on a held clock, which nothing moves, so a loaded
 	// machine cannot cut off the pass's send to the stand-in, which answers it at once.
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
-	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
+	author, err := json.Marshal(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	if err != nil {
 		t.Fatal(err)
 	}

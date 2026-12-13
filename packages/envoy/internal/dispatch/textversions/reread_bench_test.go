@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -247,7 +248,7 @@ func seedRereadLog(b *testing.B, database *store.Store, eventCount, postCount in
 		return seq[issue]
 	}
 	long := longCommentBody()
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	appendEvent := func(tx pgx.Tx, issue, eventType string, payload map[string]any) int64 {
 		var id int64
 		if err := tx.QueryRow(ctx, `

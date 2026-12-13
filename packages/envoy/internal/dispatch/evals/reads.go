@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -325,7 +325,7 @@ func builtWalk(definition Definition) (walkKey, bool) {
 // in the snapshot the answer's rows are read in (BeginSnapshot), so the records and the rows are
 // one moment.
 func BuiltIn(ctx context.Context, q store.Queryer, entries []Entry, now time.Time) (Built, error) {
-	built := Built{today: measures.Midnight(now), next: map[walkKey]time.Time{}}
+	built := Built{today: dayparts.Midnight(now), next: map[walkKey]time.Time{}}
 	walked := false
 	var legion []string
 	for _, entry := range entries {
@@ -348,7 +348,7 @@ func BuiltIn(ctx context.Context, q store.Queryer, entries []Entry, now time.Tim
 	var key walkKey
 	var next time.Time
 	if _, err := pgx.ForEachRow(rows, []any{&key.family, &key.project, &next}, func() error {
-		built.next[key] = measures.Midnight(next)
+		built.next[key] = dayparts.Midnight(next)
 		return nil
 	}); err != nil {
 		return Built{}, fmt.Errorf("read how far the day rows of %d evals are built: %w", len(entries), err)
@@ -360,7 +360,7 @@ func BuiltIn(ctx context.Context, q store.Queryer, entries []Entry, now time.Tim
 // whole through: a UTC date d, From's date <= d < To's date (DayWindowIn's days), before today and
 // on or after the family's serving record, any day where it has none.
 func (b Built) unbuilt(key walkKey, of Range) bool {
-	from, to := measures.Midnight(of.From), measures.Midnight(of.To)
+	from, to := dayparts.Midnight(of.From), dayparts.Midnight(of.To)
 	if next := b.next[key]; next.After(from) {
 		from = next
 	}
@@ -460,7 +460,7 @@ func cutOf(alias, project string) string {
 // including a Legion row read through the published default. Only the computed pr-ci job rows
 // send samples, which a fold of job timings reads (measures.FoldSlowestJobs); no other row's are.
 // Each owner's read is a range of eval_days' primary key, bounded by the owner keys (ownedKeys).
-func EvalDaysIn(ctx context.Context, q store.Queryer, definition Definition, deployRepo, series string, repos []string, window Range) ([]DayRow, error) {
+func (s *Store) EvalDaysIn(ctx context.Context, q store.Queryer, definition Definition, deployRepo, series string, repos []string, window Range) ([]DayRow, error) {
 	cut := `d.repo = any($5)`
 	repo, samples := `d.repo`, `null::double precision[]`
 	if len(repos) == 0 {
@@ -470,7 +470,7 @@ func EvalDaysIn(ctx context.Context, q store.Queryer, definition Definition, dep
 		repo = cutOf("d", "$1")
 	}
 	if definition.Computed() && definition.Slug == SlugPRCI {
-		samples = `case when starts_with(d.series, '` + measures.JobSeriesPrefix + `') then d.samples end`
+		samples = `case when starts_with(d.series, '` + s.metadata.JobSeriesPrefix + `') then d.samples end`
 	}
 	filter := `o.project_key = $1 and ` + ownedKeys("d", "= $1") + ` and d.eval_id = o.owner || substr($2, length($1) + 1)
 		and d.writer = $3 and d.deploy_repo = $4 and ` + cut + ` and d.day >= $6::date and d.day < $7::date`

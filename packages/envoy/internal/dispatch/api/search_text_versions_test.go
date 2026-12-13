@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -239,7 +240,7 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	payload.EditedAt = &editedAt
 	issueKey := issue.Key
 	aEvent, err := deps.Events.Append(ctx, a, model.Event{
-		IssueKey: &issueKey, Type: "comment.edited", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: payload,
+		IssueKey: &issueKey, Type: "comment.edited", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: payload,
 	})
 	if err != nil {
 		t.Fatalf("A appends its comment.edited: %v", err)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -24,7 +25,7 @@ func TestStoredOrderFormattedWritesReplayToEveryVersion(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "seed")
 	ctx := context.Background()
-	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}
 
 	versions := 0
 	name := func() {

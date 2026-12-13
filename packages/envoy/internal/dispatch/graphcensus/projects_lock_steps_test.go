@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,7 +47,7 @@ const zedDocumentID = "00000000-0000-4000-8000-0000000000d3"
 func requireTheObjectBatchLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	acme := seedIssueDocument(t, database, "ACME", acmeDocumentID, "Written before the store existed.")
 	core := seedIssueDocument(t, database, "CORE", coreDocumentID, "Written before the store existed.")
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ZED', 'Zed', 'alice')`); err != nil {
@@ -162,7 +163,7 @@ func requireTheBlockScopeBatchLockOrder(t *testing.T) {
 	if _, err := Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("backfill the issue and its document before their blocks exist: %v", err)
 	}
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	made := time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC)
 	versioned := insertIssueEvent(t, database, "CORE-1", 1, "artifact.version",
 		map[string]any{"artifact_id": document.artifactID, "version": map[string]any{"number": 1}})
@@ -270,7 +271,7 @@ func requireTheCommentScopeBatchLockOrder(t *testing.T) {
 		t.Fatalf("backfill the issue before its comment exists: %v", err)
 	}
 	const comment = "22222222-2222-4222-8222-000000000001"
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	at := time.Date(2026, 11, 2, 7, 30, 0, 0, time.UTC)
 	created := insertIssueEvent(t, database, "SCOP-1", 1, "comment.created", map[string]any{"id": comment})
 	node, facts := graphstore.CommentFacts(nil, comment, alice, at, created, "", "", "", nil)

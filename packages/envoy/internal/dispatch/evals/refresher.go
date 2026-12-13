@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -517,7 +517,7 @@ func (s *Store) refresh(ctx context.Context, deps RefresherDeps, sched refresher
 	r.clock = sched.now
 	parts := &r.report.parts
 	parts.start()
-	if _, err := delivery.DrainPending(ctx, s.database.Pool); err != nil {
+	if _, err := s.delivery.DrainPending(ctx, s.database.Pool); err != nil {
 		return r.report, time.Time{}, err
 	}
 	parts.mark(partDrain)
@@ -557,7 +557,7 @@ func (s *Store) refresh(ctx context.Context, deps RefresherDeps, sched refresher
 	r.report.walksLeft = live || rebuilding || finishing
 	// The log keeps a day (delivery.ChangeRetention). A failed prune leaves the rows for the next
 	// pass and fails nothing else, as the reconcile's does.
-	if _, err := delivery.PruneChanges(ctx, s.database.Pool); err != nil && ctx.Err() == nil {
+	if _, err := s.delivery.PruneChanges(ctx, s.database.Pool); err != nil && ctx.Err() == nil {
 		slog.Warn("dispatch: the eval day-row refresher could not prune the delivery changes", "error", err)
 	}
 	parts.mark(partPrune)
@@ -576,7 +576,7 @@ func (s *Store) refresh(ctx context.Context, deps RefresherDeps, sched refresher
 // (refresherSchedule.now), so each page reads the time it runs at.
 func (s *Store) newRefresh(build string, now time.Time, batch int) *refresh {
 	return &refresh{
-		store: s, build: build, now: now, today: measures.Midnight(now), batch: batch,
+		store: s, build: build, now: now, today: dayparts.Midnight(now), batch: batch,
 		clock:  func() time.Time { return now },
 		report: refreshed{days: map[builtDay]bool{}},
 		first:  map[walkKey]map[evalKey]time.Time{}, since: map[string]LegionSince{},
@@ -602,7 +602,7 @@ func (r *refresh) nextPass(ctx context.Context) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("read the oldest delivery change: %w", err)
 	}
 	if oldest != nil {
-		if expires := oldest.Add(delivery.ChangeRetention + pruneSlack); expires.Before(next) {
+		if expires := oldest.Add(r.store.metadata.ChangeRetention + pruneSlack); expires.Before(next) {
 			next = expires
 		}
 	}
@@ -613,7 +613,7 @@ func (r *refresh) nextPass(ctx context.Context) (time.Time, error) {
 // cursor (delivery.ChangeCursor), which the lost-cursor rule judges, and the id of the last event
 // a committed page read.
 type feedCursors struct {
-	changes delivery.ChangeCursor
+	changes ports.ChangeCursor
 	events  int64
 }
 
@@ -637,7 +637,7 @@ func (s *Store) readRefresherCursors(ctx context.Context) (feedCursors, bool, er
 	read, err := pgx.ForEachRow(rows, []any{&name, &position, &at, &stamped}, func() error {
 		switch name {
 		case changesCursor:
-			cursors.changes = delivery.ChangeCursor{Seq: position, At: at, ReadAt: stamped}
+			cursors.changes = ports.ChangeCursor{Seq: position, At: at, ReadAt: stamped}
 		case eventsCursor:
 			cursors.events = position
 		}
@@ -694,11 +694,11 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 		return fmt.Errorf("begin the eval day-row refresher's cursors: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := writeSpans(ctx, tx, spans); err != nil {
+	if err := r.store.writeSpans(ctx, tx, spans); err != nil {
 		return err
 	}
 	if work.settingsApplied {
-		if err := markSettingsApplied(ctx, tx); err != nil {
+		if err := r.store.markSettingsApplied(ctx, tx); err != nil {
 			return err
 		}
 	}
@@ -731,7 +731,7 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 		}
 	}
 	if work.built != nil {
-		if err := recordBuiltUnder(ctx, tx, *work.built); err != nil {
+		if err := r.store.recordBuiltUnder(ctx, tx, work.built); err != nil {
 			return err
 		}
 	}
@@ -742,7 +742,7 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 	}
 	var published *movePublished
 	if work.defaults != nil {
-		move, err := publishDefaults(ctx, tx, r.build, work.defaults)
+		move, err := r.store.publishDefaults(ctx, tx, r.build, work.defaults)
 		if err != nil {
 			return err
 		}
@@ -800,7 +800,7 @@ func (s *Store) readWalks(ctx context.Context) (map[walkKey]walkState, error) {
 	if _, err := pgx.ForEachRow(rows, []any{&key.family, &key.project, &state.next}, func() error {
 		kept := state
 		if state.next != nil {
-			next := measures.Midnight(*state.next)
+			next := dayparts.Midnight(*state.next)
 			kept.next = &next
 		}
 		walks[key] = kept

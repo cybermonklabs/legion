@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strconv"
@@ -12,8 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -158,17 +159,8 @@ var deliveryDaySlugs = []string{
 	SlugStagingDeploy, SlugProductionDeploy,
 }
 
-// cardSlugs is the CI eval of each deploy card.
-var cardSlugs = map[measures.DeployJobCardID]string{
-	measures.CardProductionApply: SlugProductionDeploy,
-	measures.CardStagingE2E:      SlugStagingE2E,
-	measures.CardStagingApply:    SlugStagingDeploy,
-}
-
-// CardOf is the deploy card the CI eval slug times (production-deploy, staging-e2e and
-// staging-deploy), found false for any other slug.
-func CardOf(slug string) (measures.DeployJobCardID, bool) {
-	for card, of := range cardSlugs {
+func (s *Store) CardOf(slug string) (string, bool) {
+	for card, of := range s.cardSlugs {
 		if of == slug {
 			return card, true
 		}
@@ -202,17 +194,20 @@ type counted struct {
 // row key, the project or owner key it counts for and the deploy run that ships it, nil while
 // none does.
 type dayPR struct {
-	pr     measures.PR
-	repo   string
-	member string
-	deploy *dayItem
+	pr       ports.PullRequest
+	deployed bool
+	repo     string
+	member   string
+	deploy   *dayItem
 	counted
 }
 
 // dayDeploy is one deploy run on main started on the day, as the builders read it, with its
 // repository, its row key, the projects it counts for and the pull requests it ships.
 type dayDeploy struct {
-	run      measures.Run
+	run      ports.Run
+	reached  bool
+	shipped  int
 	repo     string
 	member   string
 	projects []counted
@@ -233,7 +228,7 @@ type dayItem struct {
 // run where its pull request counts (attribution.check), a deploy push run where its deploy counts
 // (attribution.pushRuns), each a project or its repository's owner key.
 type dayCIRun struct {
-	run      delivery.DeliveryRun
+	run      ports.Run
 	member   string
 	projects []counted
 }
@@ -244,22 +239,23 @@ type dayCIRun struct {
 // the day's pull requests alone, none shipped, whose rows are those of the evals no deploy
 // repository moves.
 type DeliveryDay struct {
+	store *Store
 	// Day is the day's UTC midnight.
 	Day        time.Time
 	deployRepo string
 	// since is the start of deployRepo's history (keptRepo.since): a day before it holds no row
 	// and no item of the repository.
 	since   time.Time
-	cards   []measures.DeployJobCard
+	cards   ports.DeployCards
 	prs     []dayPR
 	deploys []dayDeploy
 	// checks are the PR-checks runs and checkJobs every job of each; pushes the deploy push runs
 	// and pushJobs the jobs of each the cards follow.
 	checks, pushes      []dayCIRun
-	checkJobs, pushJobs map[int64][]delivery.DeliveryRunJob
+	checkJobs, pushJobs ports.RunJobs
 	// refused is the window of the day's read the bound of a window's read refused, nil where none
 	// did (refuse).
-	refused *delivery.RefusedWindow
+	refused ports.RefusedWindow
 	// ciRefused is whether the bound refused the day's CI read of deployRepo (delivery.CIDay's
 	// Refused), which then holds none of the day's PR-checks runs or push runs, so pr-ci reads "no
 	// data" for the day rather than zero (deliveryRead.zeros), whichever window refuse was given.
@@ -275,9 +271,9 @@ type DeliveryDay struct {
 // (attribution.deploy and pushRuns), of the day and before it (delivery.Deploys.ShippedBy). The
 // PR-checks runs stay. Where several windows are refused, the day's own is the one given, which
 // drops the most, and else the earlier rows' before the CI runs'.
-func (d *DeliveryDay) refuse(window delivery.RefusedWindow) {
-	d.refused = &window
-	if window.Repo == "" {
+func (d *DeliveryDay) refuse(window ports.RefusedWindow) {
+	d.refused = window
+	if window.Repo() == "" {
 		d.prs = nil
 	}
 	d.deploys, d.pushes, d.pushJobs = nil, nil, nil
@@ -286,16 +282,16 @@ func (d *DeliveryDay) refuse(window delivery.RefusedWindow) {
 // refusedEval reports whether a refusal of window drops slug's rows of the day (DeliveryDay.refuse):
 // deploy-frequency, deploy-run-success and the deploy cards' evals for either window, and every
 // other eval but pr-ci for the day's own.
-func refusedEval(window delivery.RefusedWindow, slug string) bool {
-	if _, card := CardOf(slug); card || slug == SlugDeployFrequency || slug == SlugDeployRunSuccess {
+func refusedEval(window ports.RefusedWindow, slug string) bool {
+	if slices.Contains([]string{SlugProductionDeploy, SlugStagingE2E, SlugStagingDeploy, SlugDeployFrequency, SlugDeployRunSuccess}, slug) {
 		return true
 	}
-	return window.Repo == "" && slug != SlugPRCI
+	return window.Repo() == "" && slug != SlugPRCI
 }
 
 // refusedEvals is the evals a refusal of window drops the rows of (refusedEval), in
 // deliveryDaySlugs' order.
-func refusedEvals(window delivery.RefusedWindow) []string {
+func refusedEvals(window ports.RefusedWindow) []string {
 	return slices.DeleteFunc(slices.Clone(deliveryDaySlugs), func(slug string) bool { return !refusedEval(window, slug) })
 }
 
@@ -311,15 +307,15 @@ type deliveryRead struct {
 	// refused is each window of the day's read the bound of a window's read refused: the day's own
 	// first, then, in repos' order, the window of the earlier rows of each repository's deploys and
 	// the window of its CI runs of the day (delivery.CIDay); none where every window was answered.
-	refused []delivery.RefusedWindow
+	refused []ports.RefusedWindow
 }
 
 // zeros is project's zero rows of the day (ZeroDeliveryDay) less those of the evals a refused
 // window of the day's read drops (DeliveryDay.refuse), and less pr-ci's of a repository whose CI
 // read of the day was refused (DeliveryDay.ciRefused): the day reads "no data" for those evals,
 // not zero.
-func (d deliveryRead) zeros(settings delivery.DeliverySettings, project string) []DayRow {
-	zeros := ZeroDeliveryDay(settings, project, d.Day, d.repos).Rows
+func (d deliveryRead) zeros(settings ports.PopulationSettings, project string) []DayRow {
+	zeros := d.days[0].store.ZeroDeliveryDay(settings, project, d.Day, d.repos).Rows
 	if len(d.refused) == 0 {
 		return zeros
 	}
@@ -329,18 +325,18 @@ func (d deliveryRead) zeros(settings delivery.DeliverySettings, project string) 
 			return false
 		}
 		slug := slugOf(project, row.EvalID)
-		return d.days[at].refused != nil && refusedEval(*d.days[at].refused, slug) || d.days[at].ciRefused && slug == SlugPRCI
+		return d.days[at].refused != nil && refusedEval(d.days[at].refused, slug) || d.days[at].ciRefused && slug == SlugPRCI
 	})
 }
 
 // Shipping metadata is kept beside the day's bounded run lists because an attributed run need
 // not have been created inside the apply window.
 type repoReads struct {
-	settings delivery.DeliverySettings
+	settings ports.PopulationSettings
 	since    time.Time
-	deploys  delivery.Deploys
-	shipping map[int64]delivery.DeliveryRun
-	ci       delivery.CIRows
+	deploys  ports.Deploys
+	shipping map[int64]ports.Run
+	ci       ports.CIRows
 }
 
 // readDeliveryDays reads the delivery and CI rows of each of days (UTC midnights, in order and
@@ -365,43 +361,39 @@ type repoReads struct {
 // runs or deploy pushes of the day, delivery.CIDay) drops from that day alone what it decides
 // (DeliveryDay.refuse) and is named in its read (deliveryRead.refused); no refusal fails the read,
 // and every other day is read as before.
-func (s *Store) readDeliveryDays(ctx context.Context, settings delivery.DeliverySettings, repos []keptRepo, days []time.Time,
-	applyRows map[string]*delivery.ApplyRows) ([]deliveryRead, error) {
+func (s *Store) readDeliveryDays(ctx context.Context, settings ports.PopulationSettings, repos []keptRepo, days []time.Time,
+	applyRows map[string]ports.ApplyRows) ([]deliveryRead, error) {
 	pool := s.database.Pool
-	cards := measures.DeployCards(settings)
-	cardNames := measures.DeployCardJobNames(cards)
-
-	// repoDays is what the days read of one repository as the deploy repository.
+	cards := settings.Cards()
+	cardNames := cards.JobNames(nil)
 	type repoDays struct {
-		settings delivery.DeliverySettings
+		settings ports.PopulationSettings
 		since    time.Time
-		deploys  delivery.DaysDeploys
-		shipping map[int64]delivery.DeliveryRun
+		deploys  ports.DaysDeploys
+		shipping map[int64]ports.Run
 		missing  map[int64]bool
-		ci       []delivery.CIDay
+		ci       ports.CIDays
 	}
-	var prs [][]delivery.DeliveryPullRequest
-	var refused []*delivery.RefusedWindow
+	var prs ports.PullRequestDays
 	reads := make([]repoDays, len(repos))
 	parts := []func(context.Context) error{func(ctx context.Context) (err error) {
-		if prs, refused, err = delivery.ListPullRequestsOnDays(ctx, pool, days); err != nil {
+		if prs, err = s.delivery.PullRequestsOnDays(ctx, pool, days); err != nil {
 			return fmt.Errorf("read the pull requests of %s: %w", daysOf(days), err)
 		}
 		return nil
 	}}
 	for i, kept := range repos {
 		repo, one := kept.name, &reads[i]
-		one.settings, one.since = settings, kept.since
-		one.settings.DeployRepo = repo
+		one.settings, one.since = settings.WithDeployRepo(repo), kept.since
 		parts = append(parts,
 			func(ctx context.Context) (err error) {
-				if one.deploys, err = delivery.ReadDaysDeploys(ctx, pool, one.settings, days, applyRows[repo] == nil); err != nil {
+				if one.deploys, err = s.delivery.DaysDeploys(ctx, pool, one.settings, days, applyRows[repo] == nil); err != nil {
 					return fmt.Errorf("read the deploys of %s on %s: %w", repo, daysOf(days), err)
 				}
 				return nil
 			},
 			func(ctx context.Context) (err error) {
-				if one.ci, err = delivery.ReadCIDays(ctx, pool, repo, days, cardNames); err != nil {
+				if one.ci, err = s.delivery.CIDays(ctx, pool, repo, days, cardNames); err != nil {
 					return fmt.Errorf("read the CI runs of %s on %s: %w", repo, daysOf(days), err)
 				}
 				return nil
@@ -410,37 +402,36 @@ func (s *Store) readDeliveryDays(ctx context.Context, settings delivery.Delivery
 	if err := store.ReadSideBySide(ctx, parts...); err != nil {
 		return nil, err
 	}
-	// An attributed deploy can belong to a run created before the merge day's apply window.
-	// Read only its missing run metadata by key; run times must not decide its attribution.
+	// Attribution can name a run outside the bounded apply window; follow its key, never its time.
 	byRepo := make(map[string]*repoDays, len(reads))
 	for i := range reads {
 		one := &reads[i]
-		repo := one.settings.DeployRepo
-		held := &one.deploys.Applies
+		repo := one.settings.Built().DeployRepo
+		held := one.deploys.Applies()
 		if walked := applyRows[repo]; walked != nil {
 			held = walked
 		}
-		one.shipping = make(map[int64]delivery.DeliveryRun, len(held.Runs))
-		for _, run := range held.Runs {
-			one.shipping[run.RunID] = run
+		one.shipping = make(map[int64]ports.Run, held.Runs().Len())
+		for run := range held.Runs().All() {
+			one.shipping[run.ID()] = run
 		}
 		byRepo[repo] = one
 	}
-	for _, day := range prs {
-		for _, pr := range day {
-			if pr.Deploy == nil || pr.Deploy.RunID == nil {
+	for d := range days {
+		for pr := range prs.Day(d).All() {
+			id := pr.DeployRunID()
+			if id == nil {
 				continue
 			}
-			one := byRepo[pr.Repo]
+			one := byRepo[pr.Key().Repo]
 			if one == nil {
 				continue
 			}
-			id := *pr.Deploy.RunID
-			if _, found := one.shipping[id]; !found {
+			if _, found := one.shipping[*id]; !found {
 				if one.missing == nil {
 					one.missing = map[int64]bool{}
 				}
-				one.missing[id] = true
+				one.missing[*id] = true
 			}
 		}
 	}
@@ -450,79 +441,101 @@ func (s *Store) readDeliveryDays(ctx context.Context, settings delivery.Delivery
 		if len(one.missing) == 0 {
 			continue
 		}
-		repo := one.settings.DeployRepo
+		repo := one.settings.Built().DeployRepo
 		ids := slices.Sorted(maps.Keys(one.missing))
 		shippingReads = append(shippingReads, func(ctx context.Context) error {
-			rows, err := pool.Query(ctx, `select `+delivery.RunColumns+` from delivery_runs where repo = $1 and run_id = any($2)`, repo, ids)
+			runs, err := s.delivery.RunsByID(ctx, pool, repo, ids)
 			if err != nil {
-				return fmt.Errorf("read the attributed deploy runs of %s: %w", repo, err)
+				return err
 			}
-			defer rows.Close()
-			for rows.Next() {
-				run, err := delivery.ScanRun(rows)
-				if err != nil {
-					return fmt.Errorf("read an attributed deploy run of %s: %w", repo, err)
-				}
-				one.shipping[run.RunID] = run
+			for run := range runs.All() {
+				one.shipping[run.ID()] = run
 			}
-			return rows.Err()
+			return nil
 		})
 	}
 	if err := store.ReadSideBySide(ctx, shippingReads...); err != nil {
 		return nil, err
 	}
-	var pulls []delivery.DeliveryPullRequest
-	var checks []delivery.DeliveryRun
+	var pulls []ports.PullRequests
+	var checks []ports.Runs
 	for d := range days {
-		pulls = append(pulls, prs[d]...)
+		pulls = append(pulls, prs.Day(d))
 		for _, one := range reads {
-			pulls = append(pulls, one.deploys.Deploys[d].Earlier...)
-			checks = append(checks, one.ci[d].Checks.Runs...)
+			pulls = append(pulls, one.deploys.Day(d).Earlier())
+			checks = append(checks, one.ci.Day(d).Checks().Runs())
 		}
 	}
-	attribute, err := readAttribution(ctx, s, pulls, checks)
+	attribute, err := readAttribution(ctx, s, pullRequests(pulls...), deliveryRuns(checks...))
 	if err != nil {
 		return nil, err
 	}
-
 	built := make([]deliveryRead, len(days))
 	for d, day := range days {
 		read := deliveryRead{Day: day, repos: deployRepoNames(repos), days: make([]DeliveryDay, 0, len(repos)+1)}
-		alone := DeliveryDay{Day: day, cards: cards}
-		for _, pr := range prs[d] {
-			// A pull request whose opening is not known yet (a partial row) has no lead time to
-			// count, as the delivery routes leave it out of theirs.
-			if pr.CreatedAt != nil {
-				alone.prs = append(alone.prs, attribute.pullRequest(pr, nil, nil))
+		alone := DeliveryDay{store: s, Day: day, cards: cards}
+		for pr := range prs.Day(d).All() {
+			if pr.Opened() {
+				alone.prs = append(alone.prs, attribute.pullRequest(pr, false, nil))
 			}
 		}
-		if own := refused[d]; own != nil {
-			read.refused = append(read.refused, *own)
-			alone.refuse(*own)
+		if own := prs.Refused(d); own != nil {
+			read.refused = append(read.refused, own)
+			alone.refuse(own)
 		}
 		read.days = append(read.days, alone)
 		for _, one := range reads {
-			repoDay := attribute.dayAs(day, cards, prs[d], repoReads{
-				settings: one.settings, since: one.since, deploys: one.deploys.Deploys[d], shipping: one.shipping, ci: one.ci[d].CIRows,
+			repoDay := attribute.dayAs(day, cards, prs.Day(d), repoReads{
+				settings: one.settings, since: one.since, deploys: one.deploys.Day(d), shipping: one.shipping, ci: one.ci.Day(d),
 			})
-			window := refused[d]
-			if earlier := one.deploys.Refused[d]; earlier != nil {
-				read.refused = append(read.refused, *earlier)
+			window := prs.Refused(d)
+			if earlier := one.deploys.Refused(d); earlier != nil {
+				read.refused = append(read.refused, earlier)
 				window = cmp.Or(window, earlier)
 			}
-			if ci := one.ci[d].Refused; ci != nil {
-				read.refused = append(read.refused, *ci)
+			if ci := one.ci.Refused(d); ci != nil {
+				read.refused = append(read.refused, ci)
 				window = cmp.Or(window, ci)
 				repoDay.ciRefused = true
 			}
 			if window != nil {
-				repoDay.refuse(*window)
+				repoDay.refuse(window)
 			}
 			read.days = append(read.days, repoDay)
 		}
 		built[d] = read
 	}
 	return built, nil
+}
+
+func pullRequests(groups ...ports.PullRequests) iter.Seq[ports.PullRequest] {
+	return func(yield func(ports.PullRequest) bool) {
+		for _, group := range groups {
+			if group == nil {
+				continue
+			}
+			for pr := range group.All() {
+				if !yield(pr) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func deliveryRuns(groups ...ports.Runs) iter.Seq[ports.Run] {
+	return func(yield func(ports.Run) bool) {
+		for _, group := range groups {
+			if group == nil {
+				continue
+			}
+			for run := range group.All() {
+				if !yield(run) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // daysOf names days in an error: the one day, or the first and the last.
@@ -539,30 +552,27 @@ func daysOf(days []time.Time) string {
 // A stored deploy belongs to the pull request's repository, not to every repository whose runs
 // the evals retain. Keeping that boundary prevents one repository's lead times from appearing
 // under another deploy repository.
-func (a attribution) dayAs(day time.Time, cards []measures.DeployJobCard, prs []delivery.DeliveryPullRequest, one repoReads) DeliveryDay {
-	settings := one.settings
-	read := DeliveryDay{Day: day, deployRepo: settings.DeployRepo, since: one.since, cards: cards}
+func (a attribution) dayAs(day time.Time, cards ports.DeployCards, prs ports.PullRequests, one repoReads) DeliveryDay {
+	repo := one.settings.Built().DeployRepo
+	read := DeliveryDay{store: a.store, Day: day, deployRepo: repo, since: one.since, cards: cards}
 	reached := map[int64]bool{}
-	for _, apply := range one.deploys.Applies {
-		reached[apply.RunID] = true
+	for id := range one.deploys.Applied() {
+		reached[id] = true
 	}
-	for _, pr := range prs {
-		// A partial row, whose opening is not known yet, as readDeliveryDays leaves it out.
-		if pr.CreatedAt != nil {
-			var deploy *delivery.PullRequestDeploy
-			if pr.Repo == settings.DeployRepo {
-				deploy = pr.Deploy
-			}
-			read.prs = append(read.prs, a.pullRequest(pr, deploy, one.shipping))
+	for pr := range prs.All() {
+		if pr.Opened() {
+			read.prs = append(read.prs, a.pullRequest(pr, pr.Key().Repo == repo, one.shipping))
 		}
 	}
 	shipped := one.deploys.ShippedBy(prs)
-	for _, run := range one.deploys.Started.Runs {
-		pulls := slices.DeleteFunc(shipped[run.RunID], func(pr *delivery.DeliveryPullRequest) bool { return pr.Repo != settings.DeployRepo })
-		read.deploys = append(read.deploys, a.deploy(run, reached[run.RunID], pulls))
+	for run := range one.deploys.Started().Runs().All() {
+		pulls := shipped.Run(run.ID()).InRepo(repo)
+		read.deploys = append(read.deploys, a.deploy(run, reached[run.ID()], pulls))
 	}
-	read.checks, read.checkJobs = a.checkRuns(one.ci.Checks.Runs), one.ci.Checks.Jobs
-	read.pushes, read.pushJobs = a.pushRuns(one.ci.Deploys.Runs, read.deploys), one.ci.Deploys.Jobs
+	if one.ci != nil {
+		read.checks, read.checkJobs = a.checkRuns(one.ci.Checks().Runs()), one.ci.Checks().Jobs()
+		read.pushes, read.pushJobs = a.pushRuns(one.ci.Deploys().Runs(), read.deploys), one.ci.Deploys().Jobs()
+	}
 	return read
 }
 
@@ -666,9 +676,9 @@ func (l attributionList) String() string {
 // the pull request's repository ends the list as its terminal; one whose issue owns another
 // repository is passed over, held to no default; and one whose issue owns none adds its project
 // as a condition, once. A list whose candidates reach no terminal has none.
-func attributionListOf(candidates []delivery.ResolvedCandidate) attributionList {
+func attributionListOf(candidates iter.Seq[ports.Candidate]) attributionList {
 	var list attributionList
-	for _, candidate := range candidates {
+	for candidate := range candidates {
 		switch {
 		case candidate.Project == "" || candidate.TooDeep:
 		case candidate.Owned != "":
@@ -688,6 +698,7 @@ func attributionListOf(candidates []delivery.ResolvedCandidate) attributionList 
 // rows count, by its row key (PullRequestMember), for each pull request a row holds
 // (readAttribution). readDeliveryDays attributes the rows of each day it reads by it.
 type attribution struct {
+	store *Store
 	lists map[string]attributionList
 }
 
@@ -702,30 +713,31 @@ func (a attribution) counts(repo string, list attributionList) counted {
 }
 
 // of is what pr counts for, by its attribution list (counts).
-func (a attribution) of(pr delivery.DeliveryPullRequest) counted {
-	return a.counts(pr.Repo, a.lists[PullRequestMember(pr.Repo, pr.Number)])
+func (a attribution) of(pr ports.PullRequest) counted {
+	key := pr.Key()
+	return a.counts(key.Repo, a.lists[PullRequestMember(key.Repo, key.Number)])
 }
 
 // check is what a PR-checks run counts for: where its pull request counts (counts, by the pull
 // request's list), under its repository's plain owner key where it names no pull request or one no
 // row holds.
-func (a attribution) check(run delivery.DeliveryRun) []counted {
+func (a attribution) check(run ports.Run) []counted {
 	var list attributionList
-	if run.PRNumber != nil {
-		list = a.lists[PullRequestMember(run.Repo, *run.PRNumber)]
+	if number := run.PRNumber(); number != nil {
+		list = a.lists[PullRequestMember(run.Repo(), *number)]
 	}
-	return []counted{a.counts(run.Repo, list)}
+	return []counted{a.counts(run.Repo(), list)}
 }
 
-func (a attribution) pullRequest(pr delivery.DeliveryPullRequest, deploy *delivery.PullRequestDeploy, runs map[int64]delivery.DeliveryRun) dayPR {
-	pr.Deploy = deploy
+func (a attribution) pullRequest(pr ports.PullRequest, deployed bool, runs map[int64]ports.Run) dayPR {
+	key := pr.Key()
 	entry := dayPR{
-		pr: measures.PROf(pr), repo: pr.Repo, member: PullRequestMember(pr.Repo, pr.Number),
+		pr: pr, deployed: deployed, repo: key.Repo, member: PullRequestMember(key.Repo, key.Number),
 		counted: a.of(pr),
 	}
-	if deploy != nil && deploy.RunID != nil {
-		if run, found := runs[*deploy.RunID]; found {
-			entry.deploy = &dayItem{member: RunMember(run.Repo, run.RunID), day: measures.Midnight(run.StartedAt)}
+	if id := pr.DeployRunID(); deployed && id != nil {
+		if run, found := runs[*id]; found {
+			entry.deploy = &dayItem{member: RunMember(run.Repo(), run.ID()), day: dayparts.Midnight(run.StartedAt())}
 		}
 	}
 	return entry
@@ -736,24 +748,23 @@ func (a attribution) pullRequest(pr delivery.DeliveryPullRequest, deploy *delive
 // for: the terminal of each constant list its pull requests hold, once each, and, where it ships a
 // pull request whose list is not constant or has no terminal, or ships none, an owner key of its
 // repository with those projects as its sharers and the distinct lists of the rest.
-func (a attribution) deploy(run delivery.DeliveryRun, reached bool, shipped []*delivery.DeliveryPullRequest) dayDeploy {
+func (a attribution) deploy(run ports.Run, reached bool, shipped ports.PullRequests) dayDeploy {
 	deploy := dayDeploy{
-		run: measures.Run{
-			ID: run.RunID, StartedAt: run.StartedAt, Conclusion: run.Conclusion,
-			ReachedProduction: reached, ShippedPRs: len(shipped),
-		},
-		repo: run.Repo, member: RunMember(run.Repo, run.RunID),
+		run: run, reached: reached, shipped: shipped.Len(),
+		repo: run.Repo(), member: RunMember(run.Repo(), run.ID()),
 	}
-	for _, pr := range shipped {
-		deploy.ships = append(deploy.ships, dayItem{member: PullRequestMember(pr.Repo, pr.Number), day: measures.Midnight(*pr.MergedAt)})
+	for pr := range shipped.All() {
+		key := pr.Key()
+		deploy.ships = append(deploy.ships, dayItem{member: PullRequestMember(key.Repo, key.Number), day: dayparts.Midnight(*pr.MergedAt())})
 	}
 	// Once in each project a constant list of its pull requests counts for; once more under its
 	// repository's key where any of them counts by another list, or none ships.
-	owned := len(shipped) == 0
+	owned := shipped.Len() == 0
 	var sharers []string
 	var lists []attributionList
-	for _, pr := range shipped {
-		list := a.lists[PullRequestMember(pr.Repo, pr.Number)]
+	for pr := range shipped.All() {
+		key := pr.Key()
+		list := a.lists[PullRequestMember(key.Repo, key.Number)]
 		if !list.constant() || list.terminal == "" {
 			owned, lists = true, append(lists, list)
 			continue
@@ -764,17 +775,17 @@ func (a attribution) deploy(run delivery.DeliveryRun, reached bool, shipped []*d
 		}
 	}
 	if owned {
-		deploy.projects = append(deploy.projects, counted{project: OwnerKey(run.Repo, sharers, lists), via: true})
+		deploy.projects = append(deploy.projects, counted{project: OwnerKey(run.Repo(), sharers, lists), via: true})
 	}
 	return deploy
 }
 
 // checkRuns is runs, PR-checks runs started on the day, each attributed to what its pull request
 // counts for (check).
-func (a attribution) checkRuns(runs []delivery.DeliveryRun) []dayCIRun {
-	attributed := make([]dayCIRun, len(runs))
-	for i, run := range runs {
-		attributed[i] = dayCIRun{run: run, member: RunMember(run.Repo, run.RunID), projects: a.check(run)}
+func (a attribution) checkRuns(runs ports.Runs) []dayCIRun {
+	attributed := make([]dayCIRun, 0, runs.Len())
+	for run := range runs.All() {
+		attributed = append(attributed, dayCIRun{run: run, member: RunMember(run.Repo(), run.ID()), projects: a.check(run)})
 	}
 	return attributed
 }
@@ -783,19 +794,19 @@ func (a attribution) checkRuns(runs []delivery.DeliveryRun) []dayCIRun {
 // to what the deploy it is counts for: deploys is every deploy run on main started on the day
 // (deploy), which holds every push run on main among them, and a run it does not hold counts for
 // its repository's plain owner key.
-func (a attribution) pushRuns(runs []delivery.DeliveryRun, deploys []dayDeploy) []dayCIRun {
+func (a attribution) pushRuns(runs ports.Runs, deploys []dayDeploy) []dayCIRun {
 	projects := make(map[string][]counted, len(deploys))
 	for _, deploy := range deploys {
 		projects[deploy.member] = deploy.projects
 	}
-	attributed := make([]dayCIRun, len(runs))
-	for i, run := range runs {
-		member := RunMember(run.Repo, run.RunID)
+	attributed := make([]dayCIRun, 0, runs.Len())
+	for run := range runs.All() {
+		member := RunMember(run.Repo(), run.ID())
 		counts, held := projects[member]
 		if !held {
-			counts = []counted{{project: OwnerKey(run.Repo, nil, nil), via: true}}
+			counts = []counted{{project: OwnerKey(run.Repo(), nil, nil), via: true}}
 		}
-		attributed[i] = dayCIRun{run: run, member: member, projects: counts}
+		attributed = append(attributed, dayCIRun{run: run, member: member, projects: counts})
 	}
 	return attributed
 }
@@ -811,9 +822,9 @@ func (a attribution) pushRuns(runs []delivery.DeliveryRun, deploys []dayDeploy) 
 // row holds no inputs. The three reads depend on none of each other, and are read side by side;
 // none is made where it has nothing to read. Each sends its list in statements of at most
 // statementBytes (statementChunks): the pull requests of a read of many days grow with them.
-func readAttribution(ctx context.Context, s *Store, prs []delivery.DeliveryPullRequest, checks []delivery.DeliveryRun) (attribution, error) {
+func readAttribution(ctx context.Context, s *Store, prs iter.Seq[ports.PullRequest], checks iter.Seq[ports.Run]) (attribution, error) {
 	pool := s.database.Pool
-	var resolve []delivery.PullRequestKey
+	var resolve []ports.PullRequestKey
 	var keys []string
 	keyed := map[string][]string{}
 	// checked is a PR-checks run's pull request: its row key, its repository and its number.
@@ -823,46 +834,48 @@ func readAttribution(ctx context.Context, s *Store, prs []delivery.DeliveryPullR
 	}
 	var pulls []checked
 	named := map[string]bool{}
-	for _, pr := range prs {
-		member := PullRequestMember(pr.Repo, pr.Number)
+	for pr := range prs {
+		key := pr.Key()
+		member := PullRequestMember(key.Repo, key.Number)
 		if named[member] {
 			continue
 		}
 		named[member] = true
 		switch {
-		case pr.Attribution != nil:
-			resolve = append(resolve, delivery.PullRequestKey{Repo: pr.Repo, Number: pr.Number})
-		case pr.IssueKey != nil:
-			if len(keyed[*pr.IssueKey]) == 0 {
-				keys = append(keys, *pr.IssueKey)
+		case pr.HasAttribution():
+			resolve = append(resolve, key)
+		case pr.IssueKey() != nil:
+			issue := *pr.IssueKey()
+			if len(keyed[issue]) == 0 {
+				keys = append(keys, issue)
 			}
-			keyed[*pr.IssueKey] = append(keyed[*pr.IssueKey], member)
+			keyed[issue] = append(keyed[issue], member)
 		}
 	}
-	for _, run := range checks {
-		if run.PRNumber == nil {
+	for run := range checks {
+		if run.PRNumber() == nil {
 			continue
 		}
-		member := PullRequestMember(run.Repo, *run.PRNumber)
+		member := PullRequestMember(run.Repo(), *run.PRNumber())
 		if named[member] {
 			continue
 		}
 		named[member] = true
-		resolve = append(resolve, delivery.PullRequestKey{Repo: run.Repo, Number: *run.PRNumber})
-		pulls = append(pulls, checked{member: member, repo: run.Repo, number: int32(*run.PRNumber)})
+		resolve = append(resolve, ports.PullRequestKey{Repo: run.Repo(), Number: *run.PRNumber()})
+		pulls = append(pulls, checked{member: member, repo: run.Repo(), number: int32(*run.PRNumber())})
 	}
-	resolved := map[delivery.PullRequestKey][]delivery.ResolvedCandidate{}
+	resolved := map[ports.PullRequestKey]attributionList{}
 	issueProjects, checkProjects := map[string]string{}, map[string]string{}
 	var reads []func(context.Context) error
 	if len(resolve) > 0 {
 		reads = append(reads, func(ctx context.Context) error {
-			size := func(pull *delivery.PullRequestKey) int { return 4 + len(pull.Repo) + 4 + 4 }
+			size := func(pull *ports.PullRequestKey) int { return 4 + len(pull.Repo) + 4 + 4 }
 			for chunk := range statementChunks(resolve, paramBytes(2), size) {
-				found, err := s.attributor.ResolvedCandidates(ctx, pool, chunk)
-				if err != nil {
+				if err := s.delivery.Resolve(ctx, pool, chunk, func(key ports.PullRequestKey, candidates iter.Seq[ports.Candidate]) {
+					resolved[key] = attributionListOf(candidates)
+				}); err != nil {
 					return err
 				}
-				maps.Copy(resolved, found)
 			}
 			return nil
 		})
@@ -917,7 +930,7 @@ func readAttribution(ctx context.Context, s *Store, prs []delivery.DeliveryPullR
 	if err := store.ReadSideBySide(ctx, reads...); err != nil {
 		return attribution{}, err
 	}
-	attribute := attribution{lists: make(map[string]attributionList, len(named))}
+	attribute := attribution{store: s, lists: make(map[string]attributionList, len(named))}
 	for key, project := range issueProjects {
 		for _, member := range keyed[key] {
 			attribute.lists[member] = attributionList{terminal: project}
@@ -926,8 +939,8 @@ func readAttribution(ctx context.Context, s *Store, prs []delivery.DeliveryPullR
 	for member, project := range checkProjects {
 		attribute.lists[member] = attributionList{terminal: project}
 	}
-	for pull, candidates := range resolved {
-		attribute.lists[PullRequestMember(pull.Repo, pull.Number)] = attributionListOf(candidates)
+	for pull, list := range resolved {
+		attribute.lists[PullRequestMember(pull.Repo, pull.Number)] = list
 	}
 	return attribute, nil
 }
@@ -986,7 +999,7 @@ type familyRows struct {
 	// deployVia, checkVia and pushVia are, for each of deploys, checks and pushes, whether it
 	// reached the project through its repository.
 	deployVia         []bool
-	checks, pushes    []delivery.DeliveryRun
+	checks, pushes    []ports.Run
 	checkVia, pushVia []bool
 }
 
@@ -1041,12 +1054,12 @@ func (d DeliveryDay) Rows(project string) ProjectDay {
 	}
 	for _, family := range []struct {
 		runs []dayCIRun
-		into func(rows *familyRows, run delivery.DeliveryRun, via bool)
+		into func(rows *familyRows, run ports.Run, via bool)
 	}{
-		{d.checks, func(rows *familyRows, run delivery.DeliveryRun, via bool) {
+		{d.checks, func(rows *familyRows, run ports.Run, via bool) {
 			rows.checks, rows.checkVia = append(rows.checks, run), append(rows.checkVia, via)
 		}},
-		{d.pushes, func(rows *familyRows, run delivery.DeliveryRun, via bool) {
+		{d.pushes, func(rows *familyRows, run ports.Run, via bool) {
 			rows.pushes, rows.pushVia = append(rows.pushes, run), append(rows.pushVia, via)
 		}},
 	} {
@@ -1057,8 +1070,8 @@ func (d DeliveryDay) Rows(project string) ProjectDay {
 			}
 			via := run.projects[index].via
 			family.into(&all, run.run, via)
-			family.into(repoRows(run.run.Repo), run.run, via)
-			members[Member{Family: KindCI, DeployRepo: d.deployRepo, RowKey: run.member, Repo: run.run.Repo}] = true
+			family.into(repoRows(run.run.Repo()), run.run, via)
+			members[Member{Family: KindCI, DeployRepo: d.deployRepo, RowKey: run.member, Repo: run.run.Repo()}] = true
 		}
 	}
 	if all.empty() {
@@ -1083,11 +1096,11 @@ func (d DeliveryDay) Rows(project string) ProjectDay {
 // pr-ci's job series have none: a job with no result that day has no part. These are project
 // totals even when keyed by deploy repository: a repository's cut gets no zero row, built or
 // explicit (repositoryRows, R12), so its day with no row of a series reads "no data".
-func ZeroDeliveryDay(settings delivery.DeliverySettings, project string, day time.Time, repos []string) ProjectDay {
-	zero := ProjectDay{Project: project, Day: measures.Midnight(day)}
-	cards := measures.DeployCards(settings)
+func (s *Store) ZeroDeliveryDay(settings ports.PopulationSettings, project string, day time.Time, repos []string) ProjectDay {
+	zero := ProjectDay{Project: project, Day: dayparts.Midnight(day)}
+	cards := settings.Cards()
 	for _, repo := range slices.Concat([]string{""}, repos) {
-		d := DeliveryDay{Day: zero.Day, deployRepo: repo, cards: cards}
+		d := DeliveryDay{store: s, Day: zero.Day, deployRepo: repo, cards: cards}
 		zero.Rows = append(zero.Rows, d.buildFamilies(project, "", familyRows{}, true)...)
 	}
 	return zero
@@ -1108,7 +1121,7 @@ func (d DeliveryDay) build(project, repo string, rows familyRows) []DayRow {
 func (d DeliveryDay) buildFamilies(project, repo string, rows familyRows, every bool) []DayRow {
 	var built []DayRow
 	keyed := d.deployRepo != ""
-	add := func(slug string, parts, viaParts []measures.DayPart) {
+	add := func(slug string, parts, viaParts []dayparts.Part) {
 		via := make(map[string]int, len(viaParts))
 		for _, part := range viaParts {
 			via[part.Series] = part.N
@@ -1117,65 +1130,64 @@ func (d DeliveryDay) buildFamilies(project, repo string, rows familyRows, every 
 			part.ViaRepository = via[part.Series]
 			built = append(built, DayRow{
 				ProjectKey: project, EvalID: EvalID(project, slug), DeployRepo: d.deployRepo, Repo: repo,
-				Listed: !strings.HasPrefix(part.Series, measures.JobSeriesPrefix), DayPart: part,
+				Listed: !strings.HasPrefix(part.Series, d.store.metadata.JobSeriesPrefix), Part: part,
 			})
 		}
 	}
 	if every || len(rows.prs) > 0 {
-		var prs, viaPRs []measures.PR
+		prs, viaPRs := d.store.delivery.NewPullRequestParts(), d.store.delivery.NewPullRequestParts()
 		for _, pr := range rows.prs {
-			prs = append(prs, pr.pr)
+			prs.Add(pr.pr, pr.deployed)
 			if pr.via {
-				viaPRs = append(viaPRs, pr.pr)
+				viaPRs.Add(pr.pr, pr.deployed)
 			}
 		}
 		for _, builder := range []struct {
 			slug  string
-			build func(time.Time, []measures.PR) []measures.DayPart
+			build func(ports.PullRequestParts, time.Time) []dayparts.Part
 		}{
-			{SlugMergeToProduction, measures.MergeToProductionDay},
-			{SlugFirstCommitToProduction, measures.FirstCommitToProductionDay},
-			{SlugOpenToProduction, measures.OpenToProductionDay},
-			{SlugPROpenToMerge, measures.OpenToMergeDay},
-			{SlugReworkShare, measures.ReworkShareDay},
+			{SlugMergeToProduction, ports.PullRequestParts.MergeToProduction},
+			{SlugFirstCommitToProduction, ports.PullRequestParts.FirstCommitToProduction},
+			{SlugOpenToProduction, ports.PullRequestParts.OpenToProduction},
+			{SlugPROpenToMerge, ports.PullRequestParts.OpenToMerge},
+			{SlugReworkShare, ports.PullRequestParts.ReworkShare},
 		} {
 			if readsDeployRepo(builder.slug) == keyed {
-				add(builder.slug, builder.build(d.Day, prs), builder.build(d.Day, viaPRs))
+				add(builder.slug, builder.build(prs, d.Day), builder.build(viaPRs, d.Day))
 			}
 		}
 	}
 	if keyed && (every || len(rows.deploys) > 0) {
-		var runs, viaRuns []measures.Run
+		runs, viaRuns := d.store.delivery.NewDeployParts(), d.store.delivery.NewDeployParts()
 		for i, deploy := range rows.deploys {
-			runs = append(runs, deploy.run)
+			runs.Add(deploy.run, deploy.reached, deploy.shipped)
 			if rows.deployVia[i] {
-				viaRuns = append(viaRuns, deploy.run)
+				viaRuns.Add(deploy.run, deploy.reached, deploy.shipped)
 			}
 		}
-		add(SlugDeployFrequency, measures.DeployFrequencyDay(d.Day, runs), measures.DeployFrequencyDay(d.Day, viaRuns))
-		add(SlugDeployRunSuccess, measures.DeployRunSuccessDay(d.Day, runs), measures.DeployRunSuccessDay(d.Day, viaRuns))
+		add(SlugDeployFrequency, runs.DeployFrequency(d.Day), viaRuns.DeployFrequency(d.Day))
+		add(SlugDeployRunSuccess, runs.DeployRunSuccess(d.Day), viaRuns.DeployRunSuccess(d.Day))
 	}
 	if keyed && (every || len(rows.checks) > 0) {
-		parts := measures.PRChecksDay(d.Day, rows.checks, d.checkJobs)
-		add(SlugPRCI, parts, measures.PRChecksDay(d.Day, viaOnly(rows.checks, rows.checkVia), d.checkJobs))
+		parts := d.store.runParts(rows.checks, nil).PRChecks(d.Day, d.checkJobs)
+		add(SlugPRCI, parts, d.store.runParts(rows.checks, rows.checkVia).PRChecks(d.Day, d.checkJobs))
 	}
-	if keyed && (every || len(rows.pushes) > 0) {
-		parts := measures.DeployJobsDay(d.Day, rows.pushes, d.pushJobs, d.cards)
-		viaParts := measures.DeployJobsDay(d.Day, viaOnly(rows.pushes, rows.pushVia), d.pushJobs, d.cards)
-		for _, card := range d.cards {
-			add(cardSlugs[card.CardID], parts[card.CardID], viaParts[card.CardID])
+	if keyed && d.cards != nil && (every || len(rows.pushes) > 0) {
+		parts := d.store.runParts(rows.pushes, nil).DeployJobs(d.Day, d.pushJobs, d.cards)
+		viaParts := d.store.runParts(rows.pushes, rows.pushVia).DeployJobs(d.Day, d.pushJobs, d.cards)
+		for i := 0; i < d.cards.Len(); i++ {
+			card := d.cards.ID(i)
+			add(d.store.cardSlugs[card], parts.Card(card), viaParts.Card(card))
 		}
 	}
 	return built
 }
 
-// viaOnly is the runs of runs whose via is set, those that reached the project through their
-// repository, in their order.
-func viaOnly(runs []delivery.DeliveryRun, via []bool) []delivery.DeliveryRun {
-	var kept []delivery.DeliveryRun
+func (s *Store) runParts(runs []ports.Run, via []bool) ports.RunParts {
+	kept := s.delivery.NewRunParts()
 	for i, run := range runs {
-		if via[i] {
-			kept = append(kept, run)
+		if via == nil || via[i] {
+			kept.Add(run)
 		}
 	}
 	return kept
@@ -1204,13 +1216,9 @@ func viaOnly(runs []delivery.DeliveryRun, via []bool) []delivery.DeliveryRun {
 // committed (drainChanges), as every writer of the day rows does.
 func (s *Store) WriteUnownedP0Day(ctx context.Context, project string, day time.Time, builtBy string) error {
 	pool := s.database.Pool
-	issues, err := delivery.ListUnownedP0(ctx, pool, project)
+	keys, err := s.delivery.UnownedP0Keys(ctx, pool, project)
 	if err != nil {
 		return fmt.Errorf("list the unowned P0 issues of %s: %w", project, err)
-	}
-	keys := make([]string, len(issues))
-	for index, issue := range issues {
-		keys[index] = issue.Key
 	}
 	repos, err := legionfacts.ReadRepos(ctx, pool, keys)
 	if err != nil {
@@ -1228,7 +1236,7 @@ func (s *Store) WriteUnownedP0Day(ctx context.Context, project string, day time.
 		return fmt.Errorf("begin the unowned-p0 rows of %s: %w", project, err)
 	}
 	defer tx.Rollback(ctx)
-	evalID, date := EvalID(project, SlugUnownedP0), measures.Midnight(day)
+	evalID, date := EvalID(project, SlugUnownedP0), dayparts.Midnight(day)
 	// newest is each repository's newest row at or before the day, the project's among them, read
 	// over the primary key's range of the eval's series.
 	type newestRow struct {
@@ -1267,7 +1275,7 @@ func (s *Store) WriteUnownedP0Day(ctx context.Context, project string, day time.
 		if last, held := newest[repo]; held && last.day.Equal(date) && last.value == count {
 			at = last.at
 		}
-		written = append(written, DayRow{ProjectKey: project, EvalID: evalID, Repo: repo, Listed: true, DayPart: measures.DayPart{
+		written = append(written, DayRow{ProjectKey: project, EvalID: evalID, Repo: repo, Listed: true, Part: dayparts.Part{
 			Series: SeriesUnownedP0, Day: date, N: n, Sum: &count, Max: &count, LastValue: &count, LastAt: &at,
 		}})
 	}
@@ -1297,7 +1305,7 @@ func (s *Store) WriteUnownedP0Day(ctx context.Context, project string, day time.
 // repositories each one's, so that day's count is their sum, as the project's own row is the sum
 // of its repositories' (WriteUnownedP0Day). Every figure is nil where parts hold no row of the
 // series.
-func unownedP0Statistics(parts []measures.DayPart, _ Range) Statistics {
+func unownedP0Statistics(parts []dayparts.Part, _ Range) Statistics {
 	stats := blank("value", "n")
 	n, held, counted := 0, false, false
 	var newest time.Time

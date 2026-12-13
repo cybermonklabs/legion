@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -185,7 +186,7 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 
 	started := time.Now()
 	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2,
-		model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob writes on the other process.\n"))
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}, appendBlocks(t, "Bob writes on the other process.\n"))
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
 	stored := storedMarkdown(t, pair.database, pair.artifactID)
 	if !strings.Contains(stored, "Bob writes on the other process.") {
@@ -216,7 +217,7 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	editAsConnectedPeer(t, pair.taskA, pair.artifactID, 1, alice, appendBlocks(t, "Alice types once.\n"))
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
 	notes := runCatchUps(t, pair.taskA)
@@ -234,7 +235,7 @@ func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
 		t.Fatalf("task A's own appends cost %d catch-up reads, want none", reads)
 	}
 
-	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob writes.\n"))
+	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}, appendBlocks(t, "Bob writes.\n"))
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
 	waitNote(t, notes.reads, pair.artifactID, "the other process's append")
 }
@@ -269,7 +270,7 @@ func TestOwnAppendsMadeWhileBehindFoldIntoTheCursor(t *testing.T) {
 func TestABrowserAppendFromARoomBehindTheHeadIsStoredAndTheRoomNeverFails(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "Bob's paragraph.\n")
+	pair.leaveTaskABehind(t, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}, "Bob's paragraph.\n")
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
 	cursor := pair.taskA.cursorOf(room)
 	behindAt := cursor.heldThrough()
@@ -299,7 +300,7 @@ func TestABrowserAppendFromARoomBehindTheHeadIsStoredAndTheRoomNeverFails(t *tes
 	if markdown := liveMarkdownOf(t, pair.taskA, pair.artifactID); !strings.Contains(markdown, "Bob's paragraph.") {
 		t.Fatalf("task A's room renders %q after its catch-up, want Bob's paragraph", markdown)
 	}
-	commitNamedVersion(t, pair.taskA, pair.artifactID, model.Actor{Kind: "session", ID: "versioner-a"})
+	commitNamedVersion(t, pair.taskA, pair.artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "versioner-a"}})
 	if markdown, at := latestVersionOf(t, pair.database, pair.artifactID); at != head || markdown != storedMarkdown(t, pair.database, pair.artifactID) {
 		t.Fatalf("task A's named version = %q at %d, want the stored document at the head %d", markdown, at, head)
 	}
@@ -322,7 +323,7 @@ func liveMarkdownOf(t *testing.T, service *Service, artifactID string) string {
 func TestACatchUpSkipsTheRowsItsInstanceHolds(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's first paragraph.\n")
 	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 1, bob, appendBlocks(t, "Bob's second paragraph.\n"))
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
@@ -358,8 +359,8 @@ func TestACatchUpSkipsTheRowsItsInstanceHolds(t *testing.T) {
 func TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice-on-task-a"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 	pair.leaveTaskABehind(t, 1, bob,
 		":::ask{#bob-ask urgency=\"high\" multiple=\"false\"}\nWhich transport?\n:::\n")
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
@@ -449,7 +450,7 @@ func TestACompactionLeavesACurrentRoomOpen(t *testing.T) {
 	if err != nil || outcome != catchUpCurrent {
 		t.Fatalf("catch task A's room up after the compaction = %v, %v, want catchUpCurrent", outcome, err)
 	}
-	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 9, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob writes after the compaction.\n"))
+	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 9, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}, appendBlocks(t, "Bob writes after the compaction.\n"))
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
 	outcome, err = pair.taskA.catchUpRoom(context.Background(), pair.database.Pool, pair.artifactID, room)
 	if err != nil || outcome != catchUpApplied {
@@ -535,7 +536,7 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 	serveTwoBuilds(t, database)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, database)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedServiceText(t, service, artifactID, "First.\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the room: %v", err)
@@ -613,7 +614,7 @@ func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	catchUps := pair.taskA.catchUps
 	now := time.Now()
 	catchUps.now = func() time.Time { return now }
-	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob"}, "Bob's paragraph.\n")
+	pair.leaveTaskABehind(t, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}, "Bob's paragraph.\n")
 
 	blind, release := store.HoldsConnection(context.Background())
 	defer release()
@@ -693,7 +694,7 @@ func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testi
 	}()
 	waitForCatchUpsIdle(t, pair.taskA, pair.artifactID)
 
-	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob writes while the listener is redialing.\n")
+	pair.leaveTaskABehind(t, 2, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}, "Bob writes while the listener is redialing.\n")
 	close(up)
 	select {
 	case <-connected:
@@ -920,7 +921,7 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}
 	for _, paragraph := range []string{"Agent's first.", "Agent's second."} {
 		if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", Markdown: paragraph, After: "Second."}}, agent, nil); err != nil {
 			t.Fatalf("apply %q: %v", paragraph, err)

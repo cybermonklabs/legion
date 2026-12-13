@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -654,7 +655,7 @@ func TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing(t *testing.T) {
 
 	queued := queueAKeystrokeEachSideOfTheClose(t, database, service, alice, artifactID, "Context", 4*closeMargin)
 
-	closer := model.Actor{Kind: "user", ID: "carol"}
+	closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 	err := joinedWrite(service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
 		// The issue route holds the issue's owner lock before it writes any document.
@@ -1419,13 +1420,13 @@ func TestTheAppendGatesCloseMovesTheRecordsLatestEditSourceToThePendingSettlemen
 	// so the record and the row hold that edit's source alone.
 	waitForLandedAppends(t, service, artifactID)
 	alicesRoom := service.srv.GetDoc(artifactID)
-	editor := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	editor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 	service.recordActor(t, artifactID, editor)
 	// A landed browser edit's staging writes the document's pending-settlement row as well as
 	// the record (recordActor), and the move this test reads is the close's. So the row is put
 	// back to the source the seed's append left on it, user:seed: the reading below then finds
 	// somebody other than alice, and the close is what puts her there.
-	recordRowEditSource(t, service, artifactID, model.Actor{Kind: "user", ID: "seed"})
+	recordRowEditSource(t, service, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "seed"}})
 
 	holdSettlements()
 	writeIssueClosed(t, database, "DOC-1", true)
@@ -1543,7 +1544,7 @@ func TestACloseForARefusedAppendLeavesThePendingSettlementRowTheRoomThatLoadedIn
 	// the head is read, so the head stands still unless her keystroke moves it.
 	waitForLandedAppends(t, service, artifactID)
 	head := storedHead(t, database, artifactID)
-	alicesEdit := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	alicesEdit := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 	typeOver(t, alice, "before", "alice typed")
 	waitFor(t, roomWait(t), "alice's keystroke on the open issue to be stored", func() bool {
 		return storedHead(t, database, artifactID) > head
@@ -1591,7 +1592,7 @@ func TestACloseForARefusedAppendLeavesThePendingSettlementRowTheRoomThatLoadedIn
 	waitFor(t, roomWait(t), "the record of the room that loaded while the close waited to hold bob's browser alone", func() bool {
 		return connectedBrowsers(service, artifactID) == 1
 	})
-	bobsEdit := model.Actor{Kind: "user", ID: "bob", Proven: true}
+	bobsEdit := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob", Proven: true}}
 	typeOver(t, bob, "alice typed", "bob typed while the close waited")
 	waitFor(t, roomWait(t), "bob's keystroke to write him to the pending-settlement row of "+artifactID, func() bool {
 		named := pendingSettlementActor(t, service, artifactID)
@@ -1670,7 +1671,7 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowASettlementTookWhile
 	// the head is read, so the head stands still unless her keystroke moves it.
 	waitForLandedAppends(t, taskA, artifactID)
 	head := storedHead(t, database, artifactID)
-	alicesEdit := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	alicesEdit := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 	typeOver(t, alice, "before", "alice typed")
 	waitFor(t, roomWait(t), "alice's keystroke on the open issue to be stored", func() bool {
 		return storedHead(t, database, artifactID) > head
@@ -1773,7 +1774,7 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereItsSnapshotRead
 	waitForLandedAppends(t, taskA, artifactID)
 	settleTheDocumentNow(t, taskA, artifactID)
 	requireNoPendingSettlement(t, taskA, artifactID, "the settlement before the close")
-	alicesEdit := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	alicesEdit := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 	taskA.recordActor(t, artifactID, alicesEdit)
 	// A landed browser edit's staging writes the row that edit leaves (recordActor), and a
 	// document owing no settlement is the state this test stages: the row goes again, so the
@@ -1806,7 +1807,7 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereItsSnapshotRead
 
 	writeIssueClosed(t, database, "DOC-1", false)
 	taskB, _ := newTestServiceInstance(t, database)
-	carolsEdit := model.Actor{Kind: "user", ID: "carol"}
+	carolsEdit := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 	writeThroughLedger(t, taskB, artifactID, carolsEdit, "Carol typed on the other task.\n", withoutVersion)
 	requirePendingSettlementActor(t, taskB, artifactID, carolsEdit,
 		"carol's write on the other task, whose row the settlement below takes")
@@ -1884,7 +1885,7 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereTheRecordsSourc
 	// the head is read, so the head stands still unless her keystroke moves it.
 	waitForLandedAppends(t, service, artifactID)
 	head := storedHead(t, database, artifactID)
-	alicesEdit := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	alicesEdit := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 	typeOver(t, alice, "before", "alice typed")
 	waitFor(t, roomWait(t), "alice's keystroke on the open issue to be stored", func() bool {
 		return storedHead(t, database, artifactID) > head
@@ -1894,7 +1895,7 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereTheRecordsSourc
 	requirePendingSettlementActor(t, service, artifactID, alicesEdit,
 		"alice's keystroke landed on the open issue, the last append to write the row")
 
-	bobsEdit := model.Actor{Kind: "user", ID: "bob"}
+	bobsEdit := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	recordRowEditSource(t, service, artifactID, bobsEdit)
 	requirePendingSettlementActor(t, service, artifactID, bobsEdit,
 		"bob's committed write, which names him on the row and leaves the record alone")
@@ -1924,7 +1925,7 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereTheRecordsSourc
 	}
 	creditSeq := recordCreditSeq(t, service, artifactID)
 
-	carolsEdit := model.Actor{Kind: "user", ID: "carol"}
+	carolsEdit := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 	recordRoomEditSource(service, artifactID, carolsEdit)
 	if moved := recordCreditSeq(t, service, artifactID); moved == creditSeq {
 		t.Fatalf("the record of %s still stands at credit sequence %d, the one the parked close read its source at: carol's recorded edit must move it, or there is nothing here for the sequence to refuse",
@@ -2048,19 +2049,19 @@ func TestAnIssuesCloseWritesNoPendingSettlementRowASettlementTookInsideItsSnapsh
 	if err := taskA.Evict(context.Background(), artifactID); err != nil {
 		t.Fatalf("evict the room the seed loaded: %v", err)
 	}
-	alicesEdit := model.Actor{Kind: "user", ID: "alice"}
+	alicesEdit := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	taskA.recordActor(t, artifactID, alicesEdit)
 	// A landed browser edit's staging writes the document's pending-settlement row as well as
 	// the record (recordActor), and the row the close reads at its snapshot is the one the seed's
 	// append left: the seed's name goes back on it, so alice's edit is the record's alone and the
 	// close has an older row to read.
-	recordRowEditSource(t, taskA, artifactID, model.Actor{Kind: "user", ID: "seed"})
+	recordRowEditSource(t, taskA, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "seed"}})
 	requireRecordLastActor(t, taskA, artifactID, alicesEdit)
-	requirePendingSettlementActor(t, taskA, artifactID, model.Actor{Kind: "user", ID: "seed"},
+	requirePendingSettlementActor(t, taskA, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "seed"}},
 		"the seed's append, which leaves the row the close reads at its snapshot")
 
 	taskB, _ := newTestServiceInstance(t, database)
-	carolsEdit := model.Actor{Kind: "user", ID: "carol"}
+	carolsEdit := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 	parked, release := parkCloseBetweenItsSnapshotReads(taskA, artifactID)
 	handled := closeIssueOnItsOwnGoroutine(t, taskA, "DOC-1")
 	awaitCloseParked(t, parked)
@@ -2146,7 +2147,7 @@ func TestTheAppendGatesCloseWritesNoPendingSettlementRowASettlementTookInsideIts
 	// the head is read, so the head stands still unless her keystroke moves it.
 	waitForLandedAppends(t, taskA, artifactID)
 	head := storedHead(t, database, artifactID)
-	alicesEdit := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	alicesEdit := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 	typeOver(t, alice, "before", "alice typed")
 	waitFor(t, roomWait(t), "alice's keystroke on the open issue to be stored", func() bool {
 		return storedHead(t, database, artifactID) > head
@@ -2157,7 +2158,7 @@ func TestTheAppendGatesCloseWritesNoPendingSettlementRowASettlementTookInsideIts
 		"alice's keystroke landed on the open issue, the row the close reads at its snapshot")
 
 	taskB, _ := newTestServiceInstance(t, database)
-	carolsEdit := model.Actor{Kind: "user", ID: "carol"}
+	carolsEdit := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 	parked, release := parkCloseBetweenItsSnapshotReads(taskA, artifactID)
 
 	holdSettlements()

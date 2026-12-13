@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -706,7 +707,7 @@ const goingGoneBatch = 200
 // goingSweepActor is who the sweep states a run's node gone as: the server's sweep, which acts
 // for no person, as graphstore.FrameWriter, which states the frame it ends a run with, acts for
 // none. The run's author asked the question; its end an hour on is none of their writing.
-var goingSweepActor = model.Actor{Kind: "system", ID: "going-sweep"}
+var goingSweepActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "going-sweep"}}
 
 // goingRunsPastTheHour is the sweep's first read of the runs past the hour, $1
 // contracts.GoingRequestTTL in seconds, $2 goingGoneBatch and $3 the cut (sweepGoingRequests): the

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
@@ -112,7 +113,7 @@ func TestTheFailingJobsItemsAreThePipelinesFailingJobs(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	fixture := deliverytest.Seed(t, database.Pool, deliveryseed.Spec{Seed: 2916, OneProject: true, Days: 14})
-	refreshEvalDays(t, evals.New(database, deps.Docs, deps.Events, deps.Attributor), database, fixture.To.Add(-time.Minute))
+	refreshEvalDays(t, evalRegistryOf(database, deps), database, fixture.To.Add(-time.Minute))
 
 	// A pull-request checks run that failed a job, ending the window one second past the 24 hours
 	// after its start: it started before the 24 hours the table counts and completed inside them.
@@ -178,7 +179,8 @@ func TestTheSlowestJobsItemsAreThePipelinesSlowestJobs(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	fixture := deliverytest.Seed(t, database.Pool, deliveryseed.Spec{Seed: 2916, OneProject: true, Days: 14})
-	refreshEvalDays(t, evals.New(database, deps.Docs, deps.Events, deps.Attributor), database, fixture.To.Add(-time.Minute))
+	registry := evalRegistryOf(database, deps)
+	refreshEvalDays(t, registry, database, fixture.To.Add(-time.Minute))
 	// The Pipeline's seven days ending on the history's eleventh, and the items' range of the
 	// same days.
 	pinned := fixture.From.AddDate(0, 0, 11).Add(-time.Second)
@@ -209,9 +211,9 @@ func TestTheSlowestJobsItemsAreThePipelinesSlowestJobs(t *testing.T) {
 	for _, job := range slowest {
 		minN = max(minN, job.Total.N+1)
 	}
-	if _, err := evals.New(database, deps.Docs, deps.Events, deps.Attributor).Register(t.Context(), evals.Registration{
+	if _, err := registry.Register(t.Context(), evals.Registration{
 		Project: fixture.Project, Slug: "pr-ci", Caller: evalAuthor,
-		Series: []evals.SeriesChange{{Series: evals.SeriesJobs, MinN: evals.Set(&minN)}},
+		Series: []evals.SeriesChange{{Series: registry.SeriesJobs(), MinN: evals.Set(&minN)}},
 	}); err != nil {
 		t.Fatalf("set pr-ci's min_n to %d: %v", minN, err)
 	}
@@ -293,11 +295,12 @@ func TestEveryItemsSourceNarrowsToTheNamedSeries(t *testing.T) {
 	}
 	const logged = "items-series"
 	at := ranges[fixture.Project][0].Add(time.Hour)
+	registry := evalRegistryOf(database, deps)
 	for slug, rows := range map[string][]any{
 		logged:         {reading("alpha", 1, at), reading("alpha", 2, at.Add(time.Hour)), reading("beta", 3, at)},
 		evals.SlugPRCI: {reading(measures.SeriesMinutes, 4, at)},
 	} {
-		if _, err := evals.New(database, deps.Docs, deps.Events, deps.Attributor).WriteReadings(t.Context(), evals.Batch{
+		if _, err := registry.WriteReadings(t.Context(), evals.Batch{
 			Project: fixture.Project, Slug: slug, Rows: readingRows(t, rows), Caller: evalAuthor, BuiltBy: testServerBuild,
 		}); err != nil {
 			t.Fatalf("log the readings of %s: %v", slug, err)
@@ -469,8 +472,8 @@ func TestOneEvalItemsAnswerReadsItsRowsFromOneSnapshot(t *testing.T) {
 		end = fixture.To
 	}
 	now := end.Add(-time.Minute)
-	registry := evals.New(database, deps.Docs, deps.Events, deps.Attributor)
-	window := evalDaysEnding(7, measures.Midnight(now))
+	registry := evalRegistryOf(database, deps)
+	window := evalDaysEnding(7, dayparts.Midnight(now))
 	target := evalItemsPath(fixture.Project, evals.SlugDeployFrequency) + "?" + url.Values{
 		"from": {window.From.Format(time.RFC3339)}, "to": {window.To.Format(time.RFC3339)}, "limit": {"200"},
 	}.Encode()
@@ -579,8 +582,8 @@ func TestTheUnownedP0CountAndItsIssuesFollowTheRepositoryFilter(t *testing.T) {
 			values ($1, 'EVL', $2, 'Incident', 'triage', $3, $4, nullif($5, ''), nullif($6, ''), $7, $8, case when $8::jsonb is null then null else now() end)
 		`, fmt.Sprintf("EVL-%d", issue.number), issue.number, fmt.Sprintf("U%03d", issue.number), issue.priority, issue.repo, issue.parent, actor, claimedBy)
 	}
-	today := measures.Midnight(time.Now())
-	if err := evals.New(database, deps.Docs, deps.Events, deps.Attributor).WriteUnownedP0Day(ctx, "EVL", today, testServerBuild); err != nil {
+	today := dayparts.Midnight(time.Now())
+	if err := evalRegistryOf(database, deps).WriteUnownedP0Day(ctx, "EVL", today, testServerBuild); err != nil {
 		t.Fatalf("write EVL's unowned-p0 rows of today: %v", err)
 	}
 	stated := func(value *float64) string {

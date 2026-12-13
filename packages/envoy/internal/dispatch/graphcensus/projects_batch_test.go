@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,7 +29,7 @@ func TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode(t *test
 	database := storetest.Open(t)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('CURE', 'Cures', 'alice'), ('OTHR', 'Other', 'alice')
 	`); err != nil {
@@ -93,7 +94,7 @@ func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T
 	database := storetest.Open(t)
 	ctx := context.Background()
 	created := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedIdentityIssue(t, database, created, alice)
 	document := insertIdentityDocument(t, database, "alice", created)
 	kind := objectKindOf(t, graphstore.KindArtifact)
@@ -154,7 +155,7 @@ func TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest(t *testing.T) 
 	database := storetest.Open(t)
 	ctx := context.Background()
 	created := time.Date(2026, 11, 17, 11, 0, 0, 0, time.UTC)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedIdentityIssue(t, database, created, alice)
 	insertIdentityDocument(t, database, "alice", created)
 	var bad, badRef string

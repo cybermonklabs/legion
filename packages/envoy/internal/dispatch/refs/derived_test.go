@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -43,7 +44,7 @@ func TestDerivedStampSourceSeqIsTheStampingEventsID(t *testing.T) {
 		t.Fatalf("store an edge stamped before: %v", err)
 	}
 	broker := events.NewBroker()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	var stamping, after model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if err := broker.QueueAppend(b, model.Event{IssueKey: new("STAMP-1"), Type: "artifact.version", Actor: alice, Payload: map[string]any{}}, func(written model.Event) { stamping = written }); err != nil {

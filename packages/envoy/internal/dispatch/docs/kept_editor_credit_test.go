@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -55,7 +56,7 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, keptEditorSpec)
 	settleCurrentGeneration(t, service, artifactID)
-	f := keptEditorSweep{service: service, artifactID: artifactID, alice: model.Actor{Kind: "user", ID: "alice@example.com"}}
+	f := keptEditorSweep{service: service, artifactID: artifactID, alice: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}}
 	f.decision = blockAskOn(t, service, artifactID, "kept-editor-decision")
 	if f.decision.State != "open" || f.decision.Question != keptEditorQuestion {
 		t.Fatalf("the seeded decision's ask reads %s asking %q, want open asking %q", f.decision.State, f.decision.Question, keptEditorQuestion)
@@ -85,7 +86,7 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 	}
 	f.edited = edited
 
-	closer := model.Actor{Kind: "user", ID: "carol@example.com"}
+	closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol@example.com"}}
 	withdrawn := []string{f.decision.ID}
 	if f.approval != "" {
 		withdrawn = append(withdrawn, f.approval)
@@ -142,7 +143,7 @@ func (f keptEditorSweep) settleOwed(t *testing.T, what string) int64 {
 // settlement.
 func (f keptEditorSweep) reopen(t *testing.T) {
 	t.Helper()
-	reopener := model.Actor{Kind: "user", ID: "dave@example.com"}
+	reopener := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "dave@example.com"}}
 	restored := []string{f.decision.ID}
 	if f.approval != "" {
 		restored = append(restored, f.approval)

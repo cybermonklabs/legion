@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -34,27 +35,27 @@ func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.
 	at := time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
 	named := func(name string) *string { return &name }
 
-	cookie := model.Actor{Kind: "user", ID: "Alice"}
+	cookie := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Alice"}}
 	// A personal token records the session its body names beside the person the token proves.
-	token := model.Actor{Kind: "session", ID: "ses_typed_in_the_body", Owner: named("alice")}
-	tokenRead := model.Actor{Kind: "session", ID: "", Owner: named("alice")}
-	verified := model.Actor{Kind: "session", ID: "ses_verified_for_alice", Owner: named(" ALICE ")}
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	token := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_typed_in_the_body", Owner: named("alice")}}
+	tokenRead := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "", Owner: named("alice")}}
+	verified := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_verified_for_alice", Owner: named(" ALICE ")}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	workload := "system:serviceaccount:legion:legion-worker"
-	podToken := model.Actor{Service: named(workload)}
-	otherPodToken := model.Actor{Service: named("system:serviceaccount:legion:legion-reviewer")}
+	podToken := model.Actor{ActorRecord: dispatchwire.ActorRecord{Service: named(workload)}}
+	otherPodToken := model.Actor{ActorRecord: dispatchwire.ActorRecord{Service: named("system:serviceaccount:legion:legion-reviewer")}}
 	// Two session ids a pod's body named beside the workload its token proved, not proven.
-	workloadSession := model.Actor{Kind: "session", ID: "ses_of_the_workload_1", Service: named(workload)}
-	otherWorkloadSession := model.Actor{Kind: "session", ID: "ses_of_the_workload_2", Service: named(workload)}
+	workloadSession := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_of_the_workload_1", Service: named(workload)}}
+	otherWorkloadSession := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_of_the_workload_2", Service: named(workload)}}
 	// Two sessions of that workload the broker proved, and the first one's id named by a body.
-	brokerSession := model.Actor{Kind: "session", ID: "ses_proved_1", Service: named(workload), Proven: true}
-	otherBrokerSession := model.Actor{Kind: "session", ID: "ses_proved_2", Service: named(workload), Proven: true}
-	brokerIDNamed := model.Actor{Kind: "session", ID: "ses_proved_1", Service: named(workload)}
+	brokerSession := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_proved_1", Service: named(workload), Proven: true}}
+	otherBrokerSession := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_proved_2", Service: named(workload), Proven: true}}
+	brokerIDNamed := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_proved_1", Service: named(workload)}}
 	// A session the broker proved that names no person and no workload, and session ids only a
 	// body named, with neither.
-	brokerUnowned := model.Actor{Kind: "session", ID: "ses_nobody_owns_proved", Proven: true}
-	unowned := model.Actor{Kind: "session", ID: "ses_nobody_owns_1"}
-	otherUnowned := model.Actor{Kind: "session", ID: "ses_nobody_owns_2"}
+	brokerUnowned := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_nobody_owns_proved", Proven: true}}
+	unowned := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_nobody_owns_1"}}
+	otherUnowned := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_nobody_owns_2"}}
 	bearer := model.Actor{}
 
 	cases := []struct {
@@ -83,7 +84,7 @@ func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.
 		{"a workload's own token, then another workload's", podToken, otherPodToken, false},
 		{"a session the broker proved owned by nobody, then the same session", brokerUnowned, brokerUnowned, true},
 		{"a session the broker proved owned by nobody, then the same id named by a body", brokerUnowned,
-			model.Actor{Kind: "session", ID: "ses_nobody_owns_proved"}, false},
+			model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_nobody_owns_proved"}}, false},
 		{"a session only a body named, then the same session", unowned, unowned, false},
 		{"a session only a body named, then another such session", unowned, otherUnowned, false},
 		{"a session only a body named, then her cookie", unowned, cookie, false},
@@ -116,7 +117,7 @@ func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.
 		}
 	}
 
-	emptyOwner := model.Actor{Kind: "session", Owner: named("")}
+	emptyOwner := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", Owner: named("")}}
 	for _, writer := range []struct {
 		name   string
 		actor  model.Actor
@@ -196,20 +197,20 @@ func TestARunIsReadByTheCredentialThatAskedItWhateverItsRecordProves(t *testing.
 	workload := named("system:serviceaccount:legion:legion-worker")
 	const asker = "ses_asked_before_the_proven_mark"
 
-	oldShape := model.Actor{Kind: "session", ID: asker}
+	oldShape := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: asker}}
 	bearer := model.Actor{}
 	readers := []struct {
 		name  string
 		who   model.Actor
 		reads bool
 	}{
-		{"that session, proved by the broker now", model.Actor{Kind: "session", ID: asker, Proven: true}, true},
-		{"that session's id named by a body", model.Actor{Kind: "session", ID: asker}, false},
-		{"another session the broker proved", model.Actor{Kind: "session", ID: "ses_another", Proven: true}, false},
-		{"that id beside a workload, proved by the broker", model.Actor{Kind: "session", ID: asker, Service: workload, Proven: true}, false},
-		{"that id beside a workload, named by a pod", model.Actor{Kind: "session", ID: asker, Service: workload}, false},
-		{"another session of a workload, proved by the broker", model.Actor{Kind: "session", ID: "ses_of_a_workload", Service: workload, Proven: true}, false},
-		{"a workload's own token", model.Actor{Service: workload}, false},
+		{"that session, proved by the broker now", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: asker, Proven: true}}, true},
+		{"that session's id named by a body", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: asker}}, false},
+		{"another session the broker proved", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_another", Proven: true}}, false},
+		{"that id beside a workload, proved by the broker", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: asker, Service: workload, Proven: true}}, false},
+		{"that id beside a workload, named by a pod", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: asker, Service: workload}}, false},
+		{"another session of a workload, proved by the broker", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_of_a_workload", Service: workload, Proven: true}}, false},
+		{"a workload's own token", model.Actor{ActorRecord: dispatchwire.ActorRecord{Service: workload}}, false},
 		{"the shared bearer", bearer, false},
 	}
 	if ProvesAuthor(oldShape) || !NamesCredential(oldShape) || NamesCredential(bearer) {

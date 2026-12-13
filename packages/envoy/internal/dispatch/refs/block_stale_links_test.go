@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,7 +35,7 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 	database := parentDatabase(t)
 	document := newParentDocument(t, database, "STALE", "spec")
 	ctx := context.Background()
-	writer := model.Actor{Kind: "user", ID: "alice"}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	const (
 		run        = "5a1e0000-1e45-4000-8000-000000000001"

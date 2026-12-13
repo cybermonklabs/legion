@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
@@ -93,7 +93,7 @@ func (s *Store) readServing(ctx context.Context) (map[walkKey]servingState, erro
 	var key walkKey
 	var state servingState
 	if _, err := pgx.ForEachRow(rows, []any{&key.family, &key.project, &state.build, &state.next}, func() error {
-		state.next = measures.Midnight(state.next)
+		state.next = dayparts.Midnight(state.next)
 		serving[key] = state
 		return nil
 	}); err != nil {
@@ -155,7 +155,7 @@ func (s *Store) readRebuild(ctx context.Context) (*rebuildState, error) {
 		if family != nil {
 			var day *time.Time
 			if next != nil {
-				day = new(measures.Midnight(*next))
+				day = new(dayparts.Midnight(*next))
 			}
 			rb.walks[walkKey{family: *family, project: *project}] = day
 		}
@@ -546,7 +546,7 @@ func (s *Store) rebuildFirsts(ctx context.Context, rb int64, family, project str
 		if firsts[one] == nil {
 			firsts[one] = map[evalKey]time.Time{}
 		}
-		firsts[one][key] = measures.Midnight(day)
+		firsts[one][key] = dayparts.Midnight(day)
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the first input days the rebuild found: %w", err)
@@ -588,7 +588,7 @@ func (r *refresh) stageDays(ctx context.Context, rb *rebuildState, family dayFam
 	pool := r.store.database.Pool
 	byProject := map[string][]time.Time{}
 	for _, day := range days {
-		byProject[day.Project] = append(byProject[day.Project], measures.Midnight(day.Day))
+		byProject[day.Project] = append(byProject[day.Project], dayparts.Midnight(day.Day))
 	}
 	var rows []stagedRow
 	var members []stagedMember
@@ -626,7 +626,7 @@ func (r *refresh) stageDays(ctx context.Context, rb *rebuildState, family dayFam
 				if _, twice := builtAt[key]; !twice {
 					built = append(built, key)
 				}
-				builtAt[key] = memberAt{day: measures.Midnight(day.Day), repo: member.Repo, shippedBy: member.ShippedBy}
+				builtAt[key] = memberAt{day: dayparts.Midnight(day.Day), repo: member.Repo, shippedBy: member.ShippedBy}
 			}
 		}
 		moved, gone := diffDayRows(held, builtRows...)
@@ -750,7 +750,7 @@ func (s *Store) membersOn(ctx context.Context, project string, families []string
 	key := memberKey{project: project}
 	var at memberAt
 	if _, err := pgx.ForEachRow(rows, []any{&key.family, &key.deployRepo, &key.rowKey, &at.day, &at.repo, &at.shippedBy}, func() error {
-		at.day = measures.Midnight(at.day)
+		at.day = dayparts.Midnight(at.day)
 		held[key] = at
 		return nil
 	}); err != nil {
@@ -783,7 +783,7 @@ func (s *Store) membersByKey(ctx context.Context, keys []memberKey) (map[memberK
 		var key memberKey
 		var at memberAt
 		if _, err := pgx.ForEachRow(rows, []any{&key.project, &key.family, &key.deployRepo, &key.rowKey, &at.day, &at.repo, &at.shippedBy}, func() error {
-			at.day = measures.Midnight(at.day)
+			at.day = dayparts.Midnight(at.day)
 			held[key] = at
 			return nil
 		}); err != nil {
@@ -1053,7 +1053,7 @@ func (s *Store) readQueued(ctx context.Context, rb int64, families ...string) (m
 	var family string
 	var one projectDay
 	if _, err := pgx.ForEachRow(rows, []any{&family, &one.project, &one.day}, func() error {
-		one.day = measures.Midnight(one.day)
+		one.day = dayparts.Midnight(one.day)
 		queued[family] = append(queued[family], one)
 		return nil
 	}); err != nil {
@@ -1265,7 +1265,7 @@ func (r *refresh) flipRebuild(ctx context.Context, rb *rebuildState) (bool, erro
 		if !building {
 			return nil
 		}
-		if err := MarkRebuild(ctx, tx); err != nil {
+		if err := r.store.MarkRebuild(ctx, tx); err != nil {
 			return err
 		}
 		for _, statement := range flipStatements {

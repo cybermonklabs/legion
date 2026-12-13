@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -37,7 +38,7 @@ var ErrNoSource = errors.New("no architecture source configured")
 
 // SystemActor authors every importer-written event: the importer is not a
 // human and not a session.
-var SystemActor = model.Actor{Kind: "system", ID: "architecture-importer"}
+var SystemActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "architecture-importer"}}
 
 // SourceColumns is the architecture_sources select list ScanSource reads, in
 // scan order; every query that returns a source row selects exactly this,

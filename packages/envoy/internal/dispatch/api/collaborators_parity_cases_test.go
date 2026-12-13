@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -77,16 +78,16 @@ func collaboratorsParityAt(hour, minute int) time.Time {
 
 // collaboratorsParityPerson is the actor of a person's write.
 func collaboratorsParityPerson(login string) model.Actor {
-	return model.Actor{Kind: "user", ID: login}
+	return model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}}
 }
 
 // collaboratorsParitySession is the actor of a session's write, stamping title as the session's
 // own where it is not empty, as every route stamps the origin a request's actor carries: the
 // events' trigger records it in session_titles, where delivery.ResolveSessionTitles reads it.
 func collaboratorsParitySession(id, title string) model.Actor {
-	actor := model.Actor{Kind: "session", ID: id}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: id}}
 	if title != "" {
-		actor.Origin = &model.ActorOrigin{SessionTitle: title}
+		actor.Origin = &dispatchwire.ActorOrigin{SessionTitle: title}
 	}
 	return actor
 }
@@ -222,7 +223,7 @@ func seedCollaboratorsParityCase(t *testing.T, c collaboratorsParityCase, option
 		payload   any
 	}
 	writes := make([]write, 0, len(c.publications)+len(c.events))
-	daemon := model.Actor{Kind: "session", ID: legionDaemonSessionOf(key)}
+	daemon := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: legionDaemonSessionOf(key)}}
 	stored := []issueRoleHolderRecord{}
 	for _, publication := range c.publications {
 		next := make([]issueRoleHolderRecord, 0, len(publication.holders))

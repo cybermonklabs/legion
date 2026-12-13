@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -59,7 +60,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
 		RoleClaims: held, Sessions: held}
 	appendEvent(t, database, broker, model.Event{
-		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new(key), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f10", IssueKey: new(key), Body: "for the role"},
 	})
 	holding(t, deps).scan(context.Background(), unfenced{})
@@ -79,7 +80,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	deps = Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
 		RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
 	appendEvent(t, database, broker, model.Event{
-		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new(key), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f11", IssueKey: new(key), Body: "for a role nobody holds"},
 	})
 	holding(t, deps).scan(context.Background(), unfenced{})

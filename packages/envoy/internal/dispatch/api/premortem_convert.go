@@ -28,6 +28,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -44,7 +45,7 @@ import (
 // session (graphstore.AuthorOf), so what it converts holds no authored_by tuple and the conversion
 // writes no author's node, as the catalogue command's writer (graphstore.AddLensKind) writes none.
 // The conversion asks for no visibility, so every node it writes is project-visible.
-var PremortemConverter = model.Actor{Kind: "system", ID: "premortem-convert"}
+var PremortemConverter = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "premortem-convert"}}
 
 // PremortemEntry is one entry of the map from each risk of a pre-mortem to the checks that prevent
 // it: one line of the file `envoy-dispatch premortem-convert --prevented-by` reads, and one member

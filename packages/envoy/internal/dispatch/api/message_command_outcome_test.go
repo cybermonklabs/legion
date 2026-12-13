@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -55,7 +56,7 @@ func (f commandReplyFixture) reply(id string, attempt int, session string, follo
 		path += "?follow_up=true"
 	}
 	input["attempt"] = attempt
-	input["actor"] = model.Actor{Kind: "session", ID: session}
+	input["actor"] = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}
 	return bearerRequest(f.t, f.handler, http.MethodPost, path, input)
 }
 

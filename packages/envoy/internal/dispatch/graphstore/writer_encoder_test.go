@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -21,10 +22,10 @@ import (
 // writer as one without it, and no row's bytes name the credential.
 func TestARunOfRowsByOneWriterSharesOneEncodingOfIt(t *testing.T) {
 	at := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	aliceWithCredential := alice
 	aliceWithCredential.Credential = &model.Credential{Scopes: []string{model.ScopePerson}}
-	bob := model.Actor{Kind: "session", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "bob"}}
 	writers := []model.Actor{alice, alice, aliceWithCredential, alice, bob, bob, alice}
 
 	nodes := make([]Node, len(writers))

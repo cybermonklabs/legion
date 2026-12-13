@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -81,7 +82,7 @@ func removeAsABuildStatingTheNodeGone(t *testing.T, database *store.Store, artif
 		if err != nil {
 			return err
 		}
-		gone := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, "", model.Actor{Kind: "user", ID: "alice"}, at)
+		gone := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, "", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, at)
 		gone.State, gone.SourceEvent = graphstore.StateGone, removal
 		return graphstore.Write(ctx, tx, []graphstore.Node{gone}, nil)
 	}); err != nil {

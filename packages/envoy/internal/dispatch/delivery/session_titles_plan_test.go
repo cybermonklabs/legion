@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -47,24 +48,24 @@ func newSessionTitlesPlanFixture(t *testing.T) (*store.Pool, context.Context) {
 		minute++
 		return at.Add(time.Duration(minute) * time.Minute)
 	}
-	untitled := actorJSON(t, model.Actor{Kind: "session", ID: titledPlanSession})
+	untitled := actorJSON(t, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: titledPlanSession}})
 	for range 6 {
 		writeSessionEvent(t, ctx, pool, next(), untitled)
 	}
 	writeSessionEvent(t, ctx, pool, next(), actorJSON(t, model.Actor{
-		Kind: "session", ID: titledPlanSession, Origin: &model.ActorOrigin{SessionTitle: titledPlanName},
+		ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: titledPlanSession, Origin: &dispatchwire.ActorOrigin{SessionTitle: titledPlanName}},
 	}))
 	for range 3 {
 		writeSessionEvent(t, ctx, pool, next(), untitled)
 	}
 	for range 4 {
-		writeSessionEvent(t, ctx, pool, next(), actorJSON(t, model.Actor{Kind: "session", ID: untitledPlanSession}))
+		writeSessionEvent(t, ctx, pool, next(), actorJSON(t, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: untitledPlanSession}}))
 	}
 	writeSessionEvent(t, ctx, pool, next(), actorJSON(t, model.Actor{
-		Kind: "user", ID: titledPlanSession, Origin: &model.ActorOrigin{SessionTitle: "A person, not the session"},
+		ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: titledPlanSession, Origin: &dispatchwire.ActorOrigin{SessionTitle: "A person, not the session"}},
 	}))
 	writeSessionEvent(t, ctx, pool, next(), actorJSON(t, model.Actor{
-		Kind: "session", ID: "ses_plan_not_asked_for", Origin: &model.ActorOrigin{SessionTitle: "Unasked for"},
+		ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_plan_not_asked_for", Origin: &dispatchwire.ActorOrigin{SessionTitle: "Unasked for"}},
 	}))
 	return pool, ctx
 }
@@ -118,7 +119,7 @@ func TestARetitleChangesTheStoredTitleInTheEventsOwnTransaction(t *testing.T) {
 		}
 		if _, err := broker.Append(ctx, tx, model.Event{
 			IssueKey: &issue, Type: "comment.created", Payload: map[string]any{},
-			Actor: model.Actor{Kind: "session", ID: session, Origin: &model.ActorOrigin{SessionTitle: title}},
+			Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session, Origin: &dispatchwire.ActorOrigin{SessionTitle: title}}},
 		}); err != nil {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("append the event titled %q: %v", title, err)

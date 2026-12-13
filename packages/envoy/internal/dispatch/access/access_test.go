@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -64,11 +65,11 @@ type seededCaller struct {
 }
 
 func cookie(login string) model.Actor {
-	return model.Actor{Kind: "user", ID: login, Credential: &model.Credential{Scopes: model.Scopes}}
+	return model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}, Credential: &model.Credential{Scopes: model.Scopes}}
 }
 
 func personalToken(login string, projects ...string) model.Actor {
-	return model.Actor{Kind: "session", Owner: new(login), Credential: &model.Credential{Scopes: model.Scopes, TokenID: "token-of-" + login, Projects: projects}}
+	return model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", Owner: new(login)}, Credential: &model.Credential{Scopes: model.Scopes, TokenID: "token-of-" + login, Projects: projects}}
 }
 
 // seededCallers are the callers of the seed and what the rule answers each. A full member's token
@@ -88,9 +89,9 @@ func seededCallers() []seededCaller {
 		{"bob's token naming PRIV", personalToken(bob, "PRIV"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"PRIV"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"carol's token naming no project", personalToken(carol), model.Viewer{Person: carol, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
 		{"the shared agent token", model.Actor{Credential: &model.Credential{}}, model.Viewer{Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
-		{"a service-account token naming PRIV", model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: []string{"PRIV"}}},
+		{"a service-account token naming PRIV", model.Actor{ActorRecord: dispatchwire.ActorRecord{Service: new("system:serviceaccount:legion:worker")}, Credential: &model.Credential{Projects: []string{"PRIV"}}},
 			model.Viewer{Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
-		{"a broker token of a person with no people row", model.Actor{Kind: "session", ID: "ses_newbie", Owner: new(newbie), Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_newbie"}},
+		{"a broker token of a person with no people row", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_newbie", Owner: new(newbie)}, Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_newbie"}},
 			model.Viewer{Person: newbie, Session: "ses_newbie", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
 	}
 }
@@ -139,7 +140,7 @@ func TestResolveRefusesARecordedActor(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	refused := []seededCaller{{name: "carol's token as actingPerson answers its person", actor: model.Actor{
-		Kind: "user", ID: carol, Act: &model.ActorAct{TokenID: "token-of-" + carol, Scopes: model.Scopes},
+		ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: carol, Act: &dispatchwire.ActorAct{TokenID: "token-of-" + carol, Scopes: model.Scopes}},
 	}}}
 	for _, caller := range seededCallers() {
 		refused = append(refused, seededCaller{name: caller.name + ", as a write records it", actor: caller.actor.Recorded()})

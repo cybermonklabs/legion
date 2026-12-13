@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/ordertest"
 )
@@ -158,7 +159,7 @@ func TestATimingFoldsEachDayAloneAndTheWeekTogether(t *testing.T) {
 		lastDay = append(lastDay, sample{outcome: OutcomeSuccess, minutes: new(minutes)})
 	}
 	lastDay = append(lastDay, sample{outcome: OutcomeFailure, minutes: new(60.0)}, sample{outcome: OutcomeCancelled})
-	parts := []DayPart{
+	parts := []dayparts.Part{
 		timingPart(at(32, 0, 0), SeriesMinutes, lastDay),
 		timingPart(at(31, 0, 0), SeriesMinutes, []sample{
 			{outcome: OutcomeSuccess, minutes: new(15.0)},

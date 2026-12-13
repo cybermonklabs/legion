@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -153,7 +154,7 @@ func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 	// The kind is refused after the author: a caller that is not the author of an issue-less
 	// message is told NOT_AUTHOR and learns nothing about the message.
 	conversation := seedConversationMessage(t, database,
-		model.Actor{Kind: "user", ID: "alice"}, "a message of a conversation", "session:s1")
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "a message of a conversation", "session:s1")
 	stranger := sessionRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+conversation, map[string]any{
 		"body": "an edit of another author's message", "actor": sessionActor(),
 	})
@@ -196,7 +197,7 @@ func TestDeleteMessageIsAuthorOnlyAndOnlyOnAnIssueAndFinal(t *testing.T) {
 	}
 
 	conversation := seedConversationMessage(t, database,
-		model.Actor{Kind: "user", ID: "alice"}, "a message of a conversation", "session:s1")
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "a message of a conversation", "session:s1")
 	refused := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/messages/"+conversation, nil, "alice")
 	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), `"code":"NOT_AN_ISSUE_MESSAGE"`) {
 		t.Fatalf("the author deletes a conversation message: status=%d body=%s, want 409 NOT_AN_ISSUE_MESSAGE",

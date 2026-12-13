@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,7 +25,7 @@ func TestTheBlockIndexTickReadsAResetEventLogFromItsFirstEvent(t *testing.T) {
 
 	appendIssueEvent(t, database)
 	appendIssueEvent(t, database)
-	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A remark written into the reset log.")
+	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Alice"}}, "", "A remark written into the reset log.")
 	if newTop := latestEventID(t, database); newTop >= oldTop || commentNamesItsNode(t, database, comment) {
 		t.Fatalf("the reset log ends at %d against the old cursor %d, comment names its node %t; want a lower top and no node",
 			newTop, oldTop, commentNamesItsNode(t, database, comment))
@@ -42,7 +43,7 @@ func TestTheBlockIndexTickFindsAResetEventLogRefilledPastItsCursor(t *testing.T)
 	t.Parallel()
 	database, service := blockIndexService(t)
 	oldTop, oldAt := resetUnderTheCursor(t, database, service)
-	comment, commented := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A remark written into the reset log.")
+	comment, commented := commentAsThePreviousRelease(t, database, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Alice"}}, "", "A remark written into the reset log.")
 	for range oldTop {
 		appendIssueEvent(t, database)
 	}
@@ -64,7 +65,7 @@ func TestANewProcessOfTheSameBuildReadsAResetLogRefilledPastItsCursor(t *testing
 	t.Parallel()
 	database, first := blockIndexService(t)
 	oldTop, _ := resetUnderTheCursor(t, database, first)
-	comment, commented := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A comment below A's old cursor, read first by B.")
+	comment, commented := commentAsThePreviousRelease(t, database, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Alice"}}, "", "A comment below A's old cursor, read first by B.")
 	for range oldTop {
 		appendIssueEvent(t, database)
 	}
@@ -181,7 +182,7 @@ func TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor(t *testing.T) {
 		if _, err := database.Pool.Exec(context.Background(), `truncate events restart identity cascade`); err != nil {
 			t.Fatalf("reset the log after the pool check: %v", err)
 		}
-		comment, _ = commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A comment committed between check and capture.")
+		comment, _ = commentAsThePreviousRelease(t, database, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Alice"}}, "", "A comment committed between check and capture.")
 		for range oldTop {
 			appendIssueEvent(t, database)
 		}
@@ -202,7 +203,7 @@ func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
 	t.Parallel()
 	database, first := blockIndexService(t)
 	oldTop, _ := resetUnderTheCursor(t, database, first)
-	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "B recovers this first comment.")
+	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Alice"}}, "", "B recovers this first comment.")
 	appendIssueEvent(t, database)
 	second := blockIndexProcess(t, storetest.SecondProcess(t, database), "")
 	requireTheTicksReadTheResetLog(t, database, second, oldTop, comment)
@@ -218,7 +219,7 @@ func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hold a lower-id event open: %v", err)
 	}
-	comment, _ = commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A must not skip the held event before this comment.")
+	comment, _ = commentAsThePreviousRelease(t, database, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Alice"}}, "", "A must not skip the held event before this comment.")
 	for range oldTop {
 		appendIssueEvent(t, database)
 	}
@@ -256,7 +257,7 @@ func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *
 	ctx := testwait.Context(t)
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)
-	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A node-less comment whose owner the tick must lock.")
+	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Alice"}}, "", "A node-less comment whose owner the tick must lock.")
 	if _, err := service.blockIndexHorizon().Await(ctx); err != nil {
 		t.Fatalf("prove the comment's event safe: %v", err)
 	}

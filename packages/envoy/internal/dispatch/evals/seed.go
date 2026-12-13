@@ -12,8 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -100,12 +99,12 @@ type PendingSeed struct {
 // the project, which their rows name. The seed's versions record their changes in the change
 // log's outbox and take no lock, as every registry write's do (inWrite). Once tx has committed,
 // the caller calls Committed on the answer, and never when tx did not commit.
-func (s *Store) EnsureTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, project, name string) (PendingSeed, error) {
+func (s *Store) EnsureTx(ctx context.Context, tx pgx.Tx, ledger ports.Ledger, project, name string) (PendingSeed, error) {
 	now, err := ledger.Now(ctx)
 	if err != nil {
 		return PendingSeed{}, err
 	}
-	w := &writeTx{Tx: tx, ledger: ledger, now: now.UTC(), project: project, projectName: name}
+	w := &writeTx{Tx: tx, ledger: ledger, document: s.documents.NewWrite(ledger), now: now.UTC(), project: project, projectName: name}
 	seeded, err := s.ensure(ctx, w)
 	if err != nil {
 		return PendingSeed{}, err
@@ -260,8 +259,8 @@ type seedWrite struct {
 // batch: a project's first seed writes 20 versions and 95 of series, which one round trip each
 // would make 115.
 func (s *Store) ensure(ctx context.Context, w *writeTx) (Seeded, error) {
-	ids := make([]string, len(catalogue))
-	for i, entry := range catalogue {
+	ids := make([]string, len(s.catalogue))
+	for i, entry := range s.catalogue {
 		ids[i] = EvalID(w.project, entry.definition.Slug)
 	}
 	if err := lockEvals(ctx, w.Tx, ids); err != nil {
@@ -310,7 +309,7 @@ func (s *Store) ensure(ctx context.Context, w *writeTx) (Seeded, error) {
 		return Seeded{}, err
 	}
 	var markdown string
-	var blocks []model.ArtifactBlock
+	var blocks ports.Blocks
 	switch {
 	case found && len(taken) > 0:
 		if markdown, blocks, err = s.documents.TextWithBlocks(ctx, document.id); err != nil {
@@ -323,9 +322,10 @@ func (s *Store) ensure(ctx context.Context, w *writeTx) (Seeded, error) {
 	}
 
 	var sections []string
-	var replaced []model.EditOp
+	var replaced ports.Edits
+	replacements := 0
 	var writes []seedWrite
-	for i, entry := range catalogue {
+	for i, entry := range s.catalogue {
 		existing, has := newest[ids[i]]
 		last, seeded := lastSeeded[ids[i]]
 		missing := !has || !hasBlock(blocks, existing.DocBlock)
@@ -348,25 +348,31 @@ func (s *Store) ensure(ctx context.Context, w *writeTx) (Seeded, error) {
 			sections = append(sections, sectionMarkdown(entry.definition.Slug, next.DocBlock, entry.method()))
 		case unwritten:
 			next.DocBlock = uuid.NewString()
-			replaced = append(replaced,
-				model.EditOp{Op: "insert", After: "block:" + existing.DocBlock, Markdown: methodBlock(next.DocBlock, entry.method())},
-				model.EditOp{Op: "delete", Block: existing.DocBlock})
+			if replaced == nil {
+				replaced = s.documents.NewEdits()
+			}
+			replaced.Insert("block:"+existing.DocBlock, methodBlock(next.DocBlock, entry.method()))
+			replaced.Delete(existing.DocBlock)
+			replacements++
 		}
 		next.Version = existing.Version + 1
 		next.WrittenVia, next.WrittenBy = ViaSeed, RegistryActor
 		writes = append(writes, seedWrite{definition: next, series: series})
 	}
 
-	seeded := Seeded{Sections: len(sections) + len(replaced)/2, Created: !found}
+	seeded := Seeded{Sections: len(sections) + replacements, Created: !found}
 	switch {
 	case !found:
 		if err := s.createDocument(ctx, w, strings.Join(sections, "\n"), RegistryActor); err != nil {
 			return Seeded{}, err
 		}
-	case len(sections) > 0 || len(replaced) > 0:
+	case len(sections) > 0 || replacements > 0:
 		ops := replaced
 		if len(sections) > 0 {
-			ops = append(ops, model.EditOp{Op: "insert", After: "end", Markdown: strings.Join(sections, "\n")})
+			if ops == nil {
+				ops = s.documents.NewEdits()
+			}
+			ops.Insert("end", strings.Join(sections, "\n"))
 		}
 		if err := s.editDocument(ctx, w, document, ops, RegistryActor); err != nil {
 			return Seeded{}, err
@@ -472,7 +478,7 @@ func readTakeovers(ctx context.Context, w *writeTx, newest, lastSeeded map[strin
 // blocks these are still holds the sentence the registration of first, an eval's version 1 that a
 // reading or a register write wrote, put in its section (registrationSentence): no one has
 // written the eval's method since.
-func holdsRegistrationSentence(markdown string, blocks []model.ArtifactBlock, id string, first Definition) bool {
+func holdsRegistrationSentence(markdown string, blocks ports.Blocks, id string, first Definition) bool {
 	held, found := blockMethod(markdown, blocks, id)
 	return found && sameMethod(held, registrationSentence(first.WrittenVia, first.WrittenBy, first.CreatedAt))
 }

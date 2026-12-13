@@ -16,6 +16,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -745,7 +746,7 @@ func newWarmRenderReuseRoom(t *testing.T) (*Service, string, *renderShadow) {
 func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
 	service, artifactID, sh := newRenderReuseServiceTo(t, logger)
-	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "carol"}, replaceRun("Paragraph 0 opens", "Paragraph 0 first opens"))
+	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}, replaceRun("Paragraph 0 opens", "Paragraph 0 first opens"))
 	waitForLandedAppends(t, service, artifactID)
 	live := service.srv.GetDoc(artifactID)
 	rendering := service.renderingOf(live)
@@ -764,9 +765,9 @@ func applyOps(service *Service, artifactID string, actor model.Actor, ops ...mod
 }
 
 var (
-	reuseAgent = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	reuseAlice = model.Actor{Kind: "user", ID: "alice"}
-	reuseBob   = model.Actor{Kind: "user", ID: "bob"}
+	reuseAgent = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
+	reuseAlice = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	reuseBob   = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 )
 
 // E1. A warm edit of a caught-up room takes the room's rendering as its fork's, and the room's

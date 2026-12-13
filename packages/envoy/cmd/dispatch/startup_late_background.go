@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 )
@@ -45,7 +46,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	// eval-days lease prevents two processes from building the same day at once. It shares the
 	// event horizon and build identity with the facts consumer, and the boot's Attributor with
 	// the delivery intakes, so the rows use the same event boundary and repository attribution.
-	evalStore := evals.New(database, state.documentService, state.broker, state.attributor)
+	evalStore := evals.New(database, evaladapter.Documents(state.documentService, state.broker), evaladapter.Delivery(state.attributor))
 	go evalStore.RunRefresher(ctx, evals.RefresherDeps{
 		Horizon:    background.EventHorizon(),
 		Build:      processBuild(),

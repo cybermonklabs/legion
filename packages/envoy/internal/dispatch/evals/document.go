@@ -4,17 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -73,7 +70,7 @@ func lockDocument(ctx context.Context, w *writeTx) (evalsDocument, bool, error) 
 		return evalsDocument{}, false, err
 	}
 	if !found {
-		if err := docs.LockProjectArtifacts(ctx, w.Tx, w.project); err != nil {
+		if err := w.document.LockProjectArtifacts(ctx, w.Tx, w.project); err != nil {
 			return evalsDocument{}, false, err
 		}
 		if document, found, err = findDocument(ctx, w); err != nil || !found {
@@ -112,68 +109,11 @@ func findDocument(ctx context.Context, w *writeTx) (evalsDocument, bool, error) 
 	return document, true, nil
 }
 
-// createDocument creates the project's `evals-md` as actor, its text the paragraph that says what
-// the document is and then sections, and queues its `artifact.created` event, as an upload of a
-// new project document does (docs.CreateDocument). Under that event it states what the
-// document's node write and its block index left waiting for it (docs.WrittenText's Node and
-// Blocks), so the document has its node in its project, as every document an upload creates has.
-// The sections are in the seeded text rather than added by an edit after it: an edit reads a
-// document no room holds from the store (docs' coldFork), where a document whose insert this
-// transaction has only queued is not yet. The caller holds the project's documents' lock and
-// found no `evals-md` under it (lockDocument).
-//
-// The document's settlement is scheduled only where its seed owes one (docs.WrittenText's
-// OwesSettlement), as it does where a method holds an ask block or a check carrying `ci_check`.
-// The text this writes otherwise - a heading, a paragraph, and a heading and a callout per eval,
-// each block given its id by the parse - leaves a settlement nothing to write but the delete of
-// the row that said one was owed, so such a create records nothing owed and no settlement loads
-// the document's room for it, on a seed (Ensure, EnsureTx) and on a first registration alike.
-func (s *Store) createDocument(ctx context.Context, w *writeTx, sections string, actor model.Actor) error {
-	artifact, written, err := docs.CreateDocument(ctx, s.documents, docs.NewArtifact{
-		Project: &w.project, RefPrefix: w.project, Slug: DocumentSlug, Name: DocumentName, CreatedBy: actor,
-	}, documentIntroduction(w.project, w.projectName)+"\n"+sections)
-	if err != nil {
-		return fmt.Errorf("create the %s document of %s: %w", DocumentSlug, w.project, err)
+func (s *Store) createDocument(ctx context.Context, w *writeTx, sections string, actor dispatchwire.ActorRecord) error {
+	if err := w.document.Create(ctx, &w.project, DocumentSlug, DocumentName,
+		documentIntroduction(w.project, w.projectName)+"\n"+sections, actor); err != nil {
+		return documentWriteError(err, w.project)
 	}
-	if err := s.queueDocumentEvent(w, artifact.ID, model.Event{
-		ArtifactID: &artifact.ID, Type: "artifact.created", Actor: actor,
-		Payload: docs.ArtifactCreatedEventPayload(artifact, written.Changes),
-	}, written.Blocks, written.Node); err != nil {
-		return err
-	}
-	if written.OwesSettlement {
-		w.owesSettlement(artifact.ID)
-	}
-	return nil
-}
-
-// queueDocumentEvent queues event, an event of the document artifactID, on w's ledger: its append
-// (events.Broker.QueueAppend) and, in the same step, the stamp of the document's new reference
-// edges with its id (refs.QueueStamp), after the append so stamping never touches sequence
-// allocation, as api's queueStampedEvent queues a route's. Right after them it appends what the
-// version's block index stated in the node and tuple store, and, for the creation of the
-// document, what its node write stated (caused), under that event
-// (graphstore.QueueCaused over graphstore.LatestEvent), as api's storeArtifact and
-// commitArtifactVersionEvent do for an upload and an edit: the index ran in the read phase,
-// before the event existed, and no tuple may be updated once it is appended. The append takes the
-// document's owner lock again, which the write holds from its read phase (lockDocument), and the
-// owner's row, in the write phase. The event is filled in once the ledger's Commit has run that
-// phase, and published once the transaction has committed (committed).
-func (s *Store) queueDocumentEvent(w *writeTx, artifactID string, event model.Event, caused ...graphstore.Uncaused) error {
-	appended := new(model.Event)
-	if err := w.ledger.Queue(func(b *store.WriteBatch) error {
-		if err := s.events.QueueAppend(b, event, func(written model.Event) { *appended = written }); err != nil {
-			return err
-		}
-		refs.QueueStamp(b, "artifact", artifactID)
-		for _, stated := range caused {
-			graphstore.QueueCaused(b, stated, graphstore.LatestEvent)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	w.events = append(w.events, appended)
 	return nil
 }
 
@@ -205,7 +145,7 @@ func documentIntroduction(project, name string) string {
 // takes the document's other locks in the order every writer of the document takes them (docs'
 // liveWrite): ApplyOps has the other processes' rooms of the document stored, takes the owner
 // lock again, which returns at once, then the writer slot and the document's advisory lock.
-func (s *Store) writeMethod(ctx context.Context, w *writeTx, document evalsDocument, found bool, slug, oldBlock, blockID, method string, actor model.Actor) error {
+func (s *Store) writeMethod(ctx context.Context, w *writeTx, document evalsDocument, found bool, slug, oldBlock, blockID, method string, actor dispatchwire.ActorRecord) error {
 	if !found {
 		return s.createDocument(ctx, w, sectionMarkdown(slug, blockID, method), actor)
 	}
@@ -217,12 +157,12 @@ func (s *Store) writeMethod(ctx context.Context, w *writeTx, document evalsDocum
 		}
 		present = hasBlock(blocks, oldBlock)
 	}
-	ops := []model.EditOp{{Op: "insert", After: "end", Markdown: sectionMarkdown(slug, blockID, method)}}
+	ops := s.documents.NewEdits()
 	if present {
-		ops = []model.EditOp{
-			{Op: "insert", After: "block:" + oldBlock, Markdown: methodBlock(blockID, method)},
-			{Op: "delete", Block: oldBlock},
-		}
+		ops.Insert("block:"+oldBlock, methodBlock(blockID, method))
+		ops.Delete(oldBlock)
+	} else {
+		ops.Insert("end", sectionMarkdown(slug, blockID, method))
 	}
 	return s.editDocument(ctx, w, document, ops, actor)
 }
@@ -271,47 +211,32 @@ func canonicalMethod(method string) (string, error) {
 	return pmdoc.Render(tree)
 }
 
-// hasBlock reports whether blocks holds the block id names, at any depth: whether the document
-// those blocks are of still holds an eval's method block.
-func hasBlock(blocks []model.ArtifactBlock, id string) bool {
-	return slices.ContainsFunc(blocks, func(block model.ArtifactBlock) bool {
-		return block.ID == id || slices.Contains(block.DescendantIDs, id)
-	})
+func hasBlock(blocks ports.Blocks, id string) bool {
+	return blocks != nil && blocks.Has(id)
 }
 
-// editDocument applies ops to the document as one batch and, where the batch changed it, queues
-// the version it reached and that version's `artifact.version` event, as the edit route does for
-// a batch with no summary.
-func (s *Store) editDocument(ctx context.Context, w *writeTx, document evalsDocument, ops []model.EditOp, actor model.Actor) error {
-	edit, err := s.documents.ApplyOps(ctx, document.id, ops, actor, nil)
-	if err != nil {
-		return fmt.Errorf("edit the %s document of %s: %w", DocumentSlug, w.project, err)
+func (s *Store) editDocument(ctx context.Context, w *writeTx, document evalsDocument, ops ports.Edits, actor dispatchwire.ActorRecord) error {
+	if err := w.document.Edit(ctx, document.id, document.name, ops, actor); err != nil {
+		return documentWriteError(err, w.project)
 	}
-	if edit.Applied > 0 {
-		w.owesSettlement(document.id)
-	}
-	if !edit.Changed {
-		return nil
-	}
-	written, err := s.documents.SnapshotVersion(ctx, document.id, actor)
-	if err != nil {
-		return fmt.Errorf("write the version of the %s document of %s: %w", DocumentSlug, w.project, err)
-	}
-	if !written.Wrote {
-		return nil
-	}
-	return s.queueDocumentEvent(w, document.id, model.Event{
-		ArtifactID: &document.id, Type: "artifact.version", Actor: actor,
-		Payload: docs.ArtifactVersionEventPayload(document.id, document.name, written.Version, nil, written.Changes),
-	}, written.Blocks)
+	return nil
 }
 
-// owesSettlement records that the transaction wrote artifactID and left it owing a settlement,
-// which is scheduled once it commits (committed).
-func (w *writeTx) owesSettlement(artifactID string) {
-	if !slices.Contains(w.settle, artifactID) {
-		w.settle = append(w.settle, artifactID)
+func documentWriteError(err error, project string) error {
+	var operation *ports.DocumentError
+	if !errors.As(err, &operation) {
+		return err
 	}
+	var action string
+	switch operation.Stage {
+	case ports.DocumentCreate:
+		action = "create"
+	case ports.DocumentEdit:
+		action = "edit"
+	case ports.DocumentVersion:
+		action = "write the version of"
+	}
+	return fmt.Errorf("%s the %s document of %s: %w", action, DocumentSlug, project, operation.Err)
 }
 
 // sectionMarkdown is an eval's section: its heading, the slug, and its method block.
@@ -356,12 +281,15 @@ func (s *Store) Method(ctx context.Context, project, docBlock string) (string, b
 
 // blockMethod is the method the block id names holds among blocks, the blocks of markdown
 // (methodText of its markdown), found false where markdown holds no block of that id.
-func blockMethod(markdown string, blocks []model.ArtifactBlock, id string) (string, bool) {
-	index := slices.IndexFunc(blocks, func(block model.ArtifactBlock) bool { return block.ID == id })
-	if index < 0 || blocks[index].From < 0 || blocks[index].To > len(markdown) || blocks[index].From > blocks[index].To {
+func blockMethod(markdown string, blocks ports.Blocks, id string) (string, bool) {
+	if blocks == nil {
 		return "", false
 	}
-	return methodText(markdown[blocks[index].From:blocks[index].To]), true
+	from, to, found := blocks.Range(id)
+	if !found || from < 0 || to > len(markdown) || from > to {
+		return "", false
+	}
+	return methodText(markdown[from:to]), true
 }
 
 // methodText is a method block's markdown without its fence: the lines between the line that
@@ -392,7 +320,7 @@ func fenceLength(text string) int {
 // registrationSentence is the method a section holds until someone writes one: one sentence
 // saying who registered the eval, through which write (a reading, ViaReading, or a register
 // write), and when.
-func registrationSentence(via string, actor model.Actor, at time.Time) string {
+func registrationSentence(via string, actor dispatchwire.ActorRecord, at time.Time) string {
 	when := at.UTC().Format(time.DateTime) + " UTC"
 	who := describeActor(actor)
 	if via == ViaReading {
@@ -403,7 +331,7 @@ func registrationSentence(via string, actor model.Actor, at time.Time) string {
 
 // describeActor names an actor in prose: its kind and id, and the person it acts for where its
 // credential names one other than itself.
-func describeActor(actor model.Actor) string {
+func describeActor(actor dispatchwire.ActorRecord) string {
 	described := actor.Kind + " `" + actor.ID + "`"
 	if actor.ID == "" {
 		described = "a " + actor.Kind

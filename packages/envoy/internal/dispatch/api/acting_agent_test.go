@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -78,7 +79,7 @@ func storedAskAnswer(t *testing.T, database *store.Store, askID string) model.As
 
 // requireActingToken fails t unless act names session (empty for an act that names none), the
 // token row given and exactly scopes.
-func requireActingToken(t *testing.T, what string, act *model.ActorAct, session string, token agentTokenResponse, scopes ...string) {
+func requireActingToken(t *testing.T, what string, act *dispatchwire.ActorAct, session string, token agentTokenResponse, scopes ...string) {
 	t.Helper()
 	if act == nil {
 		t.Fatalf("%s carries no act, want one naming the token %q", what, token.Name)
@@ -266,7 +267,7 @@ func TestAnActsSessionIsProvenOnlyWhereTheCredentialProvedIt(t *testing.T) {
 			if !event.Proven {
 				t.Fatalf("the ask.answered event's actor = %+v, want its person proven", event)
 			}
-			for what, act := range map[string]*model.ActorAct{
+			for what, act := range map[string]*dispatchwire.ActorAct{
 				"the ask.answered event's act": event.Act,
 				"the stored answer's act":      storedAskAnswer(t, rig.database, askID).Act,
 			} {

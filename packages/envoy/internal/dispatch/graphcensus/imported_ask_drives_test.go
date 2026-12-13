@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -52,7 +53,7 @@ const (
 func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 	t.Helper()
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	// What each drive's Ready writes for the drive and its check: the issue the close and the
 	// reopen take, the document the Keep keeps a decision of and the decision's sum, the copy, the
 	// document whose ask block is emptied and that ask, the document the carry settles and its
@@ -373,7 +374,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			if _, err := tx.Exec(ctx, `delete from ask_followers where ask_id = $1::uuid and session_id = 'ses_follower'`, r.ask); err != nil {
 				t.Fatalf("delete the follower row as the build before: %v", err)
 			}
-			by := model.Actor{Kind: "session", ID: "ses_follower"}
+			by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_follower"}}
 			if _, err := events.NewBroker().Append(ctx, tx, model.Event{
 				IssueKey: &r.issue, Type: "ask.follower_removed", Actor: by,
 				Payload: model.AskFollowerEventPayload{AskID: r.ask, SessionID: "ses_follower", By: by},
@@ -417,7 +418,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			// conversion's decided_by names a node the store holds and states none of its own.
 			decisions := r.earlierDecisionsDocument(t, issue, decided,
 				"# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n",
-				model.Actor{Kind: "session", ID: "ses_decider"})
+				model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_decider"}})
 			if err := r.documents.SettleIssueDocuments(ctx, issue); err != nil {
 				t.Fatalf("settle the documents of %s: %v", issue, err)
 			}

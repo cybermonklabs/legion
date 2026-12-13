@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -82,7 +83,7 @@ func expiredAttemptWith(attempt roleAttempt, failure string) roleAttempt {
 func seedRolePost(t *testing.T, database *store.Store, kind, role string) listenerwire.DispatchPost {
 	t.Helper()
 	if kind == listenerwire.DispatchPostComment {
-		return listenerwire.DispatchPost{Kind: kind, ID: seedComment(t, database, "T-1", model.Actor{Kind: "user", ID: "alice"}, "For the role.", nil)}
+		return listenerwire.DispatchPost{Kind: kind, ID: seedComment(t, database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "For the role.", nil)}
 	}
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `

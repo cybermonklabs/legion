@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -433,7 +434,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 		issue := rig.issue(t, project, "Unsettled issue at priority two", map[string]any{"priority": 2, "spec": "Context\n"})
 		if _, err := replaceDocumentText(rig.database, rig.served.deps.Docs, issue.PrimaryArtifactID,
 			"Context\n\n:::ask{#controller-close urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::\n",
-			model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
+			model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: brokerTestPerson}}); err != nil {
 			t.Fatalf("edit the unsettled spec: %v", err)
 		}
 		versions := uploadedVersionCount(t, rig.database, issue.PrimaryArtifactID)

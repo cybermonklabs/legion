@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -244,7 +245,7 @@ func TestPrioritiesRead(t *testing.T) {
 		t.Fatalf("%s stands in %q advancing %v, want backlog under pace-the-work, which it states itself",
 			backlogOwn, own.Status, got)
 	}
-	if own.MovedAt == nil || own.MovedBy == nil || *own.MovedBy != (model.Actor{Kind: "user", ID: "bob", Proven: true}) {
+	if own.MovedAt == nil || own.MovedBy == nil || *own.MovedBy != (model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob", Proven: true}}) {
 		t.Fatalf("%s was moved at %v by %v, want the moment and the person the events record",
 			backlogOwn, own.MovedAt, own.MovedBy)
 	}

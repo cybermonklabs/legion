@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -107,7 +108,7 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 			}
 			editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return edited })
 			joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+				_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}})
 				return err
 			})
 			if named := latestVersionNumber(t, service, artifactID); named != 2 {
@@ -219,7 +220,7 @@ func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T)
 			named := func(summary string) int {
 				t.Helper()
 				joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := service.NamedVersion(ctx, artifactID, summary, model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+					_, err := service.NamedVersion(ctx, artifactID, summary, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}})
 					return err
 				})
 				return latestVersionNumber(t, service, artifactID)

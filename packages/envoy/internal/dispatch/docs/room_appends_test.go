@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -221,7 +222,7 @@ func TestQueuedBrowserUpdatesOfOneRoomCommitInOneTransactionOffTheSharedPool(t *
 		t.Fatalf("load the document's room: %v", err)
 	}
 	waitForLandedAppends(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	before := storedHead(t, observer, artifactID)
 
 	unlock := holdDocumentLock(t, observer, artifactID)
@@ -394,10 +395,10 @@ func creditRowsSince(t *testing.T, database *store.Store, artifactID string, bas
 // a time.
 func TestABatchLeavesThePendingAuthorRowsOneAtATimeAppendsLeave(t *testing.T) {
 	t.Parallel()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	carol := model.Actor{Kind: "session", ID: "carol"}
-	dave := model.Actor{Kind: "session", ID: "dave"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
+	carol := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "carol"}}
+	dave := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "dave"}}
 	// person is the id of the latest person sender the steps leave, "" for none.
 	cases := []struct {
 		name   string
@@ -531,7 +532,7 @@ func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(
 				<-letEviction
 			}
 
-			bob := model.Actor{Kind: "user", ID: "bob"}
+			bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 			service.addConnection(artifactID, 11, bob)
 			testcleanup.Add(t, func() { service.removeConnection(artifactID, 11) })
 			updates := make([][]byte, 3)
@@ -627,10 +628,10 @@ func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 	service.srv.CompactEvery = 0
 	seedServiceText(t, service, artifactID, "Alice 0.\n\nBob 0.\n\nCarol 0.\n\nAgent 0.\n\nRetired 0.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	carol := model.Actor{Kind: "user", ID: "carol"}
-	agent := model.Actor{Kind: "session", ID: "agent"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
+	carol := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent"}}
 	adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
 	step := func(name string, round int) func(*pmdoc.Node) *pmdoc.Node {
 		return replaceRun(fmt.Sprintf("%s %d.", name, round), fmt.Sprintf("%s %d.", name, round+1))
@@ -1021,7 +1022,7 @@ func TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt(t *testing.T) 
 	if through := cursor.heldThrough(); through != ceiling {
 		t.Fatalf("the room loaded at %d, want the standing checkpoint's ceiling %d", through, ceiling)
 	}
-	typeInRoom(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, appendBlocks(t, "Typed.\n"))
+	typeInRoom(t, service, artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, appendBlocks(t, "Typed.\n"))
 	waitForLandedAppends(t, service, artifactID)
 
 	if failure := service.roomFailure(artifactID); failure != nil {

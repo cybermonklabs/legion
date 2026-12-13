@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -61,12 +62,12 @@ func TestResponseShapes(t *testing.T) {
 	approval := model.ArtifactApproval{State: "awaiting", LatestVersion: 7}
 	issueState := userIssueState{Pinned: true, LastReadSeq: 11, Dismissed: []string{"d-1"}, Seq: 12}
 	agentState := userAgentState{ClearedBefore: new("2026-03-04T05:06:07Z"), ReadThrough: new("2026-03-04T05:06:08Z"), UnreadReplies: 3}
-	claim := model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-1"}, At: at}
+	claim := model.IssueClaim{Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s-1"}}, At: at}
 	candidates := []model.DuplicateCandidate{{Key: "TEST-2", Title: "A duplicate", Status: "open", SharedTerms: 3}}
 	mismatches := []model.EditPreconditionMismatch{{Scope: "block", BlockID: "b-1", Expected: "t-1", Current: new("t-2")}}
 	currentBlocks := []model.EditBlockPrecondition{{ID: "b-1", Token: "t-2"}}
 	targets := []pmdoc.Candidate{{Range: pmdoc.Range{From: 3, To: 9}, Context: "the quick brown fox"}}
-	participants := []model.Actor{{Kind: "session", ID: "s-2"}}
+	participants := []model.Actor{{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s-2"}}}
 	lost := []int{1, 4}
 	suggestion := "com-3"
 	routes := []routeIndexEntry{{Method: "GET", Path: "/api/v1", Auth: "none", Description: "the route index"}}

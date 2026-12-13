@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -290,7 +291,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 					t.Fatalf("create issue %s: %v", issue, err)
 				}
 			}
-			spec = r.issueDocument(t, ctx, issue, project, "spec", "spec.md", true, "", model.Actor{Kind: "user", ID: "alice"}, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+			spec = r.issueDocument(t, ctx, issue, project, "spec", "spec.md", true, "", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 			// The agent's session wrote the section, so the conversion credits its decision to that
 			// session (creditSectionAuthors), which is the tie row the spec's tie step waits at.
 			decisions = r.issueDocument(t, ctx, issue, project, "decisions-md", "decisions.md", false, "decisions", agentOfTheReleaseBefore,

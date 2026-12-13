@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -312,8 +313,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		scopes = legionStatusScopes
 	}
 	actor := model.Actor{
-		Kind: "session",
-		ID:   caller.Session,
+		ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: caller.Session, Proven: true},
 		// The broker proved this session, with or without a person behind it, so the credential
 		// already names the agent behind the request and no request body has to name it, and the
 		// actor is Proven: on the credential that acts and on every actor recorded from it
@@ -339,7 +339,6 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			CI:            caller.CI,
 			Principal:     caller.Principal(),
 		},
-		Proven: true,
 	}
 	// A caller names a person or a service, never both and never neither (ciphertoken.Caller),
 	// and the two fields are set from the token alone, never from a body. whoami reports both.

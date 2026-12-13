@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -282,7 +283,7 @@ func appendPostEvent(t *testing.T, tx pgx.Tx, broker *events.Broker, eventType, 
 		payload["body_truncated"] = true
 	}
 	appended, err := broker.Append(t.Context(), tx, model.Event{
-		IssueKey: &issue, Type: eventType, Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: payload,
+		IssueKey: &issue, Type: eventType, Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, Payload: payload,
 	})
 	if err != nil {
 		t.Fatalf("append %s: %v", eventType, err)

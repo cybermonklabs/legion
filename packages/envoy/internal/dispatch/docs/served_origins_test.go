@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -91,7 +92,7 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 			`, ApprovalQuestion(documents, linked), approval).Scan(&ask); err != nil {
 				t.Fatalf("store the approval request: %v", err)
 			}
-			if _, err := joinedReplaceText(service, plan, "# Plan\n\nShip it on Monday.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			if _, err := joinedReplaceText(service, plan, "# Plan\n\nShip it on Monday.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 				t.Fatalf("revise the plan: %v", err)
 			}
 			written, _ := writeVersionThroughTheRealPath(t, service, plan, "Revised")

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
@@ -33,8 +34,9 @@ const storeStepWait = 20 * time.Second
 // c-lock-order. graphstore's TestEveryStoreWriteCallSiteIsListed lists every call site of the node
 // and tuple store's writers, beside the test that drives each site's lock steps. Twenty-three
 // live here, and two outside it, docs' QueueNewArtifact, which this package's upload reaches, and
-// evals' queueDocumentEvent, which this test reaches by calling the eval registry's write
-// (evals.Store.Register), and this test drives them all:
+// evaladapter's queueEvent, the document port's write of the eval registry's evals-md, which this
+// test reaches by calling the registry's write (evals.Store.Register), and this test drives them
+// all:
 //
 //   - the comment path (createCommentFor, through queueCommentRow, which queues the node through
 //     graphstore.QueueNodes before the row, and queueCommentCreated, which queues the tuples
@@ -78,16 +80,16 @@ const storeStepWait = 20 * time.Second
 //     that recorded the version: an upload creating an issue's document (storeArtifact), an edit
 //     of a project document (editArtifact, through commitArtifactVersionEvent), an issue's
 //     create with its spec (createIssue), and two register writes of a new eval, whose method the
-//     registry writes into the project's evals-md (evals' queueDocumentEvent), each a call of the
-//     registry's write on the one connection the routes' server runs on: one edits the document
-//     the project's create seeded (evals.Store.EnsureTx), which has its node already, and one,
-//     in a project made by SQL, which holds no evals-md, creates the document
-//     holding the eval's section (evals' createDocument, through docs.QueueNewArtifact). The
-//     upload, the issue's create and the registry's create also write the node of what they
-//     create - the document's, and the issue's and its spec's - before the row that names it, and
-//     so before the version whose insert writes the fence row, which names that row; the
-//     registry's create states the document's node under its artifact.created event in
-//     queueDocumentEvent.
+//     registry writes into the project's evals-md through its document port (evaladapter's
+//     queueEvent), each a call of the registry's write on the one connection the routes' server
+//     runs on: one edits the document the project's create seeded (evals.Store.EnsureTx), which
+//     has its node already, and one, in a project made by SQL, which holds no evals-md, creates
+//     the document holding the eval's section (evals' createDocument, through evaladapter's
+//     documentWrite.Create, docs.CreateDocument and QueueNewArtifact). The upload, the issue's
+//     create and the registry's create also write the node of what they create - the document's,
+//     and the issue's and its spec's - before the row that names it, and so before the version
+//     whose insert writes the fence row, which names that row; the registry's create states the
+//     document's node under its artifact.created event in evaladapter's queueEvent.
 //
 // The order they are held to is the one written on api/inbox_read.go's markInboxReadThreads, which
 // graphstore's TestEveryStoreWriteTakesOneLockOrder reads: the owner's lock comes first; a node's
@@ -332,7 +334,7 @@ func (r *storeWriterRig) commentCreate(name, route string, owner storeStep) stor
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockwriter")
-			author := model.Actor{Kind: "user", ID: login}
+			author := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}}
 			return storeWriterRun{
 				made: graphstore.PersonNode(login, author, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
@@ -384,7 +386,7 @@ func (r *storeWriterRig) mentionReply() storeWriter {
 			`, answered.ID, session); err != nil {
 				t.Fatalf("leave the mention's attempt failed at session %s: %v", session, err)
 			}
-			author := model.Actor{Kind: "session", ID: session}
+			author := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}
 			return storeWriterRun{
 				made:     graphstore.SessionNode(session, author, time.Now().UTC(), graphstore.NoEvent),
 				answered: answered.ID,
@@ -425,7 +427,7 @@ func (r *storeWriterRig) commentDeliverySettle() storeWriter {
 			if err != nil {
 				t.Fatalf("load the mentioned comment: %v", err)
 			}
-			actor := model.Actor{Kind: "user", ID: "alice"}
+			actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			envelope := "lock-steps-envelope"
 			return storeWriterRun{
 				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
@@ -466,7 +468,7 @@ func (r *storeWriterRig) messageDeliverySettle() storeWriter {
 			`, r.message.ID, session).Scan(&claimed, &mode); err != nil {
 				t.Fatalf("leave the message's attempt pending at session %s: %v", session, err)
 			}
-			actor := model.Actor{Kind: "user", ID: "alice"}
+			actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			envelope := "lock-steps-envelope"
 			return storeWriterRun{
 				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
@@ -521,7 +523,7 @@ func (r *storeWriterRig) goingRecord() storeWriter {
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockasker")
-			asker := model.Actor{Kind: "user", ID: login}
+			asker := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}}
 			return storeWriterRun{
 				made: graphstore.PersonNode(login, asker, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
@@ -574,7 +576,7 @@ func (r *storeWriterRig) goingFrame() storeWriter {
 			},
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
-			run, err := r.direct.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "LOCK", "Which frame do the lock steps hold?")
+			run, err := r.direct.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "LOCK", "Which frame do the lock steps hold?")
 			if err != nil {
 				t.Fatalf("record the run the frame is written of: %v", err)
 			}
@@ -721,7 +723,7 @@ func (r *storeWriterRig) goingRunGone() storeWriter {
 			},
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
-			run, err := r.direct.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: r.fresh("lock-steps-swept-asker")}, "LOCK",
+			run, err := r.direct.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: r.fresh("lock-steps-swept-asker")}}, "LOCK",
 				"Which run do the lock steps state gone?")
 			if err != nil {
 				t.Fatalf("record the run the sweep states gone: %v", err)
@@ -790,7 +792,7 @@ func (r *storeWriterRig) issuePatchForRun() storeWriter {
 		projectKeyShare: true,
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockpatcher")
-			run, err := r.direct.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: login}, "LOCK", "Which labels do the lock steps hold?")
+			run, err := r.direct.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}}, "LOCK", "Which labels do the lock steps hold?")
 			if err != nil {
 				t.Fatalf("record the run the PATCH is made for: %v", err)
 			}
@@ -838,7 +840,7 @@ func (r *storeWriterRig) askEditForRun() storeWriter {
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			ask := createIssueAsk(t, r.handler, r.issue, r.fresh("Which words do the lock steps hold"))
 			login := r.fresh("lockasker")
-			run, err := r.direct.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: login}, "LOCK", "Which words of the ask do the lock steps hold?")
+			run, err := r.direct.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}}, "LOCK", "Which words of the ask do the lock steps hold?")
 			if err != nil {
 				t.Fatalf("record the run the ask's edit is made for: %v", err)
 			}
@@ -892,7 +894,7 @@ func (r *storeWriterRig) commentEditForRun() storeWriter {
 				t.Fatalf("write the comment the edit is made of: status=%d body=%s", written.Code, written.Body.String())
 			}
 			comment := decodeBody[writtenRecord](t, written).ID
-			run, err := r.direct.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: login}, "LOCK", "Which words of the comment do the lock steps hold?")
+			run, err := r.direct.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}}, "LOCK", "Which words of the comment do the lock steps hold?")
 			if err != nil {
 				t.Fatalf("record the run the comment's edit is made for: %v", err)
 			}
@@ -942,7 +944,7 @@ func (r *storeWriterRig) messageEditForRun() storeWriter {
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockmessager")
 			message := createIssueMessage(t, r.handler, r.issue, map[string]any{"body": "A message whose words the lock steps edit."}, login)
-			run, err := r.direct.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: login}, "LOCK", "Which words of the message do the lock steps hold?")
+			run, err := r.direct.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}}, "LOCK", "Which words of the message do the lock steps hold?")
 			if err != nil {
 				t.Fatalf("record the run the message's edit is made for: %v", err)
 			}
@@ -998,7 +1000,7 @@ func (r *storeWriterRig) commentDeleteForRun() storeWriter {
 				t.Fatalf("write the comment the delete is made of: status=%d body=%s", written.Code, written.Body.String())
 			}
 			comment := decodeBody[writtenRecord](t, written).ID
-			run, err := r.direct.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: login}, "LOCK", "Which comment do the lock steps delete?")
+			run, err := r.direct.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}}, "LOCK", "Which comment do the lock steps delete?")
 			if err != nil {
 				t.Fatalf("record the run the comment's delete is made for: %v", err)
 			}
@@ -1046,7 +1048,7 @@ func (r *storeWriterRig) messageDeleteForRun() storeWriter {
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login := r.fresh("lockunsender")
 			message := createIssueMessage(t, r.handler, r.issue, map[string]any{"body": "A message the lock steps delete."}, login)
-			run, err := r.direct.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: login}, "LOCK", "Which message do the lock steps delete?")
+			run, err := r.direct.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login}}, "LOCK", "Which message do the lock steps delete?")
 			if err != nil {
 				t.Fatalf("record the run the message's delete is made for: %v", err)
 			}
@@ -1077,7 +1079,7 @@ func (r *storeWriterRig) askFollow() storeWriter {
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			session := r.fresh("lock-steps-follower")
-			actor := model.Actor{Kind: "session", ID: session}
+			actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}
 			return storeWriterRun{
 				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
@@ -1113,7 +1115,7 @@ func (r *storeWriterRig) askCreate() storeWriter {
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			session := r.fresh("lock-steps-asker")
-			actor := model.Actor{Kind: "session", ID: session}
+			actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}
 			return storeWriterRun{
 				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
@@ -1144,7 +1146,7 @@ func (r *storeWriterRig) approvalRetry() storeWriter {
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			session := r.fresh("lock-steps-requester")
-			actor := model.Actor{Kind: "session", ID: session}
+			actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}
 			return storeWriterRun{
 				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
@@ -1180,7 +1182,7 @@ func (r *storeWriterRig) approvalFollowerRetry() storeWriter {
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			session := r.fresh("lock-steps-follower-requester")
-			actor := model.Actor{Kind: "session", ID: session}
+			actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}
 			renew := func(handler http.Handler) error {
 				return statusOrError(sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
 					map[string]any{"actor": map[string]any{"kind": "session", "id": session}}), http.StatusOK)
@@ -1223,7 +1225,7 @@ func (r *storeWriterRig) approvalHandBack() storeWriter {
 					"name": "spec.md", "content": "# Spec\n\nWhat the writers write, as " + session + " reads it.\n",
 					"precondition": uploadBase(t, r.handler, r.spec),
 				}, "alice"))
-			actor := model.Actor{Kind: "session", ID: session}
+			actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}
 			return storeWriterRun{
 				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
@@ -1315,17 +1317,18 @@ func (r *storeWriterRig) documentEdit() storeWriter {
 
 // evalRegister is a register write of a new eval of the project, called on the registry directly
 // (evals.Store.Register, registerEval), whose method the registry adds to the project's evals-md
-// as a section: one batch of edits (writeMethod, editDocument), then the version it reached and
-// that version's artifact.version event, and right after the event what the version's block index
-// stated under it (evals' queueDocumentEvent, graphstore.QueueCaused). It takes the eval's own
-// lock first, which no store writer takes, then the document's owner lock (lockDocument), and then
-// writes as an edit of the document does. The project's create seeded the document
-// (evals.Store.EnsureTx), so its fence row is there and is held as a row; the new section's nodes
-// and rows are held as their tables. The eval's own rows name the project, so the write holds that
-// project's row `for key share` (projectKeyShare).
+// as a section: one batch of edits (writeMethod, editDocument, through evaladapter's
+// documentWrite.Edit), then the version it reached and that version's artifact.version event,
+// and right after the event what the version's block index stated under it (evaladapter's
+// queueEvent, graphstore.QueueCaused). It takes the eval's own lock first, which no store writer
+// takes, then the document's owner lock (lockDocument), and then writes as an edit of the
+// document does. The project's create seeded the document (evals.Store.EnsureTx), so its fence
+// row is there and is held as a row; the new section's nodes and rows are held as their tables.
+// The eval's own rows name the project, so the write holds that project's row `for key share`
+// (projectKeyShare).
 func (r *storeWriterRig) evalRegister() storeWriter {
 	return storeWriter{
-		name: "queueDocumentEvent after an eval's register write", projectKeyShare: true,
+		name: "queueEvent after an eval's register write", projectKeyShare: true,
 		steps: []storeStep{
 			ownerLockStep(store.ArtifactOwner(r.evals)),
 			{
@@ -1352,20 +1355,21 @@ func (r *storeWriterRig) evalRegister() storeWriter {
 
 // evalRegisterCreatingTheDocument is a register write of a new eval of a project that holds no
 // evals-md, called on the registry directly as evalRegister is: the registry creates the document
-// holding the eval's section (evals' createDocument, through docs.CreateDocument and
-// QueueNewArtifact), then appends its artifact.created and, under it, what the document's node
-// write and its block index stated (queueDocumentEvent, graphstore.QueueCaused). It takes the
-// eval's own lock first, which no store writer takes, then the project's documents' lock, under
-// which it finds no document (lockDocument); the document does not exist yet, so the write takes
-// no owner lock of it before its event's append. From there it writes as an upload creating a
-// document does (documentUpload): the document's node, then its row, its version with the fence
-// row, the block nodes, held by the run's held block, a callout the method holds, and the block
-// rows, then the event and the tuples. Each run makes a project of its own by SQL, which holds no
-// evals-md, so each run's write creates the document. The eval's rows and the document's row name
-// that project, so the write holds its row `for key share` (projectKeyShare).
+// holding the eval's section (evals' createDocument, through evaladapter's documentWrite.Create,
+// docs.CreateDocument and QueueNewArtifact), then appends its artifact.created and, under it, what
+// the document's node write and its block index stated (evaladapter's queueEvent,
+// graphstore.QueueCaused). It takes the eval's own lock first, which no store writer takes, then
+// the project's documents' lock, under which it finds no document (lockDocument); the document
+// does not exist yet, so the write takes no owner lock of it before its event's append. From there
+// it writes as an upload creating a document does (documentUpload): the document's node, then its
+// row, its version with the fence row, the block nodes, held by the run's held block, a callout
+// the method holds, and the block rows, then the event and the tuples. Each run makes a project of
+// its own by SQL, which holds no evals-md, so each run's write creates the document. The eval's
+// rows and the document's row name that project, so the write holds its row `for key share`
+// (projectKeyShare).
 func (r *storeWriterRig) evalRegisterCreatingTheDocument() storeWriter {
 	return storeWriter{
-		name: "queueDocumentEvent after an eval's register write creating the evals-md", projectKeyShare: true,
+		name: "queueEvent after an eval's register write creating the evals-md", projectKeyShare: true,
 		steps: append(append([]storeStep{projectDocumentsLockStep()},
 			objectNodeSteps("the document", "artifacts", "insert into artifacts (")[:2]...),
 			newFenceStep(),
@@ -1399,7 +1403,7 @@ func (r *storeWriterRig) evalRegisterCreatingTheDocument() storeWriter {
 // answers how it ended.
 func (r *storeWriterRig) registerEval(ctx context.Context, project, slug, docText string) error {
 	_, err := r.registry.Register(ctx, evals.Registration{
-		Project: project, Slug: slug, Caller: model.Actor{Kind: "user", ID: "alice"}, DocText: evals.Set(docText),
+		Project: project, Slug: slug, Caller: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}, DocText: evals.Set(docText),
 	})
 	return err
 }
@@ -1621,7 +1625,7 @@ func (r *storeWriterRig) heldBlockNode(refKey string) graphstore.Node {
 	return graphstore.Node{
 		Kind: refs.BlockNodeKind, ID: refKey + "#" + heldBlockID, Supertag: refs.BlockSupertag,
 		Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: r.project,
-		MadeAt: time.Now().UTC(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
+		MadeAt: time.Now().UTC(), MadeBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, SourceEvent: graphstore.NoEvent,
 	}
 }
 
@@ -1850,9 +1854,8 @@ type storeWriterRig struct {
 	// evals is the project's evals-md, which the project's create seeded (evals.Store.EnsureTx);
 	// it is empty until a test calls createEvalsDocument, which reads its id.
 	evals string
-	// registry is the eval registry over callStore's one connection, with the call server's
-	// document service and broker: no route reaches the registry's write, so the eval paths call
-	// it here (registerEval).
+	// No route calls Register, so the eval paths drive it directly. Reusing direct's registry
+	// keeps the document port on callStore's observable connection and the write's joined ledger.
 	registry *evals.Store
 	// mentioned is the comment whose mention attempt the comment delivery's settle settles, and
 	// message the message whose attempt the message delivery's settle settles.
@@ -1900,7 +1903,7 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	testcleanup.Add(t, Register(call, t.Context(), callDeps).Wait)
 	rig.call = call
 	rig.direct = directServer(callDeps)
-	rig.registry = evals.New(rig.callStore, callDeps.Docs, callDeps.Events, callDeps.Attributor)
+	rig.registry = rig.direct.evalRegistry
 
 	mentioned := decodeMentionedComment(t, postMentionedComment(t, handler, rig.issue, map[string]any{
 		"body": "Can this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},

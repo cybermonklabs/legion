@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -461,7 +462,7 @@ func withoutDeliverySettings(t *testing.T, tour *routeTour, request tourRequest)
 		t.Fatalf("delete the delivery settings: %v", err)
 	}
 	testcleanup.Add(t, func() {
-		if _, err := delivery.PutSettings(context.Background(), tour.database.Pool, settings, model.Actor{Kind: "system", ID: "tour"}); err != nil {
+		if _, err := delivery.PutSettings(context.Background(), tour.database.Pool, settings, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "tour"}}); err != nil {
 			t.Errorf("write the delivery settings back: %v", err)
 		}
 	})

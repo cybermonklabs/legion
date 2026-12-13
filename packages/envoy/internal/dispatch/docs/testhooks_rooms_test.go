@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	ygws "github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -216,7 +217,7 @@ func TestRoomCountersRecordTheHeadsTheNotifiedCatchUpsAndTheSweepsLeave(t *testi
 	loaded := storedVersionHead(t, pair.database, pair.artifactID)
 	requireCaughtUpHeads(t, pair.taskA, pair.artifactID, 0, loaded, 1, "after the first LISTEN's sweep")
 
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2, bob, appendBlocks(t, "Bob writes while task A listens.\n"))
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
 	notified := storedVersionHead(t, pair.database, pair.artifactID)

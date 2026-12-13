@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "evaladapter",
+    srcs = [
+        "changes.go",
+        "documents.go",
+        "measures.go",
+        "populations.go",
+        "unowned.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/evaladapter",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/internal/dispatch/dayparts",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/measures",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/evals/ports",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

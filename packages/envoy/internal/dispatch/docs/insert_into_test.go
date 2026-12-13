@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -47,7 +48,7 @@ func TestAnInsertIntoABlockStandsLastInsideIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	seedServiceText(t, service, artifactID, "Intro.\n\n"+
 		":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nShould we ship?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n\n"+
 		":::ask{#a2 urgency=\"med\" multiple=\"false\"}\nWhich region first?\n\n- East: The quiet one\n- West: The busy one\n:::\n")

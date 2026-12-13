@@ -16,6 +16,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -413,7 +414,7 @@ func appendOutOfOrder(t *testing.T, database *store.Store, first, second string)
 		event, err := broker.Append(ctx, tx, model.Event{
 			ProjectKey: new(project),
 			Type:       "test.concurrent",
-			Actor:      model.Actor{Kind: "session", ID: "seed"},
+			Actor:      model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "seed"}},
 			Payload:    map[string]any{},
 		})
 		if err != nil {

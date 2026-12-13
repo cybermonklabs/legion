@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -23,7 +24,7 @@ func TestASnapshotOfARetiredDocumentIsRefusedAndWritesNoVersion(t *testing.T) {
 	seedServiceText(t, service, artifactID, "First.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	browserReplaceText(t, service, artifactID, "First.\n\nTyped as the document is retired.\n", alice)
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {

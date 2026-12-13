@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -140,7 +141,7 @@ func answeredAsk(t *testing.T, d parentDocument, blockID string, at time.Time) s
 	}
 	defer tx.Rollback(ctx)
 	const id = "7c2a1e40-0a1b-4c3d-8e9f-a0b1c2d3e4f5"
-	person := model.Actor{Kind: "user", ID: "bob"}
+	person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{graphstore.AskNode(id, parentProject("REC"), nil, person, at)}, []graphstore.Tuple{{
 		FromKind: graphstore.KindAsk, FromID: id, Kind: graphstore.TupleAnswerState,
 		ToKind: graphstore.KindValue, ToID: asks.StateAnswered, At: at, Who: person, Asserted: true,
@@ -221,7 +222,7 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 	database := parentDatabase(t)
 	ctx := context.Background()
 	document := newParentDocument(t, database, "REC", "decisions-md")
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 	// Version 1, indexed whole: a mention the next version drops.
 	first := renderTypedVersion(t, ":::requirement{#r1}\nA requirement.\n:::\n\nSee dispatch://"+document.issue+".\n")
@@ -346,7 +347,7 @@ func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 	database := parentDatabase(t)
 	ctx := context.Background()
 	document := newParentDocument(t, database, "ONE", "decisions-md")
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	first := renderTypedVersion(t, "::::decision{#d1}\nWe chose REST.\n\n:::reading{#g1}\nThe agent reads it as REST.\n:::\n::::\n\n"+
 		"::::decision{#d2}\nWe chose Postgres.\n\n:::reading{#g2}\nThe agent reads it as Postgres.\n:::\n::::\n\n"+
 		"::::decision{#d3}\nWe chose Go.\n\n:::reading{#g3}\nThe agent reads it as Go.\n:::\n::::\n")
@@ -497,7 +498,7 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 			database := parentDatabase(t)
 			ctx := context.Background()
 			document := newParentDocument(t, database, "RETYPE", "notes")
-			alice := model.Actor{Kind: "user", ID: "alice"}
+			alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			spec := "dispatch://" + document.issue + "/artifact/notes#b-r1"
 			specRef, _ := text.ParseRef(spec, text.Origins{})
 			specTarget, _ := TargetOf(specRef)
@@ -579,7 +580,7 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 		t.Fatalf("the document's ref_key is %d bytes against the bound %d, want it inside and block a1's address past it, so this test would prove nothing",
 			len(document.refKey), MaxBlockNodeBytes)
 	}
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	spec := "dispatch://" + issue + "/artifact/notes#b-r1"
 	specRef, _ := text.ParseRef(spec, text.Origins{})
 	specTarget, _ := TargetOf(specRef)
@@ -637,7 +638,7 @@ func TestADeferredVersionDropsTheTiesOfTheTypedBlocksItRemoved(t *testing.T) {
 			database := parentDatabase(t)
 			ctx := context.Background()
 			document := newParentDocument(t, database, "DROP", "notes")
-			alice := model.Actor{Kind: "user", ID: "alice"}
+			alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			spec := "dispatch://" + document.issue + "/artifact/notes#b-r1"
 			specRef, _ := text.ParseRef(spec, text.Origins{})
 			specTarget, _ := TargetOf(specRef)

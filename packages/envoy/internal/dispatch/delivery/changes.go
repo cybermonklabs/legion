@@ -70,7 +70,7 @@ var PendingChangeKinds = []string{
 }
 
 // EvalDaysWrittenBySettingsRewrite is the RunKind of an eval_days change that the refresher's
-// rewrite of a delivery settings change wrote (evals.MarkSettingsRewrite). The rewrite's
+// rewrite of a delivery settings change wrote (evals.Store.MarkSettingsRewrite). The rewrite's
 // transaction sets the transaction-local setting dispatch.eval_days_cause to it before its first
 // write of a day row, and eval_days_change_log records that setting as the change's run_kind
 // (migration 20261117100014). Such a change's day rows arrive together, in one transaction, as a
@@ -87,7 +87,7 @@ var PendingChangeKinds = []string{
 const EvalDaysWrittenBySettingsRewrite = "settings_rewrite"
 
 // EvalDaysWrittenByRebuild is the RunKind of an eval_days change that the refresher's rebuild of a
-// span wrote, or a verified rebuild's flip (evals.MarkRebuild): the one transaction in which a page
+// span wrote, or a verified rebuild's flip (evals.Store.MarkRebuild): the one transaction in which a page
 // whose changes move a series' first input day, or the repositories that hold a delivery run,
 // writes the days it names with every other day those moves reach, or the one in which a rebuild
 // makes what it staged visible (evals' flipRebuild). Its day rows arrive together, as the settings
@@ -122,7 +122,7 @@ func SettingsApplied(change Change) bool {
 // settings the day rows stand built under (evals.recordBuiltUnder): an eval_days change of no
 // project, Ref SettingsRecordedRef, carrying EvalDaysWrittenBySettingsRewrite, logged by every
 // commit that records them. A reader of the evals reads the rows under the recorded settings
-// (evals.BuiltSettingsIn); the change names no project and is no SettingsApplied. Only tests call
+// (evals.Store.BuiltSettingsIn); the change names no project and is no SettingsApplied. Only tests call
 // it in this build.
 func SettingsRecorded(change Change) bool {
 	return change.Kind == ChangeKindEvalDays && change.Repo == "" && change.Ref == SettingsRecordedRef &&

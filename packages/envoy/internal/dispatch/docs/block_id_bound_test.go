@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -116,7 +117,7 @@ func TestAVersionHoldingABlockIDPastTheBoundIsWrittenAndIndexed(t *testing.T) {
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", boundSpec, "")
 	long := giveLongBlockIDs(t, service, spec)
 
-	result, err := namedVersion(t, service, spec, "a version holding long block ids", model.Actor{Kind: "user", ID: "alice"})
+	result, err := namedVersion(t, service, spec, "a version holding long block ids", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	if err != nil {
 		t.Fatalf("name a version of the document holding long block ids: %v", err)
 	}
@@ -191,7 +192,7 @@ func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
 	}
 	copied := createIssueDocument(t, service.store, 1, "# Copy")
 	seedServiceText(t, service, copied, "# Copy\n")
-	browserReplaceText(t, service, copied, markdown, model.Actor{Kind: "user", ID: "alice"})
+	browserReplaceText(t, service, copied, markdown, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	settleCurrentGeneration(t, service, copied)
 	if count := asksOn(t, service, copied); count != 0 {
 		t.Fatalf("the copy opened %d asks, want none", count)

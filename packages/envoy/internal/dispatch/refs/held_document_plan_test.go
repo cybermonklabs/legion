@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -55,7 +56,7 @@ func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 
 	const refKey, cause = "PLAN-1/spec", int64(9900001)
 	at := time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC)
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	nodes := make([]graphstore.Node, 0, heldDocumentPlanBlocks)
 	tuples := make([]graphstore.Tuple, 0, 2*heldDocumentPlanBlocks)
 	for index := range heldDocumentPlanBlocks {

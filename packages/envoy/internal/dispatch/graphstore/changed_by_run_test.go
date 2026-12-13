@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,7 +42,7 @@ func changedByRunOf(t *testing.T, database *store.Store, kind, id, run string) [
 // and not its far end, and a write on a context holding no run names no node at all.
 func TestAWriteMadeForARunNamesEachNodeItMarksOnce(t *testing.T) {
 	database := storetest.Open(t)
-	author := model.Actor{Kind: "user", ID: "run-writer@example.com"}
+	author := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "run-writer@example.com"}}
 	at := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
 	run, other := uuid.NewString(), uuid.NewString()
 	comment, quiet := uuid.NewString(), uuid.NewString()

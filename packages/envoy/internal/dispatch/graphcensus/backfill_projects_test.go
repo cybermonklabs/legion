@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -228,7 +229,7 @@ func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Sto
 	}
 	// The comment writer of the build before stored the node with no project, then the row that
 	// names it.
-	node, tuples := graphstore.CommentFacts(nil, seeded.comment, model.Actor{Kind: "user", ID: "alice"}, seeded.at,
+	node, tuples := graphstore.CommentFacts(nil, seeded.comment, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, seeded.at,
 		graphstore.NoEvent, "", "", "", nil)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, tuples); err != nil {

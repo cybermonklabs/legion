@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -116,7 +117,7 @@ func TestAnIssueEventARoleNeverTookIsToldOnTheIssueWhenItsWindowEnds(t *testing.
 	rig := newRoleRig(t)
 	const role = "undelivered-on-the-issue"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	deps := rig.withIssueMessages(t, rig.deps())
 	first := holding(t, deps)
 	first.scan(ctx, unfenced{})
@@ -167,7 +168,7 @@ func TestTwoEventsOneRoleDidNotTakeWithinTheHourAreNamedInOneMessage(t *testing.
 	rig := newRoleRig(t)
 	const role = "undelivered-twice-in-the-hour"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	first := rig.routedEvent(t, "T-1", role, alice)
 	second := rig.laterEvent(t, "T-1", alice)
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
@@ -197,7 +198,7 @@ func TestAnEventARoleDidNotTakeAfterItsWindowEndedOpensANewWindow(t *testing.T) 
 	rig := newRoleRig(t)
 	const role = "undelivered-after-the-window"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	first := rig.routedEvent(t, "T-1", role, alice)
 	second := rig.laterEvent(t, "T-1", alice)
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
@@ -233,7 +234,7 @@ func TestADocumentEventARoleNeverTookIsToldOnTheDocumentsIssue(t *testing.T) {
 	rig := newRoleRig(t)
 	const role = "undelivered-on-the-document"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where issue_key = 'T-1'`); err != nil {
 		t.Fatalf("publish T-1's own event: %v", err)
 	}
@@ -246,7 +247,7 @@ func TestADocumentEventARoleNeverTookIsToldOnTheDocumentsIssue(t *testing.T) {
 		t.Fatalf("create T-1's document: %v", err)
 	}
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.ArtifactHumanEditedEventPayload{ArtifactID: artifactID, Name: "spec.md", FromVersion: 1, ToVersion: 2, Editors: []string{"alice"}},
 	})
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
@@ -284,7 +285,7 @@ func TestAProjectDocumentsEventReachesNoRole(t *testing.T) {
 	rig := newRoleRig(t)
 	const role = "project-document-role"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	issueEvent := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	issueEvent := rig.routedEvent(t, "T-1", role, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	var artifactID string
 	if err := rig.database.Pool.QueryRow(ctx, `
 		insert into artifacts (project_key, slug, name, kind, created_by)
@@ -294,7 +295,7 @@ func TestAProjectDocumentsEventReachesNoRole(t *testing.T) {
 		t.Fatalf("create the project's document: %v", err)
 	}
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
-		ArtifactID: new(artifactID), Type: "artifact.human_edited", Actor: model.Actor{Kind: "user", ID: "alice"},
+		ArtifactID: new(artifactID), Type: "artifact.human_edited", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.ArtifactHumanEditedEventPayload{ArtifactID: artifactID, Name: "notes.md", FromVersion: 1, ToVersion: 2, Editors: []string{"alice"}},
 	})
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
@@ -365,7 +366,7 @@ func TestAnAnswerOnAProjectDocumentNamingARoleNoSessionHoldsEndsInItsRecordAlone
 	`).Scan(&artifactID); err != nil {
 		t.Fatalf("create the project's document: %v", err)
 	}
-	asker := model.Actor{Kind: "session", ID: "session-asker"}
+	asker := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-asker"}}
 	const question = "Which region goes first?"
 	var askID string
 	if err := rig.database.Pool.QueryRow(ctx, `

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -169,7 +170,7 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	// A lens of the new kind, written through the store's writer with its has_kind tuple.
 	lens := uuid.NewString()
 	at := time.Now().UTC()
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	tx, err = database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the lens: %v", err)

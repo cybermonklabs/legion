@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,9 +21,11 @@ import (
 // writers are package api's handlers, which need a whole server; these helpers write the same
 // statements and the same payload types, and each names the writer it mirrors.
 
-var alice = model.Actor{Kind: "user", ID: "alice"}
+var alice = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
-func sessionActor(id string) model.Actor { return model.Actor{Kind: "session", ID: id} }
+func sessionActor(id string) model.Actor {
+	return model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: id}}
+}
 
 // world is one test's database and the helpers that seed it.
 type world struct {

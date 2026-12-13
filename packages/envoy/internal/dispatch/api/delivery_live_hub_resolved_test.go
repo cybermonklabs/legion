@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -339,7 +340,7 @@ func olderPayload(key, status string, own *int) map[string]any {
 // marks the measures view.
 func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 	t.Parallel()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	updated := func(key string, payload map[string]any) model.Event {
 		return issueOwner(key).event("issue.updated", alice, payload)
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -30,7 +31,7 @@ func TestARunRecordedBeforeTheProvenMarkIsItsOwnCredentialsStill(t *testing.T) {
 		actor.Credential = &model.Credential{Session: actor.ID}
 		return actor
 	}
-	ownerless := model.Actor{Kind: "session", ID: asker}
+	ownerless := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: asker}}
 	beside := func(actor model.Actor, owner, service *string) model.Actor {
 		actor.Owner, actor.Service = owner, service
 		return actor
@@ -41,14 +42,14 @@ func TestARunRecordedBeforeTheProvenMarkIsItsOwnCredentialsStill(t *testing.T) {
 		want           bool
 	}{
 		{"an ownerless session's run, then that session", ownerless, proved(ownerless), true},
-		{"an ownerless session's run, then another session", ownerless, proved(model.Actor{Kind: "session", ID: "ses_another"}), false},
+		{"an ownerless session's run, then another session", ownerless, proved(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses_another"}}), false},
 		{"an ownerless session's run, then that id beside a workload", ownerless, proved(beside(ownerless, nil, workload)), false},
-		{"an ownerless session's run, then a workload's own token", ownerless, model.Actor{Service: workload}, false},
+		{"an ownerless session's run, then a workload's own token", ownerless, model.Actor{ActorRecord: dispatchwire.ActorRecord{Service: workload}}, false},
 		{"an ownerless session's run, then the shared bearer", ownerless, model.Actor{}, false},
 		{"a person's broker session's run, then that session", beside(ownerless, person, nil), proved(beside(ownerless, person, nil)), true},
 		{"a workload's broker session's run, then that session", beside(ownerless, nil, workload), proved(beside(ownerless, nil, workload)), true},
 		{"a workload's broker session's run, then that id of another workload", beside(ownerless, nil, workload), proved(beside(ownerless, nil, otherWorkload)), false},
-		{"a workload's broker session's run, then the workload's own token", beside(ownerless, nil, workload), model.Actor{Service: workload}, false},
+		{"a workload's broker session's run, then the workload's own token", beside(ownerless, nil, workload), model.Actor{ActorRecord: dispatchwire.ActorRecord{Service: workload}}, false},
 		{"the shared bearer's run, then the shared bearer", model.Actor{}, model.Actor{}, false},
 	} {
 		if got := goingRunIsTheCallers(row.author, row.caller); got != row.want {

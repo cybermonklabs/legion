@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
@@ -49,12 +50,12 @@ func TestAForwardTheStreamDoesNotAcknowledgeDoesNotDelayAnotherIssuesEvents(t *t
 	stop := runDeps(t, deps)
 	defer stop()
 
-	held := rig.routedEvent(t, "T-1", stalledRole, model.Actor{Kind: "user", ID: "alice"})
+	held := rig.routedEvent(t, "T-1", stalledRole, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	testwait.Receive(t, "the stalled holder's forward", stalled.arrived)
 
 	// Arm the stalled forward's wait before committing the other issue's first event.
 	ack.AwaitArmedAt(t, "the stalled forward waiting for the stream's acknowledgement", ack.Now().Add(roleForwardAckTimeout))
-	rig.routedEvent(t, "T-2", liveRole, model.Actor{Kind: "user", ID: "alice"})
+	rig.routedEvent(t, "T-2", liveRole, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	testwait.Receive(t, "T-2's forward while the stalled forward still waits for its acknowledgement", live.arrived)
 	if settled, state := settledState(t, rig.database, held.ID); settled {
 		t.Fatalf("the stalled holder's event %d had been settled when T-2's forward arrived (%s), so "+

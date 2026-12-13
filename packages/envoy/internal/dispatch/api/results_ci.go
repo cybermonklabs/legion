@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -713,7 +714,7 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 		CheckVersion: check.Version, CheckSHA256: check.SHA256,
 		Role: ciResultRole, Surface: check.Surface, Run: run.name, Observed: ciObserved(*run),
 		CommitSHA: head.HeadSHA, NegativeControl: check.NegativeControl, Verdict: verdict,
-		Screenshots: []string{}, Actor: model.Actor{Kind: ciResultActorKind, ID: run.appSlug},
+		Screenshots: []string{}, Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: ciResultActorKind, ID: run.appSlug}},
 		CreatedAt: run.completedAt,
 	}
 	answer := &model.CheckCI{

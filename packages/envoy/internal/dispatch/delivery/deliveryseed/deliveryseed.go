@@ -43,6 +43,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -86,7 +87,7 @@ var DefaultNow = time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 // projectKey is what projects.key admits (migration 0001).
 var projectKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 
-var system = model.Actor{Kind: "system", ID: "deliverytest"}
+var system = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "deliverytest"}}
 
 var authors = []string{"dev-ana", "dev-ben", "dev-chi", "dev-dai", "dev-eli"}
 

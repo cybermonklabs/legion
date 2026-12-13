@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -355,7 +356,7 @@ func TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft(t *tes
 	horizon := recordedBackfillHorizon(t, database, first.markingRule)
 
 	added := moveLinkAsThePreviousRelease(t, database, first, document, slug)
-	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A remark the previous release writes after the backfill.")
+	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Alice"}}, "", "A remark the previous release writes after the backfill.")
 	tick := awaitedBlockIndexTick(t, first)
 	if tick.Marked != 1 || tick.Comments != 1 || tick.Documents != 1 {
 		t.Fatalf("the first build's tick marked %d document(s), wrote %d comment(s) and indexed %d document(s), want the one of each the previous release wrote: this test proves nothing",
@@ -571,7 +572,7 @@ func recordHorizonOfRule(t *testing.T, database *store.Store, rule int) int64 {
 // indexes the version in the request, and answers the version and its event.
 func writeNextVersionAsThisBuild(t *testing.T, service *Service, document, markdown string) (int, int64) {
 	t.Helper()
-	if _, err := joinedReplaceText(service, document, markdown, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, document, markdown, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("edit the document the next version records: %v", err)
 	}
 	written, event := writeVersionThroughTheRealPath(t, service, document, "The next version")

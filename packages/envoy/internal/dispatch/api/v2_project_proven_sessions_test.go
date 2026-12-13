@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -84,7 +85,7 @@ func TestV2PatchWritesAndRemovesTheProvenSessionsSetting(t *testing.T) {
 		t.Errorf("the shared token's patch of proven_sessions true answers proven_sessions false, want true")
 	}
 	requireSetting(t, "after the shared token's patch", true, 1)
-	requireWriter(t, "the shared token's patch", model.Actor{Kind: "session", ID: writer}, true)
+	requireWriter(t, "the shared token's patch", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: writer}}, true)
 	if !answeredProvenSessions(t, "the shared token's second patch", http.StatusOK, turnOn(t)) {
 		t.Errorf("the shared token's second patch answers proven_sessions false, want true")
 	}
@@ -105,7 +106,7 @@ func TestV2PatchWritesAndRemovesTheProvenSessionsSetting(t *testing.T) {
 		t.Errorf("the personal token's patch of proven_sessions false answers proven_sessions true, want false")
 	}
 	requireSetting(t, "after the personal token's patch", false, 2)
-	requireWriter(t, "the personal token's patch", model.Actor{Kind: "user", ID: brokerTestPerson}, false)
+	requireWriter(t, "the personal token's patch", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: brokerTestPerson}}, false)
 
 	// The /api/v1 PUT's write is the one the /api/v2 patch reads, and the reverse.
 	if on := rig.serve(brokerRequest(t, http.MethodPut, "/api/v1/projects/"+project+"/proven-sessions", map[string]any{

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -321,7 +322,7 @@ func TestAConvertedDecisionWaitsForReviewWhereAPersonWroteItsSectionLast(t *test
 	for index, want := range wants {
 		nodes[index] = decisionread.Node{Kind: refs.BlockNodeKind, ID: spec + "#" + want.block}
 	}
-	read, err := decisionread.Decisions(ctx, issue.database.Pool, model.Actor{Kind: "user", ID: "alice"}, nodes)
+	read, err := decisionread.Decisions(ctx, issue.database.Pool, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nodes)
 	if err != nil {
 		t.Fatalf("read the spec's decisions: %v", err)
 	}
@@ -552,7 +553,7 @@ func TestTheConversionLeavesASectionHoldingAnUnindexedAskBlockForTheNextPass(t *
 	const title = "Which region goes first"
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+plain)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	base := liveDocumentToken(t, issue.service, decisions)
 	if err := joinedWrite(issue.service, func(ctx context.Context) error {
 		_, err := issue.service.ReplaceText(ctx, decisions, "# Decisions\n\n"+plain+"\n## "+title+"\n\n"+

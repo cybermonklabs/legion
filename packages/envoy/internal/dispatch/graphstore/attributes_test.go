@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,7 +26,7 @@ func TestANodeWrittenFromAStructReadsBackEqual(t *testing.T) {
 	node := Node{
 		Kind: KindSession, ID: "typed-attributes", Supertag: KindSession,
 		Visibility: VisibilityProject, State: StateLive,
-		MadeAt: time.Now(), MadeBy: model.Actor{Kind: "system", ID: "test"},
+		MadeAt: time.Now(), MadeBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "test"}},
 	}
 	want := testNodeAttributes{Title: "stored title", Rank: 3}
 	node.Attributes = want

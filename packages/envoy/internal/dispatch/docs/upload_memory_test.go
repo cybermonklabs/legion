@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
@@ -166,7 +167,7 @@ func newLoadAgent(t *testing.T) (*loadAgent, time.Time) {
 	seedServiceText(t, service, artifactID, spec)
 	t.Logf("spec bytes=%d requirement quotes=%d prose paragraphs=%d", len(spec), len(quotes), len(paragraphs))
 	return &loadAgent{
-		t: t, service: service, artifactID: artifactID, actor: model.Actor{Kind: "session", ID: "ses-lg-0001"},
+		t: t, service: service, artifactID: artifactID, actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses-lg-0001"}},
 		r: r, spec: spec, quotes: quotes, paragraphs: paragraphs,
 	}, start
 }

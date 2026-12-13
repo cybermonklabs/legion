@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,7 +29,7 @@ func retireTestDocument(t *testing.T, database *store.Store, artifactID string) 
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	retirement, err := docs.RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it.")
+	retirement, err := docs.RetireDocument(ctx, tx, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "The test retires it.")
 	if err != nil {
 		t.Fatalf("retire %s: %v", artifactID, err)
 	}
@@ -166,7 +167,7 @@ func TestRetireDocument(t *testing.T) {
 		t.Fatalf("begin the second retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := docs.RetireDocument(ctx, tx, verification.ID, model.Actor{Kind: "user", ID: "alice"}, "Again."); !errors.Is(err, docs.ErrDocumentRetired) {
+	if _, err := docs.RetireDocument(ctx, tx, verification.ID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "Again."); !errors.Is(err, docs.ErrDocumentRetired) {
 		t.Fatalf("a second retirement answers %v, want docs.ErrDocumentRetired", err)
 	}
 }

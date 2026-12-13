@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -103,7 +104,7 @@ func TestSettlementDeletesTheCICheckOfEachBrokenCheckABrowserWrote(t *testing.T)
 		ciCheckOf("c3", `when="after_merge" `+ciCheckKept),
 		ciCheckOf("c4", `ci_check="go-test"`),
 		ciCheckOf("c5", ciCheckKept),
-	}, "\n"), model.Actor{Kind: "user", ID: "bob"})
+	}, "\n"), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 	settleBrowserWrite(t, service, checks)
 
 	want := []invalidCheck{
@@ -138,7 +139,7 @@ func TestSettlementDeletesTheCICheckOfEachBrokenCheckABrowserWrote(t *testing.T)
 	// A later browser edit elsewhere settles again: nothing breaks a rule now, so no block is
 	// repaired and no event is added.
 	connection := service.nextConnection.Add(1)
-	service.addConnection(checks, connection, model.Actor{Kind: "user", ID: "bob"})
+	service.addConnection(checks, connection, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 	editLiveTree(t, service, checks, func(tree *pmdoc.Node) *pmdoc.Node {
 		later, err := pmdoc.Parse("Later.\n")
 		if err != nil {

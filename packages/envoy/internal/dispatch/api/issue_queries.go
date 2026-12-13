@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -1656,8 +1657,8 @@ func (c actorDecodeCache) decode(raw []byte) (*model.Actor, error) {
 
 type ownedActor struct {
 	actor  model.Actor
-	origin model.ActorOrigin
-	act    model.ActorAct
+	origin dispatchwire.ActorOrigin
+	act    dispatchwire.ActorAct
 }
 
 func cloneActor(src *model.Actor) *model.Actor {

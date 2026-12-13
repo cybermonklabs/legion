@@ -26,6 +26,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -34,12 +35,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -733,7 +736,10 @@ func waitBackgroundOf(t testing.TB, served *server) {
 // lifetime is context.Background(): a related-item check it runs starts a statistics refresh and
 // may retry its record on that lifetime, which nothing here cancels.
 func directServer(deps Deps) *server {
-	return &server{deps: deps, lifetime: context.Background()}
+	return &server{
+		deps: deps, lifetime: context.Background(),
+		evalRegistry: evals.New(deps.Store, evaladapter.Documents(deps.Docs, deps.Events), evaladapter.Delivery(deps.Attributor)),
+	}
 }
 
 // awaitArmedAt waits until a timer for at is pending on fake, the server's clock, and fails naming
@@ -1306,8 +1312,8 @@ func TestDocumentEditRejectsInvalidOperationField(t *testing.T) {
 func TestEventNotifyRules(t *testing.T) {
 	t.Parallel()
 	broker := events.NewBroker()
-	user := model.Actor{Kind: "user", ID: "alice"}
-	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	user := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	session := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}
 	for _, test := range []struct {
 		name  string
 		event model.Event
@@ -1814,7 +1820,7 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 		event, err := broker.Append(ctx, tx, model.Event{
 			IssueKey: new(issue.Key),
 			Type:     "test.seeded",
-			Actor:    model.Actor{Kind: "session", ID: "seed-session-0123456789"},
+			Actor:    model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "seed-session-0123456789"}},
 			Payload:  map[string]any{"seq": wantSeq},
 		})
 		if err != nil {

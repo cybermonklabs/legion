@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -67,7 +68,7 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 	})
 	const seedText = "The seed.\n"
 	issue := createInteractionIssue(t, handler, "ROUND", "Markdown round trip", seedText)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seed := seedUploadedDocument(t, handler, issue.Key, "corpus.md", seedText)
 	// The spec and the seed owe the settlement an issue's create and an upload schedule (docs'
 	// SeedText), which a settle timer on a fake clock no one moves would leave to the cleanup's

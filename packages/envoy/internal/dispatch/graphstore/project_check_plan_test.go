@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -36,7 +37,7 @@ import (
 func TestANodeWritesProjectCheckReadsItsBatchOnce(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	at := time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC)
 	people := make([]Node, 100)
 	for index := range people {

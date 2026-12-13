@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -42,7 +43,7 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	broker := events.NewBroker()
-	olgaActor := model.Actor{Kind: "user", ID: olga}
+	olgaActor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: olga}}
 
 	type written struct {
 		name   string
@@ -95,7 +96,7 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessPersonRemoved, alice, func(a model.ProjectAccess) bool { return len(a.People) == 0 && a.People != nil })},
 		{"the group reviewers is made", func(tx pgx.Tx) ([]model.Event, error) {
-			_, event, err := PutGroup(ctx, tx, broker, "reviewers", alice, []string{carol, dave, carol}, model.Actor{Kind: "user", ID: alice})
+			_, event, err := PutGroup(ctx, tx, broker, "reviewers", alice, []string{carol, dave, carol}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: alice}})
 			return []model.Event{event}, err
 		}, func(t *testing.T, appended []model.Event) {
 			groupChange(t, appended, "reviewers", model.AccessGroupCreated)
@@ -105,7 +106,7 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			}
 		}},
 		{"the group reviewers is written again", func(tx pgx.Tx) ([]model.Event, error) {
-			_, event, err := PutGroup(ctx, tx, broker, "reviewers", alice, []string{dave}, model.Actor{Kind: "user", ID: alice})
+			_, event, err := PutGroup(ctx, tx, broker, "reviewers", alice, []string{dave}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: alice}})
 			return []model.Event{event}, err
 		}, func(t *testing.T, appended []model.Event) {
 			groupChange(t, appended, "reviewers", model.AccessGroupUpdated)
@@ -164,7 +165,7 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	broker := events.NewBroker()
-	by := model.Actor{Kind: "user", ID: olga}
+	by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: olga}}
 	for _, refused := range []struct {
 		name  string
 		write func(tx pgx.Tx) error

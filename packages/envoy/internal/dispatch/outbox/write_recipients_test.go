@@ -3,6 +3,7 @@ package outbox
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -16,7 +17,7 @@ func TestWriteRecipientSelectionDoesNotSettleOrKeepMentions(t *testing.T) {
 			look := &lookups{mentions: map[string]mentionDeliveries{commentID: mentions}}
 			item := &batchEvent{pendingEvent: pendingEvent{
 				event: model.Event{IssueKey: new("T-1"), Type: "comment.created", Notify: true,
-					Actor:   model.Actor{Kind: "user", ID: "alice"},
+					Actor:   model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 					Payload: map[string]any{"id": commentID, "mentions": []any{map[string]any{"target": "session:recipient"}}}},
 				routing: routing{claimant: "recipient"},
 			}}
@@ -66,7 +67,7 @@ func writeRecipientStateName(state mentionState) string {
 
 func TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify(t *testing.T) {
 	item := &batchEvent{pendingEvent: pendingEvent{event: model.Event{
-		Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: "writer"},
+		Type: "ask.answered", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "writer"}},
 		Payload: map[string]any{"named_targets": []any{"session:recipient", "role:reviewer"}},
 	}}}
 	item.item.Topic = "notifications.dispatch.issue.T-1"

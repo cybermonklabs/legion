@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,9 +25,9 @@ import (
 // wins (threadreach.RecipientsQuery, threadRecipient.fromThread).
 func TestAPersonsCommentOnASessionClaimedIssueObligesTheClaimantAlone(t *testing.T) {
 	t.Parallel()
-	sami := model.Actor{Kind: "user", ID: "sami"}
-	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
-	second := model.Actor{Kind: "session", ID: "session-second"}
+	sami := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}
+	claimant := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}}
+	second := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-second"}}
 	for _, tc := range []struct {
 		name    string
 		arrange func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck
@@ -101,9 +102,9 @@ func TestAPersonsCommentOnASessionClaimedIssueObligesTheClaimantAlone(t *testing
 // later pass - because a copy held is a copy that goes.
 func TestARoleMentionPastItsLeaseLeavesTheCreditsOfAClaimedIssuesDocumentOut(t *testing.T) {
 	t.Parallel()
-	sami := model.Actor{Kind: "user", ID: "sami"}
-	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
-	second := model.Actor{Kind: "session", ID: "session-second"}
+	sami := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "sami"}}
+	claimant := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-claimant"}}
+	second := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-second"}}
 	const unheld = "role:nobody-holds-this-role"
 
 	database, _ := frozenDatabaseClock(t, storetest.Open(t))

@@ -59,7 +59,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - `internal/dispatch/evals` owns project eval definitions, readings and stored day aggregates.
   The server starts its leased refresher, project creation seeds its catalogue, and the API reads its item rows.
-  The package depends on the document, delivery and Legion stores, but serves no HTTP route.
+  It reads the Legion stores directly and uses server-supplied ports for document and delivery operations; it serves no HTTP route.
 
 - `internal/dispatch/routes` is the router: it mounts the API (`api.Register`, `internal/dispatch/api`), the `/auth/` routes, the GitHub proxy and the web app's files.
 
@@ -75,6 +75,12 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - `internal/dispatch/text` is a leaf: it imports no other package of the server.
+
+- `dispatchwire.ActorRecord` holds the canonical recorded actor data.
+  `internal/dispatch/model.Actor` adds the request's credential and viewer, which never enter the recorded JSON.
+
+- `internal/dispatch/dayparts` holds the generic day-part algebra shared by delivery, Legion metrics and evals.
+  Delivery-specific builders, folds and targets remain in `internal/dispatch/delivery/measures`.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until somebody hands it to another person (`internal/dispatch/api/ask_asked_of.go`).
 
@@ -161,7 +167,12 @@ No eval write takes the change log's lock: its change rows wait in the outbox, a
 
 `independent` is a second reading of the six Legion measures, written from the requirement's words rather than from the code that computes them, and imports neither `legion/metrics`, `legionfacts` nor `evals` (`independent/imports_test.go`), so a check that compares it with the registry's numbers can fail; `independent/cmd` prints it as JSON.
 
-The edges are the store's pool, its owner lock and the tables above (`dispatch-store`); the leased woken loop (`dispatch-duty`); the delivery reads, measures and attribution the delivery and CI rows are built with, and the change log the refresher reads and every eval write's changes are drained into (`dispatch-delivery`); the Legion day builders (`legion/metrics`), the daemon's observation fields and the session-title rule (`legion`), and the stored per-issue facts and filings the Legion rows read (`legionfacts`, `dispatch-legion`); the document service the `evals-md` sections are written through and the block tree their methods are parsed into (`dispatch-docs`, `dispatch-pmdoc`); the event broker and the event log's safe horizon (`dispatch-events`); the actors, events and edit operations it records (`dispatch-model`); and the stamp of a document event's references and the depth an issue's parent links are walked to (`refs.QueueStamp`, `refs.IssueDepthCap`, `dispatch-refs`).
+The registry directly uses the store's pool, owner locks and tables (`dispatch-store`), the leased woken loop (`dispatch-duty`), and the Legion builders, facts and filings (`dispatch-legion`).
+It shares the generic part algebra (`dayparts`, `dispatch-lib`) and recorded actor data (`dispatchwire.ActorRecord`) rather than importing delivery or request-authentication types.
+The leaf contracts in `evals/ports` receive the document service, delivery readers, attribution, measures and change feed through `api/evaladapter`.
+The adapters import neither `api` nor core `evals`, so the registry's tests can use the real services without a cycle.
+Document writes retain the caller's joined ledger and transaction; their settlement and event effects run after the commit.
+The registry also reads the event log's safe horizon (`dispatch-events`), parses method blocks (`dispatch-pmdoc`) and bounds parent walks (`refs.IssueDepthCap`, `dispatch-refs`).
 
 ## The infrastructure module
 

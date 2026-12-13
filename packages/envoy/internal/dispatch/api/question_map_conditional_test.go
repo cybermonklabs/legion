@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -782,7 +783,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		seedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice@example.com' where key = 'STAY1'`)
 		ctx := context.Background()
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{"bob@example.com"}, model.Actor{Kind: "user", ID: "alice@example.com"})
+			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{"bob@example.com"}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}})
 			return err
 		}); err != nil {
 			t.Fatalf("PutGroup add bob: %v", err)
@@ -790,7 +791,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		seedExec(t, db, "list stay1-team on STAY1", `insert into project_access (project_key, principal_kind, principal, added_by) values ('STAY1', 'group', 'stay1-team', '{"kind":"user","id":"alice@example.com"}'::jsonb)`)
 		bobPrivTag, bobBefore := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob before PutGroup removal")
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{}, model.Actor{Kind: "user", ID: "alice@example.com"})
+			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}})
 			return err
 		}); err != nil {
 			t.Fatalf("PutGroup remove bob: %v", err)
@@ -1603,7 +1604,7 @@ func TestACopyBetweenTwoProjectDocumentsMovesItsTag(t *testing.T) {
 	if len(bobMapBefore.Questions) != 1 || bobMapBefore.Questions[0].Ask != askA {
 		t.Fatalf("bob before reservation should see copy of askA, got %+v", bobMapBefore)
 	}
-	bobAAD := srv.served.questionMapAAD(false, "artifact", docB.ID, model.Actor{Kind: "user", ID: "bob"})
+	bobAAD := srv.served.questionMapAAD(false, "artifact", docB.ID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}})
 	opened, err := srv.seal.open(bobAAD, bobTagB)
 	if err != nil {
 		t.Fatalf("open B's tag: %v", err)
@@ -1751,7 +1752,7 @@ func TestAMapOfManyCopiesTakesATag(t *testing.T) {
 	if len(body.Questions) != numCopies {
 		t.Fatalf("17 copies map returned %d questions, want %d", len(body.Questions), numCopies)
 	}
-	aad := srv.served.questionMapAAD(false, "artifact", copyDoc, model.Actor{Kind: "user", ID: "alice"})
+	aad := srv.served.questionMapAAD(false, "artifact", copyDoc, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	opened, err := srv.seal.open(aad, tag)
 	if err != nil {
 		t.Fatalf("open 17-copy tag: %v", err)

@@ -15,8 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -65,14 +65,15 @@ import (
 //     pr_checks_rollup_job_name: none. The first four decide what the intake and the reconcile
 //     store, each store a change of its own, and no read of a day names them; the roll-up job is
 //     read at read time (the Pipeline's failing jobs, pr-ci's items) and by no day row.
-func settingsMoves(prev, next delivery.DeliverySettings) (slugs, families []string) {
+func (s *Store) settingsMoves(prev, next ports.PopulationSettings) (slugs, families []string) {
 	moved, family := map[string]bool{}, map[string]bool{}
 	before, after := cardParts(prev), cardParts(next)
-	if partOf(prev.ProductionJobNames, prev.ProductionApplyStepName) != partOf(next.ProductionJobNames, next.ProductionApplyStepName) {
+	was, now := prev.Built(), next.Built()
+	if partOf(was.ProductionJobNames, was.ProductionApplyStepName) != partOf(now.ProductionJobNames, now.ProductionApplyStepName) {
 		for _, slug := range slices.Concat(leadTimeSlugs, []string{SlugDeployFrequency, SlugDeployRunSuccess}) {
 			moved[slug] = true
 		}
-		for card, slug := range cardSlugs {
+		for card, slug := range s.cardSlugs {
 			_, was := before[card]
 			_, is := after[card]
 			if was || is {
@@ -82,7 +83,7 @@ func settingsMoves(prev, next delivery.DeliverySettings) (slugs, families []stri
 		}
 		family[KindDelivery] = true
 	}
-	for card, slug := range cardSlugs {
+	for card, slug := range s.cardSlugs {
 		was, held := before[card]
 		now, holds := after[card]
 		if held != holds || was != now {
@@ -113,20 +114,22 @@ func partOf(names []string, step *string) rulePart {
 // cardParts is each deploy card settings make (measures.DeployCards) by its id, with what it counts
 // a run by: the names it follows that no card before it follows, which measures.DeployJobsDay
 // gives it, and its apply step.
-func cardParts(settings delivery.DeliverySettings) map[measures.DeployJobCardID]rulePart {
-	parts := map[measures.DeployJobCardID]rulePart{}
+func cardParts(settings ports.PopulationSettings) map[string]rulePart {
+	parts := map[string]rulePart{}
 	taken := map[string]bool{}
-	for _, card := range measures.DeployCards(settings) {
+	cards := settings.Cards()
+	for i := 0; i < cards.Len(); i++ {
+		rule := cards.Rule(i)
 		var names []string
-		for _, name := range card.JobNames {
+		for _, name := range rule.JobNames() {
 			if !taken[name] {
 				names = append(names, name)
 			}
 		}
-		for _, name := range card.JobNames {
+		for _, name := range rule.JobNames() {
 			taken[name] = true
 		}
-		parts[card.CardID] = partOf(names, card.Production.ApplyStep)
+		parts[cards.ID(i)] = partOf(names, rule.ApplyStep())
 	}
 	return parts
 }
@@ -134,7 +137,7 @@ func cardParts(settings delivery.DeliverySettings) map[measures.DeployJobCardID]
 // sameBuiltSettings reports whether a and b agree on every delivery setting eval_days_settings
 // records, each exactly as stored: the four a day row reads, and the deploy repository, which
 // moves no row but is the one whose rows a read answers (DeployRepoIn).
-func sameBuiltSettings(a, b delivery.DeliverySettings) bool {
+func sameBuiltSettings(a, b ports.BuiltSettings) bool {
 	return slices.Equal(a.ProductionJobNames, b.ProductionJobNames) &&
 		sameName(a.ProductionApplyStepName, b.ProductionApplyStepName) && sameName(a.StagingE2EJobName, b.StagingE2EJobName) &&
 		sameName(a.StagingApplyJobName, b.StagingApplyJobName) && a.DeployRepo == b.DeployRepo
@@ -151,15 +154,15 @@ func sameName(a, b *string) bool {
 // readBuiltUnder reads the delivery settings the stored delivery and CI rows stand built under
 // (builtUnderIn), nil where none are recorded, and the repositories that hold a delivery run they
 // stand built for, each with its start (kept_repos, kept_since).
-func (s *Store) readBuiltUnder(ctx context.Context) (*delivery.DeliverySettings, []keptRepo, error) {
+func (s *Store) readBuiltUnder(ctx context.Context) (*ports.BuiltSettings, []keptRepo, error) {
 	return builtUnderIn(ctx, s.database.Pool)
 }
 
 // builtUnderIn reads, in q, the delivery settings the stored delivery and CI rows stand built
 // under (eval_days_settings), the fields recorded there alone (sameBuiltSettings), nil where none
 // are recorded, and the repositories that hold a delivery run they stand built for.
-func builtUnderIn(ctx context.Context, q store.Queryer) (*delivery.DeliverySettings, []keptRepo, error) {
-	var built delivery.DeliverySettings
+func builtUnderIn(ctx context.Context, q store.Queryer) (*ports.BuiltSettings, []keptRepo, error) {
+	var built ports.BuiltSettings
 	var names []string
 	var since []time.Time
 	err := q.QueryRow(ctx, `
@@ -178,7 +181,7 @@ func builtUnderIn(ctx context.Context, q store.Queryer) (*delivery.DeliverySetti
 	}
 	kept := make([]keptRepo, len(names))
 	for i, name := range names {
-		kept[i] = keptRepo{name: name, since: measures.Midnight(since[i])}
+		kept[i] = keptRepo{name: name, since: dayparts.Midnight(since[i])}
 	}
 	return &built, kept, nil
 }
@@ -191,12 +194,9 @@ func builtUnderIn(ctx context.Context, q store.Queryer) (*delivery.DeliverySetti
 // evals then reads the rows and the settings they were built under together, the old ones whole,
 // and from that commit on the new ones whole. Where no pass has recorded the rows' settings (a
 // walk that begins again builds every day under the saved ones), it is the saved settings.
-func BuiltSettingsIn(ctx context.Context, q store.Queryer) (*delivery.DeliverySettings, error) {
-	settings, err := delivery.GetSettings(ctx, q)
-	if errors.Is(err, delivery.ErrNoSettings) {
-		return nil, nil
-	}
-	if err != nil {
+func (s *Store) BuiltSettingsIn(ctx context.Context, q store.Queryer) (ports.PopulationSettings, error) {
+	settings, err := s.delivery.Settings(ctx, q)
+	if err != nil || settings == nil {
 		return nil, err
 	}
 	built, _, err := builtUnderIn(ctx, q)
@@ -204,11 +204,9 @@ func BuiltSettingsIn(ctx context.Context, q store.Queryer) (*delivery.DeliverySe
 		return nil, err
 	}
 	if built != nil {
-		settings.ProductionJobNames, settings.ProductionApplyStepName = built.ProductionJobNames, built.ProductionApplyStepName
-		settings.StagingE2EJobName, settings.StagingApplyJobName = built.StagingE2EJobName, built.StagingApplyJobName
-		settings.DeployRepo = built.DeployRepo
+		settings = settings.WithBuilt(*built)
 	}
-	return &settings, nil
+	return settings, nil
 }
 
 // recordBuiltUnder records, in q, settings as the delivery settings the stored delivery and CI rows
@@ -221,7 +219,8 @@ func BuiltSettingsIn(ctx context.Context, q store.Queryer) (*delivery.DeliverySe
 // the rewrite's transaction (rewriteSettings) and the page's commit that records settings where
 // none were recorded or whose difference moved no eval (commitPage); a save of the same values
 // records nothing (syncSettings), and so logs nothing.
-func recordBuiltUnder(ctx context.Context, q pgx.Tx, settings delivery.DeliverySettings) error {
+func (s *Store) recordBuiltUnder(ctx context.Context, q pgx.Tx, settings ports.PopulationSettings) error {
+	built := settings.Built()
 	if _, err := q.Exec(ctx, `
 		insert into eval_days_settings (production_job_names, production_apply_step_name, staging_e2e_job_name, staging_apply_job_name, deploy_repo)
 		values ($1, $2, $3, $4, $5)
@@ -230,12 +229,12 @@ func recordBuiltUnder(ctx context.Context, q pgx.Tx, settings delivery.DeliveryS
 			production_apply_step_name = excluded.production_apply_step_name,
 			staging_e2e_job_name = excluded.staging_e2e_job_name, staging_apply_job_name = excluded.staging_apply_job_name,
 			deploy_repo = excluded.deploy_repo, updated_at = now()
-	`, nonNil(settings.ProductionJobNames), settings.ProductionApplyStepName,
-		settings.StagingE2EJobName, settings.StagingApplyJobName, settings.DeployRepo); err != nil {
+	`, nonNil(built.ProductionJobNames), built.ProductionApplyStepName,
+		built.StagingE2EJobName, built.StagingApplyJobName, built.DeployRepo); err != nil {
 		return fmt.Errorf("record the delivery settings the day rows stand built under: %w", err)
 	}
 	if _, err := q.Exec(ctx, `select delivery_change_log_pending($1, $2, null, $3, null, null)`,
-		delivery.ChangeKindEvalDays, delivery.EvalDaysWrittenBySettingsRewrite, delivery.SettingsRecordedRef); err != nil {
+		s.metadata.ChangeKindEvalDays, s.metadata.EvalDaysWrittenBySettingsRewrite, s.metadata.SettingsRecordedRef); err != nil {
 		return fmt.Errorf("log that the delivery settings the day rows stand built under are recorded: %w", err)
 	}
 	return nil
@@ -277,7 +276,8 @@ func (r *refresh) syncSettings(ctx context.Context, w *pageWork) error {
 		}
 		r.builtUnder, r.keptUnder, r.builtRead = built, kept, true
 	}
-	next := *r.settings
+	next := r.settings
+	built := next.Built()
 	if r.builtUnder == nil {
 		served, err := r.servingNext(ctx, walkDelivery, "")
 		if err != nil {
@@ -289,21 +289,22 @@ func (r *refresh) syncSettings(ctx context.Context, w *pageWork) error {
 		case w.rebuild == "":
 			w.rebuild = rebuildSettings
 		}
-		w.built, w.settingsApplied, r.builtUnder = &next, w.settings, &next
+		w.built, w.settingsApplied, r.builtUnder = next, w.settings, &built
 		return nil
 	}
-	if sameBuiltSettings(*r.builtUnder, next) {
+	if sameBuiltSettings(*r.builtUnder, built) {
 		return nil
 	}
-	repoMoved := r.builtUnder.DeployRepo != next.DeployRepo
-	if slugs, families := settingsMoves(*r.builtUnder, next); len(slugs) > 0 {
-		if err := r.rewriteSettings(ctx, *r.builtUnder, slugs, families, repoMoved); err != nil {
+	repoMoved := r.builtUnder.DeployRepo != built.DeployRepo
+	prev := next.WithBuilt(*r.builtUnder)
+	if slugs, families := r.store.settingsMoves(prev, next); len(slugs) > 0 {
+		if err := r.rewriteSettings(ctx, prev, slugs, families, repoMoved); err != nil {
 			return err
 		}
 	} else {
-		w.built, w.settingsApplied = &next, repoMoved
+		w.built, w.settingsApplied = next, repoMoved
 	}
-	r.builtUnder = &next
+	r.builtUnder = &built
 	return nil
 }
 
@@ -436,7 +437,7 @@ func (s *Store) readMembers(ctx context.Context, projects, families, deployRepos
 			var key memberKey
 			var at memberAt
 			if _, err := pgx.ForEachRow(rows, []any{&key.project, &key.family, &key.deployRepo, &key.rowKey, &at.day, &at.repo, &at.shippedBy}, func() error {
-				at.day = measures.Midnight(at.day)
+				at.day = dayparts.Midnight(at.day)
 				held[key] = at
 				return nil
 			}); err != nil {
@@ -451,12 +452,12 @@ func (s *Store) readMembers(ctx context.Context, projects, families, deployRepos
 // no push run on main of the repositories it rewrites (deploys, each repository's deploy runs on
 // main): a PR-checks run's, which no day the rewrite builds holds (dayOf builds the push runs
 // alone), so it stands as stored rather than going from each day the rewrite writes.
-func keepPushRuns(stored map[memberKey]memberAt, deploys map[string]delivery.RunsWithJobs) {
+func keepPushRuns(stored map[memberKey]memberAt, deploys ports.DeployHistories) {
 	pushes := map[string]bool{}
-	for _, history := range deploys {
-		for _, run := range history.Runs {
-			if run.Event != nil && *run.Event == "push" {
-				pushes[RunMember(run.Repo, run.RunID)] = true
+	for history := range deploys.All() {
+		for run := range history.Runs().All() {
+			if run.IsPush() {
+				pushes[RunMember(run.Repo(), run.ID())] = true
 			}
 		}
 	}
@@ -539,11 +540,11 @@ func keepPushRuns(stored map[memberKey]memberAt, deploys map[string]delivery.Run
 // families (writeOwed). It records each day it wrote in the pass's report, as the walk does, and
 // the first days it moved (noteBuilt), but no day as done (refresh.done): a change of the same
 // page that names a day writes that day whole after it.
-func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySettings, slugs, families []string, repoMoved bool) error {
-	next := *r.settings
+func (r *refresh) rewriteSettings(ctx context.Context, prev ports.PopulationSettings, slugs, families []string, repoMoved bool) error {
+	next := r.settings
 	pool := r.store.database.Pool
 	end := r.today.AddDate(0, 0, 1)
-	prevCards, cards := measures.DeployCards(prev), measures.DeployCards(next)
+	prevCards, cards := prev.Cards(), next.Cards()
 	prevProduction, production := prev.Production(), next.Production()
 	kept, err := r.keptRepos(ctx)
 	if err != nil {
@@ -576,14 +577,12 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	// whatever slugs names (the two rules name one set where it did not move): its verdicts decide
 	// which projects a deploy counts for (attribution.deploy) and which lead times a day keeps
 	// (dropUnshipped), and so which rows each project's day holds.
-	followed := slices.DeleteFunc(slices.Concat(prevCards, cards), func(card measures.DeployJobCard) bool {
-		return !slices.Contains(slugs, cardSlugs[card.CardID])
-	})
+	follows := func(card string) bool { return slices.Contains(slugs, r.store.cardSlugs[card]) }
 	judged := slices.Compact(slices.Sorted(slices.Values(slices.Concat(prevProduction.JudgedJobNames(), production.JudgedJobNames(),
-		measures.DeployCardJobNames(followed)))))
+		prevCards.JobNames(follows), cards.JobNames(follows)))))
 
-	var deploys map[string]delivery.RunsWithJobs
-	var prs []delivery.DeliveryPullRequest
+	var deploys ports.DeployHistories
+	var prs ports.PullRequests
 	var attribute attribution
 	var input, served *time.Time
 	var walks map[walkKey]walkState
@@ -620,11 +619,11 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	// (compareSpan).
 	reads := []func(context.Context) error{
 		func(ctx context.Context) (err error) {
-			deploys, _, err = delivery.ReadDeployHistory(ctx, pool, names, judged, rewriteHistoryReaders, rewriteRunsPerRead)
+			deploys, err = r.store.delivery.DeployHistory(ctx, pool, names, judged, rewriteHistoryReaders, rewriteRunsPerRead)
 			return err
 		},
 		func(ctx context.Context) (err error) {
-			if prs, err = delivery.ReadPullRequestsMergedBefore(ctx, pool, end); err != nil {
+			if prs, err = r.store.delivery.PullRequestsMergedBefore(ctx, pool, end); err != nil {
 				return err
 			}
 			attribute, err = readAttributionSideBySide(ctx, r.store, prs)
@@ -643,7 +642,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 			// rows the rewrite deletes from its first day on (lostFirstDays).
 			zeros := make(map[string][]DayRow, len(owners))
 			for _, project := range owners {
-				zeros[project] = seriesOf(ZeroDeliveryDay(next, project, r.today, every).Rows, ZeroDeliveryDay(prev, project, r.today, every).Rows)
+				zeros[project] = seriesOf(r.store.ZeroDeliveryDay(next, project, r.today, every).Rows, r.store.ZeroDeliveryDay(prev, project, r.today, every).Rows)
 			}
 			firsts, err = r.store.firstDays(ctx, zeros, nil)
 			return err
@@ -737,11 +736,12 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	// The old rule is the new one where its names (in their order) and its step are the same, as
 	// for a staging job renamed, and containmentOf reads the settings' production rule alone, so
 	// its verdict is the one histories holds.
-	sameRule := slices.Equal(prev.ProductionJobNames, next.ProductionJobNames) && sameName(prev.ProductionApplyStepName, next.ProductionApplyStepName)
+	wasSettings, nextSettings := prev.Built(), next.Built()
+	sameRule := slices.Equal(wasSettings.ProductionJobNames, nextSettings.ProductionJobNames) && sameName(wasSettings.ProductionApplyStepName, nextSettings.ProductionApplyStepName)
 	histories := make([]repoHistory, len(rewritten))
-	var was []containment
+	var was []ports.Containment
 	if movedOnly {
-		was = make([]containment, len(rewritten))
+		was = make([]ports.Containment, len(rewritten))
 	}
 	// Each repository's containment under each rule on a goroutine of its own, each writing its own
 	// slot, and beside them the stored members of the CI family that no day builds dropped
@@ -759,7 +759,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 			if err := groupCtx.Err(); err != nil {
 				return err
 			}
-			histories[k] = historyOf(repo, deploys[repo.name], prs, production)
+			histories[k] = historyOf(repo, deploys.Repo(repo.name), prs, production)
 			return nil
 		})
 		if movedOnly && !sameRule {
@@ -767,7 +767,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 				if err := groupCtx.Err(); err != nil {
 					return err
 				}
-				was[k] = containmentOf(deploys[repo.name], prevProduction)
+				was[k] = containmentOf(deploys.Repo(repo.name), prevProduction)
 				return nil
 			})
 		}
@@ -787,7 +787,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 				was[k] = histories[k].containment
 			}
 		}
-		days = movedDeliveryDays(histories, was, prevCards, cards, slugs, *start, r.today)
+		days = r.store.movedDeliveryDays(histories, was, prevCards, cards, slugs, *start, r.today)
 	} else if start != nil {
 		for day := *start; !day.After(r.today); day = day.AddDate(0, 0, 1) {
 			days = append(days, day)
@@ -839,11 +839,11 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_custom_plan`); err != nil {
 		return fmt.Errorf("plan the rewrite of a settings change: %w", err)
 	}
-	if err := MarkSettingsRewrite(ctx, tx); err != nil {
+	if err := r.store.MarkSettingsRewrite(ctx, tx); err != nil {
 		return err
 	}
 	if repoMoved {
-		if err := markSettingsApplied(ctx, tx); err != nil {
+		if err := r.store.markSettingsApplied(ctx, tx); err != nil {
 			return err
 		}
 	}
@@ -928,7 +928,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 					full := own
 					if computed(day) && begunBy(first, day) {
 						if zeros[project] == nil {
-							zeros[project] = ZeroDeliveryDay(next, project, r.today, names).Rows
+							zeros[project] = r.store.ZeroDeliveryDay(next, project, r.today, names).Rows
 						}
 						full = own.WithZeros(zeroRowsOn(zerosFrom(zeros[project], first, day), day))
 					}
@@ -979,7 +979,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	if err := writeMovedMembers(ctx, tx, stored, members, written); err != nil {
 		return err
 	}
-	if err := recordBuiltUnder(ctx, tx, next); err != nil {
+	if err := r.store.recordBuiltUnder(ctx, tx, next); err != nil {
 		return err
 	}
 	// A rebuild that is building may have staged rows the new settings move: it begins again,
@@ -1006,9 +1006,9 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 // and the rows both stand, and not the change of the settings row, at which a read would take the
 // new settings over rows the old ones built. A change that moves rows and not the deploy
 // repository logs none: its rewrite logs its own eval_days changes.
-func markSettingsApplied(ctx context.Context, tx pgx.Tx) error {
+func (s *Store) markSettingsApplied(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `select delivery_change_log_pending($1, $2, null, null, null, null)`,
-		delivery.ChangeKindEvalDays, delivery.EvalDaysWrittenBySettingsRewrite); err != nil {
+		s.metadata.ChangeKindEvalDays, s.metadata.EvalDaysWrittenBySettingsRewrite); err != nil {
 		return fmt.Errorf("log that the day rows stand at the delivery settings: %w", err)
 	}
 	return nil
@@ -1021,18 +1021,18 @@ func markSettingsApplied(ctx context.Context, tx pgx.Tx) error {
 // names those changes, as it does a rebuild's and a publishing of the defaults': the rewrite's day
 // rows arrive together, in one transaction. MarkRebuild sets the same setting to a rebuild's
 // cause; no other writer of day rows sets it.
-func MarkSettingsRewrite(ctx context.Context, tx pgx.Tx) error {
-	return markCause(ctx, tx, delivery.EvalDaysWrittenBySettingsRewrite, "the rewrite of a settings change")
+func (s *Store) MarkSettingsRewrite(ctx context.Context, tx pgx.Tx) error {
+	return markCause(ctx, tx, s.metadata.EvalDaysWrittenBySettingsRewrite, "the rewrite of a settings change")
 }
 
 // Stored shipping attribution does not move with the production rule. A settings rewrite must
 // still rebuild runs whose production verdict changes, because their counts and the projects
 // that count them depend on that verdict.
-func movedDeliveryDays(histories []repoHistory, was []containment,
-	before, after []measures.DeployJobCard, slugs []string, start, today time.Time) []time.Time {
-	var cards []measures.DeployJobCardID
+func (s *Store) movedDeliveryDays(histories []repoHistory, was []ports.Containment,
+	before, after ports.DeployCards, slugs []string, start, today time.Time) []time.Time {
+	var cards []string
 	for _, slug := range slugs {
-		if card, ok := CardOf(slug); ok {
+		if card, ok := s.CardOf(slug); ok {
 			cards = append(cards, card)
 		}
 	}
@@ -1043,21 +1043,28 @@ func movedDeliveryDays(histories []repoHistory, was []containment,
 				moved[day] = true
 			}
 		}
-		started := func(runID int64) time.Time { return measures.Midnight(h.runByID[runID].StartedAt) }
-		for id, apply := range h.applied {
-			if old, held := was[k].applied[id]; !held || old != apply {
+		started := func(runID int64) time.Time {
+			run, _ := h.rows.Run(runID)
+			return dayparts.Midnight(run.StartedAt())
+		}
+		for id := range h.containment.IDs() {
+			if !h.containment.SameAt(was[k], id) {
 				note(started(id))
 			}
 		}
-		for id := range was[k].applied {
-			if _, held := h.applied[id]; !held {
+		for id := range was[k].IDs() {
+			if !h.containment.Has(id) {
 				note(started(id))
 			}
 		}
 		if len(cards) > 0 {
-			for day, pushes := range h.pushesByDay {
-				old, built := measures.DeployJobsDay(day, pushes, h.jobs, before), measures.DeployJobsDay(day, pushes, h.jobs, after)
-				if slices.ContainsFunc(cards, func(card measures.DeployJobCardID) bool { return !reflect.DeepEqual(old[card], built[card]) }) {
+			for day := range h.rows.PushDays() {
+				pushes := s.delivery.NewRunParts()
+				for run := range h.rows.Pushes(day).All() {
+					pushes.Add(run)
+				}
+				old, built := pushes.DeployJobs(day, h.rows.Jobs(), before), pushes.DeployJobs(day, h.rows.Jobs(), after)
+				if slices.ContainsFunc(cards, func(card string) bool { return !reflect.DeepEqual(old.Card(card), built.Card(card)) }) {
 					note(day)
 				}
 			}
@@ -1145,88 +1152,53 @@ func (r *refresh) lostFirstDays(days []time.Time, owners []string, firsts map[st
 	return days
 }
 
-type containment struct {
-	applied map[int64]delivery.Apply
+func containmentOf(deploys ports.RunsWithJobs, production ports.ProductionRule) ports.Containment {
+	return deploys.Containment(production)
 }
 
-func containmentOf(deploys delivery.RunsWithJobs, production delivery.Production) containment {
-	applies := delivery.ProductionApplies(deploys.Runs, deploys.Jobs, production).Applies
-	judged := containment{applied: make(map[int64]delivery.Apply, len(applies))}
-	for _, apply := range applies {
-		judged.applied[apply.RunID] = apply
-	}
-	return judged
-}
-
-// The stored pull request deploys are shared by every production rule; only the run verdicts
-// and the shipped sets counted for successful runs vary under a settings rewrite.
 type repoHistory struct {
-	containment
-	repo                      string
-	since                     time.Time
-	runByID                   map[int64]delivery.DeliveryRun
-	shipped                   map[int64][]*delivery.DeliveryPullRequest
-	deploysByDay, pushesByDay map[time.Time][]delivery.DeliveryRun
-	jobs                      map[int64][]delivery.DeliveryRunJob
+	containment ports.Containment
+	repo        string
+	since       time.Time
+	rows        ports.RepositoryHistory
 }
 
-func historyOf(repo keptRepo, deploys delivery.RunsWithJobs, prs []delivery.DeliveryPullRequest, production delivery.Production) repoHistory {
-	h := repoHistory{
-		containment: containmentOf(deploys, production),
-		repo:        repo.name, since: repo.since, runByID: make(map[int64]delivery.DeliveryRun, len(deploys.Runs)),
-		shipped:      map[int64][]*delivery.DeliveryPullRequest{},
-		deploysByDay: map[time.Time][]delivery.DeliveryRun{}, pushesByDay: map[time.Time][]delivery.DeliveryRun{}, jobs: deploys.Jobs,
-	}
-	for i := range prs {
-		deploy := prs[i].Deploy
-		if prs[i].Repo != repo.name || deploy == nil || deploy.RunID == nil {
-			continue
-		}
-		if _, reached := h.applied[*deploy.RunID]; reached {
-			h.shipped[*deploy.RunID] = append(h.shipped[*deploy.RunID], &prs[i])
-		}
-	}
-	for _, run := range deploys.Runs {
-		h.runByID[run.RunID] = run
-		day := measures.Midnight(run.StartedAt)
-		h.deploysByDay[day] = append(h.deploysByDay[day], run)
-		if run.Event != nil && *run.Event == "push" {
-			h.pushesByDay[day] = append(h.pushesByDay[day], run)
-		}
-	}
-	return h
+func historyOf(repo keptRepo, deploys ports.RunsWithJobs, prs ports.PullRequests, production ports.ProductionRule) repoHistory {
+	rows := deploys.History(repo.name, prs, production)
+	return repoHistory{containment: rows.Containment(), repo: repo.name, since: repo.since, rows: rows}
 }
 
 // prsByMergeDay is the index in prs of each pull request merged on each UTC day, by the day.
-func prsByMergeDay(prs []delivery.DeliveryPullRequest) map[time.Time][]int {
+func prsByMergeDay(prs ports.PullRequests) map[time.Time][]int {
 	byDay := map[time.Time][]int{}
-	for i := range prs {
-		if prs[i].MergedAt != nil {
-			day := measures.Midnight(*prs[i].MergedAt)
+	for i := 0; i < prs.Len(); i++ {
+		if merged := prs.At(i).MergedAt(); merged != nil {
+			day := dayparts.Midnight(*merged)
 			byDay[day] = append(byDay[day], i)
 		}
 	}
 	return byDay
 }
 
-func (h *repoHistory) deliveryDay(day time.Time, cards []measures.DeployJobCard, prs []delivery.DeliveryPullRequest, byDay map[time.Time][]int,
+func (h *repoHistory) deliveryDay(day time.Time, cards ports.DeployCards, prs ports.PullRequests, byDay map[time.Time][]int,
 	attribute attribution) DeliveryDay {
-	one := DeliveryDay{Day: day, deployRepo: h.repo, since: h.since, cards: cards}
+	one := DeliveryDay{store: attribute.store, Day: day, deployRepo: h.repo, since: h.since, cards: cards}
 	for _, i := range byDay[day] {
-		// A partial row, whose opening is not known yet, as readDeliveryDays leaves it out.
-		if prs[i].CreatedAt != nil {
-			var deploy *delivery.PullRequestDeploy
-			if prs[i].Repo == h.repo {
-				deploy = prs[i].Deploy
+		pr := prs.At(i)
+		if pr.Opened() {
+			entry := attribute.pullRequest(pr, pr.Key().Repo == h.repo, nil)
+			if id := pr.DeployRunID(); entry.deployed && id != nil {
+				if run, held := h.rows.Run(*id); held {
+					entry.deploy = &dayItem{member: RunMember(run.Repo(), run.ID()), day: dayparts.Midnight(run.StartedAt())}
+				}
 			}
-			one.prs = append(one.prs, attribute.pullRequest(prs[i], deploy, h.runByID))
+			one.prs = append(one.prs, entry)
 		}
 	}
-	for _, run := range h.deploysByDay[day] {
-		_, reached := h.applied[run.RunID]
-		one.deploys = append(one.deploys, attribute.deploy(run, reached, h.shipped[run.RunID]))
+	for run := range h.rows.Deploys(day).All() {
+		one.deploys = append(one.deploys, attribute.deploy(run, h.containment.Has(run.ID()), h.rows.Shipped(run.ID())))
 	}
-	one.pushes, one.pushJobs = attribute.pushRuns(h.pushesByDay[day], one.deploys), h.jobs
+	one.pushes, one.pushJobs = attribute.pushRuns(h.rows.Pushes(day), one.deploys), h.rows.Jobs()
 	return one
 }
 
@@ -1235,26 +1207,26 @@ func (h *repoHistory) deliveryDay(day time.Time, cards []measures.DeployJobCard,
 // constant or has no terminal (attribution.of), each deploy run's (attribution.deploy) and the
 // push runs on main of a repository that are no deploy run of their day (attribution.pushRuns). A
 // day the rewrite builds builds their rows as it builds a project's.
-func historyOwners(histories []repoHistory, prs []delivery.DeliveryPullRequest, attribute attribution) []string {
+func historyOwners(histories []repoHistory, prs ports.PullRequests, attribute attribution) []string {
 	owners := map[string]bool{}
-	for _, pr := range prs {
+	for pr := range prs.All() {
 		if counts := attribute.of(pr); isOwner(counts.project) {
 			owners[counts.project] = true
 		}
 	}
 	for _, h := range histories {
-		for _, runs := range h.deploysByDay {
-			for _, run := range runs {
-				_, reached := h.applied[run.RunID]
-				for _, counts := range attribute.deploy(run, reached, h.shipped[run.RunID]).projects {
+		for day := range h.rows.DeployDays() {
+			for run := range h.rows.Deploys(day).All() {
+				for _, counts := range attribute.deploy(run, h.containment.Has(run.ID()), h.rows.Shipped(run.ID())).projects {
 					if isOwner(counts.project) {
 						owners[counts.project] = true
 					}
 				}
 			}
 		}
-		if len(h.pushesByDay) > 0 {
+		for range h.rows.PushDays() {
 			owners[OwnerKey(h.repo, nil, nil)] = true
+			break
 		}
 	}
 	return slices.Sorted(maps.Keys(owners))
@@ -1269,28 +1241,28 @@ const attributionParts = 8
 // each part's attribution read side by side with the others', and their lists together. A pull
 // request's list is made of its own candidates or its own issue alone (readAttribution), so a
 // part's lists are the lists one read of every pull request answers of that part's.
-func readAttributionSideBySide(ctx context.Context, s *Store, prs []delivery.DeliveryPullRequest) (attribution, error) {
-	parts := min(attributionParts, len(prs))
+func readAttributionSideBySide(ctx context.Context, s *Store, prs ports.PullRequests) (attribution, error) {
+	parts := min(attributionParts, prs.Len())
 	if parts < 2 {
-		return readAttribution(ctx, s, prs, nil)
+		return readAttribution(ctx, s, prs.All(), deliveryRuns())
 	}
 	read := make([]attribution, parts)
 	reads := make([]func(context.Context) error, parts)
 	for i := range parts {
-		part := prs[i*len(prs)/parts : (i+1)*len(prs)/parts]
+		part := prs.Slice(i*prs.Len()/parts, (i+1)*prs.Len()/parts)
 		reads[i] = func(ctx context.Context) (err error) {
-			read[i], err = readAttribution(ctx, s, part, nil)
+			read[i], err = readAttribution(ctx, s, part.All(), deliveryRuns())
 			return err
 		}
 	}
 	if err := store.ReadSideBySide(ctx, reads...); err != nil {
 		return attribution{}, err
 	}
-	lists := make(map[string]attributionList, len(prs))
+	lists := make(map[string]attributionList, prs.Len())
 	for _, one := range read {
 		maps.Copy(lists, one.lists)
 	}
-	return attribution{lists: lists}, nil
+	return attribution{store: s, lists: lists}, nil
 }
 
 // settingsRowParts is how many parts of its pairs of project and eval readSettingsRows reads side
@@ -1356,7 +1328,7 @@ func (s *Store) readSettingsRows(ctx context.Context, projects, slugs, deployRep
 	byDay := map[projectDay][]DayRow{}
 	for _, part := range read {
 		for _, row := range part {
-			at := projectDay{project: row.ProjectKey, day: measures.Midnight(row.Day)}
+			at := projectDay{project: row.ProjectKey, day: dayparts.Midnight(row.Day)}
 			byDay[at] = append(byDay[at], row)
 		}
 	}
@@ -1391,7 +1363,7 @@ func diffDay(stored, built []DayRow) (changed, gone []DayRow) {
 // row with day as its day, which is all a zero row holds of its day. The rows share their counts,
 // which nothing that writes or compares a row moves.
 func zeroRowsOn(zeros []DayRow, day time.Time) []DayRow {
-	day = measures.Midnight(day)
+	day = dayparts.Midnight(day)
 	on := make([]DayRow, len(zeros))
 	for i, zero := range zeros {
 		on[i] = zero

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -54,7 +55,7 @@ const sideQuestionPoll = 250 * time.Millisecond
 
 // reviewerActor is the actor Dispatch writes a Rewrite's side question, its applied edit and its
 // failure as, and sends a definition's side question from: Dispatch itself.
-var reviewerActor = model.Actor{Kind: "system", ID: "dispatch-reviewer"}
+var reviewerActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "dispatch-reviewer"}}
 
 // askRewriteAnswer is what POST /asks/{id}/rewrites answers: the ask, whether this request started
 // a rewrite or found one running, and the ask's rewrite as a read now carries it.

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -114,9 +115,9 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 			var review struct {
 				State string `json:"state"`
 				Actor struct {
-					Kind string          `json:"kind"`
-					ID   string          `json:"id"`
-					Act  *model.ActorAct `json:"act"`
+					Kind string                 `json:"kind"`
+					ID   string                 `json:"id"`
+					Act  *dispatchwire.ActorAct `json:"act"`
 				} `json:"actor"`
 			}
 			if err := json.Unmarshal(approved.Body.Bytes(), &review); err != nil {

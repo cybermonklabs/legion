@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -89,7 +90,7 @@ const skippedFlush = "the flush is skipped"
 func markedPair(t *testing.T, markID string, logger *slog.Logger) processPair {
 	t.Helper()
 	pair := newSeededProcessPairTo(t, lostEditDocument, logger)
-	if _, err := commentAnchor(pair.taskA, pair.artifactID, markID, "Alpha", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := commentAnchor(pair.taskA, pair.artifactID, markID, "Alpha", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("the mark the later comment anchors to: %v", err)
 	}
 	pair.runRoomSync(t)
@@ -106,7 +107,7 @@ func TestAMarkAnchorFlushesTheOtherProcessesRoomBeforeTheDocumentsLock(t *testin
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
 	pair := markedPair(t, "c1", logger)
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	pair.heldEditOnB(t, 1, bob, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."))
 	if stored := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(stored, "by bob") {
 		t.Fatalf("the store holds bob's edit %q while its append is held, so nothing here is tested", stored)
@@ -116,7 +117,7 @@ func TestAMarkAnchorFlushesTheOtherProcessesRoomBeforeTheDocumentsLock(t *testin
 	released := time.AfterFunc(held, pair.gateB.release)
 	defer released.Stop()
 	started := time.Now()
-	anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{Kind: "user", ID: "carol"}, joinBeforeTheVersion)
+	anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}, joinBeforeTheVersion)
 	waited := time.Since(started)
 
 	if err != nil {
@@ -159,7 +160,7 @@ func TestAMarkAnchorOnAClosedIssueAsksItsFlushBeforeTheDocumentsLock(t *testing.
 	pair := markedPair(t, "c1", logger)
 	closeIssueAgo(t, pair.database, "DOC-1", closeMargin+30*time.Second)
 
-	anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{Kind: "user", ID: "carol"}, joinBeforeTheVersion)
+	anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}, joinBeforeTheVersion)
 
 	if err != nil {
 		t.Fatalf("a comment anchored to a mark already in the closed issue's document: %v", err)
@@ -195,7 +196,7 @@ func TestAMarkAnchorThatJoinsItsWriteOnlyAfterTheVersionSkipsTheFlush(t *testing
 	logs, logger := testLogger(slog.LevelWarn)
 	pair := markedPair(t, "c1", logger)
 
-	anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{Kind: "user", ID: "carol"}, joinAfterTheVersion)
+	anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}, joinAfterTheVersion)
 
 	if err != nil {
 		t.Fatalf("a comment anchored without joining the document's write first: %v", err)

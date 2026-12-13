@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // Batch is one readings write: the eval it logs under, by project and slug; its rows as the
@@ -31,7 +31,7 @@ type Batch struct {
 	Project string
 	Slug    string
 	Rows    []json.RawMessage
-	Caller  model.Actor
+	Caller  dispatchwire.ActorRecord
 	BuiltBy string
 }
 
@@ -237,7 +237,7 @@ func (s *Store) registerMissing(ctx context.Context, w *writeTx, batch Batch, ro
 	}
 	if !found {
 		definition = firstDefinition(batch.Project, batch.Slug, batch.Caller)
-		definition.Version, definition.WrittenVia, definition.WrittenBy = 1, ViaReading, batch.Caller.Recorded()
+		definition.Version, definition.WrittenVia, definition.WrittenBy = 1, ViaReading, batch.Caller
 		definition.DocBlock, definition.CreatedAt = uuid.NewString(), w.now
 		if err := definitionTooLarge(definition); err != nil {
 			return Definition{}, false, nil, err
@@ -419,8 +419,8 @@ func largestText(row *Reading, attributes, links string) string {
 // some hundred kilobytes in a body of up to a megabyte, is refused, naming its largest field
 // (CodeReadingTooLarge), before the first of these statements is sent: no statement within the
 // bound could store it.
-func insertReadings(ctx context.Context, tx pgx.Tx, evalID string, rows []Reading, caller model.Actor, now time.Time) ([]Reading, error) {
-	recordedBy, err := json.Marshal(caller.Recorded())
+func insertReadings(ctx context.Context, tx pgx.Tx, evalID string, rows []Reading, caller dispatchwire.ActorRecord, now time.Time) ([]Reading, error) {
+	recordedBy, err := json.Marshal(caller)
 	if err != nil {
 		return nil, fmt.Errorf("encode the recorder: %w", err)
 	}

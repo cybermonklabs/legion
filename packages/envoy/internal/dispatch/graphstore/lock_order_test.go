@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -158,7 +159,7 @@ func lockOrderNode(kind, id string) Node {
 		Kind: kind, ID: id, Supertag: kind,
 		Visibility: VisibilityProject, State: StateLive, Project: lockOrderProj,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC),
-		MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: NoEvent,
+		MadeBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, SourceEvent: NoEvent,
 	}
 }
 
@@ -182,7 +183,7 @@ func (f *lockOrderFixture) storeWrite(ctx context.Context, conn *pgxpool.Conn, n
 	event, err := f.broker.Append(ctx, tx, model.Event{
 		ProjectKey: &project,
 		Type:       "graph.written",
-		Actor:      model.Actor{Kind: "user", ID: "alice"},
+		Actor:      model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload:    map[string]any{},
 	})
 	if err != nil {
@@ -192,7 +193,7 @@ func (f *lockOrderFixture) storeWrite(ctx context.Context, conn *pgxpool.Conn, n
 	for _, node := range nodes {
 		tuples = append(tuples, Tuple{
 			FromKind: node.Kind, FromID: node.ID, Kind: "part_of", ToKind: "issue", ToID: lockOrderIssue,
-			At: event.CreatedAt, Who: model.Actor{Kind: "user", ID: "alice"},
+			At: event.CreatedAt, Who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			SourceEvent: event.ID, Asserted: true,
 		})
 	}
@@ -488,7 +489,7 @@ func holdTheTupleAppend(t *testing.T, ctx context.Context, holder pgx.Tx) {
 	}
 	insertTupleRow(t, ctx, holder, Tuple{
 		FromKind: nodeProjected.Kind, FromID: nodeProjected.ID, Kind: "part_of", ToKind: "issue", ToID: lockOrderIssue,
-		At: time.Now(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: drawn + 1, Asserted: true,
+		At: time.Now(), Who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, SourceEvent: drawn + 1, Asserted: true,
 	})
 }
 

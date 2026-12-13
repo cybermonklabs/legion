@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -145,10 +146,10 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 	t.Parallel()
 	lastSeen := time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC)
 	holder := &model.IssueClaim{
-		Actor: model.Actor{Kind: "session", ID: "ses-stalled"},
+		Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses-stalled"}},
 		At:    lastSeen.Add(-2 * time.Hour),
 	}
-	contender := model.Actor{Kind: "session", ID: "ses-two"}
+	contender := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses-two"}}
 	grace := contracts.IssueClaimUnresponsiveGrace
 	for _, rule := range []struct {
 		name string
@@ -202,7 +203,7 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 	}
 	// A person still takes it, with force on the claim route and by being a person on the
 	// release route; the grace holds agents apart, never a human off the issue.
-	human := model.Actor{Kind: "user", ID: "alice@example.com"}
+	human := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	judged := unresponsiveHolder(holder, envoy.StateUnresponsive, lastSeen)
 	for _, rule := range []personRule{{override: true, forcible: true}, {override: true}} {
 		if blocked := claimBlockedBy(holder, human, rule, judged, lastSeen.Add(time.Minute)); blocked != nil {
@@ -216,11 +217,11 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 // refusal then says only what the live-holder refusal says.
 func TestAnUndatedSilenceKeepsTheClaim(t *testing.T) {
 	t.Parallel()
-	holder := &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "ses-stalled"}, At: time.Now().UTC()}
+	holder := &model.IssueClaim{Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses-stalled"}}, At: time.Now().UTC()}
 	judged := judgement{holder: holder, live: holderLiveness{fetched: true, holder: &envoy.Session{
 		SessionID: "ses-stalled", State: envoy.StateUnresponsive,
 	}}}
-	blocked := claimBlockedBy(holder, model.Actor{Kind: "session", ID: "ses-two"}, personRule{forcible: true}, judged, time.Now())
+	blocked := claimBlockedBy(holder, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses-two"}}, personRule{forcible: true}, judged, time.Now())
 	if blocked == nil {
 		t.Fatal("an unresponsive holder with no last_seen lost its claim; nothing established when it was last seen")
 	}
@@ -244,10 +245,10 @@ func TestTheRefusalAndTheIssueReadShareTheGracesBoundary(t *testing.T) {
 	t.Parallel()
 	lastSeen := time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC)
 	holder := &model.IssueClaim{
-		Actor: model.Actor{Kind: "session", ID: "ses-stalled"},
+		Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses-stalled"}},
 		At:    lastSeen.Add(-2 * time.Hour),
 	}
-	contender := model.Actor{Kind: "session", ID: "ses-two"}
+	contender := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "ses-two"}}
 	takeableAt := lastSeen.Add(contracts.IssueClaimUnresponsiveGrace)
 	roster := buildRouteRoster([]envoy.Session{{
 		SessionID: holder.Actor.ID, Title: "worker " + holder.Actor.ID,

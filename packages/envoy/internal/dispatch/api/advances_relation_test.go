@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -121,7 +122,7 @@ func TestAdvancesRelation(t *testing.T) {
 	if !ended.At.After(stated.At) && !ended.At.Equal(stated.At) {
 		t.Fatalf("the retraction's moment %v is before the statement's %v", ended.At, stated.At)
 	}
-	if stated.Who != (model.Actor{Kind: "user", ID: "bob", Proven: true}) || ended.Who != (model.Actor{Kind: "user", ID: "bob", Proven: true}) {
+	if stated.Who != (model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob", Proven: true}}) || ended.Who != (model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob", Proven: true}}) {
 		t.Fatalf("the acts were written by %+v and %+v, want the person who wrote them", stated.Who, ended.Who)
 	}
 
@@ -324,7 +325,7 @@ func refuseAdvancesOnAnIssueNobodyHas(t *testing.T, database *store.Store, prior
 	}
 	defer tx.Rollback(ctx)
 	err = writeIssueAdvances(ctx, tx, "CORE-9999", nil, []string{priority},
-		model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC())
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, time.Now().UTC())
 	var refusal *apiError
 	if !errors.As(err, &refusal) {
 		t.Fatalf("a relation on an issue nobody has answered %v, want a refusal", err)

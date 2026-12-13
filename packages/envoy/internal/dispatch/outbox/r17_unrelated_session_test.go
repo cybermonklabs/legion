@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,11 +29,11 @@ func TestR17UnrelatedAuthorCopyFirstPass(t *testing.T) {
 	r := rig.receiver(t, holder)
 	u := rig.receiver(t, author)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	route := target
 	seedIssue(t, rig.database, "T-1", &route)
-	claimIssue(t, rig.database, "T-1", model.Actor{Kind: "session", ID: holder})
-	rootID := seedComment(t, rig.database, "T-1", model.Actor{Kind: "session", ID: author}, "root", nil)
+	claimIssue(t, rig.database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: holder}})
+	rootID := seedComment(t, rig.database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: author}}, "root", nil)
 	body := "@" + target + " please look"
 	commentID := seedComment(t, rig.database, "T-1", alice, body, &rootID)
 	comment := appendEvent(t, rig.database, rig.broker, model.Event{
@@ -84,9 +85,9 @@ func TestR17UnrelatedAuthorCopyOrder(t *testing.T) {
 	rig := newRoleRig(t)
 	u := rig.receiver(t, author)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedIssue(t, rig.database, "T-1", nil)
-	rootID := seedComment(t, rig.database, "T-1", model.Actor{Kind: "session", ID: author}, "root", nil)
+	rootID := seedComment(t, rig.database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: author}}, "root", nil)
 	body := "@" + target + " please look"
 	firstID := seedComment(t, rig.database, "T-1", alice, body, &rootID)
 	first := appendEvent(t, rig.database, rig.broker, model.Event{

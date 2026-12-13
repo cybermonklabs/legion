@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -442,7 +443,7 @@ func TestTheCensusOwesTheRowsOfADecisionADeferredVersionRemoved(t *testing.T) {
 	decision, reading := seeded.document.refKey+"#d1", seeded.document.refKey+"#g1"
 	typedBlock(t, database, seeded.document, decision, refs.DecisionSupertag, graphstore.StateGone)
 	typedBlock(t, database, seeded.document, reading, refs.ReadingSupertag, graphstore.StateGone)
-	dave := model.Actor{Kind: "user", ID: "dave"}
+	dave := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "dave"}}
 	writeTestTuples(t, database, []graphstore.Node{graphstore.PersonNode("dave", dave, time.Now().UTC(), graphstore.NoEvent)}, nil)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt,

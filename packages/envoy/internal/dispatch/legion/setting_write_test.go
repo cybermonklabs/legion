@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,7 +34,7 @@ func TestAMessageOfTheStoreASettingNamedBeforeMakesNoStartingRead(t *testing.T) 
 
 	implementing := strings.Replace(planning("INFRA"), `"planning"`, `"implementing"`, 1)
 	named := newFakeDaemon(t, strings.Replace(strings.Replace(daemonState("INFRA", 5, implementing), rigStateID, namedStore, 1), rigRun, namedRun, 1))
-	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("point INFRA at the named daemon: %v", err)
 	}
 	if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq != nil || c.stateID != nil || c.readOwed || c.readHolder != nil ||
@@ -94,7 +95,7 @@ func TestAWriteBackToTheDaemonOfTheStoreASettingNamedBeforeAppliesItsMessages(t 
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	rig.start()
 	rig.awaitStartingRead("INFRA")
-	actor := model.Actor{Kind: "user", ID: "alice@example.com"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 
 	other := newFakeDaemon(t, "")
 	other.refuses(http.StatusServiceUnavailable)
@@ -163,7 +164,7 @@ func TestAWriteBackWhoseFirstReadFailsIsReadAgainAtItsDaemonsNextMessage(t *test
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	rig.start()
 	rig.awaitStartingRead("INFRA")
-	actor := model.Actor{Kind: "user", ID: "alice@example.com"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 
 	other := newFakeDaemon(t, "")
 	other.refuses(http.StatusServiceUnavailable)
@@ -269,7 +270,7 @@ func TestATakeOverFinishesAMessageOfTheStoreASettingNamedBeforeAfterTheTakeOvers
 
 	named := newFakeDaemon(t, "")
 	named.refuses(http.StatusServiceUnavailable)
-	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("point INFRA at another daemon: %v", err)
 	}
 	rig.wakeUp()
@@ -341,7 +342,7 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 		seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 		rig.start()
 		rig.awaitStartingRead("INFRA")
-		if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+		if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 			t.Fatalf("point INFRA at a second URL: %v", err)
 		}
 		rig.wakeUp()
@@ -541,7 +542,7 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForNoReadBeforeTheOwedReadIsD
 	named.refuses(http.StatusServiceUnavailable)
 	// The write is made here rather than through pointAt, which moves the intake's clock past the
 	// minute of the read it waits for: this test stays inside that minute.
-	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("point INFRA at the named daemon: %v", err)
 	}
 	rig.wakeUp()
@@ -611,7 +612,7 @@ func TestAWriteOfTheSameURLDeletesTheHeldPartsOfASplitTransaction(t *testing.T) 
 				t.Fatalf("%d parts held after the first part, want 1", held)
 			}
 			daemon.serves(daemonState("INFRA", tc.writeRead, inPhase("implementing")))
-			if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+			if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 				t.Fatalf("write INFRA's setting again: %v", err)
 			}
 			if held := heldPartCount(t, rig.database, "INFRA"); held != 0 {
@@ -673,7 +674,7 @@ func TestAWriteOfTheSameURLWhileAReadOfItIsInFlightTakesThatReadAsItsStartingPoi
 	rig.waitFor(10*time.Second, func() bool { return daemon.served() >= 2 }, func() string {
 		return "INFRA's gap read never began"
 	})
-	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("write INFRA's setting again with its own URL: %v", err)
 	}
 	wrote := rig.clock.Now()
@@ -861,7 +862,7 @@ func TestAWriteOfTheSameURLKeepsTheHoldAndAWriteOfAnotherURLRecordsItsRelease(t 
 			}
 			write := func(stateURL string) {
 				t.Helper()
-				if _, err := PutSettings(t.Context(), database.Pool, "INFRA", stateURL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+				if _, err := PutSettings(t.Context(), database.Pool, "INFRA", stateURL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 					t.Fatalf("write INFRA's setting naming %s: %v", stateURL, err)
 				}
 			}
@@ -917,7 +918,7 @@ func TestTheReleasedHoldersKeepTheNewestEight(t *testing.T) {
 	}
 	write := func(stateURL string) {
 		t.Helper()
-		if _, err := PutSettings(t.Context(), database.Pool, "INFRA", stateURL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+		if _, err := PutSettings(t.Context(), database.Pool, "INFRA", stateURL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 			t.Fatalf("write INFRA's setting naming %s: %v", stateURL, err)
 		}
 	}
@@ -970,7 +971,7 @@ func TestTwoFirstWritesOfOneURLTakeTurnsAndTheSecondKeepsTheHold(t *testing.T) {
 
 	second := make(chan error, 1)
 	go func() {
-		_, err := PutSettings(context.Background(), database.Pool, "LINUX", settingURL, model.Actor{Kind: "user", ID: "bob@example.com"})
+		_, err := PutSettings(context.Background(), database.Pool, "LINUX", settingURL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob@example.com"}})
 		second <- err
 	}()
 	// A wait on another transaction's insert is a wait on its transaction id, a lock pg_locks names
@@ -1015,7 +1016,7 @@ func inPhase(phase string) string {
 // for is due at once, as the tests that point INFRA so expect.
 func (r *intakeRig) pointAt(daemon *fakeDaemon, reads int) {
 	r.t.Helper()
-	if _, err := PutSettings(r.t.Context(), r.database.Pool, "INFRA", daemon.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(r.t.Context(), r.database.Pool, "INFRA", daemon.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		r.t.Fatalf("point INFRA at %s: %v", daemon.URL, err)
 	}
 	r.wakeUp()

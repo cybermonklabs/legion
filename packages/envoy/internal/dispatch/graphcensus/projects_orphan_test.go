@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,7 +27,7 @@ func TestTheProjectCensusNamesALiveNodeWhoseRowIsGone(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	gone := graphstore.ArtifactNode("ORPH-1/removed-md", "ORPH", "", alice, now)
 	gone.State = graphstore.StateGone
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -83,7 +84,7 @@ func TestAnOrphanedNodesLineNamesItsAddressWhole(t *testing.T) {
 	ref := "agent/" + session + "/notes-md"
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(ctx, tx, []graphstore.Node{
-			graphstore.ArtifactNode(ref, "", session, model.Actor{Kind: "session", ID: session}, time.Now().UTC()),
+			graphstore.ArtifactNode(ref, "", session, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}, time.Now().UTC()),
 		}, nil)
 	}); err != nil {
 		t.Fatalf("write the conversation file's node no row stands behind: %v", err)

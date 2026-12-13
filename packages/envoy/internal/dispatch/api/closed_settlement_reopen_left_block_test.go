@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -43,7 +44,7 @@ func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.
 	ask := requireBlockAsk(t, handler, issue.Key, spec, "leaving-decision")
 	peer := connectBrowserPeer(t, documentService, spec)
 	closeArtifactIssue(t, handler, issue.Key)
-	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 	requireWithdrawn(t, handler, issue.Key, ask, alice)
 
 	// The close's ask-state write left the spec owed, and its settlement may store updates of its
@@ -167,7 +168,7 @@ func TestAMarginRewordReachesTheAskInTheEditorsNameAfterTheReopen(t *testing.T) 
 	t.Parallel()
 	f := rewordWithdrawnDecisionWhileClosed(t)
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seq := latestIssueSeq(t, f.database, f.issue)
 	if reopened := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+f.issue, map[string]string{"status": "todo"}, "bob"); reopened.Code != http.StatusOK {
 		t.Fatalf("reopen as bob: status=%d body=%s", reopened.Code, reopened.Body.String())
@@ -222,7 +223,7 @@ func rewordWithdrawnDecisionWhileClosed(t *testing.T) rewordedWhileClosed {
 	ask := requireBlockAsk(t, handler, issue.Key, spec, "rewording-decision")
 	peer := connectBrowserPeer(t, documentService, spec)
 	closeArtifactIssue(t, handler, issue.Key)
-	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}
 	requireWithdrawn(t, handler, issue.Key, ask, alice)
 
 	// The close's ask-state write left the spec owed, and its settlement may store updates of its

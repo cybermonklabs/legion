@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,7 +34,7 @@ const recoveryBound = 10 * time.Second
 func seedFoldableText(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
 	seedServiceText(t, service, artifactID, "draft")
-	if _, err := joinedReplaceText(service, artifactID, markdown, model.Actor{Kind: "user", ID: "seed"}); err != nil {
+	if _, err := joinedReplaceText(service, artifactID, markdown, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "seed"}}); err != nil {
 		t.Fatalf("write the seeded text: %v", err)
 	}
 	ageUpdatesThrough(t, service.store, artifactID, everyVersion, time.Hour)
@@ -153,7 +154,7 @@ func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	if _, err := service.ReplaceText(joined, artifactID, "after", model.Actor{Kind: "user", ID: "alice"}, liveDocumentToken(t, service, artifactID)); err != nil {
+	if _, err := service.ReplaceText(joined, artifactID, "after", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, liveDocumentToken(t, service, artifactID)); err != nil {
 		t.Fatalf("joined write after the failed load recovered: %v", err)
 	}
 	if err := ledger.Commit(ctx); err != nil {
@@ -188,7 +189,7 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	})
 	persist.service.Store(service)
 	seedServiceText(t, service, artifactID, "before")
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -392,7 +393,7 @@ func TestATransactionHoldingTheRoomLockFailsFastOnItsFailedRoom(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, err = service.ReplaceText(joined, artifactID, "after", model.Actor{Kind: "user", ID: "alice"}, precondition)
+				_, err = service.ReplaceText(joined, artifactID, "after", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, precondition)
 				return err
 			})
 			if err := tx.Rollback(ctx); err != nil {
@@ -435,7 +436,7 @@ func TestAWriteMeetingAFailedRoomFailsFastWhoeverHoldsItsLock(t *testing.T) {
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	failsFast(t, "a joined write", func() error {
 		precondition, err := replacementPrecondition(joined, service, artifactID)
 		if err != nil {
@@ -545,7 +546,7 @@ func TestARoomFailingBetweenTwoJoinedOperationsFailsTheSecondFast(t *testing.T) 
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, err := service.ReplaceText(joined, artifactID, "during", alice, liveDocumentToken(t, service, artifactID)); err != nil {
 		t.Fatalf("first joined write: %v", err)
 	}
@@ -585,7 +586,7 @@ func TestARoomFailingDuringAJoinedWriteFailsTheWrite(t *testing.T) {
 	defer ledger.Discard()
 
 	failsFast(t, "a joined write whose room fails under it", func() error {
-		return service.applyLive(joined, artifactID, model.Actor{Kind: "user", ID: "alice"}, func(doc *crdt.Doc, _ pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+		return service.applyLive(joined, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, func(doc *crdt.Doc, _ pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 			service.failRoom(artifactID, errors.New("injected room failure"))
 			tree, err := treeOf(doc)
 			if err != nil {
@@ -625,7 +626,7 @@ func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 	defer first.Rollback(ctx)
 	firstJoined, firstLedger := service.Join(ctx, first)
 	defer firstLedger.Discard()
-	if _, err := service.ReplaceText(firstJoined, artifactID, "first", model.Actor{Kind: "user", ID: "alice"}, liveDocumentToken(t, service, artifactID)); err != nil {
+	if _, err := service.ReplaceText(firstJoined, artifactID, "first", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, liveDocumentToken(t, service, artifactID)); err != nil {
 		t.Fatalf("first joined write: %v", err)
 	}
 
@@ -639,7 +640,7 @@ func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 	returned := make(chan error, 1)
 	secondBase := liveDocumentToken(t, service, artifactID)
 	go func() {
-		_, err := service.ReplaceText(secondJoined, artifactID, "second", model.Actor{Kind: "user", ID: "bob"}, secondBase)
+		_, err := service.ReplaceText(secondJoined, artifactID, "second", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}, secondBase)
 		returned <- err
 	}()
 	// The second write waits on the document owner's lock while the first transaction is open;
@@ -830,7 +831,7 @@ func TestAWriteWhoseRoomFailsBeforeItsFirstAppendFailsFast(t *testing.T) {
 	}
 	store.beforeTx.Store(&fail)
 	failsFast(t, "a joined write whose room failed before its first append", func() error {
-		_, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{Kind: "user", ID: "alice"}, nil)
+		_, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil)
 		return err
 	})
 	if err := tx.Rollback(ctx); err != nil {

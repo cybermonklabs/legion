@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -67,8 +68,12 @@ type privateNodeFixture struct {
 
 // author and reader are the two people of this test: the one who owns the private node and one
 // who owns none of it and acts for every read below.
-func privateNodeAuthor() model.Actor { return model.Actor{Kind: "user", ID: "alice"} }
-func privateNodeReader() model.Actor { return model.Actor{Kind: "user", ID: "bob"} }
+func privateNodeAuthor() model.Actor {
+	return model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+}
+func privateNodeReader() model.Actor {
+	return model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
+}
 
 // privateBlockID is the private block's own id inside its document, which a search hit names as
 // the block it matched (displaymodel.SearchResult.BlockID).

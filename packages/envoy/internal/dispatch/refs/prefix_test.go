@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -146,7 +147,7 @@ var prefixReader = model.Actor{}
 
 // prefixAuthor is the author every comment and ask these fixtures write records, and so the
 // writer a Reader of one of them resolves its short ids for (NewReader).
-var prefixAuthor = model.Actor{Kind: "user", ID: "alice"}
+var prefixAuthor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 // resolvedPrefix is the candidate prefix names, failing the test when it names none or several. It
 // reads as prefixReader. Where ResolvePrefixes is the same function (bothResolve), it asks

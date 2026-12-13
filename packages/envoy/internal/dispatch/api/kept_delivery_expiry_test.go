@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -28,7 +29,7 @@ type keptAttempt struct {
 func seedKeptAttempt(t *testing.T, s *server, database *store.Store, issue, kind, target string) keptAttempt {
 	t.Helper()
 	ctx := context.Background()
-	actor := model.Actor{Kind: "user", ID: "alice"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	var id string
 	var claimed time.Time
 	if kind == listenerwire.DispatchPostComment {

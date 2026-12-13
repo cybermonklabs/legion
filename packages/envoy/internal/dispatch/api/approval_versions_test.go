@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -84,7 +85,7 @@ func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
 		t.Fatalf("opened approval = %#v, want requested version 1", opened)
 	}
 
-	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "A revised spec", model.Actor{Kind: "session", ID: "session-0123456789abcdef"}); err != nil {
+	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "A revised spec", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}); err != nil {
 		t.Fatalf("revise document: %v", err)
 	}
 	if named := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
@@ -209,7 +210,7 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 			if flow.move {
 				if _, err := replaceDocumentText(database, documentService,
 					issue.PrimaryArtifactID, "A revised spec",
-					model.Actor{Kind: "session", ID: sessionActor()["id"].(string)}); err != nil {
+					model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: sessionActor()["id"].(string)}}); err != nil {
 					t.Fatalf("revise document: %v", err)
 				}
 				if named := dispatchRequest(t, handler, http.MethodPost,
@@ -363,7 +364,7 @@ func TestARewordlessHandBackKeepsTheQuestionsRevision(t *testing.T) {
 			if flow.move {
 				if _, err := replaceDocumentText(database, documentService,
 					issue.PrimaryArtifactID, "A revised spec",
-					model.Actor{Kind: "session", ID: sessionActor()["id"].(string)}); err != nil {
+					model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: sessionActor()["id"].(string)}}); err != nil {
 					t.Fatalf("revise document: %v", err)
 				}
 				if named := dispatchRequest(t, handler, http.MethodPost,
@@ -544,7 +545,7 @@ func TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack(t *testing
 					ID string `json:"id"`
 				} `json:"ask"`
 			}](t, requested).Ask.ID
-			if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "A revised spec", model.Actor{Kind: "session", ID: "session-0123456789abcdef"}); err != nil {
+			if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "A revised spec", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}); err != nil {
 				t.Fatalf("revise document: %v", err)
 			}
 			if named := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
@@ -585,9 +586,9 @@ func TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack(t *testing
 // ambiguous.
 func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	t.Parallel()
-	asker := model.Actor{Kind: "session", ID: sessionActor()["id"].(string)}
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	asker := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: sessionActor()["id"].(string)}}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	humanPeer := http.Header{"X-Dispatch-User": []string{"bob"}}
 	secondHumanPeer := http.Header{"X-Dispatch-User": []string{"carol"}}
 	edit := func(t *testing.T, handler http.Handler, artifactID string, body map[string]any) {

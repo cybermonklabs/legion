@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -26,7 +27,7 @@ const anchoredWriteSections = 80
 // document so its anchors lie on both sides of it.
 const anchoredWriteSection = 40
 
-var anchoredWriteActor = model.Actor{Kind: "user", ID: "alice"}
+var anchoredWriteActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 // BenchmarkAnchoredWrite measures one write to a 150 KB document carrying N open anchored
 // comments, for the three writes every open anchor is refreshed after: an edit through the edit

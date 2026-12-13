@@ -13,6 +13,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -111,7 +112,7 @@ func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp(t *testing.T) {
 			}
 		}
 	}
-	if _, err := joinedReplaceText(r.service, r.room, "A write that takes the settlement's room up.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(r.service, r.room, "A write that takes the settlement's room up.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("write while the late settlement holds its room: %v", err)
 	}
 	wantCursor := r.service.cursorOf(settlementRoom)
@@ -246,7 +247,7 @@ func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 	}
 	wrote := make(chan error, 1)
 	go func() {
-		_, err := joinedReplaceText(r.service, r.room, "A write that takes the settlement's room up while it loads.\n", model.Actor{Kind: "user", ID: "alice"})
+		_, err := joinedReplaceText(r.service, r.room, "A write that takes the settlement's room up while it loads.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 		wrote <- err
 	}()
 	testwait.Until(t, "the write to read its fork while the settlement's room loads", func() (string, bool) {
@@ -514,7 +515,7 @@ func TestAWriterOpeningAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t 
 			return
 		}
 		go func() {
-			_, err := joinedReplaceText(r.service, r.room, "A write that opens as the settlement's room retires.\n", model.Actor{Kind: "user", ID: "alice"})
+			_, err := joinedReplaceText(r.service, r.room, "A write that opens as the settlement's room retires.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 			wrote <- err
 		}()
 		select {
@@ -972,7 +973,7 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 	// The room loads afresh while the first room's unload is held, so the service counts both
 	// loads, and a write the second room takes counts against it alone.
 	r.socket = admitSocket(t, server.URL, r.room, "the socket that loads the second room")
-	if _, err := joinedReplaceText(service, r.room, "A write the second room takes, longer than the seed.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, r.room, "A write the second room takes, longer than the seed.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("write to the second room: %v", err)
 	}
 	if r.second = service.residentBytes.Load() - r.first; r.second <= r.first {

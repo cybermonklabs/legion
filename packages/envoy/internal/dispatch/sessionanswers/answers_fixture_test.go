@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,10 +37,10 @@ var personWordTypes = []string{"ask.answered", "comment.created", "message.creat
 
 // The people and the agents that write the fixture's items.
 var (
-	alice  = model.Actor{Kind: "user", ID: "alice"}
-	bob    = model.Actor{Kind: "user", ID: "bob"}
-	reader = model.Actor{Kind: "session", ID: answersReader}
-	asker  = model.Actor{Kind: "session", ID: answersAsker}
+	alice  = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	bob    = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
+	reader = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: answersReader}}
+	asker  = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: answersAsker}}
 )
 
 // roleTopic is the topic of the role that the issues routed to a role publish to. It names no
@@ -352,7 +353,7 @@ func (f *answersFixture) writeNoise() {
 	// 800 person events of each of the five types in the window, on AN-3, each delivered to one
 	// of the 20 other sessions: 4,000 events.
 	for i := range 800 {
-		session := model.Actor{Kind: "session", ID: noiseSession(i % 20)}
+		session := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: noiseSession(i % 20)}}
 		at := f.now.Add(-time.Duration(i+1) * 5 * time.Minute)
 		topics := []string{roleTopic, agentTopic(session.ID)}
 		f.answer(f.ask(issueOwner("AN-3"), session, fmt.Sprintf("Which shard (%d)?", i), at.Add(-time.Hour)), bob, fmt.Sprintf("Shard %d.", i), at, topics...)
@@ -444,7 +445,7 @@ func (f *answersFixture) document(issueKey *string, slug, name, session string) 
 	f.exec(`
 		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
 		values ($1, $2, 'AN', $3, $4, 'doc', $2::text is not null, $5)
-	`, document.id, issueKey, slug, name, f.encode(model.Actor{Kind: "session", ID: session}))
+	`, document.id, issueKey, slug, name, f.encode(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}))
 	return document
 }
 

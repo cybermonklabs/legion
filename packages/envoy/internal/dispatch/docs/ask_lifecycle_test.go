@@ -13,6 +13,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -71,13 +72,13 @@ func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing
 			t.Fatalf("the copy's live document lacks %q:\n%s", opener, live)
 		}
 	}
-	asker := model.Actor{Kind: "session", ID: "fresh-asking-session"}
+	asker := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "fresh-asking-session"}}
 	writeThroughLedger(t, service, copied, asker, freshBlock, withoutVersion)
 
 	originalBefore := documentText(t, service, original)
 	copiedBefore := documentText(t, service, copied)
 	versionsBefore := documentVersions(t, service, original, copied)
-	closer := model.Actor{Kind: "user", ID: "carol"}
+	closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 	withdrawn := []model.Ask{withdrawnAsk(region, closer), withdrawnAsk(transport, closer)}
 
 	if marked := writeIssueAskStates(t, service, withdrawn, closer, false); len(marked) != 0 {
@@ -144,7 +145,7 @@ func TestWritingIssueAskStatesMarksABlockRepeatingAnAsksIDByItsPlace(t *testing.
 	if count := strings.Count(pastedBefore, ":::ask{#region "); count != 2 {
 		t.Fatalf("the document holds %d blocks under region, want the ask's and its pasted copy:\n%s", count, pastedBefore)
 	}
-	closer := model.Actor{Kind: "user", ID: "carol"}
+	closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 	withdrawn := []model.Ask{withdrawnAsk(region, closer)}
 	resolved := `:::ask{#region urgency="med" multiple="false" state="resolved"}`
 
@@ -209,9 +210,9 @@ func appendLiveBlock(t *testing.T, service *Service, artifactID, markdown string
 // An edit the same transaction made before the close's write is still the latest edit source.
 func TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone(t *testing.T) {
 	t.Parallel()
-	session := model.Actor{Kind: "session", ID: "late-asking-session"}
-	closer := model.Actor{Kind: "user", ID: "carol"}
-	editor := model.Actor{Kind: "user", ID: "erin"}
+	session := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "late-asking-session"}}
+	closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
+	editor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "erin"}}
 	for _, test := range []struct {
 		name    string
 		version ledgerWriteVersion
@@ -293,10 +294,10 @@ func TestReopeningAnIssueRestoresTheLatestEditSourceOfARoomLoadedWhileClosed(t *
 			seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 			settleCurrentGeneration(t, service, artifactID)
 			region := blockAskOn(t, service, artifactID, "region")
-			session := model.Actor{Kind: "session", ID: "reopened-session"}
+			session := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "reopened-session"}}
 			writeThroughLedger(t, service, artifactID, session, freshBlock, withSnapshotVersion)
 			closeTestIssue(t, service)
-			closer := model.Actor{Kind: "user", ID: "carol"}
+			closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 			writeIssueAskStates(t, service, []model.Ask{withdrawnAsk(region, closer)}, closer, true)
 			load := func(what string) {
 				t.Helper()
@@ -356,13 +357,13 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 			seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 			settleCurrentGeneration(t, service, artifactID)
 			region := blockAskOn(t, service, artifactID, "region")
-			session := model.Actor{Kind: "session", ID: "reopened-session"}
+			session := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "reopened-session"}}
 			writeThroughLedger(t, service, artifactID, session, freshBlock, row.version)
 			if service.srv.GetDoc(artifactID) == nil {
 				t.Fatal("the edited document's room is not resident")
 			}
 
-			closer := model.Actor{Kind: "user", ID: "carol"}
+			closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 			writeIssueAskStates(t, service, []model.Ask{withdrawnAsk(region, closer)}, closer, true)
 			closeTestIssue(t, service)
 			waitFor(t, 30*time.Second, "the closed issue's room state to be released", func() bool {
@@ -375,7 +376,7 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 			})
 
 			reopenTestIssue(t, service)
-			reopener := model.Actor{Kind: "user", ID: "dave"}
+			reopener := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "dave"}}
 			writeIssueAskStates(t, service, []model.Ask{region}, reopener, false)
 			versionsBefore := len(documentVersions(t, service, artifactID))
 			if err := service.SettleIssueDocuments(store.WithTransactionTracking(ctx), "DOC-1"); err != nil {
@@ -467,11 +468,11 @@ func TestWritingIssueAskStatesReachesAClosedIssuesDocuments(t *testing.T) {
 			} else if service.srv.GetDoc(artifactID) != nil {
 				t.Fatal("the closed issue's room is still resident")
 			}
-			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Context", With: "Edited"}}, model.Actor{Kind: "user", ID: "alice"}, nil); !errors.Is(err, ErrIssueClosed) {
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Context", With: "Edited"}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil); !errors.Is(err, ErrIssueClosed) {
 				t.Fatalf("an ordinary write to the closed issue's document = %v, want ErrIssueClosed", err)
 			}
 
-			closer := model.Actor{Kind: "user", ID: "carol"}
+			closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 			writeIssueAskStates(t, service, []model.Ask{withdrawnAsk(region, closer)}, closer, false)
 			want := strings.Replace(before,
 				`:::ask{#region urgency="med" multiple="false" state="open"}`, `:::ask{#region urgency="med" multiple="false" state="resolved"}`, 1)
@@ -509,7 +510,7 @@ func TestWritingAReopensAskStatesBackLeavesNoVersionToWrite(t *testing.T) {
 	}
 	versionsBefore := documentVersions(t, service, documents...)
 
-	closer := model.Actor{Kind: "user", ID: "carol"}
+	closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}
 	withdrawn := withdrawnAsk(region, closer)
 	writeIssueAskStates(t, service, []model.Ask{withdrawn}, closer, false)
 	resolution, _ := json.Marshal(withdrawn.Resolution)
@@ -527,7 +528,7 @@ func TestWritingAReopensAskStatesBackLeavesNoVersionToWrite(t *testing.T) {
 	if _, err := service.store.Pool.Exec(ctx, `update asks set state = 'open', answer = null, resolution = null where id = $1`, region.ID); err != nil {
 		t.Fatalf("restore the region ask: %v", err)
 	}
-	reopener := model.Actor{Kind: "user", ID: "dave"}
+	reopener := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "dave"}}
 	writeIssueAskStates(t, service, []model.Ask{blockAskOn(t, service, original, "region")}, reopener, false)
 	for _, document := range documents {
 		if text, latest := documentText(t, service, document), latestVersionMarkdown(t, service, document); text != latest {
@@ -553,7 +554,7 @@ func TestSettlingAnIssuesDocumentsIndexesABlockWrittenWithinTheSettleDelay(t *te
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	untouched := createIssueDocument(t, service.store, 1, "# Untouched")
-	actor := model.Actor{Kind: "session", ID: "settled-asking-session"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "settled-asking-session"}}
 	writeThroughLedger(t, service, artifactID, actor, freshBlock, withoutVersion)
 	if count := asksOn(t, service, artifactID); count != 0 {
 		t.Fatalf("the block was indexed before the settlement: %d asks", count)
@@ -579,7 +580,7 @@ func TestSettlingAnIssuesDocumentsRefusesToRunInsideATransaction(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
-	writeThroughLedger(t, service, artifactID, model.Actor{Kind: "session", ID: "waiting-session"}, freshBlock, withoutVersion)
+	writeThroughLedger(t, service, artifactID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "waiting-session"}}, freshBlock, withoutVersion)
 
 	ctx := store.WithTransactionTracking(context.Background())
 	tx, err := service.store.Pool.Begin(ctx)
@@ -611,7 +612,7 @@ func TestSettlingAnIssuesDocumentsRefusesToRunInsideATransaction(t *testing.T) {
 func TestWritingIssueAskStatesNeedsAJoinedTransaction(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
-	if _, err := service.WriteIssueAskStates(context.Background(), "DOC-1", nil, model.Actor{Kind: "user", ID: "carol"}, true); !errors.Is(err, errUnjoined) {
+	if _, err := service.WriteIssueAskStates(context.Background(), "DOC-1", nil, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}, true); !errors.Is(err, errUnjoined) {
 		t.Fatalf("an unjoined write = %v, want errUnjoined", err)
 	}
 }

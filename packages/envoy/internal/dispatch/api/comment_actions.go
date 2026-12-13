@@ -101,7 +101,7 @@ func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplie
 // the two. verb names the write in each refusal.
 //
 // The author is compared as a writer and not field by field: a person's actor carries the
-// credential that acted beside them (model.ActorAct), so an agent correcting its person's
+// credential that acted beside them (dispatchwire.ActorAct), so an agent correcting its person's
 // comment carries an Act the stored author has not, and the person is who the authorship is
 // about.
 //

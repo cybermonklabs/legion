@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,7 +25,7 @@ const (
 )
 
 var (
-	payloadPerson  = model.Actor{Kind: "user", ID: "alice"}
+	payloadPerson  = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	payloadCreated = time.Date(2026, 11, 23, 20, 0, 0, 0, time.UTC)
 )
 

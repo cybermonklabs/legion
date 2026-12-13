@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -120,7 +121,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 	question := createSessionAsk(t, tree.handler, reopened.Key, "Which region takes the first wave?")
 	reparentFormIssue(t, tree.handler, reopened.Key, tree.root)
 	seq := reopenFormIssue(t, tree, reopened.Key)
-	requireLeftResolved(t, tree.handler, tree.database, reopened.Key, seq, request, strings.Join(fault.lines(1), "\n"), model.Actor{Kind: "user", ID: "alice"})
+	requireLeftResolved(t, tree.handler, tree.database, reopened.Key, seq, request, strings.Join(fault.lines(1), "\n"), model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	requireRestoredOpen(t, tree, reopened.Key, seq, question)
 	reviews := readFormState(t, tree.database, reopened.Key).reviews
 	answered := answerFormApproval(t, tree.handler, request, docs.ApprovalOptionApprove, "")

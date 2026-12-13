@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -632,7 +633,7 @@ func TestListIssuesAnswersTheMoveOnlyWhenAsked(t *testing.T) {
 		if moved.MovedAt == nil || !moved.MovedAt.Equal(wantAt) {
 			t.Fatalf("?%s says %s was moved at %v, want %v, its move into icebox", query, twice, moved.MovedAt, wantAt)
 		}
-		if moved.MovedBy == nil || *moved.MovedBy != (model.Actor{Kind: "user", ID: "alice", Proven: true}) {
+		if moved.MovedBy == nil || *moved.MovedBy != (model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}}) {
 			t.Fatalf("?%s says %s was moved by %v, want alice, who moved it into icebox", query, twice, moved.MovedBy)
 		}
 		for _, key := range []string{unrecorded, returned, never} {
@@ -780,7 +781,7 @@ func TestTheListingAnswersTheFaultLists(t *testing.T) {
 			t.Fatalf("%s answers %v, want %s among them: it advances pace-the-work", scoped, scopedKeys, key)
 		}
 	}
-	if row := rows[backlogChild]; row.MovedBy == nil || *row.MovedBy != (model.Actor{Kind: "user", ID: "bob", Proven: true}) {
+	if row := rows[backlogChild]; row.MovedBy == nil || *row.MovedBy != (model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob", Proven: true}}) {
 		t.Fatalf("%s says %s was moved by %v, want bob, so the comparison above is of a recorded move", backlogTabListing, backlogChild, row.MovedBy)
 	}
 	if row := rows[unrecorded]; row.MovedAt != nil || row.MovedBy != nil {

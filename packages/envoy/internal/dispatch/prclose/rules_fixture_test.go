@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -34,7 +35,7 @@ import (
 
 const testRepo = "acme/widgets"
 
-var fixtureActor = model.Actor{Kind: "system", ID: "rules-test"}
+var fixtureActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "rules-test"}}
 var fixtureKey = sync.OnceValues(func() (string, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

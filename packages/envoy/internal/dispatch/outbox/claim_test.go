@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,10 +55,10 @@ func TestAPendingEventIsNeverRead(t *testing.T) {
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"),
 		Type:     "subscription.remove_requested",
-		Actor:    model.Actor{Kind: "user", ID: "alice"},
+		Actor:    model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: map[string]any{
 			"session_id": "session-removed",
-			"by":         model.Actor{Kind: "user", ID: "alice"},
+			"by":         model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			"topics":     []string{"notifications.dispatch.issue.T-1"},
 			"pending":    true,
 		},
@@ -91,7 +92,7 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	}
 	message := func(issue, body string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
-			IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			IssueKey: new(issue), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new(issue), Body: body},
 		})
 	}
@@ -200,7 +201,7 @@ func seedUnpublishedEvents(t *testing.T, database *store.Store, broker *events.B
 		event := appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"),
 			Type:     "message.created",
-			Actor:    model.Actor{Kind: "user", ID: "alice"},
+			Actor:    model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 			Payload: model.Message{
 				ID: fmt.Sprintf("message-%d", index), IssueKey: new("T-1"), Body: "read me",
 			},

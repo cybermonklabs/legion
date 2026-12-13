@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -359,7 +360,7 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 			document := createOwedDocument(t, r.database, r.service, "CORE-1", "", slug, "# "+slug+"\n\nA paragraph the release before wrote.\n", "")
 			settle(t, r.database, document)
 			r.recordEvent(t, ctx, "artifact.created", map[string]any{"artifact": map[string]any{"id": document}})
-			author := model.Actor{Kind: "user", ID: r.fresh("lock-steps-commenter")}
+			author := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: r.fresh("lock-steps-commenter")}}
 			encoded, err := json.Marshal(author)
 			if err != nil {
 				t.Fatalf("encode the comment's author: %v", err)
@@ -419,7 +420,7 @@ func (r *docsWriterRig) settledVersion() docsWriter {
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			paragraph := r.fresh("A paragraph the settlement versions, number")
 			if _, err := joinedApplyOps(r.service, r.versioned, []model.EditOp{{Op: "insert", After: "end", Markdown: paragraph + "."}},
-				model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+				model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, nil); err != nil {
 				t.Fatalf("edit the versioned document: %v", err)
 			}
 			r.awaitDurable(t, r.versioned)
@@ -466,7 +467,7 @@ func (r *docsWriterRig) settledAsk() docsWriter {
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			session := r.fresh("lock-steps-asker")
 			block := r.fresh("lock-ask")
-			asker := model.Actor{Kind: "session", ID: session}
+			asker := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}
 			r.editAsVersion(t, ctx, r.asked, asker, askBlockMarkdown(block))
 			r.awaitDurable(t, r.asked)
 			versions := r.versionCount(t, r.asked)
@@ -526,7 +527,7 @@ func (r *docsWriterRig) settledAskAndVersion() docsWriter {
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			session := r.fresh("lock-steps-asker")
 			block := r.fresh("lock-ask")
-			asker := model.Actor{Kind: "session", ID: session}
+			asker := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: session}}
 			if _, err := joinedApplyOps(r.service, r.askedLive, []model.EditOp{{Op: "insert", After: "end", Markdown: askBlockMarkdown(block)}},
 				asker, nil); err != nil {
 				t.Fatalf("write ask block %s as %s: %v", block, session, err)

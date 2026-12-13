@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,9 +29,9 @@ func TestAFallbackRowWaitsWhileItsUnnamedMentionIsOwedAResend(t *testing.T) {
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	claimant := rig.receiver(t, holder)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedIssue(t, rig.database, "T-1", nil)
-	claimIssue(t, rig.database, "T-1", model.Actor{Kind: "session", ID: holder})
+	claimIssue(t, rig.database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: holder}})
 	body := "@" + target + " are you there?"
 	commentID := seedComment(t, rig.database, "T-1", alice, body, nil)
 	comment := appendEvent(t, rig.database, rig.broker, model.Event{
@@ -92,9 +93,9 @@ func TestAClaimantsWaitingCopyKeepsTheOwnersEventOrder(t *testing.T) {
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	claimant := rig.receiver(t, holder)
 
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedIssue(t, rig.database, "T-1", nil)
-	claimIssue(t, rig.database, "T-1", model.Actor{Kind: "session", ID: holder})
+	claimIssue(t, rig.database, "T-1", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: holder}})
 	body := "@" + target + " please look"
 	firstID := seedComment(t, rig.database, "T-1", alice, body, nil)
 	first := appendEvent(t, rig.database, rig.broker, model.Event{

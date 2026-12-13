@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,7 +47,7 @@ func raceAgainstDelete(t *testing.T, project string, write listWrite) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	broker := events.NewBroker()
-	by := model.Actor{Kind: "user", ID: olga}
+	by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: olga}}
 
 	open, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -120,7 +121,7 @@ func TestAGroupsDeleteReadsEachProjectAfterItsLock(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	broker := events.NewBroker()
-	by := model.Actor{Kind: "user", ID: olga}
+	by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: olga}}
 
 	open, err := database.Pool.Begin(ctx)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"unicode/utf16"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -77,7 +78,7 @@ func TestRunDeliversACommentBodyAtTheEventShareThroughNATS(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	body := capBody(t)
 	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.CommentEventPayload{Comment: model.Comment{
 			ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: body,
 		}},
@@ -117,7 +118,7 @@ func TestRunDeliversTheWidestAnsweredAskThroughNATS(t *testing.T) {
 	question := widestText(t, contracts.DispatchEventBodyMax-1_000)
 	answer := capBody(t)
 	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Ask{
 			ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"),
 			Question: question, State: "answered",
@@ -167,10 +168,10 @@ func TestRunPublishesAStandInForAnEventNATSRefuses(t *testing.T) {
 			len(body), subscriber.MaxPayload())
 	}
 	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.CommentEventPayload{Comment: model.Comment{
 			ID: commentID, IssueKey: new("T-1"), Body: body,
-			Author: model.Actor{Kind: "user", ID: "alice"},
+			Author: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		}},
 	})
 	stop := run(t, database, client, broker)
@@ -234,11 +235,11 @@ func TestRunStandInKeepsAnAsksSessionsWholeThroughNATS(t *testing.T) {
 			len(body), subscriber.MaxPayload())
 	}
 	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.CommentEventPayload{
 			Comment: model.Comment{
 				ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: body,
-				Author: model.Actor{Kind: "user", ID: "alice"}, AskID: new(askID),
+				Author: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, AskID: new(askID),
 			},
 			AskSessions: owners,
 		},
@@ -283,7 +284,7 @@ func TestRunStandInKeepsTheDocumentOfADocumentAsksReplyWholeThroughNATS(t *testi
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	slug := strings.TrimSuffix(strings.Repeat("design-notes-for-the-queue-", 11), "-")
 	if encoded, err := json.Marshal(slug); err != nil || len(encoded) <= standInPayloadFieldBytes {
 		t.Fatalf("the slug encodes to %d bytes (%v), want more than the %d a stand-in keeps of another field",

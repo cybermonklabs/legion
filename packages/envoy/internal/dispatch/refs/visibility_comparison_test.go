@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -184,26 +185,26 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 	}
 	name := func(login string) *string { return &login }
 
-	aliceCookie := model.Actor{Kind: "user", ID: "alice"}
-	aliceToken := model.Actor{Kind: "session", Owner: name("alice")}
-	aliceSession := model.Actor{Kind: "session", ID: "session-the-broker-bound-to-alice", Owner: name("alice")}
+	aliceCookie := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
+	aliceToken := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", Owner: name("alice")}}
+	aliceSession := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-the-broker-bound-to-alice", Owner: name("alice")}}
 	// A login whose capital is outside ASCII: model.CanonicalLogin folds ASCII letters alone, and
 	// user_threads_login lowers every letter, so a comparison that put one side through each would
 	// hide her own nodes from her.
-	angstromCookie := model.Actor{Kind: "user", ID: "Ångström"}
-	bobCookie := model.Actor{Kind: "user", ID: "bob"}
-	bobToken := model.Actor{Kind: "session", Owner: name("bob")}
-	workload := model.Actor{Service: name("system:serviceaccount:legion:worker")}
+	angstromCookie := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Ångström"}}
+	bobCookie := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
+	bobToken := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", Owner: name("bob")}}
+	workload := model.Actor{ActorRecord: dispatchwire.ActorRecord{Service: name("system:serviceaccount:legion:worker")}}
 	// A session id a pod's body named beside the workload its token proved, not proven: that
 	// workload is its author.
-	podNamed := model.Actor{Kind: "session", ID: "session-a-pod-named", Service: name("system:serviceaccount:legion:worker")}
+	podNamed := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-a-pod-named", Service: name("system:serviceaccount:legion:worker")}}
 	// A session the broker proved that nobody owns proves its own id, and so does that session
 	// where the broker proved it for a workload: one author, two credentials.
-	unowned := model.Actor{Kind: "session", ID: "session-nobody-owns", Proven: true}
-	unownedForWorkload := model.Actor{Kind: "session", ID: "session-nobody-owns", Service: name("system:serviceaccount:legion:worker"),
-		Proven: true}
+	unowned := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-nobody-owns", Proven: true}}
+	unownedForWorkload := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-nobody-owns", Service: name("system:serviceaccount:legion:worker"),
+		Proven: true}}
 	// A session id only a body named, not proven and with no workload, proves nobody.
-	bodyNamed := model.Actor{Kind: "session", ID: "session-a-body-named"}
+	bodyNamed := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-a-body-named"}}
 	shared := model.Actor{}
 	readers := []struct {
 		name string
@@ -239,7 +240,7 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 		{"the author kind, written by alice's personal token", node(authorComparedTestKind, "by-token", graphstore.VisibilityAuthor, aliceToken), alices},
 		{"the author kind, written by alice's proved session", node(authorComparedTestKind, "by-session", graphstore.VisibilityAuthor, aliceSession), alices},
 		{"the author kind, written by alice's cookie under a login in mixed case", node(authorComparedTestKind, "by-spelling", graphstore.VisibilityAuthor,
-			model.Actor{Kind: "user", ID: "  Alice "}), alices},
+			model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "  Alice "}}), alices},
 		{"the author kind, written by Ångström's cookie", node(authorComparedTestKind, "by-angstrom", graphstore.VisibilityAuthor, angstromCookie),
 			[]string{"Ångström's cookie"}},
 		{"the author kind, written by a workload", node(authorComparedTestKind, "by-workload", graphstore.VisibilityAuthor, workload),

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -66,7 +67,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		if err != nil {
 			t.Fatalf("load choices.md: %v", err)
 		}
-		decision, found, err := s.readDecisionNode(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"}, document, block)
+		decision, found, err := s.readDecisionNode(ctx, database.Pool, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, document, block)
 		if err != nil || !found {
 			t.Fatalf("read the decision %s: found %t, %v", block, found, err)
 		}
@@ -301,7 +302,7 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 		if err != nil {
 			t.Fatalf("load choices.md: %v", err)
 		}
-		decision, found, err := s.readDecisionNode(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"}, document, "d1")
+		decision, found, err := s.readDecisionNode(ctx, database.Pool, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, document, "d1")
 		if err != nil || !found {
 			t.Fatalf("read the decision d1: found %t, %v", found, err)
 		}

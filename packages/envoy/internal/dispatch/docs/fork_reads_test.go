@@ -14,6 +14,7 @@ import (
 	"time"
 
 	ygws "github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -201,7 +202,7 @@ func newForkReadsRoom(t *testing.T) (*Service, string) {
 	service.hooks = newTestHooks()
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, forkReadsDocument())
-	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "carol"}, replaceRun("Paragraph 0 opens", "Paragraph 0 first opens"))
+	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "carol"}}, replaceRun("Paragraph 0 opens", "Paragraph 0 first opens"))
 	waitForLandedAppends(t, service, artifactID)
 	return service, artifactID
 }
@@ -364,7 +365,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 
 	// Each refusal is the transaction's second MarkQuote, after one that wrote its mark and left
 	// the write a rendering, and a version follows it in the same transaction, which commits.
-	heavy := model.Actor{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
+	heavy := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}}
 	for _, mode := range forkReadsModes {
 		for index, refusal := range []struct {
 			name string

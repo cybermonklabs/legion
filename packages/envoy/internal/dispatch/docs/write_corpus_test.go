@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -81,9 +82,9 @@ type writeCorpusBlock struct {
 var writeCorpusModes = []string{"warm", "cold"}
 
 var (
-	writeCorpusUploader = model.Actor{Kind: "session", ID: "session-write-corpus-uploader"}
-	writeCorpusReviewer = model.Actor{Kind: "user", ID: "write-corpus-reviewer"}
-	writeCorpusEditor   = model.Actor{Kind: "session", ID: "session-write-corpus-editor"}
+	writeCorpusUploader = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-write-corpus-uploader"}}
+	writeCorpusReviewer = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "write-corpus-reviewer"}}
+	writeCorpusEditor   = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-write-corpus-editor"}}
 )
 
 // writeCorpusCreatedAt is the time every projected comment carries, as timestampValue formats a

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -180,7 +181,7 @@ func TestASettingWrittenDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinut
 					t.Fatalf("the message went back %d times, want %d before write %d of the setting", len(rig.logRecords(heldLine)), at, i+1)
 				}
 				atWrite, wroteAt = len(rig.logRecords(heldLine)), time.Now()
-				if _, err := PutSettings(context.Background(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+				if _, err := PutSettings(context.Background(), rig.database.Pool, "INFRA", named.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 					t.Fatalf("write INFRA's setting again: %v", err)
 				}
 				rig.wakeUp()
@@ -274,7 +275,7 @@ func startingReadHeld(t *testing.T, left time.Duration) (rig *intakeRig, daemon 
 	requireWholeRead(t, wholeReadsOf(t, rig.database, "INFRA")[0], ReadReasonStart, true)
 	due = lastReadStartedAt(t, rig, "INFRA").Add(ReadRetryAfter)
 
-	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("write INFRA's setting again with its own URL: %v", err)
 	}
 	rig.wakeUp()
@@ -384,7 +385,7 @@ func TestASettingWrittenWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutEleve
 			rig, daemon, holder, from, due, first := startingReadHeld(t, left)
 			write := func() {
 				t.Helper()
-				if _, err := PutSettings(context.Background(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+				if _, err := PutSettings(context.Background(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 					t.Fatalf("write INFRA's setting again with its own URL: %v", err)
 				}
 			}
@@ -787,7 +788,7 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	named.lagsNext(lag)
 	answer := named.holds(t)
 	wroteAt := time.Now()
-	if _, err := PutSettings(context.Background(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(context.Background(), rig.database.Pool, "INFRA", named.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("point INFRA at another daemon: %v", err)
 	}
 	rig.wakeUp()
@@ -891,7 +892,7 @@ func TestAnEventOfTheSameStoreDuringTheReadThatVerifiesANewURLIsApplied(t *testi
 
 	relocated := newFakeDaemon(t, daemonState("INFRA", 11, implementing))
 	release := relocated.holds(t)
-	if _, err := PutSettings(context.Background(), rig.database.Pool, "INFRA", relocated.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(context.Background(), rig.database.Pool, "INFRA", relocated.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("point INFRA at the URL its daemon moved to: %v", err)
 	}
 	rig.wakeUp()
@@ -1153,7 +1154,7 @@ func TestEventsPastTheCapDuringTheReadThatFindsAForgottenStoreAreApplied(t *test
 		{"the same store behind a new URL", func(t *testing.T, rig *intakeRig) heldRead {
 			relocated := newFakeDaemon(t, daemonState("INFRA", 11, inPhase("implementing")))
 			release := relocated.holds(t)
-			if _, err := PutSettings(context.Background(), rig.database.Pool, "INFRA", relocated.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+			if _, err := PutSettings(context.Background(), rig.database.Pool, "INFRA", relocated.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 				t.Fatalf("point INFRA at the URL its daemon moved to: %v", err)
 			}
 			rig.wakeUp()
@@ -1287,7 +1288,7 @@ func TestABootOfTheOldStoreWhileTheNewURLIsUnverifiedHoldsNoRead(t *testing.T) {
 			seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 			rig.start()
 			rig.awaitStartingRead("INFRA")
-			if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", unverified.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+			if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", unverified.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 				t.Fatalf("point INFRA at a URL whose reads fail: %v", err)
 			}
 			rig.wakeUp()
@@ -1348,7 +1349,7 @@ func TestEventsPastTheCapBehindAHeldMessageOfADroppedStoreAreAppliedWhenTheReadF
 
 	named := newFakeDaemon(t, daemonStateIn("INFRA", 5, inPhase("implementing"), bStore, bRun))
 	release := named.holds(t)
-	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("point INFRA at another daemon: %v", err)
 	}
 	rig.wakeUp()

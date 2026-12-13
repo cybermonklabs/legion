@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -18,8 +19,8 @@ import (
 // it is earned and not merely dropped.
 func TestAnAuthorIsProvenOnlyWhenEveryWriteMergedIntoItWas(t *testing.T) {
 	t.Parallel()
-	claimed := model.Actor{Kind: "session", ID: "judge-session"}
-	proven := model.Actor{Kind: "session", ID: "judge-session", Proven: true}
+	claimed := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "judge-session"}}
+	proven := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "judge-session", Proven: true}}
 	for _, tc := range []struct {
 		name          string
 		first, second model.Actor
@@ -60,8 +61,8 @@ func TestAnAuthorIsProvenOnlyWhenEveryWriteMergedIntoItWas(t *testing.T) {
 func TestThePendingAuthorsKeepAnAuthorProvenOnlyWhenEveryRowIs(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	claimed := model.Actor{Kind: "session", ID: "judge-session"}
-	proven := model.Actor{Kind: "session", ID: "judge-session", Proven: true}
+	claimed := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "judge-session"}}
+	proven := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "judge-session", Proven: true}}
 	ctx := context.Background()
 	write := func(authors ...pendingAuthor) {
 		t.Helper()

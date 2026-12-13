@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1127,7 +1128,7 @@ func seedPointerDocument(t *testing.T, ctx context.Context, pool *store.Pool, sl
 // tuples and the serves tuple through the store's writer, and then the rows, each naming its node.
 func writeStampedPointer(t *testing.T, ctx context.Context, pool *store.Pool, document pointerDocument, targets []string) {
 	t.Helper()
-	writer := model.Actor{Kind: "system", ID: "supertag-test"}
+	writer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "supertag-test"}}
 	at := time.Now().UTC()
 	requirement, task := document.refKey+"#r1", document.refKey+"#t1"
 	tx, err := pool.Begin(ctx)

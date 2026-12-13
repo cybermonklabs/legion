@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -81,20 +81,20 @@ var legionDaySlugs = []string{
 var legionDayFamilies = []string{KindLegion}
 
 // legionBuilders is each Legion eval's day builder over one day's finished issues and filings.
-var legionBuilders = map[string]func(day time.Time, finished []metrics.IssueFacts, filed []metrics.IssueFiling) []measures.DayPart{
-	SlugLegionWorkTime: func(day time.Time, finished []metrics.IssueFacts, _ []metrics.IssueFiling) []measures.DayPart {
+var legionBuilders = map[string]func(day time.Time, finished []metrics.IssueFacts, filed []metrics.IssueFiling) []dayparts.Part{
+	SlugLegionWorkTime: func(day time.Time, finished []metrics.IssueFacts, _ []metrics.IssueFiling) []dayparts.Part {
 		return metrics.WorkTimeDay(day, finished)
 	},
-	SlugLegionPhaseTime: func(day time.Time, finished []metrics.IssueFacts, _ []metrics.IssueFiling) []measures.DayPart {
+	SlugLegionPhaseTime: func(day time.Time, finished []metrics.IssueFacts, _ []metrics.IssueFiling) []dayparts.Part {
 		return metrics.PhaseTimeDay(day, finished)
 	},
-	SlugLegionIdleTime: func(day time.Time, finished []metrics.IssueFacts, _ []metrics.IssueFiling) []measures.DayPart {
+	SlugLegionIdleTime: func(day time.Time, finished []metrics.IssueFacts, _ []metrics.IssueFiling) []dayparts.Part {
 		return metrics.IdleTimeDay(day, finished)
 	},
-	SlugLegionSlotWait: func(day time.Time, finished []metrics.IssueFacts, _ []metrics.IssueFiling) []measures.DayPart {
+	SlugLegionSlotWait: func(day time.Time, finished []metrics.IssueFacts, _ []metrics.IssueFiling) []dayparts.Part {
 		return metrics.SlotWaitDay(day, finished)
 	},
-	SlugLegionRework: func(day time.Time, finished []metrics.IssueFacts, _ []metrics.IssueFiling) []measures.DayPart {
+	SlugLegionRework: func(day time.Time, finished []metrics.IssueFacts, _ []metrics.IssueFiling) []dayparts.Part {
 		return metrics.ReworkDay(day, finished)
 	},
 	SlugLegionSplitting: metrics.SplittingDay,
@@ -128,7 +128,7 @@ func wholeDayFrom(at *time.Time) *time.Time {
 	if at == nil {
 		return nil
 	}
-	day := measures.Midnight(*at)
+	day := dayparts.Midnight(*at)
 	if day.Before(*at) {
 		day = day.AddDate(0, 0, 1)
 	}
@@ -162,7 +162,7 @@ type LegionDay struct {
 // computation's would, and a builder that came to count an open issue would read it closed at the
 // day's end the same way.
 func (s *Store) ReadLegionDay(ctx context.Context, project string, day time.Time) (LegionDay, error) {
-	start := measures.Midnight(day)
+	start := dayparts.Midnight(day)
 	end := start.AddDate(0, 0, 1)
 	pool := s.database.Pool
 	closed, err := legionfacts.ReadClosedIn(ctx, pool, project, start, end, end)
@@ -259,10 +259,10 @@ func legionHasInput(slug string, closed, filed bool, since LegionSince, day time
 }
 
 // legionRows is parts as project's rows of slug in the cut repo, every one listed.
-func legionRows(project, repo, slug string, parts []measures.DayPart) []DayRow {
+func legionRows(project, repo, slug string, parts []dayparts.Part) []DayRow {
 	rows := make([]DayRow, len(parts))
 	for i, part := range parts {
-		rows[i] = DayRow{ProjectKey: project, EvalID: EvalID(project, slug), Repo: repo, Listed: true, DayPart: part}
+		rows[i] = DayRow{ProjectKey: project, EvalID: EvalID(project, slug), Repo: repo, Listed: true, Part: part}
 	}
 	return rows
 }
@@ -273,7 +273,7 @@ func legionRows(project, repo, slug string, parts []measures.DayPart) []DayRow {
 // Legion eval has none, and neither has the children cut of legion-splitting's root figures, which
 // no day holds.
 func ZeroLegionDay(project string, day time.Time, slugs ...string) ProjectDay {
-	result := ProjectDay{Project: project, Day: measures.Midnight(day)}
+	result := ProjectDay{Project: project, Day: dayparts.Midnight(day)}
 	for _, slug := range slugs {
 		result.Rows = append(result.Rows, legionRows(project, "", slug, zeroLegionParts(slug, result.Day))...)
 	}
@@ -286,7 +286,7 @@ func ZeroLegionDay(project string, day time.Time, slugs ...string) ProjectDay {
 // (ZeroLegionDay), and those a read of a repository's cut folds where its day holds no row of a
 // series (cutZeros). day sets each part's day and nothing else, so a read builds them once and
 // sets the day of each copy it folds (withZeros).
-func zeroLegionParts(slug string, day time.Time) []measures.DayPart {
+func zeroLegionParts(slug string, day time.Time) []dayparts.Part {
 	build, ok := legionBuilders[slug]
 	if !ok {
 		return nil

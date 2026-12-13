@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -73,7 +74,7 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 
 				seq := lastIssueSeq(t, tree.database, issue.Key)
 				reviews := readFormState(t, tree.database, issue.Key).reviews
-				actor := model.Actor{Kind: "user", ID: "alice"}
+				actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 				if path == "the reopen" {
 					if response := dispatchRequest(t, tree.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); response.Code != http.StatusOK {
 						t.Fatalf("reopen %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())

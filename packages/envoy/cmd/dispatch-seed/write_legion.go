@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	deliverylog "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -711,7 +712,7 @@ type workflowWrite struct {
 // and its runs, and answers the count of each issue's tuples by worked index. The writer of every
 // node and tuple is the project's daemon, as the steps route writes it.
 func (r *seedRun) writeLegionWorkflow(ctx context.Context, project string) ([]legionTupleCounts, error) {
-	writer, err := json.Marshal(model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + project})
+	writer, err := json.Marshal(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: legionDaemonSessionPrefix + project}})
 	if err != nil {
 		return nil, fmt.Errorf("encode the daemon's actor: %w", err)
 	}

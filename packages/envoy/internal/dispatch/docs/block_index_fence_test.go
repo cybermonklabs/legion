@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -174,7 +175,7 @@ func writeVersionThroughTheRealPath(t *testing.T, service *Service, artifactID, 
 // answers the version and that event, and an error rather than failing the test, so a write run
 // off the test's goroutine can write a version too.
 func writeVersion(ctx context.Context, service *Service, tx pgx.Tx, artifactID string, ops []model.EditOp, summary string) (VersionResult, int64, error) {
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if len(ops) > 0 {
@@ -379,7 +380,7 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 
 	// The newer edit, written through the real version write path while the stale pass is open:
 	// it moves mover under holder.
-	if _, err := joinedReplaceText(service, document, raceVersion2, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	if _, err := joinedReplaceText(service, document, raceVersion2, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}); err != nil {
 		t.Fatalf("edit the document the newer version records: %v", err)
 	}
 	newer, newerEvent := writeVersionThroughTheRealPath(t, service, document, "The newer edit")
@@ -848,7 +849,7 @@ func requireTheVersionWriteIsFenced(t *testing.T, database *store.Store, service
 // the race drives the route's upload to a document that exists.
 func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Service, race fenceRace) {
 	t.Helper()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	requireTheWriteIsFenced(t, database, service, race, "the upload (IndexDocumentReferences) behind "+race.name,
 		race.slug+"-upload", func(ctx context.Context, tx pgx.Tx, document string) (int, error) {
 			joined, ledger := service.Join(ctx, tx)

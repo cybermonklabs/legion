@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -36,7 +37,7 @@ func TestAPatchForARunThatChangesNoFieldNamesNoChange(t *testing.T) {
 		t.Fatalf("label the issue: status=%d body=%s", labelled.Code, labelled.Body.String())
 	}
 	sequence := decodeBody[model.Issue](t, labelled).LastSeq
-	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "", "Label the issue as it is labelled.")
+	run, err := server.recordGoingRequest(ctx, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, "", "Label the issue as it is labelled.")
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
@@ -85,7 +86,7 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing
 	server := directServer(deps)
 	ctx := context.Background()
 	issue := createTestIssue(t, handler, "RON", "The issue an older pod wrote")
-	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
+	alice, bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	run, err := server.recordGoingRequest(ctx, bob, "", "Label the issue an older pod wrote.")
 	if err != nil {
 		t.Fatalf("record bob's run: %v", err)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -22,13 +23,13 @@ func TestTheCensusNamesAnAuthorAsTheWriterDoes(t *testing.T) {
 	ctx := context.Background()
 	owner := func(login string) *string { return &login }
 	for _, actor := range []model.Actor{
-		{Kind: "user", ID: "Alice"},
-		{Kind: "user", ID: "Kelvin\u212a"},
-		{Kind: "user", ID: "\u0130stanbul"},
-		{Kind: "user", ID: "\u00a0bob@example.com\t"},
-		{Kind: "user", ID: "\u3000Carol\u3000"},
-		{Kind: "token", Owner: owner(" Dana\u00a0")},
-		{Kind: "session", ID: "Session-1"},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Alice"}},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Kelvin\u212a"}},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "\u0130stanbul"}},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "\u00a0bob@example.com\t"}},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "\u3000Carol\u3000"}},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "token", Owner: owner(" Dana\u00a0")}},
+		{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "Session-1"}},
 	} {
 		kind, id, named := graphstore.AuthorOf(actor)
 		if !named {

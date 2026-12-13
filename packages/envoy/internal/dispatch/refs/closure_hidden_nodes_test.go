@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -88,7 +89,7 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 	}
 	defer read.Rollback(context.WithoutCancel(ctx))
 	recorded := &explaintest.RecordedTx{Tx: read}
-	who := model.Actor{Kind: "user", ID: "bob"}
+	who := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	references, err := Closure(ctx, recorded, who, "HIDE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read the references of HIDE-1: %v", err)

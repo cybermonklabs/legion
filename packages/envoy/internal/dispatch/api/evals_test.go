@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
@@ -22,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -34,7 +35,11 @@ import (
 const testServerBuild = "api-test-build"
 
 // evalAuthor is the person the items tests write the registry as.
-var evalAuthor = model.Actor{Kind: "user", ID: "alice"}
+var evalAuthor = dispatchwire.ActorRecord{Kind: "user", ID: "alice"}
+
+func evalRegistryOf(database *store.Store, deps Deps) *evals.Store {
+	return evals.New(database, evaladapter.Documents(deps.Docs, deps.Events), evaladapter.Delivery(deps.Attributor))
+}
 
 // evalRequest sends body to target as alice, under key where key is not empty.
 func evalRequest(t *testing.T, handler http.Handler, method, target string, body any, key string) *httptest.ResponseRecorder {
@@ -83,7 +88,7 @@ func readingRows(t *testing.T, rows []any) []json.RawMessage {
 // eval of the project in one page.
 func currentEvals(t *testing.T, database *store.Store, deps Deps, project string) evals.Page[evals.Entry] {
 	t.Helper()
-	page, err := evals.New(database, deps.Docs, deps.Events, deps.Attributor).Current(t.Context(), []string{project}, "", evalPageMax, 0)
+	page, err := evalRegistryOf(database, deps).Current(t.Context(), []string{project}, "", evalPageMax, 0)
 	if err != nil {
 		t.Fatalf("read the evals of %s: %v", project, err)
 	}
@@ -91,7 +96,7 @@ func currentEvals(t *testing.T, database *store.Store, deps Deps, project string
 }
 
 // evalValuesOf is each listed series of slug's eval of project with its values over the window,
-// the compare range and the repositories query names, as evals.SeriesValuesOf and Built.Withhold
+// the compare range and the repositories query names, as evals.Store.SeriesValuesOf and Built.Withhold
 // state them from its day rows: its definition, the deploy repository recorded with the rows,
 // each series' first day, how far its family's rows are whole through, and the day rows of the
 // window and the compare range, read in one snapshot and folded once it is committed.
@@ -102,7 +107,8 @@ func evalValuesOf(t *testing.T, database *store.Store, deps Deps, project, slug 
 	if err != nil {
 		t.Fatalf("read the ranges of %s: %v", query.Encode(), err)
 	}
-	tx, err := evals.New(database, deps.Docs, deps.Events, deps.Attributor).BeginSnapshot(ctx)
+	registry := evalRegistryOf(database, deps)
+	tx, err := registry.BeginSnapshot(ctx)
 	if err != nil {
 		t.Fatalf("begin the read of %s/%s: %v", project, slug, err)
 	}
@@ -135,7 +141,7 @@ func evalValuesOf(t *testing.T, database *store.Store, deps Deps, project, slug 
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("end the read of %s: %v", entry.Definition.EvalID, err)
 	}
-	values := evals.SeriesValuesOf(entry, rows, firsts[entry.Definition.EvalID], ranges.window, ranges.compare)
+	values := registry.SeriesValuesOf(entry, rows, firsts[entry.Definition.EvalID], ranges.window, ranges.compare)
 	return built.Withhold(entry.Definition, values, ranges.window, ranges.compare)
 }
 
@@ -231,7 +237,7 @@ func seedEvalHistoriesAs(t *testing.T, database *store.Store, deps Deps, days in
 	if fixture.To.After(end) {
 		end = fixture.To
 	}
-	refreshEvalDays(t, evals.New(database, deps.Docs, deps.Events, deps.Attributor), database, end.Add(-time.Minute))
+	refreshEvalDays(t, evalRegistryOf(database, deps), database, end.Add(-time.Minute))
 	return fixture, windows
 }
 

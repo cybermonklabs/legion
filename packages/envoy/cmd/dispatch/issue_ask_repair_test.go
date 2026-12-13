@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -42,17 +43,17 @@ func seedClosedBootRepair(t *testing.T, ctx context.Context, database *store.Sto
 	}
 	broker := events.NewBroker()
 	issueKey := "TEST-1"
-	closer := model.Actor{Kind: "user", ID: "alice"}
+	closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
 	opened := model.NewAskEventPayload(model.Ask{
-		ID: ask, IssueKey: &issueKey, Author: model.Actor{Kind: "session", ID: "planner"}, Question: "Still open?", State: "open",
+		ID: ask, IssueKey: &issueKey, Author: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "planner"}}, Question: "Still open?", State: "open",
 	}, model.ReferenceChanges{}, "")
 	for _, event := range []model.Event{
-		{IssueKey: &issueKey, Type: "ask.opened", Actor: model.Actor{Kind: "session", ID: "planner"}, Payload: opened},
+		{IssueKey: &issueKey, Type: "ask.opened", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "planner"}}, Payload: opened},
 		{IssueKey: &issueKey, Type: "issue.closed", Actor: closer, Payload: map[string]any{"key": issueKey, "status": "done"}},
 	} {
 		if _, err := broker.Append(ctx, tx, event); err != nil {
@@ -73,7 +74,7 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 	database := storetest.Open(t)
 	broker, ask := seedClosedBootRepair(t, ctx, database)
 	issueKey := "TEST-1"
-	closer := model.Actor{Kind: "user", ID: "alice"}
+	closer := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	var logs logtest.Buffer
@@ -229,7 +230,7 @@ func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
 
-	reopener := model.Actor{Kind: "session", ID: "session-reopener"}
+	reopener := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-reopener"}}
 	for _, request := range []withdrawnRequest{broken, clean} {
 		reopenAsAnOlderRelease(t, database, request.issue, reopener)
 	}
@@ -286,7 +287,7 @@ func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
 
-	reopener := model.Actor{Kind: "session", ID: "session-reopener"}
+	reopener := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-reopener"}}
 	for _, request := range []withdrawnRequest{second, clean} {
 		reopenAsAnOlderRelease(t, database, request.issue, reopener)
 	}

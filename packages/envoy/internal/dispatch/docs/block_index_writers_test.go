@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -53,7 +54,7 @@ func writeDocumentThroughTheRequestPath(t *testing.T, service *Service, database
 		t.Fatalf("begin the document write: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	refKey := graphstore.ArtifactRefKey("CORE-1", "CORE", "", slug)
 	createdAt, err := graphstore.StatementTime(ctx, tx, graphstore.KindArtifact, refKey)
 	if err != nil {
@@ -711,9 +712,10 @@ var indexPasses = map[string]string{
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
 	"docs/block_index.go#indexStoredVersion":        "the facts the version's index pass stated, for the tick's pass over an owed document and the decisions step's restore, the version's cause and the publication event its transaction appends",
 	// The eval registry's write of a project's evals-md (its creation, by the seed or a first
-	// registration, and each edit of a method) appends what the version's index pass stated under
-	// the artifact.created or artifact.version event it appends, as an upload and an edit do.
-	"evals/document.go#queueDocumentEvent": "the facts the evals-md version's index pass stated and the event that recorded the version",
+	// registration, and each edit of a method), through the document port api/evaladapter serves
+	// it, appends what the version's index pass stated under the artifact.created or
+	// artifact.version event it appends, as an upload and an edit do.
+	"api/evaladapter/documents.go#queueEvent": "the facts the evals-md version's index pass stated and the event that recorded the version",
 	// The seed's comments: their nodes, their author's person node and each comment's
 	// authored_by tuple, all drawn from the plan before any row is written (commentStoreWrite).
 	"cmd/dispatch-seed/write_items.go#writeComments": "the seed's own plan",

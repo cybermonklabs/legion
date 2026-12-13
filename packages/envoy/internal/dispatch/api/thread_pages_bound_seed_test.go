@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -82,7 +83,7 @@ type boundItem struct {
 }
 
 func boundActor(kind, id string) string {
-	encoded, err := json.Marshal(model.Actor{Kind: kind, ID: id})
+	encoded, err := json.Marshal(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: kind, ID: id}})
 	if err != nil {
 		panic(err)
 	}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -37,7 +38,7 @@ import (
 func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
 	}
@@ -69,7 +70,7 @@ func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 	}
 
 	// Task A's own peer types: its settlement is armed a settle delay out (an hour here).
-	editAsConnectedPeer(t, pair.taskA, pair.artifactID, 2, model.Actor{Kind: "user", ID: "alice-on-task-a"}, appendBlocks(t, "Alice's paragraph.\n"))
+	editAsConnectedPeer(t, pair.taskA, pair.artifactID, 2, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice-on-task-a"}}, appendBlocks(t, "Alice's paragraph.\n"))
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
 	before, armed, generation := settleOf()
 	if !armed {
@@ -96,8 +97,8 @@ func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 func TestASettlementOnTheOtherProcessNamesTheTypistWhoseAppendLandedLast(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
-	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice-on-task-a"}}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob-on-task-b"}}
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
 	}
@@ -306,7 +307,7 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 		gate    *gatedAppends
 	}
 	processes := [2]process{{"task A", taskA, gateA}, {"task B", taskB, gateB}}
-	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}
 	catchUp := func(on process) {
 		t.Helper()
 		room := on.service.srv.GetDoc(artifactID)
@@ -325,11 +326,11 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 	otherText, typedText := "Other-start.", "Typed-start."
 	for round := range rounds {
 		writer, other := processes[round%2], processes[(round+1)%2]
-		typist := model.Actor{Kind: "user", ID: fmt.Sprintf("typist-%d", round)}
+		typist := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: fmt.Sprintf("typist-%d", round)}}
 
 		// A peer on the other process types; its append lands, and the writer's room catches up.
 		next := fmt.Sprintf("Other-%d.", round)
-		editAsBrowserPeer(t, other.service, artifactID, 1, model.Actor{Kind: "user", ID: "peer-on-" + other.name},
+		editAsBrowserPeer(t, other.service, artifactID, 1, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "peer-on-" + other.name}},
 			replaceRun(otherText, next))
 		otherText = next
 		waitForLandedAppends(t, other.service, artifactID)

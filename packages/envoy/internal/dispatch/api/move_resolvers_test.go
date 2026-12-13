@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,7 +31,7 @@ func plantMovedTo(t *testing.T, database *store.Store, pairs ...[2]string) {
 		tuples = append(tuples, graphstore.Tuple{
 			FromKind: refs.BlockNodeKind, FromID: pair[0], Kind: graphstore.TupleMovedTo,
 			ToKind: refs.BlockNodeKind, ToID: pair[1],
-			At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: true,
+			At: time.Now().UTC(), Who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, SourceEvent: graphstore.NoEvent, Asserted: true,
 		})
 	}
 	if err := graphstore.Write(ctx, tx, nil, tuples); err != nil {
@@ -55,7 +56,7 @@ func plantMovedToAsk(t *testing.T, database *store.Store, from, ask string) {
 	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
 		FromKind: refs.BlockNodeKind, FromID: from, Kind: graphstore.TupleMovedTo,
 		ToKind: graphstore.KindAsk, ToID: ask,
-		At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: true,
+		At: time.Now().UTC(), Who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
 		t.Fatalf("plant the move to the ask: %v", err)
 	}

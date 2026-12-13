@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -685,7 +686,7 @@ func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
 	pool := wideTestPool(t, shared)
 	seedDeliverySettings(t, ctx, pool)
 	clearSessionGroups(t, pool, "Reading crew")
-	actor := model.Actor{Kind: "system", ID: "delivery-test"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "delivery-test"}}
 
 	gate, err := pool.Begin(ctx)
 	if err != nil {
@@ -750,7 +751,7 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	names := []string{"Outbox crew", "Outbox night crew"}
 	clearSessionGroups(t, pool, names...)
-	actor := model.Actor{Kind: "system", ID: "delivery-test"}
+	actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "delivery-test"}}
 	var crew SessionGroup
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var err error
@@ -833,7 +834,7 @@ func TestASessionGroupEditThatChangesNothingWritesNothing(t *testing.T) {
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	clearSessionGroups(t, pool, "Steady crew")
-	author := model.Actor{Kind: "system", ID: "delivery-test"}
+	author := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "delivery-test"}}
 	var crew SessionGroup
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var err error
@@ -852,7 +853,7 @@ func TestASessionGroupEditThatChangesNothingWritesNothing(t *testing.T) {
 			var err error
 			answered, err = UpdateSessionGroup(ctx, tx, crew.ID, SessionGroupUpdate{
 				Name: &name, Add: []string{"steady-s1"}, Remove: []string{"steady-absent"},
-			}, model.Actor{Kind: "user", ID: "another-editor"})
+			}, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "another-editor"}})
 			return err
 		})
 	})

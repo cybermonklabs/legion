@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -498,7 +499,7 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 	// owned by the document and notifying, so the outbox delivers it to the route of the issue the
 	// document belongs to. The receipt of the mention's attempt comes later, as the settle that
 	// appends it does (appendTheMentionReceipt).
-	alice := model.Actor{Kind: "user", ID: "Alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "Alice"}}
 	created, err := json.Marshal(model.CommentEventPayload{
 		Comment:      model.Comment{ID: comment, ArtifactID: &document, Author: alice, Body: "A remark on the spec."},
 		ArtifactName: "spec.md", ProjectKey: "CORE", ArtifactSlug: "spec",
@@ -876,7 +877,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 		Ready: func(t *testing.T) {
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 				return graphstore.Write(ctx, tx, []graphstore.Node{graphstore.ArtifactNode(sweptDocument, "CORE", "",
-					model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC().Add(-time.Hour))}, nil)
+					model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, time.Now().UTC().Add(-time.Hour))}, nil)
 			}); err != nil {
 				t.Fatalf("write the node of %s as this build's create did, before a build before this one removed its row: %v", sweptDocument, err)
 			}

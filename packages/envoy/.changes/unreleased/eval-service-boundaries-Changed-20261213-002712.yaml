@@ -1,0 +1,6 @@
+kind: Changed
+body: |
+  The eval registry uses server-supplied document and delivery services, with shared
+  recorded-actor data and day-part calculations, without changing saved results or
+  document event ordering.
+time: 2026-12-13T00:27:12Z

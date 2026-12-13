@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -74,7 +75,7 @@ func deployWriterOf(actor model.Actor) model.Actor {
 		credential := actor.Credential
 		actor.Kind, actor.ID, actor.Owner = "user", *actor.Owner, nil
 		actor.Proven = true
-		actor.Act = &model.ActorAct{TokenID: credential.TokenID, TokenName: credential.TokenName, Scopes: credential.Scopes}
+		actor.Act = &dispatchwire.ActorAct{TokenID: credential.TokenID, TokenName: credential.TokenName, Scopes: credential.Scopes}
 	}
 	return actor.Recorded()
 }

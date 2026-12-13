@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -21,7 +22,7 @@ func TestEditNoticeAnAnswerInAnItemStoredSpacedSendsNone(t *testing.T) {
 		" answered_by=\"alice@example.com\" answered_at=\"2026-11-02T05:00:00Z\" selected=\"[&#x22;A&#x22;]\"}\n" +
 		"  Which one?\n  - A\n  - B\n  :::\n- Second.\n"
 	service, _ := newTestService(t)
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	document := createIssueDocument(t, service.store, 2, spaced)
 	addPersonsVersion(t, service.store, document, 2, answered, alice)
 	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 0 {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -20,7 +21,7 @@ import (
 // block-index tick of this build, while it owes the object pass (docs'
 // writeObjectNodesAnotherBuildWrote). The removal it completes was a person's, and the event that
 // removal appended names them.
-var SweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
+var SweepActor = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "dispatch-block-index"}}
 
 // OrphanedDocumentNodes answers, in address order, at most limit of the document nodes the
 // project census reads as orphaned at an issue's address: a node at any state but gone at an

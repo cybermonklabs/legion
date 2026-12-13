@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -39,7 +40,7 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 			artifactID := createDocument(t, database, "")
 			service := lockOrderServiceFor(t, database)
 			seedServiceText(t, service, artifactID, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\nkeep")
-			actor := model.Actor{Kind: "user", ID: "alice"}
+			actor := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 			anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
 				Kind: MarkComment,
 				ID:   "00000000-0000-4000-8000-000000000003",

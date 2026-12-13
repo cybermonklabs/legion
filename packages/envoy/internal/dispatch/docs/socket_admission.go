@@ -16,6 +16,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -635,5 +636,5 @@ func (s *Service) requestActor(r *http.Request) (model.Actor, error) {
 		return model.Actor{}, err
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
-	return model.Actor{Kind: "user", ID: login, Proven: true}, nil
+	return model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: login, Proven: true}}, nil
 }

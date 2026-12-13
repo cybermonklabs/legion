@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -505,7 +506,7 @@ func (m *readRuleModel) publishMalformed(s *modelStore, events []map[string]any)
 // unless a wake is signalled already, which reads the settings as they stand once it is heard. The
 // rig counts the wake, so the rig is quiet only once the intake has handled it.
 func (m *readRuleModel) write(d *modelDaemon) {
-	if _, err := PutSettings(m.t.Context(), m.rig.database.Pool, "INFRA", d.fake.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+	if _, err := PutSettings(m.t.Context(), m.rig.database.Pool, "INFRA", d.fake.URL, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		m.t.Fatalf("write INFRA's setting naming %s: %v", d.name, err)
 	}
 	m.rig.wakeUp()

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -57,8 +58,8 @@ func TestTheSweepStatesAnOrphanGoneAsTheRemovalStatesIt(t *testing.T) {
 		removal int64
 		who     model.Actor
 	}{
-		{here.RefKey, hereRemoval, model.Actor{Kind: "user", ID: "alice"}},
-		{there.RefKey, thereRemoval, model.Actor{Kind: "system", ID: "dispatch-block-index"}},
+		{here.RefKey, hereRemoval, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}},
+		{there.RefKey, thereRemoval, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "dispatch-block-index"}}},
 	} {
 		history, err := graphstore.History(ctx, database.Pool, graphstore.KindArtifact, node.ref, graphstore.AttributeState)
 		if err != nil || len(history) != 2 || history[0].ToID != graphstore.StateLive || history[1].ToID != graphstore.StateGone {

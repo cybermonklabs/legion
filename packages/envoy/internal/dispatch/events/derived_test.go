@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -43,7 +44,7 @@ func TestDerivedEventSequencesAndOwnerRowsMatchTheRowsAppended(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select updated_at from issues where key = 'DV-2'`).Scan(&futureUpdatedAt); err != nil {
 		t.Fatalf("read the future issue: %v", err)
 	}
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	planned := []model.Event{
 		{IssueKey: new("DV-1"), Type: "test.first", Actor: alice, Payload: map[string]any{}},
 		{ArtifactID: new(artifactID), Type: "test.document", Actor: alice, Payload: map[string]any{}},
@@ -142,7 +143,7 @@ func TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID(t *testing
 	`); err != nil {
 		t.Fatalf("seed owners: %v", err)
 	}
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	ask := model.Ask{
 		ID: "6f9619ff-8b86-4d11-b42d-00c04fc964ff", IssueKey: new("DA-1"), Author: alice, Question: "Ship it?",
 		Options: []model.AskOption{{Label: "Yes"}, {Label: "No"}}, Urgency: "med", State: "open", Kind: "question",

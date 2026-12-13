@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -32,7 +33,7 @@ func TestARowWhoseNodeIsGoneIsNamedAndTheBackfillMakesItLive(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	created := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	seedGoneRow(t, database, created, alice)
 
 	census, err := ProjectCensus(ctx, database.Pool)
@@ -92,7 +93,7 @@ func TestARowMadeAgainAtAnAddressTakesNoVisibilityOfTheRowBefore(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	created := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
-	seedGoneRow(t, database, created, model.Actor{Kind: "user", ID: "alice"})
+	seedGoneRow(t, database, created, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 	// The removed document's node was reserved for its author before it went. The store takes no
 	// node of kind artifact reserved for its author, since not every read of a document binds the
 	// visibility predicate, so the test seeds the reservation as a store that held one would
@@ -252,7 +253,7 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 	database := storetest.Open(t)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	const ask = "1a7e0000-0000-4000-8000-000000000001"
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('LATE', 'Late', 'alice');
@@ -323,7 +324,7 @@ func seedGoneRow(t *testing.T, database *store.Store, created time.Time, author 
 	t.Helper()
 	ctx := context.Background()
 	earlier := created.Add(-time.Hour)
-	gone := graphstore.ArtifactNode("GONE-1/notes-md", "GONE", "", model.Actor{Kind: "user", ID: "bob"}, earlier)
+	gone := graphstore.ArtifactNode("GONE-1/notes-md", "GONE", "", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}, earlier)
 	gone.State = graphstore.StateGone
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(ctx, tx, []graphstore.Node{graphstore.IssueNode("GONE-1", "GONE", author, earlier), gone}, nil)

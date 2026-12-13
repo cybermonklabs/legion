@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -503,7 +504,7 @@ func TestARefusedP0WriteWritesNothingElseOfItsRequest(t *testing.T) {
 		// settlement credits it (replaceDocumentText).
 		if _, err := replaceDocumentText(rig.database, rig.served.deps.Docs, issue.PrimaryArtifactID,
 			"Context\n\n:::ask{#p0-close urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::\n",
-			model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
+			model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: brokerTestPerson}}); err != nil {
 			t.Fatalf("rig: a person types an ask block into %s's spec: %v", issue.Key, err)
 		}
 		before := readP0Issue(t, rig.database, issue.Key)

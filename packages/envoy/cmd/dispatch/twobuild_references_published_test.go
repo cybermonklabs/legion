@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,7 +36,7 @@ func TestThePreviousBuildReadsAStoreHoldingReferencesPublished(t *testing.T) {
 	}
 	defer tx.Rollback(t.Context())
 	event := model.Event{
-		Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
+		Type: "references.published", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "block-index"}},
 		Payload: model.ReferencesPublishedEventPayload{ArtifactID: issue.PrimaryArtifactID, Version: 1},
 	}
 	if os.Getenv("DISPATCH_TEST_PUBLICATION_OWNER_CONTROL") == "1" {

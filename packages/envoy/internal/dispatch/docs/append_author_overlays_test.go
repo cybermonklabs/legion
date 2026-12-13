@@ -9,6 +9,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -63,7 +64,7 @@ func TestAnAppendsAskBlockAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n")
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	credit := appendCredit(t, service, artifactID, nil, map[string]model.Actor{"bob-ask": bob})
 
 	var recorded map[string]model.Actor
@@ -101,7 +102,7 @@ func TestAnAppendsPendingAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n")
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 	credit := appendCredit(t, service, artifactID, []model.Actor{bob}, nil)
 
 	var owed map[string]model.Actor
@@ -147,8 +148,8 @@ func TestAQueuedPendingAuthorIsProvenOnlyWhenEveryRowIs(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	ctx := context.Background()
-	claimed := model.Actor{Kind: "session", ID: "judge-session"}
-	proven := model.Actor{Kind: "session", ID: "judge-session", Proven: true}
+	claimed := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "judge-session"}}
+	proven := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "judge-session", Proven: true}}
 	at := func(actor model.Actor, version persistence.Version) pendingAuthor {
 		return pendingAuthor{actor: actor, writtenThrough: version}
 	}

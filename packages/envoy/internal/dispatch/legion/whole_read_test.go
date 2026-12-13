@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -228,7 +229,7 @@ func seedLegionProject(t *testing.T, database *store.Store, project, daemonURL s
 	t.Helper()
 	seedProject(t, database, project)
 	if _, err := PutSettings(context.Background(), database.Pool, project, daemonURL,
-		model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+		model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}); err != nil {
 		t.Fatalf("set the Legion setting of %s: %v", project, err)
 	}
 }

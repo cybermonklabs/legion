@@ -13,33 +13,46 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Store is the registry over one Dispatch database. Its writes join the document service's
-// transaction (docs.API.Join), so the sections they write to `evals-md` commit with their rows,
+// transaction (ports.Documents.Join), so the sections they write to `evals-md` commit with their rows,
 // and append the documents' events through the server's broker, which publishes them once the
 // transaction has committed. Its delivery day rows attribute each pull request by the candidates
-// attributor resolves (delivery_days.go's readAttribution), under the rename pairs it was built of.
+// the delivery provider resolves (delivery_days.go's readAttribution), under the server's rename pairs.
 type Store struct {
-	database   *store.Store
-	documents  docs.API
-	events     *events.Broker
-	attributor *delivery.Attributor
+	database            *store.Store
+	documents           ports.Documents
+	delivery            ports.Delivery
+	metadata            ports.DeliveryMetadata
+	catalogue           []catalogueEntry
+	seriesJobs          string
+	cardSlugs           map[string]string
+	deliveryJudges      map[string][]string
+	deliveryJudgeRanges map[string]targetRange
 }
 
-// New is the registry over database, writing `evals-md` through documents and its events
-// through broker, and reading what attributes its delivery day rows through attributor: the
-// server's own four, so a document the registry writes is one its readers and its live rooms
-// already know, and a pull request is attributed by the rename pairs every reader of a repository
-// name reads.
-func New(database *store.Store, documents docs.API, broker *events.Broker, attributor *delivery.Attributor) *Store {
-	return &Store{database: database, documents: documents, events: broker, attributor: attributor}
+func New(database *store.Store, documents ports.Documents, delivery ports.Delivery) *Store {
+	s := &Store{database: database, documents: documents, delivery: delivery, metadata: delivery.Metadata()}
+	s.seriesJobs = s.metadata.JobSeriesPrefix + "*"
+	s.cardSlugs = map[string]string{
+		s.metadata.CardProductionApply: SlugProductionDeploy,
+		s.metadata.CardStagingE2E:      SlugStagingE2E,
+		s.metadata.CardStagingApply:    SlugStagingDeploy,
+	}
+	s.catalogue = catalogueOf(s.metadata, s.seriesJobs)
+	s.deliveryJudges = s.deliveryJudgesOf()
+	s.deliveryJudgeRanges = deliveryJudgeRangesOf(s.metadata)
+	for _, entry := range s.catalogue {
+		if source, held := computedSources[entry.definition.Source]; !held || source.fold == nil || source.headline == nil {
+			panic("evals: the catalogue eval " + entry.definition.Slug + " names the source " +
+				entry.definition.Source + ", for which computedSources holds no fold and headline")
+		}
+	}
+	return s
 }
 
 // slugPattern is the slug check of eval_versions, so a write is refused with a stable code
@@ -58,21 +71,13 @@ func slugOf(project, evalID string) string {
 	return strings.TrimPrefix(evalID, project+"/")
 }
 
-// writeTx is one registry write's transaction and what its commit owes: the ledger its document
-// writes and their events queue on (docs.Ledger), the document events it queued, published once
-// it commits, and the documents it wrote that owe a settlement, whose settlement is scheduled
-// then, as an upload and an edit schedule theirs: an edit of `evals-md` that applied an
-// operation, and a create of it whose seed owes one (createDocument). now is the transaction's
-// own now(), which every time the write stores is.
 type writeTx struct {
 	pgx.Tx
-	ledger  *docs.Ledger
-	now     time.Time
-	project string
-	// projectName is the project's name, which titles its `evals-md` document.
+	ledger      ports.Ledger
+	document    ports.DocumentWrite
+	now         time.Time
+	project     string
 	projectName string
-	events      []*model.Event
-	settle      []string
 }
 
 // writeAttempts is how many transactions inWrite runs one write in at most: a second where the
@@ -122,7 +127,7 @@ func (s *Store) writeOnce(ctx context.Context, project string, fn func(ctx conte
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.documents.Join(ctx, tx)
 	defer ledger.Discard()
-	w, err := openWrite(ctx, tx, ledger, project)
+	w, err := openWrite(ctx, tx, ledger, project, s.documents)
 	if err != nil {
 		return err
 	}
@@ -139,7 +144,7 @@ func (s *Store) writeOnce(ctx context.Context, project string, fn func(ctx conte
 // openWrite is a registry write of project in tx, whose document writes queue on ledger: the
 // project's name and the transaction's own now() read, refused PROJECT_NOT_FOUND when tx holds no
 // such project.
-func openWrite(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, project string) (*writeTx, error) {
+func openWrite(ctx context.Context, tx pgx.Tx, ledger ports.Ledger, project string, documents ports.Documents) (*writeTx, error) {
 	w := &writeTx{Tx: tx, ledger: ledger, project: project}
 	if err := tx.QueryRow(ctx, `select name, now() from projects where key = $1`, project).Scan(&w.projectName, &w.now); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -148,6 +153,7 @@ func openWrite(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, project stri
 		return nil, fmt.Errorf("read project %s: %w", project, err)
 	}
 	w.now = w.now.UTC()
+	w.document = documents.NewWrite(ledger)
 	return w, nil
 }
 
@@ -156,12 +162,7 @@ func openWrite(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, project stri
 // and a batch of the change log's outbox, its own change rows among them where no backlog lies
 // ahead of them, is moved into the change log (drainChanges).
 func (s *Store) committed(ctx context.Context, w *writeTx) {
-	for _, artifactID := range w.settle {
-		s.documents.ScheduleSettlement(artifactID)
-	}
-	for _, event := range w.events {
-		s.events.Publish(*event)
-	}
+	w.document.Committed()
 	s.drainChanges(ctx)
 }
 
@@ -175,7 +176,7 @@ func (s *Store) committed(ctx context.Context, w *writeTx) {
 // it, and the next drain of any process moves them, or else the next process's boot before it
 // serves (delivery.DrainPending states the bound).
 func (s *Store) drainChanges(ctx context.Context) {
-	delivery.DrainAfterCommit(ctx, s.database.Pool, "dispatch: an eval write could not move its changes into the delivery change log; the next drain moves them")
+	s.delivery.DrainAfterCommit(ctx, s.database.Pool, "dispatch: an eval write could not move its changes into the delivery change log; the next drain moves them")
 }
 
 // inTx runs write in a transaction of its own, and commits it.
@@ -334,7 +335,7 @@ func scanDay(row pgx.Row) (DayRow, error) {
 		return DayRow{}, fmt.Errorf("decode the counts of a day row of %s: %w", day.EvalID, err)
 	}
 	day.UpdatedAt = day.UpdatedAt.UTC()
-	utcPart(&day.DayPart)
+	utcPart(&day.Part)
 	return day, nil
 }
 
@@ -375,7 +376,7 @@ func scanWindowRowOf(row pgx.CollectableRow, repo bool) (WindowRow, error) {
 }
 
 // utcPart sets each time of part, as a row is read back, in UTC.
-func utcPart(part *measures.DayPart) {
+func utcPart(part *dayparts.Part) {
 	part.Day = part.Day.UTC()
 	part.LastAt, part.LastRecordedAt = utcTime(part.LastAt), utcTime(part.LastRecordedAt)
 }
@@ -457,7 +458,7 @@ func definitionInsert(definition Definition) (string, []any, error) {
 	if err != nil {
 		return "", nil, fmt.Errorf("encode links: %w", err)
 	}
-	writtenBy, err := json.Marshal(definition.WrittenBy.Recorded())
+	writtenBy, err := json.Marshal(definition.WrittenBy)
 	if err != nil {
 		return "", nil, fmt.Errorf("encode the writer: %w", err)
 	}

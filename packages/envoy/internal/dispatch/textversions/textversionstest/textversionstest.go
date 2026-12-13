@@ -29,6 +29,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,7 +46,7 @@ const Project = "ACME"
 const Issue = Project + "-1"
 
 // author is the user the events of these helpers name as their actor.
-var author = model.Actor{Kind: "user", ID: "alice"}
+var author = model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 
 // Failer is what the helpers that write a fixture fail through and take their context from: a
 // test's t, which *testing.T and *testing.B satisfy, or the failer WriteFixture runs a filled

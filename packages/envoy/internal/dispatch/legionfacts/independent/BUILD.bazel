@@ -24,6 +24,7 @@ go_test(
     tags = ["external"],  # keep
     deps = [
         ":independent",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/legion/legionseed",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/legion/metrics",

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -2155,7 +2156,7 @@ func TestASupersededAttemptIsNotSettledAgainByItsOriginalSender(t *testing.T) {
 	// Now the original sender returns, still holding the claim it took before the supersede.
 	stale := directServer(deps)
 	if _, err := stale.completeMessageDelivery(
-		context.Background(), message, model.Actor{Kind: "user", ID: "alice"},
+		context.Background(), message, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		pendingMessageDelivery{
 			attemptClaim: attemptClaim{attempt: 1, claimedAt: stranded},
 			resolved: ResolvedMention{
@@ -2604,7 +2605,7 @@ func TestAMessageSenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testi
 	session := "s1"
 	envelope := "stalled-envelope"
 	settled, err := stalled.completeMessageDelivery(
-		ctx, message, model.Actor{Kind: "user", ID: "alice"},
+		ctx, message, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		pendingMessageDelivery{
 			attemptClaim: attemptClaim{attempt: 1, claimedAt: lapsed},
 			resolved: ResolvedMention{

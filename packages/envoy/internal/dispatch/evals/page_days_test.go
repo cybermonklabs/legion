@@ -15,9 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/dayparts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -80,7 +80,7 @@ func deliveryDaysOf(report refreshed) []time.Time {
 func oneApplyADay(deliveries deliveryseed.Fixture) []int64 {
 	starts := map[int64]time.Time{}
 	for _, run := range deliveries.Runs {
-		starts[run.RunID] = measures.Midnight(run.StartedAt)
+		starts[run.RunID] = dayparts.Midnight(run.StartedAt)
 	}
 	byDay := map[time.Time]int64{}
 	for _, apply := range deliveries.Applies {
@@ -109,7 +109,7 @@ func TestAPageOfManyDaysReadsItsDeployRunsAHandfulOfTimesInOneCommit(t *testing.
 		t.Fatalf("the history holds a deploy that reached production on %d days, and the check needs at least twenty", len(runs))
 	}
 	trace := &pageTrace{writing: map[*pgx.Conn]bool{}}
-	r.registry = New(storetest.TracedStore(t, r.database, trace), r.documents, r.registry.events, r.registry.attributor)
+	r.registry = New(storetest.TracedStore(t, r.database, trace), r.registry.documents, r.registry.delivery)
 	seq := r.latestSeq(t)
 	r.exec(t, "complete the production job of one deploy run of each day a minute later", `
 		update delivery_run_jobs set completed_at = completed_at + interval '1 minute'
@@ -302,7 +302,7 @@ func TestAPagesDeliveryDaysAreTimed(t *testing.T) {
 	var times *statementTimes
 	if os.Getenv(dayWriteTimingEnv) == "statements" {
 		times = &statementTimes{total: map[string]time.Duration{}, count: map[string]int{}}
-		r.registry = New(storetest.TracedStore(t, r.database, times), r.documents, r.registry.events, r.registry.attributor)
+		r.registry = New(storetest.TracedStore(t, r.database, times), r.registry.documents, r.registry.delivery)
 	}
 	// pass moves the production job of the deploy run n of each of the first count days of the load
 	// by shift seconds, makes one pass, and answers its time and the delivery days it wrote; with

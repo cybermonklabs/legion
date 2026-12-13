@@ -11,6 +11,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -57,7 +58,7 @@ func outboxRoleEvent(t *testing.T, database *dispatchstore.Store, broker *events
 func outboxIssueEvent(t *testing.T, database *dispatchstore.Store, broker *events.Broker, key, messageID, body string) model.Event {
 	t.Helper()
 	return outboxEvent(t, database, broker, model.Event{
-		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new(key), Type: "message.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.Message{ID: messageID, IssueKey: new(key), Body: body},
 	})
 }
@@ -203,7 +204,7 @@ func outboxHeldRoleComment(t *testing.T, database *dispatchstore.Store, broker *
 		t.Fatalf("create the mention's attempt: %v", err)
 	}
 	event := outboxEvent(t, database, broker, model.Event{
-		IssueKey: new(key), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new(key), Type: "comment.created", Actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}},
 		Payload: model.CommentEventPayload{
 			Comment: model.Comment{
 				ID: commentID, IssueKey: new(key), Body: body,

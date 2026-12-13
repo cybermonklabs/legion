@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -318,7 +319,7 @@ func TestXidWindowSettlementVersionWrite(t *testing.T) {
 	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
 	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
 	// (requireMeasuredAlone).
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	service, database, tracer, artifactID, before, generation := settlementFixture(t, alice)
 
 	report := tracer.Measure(t, database.Pool, func() {
@@ -342,7 +343,7 @@ func TestXidWindowClosedIssueSettlementVersionWrite(t *testing.T) {
 	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
 	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
 	// (requireMeasuredAlone).
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	service, database, tracer, artifactID, before, generation := settlementFixture(t, alice)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
@@ -473,7 +474,7 @@ func TestXidWindowEditNoticeSweep(t *testing.T) {
 	for _, quote := range []string{quotes[10], quotes[len(quotes)/2], quotes[len(quotes)-10]} {
 		revised = strings.Replace(revised, quote, strings.Replace(quote, "holds", "stands", 1), 1)
 	}
-	addPersonsVersion(t, database, document, 2, revised, model.Actor{Kind: "user", ID: "alice@example.com"})
+	addPersonsVersion(t, database, document, 2, revised, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}})
 	t.Logf("xid fixture: two versions of %d and %d bytes", len(spec), len(revised))
 
 	var sent int

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -129,7 +130,7 @@ func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 	ask := decodeBody[writtenRecord](t, opened).ID
 
 	ctx := t.Context()
-	author := model.Actor{Kind: "user", ID: "alice"}
+	author := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	// The store's writers take no comment reserved for its author
 	// (graphstore.ErrVisibilityNotAdmitted), so the comment is seeded straight into the store as
 	// the comment write would store it if the store took one (seedAuthorOnlyComment), and its

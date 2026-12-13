@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -67,7 +68,7 @@ func seededActDocument(t *testing.T) (*store.Store, *Service, string) {
 }
 
 // answerWithAct is the answer login gave now, carrying act.
-func answerWithAct(login string, selected []string, act *model.ActorAct) model.AskAnswer {
+func answerWithAct(login string, selected []string, act *dispatchwire.ActorAct) model.AskAnswer {
 	return model.AskAnswer{User: login, Selected: selected, At: time.Now().UTC(), Act: act}
 }
 
@@ -82,11 +83,11 @@ func answerWithAct(login string, selected []string, act *model.ActorAct) model.A
 // block added since the approval (TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt).
 func TestNoActDecidesTheCarryOfTheVersionAnAnswerWrites(t *testing.T) {
 	t.Parallel()
-	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
-	approving := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: []string{model.ScopePerson, model.ScopeApprove}}
+	narrow := &dispatchwire.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
+	approving := &dispatchwire.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: []string{model.ScopePerson, model.ScopeApprove}}
 	for _, test := range []struct {
 		name         string
-		region, wave *model.ActorAct
+		region, wave *dispatchwire.ActorAct
 	}{
 		{name: "an act holding person alone", region: narrow, wave: narrow},
 		{name: "an act holding approve", region: approving, wave: approving},
@@ -154,7 +155,7 @@ func renderedWithoutAskServerAttributes(a, b string) (bool, error) {
 // writes it (settleAskAs), in the name of the person answer names, made under the answer's act.
 func answerActAsk(t *testing.T, service *Service, artifactID, blockID string, answer model.AskAnswer) {
 	t.Helper()
-	person := model.Actor{Kind: "user", ID: answer.User, Act: answer.Act}
+	person := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: answer.User, Act: answer.Act}}
 	change := asks.Answered(answer)
 	change.Who, change.At = person, answer.At
 	settleAskAs(t, service, artifactID, blockID, blockAskOn(t, service, artifactID, blockID).ID, person, change)
@@ -173,12 +174,12 @@ const waveBlock = ":::ask{#wave urgency=\"low\" multiple=\"false\"}\nHow many re
 // carry nothing.
 func TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt(t *testing.T) {
 	t.Parallel()
-	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
-	approving := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: []string{model.ScopePerson, model.ScopeApprove}}
+	narrow := &dispatchwire.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
+	approving := &dispatchwire.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: []string{model.ScopePerson, model.ScopeApprove}}
 	for _, test := range []struct {
 		name    string
 		by      string
-		act     *model.ActorAct
+		act     *dispatchwire.ActorAct
 		carries bool
 	}{
 		{name: "the person's own answer at a browser", by: "alice", carries: true},
@@ -201,7 +202,7 @@ func TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := joinedReplaceText(service, artifactID, text+"\n"+waveBlock, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}); err != nil {
+			if _, err := joinedReplaceText(service, artifactID, text+"\n"+waveBlock, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "session-0123456789abcdef"}}); err != nil {
 				t.Fatalf("the agent's addition of the block: %v", err)
 			}
 			settleCurrentGeneration(t, service, artifactID)

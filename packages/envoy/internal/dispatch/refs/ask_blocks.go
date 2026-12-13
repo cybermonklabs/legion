@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -126,7 +127,7 @@ func askPartMakers(ask model.Ask, parts []itemblocks.Block) ([]*string, error) {
 // askAnswerer is who wrote answer, the person its row names: the maker its answer part records
 // (askPartMakers), and the writer that part's short ids resolve for (askPartPairs).
 func askAnswerer(answer model.AskAnswer) model.Actor {
-	return model.Actor{Kind: "user", ID: answer.User}
+	return model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: answer.User}}
 }
 
 // askPartsSum is the ask's ask_block_state.body_sha256: an ask has no body to hash, so the state

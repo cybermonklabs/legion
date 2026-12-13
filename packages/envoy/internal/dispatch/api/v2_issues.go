@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -1021,7 +1022,7 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	if kept := decision.Kept; kept != nil {
 		present := body
 		present.TextSHA256 = kept.TextSHA256
-		keeper := setBy(actorIdentity(model.Actor{Kind: "user", ID: kept.KeptBy}))
+		keeper := setBy(actorIdentity(model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: kept.KeptBy}}))
 		if putChangesNothing(body, present, keeper, actorIdentity(actor)) {
 			WriteJSON(w, http.StatusOK, *kept)
 			return

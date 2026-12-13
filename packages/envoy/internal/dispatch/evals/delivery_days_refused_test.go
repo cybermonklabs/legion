@@ -5,8 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/evaladapter"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 )
 
 // TestARefusedCIDayReadsNoDataForTheEvalsItsRunsCount: a deploy repository's day whose CI read the
@@ -23,18 +24,20 @@ import (
 // refused CI read keep the refused repository's pr-ci zero row, and the test fails.
 func TestARefusedCIDayReadsNoDataForTheEvalsItsRunsCount(t *testing.T) {
 	t.Parallel()
+	registry := newReadStore()
 	const project = "ALPHA"
 	day := attributionDay
 	settings := delivery.DeliverySettings{DeployRepo: alphaRepo, ProductionJobNames: []string{"production / apply"},
 		StagingE2EJobName: new("staging-e2e / run"), StagingApplyJobName: new("staging / apply")}
-	cards := measures.DeployCards(settings)
+	population := evaladapter.Settings(settings)
+	cards := population.Cards()
 	repos := []string{alphaRepo, betaRepo}
 	// key names a zero row by its eval's slug, its series and its deploy repository, "" for the
 	// evals no deploy repository moves.
 	key := func(row DayRow) string {
 		return slugOf(project, row.EvalID) + " " + row.Series + " " + row.DeployRepo
 	}
-	every := ZeroDeliveryDay(settings, project, day, repos).Rows
+	every := registry.ZeroDeliveryDay(population, project, day, repos).Rows
 	holds := func(slug, deployRepo string) bool {
 		return slices.ContainsFunc(every, func(row DayRow) bool {
 			return slugOf(project, row.EvalID) == slug && row.DeployRepo == deployRepo
@@ -72,10 +75,14 @@ func TestARefusedCIDayReadsNoDataForTheEvalsItsRunsCount(t *testing.T) {
 		{"a refused read of the earlier rows and a refused CI read", []delivery.RefusedWindow{earlier, ci}, true, slices.Concat(ciRuns, deployRuns)},
 		{"a refused read of the earlier rows alone", []delivery.RefusedWindow{earlier}, false, deployRuns},
 	} {
-		alpha := DeliveryDay{Day: day, deployRepo: alphaRepo, cards: cards, ciRefused: c.ciRefused}
-		alpha.refuse(c.refused[0])
-		read := deliveryRead{Day: day, repos: repos, refused: c.refused, days: []DeliveryDay{
-			{Day: day, cards: cards}, alpha, {Day: day, deployRepo: betaRepo, cards: cards},
+		refused := make([]ports.RefusedWindow, len(c.refused))
+		for i := range c.refused {
+			refused[i] = evaladapter.RefusedWindow(&c.refused[i])
+		}
+		alpha := DeliveryDay{store: registry, Day: day, deployRepo: alphaRepo, cards: cards, ciRefused: c.ciRefused}
+		alpha.refuse(refused[0])
+		read := deliveryRead{Day: day, repos: repos, refused: refused, days: []DeliveryDay{
+			{store: registry, Day: day, cards: cards}, alpha, {store: registry, Day: day, deployRepo: betaRepo, cards: cards},
 		}}
 		var want, got []string
 		for _, row := range every {
@@ -83,7 +90,7 @@ func TestARefusedCIDayReadsNoDataForTheEvalsItsRunsCount(t *testing.T) {
 				want = append(want, key(row))
 			}
 		}
-		for _, row := range read.zeros(settings, project) {
+		for _, row := range read.zeros(population, project) {
 			got = append(got, key(row))
 		}
 		slices.Sort(want)

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -117,7 +118,7 @@ func TestExpertPressSeedProfile(t *testing.T) {
 		t.Errorf("stored block asks: %d, wrong owners=%d, want 1 and 0", blockAsks, wrongBlockOwners)
 	}
 
-	viewer, err := access.RecordedViewer(ctx, database.Pool, model.Actor{Kind: "user", ID: expertPressReader})
+	viewer, err := access.RecordedViewer(ctx, database.Pool, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: expertPressReader}})
 	if err != nil {
 		t.Fatal(err)
 	}

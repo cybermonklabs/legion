@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -141,7 +142,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 			if !ok {
 				t.Fatalf("decode %s failed", row.on)
 			}
-			counts, err := refs.BacklinkCounts(refs.WithResultNodes(ctx), rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}, kind, []string{id}, nil)
+			counts, err := refs.BacklinkCounts(refs.WithResultNodes(ctx), rig.database.Pool, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, kind, []string{id}, nil)
 			if err != nil || counts[id] < 1 {
 				t.Errorf("the backlink count of %s is %v (%v), want the lens on it counted", row.on, counts, err)
 			}
@@ -166,7 +167,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 
 	// Default graph reads without refs.WithResultNodes omit result nodes so deployed strict readers
 	// never receive an unexpected kind "result".
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	if _, found, err := refs.Node(ctx, rig.database.Pool, alice, refs.ResultNodeKind, resultID, true); err != nil || found {
 		t.Fatalf("default refs.Node without WithResultNodes returned found=%t err=%v, want false", found, err)
 	}
@@ -402,7 +403,7 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 
 			// Every SQL batch stays within lensReadBatch.
 			spy := &lensReadQueryer{inner: rig.database.Pool}
-			whole, err := readLenses(context.Background(), spy, model.Actor{Kind: "user", ID: "alice"}, chain[0].Address, true)
+			whole, err := readLenses(context.Background(), spy, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, chain[0].Address, true)
 			if err != nil {
 				t.Fatalf("readLenses whole chain: %v", err)
 			}
@@ -453,7 +454,7 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 	rig := newReasoningRig(t)
 	chain := rig.invokeChain(rig.paragraph, 60, false)
 	want := invokedAddresses(chain)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	batches := (len(chain) + lensReadBatch - 1) / lensReadBatch
 
 	spy := &lensReadQueryer{inner: rig.database.Pool}

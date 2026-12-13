@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -134,7 +135,7 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 			t.Fatalf("begin the access writes: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		by := model.Actor{Kind: "user", ID: "alice"}
+		by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
 			t.Fatalf("give VAULT to alice: %v", err)
 		}
@@ -298,7 +299,7 @@ func namesVault(names []string) bool {
 func setVaultVisibility(t *testing.T, f projectAccessFixture, visibility string) {
 	t.Helper()
 	accessWrite(t, f.database, "change VAULT's visibility", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(context.Background(), tx, f.served.deps.Events, "VAULT", visibility, model.Actor{Kind: "user", ID: "alice"})
+		_, _, err := access.SetVisibility(context.Background(), tx, f.served.deps.Events, "VAULT", visibility, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}})
 		return err
 	})
 }
@@ -579,7 +580,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	// answers nothing.
 	t.Run("the filtered branch no route sends", func(t *testing.T) {
 		ctx := context.Background()
-		bob := model.Actor{Kind: "user", ID: "bob"}
+		bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}
 		answer := func(fixture projectAccessFixture, project string, scoped bool) statementAnswer {
 			t.Helper()
 			viewer, err := access.Resolve(ctx, fixture.database.Pool, model.BrowserActor("bob"))
@@ -770,7 +771,7 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	const carol = "carol@example.com"
 	seedMember(t, database, deps, carol, "restricted", "HOME")
 	seedMember(t, database, deps, "bob", "full", "")
-	by := model.Actor{Kind: "user", ID: "alice"}
+	by := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	fileComment := seedConversationFileComment(t, database)
 	var fileAsk string
 	if err := database.Pool.QueryRow(ctx, `
@@ -858,7 +859,7 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 	defer tx.Rollback(ctx)
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
 		Kind: graphstore.KindAsk, ID: reserved, Supertag: graphstore.KindAsk, State: graphstore.StateLive,
-		MadeAt: time.Now(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
+		MadeAt: time.Now(), MadeBy: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("keep alice's question to herself: %v", err)
 	}
@@ -913,7 +914,7 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	go func() {
 		answered <- srv.relatedCheckOf(request, relatedInput{
 			project: "SLOWACC", text: "Zymurgy ledger totals drift",
-			source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
+			source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}},
 			record: true,
 		})
 	}()
@@ -951,7 +952,7 @@ func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t 
 		t.Fatalf("resolve what bob may read: %v", err)
 	}
 	// Words that match nothing leave the answer to the meaning arms.
-	parameters := searchParameters{text: "nonmatchingprojectword", limit: searchMaxLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
+	parameters := searchParameters{text: "nonmatchingprojectword", limit: searchMaxLimit, who: model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob"}}, viewer: viewer}
 	arguments := presentMeaningArguments(t, ctx, held.database, parameters, queryVector(), held.served.deps.Embedder.Identity())
 	for _, mode := range []string{"force_generic_plan", "force_custom_plan"} {
 		settings := []string{"set local plan_cache_mode = " + mode}

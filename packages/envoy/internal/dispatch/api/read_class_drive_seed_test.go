@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -582,7 +583,7 @@ func (w *driveWorld) seed(t *testing.T) {
 func (w *driveWorld) seedWrites(t *testing.T) {
 	t.Helper()
 	settings := pipelineSettings()
-	if _, err := delivery.PutSettings(t.Context(), w.raw.Pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
+	if _, err := delivery.PutSettings(t.Context(), w.raw.Pool, settings, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "system", ID: "test"}}); err != nil {
 		t.Fatalf("seed the delivery settings: %v", err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -145,7 +146,7 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	storetest.AwaitQuiet(t, counter, 500*time.Millisecond, 10*time.Second)
 
 	woken := counter.Count()
-	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
 	settleCurrentGeneration(t, service, artifactID)
 	row, open := readEditNotice(t, service, artifactID)
@@ -190,7 +191,7 @@ func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	document := createIssueDocument(t, database, 1, "First.")
-	addPersonsVersion(t, database, document, 2, "Second.\n", model.Actor{Kind: "user", ID: "alice@example.com"})
+	addPersonsVersion(t, database, document, 2, "Second.\n", model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice@example.com"}})
 	logs, logger := testLogger(slog.LevelInfo)
 	leases := excerptLeases(t, database)
 	taken, release := make(chan struct{}), make(chan struct{})

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -32,7 +33,7 @@ import (
 // one ask.resolved event, and an ask block's block reads resolved, as its row does.
 func TestClosingAnIssueAgainstAConcurrentResolveLeavesOneRecord(t *testing.T) {
 	t.Parallel()
-	resolver := model.Actor{Kind: "session", ID: sessionActor()["id"].(string)}
+	resolver := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: sessionActor()["id"].(string)}}
 	for _, block := range []bool{false, true} {
 		name := "a plain ask"
 		if block {
@@ -476,7 +477,7 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 	if ask.Author.Kind != "session" || ask.Author.ID != sessionActor()["id"] {
 		t.Fatalf("the decision's author = %#v, want the session that wrote it", ask.Author)
 	}
-	requireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{Kind: "user", ID: "alice", Proven: true})
+	requireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice", Proven: true}})
 	if count := askEventCount(t, database, ask.ID, "ask.resolved"); count != 1 {
 		t.Fatalf("ask %s has %d ask.resolved events, want 1", ask.ID, count)
 	}

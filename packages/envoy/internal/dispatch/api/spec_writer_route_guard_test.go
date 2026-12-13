@@ -37,11 +37,14 @@ const specWriterGuardPkg = "api"
 // enters a method (specWriterSinkMethods). It counts a sink where an entered function calls it.
 const specWriterSinkPkg = "docs"
 
-// specWriterRegistryPkg is the eval registry's package. It writes each project's evals-md through
-// the document service's sinks from methods of its own store (evals' createDocument, through
-// docs.CreateDocument, and editDocument, through ApplyOps and SnapshotVersion), and a project's
-// create reaches them there. So the walk enters every function of evals, its methods included.
+// Project creation seeds evals-md through the registry's document port, so stopping the walk at
+// the registry would hide that route's document writes.
 const specWriterRegistryPkg = "evals"
+
+// The shared graph resolves the registry's consumer ports to evaladapter methods. Enter the
+// whole package so creation, edits and ports.Edits.Apply reach the existing docs sinks rather
+// than disappearing at an interface boundary.
+const specWriterAdapterPkg = "evaladapter"
 
 // specWriterSinks are the writes of the document service that make or change a version of a
 // document, by method name: the nine the spec's Design names, with KeepAskBlockInStep, the answer,
@@ -86,11 +89,11 @@ var specWriterExempt = map[string]string{
 }
 
 // evalsDocumentExemption is why specWriterExempt leaves unchecked the routes that write a document
-// only through the eval registry (specWriterRegistryPkg): a project's create, which seeds its
-// evals-md.
+// only through the eval registry (specWriterRegistryPkg) and its document port
+// (specWriterAdapterPkg): a project's create, which seeds its evals-md.
 const evalsDocumentExemption = "it writes only the project's evals-md, a document of the project " +
-	"that the eval registry creates and edits (evals' createDocument and editDocument), never an issue's spec or " +
-	"Verification document, the two documents the check judges the writer of (spec_writer.go)"
+	"that the eval registry creates and edits (evals' createDocument and editDocument, through evaladapter's documentWrite), " +
+	"never an issue's spec or Verification document, the two documents the check judges the writer of (spec_writer.go)"
 
 // TestEveryRouteThatWritesADocumentChecksItsWriter holds the writer rule - on a Legion-run
 // issue, a version of the spec or the Verification document from a writer who is no person and no
@@ -106,11 +109,11 @@ const evalsDocumentExemption = "it writes only the project's evals-md, a documen
 // Its failure names each route and each sink it reaches, with the calls that reach it.
 //
 // Like decisionBlockChecked, the walk follows calls and function arguments as the copy-lock
-// graph resolves them. It enters every function in api and evals (specWriterRegistryPkg) and the
-// plain functions and function literals of docs outside methods (specWriterSinkPkg). It reads
-// each body whole, branches included. A handler that calls the check under a condition passes
-// here as in the other static guards of this package. The behavior tests (spec_writer_test.go,
-// v2_spec_writer_test.go) check the branches.
+// graph resolves them. It enters every function in api, evals (specWriterRegistryPkg) and
+// evaladapter (specWriterAdapterPkg), and the plain functions and function literals of docs
+// outside methods (specWriterSinkPkg). It reads each body whole, branches included. A handler
+// that calls the check under a condition passes here as in the other static guards of this
+// package. The behavior tests (spec_writer_test.go, v2_spec_writer_test.go) check the branches.
 func TestEveryRouteThatWritesADocumentChecksItsWriter(t *testing.T) {
 	t.Parallel()
 	graph := copyLockGraph(t)
@@ -175,8 +178,9 @@ func TestTheSpecWriterExemptionsStillHold(t *testing.T) {
 // and its routes judged by the same helpers the two tests above call:
 // the guard names the three planted routes that reach ApplyOps without a check: one from its own
 // path in api, one through a plain docs function (as an upload reaches ReplaceText through
-// docs.WriteDocumentText) and one through a method of evals (as the registry's editDocument
-// reaches ApplyOps). The exemption test names a planted exempt route whose path calls the check.
+// docs.WriteDocumentText) and one through a method of evals and the port evaladapter implements
+// (as the registry's editDocument reaches ApplyOps through evaladapter's documentWrite). The
+// exemption test names a planted exempt route whose path calls the check.
 // Neither helper reports the routes that check their writer without an exemption, require the
 // person scope, or write nothing.
 func TestTheSpecWriterGuardSeesAPlantedWriter(t *testing.T) {
@@ -189,7 +193,7 @@ func TestTheSpecWriterGuardSeesAPlantedWriter(t *testing.T) {
 	unchecked := uncheckedSpecWriters(routes, scopes, exempt)
 	want := []string{
 		"POST /planted/through-docs: reaches ApplyOps (planted/docs/planted.go:",
-		"POST /planted/through-evals: reaches ApplyOps (planted/evals/planted.go:",
+		"POST /planted/through-evals: reaches ApplyOps (planted/evaladapter/planted.go:",
 		"POST /planted/unchecked: reaches ApplyOps (planted/api/planted.go:",
 	}
 	if !slices.EqualFunc(unchecked, want, strings.HasPrefix) {
@@ -363,18 +367,17 @@ func specWriterReaches(graph *lockGraph, routes map[string][]*lockFunction) map[
 
 // specWriterWalk reads a route's path as decisionBlockChecked does. It follows every call and
 // every function passed as an argument, whether or not the callee runs it (lockGraph.calleesAndPassed).
-// It enters every function of api and evals, and every function of docs except those in methods
-// (specWriterSinkMethods). It caches each function's calls because routes share much of their path.
+// It enters every function of api, evals and evaladapter, and every function of docs except those
+// in methods (specWriterSinkMethods). It caches each function's calls because routes share much of
+// their path.
 type specWriterWalk struct {
 	graph   *lockGraph
 	methods map[*lockFunction]bool
 	steps   map[*lockFunction]*specWriterStep
 }
 
-// enters reports whether the walk reads fn: any function of api or evals, or a function of docs
-// that is neither a method nor a function literal inside a method.
 func (w *specWriterWalk) enters(fn *lockFunction) bool {
-	return fn != nil && (fn.pkg == specWriterGuardPkg || fn.pkg == specWriterRegistryPkg ||
+	return fn != nil && (fn.pkg == specWriterGuardPkg || fn.pkg == specWriterRegistryPkg || fn.pkg == specWriterAdapterPkg ||
 		(fn.pkg == specWriterSinkPkg && !w.methods[fn]))
 }
 
@@ -473,15 +476,10 @@ func specWriterSinkOf(name string) (string, bool) {
 	return "", false
 }
 
-// plantedSpecWriterSources is the planted module TestTheSpecWriterGuardSeesAPlantedWriter reads, by
-// import path. The document service exposes ApplyOps through an interface, as docs.API does. A
-// plain function calls it through a function literal, to model a write through
-// docs.WriteDocumentText. A registry's method writes through that interface, as evals.Store's
-// editDocument does. The http package supplies the method names in the route declarations.
-// The server declares unchecked routes that write through an api function literal, through the
-// docs function or through the registry. It also declares routes that check the writer, require
-// the person scope, have a stale exemption, or write nothing. The package names (docs, evals,
-// http, api) match the server's so the graph names the functions the same way.
+// The planted registry uses a consumer port so losing evaladapter reachability fails the same
+// negative control as losing a direct document call. The server constructs the adapter as
+// production does: the shared importer and interface resolver must find its implementation,
+// without a fixture-specific call-graph edge.
 var plantedSpecWriterSources = map[string]string{
 	"planted/docs": `package docs
 
@@ -499,15 +497,36 @@ func WriteText(documents API, artifactID string) error {
 
 func inLedger(write func() error) error { return write() }
 `,
+	"planted/ports": `package ports
+
+type DocumentWrite interface {
+	Edit(artifactID string) error
+}
+`,
 	"planted/evals": `package evals
 
-import "planted/docs"
+import "planted/ports"
 
-type Store struct{ documents docs.API }
+type Store struct{ document ports.DocumentWrite }
+
+func New(document ports.DocumentWrite) *Store { return &Store{document: document} }
 
 func (s *Store) Register(artifactID string) error { return s.editDocument(artifactID) }
 
-func (s *Store) editDocument(artifactID string) error { return s.documents.ApplyOps(artifactID) }
+func (s *Store) editDocument(artifactID string) error { return s.document.Edit(artifactID) }
+`,
+	"planted/evaladapter": `package evaladapter
+
+import (
+	"planted/docs"
+	"planted/ports"
+)
+
+type documentWrite struct{ service docs.API }
+
+func Documents(service docs.API) ports.DocumentWrite { return &documentWrite{service: service} }
+
+func (w *documentWrite) Edit(artifactID string) error { return w.service.ApplyOps(artifactID) }
 `,
 	"planted/http": `package http
 
@@ -520,6 +539,7 @@ const (
 
 import (
 	"planted/docs"
+	"planted/evaladapter"
 	"planted/evals"
 	"planted/http"
 )
@@ -539,6 +559,10 @@ func declareRoute(route routeDecl) routeDecl {
 type server struct {
 	documents docs.API
 	registry  *evals.Store
+}
+
+func newServer(documents docs.API) *server {
+	return &server{documents: documents, registry: evals.New(evaladapter.Documents(documents))}
 }
 
 func refuseSpecWriter() error { return nil }
