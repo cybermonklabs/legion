@@ -49,6 +49,18 @@ func settled(js nats.JetStreamContext) bool {
 	return err == nil && info.NumPending == 0 && info.NumAckPending == 0
 }
 
+// storedReader reads the stream's stored messages as the writer does, through a bus client of its
+// own that the test closes when it ends.
+func storedReader(t *testing.T, url string) func(context.Context, string, uint64) (bus.StoredMessage, error) {
+	t.Helper()
+	client, err := bus.Connect([]string{url}, bus.WithName("event-store-test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	return client.NextStoredMessage
+}
+
 // fakeTables holds the events tables as the writer's reads see them: bus rows by
 // (stream, message_key), as a FINAL read collapses them, beside the count of rows inserted;
 // gaps by their sorting key; and every checkpoint row, of which the newest wins.
@@ -108,12 +120,26 @@ func (f *fakeTables) copy() *fakeTables {
 	return &fakeTables{bus: maps.Clone(f.bus), inserted: f.inserted, tokens: maps.Clone(f.tokens), gaps: maps.Clone(f.gaps), checkpoints: slices.Clone(f.checkpoints)}
 }
 
-// restore sets the tables back to backup, as a ClickHouse restore does.
+// restore sets the tables back to backup, as DROP ... SYNC and RESTORE do: Keeper's block history,
+// the deduplication tokens, goes with the dropped tables.
 func (f *fakeTables) restore(backup *fakeTables) {
+	f.restoreRows(backup, map[string]bool{})
+}
+
+// restoreKeepingBlockHistory sets the rows back to backup while Keeper keeps the token of every
+// insert since, as a restore into tables whose replication path survives does.
+func (f *fakeTables) restoreKeepingBlockHistory(backup *fakeTables) {
+	f.mu.Lock()
+	tokens := maps.Clone(f.tokens)
+	f.mu.Unlock()
+	f.restoreRows(backup, tokens)
+}
+
+func (f *fakeTables) restoreRows(backup *fakeTables, tokens map[string]bool) {
 	saved := backup.copy()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.bus, f.inserted, f.tokens, f.gaps, f.checkpoints = saved.bus, saved.inserted, saved.tokens, saved.gaps, saved.checkpoints
+	f.bus, f.inserted, f.tokens, f.gaps, f.checkpoints = saved.bus, saved.inserted, tokens, saved.gaps, saved.checkpoints
 }
 
 // insertedRows counts every bus row inserted, before a FINAL read collapses them.
@@ -229,7 +255,6 @@ func (r *fakeReplica) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		fmt.Fprintf(w, "{\"stream\":%q,\"covered_through\":\"%d\",\"last_seen\":\"%d\",\"last_seen_ns\":\"%d\",\"at_ms\":\"%d\"}\n", row.Stream, row.Covered, row.LastSeen, lastSeen.UnixNano(), at.UnixMilli())
-	case query == "":
 	case query == "INSERT INTO events.bus FORMAT JSONEachRow":
 		if refuseBus {
 			http.Error(w, "insert refused", http.StatusServiceUnavailable)
@@ -237,11 +262,13 @@ func (r *fakeReplica) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		token := req.URL.Query().Get("insert_deduplication_token")
-		if token != "" && f.tokens[token] {
-			return
+		if req.URL.Query().Get("insert_deduplicate") != "0" {
+			token := req.URL.Query().Get("insert_deduplication_token")
+			if token != "" && f.tokens[token] {
+				return
+			}
+			f.tokens[token] = true
 		}
-		f.tokens[token] = true
 		scanner := bufio.NewScanner(bytes.NewReader(body))
 		scanner.Buffer(nil, 1<<20)
 		for scanner.Scan() {
@@ -275,7 +302,8 @@ func (r *fakeReplica) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		defer f.mu.Unlock()
 		f.checkpoints = append(f.checkpoints, row)
 	default:
-		r.t.Errorf("unexpected query %q", query)
+		r.t.Errorf("unexpected request: query %q, body %q", query, body)
+		http.Error(w, "unexpected request", http.StatusBadRequest)
 	}
 }
 

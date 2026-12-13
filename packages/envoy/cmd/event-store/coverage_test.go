@@ -79,13 +79,9 @@ func TestCoveredExcludedMessagesExpireWithoutGap(t *testing.T) {
 	if _, err = js.Publish("notifications.agent.test", []byte("excluded")); err != nil {
 		t.Fatal(err)
 	}
-	h := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("query") == "INSERT INTO events.gaps FORMAT JSONEachRow" {
-			t.Error("wrote a gap for covered messages")
-		}
-	}))
-	defer h.Close()
-	w := writer{js: js, stream: checkpointKey("coverage"), clickhouse: clickhouse{urls: []string{h.URL}, client: h.Client()}}
+	tables := newFakeTables()
+	_, server := serveReplica(t, tables)
+	w := writer{js: js, stored: storedReader(t, testnats.URL(t)), stream: checkpointKey("coverage"), clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
 	if err = w.checkCoverage(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -108,5 +104,8 @@ func TestCoveredExcludedMessagesExpireWithoutGap(t *testing.T) {
 	}
 	if err = w.checkCoverage(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	if gaps := tables.gapList(); len(gaps) != 0 {
+		t.Fatalf("gaps = %v for covered messages", gaps)
 	}
 }

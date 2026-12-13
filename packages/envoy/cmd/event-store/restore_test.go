@@ -136,7 +136,7 @@ func TestCoverageCheckSeesRestoreThatOutranLastSeen(t *testing.T) {
 	publishAll(t, js, "notifications.legion.p.state", "new-2", "new-3")
 	tables := newFakeTables()
 	_, server := serveReplica(t, tables)
-	w := writer{js: js, stream: checkpointKey("outrun"), covered: 1, lastSeen: 2, lastSeenAt: seen.Time, clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
+	w := writer{js: js, stored: storedReader(t, testnats.URL(t)), stream: checkpointKey("outrun"), covered: 1, lastSeen: 2, lastSeenAt: seen.Time, clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
 	if err := w.checkCoverage(context.Background()); !errors.Is(err, errStreamReset) {
 		t.Fatalf("coverage check = %v, want %v", err, errStreamReset)
 	}

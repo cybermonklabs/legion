@@ -49,12 +49,11 @@ func TestEventStoreMutant(t *testing.T) {
 	}
 	childSeed(t)
 	ctx := context.Background()
-	c, err := bus.Connect(splitList(os.Getenv("NATS_URLS")), bus.WithName("event-store"), bus.WithInboxPrefix(natsgrant.EventStoreInbox))
+	c, w, err := newWriter(splitList(os.Getenv("NATS_URLS")), splitList(os.Getenv("CLICKHOUSE_URLS")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	w := writer{js: c.JS(), stored: c.NextStoredMessage, clickhouse: clickhouse{urls: splitList(os.Getenv("CLICKHOUSE_URLS")), user: os.Getenv("CLICKHOUSE_USER"), password: os.Getenv("CLICKHOUSE_PASSWORD"), client: &http.Client{Timeout: time.Minute}}}
 	if err := w.setup(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +474,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	refused := clickhouse{urls: []string{replicas[0]}, user: "eventstore_writer", password: "writer", client: client}
 	now := time.Now().UTC().Format(millisLayout)
 	control := []byte(fmt.Sprintf("{\"stream\":\"control\",\"stream_seq\":1,\"subject\":\"control\",\"published_at\":%q,\"written_at\":%q,\"raw\":\"control\"}\n", now, now))
-	if err := refused.insert(context.Background(), "bus", "control", control); err == nil || !strings.Contains(err.Error(), "ACCESS_DENIED") {
+	if err := refused.insert(context.Background(), "bus", nil, control); err == nil || !strings.Contains(err.Error(), "ACCESS_DENIED") {
 		t.Fatalf("ClickHouse insert refusal control: %v", err)
 	}
 	beforeExpiry := lastSeq()
@@ -618,6 +617,45 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		t.Fatalf("gaps past the backup's coverage: %s, want only the purged sequences", got)
 	}
 	t.Logf("store restored behind the durable: kept-c and kept-d read back, gap %d..%d for the purged sequences only; duration %s", covered+1, covered+2, time.Since(caseStart))
+
+	// ClickHouse is restored from a backup while the writer keeps running through a quiet stream,
+	// so the restore need fail none of its requests.
+	caseStart = time.Now()
+	kill(child)
+	child = startChild("writer")
+	covered = lastSeq()
+	waitFor("coverage before the second backup", 30*time.Second, func() bool { return checkpoint(replicas[0], "covered_through") >= covered })
+	for _, table := range tables {
+		mustQuery(replicas[0], "SYSTEM SYNC REPLICA events."+table)
+	}
+	mustQuery(replicas[0], "BACKUP TABLE events.bus, TABLE events.gaps, TABLE events.writer_checkpoint TO Disk('backups', 'under-the-running-writer')")
+	covered = checkpoint(replicas[0], "covered_through")
+	publishOn("notifications.legion.test.state", "late-e")
+	publishOn("notifications.dispatch.test", "late-f")
+	waitFor("the late messages stored, acknowledged and seen", 30*time.Second, func() bool {
+		return countWhere(replicas[0], "raw IN ('late-e','late-f')") == "2" && settledAndPulling() && checkpoint(replicas[0], "last_seen") >= covered+2
+	})
+	for _, endpoint := range replicas {
+		for _, table := range tables {
+			mustQuery(endpoint, "DROP TABLE IF EXISTS events."+table+" SYNC")
+		}
+	}
+	mustQuery(replicas[0], "RESTORE TABLE events.bus, TABLE events.gaps, TABLE events.writer_checkpoint FROM Disk('backups', 'under-the-running-writer')")
+	createTables(replicas[1])
+	for _, table := range tables {
+		mustQuery(replicas[1], "SYSTEM SYNC REPLICA events."+table)
+	}
+	if got := countWhere(replicas[0], "raw IN ('late-e','late-f')"); got != "0" {
+		t.Fatalf("restore control: the restored store holds %s of the late messages", got)
+	}
+	publishOn("notifications.github.test", "after-live-restore")
+	waitFor("the late messages read back under the running writer", 60*time.Second, func() bool {
+		return countWhere(replicas[0], "raw IN ('late-e','late-f','after-live-restore')") == "3"
+	})
+	if got := gapCount(fmt.Sprintf("last_seq > %d", covered)); got != "0" {
+		t.Fatalf("gaps past the backup's coverage: %s, want none: the stream holds every message", got)
+	}
+	t.Logf("store restored under the running writer: late-e and late-f read back, no gap; duration %s", time.Since(caseStart))
 
 	// The stream is deleted and created again under a new id while a message is seen but unstored.
 	caseStart = time.Now()

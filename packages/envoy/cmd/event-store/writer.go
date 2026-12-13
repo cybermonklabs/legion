@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -42,10 +41,11 @@ type clickhouse struct {
 	client         *http.Client
 }
 
-func (c *clickhouse) insert(ctx context.Context, table, token string, body []byte) error {
+// insert sends body to events.table with the insert's settings beside the query.
+func (c *clickhouse) insert(ctx context.Context, table string, settings url.Values, body []byte) error {
 	params := url.Values{"query": {"INSERT INTO events." + table + " FORMAT JSONEachRow"}, "wait_end_of_query": {"1"}}
-	if token != "" {
-		params.Set("insert_deduplication_token", token)
+	for name, values := range settings {
+		params[name] = values
 	}
 	if _, err := c.post(ctx, params, body); err != nil {
 		return fmt.Errorf("clickhouse insert %s: %w", table, err)
@@ -156,15 +156,19 @@ func appendJSONString(dst []byte, data []byte) []byte {
 	return append(dst, '"')
 }
 
-// insertRows inserts rows as one insert whose deduplication token is derived from their message
-// keys, so only an exact retry of the same messages is dropped as a duplicate.
-func (w *writer) insertRows(ctx context.Context, rows []busRow) error {
+// insertRows inserts rows as one insert. A delivered batch carries a deduplication token derived
+// from its message keys, so only an exact retry of the same messages is dropped. A read-back is
+// never deduplicated: after a restore Keeper can still hold the token of the batch that first
+// stored those rows, and would drop them again; a second copy collapses by message_key instead.
+func (w *writer) insertRows(ctx context.Context, rows []busRow, readBack bool) error {
 	token := sha256.New()
 	written := time.Now().UTC().Format(millisLayout)
 	body := w.body[:0]
 	for _, row := range rows {
-		key := messageKey(row.subject, row.at, row.raw)
-		token.Write(key[:])
+		if !readBack {
+			key := messageKey(row.subject, row.at, row.raw)
+			token.Write(key[:])
+		}
 		body = append(body, `{"stream":"`+streamName+`","stream_seq":`...)
 		body = strconv.AppendUint(body, row.seq, 10)
 		body = append(body, `,"subject":`...)
@@ -178,7 +182,11 @@ func (w *writer) insertRows(ctx context.Context, rows []busRow) error {
 		body = append(body, '}', '\n')
 	}
 	w.body = body
-	return w.clickhouse.insert(ctx, "bus", "bus:"+hex.EncodeToString(token.Sum(nil)), body)
+	settings := url.Values{"insert_deduplication_token": {"bus:" + hex.EncodeToString(token.Sum(nil))}}
+	if readBack {
+		settings = url.Values{"insert_deduplicate": {"0"}}
+	}
+	return w.clickhouse.insert(ctx, "bus", settings, body)
 }
 
 func (w *writer) insertAndAck(ctx context.Context, messages []*nats.Msg) error {
@@ -228,14 +236,14 @@ func (w *writer) insertAndAck(ctx context.Context, messages []*nats.Msg) error {
 			return err
 		}
 	}
-	if err := w.insertRows(ctx, rows); err != nil {
+	if err := w.insertRows(ctx, rows, false); err != nil {
 		return err
 	}
 	for _, msg := range messages {
 		ackCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := msg.AckSync(nats.Context(ackCtx))
 		cancel()
-		if err != nil && !errors.Is(err, nats.ErrMsgAlreadyAckd) {
+		if err != nil {
 			return fmt.Errorf("acknowledge: %w", err)
 		}
 	}

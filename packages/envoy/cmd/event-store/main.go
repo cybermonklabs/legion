@@ -32,12 +32,11 @@ func run(ctx context.Context) error {
 	if len(natsURLs) == 0 || len(replicas) == 0 {
 		return errors.New("NATS_URLS and CLICKHOUSE_URLS are required")
 	}
-	client, err := bus.Connect(natsURLs, bus.WithName("event-store"), bus.WithInboxPrefix(natsgrant.EventStoreInbox))
+	client, w, err := newWriter(natsURLs, replicas)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	w := writer{js: client.JS(), stored: client.NextStoredMessage, clickhouse: clickhouse{urls: replicas, user: os.Getenv("CLICKHOUSE_USER"), password: os.Getenv("CLICKHOUSE_PASSWORD"), client: &http.Client{Timeout: 30 * time.Second}}}
 	for ctx.Err() == nil {
 		if err := w.serve(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("event store", "error", err)
@@ -45,6 +44,16 @@ func run(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// newWriter connects to NATS as the event store and builds the writer over replicas, with the
+// ClickHouse login the environment names. The caller closes the client.
+func newWriter(natsURLs, replicas []string) (*bus.Client, writer, error) {
+	client, err := bus.Connect(natsURLs, bus.WithName("event-store"), bus.WithInboxPrefix(natsgrant.EventStoreInbox))
+	if err != nil {
+		return nil, writer{}, err
+	}
+	return client, writer{js: client.JS(), stored: client.NextStoredMessage, clickhouse: clickhouse{urls: replicas, user: os.Getenv("CLICKHOUSE_USER"), password: os.Getenv("CLICKHOUSE_PASSWORD"), client: &http.Client{Timeout: 30 * time.Second}}}, nil
 }
 
 func splitList(value string) []string {

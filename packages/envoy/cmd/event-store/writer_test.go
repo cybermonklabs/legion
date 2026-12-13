@@ -62,29 +62,6 @@ func TestInsertFailureLeavesBatchUnacknowledged(t *testing.T) {
 	}
 }
 
-func TestRetryAcknowledgesRestOfPartiallyAcknowledgedBatch(t *testing.T) {
-	nc := testnats.Connect(t, testnats.URL(t))
-	defer nc.Close()
-	js, err := nc.JetStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	notificationStream(t, js, "partial")
-	msgs := fetchAll(t, js, "first", "second")
-	if err = msgs[0].AckSync(); err != nil {
-		t.Fatal(err)
-	}
-	_, server := serveReplica(t, newFakeTables())
-	w := writer{js: js, stream: checkpointKey("partial"), clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
-	if err = w.insertAndAck(context.Background(), msgs); err != nil {
-		t.Fatal(err)
-	}
-	info, err := js.ConsumerInfo(streamName, "event-store")
-	if err != nil || info.NumAckPending != 0 {
-		t.Fatalf("pending after retry: %+v %v", info, err)
-	}
-}
-
 // Two redeliveries of different messages never share a token, while an exact retry does.
 func TestInsertTokenNamesTheBatchsMessages(t *testing.T) {
 	nc := testnats.Connect(t, testnats.URL(t))
@@ -94,21 +71,28 @@ func TestInsertTokenNamesTheBatchsMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	notificationStream(t, js, "token")
-	msgs := fetchAll(t, js, "event", "event", "event")
+	var rows []busRow
+	for _, msg := range fetchAll(t, js, "event", "event", "event") {
+		meta, err := msg.Metadata()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, busRow{seq: meta.Sequence.Stream, subject: msg.Subject, at: meta.Timestamp, raw: msg.Data})
+	}
 	tables := newFakeTables()
 	_, server := serveReplica(t, tables)
-	w := writer{js: js, stream: checkpointKey("token"), clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
-	if err = w.insertAndAck(context.Background(), []*nats.Msg{msgs[0], msgs[2]}); err != nil {
+	w := writer{clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
+	if err = w.insertRows(context.Background(), []busRow{rows[0], rows[2]}, false); err != nil {
 		t.Fatal(err)
 	}
-	if err = w.insertAndAck(context.Background(), msgs); err != nil {
+	if err = w.insertRows(context.Background(), rows, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := tables.raws()["event"]; got != 3 {
 		t.Fatalf("stored %d of the three messages", got)
 	}
 	inserted := tables.insertedRows()
-	if err = w.insertAndAck(context.Background(), msgs); err != nil {
+	if err = w.insertRows(context.Background(), rows, false); err != nil {
 		t.Fatal(err)
 	}
 	if again := tables.insertedRows(); again != inserted {

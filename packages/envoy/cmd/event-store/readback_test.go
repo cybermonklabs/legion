@@ -3,6 +3,7 @@
 package main
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -52,6 +53,74 @@ func TestStoreRestoredBehindTheDurableIsReadBack(t *testing.T) {
 	want := []fakeGap{{Stream: "ENVOY_NOTIFICATIONS@readback", First: 2, Last: 3, Reason: reasonExpired}}
 	if got := tables.gapList(); !slices.Equal(got, want) {
 		t.Fatalf("gaps = %v, want %v: only the sequences the stream no longer holds", got, want)
+	}
+}
+
+// A restore under a running writer raises no error in any of its requests, and the store's newest
+// checkpoint is then older than the last one the writer wrote.
+func TestStoreRestoredUnderARunningWriterIsReadBack(t *testing.T) {
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notificationStream(t, js, "restored-live")
+	tables := newFakeTables()
+	_, replica := serveReplica(t, tables)
+	publishAll(t, js, "notifications.legion.p.state", "early-1", "early-2")
+	stop := startWriter(t, url, replica)
+	waitUntil(t, "the early messages stored", 15*time.Second, func() bool { return len(tables.raws()) == 2 && settled(js) })
+	stop()
+	startWriter(t, url, replica)
+	waitUntil(t, "coverage through early-2", 15*time.Second, func() bool { return tables.checkpoint().Covered == 2 })
+	backup := tables.copy()
+	publishAll(t, js, "notifications.dispatch.issue.TEST-1.updated", "late-3", "late-4")
+	waitUntil(t, "the late messages stored and seen", 15*time.Second, func() bool {
+		return len(tables.raws()) == 4 && settled(js) && tables.checkpoint().LastSeen == 4
+	})
+	tables.restore(backup)
+	publishAll(t, js, "notifications.github.org.repo.pr.1", "after-restore")
+	waitUntil(t, "after-restore stored", 30*time.Second, func() bool { return tables.raws()["after-restore"] == 1 && settled(js) })
+	if got, want := tables.raws(), map[string]int{"early-1": 1, "early-2": 1, "late-3": 1, "late-4": 1, "after-restore": 1}; !maps.Equal(got, want) {
+		t.Fatalf("stored rows = %v, want %v", got, want)
+	}
+	if gaps := tables.gapList(); len(gaps) != 0 {
+		t.Fatalf("gaps = %v, want none: the stream holds every message", gaps)
+	}
+}
+
+// A restore can leave Keeper the deduplication token of the batch that first stored the rows it
+// took back; the read-back stores them again all the same.
+func TestReadBackAfterARestoreThatKeepsBlockHistoryStoresTheRows(t *testing.T) {
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notificationStream(t, js, "block-history")
+	tables := newFakeTables()
+	_, replica := serveReplica(t, tables)
+	publishAll(t, js, "notifications.legion.p.state", "early-1", "early-2")
+	stop := startWriter(t, url, replica)
+	waitUntil(t, "the early messages stored", 15*time.Second, func() bool { return len(tables.raws()) == 2 && settled(js) })
+	stop()
+	stop = startWriter(t, url, replica)
+	waitUntil(t, "coverage through early-2", 15*time.Second, func() bool { return tables.checkpoint().Covered == 2 })
+	stop()
+	backup := tables.copy()
+	publishAll(t, js, "notifications.legion.p.state", "late-3", "late-4")
+	stop = startWriter(t, url, replica)
+	waitUntil(t, "the late messages stored in one batch", 15*time.Second, func() bool { return len(tables.raws()) == 4 && settled(js) })
+	stop()
+	tables.restoreKeepingBlockHistory(backup)
+	startWriter(t, url, replica)
+	waitUntil(t, "the read-back's checkpoint", 15*time.Second, func() bool { return tables.checkpoint().Covered == 4 })
+	if got, want := tables.raws(), map[string]int{"early-1": 1, "early-2": 1, "late-3": 1, "late-4": 1}; !maps.Equal(got, want) {
+		t.Fatalf("stored rows = %v, want %v", got, want)
 	}
 }
 

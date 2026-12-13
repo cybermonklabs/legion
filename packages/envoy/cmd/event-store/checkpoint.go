@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -15,6 +16,10 @@ import (
 
 // errStreamReset sends the writer back to setup, which records the reset and moves the checkpoint.
 var errStreamReset = errors.New("notification stream was restored or recreated")
+
+// errStoreBehind sends the writer back to setup, which takes the store's checkpoint and reads back
+// what the durable acknowledged past it.
+var errStoreBehind = errors.New("the store's newest checkpoint is older than the writer's: the store was restored")
 
 const (
 	reasonExpired   = "expired before covered; count unknown"
@@ -49,26 +54,60 @@ func checkpointDecision(covered, first, last uint64, caughtUp bool) (uint64, uin
 	return gapFirst, gapLast, covered
 }
 
-func (w *writer) readCheckpoint(ctx context.Context) (bool, error) {
+type checkpointRow struct {
+	Stream     string `json:"stream"`
+	Covered    uint64 `json:"covered_through,string"`
+	LastSeen   uint64 `json:"last_seen,string"`
+	LastSeenNS int64  `json:"last_seen_ns,string"`
+	AtMillis   int64  `json:"at_ms,string"`
+}
+
+// loadCheckpoint reads the newest checkpoint row of the replica the writer now writes.
+func (w *writer) loadCheckpoint(ctx context.Context) (checkpointRow, bool, error) {
+	var row checkpointRow
 	body, err := w.clickhouse.query(ctx, "SELECT stream,toString(covered_through) AS covered_through,toString(last_seen) AS last_seen,toString(toUnixTimestamp64Nano(last_seen_published_at)) AS last_seen_ns,toString(toUnixTimestamp64Milli(at)) AS at_ms FROM events.writer_checkpoint FINAL WHERE startsWith(stream, '"+streamName+"@') ORDER BY at DESC LIMIT 1 FORMAT JSONEachRow")
+	if err != nil {
+		return row, false, err
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return row, false, nil
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(body), &row); err != nil {
+		return row, false, fmt.Errorf("decode checkpoint: %w", err)
+	}
+	return row, true, nil
+}
+
+// readCheckpoint takes the store's newest checkpoint as the writer's own; with none, the writer
+// holds no checkpoint either.
+func (w *writer) readCheckpoint(ctx context.Context) (bool, error) {
+	row, found, err := w.loadCheckpoint(ctx)
 	if err != nil {
 		return false, err
 	}
-	if len(bytes.TrimSpace(body)) == 0 {
+	if !found {
+		w.checkpointAt = time.Time{}
 		return false, nil
-	}
-	var row struct {
-		Stream     string `json:"stream"`
-		Covered    uint64 `json:"covered_through,string"`
-		LastSeen   uint64 `json:"last_seen,string"`
-		LastSeenNS int64  `json:"last_seen_ns,string"`
-		AtMillis   int64  `json:"at_ms,string"`
-	}
-	if err := json.Unmarshal(bytes.TrimSpace(body), &row); err != nil {
-		return false, fmt.Errorf("decode checkpoint: %w", err)
 	}
 	w.stream, w.covered, w.lastSeen, w.lastSeenAt, w.checkpointAt = row.Stream, row.Covered, row.LastSeen, time.Unix(0, row.LastSeenNS).UTC(), time.UnixMilli(row.AtMillis)
 	return true, nil
+}
+
+// checkStore refuses to go on when the store holds an older checkpoint than the newest the writer
+// read or wrote there, or none: a restore of the store, which no request of the writer's need see
+// fail, took its rows back too. The writer's own checkpoint would cover what the store lost.
+func (w *writer) checkStore(ctx context.Context) error {
+	if w.checkpointAt.IsZero() {
+		return nil
+	}
+	row, found, err := w.loadCheckpoint(ctx)
+	if err != nil {
+		return err
+	}
+	if !found || time.UnixMilli(row.AtMillis).Before(w.checkpointAt) {
+		return errStoreBehind
+	}
+	return nil
 }
 
 // setup runs at start and after every failure: it reads the checkpoint from the replica the
@@ -145,9 +184,10 @@ func (w *writer) streamReset(ctx context.Context, info *nats.StreamInfo) (string
 		return "", nil
 	}
 	// A restore whose new messages passed last_seen before the writer read the stream shows only
-	// here: the message at last_seen carries a later stream timestamp than the one seen.
-	msg, err := w.js.GetMsg(streamName, w.lastSeen, nats.Context(ctx))
-	if errors.Is(err, nats.ErrMsgNotFound) {
+	// here: the message at last_seen carries a later stream timestamp than the one seen. A first
+	// message past last_seen means the one at it was deleted, which is no restore.
+	msg, err := w.stored(ctx, ">", w.lastSeen)
+	if errors.Is(err, nats.ErrMsgNotFound) || err == nil && msg.Sequence != w.lastSeen {
 		return "", nil
 	}
 	if err != nil {
@@ -198,7 +238,7 @@ func (w *writer) readBack(ctx context.Context, through uint64) error {
 			}
 			rows = append(rows, busRow{seq: msg.Sequence, subject: msg.Subject, at: msg.Time, raw: msg.Data})
 			if len(rows) == fetchBatch {
-				if err := w.insertRows(ctx, rows); err != nil {
+				if err := w.insertRows(ctx, rows, true); err != nil {
 					return err
 				}
 				rows = rows[:0]
@@ -208,7 +248,7 @@ func (w *writer) readBack(ctx context.Context, through uint64) error {
 	}
 	w.rows = rows
 	if len(rows) > 0 {
-		if err := w.insertRows(ctx, rows); err != nil {
+		if err := w.insertRows(ctx, rows, true); err != nil {
 			return err
 		}
 	}
@@ -228,6 +268,9 @@ func (w *writer) readBack(ctx context.Context, through uint64) error {
 }
 
 func (w *writer) storeCheckpoint(ctx context.Context, covered, lastSeen uint64, lastSeenAt time.Time) error {
+	if err := w.checkStore(ctx); err != nil {
+		return err
+	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	for !now.After(w.checkpointAt) {
 		if !pause(ctx, time.Millisecond) {
@@ -249,7 +292,7 @@ func (w *writer) storeCheckpoint(ctx context.Context, covered, lastSeen uint64, 
 	if err != nil {
 		return err
 	}
-	if err := w.clickhouse.insert(ctx, "writer_checkpoint", "", append(body, '\n')); err != nil {
+	if err := w.clickhouse.insert(ctx, "writer_checkpoint", nil, append(body, '\n')); err != nil {
 		return err
 	}
 	w.covered, w.lastSeen, w.lastSeenAt, w.checkpointAt = covered, lastSeen, lastSeenAt, now
@@ -267,10 +310,13 @@ func (w *writer) writeGap(ctx context.Context, first, last uint64, reason string
 	if err != nil {
 		return err
 	}
-	return w.clickhouse.insert(ctx, "gaps", fmt.Sprintf("gap:%s:%d-%d:%s", w.stream, first, last, reason), append(body, '\n'))
+	return w.clickhouse.insert(ctx, "gaps", url.Values{"insert_deduplication_token": {fmt.Sprintf("gap:%s:%d-%d:%s", w.stream, first, last, reason)}}, append(body, '\n'))
 }
 
 func (w *writer) checkCoverage(ctx context.Context) error {
+	if err := w.checkStore(ctx); err != nil {
+		return err
+	}
 	snapshot, err := w.js.StreamInfo(streamName, nats.Context(ctx))
 	if err != nil {
 		return err
