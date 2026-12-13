@@ -11,6 +11,8 @@ body: |-
   Bus test helpers compile together with the `odatrace` forced-order tests.
   Listener tests drive the client-owned judgement timeout independently of the route budget.
   The deterministic frozen-write bound test preserves its original child-case identity without retrying.
+  Its setup flush also accepts an unbounded test context without adding a socket deadline.
+  The marker-read deadline test drives its client's clock after the read is held and runs in parallel.
   Production settings are unchanged.
 time: 2026-12-11T22:57:22Z
 custom:

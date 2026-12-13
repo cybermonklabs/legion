@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -73,7 +74,9 @@ func TestAClientWithAWriteDeadlineClosesWithinItWhileAWriteIsFrozen(t *testing.T
 		if got := conn.Opts.FlusherTimeout; got != deadline {
 			t.Fatalf("Opts.FlusherTimeout = %s, want %s from WithWriteDeadline", got, deadline)
 		}
-		if err := conn.FlushWithContext(ctx); err != nil {
+		flushCtx, releaseFlush := clock.WithShownDeadline(ctx)
+		defer releaseFlush()
+		if err := conn.FlushWithContext(flushCtx); err != nil {
 			t.Fatalf("flush setup before selecting the frozen write: %v", err)
 		}
 		guard.requireLive(t)

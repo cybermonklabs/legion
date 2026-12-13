@@ -315,20 +315,44 @@ func liveBucket(t *testing.T, bucket, key string) KeyValue {
 
 // CreateWithin's marker read on a client with stream message reads takes the caller's context:
 // over a live value the write is refused, and the read of the marker from the stream's leader
-// (createFromLeader) is sent with a context that ends no later than the caller's deadline, so a
-// read the server holds ends with the caller and the Create answers nats.ErrKeyExists. A read sent
-// with no context would run on its own 10 s.
+// (createFromLeader) keeps the caller's reported deadline. The client's clock ends the held read,
+// rather than a real caller deadline that could pass before the first write was refused.
 func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
-	// Not parallel: the marker read must start before the caller's 1 s deadline less
-	// noStreamMargin.
+	t.Parallel()
 	const key = "ses_live"
-	kv := liveBucket(t, "kv_marker_read_ctx", key)
-	gets := markerGetsOn(t, &kv, false)
-	// The caller's 1 s deadline is the end of the held marker read this row is about: the read is
-	// held until its context ends, noStreamMargin before this deadline, and the Create answers then.
-	caller, cancel := context.WithTimeout(context.Background(), time.Second)
+	clientClock := clocktest.New(time.Now())
+	kv := withinBucket(t, testnats.URL(t), "kv_marker_read_ctx", nil, answered(t,
+		WithStreamMessageReads(),
+		WithClock(movedAtTheGiveUp(t, clientClock)),
+		WithWriteDeadline(UntilGiveUp(t)),
+	)...)
+	if _, err := kv.Put(key, []byte("live")); err != nil {
+		t.Fatalf("put %s: %v", key, err)
+	}
+	// writtenWithin subtracts noStreamMargin, so its real backstop cannot precede the shared give-up.
+	caller, cancel := context.WithTimeout(t.Context(), UntilGiveUp(t)+noStreamMargin)
 	defer cancel()
-	_, err := kv.CreateWithin(caller, key, []byte("again"))
+	giveUp, bounded := testwait.GiveUpAt(t)
+	created := make(chan error, 1)
+	done := make(chan struct{})
+	started := false
+	t.Cleanup(func() {
+		cancel()
+		if started {
+			testwait.Receive(t, "the bound Create worker to finish", done)
+		}
+	})
+	gets := markerGetsOn(t, &kv, false)
+	started = true
+	go func() {
+		defer close(done)
+		_, err := kv.CreateWithin(caller, key, []byte("again"))
+		created <- err
+	}()
+	testwait.Until(t, "the bound Create's marker read to be sent", func() (int, bool) {
+		n, _ := gets.read()
+		return n, n > 0
+	})
 	n, given := gets.read()
 	if n != 1 {
 		t.Fatalf("the bound Create over a live value made %d marker reads, want one, so this row holds nothing", n)
@@ -340,6 +364,21 @@ func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
 	if readEnd, ok := given.Deadline(); !ok || readEnd.After(callerEnd) {
 		t.Fatalf("the marker read's context ends at %v (has deadline %t), after the caller's %v", readEnd, ok, callerEnd)
 	}
+	if err := given.Err(); err != nil {
+		t.Fatalf("the marker read ended before the client clock moved: %v", err)
+	}
+	clientClock.AwaitArmed(t, "the held marker read's clock-owned deadline", 1)
+	clientClock.Set(callerEnd)
+	if bounded && !testwait.Now().Before(giveUp) {
+		t.Fatal("the marker read must end on its client clock before the shared give-up")
+	}
+	if err := given.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the marker read did not end with its deadline when the client clock moved: %v", err)
+	}
+	if err := caller.Err(); err != nil {
+		t.Fatalf("the caller ended instead of the marker read's clock-owned deadline: %v", err)
+	}
+	err := testwait.Receive(t, "the bound Create's answer after its marker read's deadline", created)
 	if !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) {
 		t.Fatalf("a bound Create over a live value whose marker read was held = %v, want nats.ErrKeyExists", err)
 	}

@@ -176,6 +176,8 @@ nats.go's `timeoutWriter` uses `time.Now()` and the socket's `SetWriteDeadline`,
 The deterministic frozen-write test retains its `/attempt-1` case identifier for test-inventory readers, without retrying.
 The parallel parent runs that child once, with the complete fixture, captured test values, worker state, cleanup and real-I/O assertions owned by the child.
 The child does not call `Parallel`.
+Its setup flush uses `clock.WithShownDeadline` over the captured shared-wait context because nats.go requires a reported deadline.
+That view arms nothing and preserves cancellation; the relay and native sockets still use the original context, with no setup deadline under `-timeout 0`.
 
 The direct ad-hoc and connection-name class sets the same positive `WithWriteDeadline(UntilGiveUp(t))` before construction on these six handles:
 
@@ -347,7 +349,7 @@ Under `-timeout 0`, `answeredStart` leaves the bus's own guard in place.
 A row that tests a bound itself keeps that bound, and a row that owns a fake keeps its clock.
 
 The first four `TestKeyValueWithin*` roots give their `withinBucket` clients `answered` options, a stationary `movedAtTheGiveUp(t, clocktest.New(time.Now()))` through `WithClock`, and `WithWriteDeadline(UntilGiveUp(t))`.
-`liveBucket` gives the same options, plus `WithStreamMessageReads`, to its own client for its five marker-read and cancellation callers.
+`liveBucket` gives the same options, plus `WithStreamMessageReads`, to its own client for its four marker-read and cancellation callers.
 `TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet` gives its bucket client those options too.
 `TestDeleteAtReturnsItsFailedLeaderReadAndDoesNotDelete` passes its own stationary client clock and positive native write deadline through `leaderReadBucket`, after that helper's `answered` defaults.
 These setup clocks are independent of caller-deadline clocks and stand still until the shared give-up.
@@ -365,7 +367,13 @@ The bound-create watcher's independent raw legacy verification context takes `te
 Required modern KV answers in these rows use `clock.WithShownDeadline(testwait.Context(t))`, with the release deferred on the owning test goroutine.
 This includes successful and refused writes, the failed-leader-read delete, and final reads through `WatchHandle`; `answered` and `WithClock` alone do not suppress modern JetStream's separate five-second fallback for a context without a deadline.
 The cancel-after-marker caller derives from that shared shown context, while its verification read uses the still-live parent.
-The already-cancelled no-write caller, deliberate one-second marker caller and hour-long cancel caller keep their original contexts.
+The already-cancelled no-write caller and hour-long cancel caller keep their original contexts.
+
+`TestABoundCreatesMarkerReadTakesTheCallersContext` constructs its own `withinBucket` client with the same options and captures that client's fake.
+Its caller deadline uses `UntilGiveUp(t)` plus the product's existing `noStreamMargin`, so `writtenWithin`'s real first-send backstop cannot precede the shared give-up.
+After witnessing the held marker read and an armed client-clock deadline, the row moves only that client clock.
+Before the shared give-up, the read must report `context.DeadlineExceeded`, the caller must remain live and the Create must retain its `nats.ErrKeyExists` and CAS-conflict result.
+The parallel row also keeps the single-read, nonnil-context and reported-deadline assertions; failure cleanup releases the held read and joins the Create worker.
 
 `lostStreamRead` constructs its stream owner with a separate stationary `movedAtTheGiveUp(t, clocktest.New(time.Now()))` through `WithClock`.
 The owner's setup start and read bounds run on that clock.
