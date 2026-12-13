@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -200,7 +199,7 @@ func (rig *ciRevisionsRig) startCIReader(t *testing.T, pool *store.Pool, durable
 		t.Fatalf("connect the reader: %v", err)
 	}
 	r := &ciReader{conn: conn, clock: clocktest.Held(), registry: metrics.New(), logs: &logtest.Buffer{}, outcomes: make(chan ciRevisionHandled, 16)}
-	r.reader = NewCIRevisions(conn, pool, refs.Renames{}, r.registry, r.clock, slog.New(slog.NewJSONHandler(r.logs, nil)))
+	r.reader = NewCIRevisions(conn, pool, r.registry, r.clock, slog.New(slog.NewJSONHandler(r.logs, nil)))
 	if durable != nil {
 		r.reader.durable = durable
 	}
@@ -317,7 +316,7 @@ func ciTestHead(n int) cievidence.Head {
 }
 
 func ciKeyOf(head cievidence.Head) CIHead {
-	return CIHeadOf(refs.Renames{}, head.Owner+"/"+head.Repo, head.SHA)
+	return CIHeadOf(head.Owner+"/"+head.Repo, head.SHA)
 }
 
 // ciTestRun is check run id of go-checks, of GitHub Actions' App, at status with conclusion,

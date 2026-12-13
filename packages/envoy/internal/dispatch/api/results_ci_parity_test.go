@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // TestEachFieldOfTheParityListIsCompared: one row for each field of the parity list:
@@ -152,28 +151,25 @@ func TestEachCaseOfTheParityListIsCompared(t *testing.T) {
 	}
 }
 
-// TestACopiedHeadUsesItsCanonicalRepository: a stored pull request under an old repository
-// name reads the canonical copy, compares it and records mismatches under that key. A copy
-// it lacks is enrolled under the same canonical key. GitHub's answer still names the row's
-// repository, including its case.
+// TestACopiedHeadUsesItsCanonicalRepository: a stored pull request whose repository is spelled in
+// another letter case reads the lower-cased copy, compares it and records mismatches under that
+// key. A copy it lacks is enrolled under the same key. GitHub's answer still names the row's
+// repository, in its own case.
 func TestACopiedHeadUsesItsCanonicalRepository(t *testing.T) {
 	t.Parallel()
-	const oldRepo = "acme/old-widgets"
-	database, renames := renamedRepositoryStore(t, "RENAMED", oldRepo, ciParityRepo)
-	rig := newCIParityRigWith(t, func(options *testServerOptions) {
-		options.store, options.renames = database, renames
-	})
+	rig := newCIParityRig(t)
+	database := rig.database
 	for index, row := range []struct {
 		name, repo, copied, outcome string
 		fields                      map[string][2]string
 	}{
-		{"a matching canonical copy", oldRepo, "success", "match", nil},
-		{"a differing canonical copy from a mixed-case old name", "Acme/Old-Widgets", "failure", "mismatch",
+		{"a matching lowercase copy", "Acme/Widgets", "success", "match", nil},
+		{"a differing lowercase copy", "ACME/WIDGETS", "failure", "mismatch",
 			map[string][2]string{
 				"ci.state": {"fail", "pass"}, "ci.case": {"failure", "success"}, "result.verdict": {"fail", "pass"},
 				"result.observed": {ciParityObserved("failure", "", ciRunURL(71)), ciParityObserved("success", "", ciRunURL(71))},
 			}},
-		{"a missing canonical copy", oldRepo, "", "head_absent",
+		{"a missing lowercase copy", "acme/Widgets", "", "head_absent",
 			map[string][2]string{"head_absent": {"", "71 completed success"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -188,7 +184,7 @@ func TestACopiedHeadUsesItsCanonicalRepository(t *testing.T) {
 			}
 			response, counted := rig.readAt(t, "/api/v1/issues/"+issue+"/results")
 			if response.Code != http.StatusOK {
-				t.Fatalf("read the renamed head: status=%d body=%s", response.Code, response.Body.String())
+				t.Fatalf("read the mixed-case head: status=%d body=%s", response.Code, response.Body.String())
 			}
 			if len(counted) != 1 || counted[row.outcome] != 1 {
 				t.Errorf("the read counted %v, want one %s", counted, row.outcome)
@@ -199,10 +195,10 @@ func TestACopiedHeadUsesItsCanonicalRepository(t *testing.T) {
 			}
 			rig.wantFields(t, row.name, issue, sha, row.fields)
 			if rows := liveHeadRows(t, database, ciParityHead(sha)); rows != wantRows {
-				t.Errorf("the canonical copy holds %v rows, want %v", rows, wantRows)
+				t.Errorf("the lowercase copy holds %v rows, want %v", rows, wantRows)
 			}
-			if rows := liveHeadRows(t, database, delivery.CIHeadOf(refs.Renames{}, row.repo, sha)); rows != [3]int{} {
-				t.Errorf("the old repository holds %v copied rows, want none", rows)
+			if rows := liveHeadRows(t, database, delivery.CIHead{Repo: row.repo, HeadSHA: sha}); rows != [3]int{} {
+				t.Errorf("the mixed-case repository holds %v copied rows, want none", rows)
 			}
 		})
 	}

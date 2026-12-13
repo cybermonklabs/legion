@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -511,7 +510,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	verification := ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n" +
 		afterMergeAndDefaultChecks + "\n" + ciCheckBlock("k6", `negative_control="Break the build and watch the run fail." ci_check="`+driveCIRun+`"`)
 	uploadDocument(t, w.rig.handler, owner, "verification.md", verification)
-	w.seedCICopy(t, delivery.CIHeadOf(refs.Renames{}, driveRepo, driveCIHead))
+	w.seedCICopy(t, delivery.CIHeadOf(driveRepo, driveCIHead))
 	for _, result := range []struct{ check, commit string }{
 		{"k1", headCommit}, {"k4", baseMergeCommit}, {"k4", integrationCommit}, {"k5", mergeCommit},
 	} {

@@ -8,6 +8,7 @@ body: |-
   still answer from GitHub but read no CI-copy table and make no comparison, parity count,
   mismatch record, mismatch log or enrollment. They store no request-local answers.
   New tables hold copied heads, check runs, commit statuses and differences.
+  Each copied head is keyed by its lowercased repository name and unchanged SHA, without repository rename mapping.
   After HTTP producers finish, ordinary shutdown logs the complete remaining parity counts once.
   It then joins late detached work before shutdown closes the pool.
   If the database stops answering and shutdown abandons the HTTP drain, it emits exactly one separate ci_parity_incomplete WARN.

@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -28,8 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ciParityRepo is the rig's default canonical repository, and ciParityProject is its issues'
-// project, which resolves to it. Rename tests may store pull requests under an old repository name.
+// ciParityRepo is the rig's default repository, and ciParityProject is its issues' project, which
+// resolves to it.
 const (
 	ciParityRepo    = "acme/widgets"
 	ciParityProject = "RPAR"
@@ -228,7 +227,7 @@ func (r ciParityRig) lists(sha string, runs ...map[string]any) {
 }
 
 func ciParityHead(sha string) delivery.CIHead {
-	return delivery.CIHeadOf(refs.Renames{}, ciParityRepo, sha)
+	return delivery.CIHeadOf(ciParityRepo, sha)
 }
 
 // ciCopiedRun is the run id of go-checks as the copy holds what completedRun lists of it: concluded

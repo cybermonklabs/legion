@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // ciRetentionNow is the moment the retention tests run the retention at.
@@ -44,12 +42,12 @@ func TestAHeadTheResultsReadCanReadIsKeptAtAnyAge(t *testing.T) {
 			t.Fatalf("store %s#%d: %v", row.Repo, row.Number, err)
 		}
 	}
-	heads := []CIHead{CIHeadOf(refs.Renames{}, "acme/widgets", ciKeptOpenHead), CIHeadOf(refs.Renames{}, "acme/widgets", ciKeptMergedHead)}
+	heads := []CIHead{CIHeadOf("acme/widgets", ciKeptOpenHead), CIHeadOf("acme/widgets", ciKeptMergedHead)}
 	for _, head := range heads {
 		writeCIHeadRevision(t, ctx, pool, head, ciRetentionNow.Add(-30*24*time.Hour))
 	}
 
-	deleted, err := unrenamed().DeleteCIHeadsTheResultsReadCannotRead(ctx, pool, ciRetentionNow)
+	deleted, err := NewAttributor().DeleteCIHeadsTheResultsReadCannotRead(ctx, pool, ciRetentionNow)
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
 	}
@@ -69,15 +67,15 @@ func TestAHeadTheResultsReadCanReadIsKeptAtAnyAge(t *testing.T) {
 func TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	old, recent := CIHeadOf(refs.Renames{}, "acme/widgets", ciEightDaysOldHead), CIHeadOf(refs.Renames{}, "acme/widgets", ciSixDaysOldHead)
+	old, recent := CIHeadOf("acme/widgets", ciEightDaysOldHead), CIHeadOf("acme/widgets", ciSixDaysOldHead)
 	writeCIHeadRevision(t, ctx, pool, old, ciRetentionNow.Add(-8*24*time.Hour))
 	writeCIHeadRevision(t, ctx, pool, recent, ciRetentionNow.Add(-6*24*time.Hour))
-	enrolled := CIHeadOf(refs.Renames{}, "acme/widgets", ciEnrolledHead)
+	enrolled := CIHeadOf("acme/widgets", ciEnrolledHead)
 	if _, err := RecordCIParity(ctx, pool, nil, []CIHead{enrolled}, ciRetentionNow.Add(-30*24*time.Hour)); err != nil {
 		t.Fatalf("enroll %s@%s: %v", enrolled.Repo, enrolled.HeadSHA, err)
 	}
 
-	deleted, err := unrenamed().DeleteCIHeadsTheResultsReadCannotRead(ctx, pool, ciRetentionNow)
+	deleted, err := NewAttributor().DeleteCIHeadsTheResultsReadCannotRead(ctx, pool, ciRetentionNow)
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
 	}
@@ -93,7 +91,7 @@ func TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision(t
 func TestAMismatchNoReadHasSeenFor14DaysIsDeletedByThePass(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	head := CIHeadOf(refs.Renames{}, "acme/widgets", ciEightDaysOldHead)
+	head := CIHeadOf("acme/widgets", ciEightDaysOldHead)
 	for _, field := range []string{"ci.state", "ci.case"} {
 		row := CIParityRow{IssueKey: "RET-1", CheckBlockID: "c-ci", Head: head, Field: field, CopyValue: "pass", GitHubValue: "fail"}
 		if _, err := RecordCIParity(ctx, pool, []CIParityRow{row}, nil, ciRetentionNow.Add(-15*24*time.Hour)); err != nil {

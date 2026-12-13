@@ -13,7 +13,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -572,7 +571,7 @@ func seedCIRevision(t *testing.T, ctx context.Context, pool *store.Pool, rev cie
 		t.Fatalf("begin revision %d of %s: %v", rev.Seq, rev.Head(), err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	applied, err := ApplyCIHeadRevision(ctx, tx, ciHeadRevisionOf(refs.Renames{}, rev, ciTestStart), ciCheckByContract, ciStatusByContract)
+	applied, err := ApplyCIHeadRevision(ctx, tx, ciHeadRevisionOf(rev, ciTestStart), ciCheckByContract, ciStatusByContract)
 	if err != nil || !applied.Applied {
 		t.Fatalf("apply revision %d of %s = %+v, %v; want it applied", rev.Seq, rev.Head(), applied, err)
 	}

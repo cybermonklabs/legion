@@ -94,8 +94,8 @@ type ciCopyRead struct {
 // statement (delivery.ReadCIHeadCopies) on a hold mark of its own (store.ForConcurrentRead).
 // readCIHeads runs it beside the reads of GitHub under the same ciReadDeadline. Both reads choose
 // the run of each name at each head by newerCIRun, and ciAnswerAtHead derives both answers. The
-// copy keys each head by its canonical repository, lower-cased, and its commit, and stores each
-// run under its canonical name, as a check names it.
+// copy keys each head by its repository, lower-cased, and its commit (delivery.CIHeadOf), and
+// stores each run under its canonical name, as a check names it.
 func (s *server) readCICopy(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}) ciCopyRead {
 	reading, err := store.ForConcurrentRead(ctx)
 	if err != nil {
@@ -103,7 +103,7 @@ func (s *server) readCICopy(ctx context.Context, heads []delivery.NewestHead, na
 	}
 	keys := make([]delivery.CIHead, len(heads))
 	for index, head := range heads {
-		keys[index] = delivery.CIHeadOf(s.deps.Renames, head.Repo, head.HeadSHA)
+		keys[index] = delivery.CIHeadOf(head.Repo, head.HeadSHA)
 	}
 	copies, err := delivery.ReadCIHeadCopies(reading, s.deps.Store.Pool, keys, slices.Sorted(maps.Keys(names)))
 	if err != nil {

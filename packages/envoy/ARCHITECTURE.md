@@ -80,6 +80,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - A check carrying `ci_check` is proved by CI, not by an agent's result; Dispatch refuses such a result with `CHECK_PROVED_BY_CI` (`internal/dispatch/api/results.go`).
 
 - Dispatch keeps a copy of intake's CI evidence in Postgres (`ci_heads`, `ci_head_checks`, `ci_head_statuses`), which `delivery.CIRevisions` fills from intake's revisions stream through the public `cievidence` contract (`internal/dispatch/delivery/ci_head_checks.go`).
+  The copy keys each head by its lowercased repository name and unchanged SHA, without repository rename mapping.
   The reader binds its durable (`cievidence.DispatchDurable`) and never creates, changes or deletes a consumer or a stream.
   A writer's results read compares its CI answer from GitHub with the copy, records each difference and each head the copy lacks, and serves GitHub's answer (`internal/dispatch/api/results_ci_parity.go`); a read-only read reads no copy and writes nothing to it.
   The backfill asks intake for a head the copy lacks through `cievidence/kvask` (`delivery.CIHeadReads`), and deletes a head that no stored pull request row selects once its newest revision is older than `delivery.CIHeadRetainedFor` (`delivery.CIHeadBackfill`).

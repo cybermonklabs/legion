@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // CIHeadRetainedFor is how long the copy keeps the rows of a head the results read cannot read
@@ -33,27 +31,25 @@ const ciReadableSubjects = `subjects as (
 // ciHeadsOf cannot select now because it cannot order its scope's merges: an open pull request
 // that later appears there, or a time of merge a later read learns, makes it a head a read at its
 // commit selects again.
-func ciReadableTerms(renames refs.Renames) string {
-	return `with recursive ` + ciReadableSubjects + `, ` + issueHeadsTerms(renames)
+func ciReadableTerms() string {
+	return `with recursive ` + ciReadableSubjects + `, ` + issueHeadsTerms()
 }
 
 // ciHeadsUnreadableDeletion deletes each head of the copy that holds a revision whose time is
 // before $1, the rows the partial index ci_heads_revision_at holds, and that no row of issue_heads
-// over every issue holds, compared as the copy keys a head: the canonical repository lower-cased
-// against ci_heads.repo, and the commit as stored. The deployment's rename pairs are the same
-// ones the results read uses (refs.CanonicalRepoSQL).
+// over every issue holds, compared as the copy keys a head (CIHeadOf): the repository lower-cased
+// against ci_heads.repo, and the commit as stored.
 // A head's checks and statuses go with its row (on delete cascade), in the same statement. A head
 // that holds no revision, one a results read enrolled for the backfill, is no candidate. A
 // consumer that holds a candidate's row (ApplyCIHeadRevision) holds the delete of it until it
 // commits, and the delete then reads the row's new revision time, so a head a revision just
 // reached stays.
-// NewAttributor builds it once from its rename pairs.
-func ciHeadsUnreadableDeletion(renames refs.Renames) string {
-	return ciReadableTerms(renames) + `
+func ciHeadsUnreadableDeletion() string {
+	return ciReadableTerms() + `
 	delete from ci_heads c
 	where c.revision is not null and c.revision_at < $1
 		and not exists (
-			select 1 from issue_heads p where lower(` + refs.CanonicalRepoSQL(renames, "p.repo") + `) = c.repo and p.head_sha = c.head_sha
+			select 1 from issue_heads p where lower(p.repo) = c.repo and p.head_sha = c.head_sha
 		)`
 }
 

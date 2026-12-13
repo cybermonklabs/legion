@@ -85,9 +85,8 @@ type CIHeadBudget struct {
 // own lease and period.
 type CIHeadBackfill struct {
 	pool *store.Pool
-	// attributor is the process's own, of the rename pairs it read at boot, whose relation of
-	// the heads the results read can read the retention keeps
-	// (Attributor.DeleteCIHeadsTheResultsReadCannotRead).
+	// attributor is the process's own, whose relation of the heads the results read can read the
+	// retention keeps (Attributor.DeleteCIHeadsTheResultsReadCannotRead).
 	attributor *Attributor
 	ask        CIHeadAsk
 	// interval is the loop's period: ciHeadBackfillInterval, or the shorter one a test process

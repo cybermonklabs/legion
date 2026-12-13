@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -47,7 +46,7 @@ const (
 	liveHeadsUnorderedTimed = "bfbfbfbfbfbfbfbfbfbfbfbfbfbfbfbfbfbfbfbf"
 	liveHeadsUnorderedBare  = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 	liveHeadsUnrelated      = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
-	liveHeadsRenamed        = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+	liveHeadsMixedCase      = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
 	liveHeadsDeleted        = "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
 	liveHeadsSurvivingLink  = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
 	liveHeadsReadOnlyStored = "c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6"
@@ -58,10 +57,10 @@ const (
 // are in, and a third that holds a head of the copy at a commit the other two's pull requests
 // head, which no pull request of it heads.
 const (
-	liveHeadsWidgets    = "acme/widgets"
-	liveHeadsOldWidgets = "acme/old-widgets"
-	liveHeadsInfra      = "acme/infra"
-	liveHeadsTools      = "acme/tools"
+	liveHeadsWidgets          = "acme/widgets"
+	liveHeadsMixedCaseWidgets = "Acme/Widgets"
+	liveHeadsInfra            = "acme/infra"
+	liveHeadsTools            = "acme/tools"
 )
 
 // liveHeadsInput is one input of the results read: the repository scope of a check
@@ -121,7 +120,7 @@ func compareLiveHeads(a, b delivery.CIHead) int {
 // and for each head it selects none of. writeHead stores a merged row with a time of merge that
 // rises with its number, so of two merged pull requests the one of the higher number merged last.
 func liveHeadsCases() []liveHeadsCase {
-	head := func(repo, sha string) delivery.CIHead { return delivery.CIHeadOf(refs.Renames{}, repo, sha) }
+	head := delivery.CIHeadOf
 	none := noCommitNamed
 	return []liveHeadsCase{
 		{
@@ -237,11 +236,11 @@ func liveHeadsCases() []liveHeadsCase {
 			unordered: []string{"", liveHeadsWidgets},
 		},
 		{
-			name: "a stored head under a renamed repository", project: "LIVEK",
+			name: "a stored head under a mixed-case repository", project: "LIVEK",
 			seed: func(t *testing.T, world liveHeadsWorld, issue string) {
-				writeHead(t, world.database, liveHeadsOldWidgets, 110, liveHeadsRenamed, "open", issue)
+				writeHead(t, world.database, liveHeadsMixedCaseWidgets, 110, liveHeadsMixedCase, "open", issue)
 			},
-			selected: []liveHeadsSelected{{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsRenamed)}},
+			selected: []liveHeadsSelected{{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsMixedCase)}},
 		},
 		{
 			name: "a deleted issue's orphan and independently linked head", project: "LIVEL",
@@ -317,7 +316,7 @@ func liveHeadsInputs() []liveHeadsInput {
 		liveHeadsOpen, liveHeadsNewest, liveHeadsScopedOpen, liveHeadsScopedMerge, liveHeadsGlobalWidgets,
 		liveHeadsGlobalInfra, liveHeadsBesideOpen, liveHeadsBesideOlder, liveHeadsBesideNewer, liveHeadsAloneOlder,
 		liveHeadsAloneNewer, liveHeadsLinked, liveHeadsShared, liveHeadsClosed, liveHeadsUnorderedTimed,
-		liveHeadsUnorderedBare, liveHeadsUnrelated, liveHeadsRenamed, liveHeadsDeleted,
+		liveHeadsUnorderedBare, liveHeadsUnrelated, liveHeadsMixedCase, liveHeadsDeleted,
 		liveHeadsSurvivingLink, liveHeadsReadOnlyStored, liveHeadsTransient}
 	var inputs []liveHeadsInput
 	for _, scope := range []string{"", liveHeadsWidgets, liveHeadsInfra, liveHeadsTools} {
@@ -335,8 +334,8 @@ type liveHeadsRead struct {
 	ordered bool
 }
 
-// readLiveHeads is ciHeadsOf's answer for issue at input, using the request's own reader and
-// canonicalizing its selections as the copy keys them.
+// readLiveHeads is ciHeadsOf's answer for issue at input, using the request's own reader, each
+// selection keyed as the copy keys it (delivery.CIHeadOf).
 func readLiveHeads(t *testing.T, ctx context.Context, reader *comparisonReader, issue string, input liveHeadsInput) liveHeadsRead {
 	t.Helper()
 	served := reader.server
@@ -346,7 +345,7 @@ func readLiveHeads(t *testing.T, ctx context.Context, reader *comparisonReader, 
 	}
 	read := liveHeadsRead{ordered: ordered}
 	for _, head := range heads {
-		read.heads = append(read.heads, delivery.CIHeadOf(served.deps.Renames, head.Repo, head.HeadSHA))
+		read.heads = append(read.heads, delivery.CIHeadOf(head.Repo, head.HeadSHA))
 	}
 	return read
 }
@@ -388,12 +387,10 @@ func liveHeadRows(t *testing.T, database *store.Store, head delivery.CIHead) [3]
 // rows of each protected head and deletes the rows of every other.
 func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 	t.Parallel()
-	database, renames := renamedRepositoryStore(t, "LIVERENAME", liveHeadsOldWidgets, liveHeadsWidgets)
 	options := resultsGitHubOptions(t,
-		map[string]bool{liveHeadsWidgets: true, liveHeadsOldWidgets: true, liveHeadsInfra: true, liveHeadsTools: true}, nil, "main",
+		map[string]bool{liveHeadsWidgets: true, liveHeadsMixedCaseWidgets: true, liveHeadsInfra: true, liveHeadsTools: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
-	options.store, options.renames = database, renames
-	handler, _, _, served := newRegisteredTestServer(t, options)
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	world := liveHeadsWorld{handler: handler, database: database}
 	cases := liveHeadsCases()
 	issues := make([]string, len(cases))
