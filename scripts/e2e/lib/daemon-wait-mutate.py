@@ -314,11 +314,18 @@ def stage_checkout(source, destination, excluded=None):
 def overlay_changes(source):
     changes = {file: (source / file).read_text(encoding="utf-8") for file in OVERLAY}
     rig = "packages/daemon/internal/daemon/rig_live_test.go"
-    changes[rig] = replace(changes[rig],
-        '\tlocal.claudeMCPIdleBoundFor = func(role claim.Role) time.Duration { return r.cfg.StallLadderFor(role) }\n',
-        "", rig)
+    text = changes[rig]
+    for old, new in (
+        ('\tlocal.claudeMCPIdleBoundFor = func(role claim.Role) time.Duration { return r.cfg.StallLadderFor(role) }\n', ""),
+        ("address string, apps appauth.Source, roleApps appauth.RoleApps,\n", "address string, apps appauth.Source,\n"),
+        ("build(ctx, listener, address, apps, roleApps, repository, st, cached)",
+         "build(ctx, listener, address, apps, repository, st, cached)"),
+    ):
+        text = replace(text, old, new, rig)
+    changes[rig] = text
     runtime = "packages/daemon/internal/daemon/localruntime_live_test.go"
-    text = changes[runtime]
+    text = replace(changes[runtime], "address string, _ appauth.Source, _ appauth.RoleApps,\n",
+                   "address string, _ appauth.Source,\n", runtime)
     for anchor in (
         '\t"github.com/sjawhar/legion/daemon/internal/claudelaunch"\n',
         '\tclaudeMCPIdleBoundFor func(claim.Role) time.Duration\n',

@@ -44,6 +44,7 @@ python3 scripts/e2e/lib/daemon-wait-mutate.py overlay "$PWD" "$BASE_CHECKOUT" "$
 
 The destination must name frozen base `49c6a355c8d3758573cd917e23fd7599fdb0198b` under the scratch root.
 The overlay contains only `w1_daemon_wait_live_test.go`, `w1_core_evidence_live_test.go`, `rig_live_test.go`, `rig_runtime_live_test.go`, `localruntime_live_test.go` and `w1_contact_proxy_live_test.go` under `packages/daemon/internal/daemon`.
-The three test-only adaptations remove the rig's Claude-bound assignment, the runtime field and launch assignment, and its final idle-environment merge/import.
+The test-only adaptations remove the rig's Claude-bound assignment, the runtime field and launch assignment, and its final idle-environment merge/import.
+They also remove the `appauth.RoleApps` parameter from the rig and local-runtime hooks and from the rig's forwarded call, because the base's runtime hook has no such parameter.
 No base production source, plugin source or contract fixture is overlaid.
 The manifest records source, base and final overlay SHA-256 values and the exact overlay diff.
