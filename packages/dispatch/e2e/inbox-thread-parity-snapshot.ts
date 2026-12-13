@@ -14,10 +14,13 @@ import type {
   TestInfo,
 } from "@playwright/test";
 import { chromium } from "@playwright/test";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import type {
   ConversationInteraction,
   ConversationObservation,
+  ConversationReadActivity,
   ConversationReadScope,
+  ConversationReadSetup,
   ConversationRequest,
   ConversationStage,
   ConversationTurn,
@@ -43,6 +46,7 @@ import {
   FROZEN_THREAD_BASE,
   isThreadRegistryRead,
   paintWitnessGreen,
+  refetchIntervalWaitMs,
   reversePinDifferences,
   threadRegistryHasTitle,
   withPaintDeadline,
@@ -1182,6 +1186,65 @@ export interface NativePaintResult {
   image: ReturnType<typeof decodePaintPNG>;
   state: ReturnType<NonNullable<WitnessWindow["__paintWitness"]>["read"]>;
 }
+function watchConversationReadActivity(page: Page): {
+  read: () => ConversationReadActivity;
+  stop: () => void;
+} {
+  const requests: ConversationReadActivity["requests"] = [];
+  const inFlight = new Map<Request, ConversationReadActivity["requests"][number]>();
+  let lastObservedAt: number | null = null;
+  const start = (request: Request) => {
+    const url = new URL(request.url());
+    if (
+      request.method() !== "GET" ||
+      url.pathname !== `/api/v1/agents/${THREAD_SESSION.session_id}/messages`
+    )
+      return;
+    const observedAt = Date.now();
+    const record = {
+      path: `${url.pathname}${url.search}`,
+      observedAt,
+      timing: browserRequestTiming(request.timing()),
+      upstream: null as string | null,
+      status: 0,
+    };
+    requests.push(record);
+    inFlight.set(request, record);
+    lastObservedAt = observedAt;
+  };
+  const response = (response: Response) => {
+    const record = inFlight.get(response.request());
+    if (record === undefined) return;
+    record.status = response.status();
+    const attribution = response.headers()[responseAttributionHeader.toLowerCase()];
+    if (attribution !== undefined)
+      record.upstream = text(field(JSON.parse(attribution), "process"));
+  };
+  const finish = (request: Request) => {
+    const record = inFlight.get(request);
+    if (record === undefined) return;
+    record.timing = browserRequestTiming(request.timing());
+    inFlight.delete(request);
+  };
+  page.on("request", start);
+  page.on("response", response);
+  page.on("requestfinished", finish);
+  page.on("requestfailed", finish);
+  return {
+    read: () => ({
+      inFlight: inFlight.size,
+      lastObservedAt,
+      requests: requests.map((record) => ({ ...record, timing: { ...record.timing } })),
+    }),
+    stop: () => {
+      page.off("request", start);
+      page.off("response", response);
+      page.off("requestfinished", finish);
+      page.off("requestfailed", finish);
+    },
+  };
+}
+
 export interface ControlledPaintPair {
   pages: readonly [Page, Page];
   version: string;
@@ -1191,6 +1254,7 @@ export interface ControlledPaintPair {
   resume: () => void;
   frame: () => Promise<[NativePaintResult, NativePaintResult]>;
   index: () => number;
+  readActivity: () => readonly [ConversationReadActivity, ConversationReadActivity];
   stop: () => Promise<void>;
 }
 
@@ -1315,6 +1379,7 @@ export async function controlledPaintPair(
       cause: error,
     });
   }
+  const activity = targets.map(({ page }) => watchConversationReadActivity(page));
   const timestamp = async (cdp: CDPSession, side: string): Promise<number> => {
     const value: unknown = await send(
       side,
@@ -1432,10 +1497,12 @@ export async function controlledPaintPair(
       return (await command(true)) as [NativePaintResult, NativePaintResult];
     },
     index: () => frameIndex,
+    readActivity: () => [activity[0].read(), activity[1].read()],
     stop: async () => {
       stopped = true;
       paused = true;
       clearTimeout(timer);
+      for (const tracker of activity) tracker.stop();
       await stages.run("frames/stop-pending", () => pending, 6_000, true);
       await Promise.all(
         roots.map((root, side) =>
@@ -1626,6 +1693,23 @@ async function savePaintCrop(
   return { before: beforePath, after: afterPath, changedPixels: !oldPNG.equals(newPNG) };
 }
 
+async function settleConversationReads(pair: ControlledPaintPair, key: string): Promise<void> {
+  // Sequential opens must not leave only one side inside the app's refetch interval.
+  await pair.stages.run(`${key}/refetch-interval-ready`, async () => {
+    for (;;) {
+      const activity = pair.readActivity();
+      const wait = refetchIntervalWaitMs(
+        activity.map((side) => side.lastObservedAt),
+        Date.now(),
+        MIN_REFETCH_INTERVAL_MS
+      );
+      pair.stages.observe("conversation-read-setup", activity);
+      if (wait === 0 && activity.every((side) => side.inFlight === 0)) return;
+      await new Promise((resolve) => setTimeout(resolve, Math.max(10, wait)));
+    }
+  });
+}
+
 export async function measureNativePaint(
   pair: ControlledPaintPair,
   release: (releasedAt: number) => unknown,
@@ -1633,6 +1717,7 @@ export async function measureNativePaint(
   key: string
 ): Promise<{
   releasedAt: number;
+  readSetup: ConversationReadSetup;
   applications: [PaintedApplication, PaintedApplication];
   evidence: [
     {
@@ -1648,11 +1733,31 @@ export async function measureNativePaint(
   ];
   states: [NativePaintResult["state"], NativePaintResult["state"]];
 }> {
+  await settleConversationReads(pair, key);
   await pair.pause();
   try {
     const baseline = await pair.frame();
     const releaseFrame = pair.index();
     const releasedAt = Date.now();
+    const activity = pair.readActivity();
+    const readSetup: ConversationReadSetup = {
+      minimumIntervalMs: MIN_REFETCH_INTERVAL_MS,
+      checkedAt: releasedAt,
+      selected: activity[0],
+      control: activity[1],
+    };
+    pair.stages.observe("conversation-read-setup", readSetup);
+    if (
+      activity.some((side) => side.inFlight !== 0) ||
+      refetchIntervalWaitMs(
+        activity.map((side) => side.lastObservedAt),
+        releasedAt,
+        MIN_REFETCH_INTERVAL_MS
+      ) !== 0
+    )
+      throw new Error(
+        `comparative proof unavailable: conversation read restarted during baseline capture: ${JSON.stringify(readSetup)}`
+      );
     const released = Promise.resolve(release(releasedAt));
     const frames: [NativePaintFrame[], NativePaintFrame[]] = [[], []];
     const first: [NativePaintResult | null, NativePaintResult | null] = [null, null];
@@ -1696,6 +1801,7 @@ export async function measureNativePaint(
     );
     return {
       releasedAt,
+      readSetup,
       applications,
       evidence: evidence as [(typeof evidence)[number], (typeof evidence)[number]],
       states: [latest[0].state, latest[1].state],

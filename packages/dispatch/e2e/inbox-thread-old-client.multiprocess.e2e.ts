@@ -1423,6 +1423,7 @@ async function measureConversationUpdate(
     reader: "alice",
     mutatedAt,
     releasedAt: measured.releasedAt,
+    readSetup: measured.readSetup,
     selected: measured.applications[0],
     control: measured.applications[1],
     selectedContent: expected[0],

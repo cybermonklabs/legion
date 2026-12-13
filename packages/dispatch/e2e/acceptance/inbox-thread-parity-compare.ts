@@ -115,6 +115,25 @@ export interface ConversationReadScope {
   requests: ConversationRequest[];
   registryRequests?: ConversationRequest[];
 }
+
+export interface ConversationReadActivity {
+  inFlight: number;
+  lastObservedAt: number | null;
+  requests: {
+    path: string;
+    observedAt: number;
+    timing: BrowserRequestTiming;
+    upstream: string | null;
+    status: number;
+  }[];
+}
+
+export interface ConversationReadSetup {
+  minimumIntervalMs: number;
+  checkedAt: number;
+  selected: ConversationReadActivity;
+  control: ConversationReadActivity;
+}
 export interface ConversationInteraction {
   draft: string | null;
   focused: boolean;
@@ -193,6 +212,7 @@ export interface RelativeConversationUpdate {
     selected: NativePaintEvidence;
     control: NativePaintEvidence;
   };
+  readSetup?: ConversationReadSetup;
 }
 export interface NativePaintFrame {
   index: number;
@@ -1558,4 +1578,15 @@ export async function withPaintDeadline<T>(
   } finally {
     clearTimeout(timer);
   }
+}
+
+export function refetchIntervalWaitMs(
+  lastStartedAt: readonly (number | null)[],
+  now: number,
+  intervalMs: number
+): number {
+  let wait = 0;
+  for (const startedAt of lastStartedAt)
+    if (startedAt !== null) wait = Math.max(wait, startedAt + intervalMs - now);
+  return wait;
 }

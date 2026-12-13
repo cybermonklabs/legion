@@ -186,6 +186,13 @@ deadlines. A crashed comparison is unavailable evidence, not a product latency r
 The retention row has a 120-second observation budget and calibration has a separate
 450-second budget, with bounded cleanup outside those budgets.
 
+Before common delivery, both pages must finish their conversation reads and leave the app's
+minimum refetch interval. The shared setup tracks conversation requests from before navigation
+and waits until each side's last observed request start is at least that interval old.
+It changes no page clock, poll cadence or refresh policy. `readSetup` records both sides'
+request paths, timing phases, answering process and in-flight count at delivery.
+This keeps sequential opens from leaving only the later-opened page's refresh throttled.
+
 The protocol contract is in Playwright's
 `playwright-core/types/protocol.d.ts`, `HeadlessExperimental.beginFrame` and
 `Target.createTarget`: beginFrame returns after completion and captures the resulting

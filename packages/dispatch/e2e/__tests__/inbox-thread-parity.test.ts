@@ -25,6 +25,7 @@ import {
   type ParitySnapshot,
   paintWitnessGreen,
   type ReversePinStage,
+  refetchIntervalWaitMs,
   reversePinDifferences,
   type SelectedAgentCorrection,
   type SelectedConversationProof,
@@ -1351,5 +1352,19 @@ describe("native-paint wait deadlines", () => {
         () => ({ command: "HeadlessExperimental.enable" })
       )
     ).rejects.toThrow(/control\/enable.*method not found.*HeadlessExperimental\.enable/);
+  });
+});
+
+describe("equal refetch-interval state at common delivery", () => {
+  test("lets a never-read side start immediately", () => {
+    expect(refetchIntervalWaitMs([null, null], 10_000, 1_000)).toBe(0);
+  });
+
+  test("waits for the later side to leave the app refetch interval", () => {
+    expect(refetchIntervalWaitMs([8_000, 9_700], 10_000, 1_000)).toBe(700);
+  });
+
+  test("treats one recent side as unready even when the other is idle", () => {
+    expect(refetchIntervalWaitMs([null, 9_250], 10_000, 1_000)).toBe(250);
   });
 });
