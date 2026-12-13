@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -139,6 +140,7 @@ type AppContextOptions struct {
 	SignInRule  identity.SignInRule
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
+	CIRecords   delivery.CIRecords
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -334,6 +336,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Store:                    opts.Store,
 		Identity:                 opts.Identity,
 		AgentTokens:              opts.AgentTokens,
+		CIRecords:                opts.CIRecords,
 		NewIssueLabel:            opts.NewIssueLabel,
 		NewIssueSession:          opts.NewIssueSession,
 		SpecForm:                 opts.SpecForm,

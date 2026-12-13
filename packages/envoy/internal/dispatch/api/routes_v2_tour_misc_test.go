@@ -271,6 +271,13 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/ci-verification", Status: http.StatusNotFound,
+			Setup: asAlice(url.Values{
+				"issue": {"NONE-1"}, "owner": {"acme"}, "repo": {"widgets"}, "number": {"17"},
+				"sha": {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+			}),
+		},
+		{
 			Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				endedCIPass(t, tour.database, uuid.NewString(), time.Minute, "complete")

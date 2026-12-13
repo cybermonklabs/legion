@@ -180,6 +180,9 @@ func (startup *startupState) configureRuntime() {
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 	}
+	if startup.natsClient != nil {
+		built.CIRecords = &windowCIRecords{client: startup.natsClient}
+	}
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps
 	// this process's evaluator judges by.

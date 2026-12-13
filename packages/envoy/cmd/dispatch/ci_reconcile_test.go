@@ -96,6 +96,42 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	awaitCIReconcileHeadRecord(t, bucket, key)
 }
 
+func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	_, natsURL := testnats.Start(t)
+	makeCIStateBucket(t, natsURL)
+	bucket := ciStateBucket(t, natsURL)
+	head := cistore.State{
+		Owner: "acme", Repo: "widgets", Number: "17", SHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		VerifiedRev: 18446744073709551615, VerifiedStream: 1795305734588519172,
+	}
+	encoded, err := json.Marshal(head)
+	if err != nil {
+		t.Fatalf("encode a CI head record: %v", err)
+	}
+	if _, err := bucket.Put(cistore.Key(head.Owner, head.Repo, head.Number, head.SHA), encoded); err != nil {
+		t.Fatalf("seed a CI head record: %v", err)
+	}
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL})
+	process.waitHealthy(t)
+	issue, _ := process.createIssue(t)
+	process.call(t, http.MethodPut, "/api/v1/projects/STOP/default-repository", `{"repo":"acme/widgets"}`, http.StatusOK)
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/ci-verification?issue=" + issue +
+			"&owner=acme&repo=widgets&number=17&sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		body := process.call(t, http.MethodGet, path, "", http.StatusOK)
+		var answer map[string]json.RawMessage
+		if err := json.Unmarshal(body, &answer); err != nil {
+			t.Fatalf("%s: decode CI verification %s: %v", version, body, err)
+		}
+		if len(answer) != 2 || string(answer["verified_rev"]) != `"18446744073709551615"` ||
+			string(answer["verified_stream"]) != `"1795305734588519172"` {
+			t.Fatalf("%s: CI verification = %s, want only the exact stored decimal strings", version, body)
+		}
+	}
+}
+
 // ciStateBucket binds the CI state bucket on the test's NATS at natsURL.
 func ciStateBucket(t *testing.T, natsURL string) natsgo.KeyValue {
 	t.Helper()
