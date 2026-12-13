@@ -70,7 +70,7 @@ const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
 var subcommands = []subcommand{
-	newSubcommand("required-set", "Checks ruleset 12331919 for exactly pr-title, legion-verdict and merge-bot.\nEvidence: the GitHub ruleset, live or recorded JSON.",
+	newSubcommand("required-set", "Checks ruleset 12331919 for pr-title and merge-bot, allowing later legion-verdict and private-names checks only.\nEvidence: the GitHub ruleset, live or recorded JSON.",
 		collectRequiredSet, checkRequiredSet),
 	newSubcommand("staging", "Checks a staging run's SHA, ref, required work and shared cache.\nEvidence: attempt-1 jobs, the selection, each leg's attempt identity, job logs and ordinary Bazel invocation options for native cache writes.",
 		collectStaging, checkStaging),
