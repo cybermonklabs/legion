@@ -178,12 +178,13 @@ jobs:
       - name: Generate Dispatch API types
         run: bun packages/contracts/scripts/gen-api.ts
       # The harness rows that ci-job-dispatch-ui.yaml skips for want of a database repeat here,
-      # as they run in a pod: e2e/__tests__/psql-session.test.ts and harness-stacks.test.ts's "psql
-      # reads its own stack's database". Each reads LEGION_TEST_PG_DSN and skips without it.
-      # psql-session.test.ts needs a login role that may create databases: it makes its own and
-      # drops it with e2e/psql.ts's dropDatabase, which needs no superuser. harness-stacks.test.ts
-      # runs `select 1` on the database the DSN names. Neither needs an extension. The runner
-      # already has psql.
+      # as they run in a pod: e2e/__tests__/psql-session.test.ts, harness-stacks.test.ts's "psql
+      # reads its own stack's database", and the rows of migration-tables.test.ts that need a
+      # server. Each reads LEGION_TEST_PG_DSN and skips without it. psql-session.test.ts and
+      # migration-tables.test.ts need a login role that may create databases: each makes a
+      # database of its own and drops it with e2e/psql.ts's dropDatabase, which needs no
+      # superuser. harness-stacks.test.ts runs `select 1` on the database the DSN names. None
+      # needs an extension. The runner already has psql.
       #
       # The runner's own PostgreSQL. GitHub's runner-images readme for Ubuntu 24.04
       # (actions/runner-images, images/ubuntu/Ubuntu2404-Readme.md, "#### PostgreSQL", read on
