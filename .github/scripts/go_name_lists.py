@@ -22,7 +22,7 @@ green. This program holds the targets' lists, read from Bazel, to these rules:
    file, and every test whose own body reads raceEnabled) of a package a race unit runs is run by
    a plain unit: that unit runs the package's `<dir>_test` with no --test_filter, or a part of the
    package whose names match it. The populations are read from .github/ci/configurations.json
-   through bazel_patterns.pattern_sets (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel);
+   through bazel_patterns.pattern_sets;
    a race configuration has --config=race in its flags.
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
    run by another go_test target of the package by its `-test.run`: where a BUILD file writes a

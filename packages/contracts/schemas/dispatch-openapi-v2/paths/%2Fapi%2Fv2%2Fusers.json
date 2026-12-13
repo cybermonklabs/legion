@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Everyone who has signed in, by lowercase email, each login: the assignee picker's options. Needs the person scope. limit 1 to 200 (default 50) and offset.",
+    "description": "Everyone who has signed in, by lowercase email, each login: the assignee picker's options. Every authenticated caller reads it: it belongs to no project. limit 1 to 200 (default 50) and offset.",
     "operationId": "getApiV2Users",
     "parameters": [
       {
@@ -79,11 +79,7 @@
       "max_limit": 200,
       "min_limit": 1
     },
-    "x-oauth-scopes": [
-      "person"
-    ],
     "x-refusal-codes": {
-      "ACTOR_SESSION_MISMATCH": 403,
       "APPROVE_ONLY_TOKEN": 403,
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -100,7 +96,6 @@
       "INVALID_UTF8": 400,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
-      "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "QUERY_KEY_UNKNOWN": 400,
