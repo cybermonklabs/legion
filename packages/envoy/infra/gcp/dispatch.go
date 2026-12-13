@@ -298,17 +298,9 @@ type DispatchArgs struct {
 	// is scaled to zero first. Unset renders nothing, so a deployment that leaves it unset renders
 	// what it always rendered.
 	ParentStatusRule bool `pulumi:"parentStatusRule,optional"`
-	// LegionStatusScope renders DISPATCH_LEGION_STATUS_SCOPE=on, which turns on Dispatch's refusal
-	// of three writes of a Legion issue from a credential that holds neither the person scope nor
-	// legion-status: a write of its status, the removal of its legion label, and a move that leaves
-	// it under no labelled issue, but for the status write of the architect of an issue above. Set
-	// it only once the four conditions of the setting's row hold
-	// (packages/envoy/cmd/dispatch/settings_legion.go). Unset renders nothing, so a deployment that
-	// leaves it unset renders what it always rendered.
-	LegionStatusScope bool `pulumi:"legionStatusScope,optional"`
 	// IssueCreateScope renders DISPATCH_ISSUE_CREATE_SCOPE=on, requiring person or issue-create
 	// before Dispatch creates an issue. Leave it false until the setting's rollout prerequisites
-	// hold (packages/envoy/cmd/dispatch/settings_legion.go). False leaves the variable unset.
+	// hold (packages/envoy/cmd/dispatch/settings_issue_create.go). False leaves the variable unset.
 	IssueCreateScope bool `pulumi:"issueCreateScope,optional"`
 	// PublicOrigin is Dispatch's canonical address where the deployment serves it from an entrance
 	// of its own, such as a load balancer, which forwards to the app's Service <hostname> on 8766:
@@ -1107,7 +1099,6 @@ type dispatchSettings struct {
 	migrateStep                                 bool
 	migrateJobConnections                       int // Connection demand declared for the migration Job.
 	parentStatusRule                            bool
-	legionStatusScope                           bool
 	issueCreateScope                            bool
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
@@ -1475,7 +1466,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 	return slices.Concat(dispatchTailnetInputs(args, true), dispatchSignInInputs(args), []dispatchInput{
 		{"migrateStep", args.MigrateStep},
 		{"parentStatusRule", args.ParentStatusRule},
-		{"legionStatusScope", args.LegionStatusScope},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -2463,7 +2453,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		s.migrateJobConnections = dispatchConnectionsPerPod
 	}
 	s.parentStatusRule = args.ParentStatusRule
-	s.legionStatusScope = args.LegionStatusScope
 	s.issueCreateScope = args.IssueCreateScope
 	s.publicOrigin = publicOrigin
 	s.servedOrigins = servedOrigins

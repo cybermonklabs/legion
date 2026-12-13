@@ -167,9 +167,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 	}
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
-	// leave a deployment that meant to refuse these writes taking them.
-	boot.LegionStatusScope, err = strictOnOffSetting(env, "DISPATCH_LEGION_STATUS_SCOPE")
-	problems.invalid("DISPATCH_LEGION_STATUS_SCOPE", err)
+	// leave a deployment that meant to refuse issue creation taking it.
 	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
 	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))

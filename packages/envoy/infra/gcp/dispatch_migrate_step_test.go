@@ -205,7 +205,7 @@ func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 		a.FormerOrigins = []string{dispatchFormerOrigin}
 		a.TrustedProxyRanges = []string{"192.0.2.0/24"}
 		a.ConversationFrameOrigins = []string{"https://evals.example"}
-		a.ParentStatusRule, a.LegionStatusScope = true, true
+		a.ParentStatusRule = true
 		a.ProjectOwnerFallback = "owner@example.com"
 		a.PprofPort = pulumi.IntRef(6060)
 		a.ApiV1End = dispatchAPIV1End
