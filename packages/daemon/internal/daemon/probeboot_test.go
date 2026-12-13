@@ -94,7 +94,7 @@ func (p *recordedProber) ProbeImage(_ context.Context, probe sandbox.ImageProbe)
 func TestProbeBootRefusesARuntimeWithoutTheSandboxProbe(t *testing.T) {
 	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
 	cfg.Runtime = config.Runtime{Name: "tmux"}
-	_, err := ProbeBoot(context.Background(), cfg, lookup(nil), quietLogger())
+	_, err := ProbeBoot(context.Background(), cfg, nil, quietLogger())
 	if err == nil || !strings.Contains(err.Error(), `runtime "tmux"`) {
 		t.Fatalf("ProbeBoot = %v, want a refusal naming runtime \"tmux\"", err)
 	}
@@ -106,7 +106,7 @@ func TestProbeBootRefusesARuntimeWithoutTheSandboxProbe(t *testing.T) {
 func TestProbeBootRefusesWhatBootRefusesOfTheFilesItNames(t *testing.T) {
 	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
 	cfg.OperatorTokenFile = filepath.Join(t.TempDir(), "absent")
-	_, err := ProbeBoot(context.Background(), cfg, lookup(nil), quietLogger())
+	_, err := ProbeBoot(context.Background(), cfg, nil, quietLogger())
 	if err == nil || !strings.Contains(err.Error(), "operator_token_file") {
 		t.Fatalf("ProbeBoot = %v, want boot's refusal of operator_token_file", err)
 	}
@@ -130,7 +130,7 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T)
 	defer apiServer.Close()
 	cfg, dispatched := probeBootConfig(t, apiServer.URL)
 
-	_, err := probeBoot(context.Background(), cfg, lookup(nil), quietLogger(),
+	_, err := probeBoot(context.Background(), cfg, nil, quietLogger(),
 		func(context.Context, *rest.Config, sandbox.Options) (imageProber, error) {
 			t.Error("the probe ran on a cluster without Agent Sandbox")
 			return &recordedProber{}, nil
@@ -172,7 +172,7 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	report, err := probeBoot(ctx, cfg, lookup(nil), quietLogger(),
+	report, err := probeBoot(ctx, cfg, nil, quietLogger(),
 		func(_ context.Context, _ *rest.Config, opts sandbox.Options) (imageProber, error) {
 			mu.Lock()
 			checkedFirst = slices.Contains(requested, census)
