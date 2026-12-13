@@ -16,9 +16,10 @@ import (
 // TestV2DeclaredAuthority is c-authority of dispatch://INFRA-4071: the authority the states, fields
 // and query values of the /api/v2 routes need holds at run time, declared on the routes' rows and
 // held by their wrapper (gateV2Authorities) before the handler runs. A session token that holds no
-// person scope - alice's personal token holding no scope, acting for tourSession - resolves a
-// comment and an ask, and changes a project's gated steps, but is refused 403 OAUTH_SCOPE_REQUIRED
-// naming person for a comment's accept, an ask's answer, an ask's asked_of, waiting_on=me,
+// person scope - alice's personal token holding no scope, acting for tourSession - resolves,
+// reopens, accepts and rejects a comment as that session, which no state of a comment declares
+// an authority for, resolves an ask, and changes a project's gated steps, but is refused 403
+// OAUTH_SCOPE_REQUIRED naming person for an ask's answer, an ask's asked_of, waiting_on=me,
 // pinned=true, a claim's force and a project's default assignee; a person's token without approve
 // is refused an approval naming approve; a broker token scoped to one project is refused an agent
 // mark naming person, whichever session it marks, and one held to no project, which holds person,
@@ -27,10 +28,10 @@ import (
 // /api/v2/me/marks alike. A case whose route /api/v2 does not serve fails (requireMounted).
 //
 // Each refusal of a declared value must be the wrapper's own, whose text names the rule
-// (assertGateRefused): the comment's accept and the ask's answer are refused by their handlers
-// too, so a code alone would pass a wrapper that skipped them. Its negative control: a scratch
-// build whose gateV2Authorities skips the state rules answers those two with the handlers' own
-// refusal, which names no rule, and this test fails on both.
+// (assertGateRefused): the ask's answer is refused by its handler too, so a code alone would pass
+// a wrapper that skipped it. Its negative control: a scratch build whose gateV2Authorities skips
+// the state rules answers it with the handler's own refusal, which names no rule, and this test
+// fails on it.
 func TestV2DeclaredAuthority(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -41,18 +42,38 @@ func TestV2DeclaredAuthority(t *testing.T) {
 		route := tour.requireMounted(t, http.MethodPut, "/comments/{id}/state")
 		issue := tour.issue(t)
 		// A bearer names its session in actor, as the resolve's own rule for a bearer writes it
-		// (resolveCommentStateInput), beside the route map's {state: resolved}.
-		resolved := tour.send(t, route, tourRequest{
-			Path: map[string]string{"id": tour.comment(t, issue)}, Query: asSession,
-			Body: map[string]any{"state": "resolved", "actor": map[string]any{"kind": "session", "id": tourSession}}, As: scopeless,
-		}, "")
-		if resolved.Code != http.StatusOK {
-			t.Errorf("the session token resolving a comment: %d %s, want 200", resolved.Code, resolved.Body.String())
+		// (resolveCommentStateInput) and the other states' (commentStateInput), beside the route
+		// map's {state}. Each state is the session's to set, and is recorded as the session's.
+		for _, state := range []struct {
+			state   string
+			comment func() string
+		}{
+			{"resolved", func() string { return tour.comment(t, issue) }},
+			{"open", func() string { return tour.resolvedComment(t, issue) }},
+			{"accepted", func() string { return tour.suggestion(t, issue, true) }},
+			{"rejected", func() string { return tour.suggestion(t, issue, false) }},
+		} {
+			id := state.comment()
+			set := tour.send(t, route, tourRequest{
+				Path: map[string]string{"id": id}, Query: asSession,
+				Body: map[string]any{"state": state.state, "actor": map[string]any{"kind": "session", "id": tourSession}}, As: scopeless,
+			}, "")
+			if set.Code != http.StatusOK {
+				t.Errorf("the session token setting a comment %s: %d %s, want 200", state.state, set.Code, set.Body.String())
+				continue
+			}
+			stored := readThreadComment(t, tour.handler, id)
+			if state.state == "open" {
+				if stored.Resolved || stored.ResolvedBy != nil {
+					t.Errorf("the comment the session token reopened = %#v, want it open with no resolver", stored)
+				}
+				continue
+			}
+			if !stored.Resolved || stored.ResolvedBy == nil || stored.ResolvedBy.Kind != "session" || stored.ResolvedBy.ID != tourSession {
+				t.Errorf("the comment the session token set %s is resolved %t by %#v, want resolved by the session %s",
+					state.state, stored.Resolved, stored.ResolvedBy, tourSession)
+			}
 		}
-		assertGateRefused(t, "the session token accepting a comment", tour.send(t, route, tourRequest{
-			Path: map[string]string{"id": tour.comment(t, issue)}, Query: asSession,
-			Body: map[string]any{"state": "accepted"}, As: scopeless,
-		}, ""), model.ScopePerson, "state accepted")
 	})
 
 	t.Run("an ask's states", func(t *testing.T) {

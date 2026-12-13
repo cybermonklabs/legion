@@ -16,8 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			artifactRowText + " " + artifactIncludeText +
 			" A successful retired-document read carries Dispatch-Document-Retired: ?1, including a 304. " +
 			"A standing-document read or a refusal carries no retirement header. " +
-			"Writes to a retired document are refused: 409 DECISIONS_ARE_NODES for an issue's decisions document " +
-			"and 409 DOCUMENT_RETIRED for any other. " +
+			"Writes of a retired document's text are refused: 409 DECISIONS_ARE_NODES for an issue's decisions document " +
+			"and 409 DOCUMENT_RETIRED for any other. A rename writes only the name, and Dispatch takes it. " +
 			"Version sizes, including latest_version_size, count stored UTF-8 bytes of Markdown, or bytes of a file or image. " +
 			"Version rows, version write responses and events also report size. Metadata reads use the stored row's length, " +
 			"without rendering Markdown or reading document history. " +

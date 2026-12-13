@@ -27,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"It also refuses bindings to nonexistent placeholders or tool arguments, unknown selector arguments, fixed body members that duplicate arguments, and unknown tools. "+
 			"A relation must be a structural edge kind or a block[] attribute. "+
 			"The catalogue test reports writes that no action performs, but uncovered writes do not prevent mounting. "+
-			"The excluded tools' writes and the document header's review route are intentionally absent. "+
+			"The excluded tools' writes, dispatch_api aside, and the document header's review route are intentionally absent. "+
 			"An absent action cannot be performed through the catalogue. Model choice quality as the list grows is unmeasured.",
 			goingToolsLeftOutNames(), goingToolsAwaitingV2(), goingToolsLeftOutReasons()),
 		Handler:  s.listGoingActionsV2,
