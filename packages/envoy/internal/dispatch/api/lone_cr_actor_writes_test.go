@@ -574,7 +574,8 @@ type loneCRActRoute struct {
 	// actorFirst: the handler resolves the body actor before the act session (asks.go:520, :553).
 	actorFirst bool
 	// skipsCompare: an equal PUT returns before actSessionFromBody's session compare
-	// (v2_asks.go:879, :923), so the warning build takes a broker's interior CR there too.
+	// (v2_asks.go:879, :923), so the warning build takes any body actor.id there, a broker
+	// token's interior CR and another session's id included.
 	skipsCompare bool
 	// approve: the route needs approve, which a confirmed box sign-in's broker token holds.
 	approve bool
@@ -585,6 +586,7 @@ type loneCRActRoute struct {
 	ordinaryStatus int
 	personEntry    string
 	brokerEntry    string
+	otherEntry     string
 	prepare        func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (method, path string, body map[string]any, check func(t *testing.T, before, after loneCRStateSnapshot))
 }
 
@@ -595,19 +597,28 @@ func loneCRActCases(routes []loneCRActRoute) []loneCRFieldCase {
 		if route.viaBody {
 			field, terms = "actor.id", []string{"actor.id"}
 		}
-		for _, broker := range []bool{false, true} {
-			if broker && route.personOnly {
-				continue
-			}
-			credential, entry := "person-token", route.personEntry
+		credentials := []string{"person-token", "broker-own-session"}
+		switch {
+		case route.personOnly:
+			credentials = credentials[:1]
+		case route.skipsCompare:
+			credentials = append(credentials, "broker-other-session")
+		}
+		for _, credential := range credentials {
+			broker := credential != "person-token"
+			entry := route.personEntry
 			row := loneCRFieldCase{
 				fieldTerms: terms, code: "ACT_SESSION_INPUT", keyed: route.keyed, ordinaryStatus: route.ordinaryStatus,
 				refuses: loneCRAllFourRefused, base: "SIDEAAA-ACTING",
 			}
 			mismatch := loneCRCompatAnswer{status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"}
 			switch {
+			case credential == "broker-other-session":
+				entry = route.otherEntry
+				row.forms = []string{loneCRFormInterior, loneCRFormLeading, loneCRFormTrailing, loneCRFormOrdinary}
+				row.refuses = loneCRThreeRefused
 			case broker:
-				credential, entry = "broker-own-session", route.brokerEntry
+				entry = route.brokerEntry
 				row.base = brokerTestSession
 				row.forms = []string{loneCRFormInterior, loneCRFormLeading, loneCRFormTrailing, loneCRFormOnly, loneCRFormOrdinary}
 				row.refuses = []string{loneCRFormLeading, loneCRFormTrailing, loneCRFormOnly}
@@ -831,14 +842,20 @@ var loneCRRow2Routes = []loneCRActRoute{
 	loneCRAskStateRoute("declined", false),
 	loneCRAskStateRoute("declined", true),
 	{
-		name: "PUT /api/v2/asks/{id}/state an equal answer (no-op compare)", branch: "state:answered/", symbol: "warnLoneCRActSession", viaBody: true, keyed: true, skipsCompare: true,
+		name: "PUT /api/v2/asks/{id}/state an equal answer (no-op compare)", branch: "state:answered/unchanged/", symbol: "warnLoneCRActSession", viaBody: true, keyed: true, skipsCompare: true,
+		personEntry: "r02-put-api-v2-asks-id-state-actor-id-state-answered-unchanged-person-token",
+		brokerEntry: "r02-put-api-v2-asks-id-state-actor-id-state-answered-unchanged-broker-own-session",
+		otherEntry:  "r02-put-api-v2-asks-id-state-actor-id-state-answered-unchanged-broker-other-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			ask := loneCRAnsweredAsk(t, rig, false)
 			return http.MethodPut, "/api/v2/asks/" + ask + "/state", loneCRWithActor(map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil}, actor), loneCRUnchangedApartFromKeys
 		},
 	},
 	{
-		name: "PUT /api/v2/asks/{id}/state an equal decline (no-op compare)", branch: "state:declined/", symbol: "warnLoneCRActSession", viaBody: true, keyed: true, skipsCompare: true,
+		name: "PUT /api/v2/asks/{id}/state an equal decline (no-op compare)", branch: "state:declined/unchanged/", symbol: "warnLoneCRActSession", viaBody: true, keyed: true, skipsCompare: true,
+		personEntry: "r02-put-api-v2-asks-id-state-actor-id-state-declined-unchanged-person-token",
+		brokerEntry: "r02-put-api-v2-asks-id-state-actor-id-state-declined-unchanged-broker-own-session",
+		otherEntry:  "r02-put-api-v2-asks-id-state-actor-id-state-declined-unchanged-broker-other-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			ask := loneCRAnsweredAsk(t, rig, true)
 			return http.MethodPut, "/api/v2/asks/" + ask + "/state", loneCRWithActor(map[string]any{"state": "declined", "reason": "No view."}, actor), loneCRUnchangedApartFromKeys
