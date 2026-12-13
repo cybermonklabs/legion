@@ -29,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"adds its own such branches after them, each carrying repo. " +
 			"Repository applicability restricts every check class to that repository's actual heads or branches, " +
 			"including the merge required on a branch and the current deploy of a production or graph check. " +
-			"Names ignore case, strip one trailing .git and follow configured repository renames. " +
+			"Names ignore case and strip one trailing .git. " +
 			"A result of another repository never counts, even at the same SHA. Missing applicable heads " +
 			"or invalid nonempty scope do not fall back to the issue's repository. A blank ci_repo retains " +
 			"all unscoped required-head obligations. Ordinary checks derive no CI result. " +

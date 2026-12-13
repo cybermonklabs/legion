@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -54,11 +53,10 @@ func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 	}
 }
 
-// windowAttributor is the Attributor of a process whose merge window runs for acme/widgets alone,
-// with no rename pairs: what marks a link as the API of such a process does
-// (Attributor.WithMergeWindow).
+// windowAttributor is the Attributor of a process whose merge window runs for acme/widgets alone:
+// what marks a link as the API of such a process does (Attributor.WithMergeWindow).
 func windowAttributor() *Attributor {
-	return NewAttributor(refs.Renames{}).WithMergeWindow([]string{"acme/widgets"})
+	return NewAttributor().WithMergeWindow([]string{"acme/widgets"})
 }
 
 // linkPull makes issue the one issue that links url, as an issue write stores its links
@@ -739,7 +737,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 		mustEncode(t, w, []any{})
 	})
 	client := fake.newTestClient()
-	attributor := unrenamed()
+	attributor := NewAttributor()
 	linkPull(t, ctx, pool, "LINK-2", url)
 
 	tracer := &pauseAfterQuery{sql: attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
@@ -829,9 +827,9 @@ func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time
 }
 
 // windowVerdicts is each head of acme/widgets as the merge window judges it now, from the snapshot
-// the evaluator loads (Attributor.LoadWindowSnapshot) through the Attributor of a process with no
-// rename pairs, at the database's clock (windowSnapshotNow), with every conflict question answered
-// a conflict: its conclusion and its title.
+// the evaluator loads (Attributor.LoadWindowSnapshot) through the process's Attributor, at the
+// database's clock (windowSnapshotNow), with every conflict question answered a conflict: its
+// conclusion and its title.
 func windowVerdicts(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
 	return windowVerdictsBy(t, ctx, pool, windowAttributor())
@@ -1196,7 +1194,7 @@ func TestALinkOwesNoReadToARepositoryTheWindowDoesNotRunFor(t *testing.T) {
 		number     int
 	}{
 		{"a repository the window no longer runs for", windowAttributor(), "acme/gadgets", 22},
-		{"a process whose window is off", unrenamed(), "acme/widgets", 20},
+		{"a process whose window is off", NewAttributor(), "acme/widgets", 20},
 	} {
 		markLinks(t, ctx, pool, row.attributor, fmt.Sprintf("https://github.com/%s/pull/%d", row.repo, row.number))
 		if linkReadOwed(t, ctx, pool, row.repo, row.number) {

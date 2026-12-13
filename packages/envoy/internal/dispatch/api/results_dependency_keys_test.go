@@ -66,7 +66,7 @@ const pageAttempts = 3
 // TestEveryGitHubRouteOfTheResultsReadHasAKeyRow, and its row is added here, with the place that
 // keys it.
 var dependencyKeys = []dependencyRow{
-	// Keyed by the canonical repository and the commit: delivery.commitPullKey, and the reader's
+	// Keyed by the repository and the commit: delivery.commitPullKey, and the reader's
 	// askedPulls and speculative reads, each naming a linked repository by the one spelling the read
 	// walks it by (comparisonReader.spellings). The reader's walk memo, readThroughs, adds the
 	// result's issue to that pair, the repository named as the one the result's commit is of, ""
