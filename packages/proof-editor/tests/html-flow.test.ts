@@ -2,11 +2,10 @@
  * How this package reads a block of HTML. The Proof schema has no node for one and gains none; it
  * has the inline `html` node a tag inside a paragraph is drawn as.
  *
- * Two readings meet here. micromark opened an HTML block of one complete tag (kind 7) on a
- * paragraph's lazy continuation line, which exits the containers behind that line; CommonMark
- * forbids a type-7 block from interrupting a paragraph at all, and goldmark — the Dispatch
- * server's reader — obeys that. `src/html-flow.ts` is the copy of micromark's construct whose one
- * changed line closes that, registered the way the container directive's own copy is (#2403).
+ * micromark opened an HTML block of one complete tag (kind 7) on a paragraph's lazy continuation
+ * line, which exits the containers behind that line; CommonMark forbids a type-7 block from
+ * interrupting a paragraph at all. `src/html-flow.ts` is the copy of micromark's construct whose
+ * one changed line closes that, registered the way the container directive's own copy is (#2403).
  *
  * A block of HTML that does open then stands where only a block node may. Milkdown built the
  * inline `html` node there, so the parse threw `Cannot create node for doc` and the whole view

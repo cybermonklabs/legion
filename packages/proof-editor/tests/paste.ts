@@ -266,10 +266,8 @@ export function columnAlignmentOf(alignment: unknown): ColumnAlignment {
 }
 
 /** The alignment a delimiter cell names: `---` none, `:---` left, `---:` right and `:---:`
- *  centre. The document service reads the same four, and a column goldmark reports as
- *  `AlignNone` has no alignment at all (`parseTableRow`,
- *  packages/envoy/internal/dispatch/pmdoc/parse.go), which its writer writes back as `---`
- *  (`tableAlignment`, render_table.go). */
+ *  centre, as the engine reads a delimiter cell for the editor and the document service alike. A
+ *  column with no alignment is written back as `---`. */
 function alignmentOf(cell: string): ColumnAlignment {
   const written = cell.trim();
   const left = written.startsWith(":");
