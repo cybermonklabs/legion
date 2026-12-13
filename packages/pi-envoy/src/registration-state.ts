@@ -55,6 +55,12 @@ export type RoleClaimOutcome =
   | { readonly claimed: true; readonly warnings: readonly string[] }
   | { readonly claimed: false };
 
+interface PendingRoleClaim {
+  readonly role: string;
+  /** True only once the listener's grant is installed locally for the still-active task. */
+  readonly settled: Promise<boolean>;
+}
+
 /** The warnings this module writes; `logger` from the host satisfies it. */
 export interface RegistrationStateLog {
   readonly warn: (message: string, context?: Record<string, unknown>) => void;
@@ -381,6 +387,11 @@ export interface RegistrationState {
   // — readers —
   /** The role this session holds, if any. */
   readonly heldRole: () => string | undefined;
+  /**
+   * The claim on the wire for this session, not a held role. A matching inbound frame waits for
+   * its settlement before classification; a failed or abandoned claim leaves it for redelivery.
+   */
+  readonly pendingRoleClaim: (sessionID: string) => PendingRoleClaim | undefined;
   /** Whether `topic` is the role topic this session holds. */
   readonly holdsRoleTopic: (topic: string) => boolean;
   /** The session id the listener names for the role this session holds. */
@@ -453,6 +464,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   const agentSessions = new Set<string>();
   // The session whose agent subject, stream watch and registered interests a pass opened in full.
   let inboundOpenFor = "";
+  const pendingClaims = new Map<string, PendingRoleClaim & { readonly land: () => void }>();
 
   const heldRole = (): string | undefined => claimedRoleTopic?.slice(ROLE_TOPIC_PREFIX.length);
   const isRoleBound = (subject: string): boolean =>
@@ -465,6 +477,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     claimedRoleSessionID = sessionID;
     const role = heldRole();
     if (role === undefined) return;
+    const pending = pendingClaims.get(sessionID);
+    if (pending?.role === role) pending.land();
     // Topics opened for another role than this hold's (a resumed session's wanted role, whose
     // claim decided nothing) are that role's to close, not this one's to keep.
     const dropped = deps.roleTopics.open(role, sessionID);
@@ -635,7 +649,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       return restored;
     };
 
-    const claimRole = async (
+    const claimRoleNow = async (
       role: string,
       options: {
         readonly soft?: boolean;
@@ -751,6 +765,34 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         `the role move that claimed ${role} for session ${id} ended: the session's stop began as the claim landed`
       );
       return { claimed: true, warnings: result.warnings };
+    };
+
+    const claimRole: TaskHandle["claimRole"] = async (role, options) => {
+      const id = actingFor();
+      guard();
+      const settled = Promise.withResolvers<boolean>();
+      // The queue can abandon a task while its listener request is still on the wire. Waiting
+      // frames must go back then, without waiting for that request's eventual answer.
+      const timer = setTimeout(
+        () => settled.resolve(false),
+        Math.max(0, deadlineAt - performance.now())
+      );
+      const pending = {
+        role,
+        settled: settled.promise,
+        land: () => {
+          clearTimeout(timer);
+          settled.resolve(acting());
+        },
+      };
+      pendingClaims.set(id, pending);
+      try {
+        return await claimRoleNow(role, options);
+      } finally {
+        clearTimeout(timer);
+        if (pendingClaims.get(id) === pending) pendingClaims.delete(id);
+        settled.resolve(false);
+      }
     };
 
     const reassertRole = async (role: string, afterOutage: boolean): Promise<RoleReassertion> => {
@@ -981,6 +1023,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     adoptClaimAfterSessionMoved: moveHold,
 
     heldRole,
+    pendingRoleClaim: (sessionID) => pendingClaims.get(sessionID),
     holdsRoleTopic: (topic) => claimedRoleTopic === topic,
     holdSessionID: () => claimedRoleSessionID,
     isRoleBound,

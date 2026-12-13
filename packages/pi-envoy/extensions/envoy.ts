@@ -3190,9 +3190,29 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // shown as it came while the daemon serves no read-back, as it was before the read-back, and
     // dropped once it does, since that daemon marks every notice it publishes.
     const controller = publishedInterface?.roleClaim.controllerProcess === true;
-    const hint = controller
+    let hint = controller
       ? controllerInbound(rendered, { session, role: registrationState.heldRole() })
       : undefined;
+    if (hint?.kind === "drop") {
+      const pending = registrationState.pendingRoleClaim(session);
+      if (
+        pending !== undefined &&
+        controllerInbound(rendered, { session, role: pending.role }).kind !== "drop"
+      ) {
+        // The listener can forward the role's messages before its claim response reaches us.
+        // A tentative address only selects what waits; only an installed grant admits it.
+        const landed = await pending.settled;
+        if (!relayOpen(owner) || !landed) {
+          relayed.nak();
+          return;
+        }
+        hint = controllerInbound(rendered, { session, role: registrationState.heldRole() });
+        if (hint.kind === "drop") {
+          relayed.nak();
+          return;
+        }
+      }
+    }
     if (hint !== undefined && (hint.kind === "daemon" || hint.kind === "unmarked")) {
       const key = hint.kind === "daemon" ? hint.key : undefined;
       const read = publishedInterface?.roleClaim.readControllerNotice;

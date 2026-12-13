@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Controller sessions wait for a pending role claim before classifying messages addressed
+    to that role. A refused, failed or abandoned claim leaves the message available for
+    redelivery instead of recording and acknowledging a dropped message.
+time: 2026-12-13T00:00:00Z
+custom:
+    Issue: INFRA-7923
