@@ -321,6 +321,7 @@ function PaintedBody({
       rawHtml: "text",
       references,
       softBreaks,
+      wholeText: wholeText && referenceText === markdown,
     }
   );
   // Name every overflowing code block, table and Mermaid preview drawn in a block body, without

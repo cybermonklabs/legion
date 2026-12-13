@@ -24,6 +24,7 @@ import {
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
 import { drawCodeHighlights } from "./code-highlighting";
+import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { useHeldMarkdown } from "./held-markdown";
@@ -270,6 +271,9 @@ export type RenderedMarkdownOptions = {
   /** What the link pass may link in the painted text (`ReferenceLinking`): what the surface's
    *  own reading of its source cites and what is known about it (`useTextReferences`). */
   references: ReferenceLinking;
+  /** Whether a pending literal source is a whole text, read past its byte order mark. Parsed
+   *  text nodes remain pieces of their document. */
+  wholeText?: boolean;
 } & (
   | { readonly paintInSlices?: PaintMarkdownInSlices; readonly buildInSlices?: never }
   | { readonly paintInSlices?: never; readonly buildInSlices: BuildMarkdownInSlices }
@@ -331,9 +335,10 @@ function portalAnchors(
   element: HTMLElement,
   decorate: DecorateMarkdown | undefined,
   references: ReferenceLinking,
-  host: ReferenceHost
+  host: ReferenceHost,
+  extent?: TextExtent
 ): PortalAnchors {
-  linkifyDispatchRefs(element, references);
+  linkifyDispatchRefs(element, references, extent);
   const found = collectReferenceAnchors(element);
   const live = hostLinksReferences(host) ? found : inertLinks(element, found);
   decorate?.(element);
@@ -627,6 +632,7 @@ export function useRenderedMarkdown(
     rawHtml = "refuse",
     references,
     softBreaks = "space",
+    wholeText = false,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;
@@ -723,10 +729,10 @@ export function useRenderedMarkdown(
       setPictureAnchors(anchors.pictures);
     }
 
-    function showSource(): void {
+    function showSource(extent?: TextExtent): void {
       element.replaceChildren(document.createTextNode(markdown));
       setAskHosts(NO_ASK_HOSTS);
-      setAnchors(portalAnchors(element, decorate, references, host));
+      setAnchors(portalAnchors(element, decorate, references, host, extent));
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
@@ -927,7 +933,7 @@ export function useRenderedMarkdown(
             // Do not put literal text beside the formatted batches already reaching the page.
             return;
           }
-          showSource();
+          showSource({ wholeText });
           return;
         }
         readyRender.current = render;
@@ -955,6 +961,7 @@ export function useRenderedMarkdown(
     root,
     softBreaks,
     tree,
+    wholeText,
   ]);
 
   // Every reference the element draws, each with the element that is it, goes to the page's one

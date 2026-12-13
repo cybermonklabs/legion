@@ -12,6 +12,7 @@ import { createContext, type ReactNode, useContext, useLayoutEffect, useState } 
 import { dispatchOrigins, hereHref } from "../../api/origins";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { borderDefault } from "../../theme/shell-classes";
+import type { TextExtent } from "./code-ranges";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
@@ -569,8 +570,16 @@ function linkRunReferences(
  * A reference a search mark falls in is linked first (`linkMarkedReferences`), since a reference
  * a search split is no longer one text node for this pass to read; its link holds the server's
  * marks where the server put them.
+ *
+ * Parsed text nodes are pieces of their document. A pending paint holds the literal source in
+ * one text node instead, so its caller supplies that source's extent: a whole source's leading
+ * U+FEFF is a byte order mark, not a character against which a bare key cannot start.
  */
-export function linkifyDispatchRefs(root: HTMLElement, linking: ReferenceLinking): void {
+export function linkifyDispatchRefs(
+  root: HTMLElement,
+  linking: ReferenceLinking,
+  extent: TextExtent = {}
+): void {
   const { cited, facts } = linking;
   if (cited.size === 0) {
     return;
@@ -585,7 +594,7 @@ export function linkifyDispatchRefs(root: HTMLElement, linking: ReferenceLinking
   }
   for (const textNode of candidates) {
     const value = textNode.data;
-    const found = readTextReferences(value, facts).references.filter((reference) =>
+    const found = readTextReferences(value, facts, extent).references.filter((reference) =>
       linksReference(reference, cited)
     );
     if (found.length === 0) {

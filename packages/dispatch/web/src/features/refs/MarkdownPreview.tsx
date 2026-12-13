@@ -139,6 +139,7 @@ export function MarkdownPreview({
       // draws as nothing and any other raw HTML as its own characters (`MarkdownBody`).
       rawHtml: "text",
       references,
+      wholeText,
     }
   );
   // The whole text for a pointer reader is the one plain-text projection, where a reference
