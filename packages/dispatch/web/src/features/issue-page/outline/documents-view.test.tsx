@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../../__tests__/document-runtime";
 import { graphNode } from "../../../__tests__/graph-fixture";
+import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerRequests } from "../../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -115,6 +116,14 @@ function document(index = 1, fields: Partial<Artifact> = {}): Artifact {
   };
 }
 
+function deletedDocument(artifact: Artifact): Artifact {
+  return {
+    ...artifact,
+    deleted_at: "2026-11-30T10:00:00Z",
+    deleted_by: { id: "bob", kind: "user" },
+  };
+}
+
 function compact(artifact: Artifact): FolderArtifact {
   const { versions, ...fields } = artifact;
   const newest = versionsNewestFirst(versions)[0];
@@ -152,7 +161,12 @@ function page<T>(items: readonly T[], request: FolderPageRequest): FolderPage<T>
 
 /** A controlled resource boundary, not a second UI store: reads reflect only server answers. */
 function resource(documents = [document()], folders: Folder[] = []) {
-  const state = { documents, folders, placement: new Map<string, string | null>() };
+  const state = {
+    deleted: [] as Artifact[],
+    documents,
+    folders,
+    placement: new Map<string, string | null>(),
+  };
   const placement = (id: string): ArtifactPlacement => {
     const artifact = state.documents.find((item) => item.id === id);
     const folderId = state.placement.get(id) ?? null;
@@ -289,7 +303,11 @@ function draw(
       version: null,
     });
   }
-  const list = spyOn(api, "listArtifacts").mockImplementation(async () => server.state.documents);
+  const list = spyOn(api, "listArtifacts").mockImplementation(async (_key, query) =>
+    query?.include_deleted
+      ? [...server.state.documents, ...server.state.deleted]
+      : server.state.documents
+  );
   const record = spyOn(api, "getArtifact").mockImplementation(async (id) => {
     const artifact = server.state.documents.find((item) => item.id === id);
     if (artifact === undefined) {
@@ -437,6 +455,7 @@ describe("Documents' pure resource model", () => {
       "folder.removed",
       "artifact.placed",
       "artifact.removed",
+      "artifact.restored",
       "document.retired",
     ]) {
       expect(documentsEventAffectsIssue({ issue_key: KEY, type }, KEY)).toBe(true);
@@ -669,6 +688,85 @@ describe("Documents as drawn", () => {
     expect(screen.getByRole("button", { name: "Back to Documents" })).toBeVisible();
   });
 
+  test("DV-04: a cold address of a deleted document draws its deleted page, and Restore opens it", async () => {
+    const live = document(2);
+    const server = resource([document(1)]);
+    server.state.deleted = [deletedDocument(live)];
+    const restoreArtifact = spyOn(api, "restoreArtifact").mockImplementation(async () => {
+      server.state.deleted = [];
+      server.state.documents = [...server.state.documents, live];
+      return live;
+    });
+    restored.push(() => restoreArtifact.mockRestore());
+    const { client, view } = draw(
+      server,
+      {},
+      buildIssuePath({ key: KEY, kind: "artifact", slug: live.slug })
+    );
+    client.setQueryData(["artifact", live.id], live);
+    client.setQueryData(["artifact", live.id, "blocks"], []);
+    client.setQueryData(["artifact", live.id, "text"], {
+      markdown: "The whole document, not a single node.",
+      token: "sha256:document",
+      unsettled: true,
+      version: null,
+    });
+    const page = await screen.findByTestId("deleted-document");
+    expect(within(page).getByRole("heading", { name: live.name })).toBeVisible();
+    expect(page.textContent).toContain("Deleted by bob at ");
+    expect(screen.getByRole("button", { name: "Back to Documents" })).toBeVisible();
+    expect(view.container.querySelector("[data-open-document]")).toBeNull();
+    await userEvent.setup().click(within(page).getByRole("button", { name: "Restore" }));
+    await screen.findByLabelText("Document editor");
+    expect(restoreArtifact).toHaveBeenCalledWith(live.id, keyedAttempt);
+    expect(view.container.querySelector("[data-open-document]")).toHaveAttribute(
+      "data-open-document",
+      live.id
+    );
+    expect(screen.queryByTestId("deleted-document")).toBeNull();
+  });
+
+  test("DV-04: an open document deleted live gives way to its deleted page, whose Back returns to the list", async () => {
+    const artifact = document();
+    const server = resource([artifact]);
+    const { events, view } = draw(
+      server,
+      {},
+      buildIssuePath({ key: KEY, kind: "artifact", slug: artifact.slug })
+    );
+    await screen.findByLabelText("Document editor");
+    server.state.documents = [];
+    server.state.deleted = [deletedDocument(artifact)];
+    act(() => events.emit({ issue_key: KEY, type: "artifact.removed" }));
+    const page = await screen.findByTestId("deleted-document");
+    expect(page.textContent).toContain("Deleted by bob at ");
+    expect(within(page).getByRole("button", { name: "Restore" })).toBeVisible();
+    expect(view.container.querySelector("[data-open-document]")).toBeNull();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Back to Documents" }));
+    await waitFor(() => expect(screen.getByText("No documents or folders yet.")).toBeVisible());
+    expect(screen.queryByTestId("deleted-document")).toBeNull();
+  });
+
+  test("DV-04: an address no document answers, live or deleted, says so, and Back returns to the list", async () => {
+    const artifact = document();
+    const server = resource([artifact]);
+    server.state.deleted = [deletedDocument(document(2))];
+    // This view opens a live document by its exact slug only, never by its name.
+    for (const address of ["no-such-document", artifact.name]) {
+      const { view } = draw(
+        server,
+        {},
+        buildIssuePath({ key: KEY, kind: "artifact", slug: address })
+      );
+      expect(await screen.findByText("Document not found.")).toBeVisible();
+      expect(screen.queryByTestId("deleted-document")).toBeNull();
+      expect(view.container.querySelector("[data-open-document]")).toBeNull();
+      await userEvent.setup().click(screen.getByRole("button", { name: "Back to Documents" }));
+      await waitFor(() => expect(screen.getByRole("link", { name: artifact.name })).toBeVisible());
+      view.unmount();
+    }
+  });
+
   test("DV-05: create a folder, rename it, and move another folder under it through the resource", async () => {
     const server = resource([], [folder("Birch")]);
     const { view } = draw(server);
@@ -857,6 +955,39 @@ describe("Documents as drawn", () => {
       "data-live-event",
       "folder/live-event"
     );
+  });
+
+  test("DV-08 folder/live-event: a restored document reappears for every reader of its own issue, and another issue's restore re-reads nothing", async () => {
+    const artifact = document();
+    const server = resource([artifact], []);
+    const events = eventSource();
+    const first = draw(server, { subscribe: events.subscribe });
+    const second = draw(server, { subscribe: events.subscribe });
+    const readers = [first.view.container, second.view.container];
+    await waitFor(() => {
+      for (const reader of readers) {
+        expect(within(reader).getByRole("link", { name: artifact.name })).toBeVisible();
+      }
+    });
+
+    server.state.documents = [];
+    act(() => events.emit({ issue_key: KEY, type: "artifact.removed" }));
+    await waitFor(() => {
+      for (const reader of readers) {
+        expect(within(reader).queryByRole("link", { name: artifact.name })).toBeNull();
+      }
+    });
+
+    server.state.documents = [artifact];
+    const reads = server.api.listEntries.mock.calls.length;
+    await act(async () => events.emit({ issue_key: "OTHER-1", type: "artifact.restored" }));
+    expect(server.api.listEntries).toHaveBeenCalledTimes(reads);
+    act(() => events.emit({ issue_key: KEY, type: "artifact.restored" }));
+    await waitFor(() => {
+      for (const reader of readers) {
+        expect(within(reader).getByRole("link", { name: artifact.name })).toBeVisible();
+      }
+    });
   });
 
   test("DV-09: a node-mode owner awaiting binding has no enabled folder write path", async () => {

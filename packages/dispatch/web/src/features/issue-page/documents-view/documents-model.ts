@@ -183,6 +183,7 @@ export function documentsEventAffectsIssue(event: unknown, issueKey: string): bo
         "artifact.created",
         "artifact.removed",
         "artifact.renamed",
+        "artifact.restored",
         "artifact.version",
         "document.retired",
       ].includes(event.type))
