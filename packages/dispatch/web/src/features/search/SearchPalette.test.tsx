@@ -1450,6 +1450,7 @@ test("a background refetch keeps the actions the query starts and the hits walka
     act(() => {
       finished = view.queryClient.refetchQueries();
     });
+    await tick(0);
     await waitFor(() => expect(search).toHaveBeenCalledTimes(calls));
     return { ...answer, finished };
   };
