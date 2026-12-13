@@ -6,10 +6,12 @@ body: >-
   record the pull request, the kept facts apply in stream order in that same transaction: a head,
   base, state or merge older than the recording does nothing, and a settlement, a dequeue and a
   review apply whether older or newer, a review with its body restored and its author's permission
-  read just before the recording. A fact and its recorder serialize on the pull request's number.
-  Kept facts no path records are deleted after the stream's MaxAge, and each deletion pass that
-  deletes any logs the count. A checks settlement of an unrecorded pull request is kept rather than
-  dropped, so the consumer no longer writes the "a checks settlement was dropped" line for it.
+  read just before the recording. Where that read fails, the recording commits nothing and runs
+  again, and the review stays kept. A fact and its recorder serialize on the pull request's number.
+  Kept facts no path records are deleted after the stream's MaxAge, or after 72 hours on a stream
+  that keeps messages for ever, and each deletion pass that deletes any logs the count. A checks
+  settlement of an unrecorded pull request is kept rather than dropped, so the consumer no longer
+  writes the "a checks settlement was dropped" line for it.
 time: 2026-12-13T15:03:15Z
 custom:
     Issue: INFRA-9065

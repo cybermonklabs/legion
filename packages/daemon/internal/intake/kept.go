@@ -744,12 +744,23 @@ func (c *Consumers) keptFactsBound() time.Duration {
 
 // DeleteExpiredKeptFacts is one deletion pass: it deletes this project's kept facts kept at or
 // before the consumers' clock less the kept facts' bound (keptFactsBound), and answers how many it
-// deleted. A pass that deletes any writes KeptFactsDeletedLine with the count.
+// deleted. It reads first, read-only, whether any has expired, so a pass with nothing to delete
+// takes no read-write transaction. A pass that deletes any writes KeptFactsDeletedLine with the
+// count.
 func (c *Consumers) DeleteExpiredKeptFacts(ctx context.Context) (int64, error) {
 	bound := c.keptFactsBound()
 	before := c.spec.Now().Add(-bound)
+	ctx = store.ForConcurrentWorker(ctx)
+	var expired bool
+	if err := store.TransactWith(ctx, c.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		expired, err = record.KeptFactsExpired(ctx, tx, c.spec.Project, before)
+		return err
+	}); err != nil || !expired {
+		return 0, err
+	}
 	var deleted int64
-	if err := store.Transact(store.ForConcurrentWorker(ctx), c.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		deleted, err = record.DeleteExpiredKeptFacts(ctx, tx, c.spec.Project, before)
 		return err

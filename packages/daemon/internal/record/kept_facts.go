@@ -98,6 +98,16 @@ func TakeKeptPullRequestFacts(ctx context.Context, tx pgx.Tx, names []string, nu
 	return kept, nil
 }
 
+// KeptFactsExpired says whether project kept any fact at or before before, a fact the next
+// deletion pass deletes (DeleteExpiredKeptFacts).
+func KeptFactsExpired(ctx context.Context, tx pgx.Tx, project string, before time.Time) (bool, error) {
+	var expired bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from kept_pull_request_facts where project = $1 and kept_at <= $2)`, project, before).Scan(&expired); err != nil {
+		return false, fmt.Errorf("read whether %s kept a fact at or before %s: %w", project, before.UTC().Format(time.RFC3339Nano), err)
+	}
+	return expired, nil
+}
+
 // DeleteExpiredKeptFacts deletes project's kept facts kept at or before before, the facts of pull
 // requests no path recorded within their bound, and answers how many it deleted.
 func DeleteExpiredKeptFacts(ctx context.Context, tx pgx.Tx, project string, before time.Time) (int64, error) {

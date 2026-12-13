@@ -423,10 +423,18 @@ func captureRecorded(t *testing.T, pool *store.Pool) bool {
 // after the recorder commits it reads #86 recorded and applies. Each run ends with one merge-queue
 // read and nothing kept.
 //
+// One more run keeps a person's review of #86 and holds the link read that records #86 after it took
+// its keys; the daemon's own read then follows a newer head (followHead) and applies its
+// synchronize, which has no stream position and so is neither kept nor judged older: it still waits
+// on #86's identity behind the recorder, which applies the kept review first, so the review is not
+// overtaken (the architect's review of spec v18, dispatch://INFRA-9065/comment/f1c9c3b7-b65f-4bc2-84be-054a8d1b163c).
+//
 // Control: take legion_take_pull_request_keys out of ApplyFact, and each recorder commits while the
 // dequeue is held after its read; the dequeue then writes its kept fact after the recording, no path
 // applies it, and the run ends with no merge-queue read and a kept fact left. Key the lock on the
-// repository as the fact spells it, and the run renamed fails the same way.
+// repository as the fact spells it, and the run renamed fails the same way. Let a fact with no
+// stream position take no pull-request key, and the followHead synchronize applies to no row before
+// the recording, so #86 stays at the recorded head.
 func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 	// Not parallel: intake.UseTestHooks sets the process's hooks.
 	for _, recorder := range []string{"link read", "opened", "handoff opened", "branch read", "start read", "boot links", "renamed", "recorder first"} {
@@ -517,6 +525,77 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 			}
 		})
 	}
+	t.Run("followHead behind a kept review", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
+		seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
+		forgetCapturePullRequest(t, pool)
+		var reads, writerReads atomic.Int64
+		w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
+		order := &replayRig{t: t, pool: pool}
+		w.handlers = append(w.handlers, replayApplies{order})
+		if err := keepAt(w, 5, keptReviewOf(801, "approved", 0)); err != nil {
+			t.Fatalf("keep the review: %v", err)
+		}
+		recorderCtx, source, recorderID, fact := serializeRecorder(t, pool, "link read")
+		held, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		restore := intake.UseTestHooks(intake.TestHooks{Unserialized: true, AfterPullRequestKeys: func(_ context.Context, _, eventID string, _ intake.Fact) {
+			if eventID == recorderID {
+				once.Do(func() { close(held); <-release })
+			}
+		}})
+		defer restore()
+		recorded, followed := make(chan error, 1), make(chan error, 1)
+		go func() {
+			_, err := intake.ApplyFact(recorderCtx, w.pool, source, recorderID, fact, w.handlers...)
+			recorded <- err
+		}()
+		select {
+		case <-held:
+		case err := <-recorded:
+			t.Fatalf("the recorder ended before its hold: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("the recorder never reached its hold")
+		}
+		go func() {
+			head := intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 86, Branch: "legion/CAPTURE-1", Before: captureHead, Sender: "author",
+				HeadSHA: replayMovedHead}
+			_, err := intake.ApplyFact(context.Background(), w.pool, "github", "head-read:86", head, w.handlers...)
+			followed <- err
+		}()
+		if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
+			select {
+			case err := <-followed:
+				followed <- err
+				return true
+			default:
+				return identityLockWaiters(t, pool) > 0
+			}
+		}) {
+			t.Fatal("the followHead synchronize neither waited on #86's identity nor committed")
+		}
+		close(release)
+		for name, done := range map[string]chan error{"the recorder": recorded, "the followHead synchronize": followed} {
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatalf("%s did not end", name)
+			}
+		}
+		if want, got := []string{"link read", "review", "synchronize to " + replayMovedHead[:7]}, order.applies(); !slices.Equal(got, want) {
+			t.Fatalf("the facts applied in order %q, want %q: the kept review before the followHead synchronize", got, want)
+		}
+		if _, pr := capturePhase(t, pool); pr == nil || pr.HeadSHA != replayMovedHead {
+			t.Fatalf("#86 = %+v, want it at the followed head %s", pr, replayMovedHead)
+		}
+		if decision, _ := reviewerDecision(t, pool); decision != "approved" {
+			t.Fatalf("the round's decision = %q, want approved", decision)
+		}
+	})
 }
 
 // linkReadOfCapture links #86 from CAPTURE-1 and applies the read of that link as the outbox's link

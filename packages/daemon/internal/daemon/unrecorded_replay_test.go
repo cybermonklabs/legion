@@ -671,61 +671,115 @@ func advisoryLockWaiters(t *testing.T, pool *store.Pool) int {
 	return count
 }
 
+// boundRig is the intake consumers of a stream of its own whose MaxAge is maxAge, for CAPTURE on
+// pool, with the daemon's clock under the test's control (set) and the consumers' log (log).
+type boundRig struct {
+	consumers *intake.Consumers
+	log       syncBuffer
+	mu        sync.Mutex
+	now       time.Time
+}
+
+func newBoundRig(t *testing.T, pool *store.Pool, maxAge time.Duration, now time.Time) *boundRig {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	conn := testnats.Connect(t, testnats.URL(t))
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}, MaxAge: maxAge})
+	b := &boundRig{now: now}
+	b.consumers, err = intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
+		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: 10 * time.Second, NakDelay: time.Second,
+		Logger: slog.New(slog.NewTextHandler(&b.log, nil)), Now: b.clock,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the bound test's consumers"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the bound test's consumers"),
+	})
+	if err != nil {
+		t.Fatalf("OpenConsumers: %v", err)
+	}
+	return b
+}
+
+func (b *boundRig) clock() time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.now
+}
+
+func (b *boundRig) set(at time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.now = at
+}
+
+// pass runs one deletion pass at the daemon's clock at, and answers what it deleted.
+func (b *boundRig) pass(t *testing.T, at time.Time) int64 {
+	t.Helper()
+	b.set(at)
+	deleted, err := b.consumers.DeleteExpiredKeptFacts(context.Background())
+	if err != nil {
+		t.Fatalf("the deletion pass at %s: %v", at.Format(time.RFC3339), err)
+	}
+	return deleted
+}
+
+// deletedLine is the last line of the deletion passes, "" for none.
+func (b *boundRig) deletedLine() string {
+	var line string
+	for _, l := range strings.Split(b.log.String(), "\n") {
+		if strings.Contains(l, intake.KeptFactsDeletedLine) {
+			line = l
+		}
+	}
+	return line
+}
+
+// keptOf is the count of kept facts of pull request number.
+func keptOf(t *testing.T, pool *store.Pool, number int) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), `select count(*) from kept_pull_request_facts where number = $1`, number).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 // c-unrecorded-replay's bound test, with the daemon's clock under the test's control: the intake
 // consumers of a stream whose MaxAge is 72 hours keep a close and a dequeue of a pull request no path
 // records (#401). A deletion pass at 72 hours less one minute after they were kept deletes nothing;
 // a pass at 72 hours deletes both, and its line counts 2 deleted kept facts; a kept fact of #402,
 // kept one hour later, remains. The same runs with a stream whose MaxAge is 1 hour, where #402 is
-// kept half an hour later and the facts go at the first pass after 1 hour.
+// kept half an hour later and the facts go at the first pass after 1 hour, and with a stream whose
+// MaxAge is 0, which deletes nothing, where the kept facts still go at their own bound of 72 hours
+// (intake.KeptFactsBoundWithoutMaxAge). One more run keeps a review of #86 whose author's permission
+// read fails at every recording: the link read that would record #86 commits nothing and the review
+// stays kept, until the pass at the bound deletes it and counts it; the read that then records #86
+// applies no review.
 //
 // Controls: leave out the deletion, and the kept facts remain after the bound; delete with no log
 // line, and the test finds no count; delete at the first pass whatever the age, and the pass at the
 // bound less one minute deletes both; fix the bound at 72 hours, and the run whose stream keeps
-// messages for 1 hour finds the kept facts after 1 hour and one pass.
+// messages for 1 hour finds the kept facts after 1 hour and one pass; read a MaxAge of 0 as no bound
+// for the kept facts, and the run of that stream finds them after 72 hours and one pass.
 func TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		maxAge, later time.Duration
+		name                 string
+		maxAge, bound, later time.Duration
 	}{
-		{name: "a stream of 72 hours", maxAge: 72 * time.Hour, later: time.Hour},
-		{name: "a stream of one hour", maxAge: time.Hour, later: 30 * time.Minute},
+		{name: "a stream of 72 hours", maxAge: 72 * time.Hour, bound: 72 * time.Hour, later: time.Hour},
+		{name: "a stream of one hour", maxAge: time.Hour, bound: time.Hour, later: 30 * time.Minute},
+		{name: "a stream that deletes nothing", maxAge: 0, bound: intake.KeptFactsBoundWithoutMaxAge, later: time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
 			pool := isolatedOutboxPool(t)
 			seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
-			conn := testnats.Connect(t, testnats.URL(t))
-			js, err := jetstream.New(conn)
-			if err != nil {
-				t.Fatalf("open JetStream: %v", err)
-			}
-			testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}, MaxAge: tc.maxAge})
 			kept := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-			var mu sync.Mutex
-			now := kept
-			clock := func() time.Time {
-				mu.Lock()
-				defer mu.Unlock()
-				return now
-			}
-			setClock := func(at time.Time) {
-				mu.Lock()
-				defer mu.Unlock()
-				now = at
-			}
-			var log syncBuffer
-			consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
-				Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: 10 * time.Second, NakDelay: time.Second,
-				Logger: slog.New(slog.NewTextHandler(&log, nil)), Now: clock,
-				ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the bound test's consumers"),
-				ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the bound test's consumers"),
-			})
-			if err != nil {
-				t.Fatalf("OpenConsumers: %v", err)
-			}
+			b := newBoundRig(t, pool, tc.maxAge, kept)
 			var reads, writerReads atomic.Int64
 			w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
 			keep := func(seq uint64, at time.Time, eventID string, fact intake.Fact) {
@@ -738,45 +792,81 @@ func TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted(t *testing.T) 
 			keep(10, kept, "closed-401", intake.PullRequestClosed{Repo: "acme/widgets", Number: 401, HeadSHA: captureHead})
 			keep(11, kept, "dequeued-401", intake.PullRequestDequeued{Repo: "acme/widgets", Number: 401, HeadSHA: captureHead})
 			keep(12, kept.Add(tc.later), "closed-402", intake.PullRequestClosed{Repo: "acme/widgets", Number: 402, HeadSHA: captureHead})
-			count := func(number int) int {
-				t.Helper()
-				var n int
-				if err := pool.QueryRow(context.Background(), `select count(*) from kept_pull_request_facts where number = $1`, number).Scan(&n); err != nil {
-					t.Fatal(err)
-				}
-				return n
-			}
-			if got := count(401); got != 2 {
+			if got := keptOf(t, pool, 401); got != 2 {
 				t.Fatalf("kept facts of #401 = %d, want the close and the dequeue", got)
 			}
-			setClock(kept.Add(tc.maxAge - time.Minute))
-			if deleted, err := consumers.DeleteExpiredKeptFacts(context.Background()); err != nil || deleted != 0 {
-				t.Fatalf("the pass at the bound less one minute deleted %d, %v; want none", deleted, err)
+			if deleted := b.pass(t, kept.Add(tc.bound-time.Minute)); deleted != 0 {
+				t.Fatalf("the pass at the bound less one minute deleted %d, want none", deleted)
 			}
-			if got := count(401); got != 2 {
+			if got := keptOf(t, pool, 401); got != 2 {
 				t.Fatalf("kept facts of #401 at the bound less one minute = %d, want both", got)
 			}
-			setClock(kept.Add(tc.maxAge))
-			if _, err := consumers.DeleteExpiredKeptFacts(context.Background()); err != nil {
-				t.Fatalf("the pass at the bound: %v", err)
+			b.pass(t, kept.Add(tc.bound))
+			if got := keptOf(t, pool, 401); got != 0 {
+				t.Fatalf("kept facts of #401 after the pass at the bound (%s) = %d, want none", tc.bound, got)
 			}
-			if got := count(401); got != 0 {
-				t.Fatalf("kept facts of #401 after the pass at the bound = %d, want none", got)
-			}
-			if got := count(402); got != 1 {
+			if got := keptOf(t, pool, 402); got != 1 {
 				t.Fatalf("kept facts of #402, kept %s later, = %d, want it kept", tc.later, got)
 			}
-			var line string
-			for _, l := range strings.Split(log.String(), "\n") {
-				if strings.Contains(l, intake.KeptFactsDeletedLine) {
-					line = l
-				}
-			}
-			if !strings.Contains(line, "deleted=2") {
-				t.Fatalf("the pass's line = %q, want %q counting 2 deleted:\n%s", line, intake.KeptFactsDeletedLine, log.String())
+			if line := b.deletedLine(); !strings.Contains(line, "deleted=2") {
+				t.Fatalf("the pass's line = %q, want %q counting 2 deleted:\n%s", line, intake.KeptFactsDeletedLine, b.log.String())
 			}
 		})
 	}
+	t.Run("a review whose read fails until the bound", func(t *testing.T) {
+		t.Parallel()
+		pool := isolatedOutboxPool(t)
+		seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
+		seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
+		forgetCapturePullRequest(t, pool)
+		kept := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+		b := newBoundRig(t, pool, 72*time.Hour, kept)
+		var fails atomic.Bool
+		fails.Store(true)
+		api := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/repos/acme/widgets/collaborators/a-writer/permission" {
+				if fails.Load() {
+					http.Error(w, "GitHub is unwell", http.StatusBadGateway)
+					return
+				}
+				_, _ = w.Write([]byte(`{"permission":"write","user":{"login":"a-writer"}}`))
+				return
+			}
+			http.NotFound(w, req)
+		}}).URL
+		r := &replayRig{t: t, pool: pool}
+		r.w = keptFactsRuntime(pool, api)
+		ctx := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: 5}, kept)
+		if _, err := intake.ApplyFact(ctx, r.w.pool, "github", "review-601", keptReviewOf(601, "approved", 0), r.w.handlers...); err != nil {
+			t.Fatalf("keep the review: %v", err)
+		}
+		at := intake.StreamPoint{Created: keptStream, Seq: 11}
+		for i, hours := range []int{1, 24, 71} {
+			b.set(kept.Add(time.Duration(hours) * time.Hour))
+			if err := r.linkRead(fmt.Sprintf("failing-%d", i), "legion/CAPTURE-1", captureHead, at); err == nil {
+				t.Fatalf("the link read %d hours after the keep committed while the kept review's read failed, want its failure", hours)
+			}
+			if r.recorded86() || keptOf(t, pool, 86) != 1 {
+				t.Fatalf("%d hours after the keep: #86 recorded %v, kept facts %d; want no row and the review still kept", hours, r.recorded86(), keptOf(t, pool, 86))
+			}
+		}
+		if deleted := b.pass(t, kept.Add(72*time.Hour)); deleted != 1 {
+			t.Fatalf("the pass at the bound deleted %d, want the kept review", deleted)
+		}
+		if line := b.deletedLine(); !strings.Contains(line, "deleted=1") {
+			t.Fatalf("the pass's line = %q, want %q counting 1 deleted:\n%s", line, intake.KeptFactsDeletedLine, b.log.String())
+		}
+		fails.Store(false)
+		if err := r.linkRead("after-the-bound", "legion/CAPTURE-1", captureHead, at); err != nil {
+			t.Fatalf("the link read after the bound: %v", err)
+		}
+		if !r.recorded86() {
+			t.Fatal("#86 is not recorded by the read after the bound")
+		}
+		if decision, _ := reviewerDecision(t, pool); decision != "" {
+			t.Fatalf("the round's decision = %q, want none: the review expired at its bound, counted", decision)
+		}
+	})
 }
 
 // captureConsumers opens the intake consumers of a stream of its own for CAPTURE's runtime w and
