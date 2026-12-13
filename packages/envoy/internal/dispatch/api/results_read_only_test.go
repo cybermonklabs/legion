@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,10 +43,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	}
 	// notAvailable is GitHub's 422 for a compare whose diff it cannot build, which
 	// githubapp.Client.CommitOnBranch answers as a branch that does not carry the commit.
-	notAvailable, err := os.ReadFile(filepath.Join("..", "githubapp", "testdata", "compare-not-available.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	notAvailable := githubtest.ReadFixture(t, "compare-not-available.json")
 	merge := func(t *testing.T, pair *parityPair, issue, base string) {
 		pair.each(func(stack *parityStack) {
 			writeKnownMergeAt(t, stack.rig.database, parityRepo, 51, headCommit, issue, base, baseMergeCommit, pair.clock.now().Add(-time.Hour))

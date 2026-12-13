@@ -60,6 +60,18 @@ func TestStrikesDoubleTheWaitWhileTheyKeepComing(t *testing.T) {
 	}
 }
 
+func TestTheLedgerDoesNotWrapTheLargestWait(t *testing.T) {
+	store := New(storetest.Open(t).Pool)
+	const largest = time.Duration(1<<63 - 1)
+	limit, err := store.Strike(t.Context(), scope, largest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := limit.Wait; got < largest-time.Microsecond {
+		t.Errorf("the recorded wait is %s, want %s within the database's precision", got, largest)
+	}
+}
+
 // A strike after an hour of quiet starts the run again: one strike, one minute. Without the
 // reset the count only ever rose -- Clear is reached only by a sweep that found GitHub willing
 // again within the pass that was already backing off -- so a scope struck seven times over a
@@ -75,7 +87,7 @@ func TestAStrikeAfterAnHourOfQuietStartsTheCountAgain(t *testing.T) {
 		t.Fatalf("eight strikes recorded %d strikes waiting %s, want 8 at the 64-minute ceiling", at64.Strikes, at64.Wait)
 	}
 
-	// An hour and a minute with no strike, which is also an hour past the limit this run left.
+	// An hour and a minute with no strike, and the limit this run left ended a minute ago.
 	quiet(t, store, StrikeReset+time.Minute)
 	if _, err := store.pool.Exec(t.Context(), `update github_rate_limits set until = now() - interval '1 minute' where scope = $1`, scope); err != nil {
 		t.Fatalf("let the last limit pass: %v", err)

@@ -1,4 +1,4 @@
-package githubapptest
+package githubtest
 
 import (
 	"testing"
@@ -8,7 +8,7 @@ import (
 )
 
 // RequestDeadlineAtTheGiveUp is the end a test's App client gives each call it sends
-// (githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t))) where the test's
+// (githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))) where the test's
 // stand-in for GitHub holds a call while the test takes its next step: a release of the hold, a
 // move of a fake clock to a bound the code under test armed, a cancel, or a Close. It is the moment
 // t's own waits give up (testwait.GiveUpAt), or no end under -timeout 0, so only that step, or the

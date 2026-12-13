@@ -3,13 +3,10 @@ package githubapp
 import (
 	"context"
 	"crypto"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +17,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -29,27 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testport"
 )
-
-// testKey is the one App key testKeyPEM answers every caller, generated once per test binary on
-// first use: generating a 2048-bit key costs 70-200 ms, more on a loaded runner, and no caller
-// needs a key of its own. A test only reads the key once it is made, and rsa.PrivateKey signs
-// safely from many goroutines, so parallel tests share it.
-var testKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
-
-func testKeyPEM(t *testing.T) (*rsa.PrivateKey, string) {
-	t.Helper()
-	key, err := testKey()
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	encoded := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	return key, string(encoded)
-}
 
 // fakeGitHub is an httptest GitHub App API: one installation per seeded
 // repository, token minting, the repository read the minted token proves, and
@@ -225,6 +204,9 @@ func (f *fakeGitHub) handler() http.Handler {
 		}
 		if end > len(f.appInstallations) {
 			end = len(f.appInstallations)
+		}
+		if end < len(f.appInstallations) {
+			githubtest.LinkNextPage(w, r, page+1)
 		}
 		if err := json.NewEncoder(w).Encode(f.appInstallations[start:end]); err != nil {
 			f.t.Errorf("encode installations: %v", err)
@@ -402,7 +384,7 @@ func (f *fakeGitHub) verifyAppJWT(r *http.Request) {
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok {
 		f.t.Errorf("app endpoint called with %s, want a bearer JWT",
-			githubapptest.DescribeAuthorization(r.Header.Get("Authorization")))
+			githubtest.DescribeAuthorization(r.Header.Get("Authorization")))
 		return
 	}
 	parts := strings.Split(raw, ".")
@@ -459,7 +441,7 @@ func (f *fakeGitHub) verifyAppJWT(r *http.Request) {
 
 func newTestClient(t *testing.T, fake *fakeGitHub) *Client {
 	t.Helper()
-	key, pemText := testKeyPEM(t)
+	key, pemText := githubtest.Key(t)
 	fake.publicKey = &key.PublicKey
 	fake.clientID = "Iv1.testclient"
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.handler().ServeHTTP})
@@ -478,7 +460,7 @@ func TestReadRejectsAResponseLargerThanTheLimit(t *testing.T) {
 		fmt.Fprint(w, strings.Repeat("x", responseLimit+1))
 	}))
 	t.Cleanup(server.Close)
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, server.URL)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -493,8 +475,50 @@ func TestReadRejectsAResponseLargerThanTheLimit(t *testing.T) {
 	if !errors.As(err, &tooLarge) || tooLarge.Limit != responseLimit {
 		t.Fatalf("Read: err = %v, want a *ResponseTooLargeError with limit %d", err, responseLimit)
 	}
+	if got, want := tooLarge.Endpoint, "GET /repos/{owner}/{repo}/pulls/{id}"; got != want {
+		t.Errorf("Read: endpoint = %q, want %q", got, want)
+	}
 	if body != nil || status != 0 || header != nil {
 		t.Fatalf("Read: body=%d status=%d header=%v, want no truncated response", len(body), status, header)
+	}
+}
+
+func TestAReadFailureKeepsTheNonSuccessStatus(t *testing.T) {
+	const wantStatus = http.StatusGatewayTimeout
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"past the bound", responseLimit + 1},
+		{"cut off", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				if tc.size == 1 {
+					w.Header().Set("Content-Length", "2")
+				}
+				w.WriteHeader(wantStatus)
+				_, _ = fmt.Fprint(w, strings.Repeat("x", tc.size))
+			})
+			body, status, header, err := client.Read(context.Background(), "installation-token", "/repos/acme/web/pulls/7")
+			if body != nil || status != 0 || header != nil {
+				t.Errorf("Read: body=%d status=%d header=%v, want no partial response", len(body), status, header)
+			}
+			var response *ResponseReadError
+			if !errors.As(err, &response) || response.Status != wantStatus {
+				t.Errorf("Read error = %v, want GitHub's status %d", err, wantStatus)
+			}
+			if tc.size == 1 {
+				if !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Errorf("Read error = %v, want io.ErrUnexpectedEOF", err)
+				}
+			} else {
+				var tooLarge *ResponseTooLargeError
+				if !errors.As(err, &tooLarge) || tooLarge.Limit != responseLimit {
+					t.Errorf("Read error = %v, want *ResponseTooLargeError at %d", err, responseLimit)
+				}
+			}
+		})
 	}
 }
 
@@ -504,7 +528,7 @@ func TestReadAcceptsAResponseAtTheLimit(t *testing.T) {
 		fmt.Fprint(w, want)
 	}))
 	t.Cleanup(server.Close)
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, server.URL)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -516,6 +540,34 @@ func TestReadAcceptsAResponseAtTheLimit(t *testing.T) {
 	}
 	if status != http.StatusOK || string(body) != want {
 		t.Fatalf("Read: status=%d body length=%d, want 200 and %d bytes", status, len(body), len(want))
+	}
+}
+
+func TestARedirectSendsNoAuthorizationOutsideTheAPIOrigin(t *testing.T) {
+	// Both servers use the same loopback host. net/http can forward Authorization
+	// between ports on that host, but a different port is a different API origin.
+	other := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if auth := r.Header.Get("Authorization"); auth != "" {
+			t.Errorf("the other origin received Authorization %q, want none", auth)
+		}
+		_, _ = fmt.Fprint(w, "answer from the other origin")
+	}})
+	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if auth := r.Header.Get("Authorization"); auth != "Bearer installation-token" {
+			t.Errorf("the API origin received Authorization %q, want the installation token", auth)
+		}
+		switch r.URL.Path {
+		case "/first":
+			http.Redirect(w, r, "/second", http.StatusFound)
+		case "/second":
+			http.Redirect(w, r, other+"/answer", http.StatusFound)
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	})
+	body, status, _, err := client.Read(t.Context(), "installation-token", "/first")
+	if err != nil || status != http.StatusOK || string(body) != "answer from the other origin" {
+		t.Fatalf("Read followed the redirects: body = %q, status = %d, error = %v", body, status, err)
 	}
 }
 
@@ -544,7 +596,7 @@ func answeringGitHub(t *testing.T) (*Client, string) {
 			fmt.Fprintf(w, `{"message":"answered %d"}`, status)
 		}
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 	if err != nil || client == nil {
 		t.Fatalf("new client: %v", err)
@@ -583,7 +635,7 @@ func TestSendNotesTheAnswersNoCallerTakesAsData(t *testing.T) {
 		{name: "429", path: "/answer/429?limited=1", cause: "GET " + base + `/answer/429?limited=1: rate-limited by GitHub (status 429), next request in 1m0s: {"message":"answered 429"}`},
 		{name: "a 429 with no body", path: "/answer/429?limited=1&empty=1", cause: "GET " + base + "/answer/429?limited=1&empty=1: rate-limited by GitHub (status 429), next request in 1m0s"},
 		{name: "a 403 that RateLimit reads as a limit", path: "/answer/403?limited=1", cause: "GET " + base + `/answer/403?limited=1: rate-limited by GitHub (status 403), next request in 1m0s: {"message":"answered 403"}`},
-		{name: "a body past the caller's limit", path: "/large", limit: 16, cause: "GET " + base + "/large: GitHub response body exceeds the 16-byte limit"},
+		{name: "a body past the caller's limit", path: "/large", limit: 16, cause: "GET " + base + "/large: GitHub response body of GET /large exceeds the 16-byte limit"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -751,7 +803,7 @@ func TestAnErrorOfAnAnswerWithNoBodyEndsAtItsStatus(t *testing.T) {
 						githubtest.Unexpected(t, w, r)
 					}
 				}})
-				_, pemText := testKeyPEM(t)
+				_, pemText := githubtest.Key(t)
 				client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 				if err != nil {
 					t.Fatalf("new client: %v", err)
@@ -778,7 +830,7 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 		// A port the test holds and nothing listens on: a closed server's port is any process's
 		// to take, and one that takes it answers the read.
 		base := "http://" + testport.Refused(t)
-		_, pemText := testKeyPEM(t)
+		_, pemText := githubtest.Key(t)
 		client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 		if err != nil {
 			t.Fatalf("new client: %v", err)
@@ -812,7 +864,7 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 	// end it first, which would read as GitHub's failure.
 	t.Run("a caller that ended", func(t *testing.T) {
 		arrived := make(chan struct{}, 1)
-		client := hangingGitHub(t, arrived, WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+		client := hangingGitHub(t, arrived, WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 		caller, end := context.WithCancel(context.Background())
 		defer end()
 		go func() {
@@ -859,7 +911,7 @@ func TestRequestObserverReportsRedirectsAndUnansweredAttempts(t *testing.T) {
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ID: 42, ClientID: "Iv1.testclient", PEM: pemText}, base+"/api/v3")
 	if err != nil {
 		t.Fatal(err)
@@ -900,7 +952,7 @@ func hangingGitHub(t *testing.T, arrived chan<- struct{}, options ...Option) *Cl
 		}
 		<-r.Context().Done()
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, options...)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -925,7 +977,7 @@ func (d *deadlineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // with it. The read runs in a synctest bubble, whose clock stands still while nothing waits, so the
 // deadline the transport sees is that bound past the moment the read began.
 func TestEachCallIsBoundedByTheClientsRequestTimeout(t *testing.T) {
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	for _, row := range []struct {
 		name    string
 		options []Option
@@ -976,7 +1028,7 @@ func (l limitTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // The clock is a fake standing at a moment years before any run, so a wait read against the wall
 // clock reads the reset as long past, no wait at all, and the row fails.
 func TestAClientReadsARateLimitsWaitAgainstItsRateLimitClock(t *testing.T) {
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	start := time.Date(2020, 1, 1, 12, 0, 0, 0, time.UTC)
 	const wait = 90 * time.Second
 	limits := &holdingLimits{}

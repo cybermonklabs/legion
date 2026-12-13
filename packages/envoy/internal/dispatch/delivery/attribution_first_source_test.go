@@ -730,7 +730,7 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 				return true
 			})
 			attributor := NewAttributor(refs.Renames{}).WithMergeWindow([]string{"acme/gadgets"})
-			if err := attributor.RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), "acme/gadgets", tc.number, time.Now()); err != nil {
+			if err := attributor.refreshHeadOnRealClock(ctx, pool, fake.newTestClient(), events.NewBroker(), "acme/gadgets", tc.number, time.Now()); err != nil {
 				t.Fatalf("refresh #%d: %v", tc.number, err)
 			}
 			got := readHead(t, ctx, pool, "acme/gadgets", tc.number)
@@ -842,7 +842,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 				t.Fatalf("#%d under rule %d is not offered before any refresh, want it offered by the rule arm", number, AttributionRuleVersion-1)
 			}
 
-			if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, broker, "acme/gadgets", number, time.Now()); err != nil {
+			if err := unrenamed().refreshHeadOnRealClock(ctx, pool, client, broker, "acme/gadgets", number, time.Now()); err != nil {
 				t.Fatalf("the refresh whose commit read GitHub failed to answer with %s: %v", tc.name, err)
 			}
 			if got := reads.Load(); got < 1 {
@@ -863,7 +863,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 			}
 
 			failing.Store(false)
-			if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, broker, "acme/gadgets", number, time.Now()); err != nil {
+			if err := unrenamed().refreshHeadOnRealClock(ctx, pool, client, broker, "acme/gadgets", number, time.Now()); err != nil {
 				t.Fatalf("the refresh after GitHub answers: %v", err)
 			}
 			head := readHead(t, ctx, pool, "acme/gadgets", number)

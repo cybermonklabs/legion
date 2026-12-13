@@ -1444,7 +1444,7 @@ func (r *headAttributionResult) refuseCommitRead() {
 // GitHub's lasting answer, which the same read meets again: a *githubapp.StatusError
 // CheckResponse made of a page whose status is no outage (httpoutage.Is counts a 5xx, a 408 and a
 // 429, and attributeHead returns a rate limit before it calls this), a page past commitPageLimit
-// (*githubapp.ResponseTooLargeError), a page that does not decode (errCommitPageUndecodable), or
+// (*githubapp.ResponseTooLargeError), a page that does not decode (githubapp.ErrCommitPageUndecodable), or
 // a repository the App cannot read (RepositoryUnreadable: githubapp.ErrNoInstallation or
 // githubapp.ErrRepositoryUnreadable, which the intake's token mint answers). Every other failure
 // is GitHub failing to return the list now, which a later read may answer: an outage status, a
@@ -1455,7 +1455,7 @@ func commitReadRefusedForGood(err error) bool {
 	var refused *githubapp.StatusError
 	var tooLarge *githubapp.ResponseTooLargeError
 	switch {
-	case RepositoryUnreadable(err), errors.Is(err, errCommitPageUndecodable), errors.As(err, &tooLarge):
+	case RepositoryUnreadable(err), errors.Is(err, githubapp.ErrCommitPageUndecodable), errors.As(err, &tooLarge):
 		return true
 	case errors.As(err, &refused):
 		return !httpoutage.Is(refused.Status)

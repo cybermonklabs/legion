@@ -81,8 +81,8 @@ func TestARetryAfterIsCappedAtAMinute(t *testing.T) {
 	}
 }
 
-// TestARetryAfterIsReadByTheOneBound: retryAfter reads the wait a 429 names by the one rule every
-// reader of a server's wait in this module keeps (internal/serverwait), and the schedule clamps
+// TestARetryAfterIsReadByTheOneBound: retryAfter reads the wait a 429 names by the rule of
+// internal/serverwait, and the schedule clamps
 // what it reads. A Retry-After of 9999999999 seconds and an X-RateLimit-Reset of math.MaxInt64
 // with no requests left are past what a Duration holds and read as one hour, so the schedule
 // waits its cap, a minute: converted as it came, the count read as a negative wait, which the

@@ -845,11 +845,11 @@ func refusingServer(t *testing.T, status int, header http.Header, body string) s
 // A secondary limit GitHub answers a registered token with is noted for that token's installation
 // until the end GitHub asked for, from the answer alone: a 403 or 429 whose message names the
 // secondary limit, whatever X-RateLimit-Remaining says, or, with requests remaining, one that
-// carries Retry-After, is a 429, or whose message names a rate limit. The wait is Retry-After's
-// seconds, else a minute. A primary limit, no requests remaining and no secondary wording, is not
-// noted, since its refusal still names the spent counter; neither is a 403 that is a refusal and
-// no limit, nor an answer to a token nobody registered. A body the noting read is still the
-// caller's to read whole.
+// carries Retry-After, is a 429, or whose message names a rate limit. The wait is Retry-After,
+// else the reset when no requests remain, else a minute. A primary limit, no requests remaining
+// and no secondary wording, is not noted, since its refusal still names the spent counter;
+// neither is a 403 that is a refusal and no limit, nor an answer to a token nobody registered.
+// A body the noting read is still the caller's to read whole.
 func TestASecondaryLimitIsNotedForItsInstallationFromGitHubsAnswer(t *testing.T) {
 	now := time.Unix(measuredReset, 0).UTC().Add(-30 * time.Minute)
 	secondary := `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`

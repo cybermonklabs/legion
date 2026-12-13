@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // startDispatchEarlyBuilds starts the builds likely to be needed (selectedTopLevel): the overlay
@@ -17,9 +18,9 @@ import (
 // TestMergeGroupCancelInTwoDispatchProcesses, then the native-receipt reader when that smoke is
 // selected, so the builds can run beside the serial tests but not beside each other. Each test
 // takes its binary from cmdtest's memo, waits there for a build still in flight, or builds it
-// itself if it asks first. It also starts the shared App-key fixture when one of the merge-group
-// cancel's three process tests is selected.
-// The returned function waits for every started build and the key generation to finish.
+// itself if it asks first. When one of the merge-group cancel's three process tests is selected,
+// it warms both shared App keys before returning, so their generation precedes every timed test.
+// The returned function waits for every started build to finish.
 func startDispatchEarlyBuilds() func() {
 	// Without a database URL, these tests skip at storetest.Open before they ask for a binary.
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
@@ -32,11 +33,13 @@ func startDispatchEarlyBuilds() func() {
 		made := make(chan struct{})
 		go func() {
 			defer close(made)
-			// Each test that takes the keys reads the memo's error too, and fails on it.
-			_, _ = groupCancelKeyPair()
+			// Each test that takes the keys reads the cached error and fails on it.
+			githubtest.WarmKey()
+			githubtest.WarmOtherKey()
 		}()
 		waitKeys = func() { <-made }
 	}
+	defer waitKeys()
 	waitNewer := func() {}
 	if selectedTopLevel("TestAnOlderBuildServesOverANewerStoreSchema") {
 		command, err := newerBuildCommand()
@@ -58,10 +61,7 @@ func startDispatchEarlyBuilds() func() {
 		builds = append(builds, nativeReceiptReaderCommand())
 	}
 	if len(builds) == 0 {
-		return func() {
-			waitNewer()
-			waitKeys()
-		}
+		return waitNewer
 	}
 	// A queued build can start while a serial test has changed the process's environment.
 	// Capture the environment before any test, so parallel callers name the same memoised build
@@ -80,7 +80,6 @@ func startDispatchEarlyBuilds() func() {
 	}()
 	return func() {
 		<-done
-		waitKeys()
 	}
 }
 

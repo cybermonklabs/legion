@@ -14,15 +14,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const deliveriesClientID = "Iv1.deliveries"
 
-func newDeliveriesClient(t *testing.T) (*githubapp.Client, *githubapptest.Webhook) {
+func newDeliveriesClient(t *testing.T) (*githubapp.Client, *githubtest.Webhook) {
 	t.Helper()
-	key, pemText := githubapptest.Key(t)
-	webhook := githubapptest.NewWebhook(t, &key.PublicKey, deliveriesClientID, nil)
+	key, pemText := githubtest.Key(t)
+	webhook := githubtest.NewWebhook(t, &key.PublicKey, deliveriesClientID, nil)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: deliveriesClientID, PEM: pemText}, webhook.URL())
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -40,7 +40,7 @@ func TestDeliveriesPagesNewestFirstAndStopsAtSince(t *testing.T) {
 		if i%2 == 1 {
 			code = http.StatusServiceUnavailable
 		}
-		webhook.Record(githubapptest.Attempt{GUID: fmt.Sprintf("guid-%04d", i), Event: "check_run"}, "created", 42, code, base.Add(time.Duration(i)*time.Second))
+		webhook.Record(githubtest.Attempt{GUID: fmt.Sprintf("guid-%04d", i), Event: "check_run"}, "created", 42, code, base.Add(time.Duration(i)*time.Second))
 	}
 	since := base.Add(100 * time.Second)
 
@@ -79,8 +79,8 @@ func TestDeliveriesPagesNewestFirstAndStopsAtSince(t *testing.T) {
 func TestRedeliverRequestsTheAttemptAndReportsARefusal(t *testing.T) {
 	client, webhook := newDeliveriesClient(t)
 	now := time.Now()
-	accepted := webhook.Record(githubapptest.Attempt{GUID: "guid-accepted", Event: "pull_request_review"}, "submitted", 7, http.StatusServiceUnavailable, now)
-	refused := webhook.Record(githubapptest.Attempt{GUID: "guid-refused", Event: "pull_request_review"}, "submitted", 7, http.StatusServiceUnavailable, now)
+	accepted := webhook.Record(githubtest.Attempt{GUID: "guid-accepted", Event: "pull_request_review"}, "submitted", 7, http.StatusServiceUnavailable, now)
+	refused := webhook.Record(githubtest.Attempt{GUID: "guid-refused", Event: "pull_request_review"}, "submitted", 7, http.StatusServiceUnavailable, now)
 	webhook.Refuse(refused.ID, http.StatusUnprocessableEntity)
 
 	if err := client.Redeliver(context.Background(), accepted.ID); err != nil {
@@ -287,20 +287,12 @@ func TestTheTextOfA2xxAnswerLeavesItsBodyOut(t *testing.T) {
 	}
 }
 
-// TestRateLimitBoundsTheWaitGitHubNames: RateLimit's wait, which rateLimitWait reads (read here at
-// a moment the row fixes, RateLimitAt), keeps the one rule every reader of a server's wait in this
-// module keeps (internal/serverwait). A Retry-After of 9999999999 seconds and an X-RateLimit-Reset
-// of math.MaxInt64 with no requests left are past what a Duration holds, and a Retry-After of two
-// hours is past GitHub's own longest wait; each reads as one hour. Converted as they came, the
-// first two read as zero or a negative wait, which every caller takes for no wait at all, and an
-// unbounded third would hold every App-JWT call for two hours. A negative Retry-After and a reset
-// already past read as no wait, and an ordinary value of each header reads as itself. The test
-// counts the rows it drove and fails under the number the table must hold.
+// GitHub's stated waits keep their full duration. Counts beyond time.Duration saturate,
+// and a negative Retry-After or an already-passed reset needs no further wait.
 func TestRateLimitBoundsTheWaitGitHubNames(t *testing.T) {
 	const rowsToDrive = 7
-	// The reset is whole seconds, and rateLimitWait reads it against the moment it is read at, which
-	// the row fixes a quarter of a second past a whole second (RateLimitAt): the row with a reset
-	// ahead (resetAt) waits the reset less that moment, to the nanosecond.
+	// GitHub sends the reset in whole seconds. The wait subtracts the client's time,
+	// fixed here a quarter of a second past a whole second, to the nanosecond.
 	now := time.Date(2026, 11, 14, 12, 0, 0, 250_000_000, time.UTC)
 	exhausted := func(reset string) http.Header {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}
@@ -311,9 +303,9 @@ func TestRateLimitBoundsTheWaitGitHubNames(t *testing.T) {
 		header http.Header
 		want   time.Duration
 	}{
-		{"a Retry-After of 9999999999 seconds", http.Header{"Retry-After": {"9999999999"}}, time.Hour},
-		{"an X-RateLimit-Reset of math.MaxInt64 with no requests left", exhausted(strconv.FormatInt(math.MaxInt64, 10)), time.Hour},
-		{"a Retry-After of two hours", http.Header{"Retry-After": {"7200"}}, time.Hour},
+		{"a Retry-After of 9999999999 seconds", http.Header{"Retry-After": {"9999999999"}}, time.Duration(math.MaxInt64)},
+		{"an X-RateLimit-Reset of math.MaxInt64 with no requests left", exhausted(strconv.FormatInt(math.MaxInt64, 10)), time.Duration(math.MaxInt64)},
+		{"a Retry-After of two hours", http.Header{"Retry-After": {"7200"}}, 2 * time.Hour},
 		{"a negative Retry-After", http.Header{"Retry-After": {"-30"}}, 0},
 		{"an X-RateLimit-Reset an hour past with no requests left", exhausted(strconv.FormatInt(now.Add(-time.Hour).Unix(), 10)), 0},
 		{"a Retry-After of 30 seconds", http.Header{"Retry-After": {"30"}}, 30 * time.Second},

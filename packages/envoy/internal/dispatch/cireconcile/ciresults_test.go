@@ -163,7 +163,7 @@ func newCIResultsRuns(t *testing.T, h *harness) *ciResultsRuns {
 				}
 			}
 		}
-		h.github.encode(w, map[string]any{"total_count": len(listed), "workflow_runs": onePage(r, listed)})
+		h.github.encode(w, map[string]any{"total_count": len(listed), "workflow_runs": onePage(w, r, listed)})
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()

@@ -19,9 +19,9 @@ import (
 // merge_group runs at headSHA. A caller may cache completed historical attempts
 // and fetch only those it has not read with FetchMergeGroupAttempt.
 func ListMergeGroupRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
-	path := fmt.Sprintf("/repos/%s/%s/actions/workflows/ci.yaml/runs?event=merge_group&head_sha=%s&", url.PathEscape(owner), url.PathEscape(repo), url.QueryEscape(headSHA))
-	what := fmt.Sprintf("merge group runs of %s/%s at %s", owner, repo, headSHA)
-	return readRunPages(ctx, waits, client, owner, repo, what, path, workflowRunsPageSize, true, decodeWorkflowRunsPage)
+	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
+		return client.ListWorkflowRunsAt(ctx, owner, repo, "ci.yaml", "merge_group", headSHA, pageRetry(waits), decode)
+	})
 }
 
 // FetchMergeGroupAttempt reads one historical attempt using the same decoding

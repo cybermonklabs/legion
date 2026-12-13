@@ -18,7 +18,7 @@ import (
 // The run listing's bounds.
 const (
 	// runsPageSize is one page of GET /repos/{owner}/{repo}/actions/workflows/{workflow}/runs: the
-	// ten runs the delivery run reader asks for (delivery's workflowRunsPageSize), since a run
+	// ten runs the delivery run reader asks for (githubapp's workflowRunsPageSize), since a run
 	// object carries its head commit's whole message and a page of a hundred passes the client's
 	// 1 MiB response limit.
 	runsPageSize = 10
@@ -101,9 +101,9 @@ func (p *pass) repoPath() string {
 	return githubapp.RepoPath(p.owner, p.name)
 }
 
-// runsPath is page of q's listing of runs created in [since, until], whole seconds both ends
-// included.
-func (p *pass) runsPath(q runQuery, since, until time.Time, page int) string {
+// runsPath is q's listing of runs created in [since, until], whole seconds both ends
+// included. The shared paginator supplies its page size and page number.
+func (p *pass) runsPath(q runQuery, since, until time.Time) string {
 	values := url.Values{}
 	values.Set("event", q.event)
 	if q.status != "" {
@@ -117,8 +117,6 @@ func (p *pass) runsPath(q runQuery, since, until time.Time, page int) string {
 	}
 	values.Set("created", since.UTC().Format(time.RFC3339)+".."+until.UTC().Format(time.RFC3339))
 	values.Set("exclude_pull_requests", "true")
-	values.Set("per_page", strconv.Itoa(runsPageSize))
-	values.Set("page", strconv.Itoa(page))
 	return p.repoPath() + "/actions/workflows/" + url.PathEscape(p.ev.Workflow) + "/runs?" + values.Encode()
 }
 
@@ -129,85 +127,56 @@ func (p *pass) listRuns(ctx context.Context, kind string, q runQuery) ([]mergegr
 	return p.listWindow(ctx, kind, q, now.Add(-runLifetime).Truncate(time.Second), now.Add(listSkew).Truncate(time.Second))
 }
 
-// listWindow is every run of q created in [since, until]: page after page while GitHub's Link names
-// a next one. A window whose first page counts more runs than GitHub serves (resultCap) is split
-// at its middle second into two windows that neither overlap nor leave a gap, each read the same
-// way; one too narrow to split is an error, as is a page that fails, so no listing is ever handed
-// on short.
+// listWindow reads every page of q created in [since, until] through the shared paginator.
+// A window whose first page counts more runs than GitHub serves (resultCap) stops there,
+// then splits at its middle second into two windows that neither overlap nor leave a gap.
+// A window too narrow to split is an error, as is a page that fails, so no listing is
+// ever handed on short.
 func (p *pass) listWindow(ctx context.Context, kind string, q runQuery, since, until time.Time) ([]mergegroupcancel.Run, error) {
 	var runs []mergegroupcancel.Run
-	for page := 1; ; {
-		body, status, header, err := p.get(ctx, kind, p.runsPath(q, since, until, page))
-		if err != nil {
-			return nil, fmt.Errorf("list the runs of %s, page %d: %w", q, page, err)
-		}
-		if status != http.StatusOK {
-			return nil, fmt.Errorf("list the runs of %s, page %d: GitHub answered %d", q, page, status)
-		}
+	var total int
+	retry := func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+		return p.retryRead(ctx, kind, ask)
+	}
+	err := p.w.GitHub.ReadListPages(ctx, p.owner, p.name, p.runsPath(q, since, until), runsPageSize, retry, func(body []byte, page int) (bool, error) {
 		var decoded runsPage
 		if err := json.Unmarshal(body, &decoded); err != nil {
-			return nil, fmt.Errorf("decode the runs of %s, page %d: %w", q, page, githubapp.ShownErr(err))
+			return false, fmt.Errorf("decode the runs of %s, page %d: %w", q, page, githubapp.ShownErr(err))
 		}
-		if page == 1 && decoded.TotalCount > resultCap {
-			if until.Sub(since) < 2*time.Second {
-				return nil, fmt.Errorf("list the runs of %s: %d runs created in [%s, %s], past GitHub's %d-result limit, in a window too narrow to split",
-					q, decoded.TotalCount, since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339), resultCap)
+		if page == 1 {
+			total = decoded.TotalCount
+			if total > resultCap {
+				return true, nil
 			}
-			middle := since.Add(until.Sub(since) / 2).Truncate(time.Second)
-			older, err := p.listWindow(ctx, kind, q, since, middle)
-			if err != nil {
-				return nil, err
-			}
-			newer, err := p.listWindow(ctx, kind, q, middle.Add(time.Second), until)
-			if err != nil {
-				return nil, err
-			}
-			return append(older, newer...), nil
 		}
 		if len(decoded.WorkflowRuns) > runsPageSize {
-			return nil, fmt.Errorf("list the runs of %s, page %d: GitHub answered %d runs, more than the %d asked for", q, page, len(decoded.WorkflowRuns), runsPageSize)
+			return false, fmt.Errorf("list the runs of %s, page %d: GitHub answered %d runs, more than the %d asked for", q, page, len(decoded.WorkflowRuns), runsPageSize)
 		}
 		for _, item := range decoded.WorkflowRuns {
 			runs = append(runs, item.run())
 		}
-		next, ok, err := nextPage(header)
-		switch {
-		case err != nil:
-			return nil, fmt.Errorf("list the runs of %s, page %d: %w", q, page, err)
-		case !ok:
-			return runs, nil
-		case next != page+1:
-			return nil, fmt.Errorf("list the runs of %s: the Link after page %d names page %d", q, page, next)
-		}
-		page = next
+		return false, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the runs of %s: %w", q, err)
 	}
-}
-
-// nextPage is the page the rel="next" link of header's Link names, and false where it names none:
-// the last page. The link itself is not followed, since GitHub writes it under /repositories/{id}/,
-// which the cancel client's repository-scoped reads refuse; the next request asks the same path
-// for that page.
-func nextPage(header http.Header) (int, bool, error) {
-	for link := range strings.SplitSeq(header.Get("Link"), ",") {
-		target, params, _ := strings.Cut(link, ";")
-		next := false
-		for param := range strings.SplitSeq(params, ";") {
-			next = next || strings.TrimSpace(param) == `rel="next"`
-		}
-		if !next {
-			continue
-		}
-		parsed, err := url.Parse(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(target), "<"), ">"))
-		if err != nil {
-			return 0, false, fmt.Errorf("parse the next page link: %w", githubapp.ShownErr(err))
-		}
-		page, err := strconv.Atoi(parsed.Query().Get("page"))
-		if err != nil || page < 2 {
-			return 0, false, fmt.Errorf("the next page link names no page after the first: %s", githubapp.ShownBody(parsed.RawQuery))
-		}
-		return page, true, nil
+	if total <= resultCap {
+		return runs, nil
 	}
-	return 0, false, nil
+	if until.Sub(since) < 2*time.Second {
+		return nil, fmt.Errorf("list the runs of %s: %d runs created in [%s, %s], past GitHub's %d-result limit, in a window too narrow to split",
+			q, total, since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339), resultCap)
+	}
+	middle := since.Add(until.Sub(since) / 2).Truncate(time.Second)
+	older, err := p.listWindow(ctx, kind, q, since, middle)
+	if err != nil {
+		return nil, err
+	}
+	newer, err := p.listWindow(ctx, kind, q, middle.Add(time.Second), until)
+	if err != nil {
+		return nil, err
+	}
+	return append(older, newer...), nil
 }
 
 // readRun is run id as GitHub answers its read, and false where GitHub knows no such run (404).
@@ -315,19 +284,28 @@ func (p *pass) merged(ctx context.Context, head, base string) (bool, error) {
 	return compared.Status == "identical" || compared.Status == "ahead", nil
 }
 
-// get is GET path with the read token, sent while the pass holds its claim and the event's
-// deadline has not passed, each attempt ending by the earlier of the two. A read GitHub answered
-// with an outage (a 408 or a 5xx), or that got no answer, is sent again, readAttempts in all. A
-// rate limit, held by the limits every process shares or answered by GitHub, is a
-// *githubapp.RateLimitError, and the pass's end is errStopped, errDeadline or errShutdown. Every
-// other status is the caller's.
+// get is GET path with the read token, under the same observed attempts and retry
+// policy as a listing page (retryRead).
 func (p *pass) get(ctx context.Context, kind, path string) ([]byte, int, http.Header, error) {
+	return p.retryRead(ctx, kind, func(ctx context.Context) ([]byte, int, http.Header, error) {
+		return p.w.GitHub.Read(ctx, p.owner, p.name, path, "")
+	})
+}
+
+// retryRead sends each attempt, including any token lookup or mint, while the pass
+// holds its claim and before the event's deadline, ending by the earlier of the two.
+// A failed attempt is retried unless it is a rate limit or retried refuses it.
+// A 408 or 5xx is also retried, readAttempts in all.
+// A rate limit, held by the limits every process shares or answered by GitHub,
+// is a *githubapp.RateLimitError. The pass's end is errStopped, errDeadline or
+// errShutdown. Every other status is the caller's.
+func (p *pass) retryRead(ctx context.Context, kind string, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
 	for attempt := 1; ; attempt++ {
 		attemptCtx, cancel, err := p.request(ctx, kind)
 		if err != nil {
 			return nil, 0, nil, err
 		}
-		body, status, header, err := p.w.GitHub.Read(attemptCtx, p.owner, p.name, path, "")
+		body, status, header, err := ask(attemptCtx)
 		cancel()
 		if err != nil {
 			if ended := p.ended(); ended != nil {
@@ -348,8 +326,8 @@ func (p *pass) get(ctx context.Context, kind, path string) ([]byte, int, http.He
 	}
 }
 
-// retried reports whether a read that failed with err is sent again: an answer past the response
-// limit and an installation whose grant cannot read are the same on every attempt.
+// retried reports whether a read that failed with err is sent again.
+// It refuses an answer past the response limit, a grant without read access, and no App key.
 func retried(err error) bool {
 	var tooLarge *githubapp.ResponseTooLargeError
 	return !errors.As(err, &tooLarge) && !errors.Is(err, githubapp.ErrNoActionsRead) &&

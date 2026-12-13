@@ -1,16 +1,12 @@
 package main
 
 import (
-	"crypto/rand"
 	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -66,32 +63,13 @@ type groupCancelKeys struct {
 	primaryPEM, cancelPEM string
 }
 
-// groupCancelKeyPair caches the two Apps' immutable key and PEM data, including any generation
-// error. startDispatchEarlyBuilds starts it before the selected tests. Each test creates its own
-// fake GitHub, clients and mutable state.
-var groupCancelKeyPair = sync.OnceValues(func() (groupCancelKeys, error) {
-	encode := func(key *rsa.PrivateKey) string {
-		return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	}
-	primary, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return groupCancelKeys{}, fmt.Errorf("generate the primary App's key: %w", err)
-	}
-	cancel, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return groupCancelKeys{}, fmt.Errorf("generate the cancel App's key: %w", err)
-	}
-	return groupCancelKeys{primary: primary, cancel: cancel, primaryPEM: encode(primary), cancelPEM: encode(cancel)}, nil
-})
-
-// groupCancelAppKeys waits for the shared keys and fails the calling test on a generation error.
+// groupCancelAppKeys reads the two shared fixture keys. startDispatchEarlyBuilds warms them
+// before the selected tests; each test keeps its own fake GitHub, clients and mutable state.
 func groupCancelAppKeys(t *testing.T) groupCancelKeys {
 	t.Helper()
-	keys, err := groupCancelKeyPair()
-	if err != nil {
-		t.Fatalf("make the merge-group cancel's App keys: %v", err)
-	}
-	return keys
+	primary, primaryPEM := githubtest.Key(t)
+	cancel, cancelPEM := githubtest.OtherKey(t)
+	return groupCancelKeys{primary: primary, cancel: cancel, primaryPEM: primaryPEM, cancelPEM: cancelPEM}
 }
 
 // The base branches' commits: every group of the tests is queued onto main but F, onto release, so

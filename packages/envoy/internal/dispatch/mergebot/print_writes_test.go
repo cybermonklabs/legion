@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -57,7 +56,7 @@ func newRecordingGitHub(t *testing.T) (*recordingGitHub, *githubapp.Client) {
 	g := &recordingGitHub{t: t, pulls: map[int]map[string]any{}, runs: map[string][]map[string]any{},
 		jobs: map[int64][]map[string]any{}, targets: map[int64][]byte{}, files: map[int][]map[string]any{}, removals: map[int][]map[string]any{}}
 	g.base = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebot", PEM: pemText}, g.base)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)

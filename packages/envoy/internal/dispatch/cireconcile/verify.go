@@ -2,13 +2,13 @@ package cireconcile
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
 	"strconv"
 	"time"
 
+	"github.com/google/go-github/v93/github"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -132,7 +132,7 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // runs in it is written but not answered; a GitHub Actions suite that has not completed holds the
 // answer only while one of its runs on the head has not, for actionsSuiteQuiet after its newest
 // change (the latest of its updated_at and its runs' completed_at) or while one of those times
-// does not parse, and while a read finds a run in it that the read before did not
+// is missing, and while a read finds a run in it that the read before did not
 // (judgeSuites). An answered request is deleted only where the key still holds it at V0
 // (cistore.Writer.DoneVerifying), so a newer request written meanwhile stays for the next pass.
 //
@@ -544,13 +544,14 @@ type passedSuite struct {
 // that it holds only where seen, the run ids the head's last whole read found in the suite, lacks
 // one of this read's: GitHub added a run since. Otherwise the answer goes past it (passed). Every
 // suite is judged, so runs holds the run ids of every such suite, whichever suite holds. Two rare
-// cases hold too: a GitHub Actions suite whose updated_at, or the completed_at of one of whose
-// runs, does not parse, and a suite GitHub lists with no id.
+// cases hold too: a GitHub Actions suite with no updated_at, or with a run that has no
+// completed_at, and a suite GitHub lists with no id. A time that is not a timestamp fails the
+// listing's decode (githubapp.Client.CommitCheckSuites, CommitCheckRuns), and so the read.
 //
 // A held head is read again at the latest end of its holds, a quiet hold's end or verifyRetry
 // after now for any other, and never later than verifyRetry after now. Suite and run ids are
-// decimal strings (contracts.GithubPRNumber); a run that names no suite belongs to none.
-func judgeSuites(suites, runs []object, seen map[string][]string, now time.Time) suiteJudgement {
+// decimal strings; a run that names no suite belongs to none.
+func judgeSuites(suites []github.CheckSuite, runs []github.CheckRun, seen map[string][]string, now time.Time) suiteJudgement {
 	var judged suiteJudgement
 	retry := now.Add(verifyRetry)
 	// latest is the latest end of the holds met: a quiet hold's end, and retry for any other.
@@ -563,35 +564,34 @@ func judgeSuites(suites, runs []object, seen map[string][]string, now time.Time)
 			latest = until
 		}
 	}
-	var bySuite map[string][]object
-	for _, raw := range suites {
-		if status, _ := raw["status"].(string); status == "" || status == "completed" {
+	var bySuite map[int64][]*github.CheckRun
+	for i := range suites {
+		suite := &suites[i]
+		if status := suite.GetStatus(); status == "" || status == "completed" {
 			continue
 		}
-		if count, ok := jsonCount(raw["latest_check_runs_count"]); !ok || count <= 0 {
+		if suite.GetLatestCheckRunsCount() <= 0 {
 			continue
 		}
-		id := contracts.GithubPRNumber(raw["id"])
-		app, _ := raw["app"].(object)
-		slug, _ := app["slug"].(string)
-		switch {
-		case id == "":
+		if suite.ID == nil {
 			// GitHub gives every suite an id: one with none is matched with no run, and holds.
 			hold("unknown", "the suite has no id", retry)
 			continue
-		case slug != githubActionsSlug:
+		}
+		id := strconv.FormatInt(*suite.ID, 10)
+		if suite.GetApp().GetSlug() != githubActionsSlug {
 			hold(id, "another App's suite has not completed", retry)
 			continue
 		}
 		if bySuite == nil {
 			bySuite = runsBySuite(runs)
 		}
-		suiteRuns := bySuite[id]
+		suiteRuns := bySuite[*suite.ID]
 		ids := make([]string, 0, len(suiteRuns))
 		unfinished := false
 		for _, run := range suiteRuns {
-			ids = append(ids, contracts.GithubPRNumber(run["id"]))
-			if status, _ := run["status"].(string); status != "completed" {
+			ids = append(ids, strconv.FormatInt(run.GetID(), 10))
+			if run.GetStatus() != "completed" {
 				unfinished = true
 			}
 		}
@@ -600,9 +600,9 @@ func judgeSuites(suites, runs []object, seen map[string][]string, now time.Time)
 			hold(id, "a run of the suite has not completed", retry)
 			continue
 		}
-		newest, ok := suiteNewest(raw, suiteRuns)
+		newest, ok := suiteNewest(suite, suiteRuns)
 		if !ok {
-			hold(id, "a time of the suite does not parse", retry)
+			hold(id, "a time of the suite is missing", retry)
 			continue
 		}
 		if end := newest.Add(actionsSuiteQuiet); now.Before(end) {
@@ -624,47 +624,31 @@ func judgeSuites(suites, runs []object, seen map[string][]string, now time.Time)
 
 // runsBySuite is runs grouped by the id of the check suite each names (check_suite.id). A run that
 // names none is left out.
-func runsBySuite(runs []object) map[string][]object {
-	bySuite := make(map[string][]object)
-	for _, run := range runs {
-		suite, _ := run["check_suite"].(object)
-		if id := contracts.GithubPRNumber(suite["id"]); id != "" {
-			bySuite[id] = append(bySuite[id], run)
+func runsBySuite(runs []github.CheckRun) map[int64][]*github.CheckRun {
+	bySuite := make(map[int64][]*github.CheckRun)
+	for i := range runs {
+		run := &runs[i]
+		if suite := run.GetCheckSuite(); suite != nil && suite.ID != nil {
+			bySuite[*suite.ID] = append(bySuite[*suite.ID], run)
 		}
 	}
 	return bySuite
 }
 
 // suiteNewest is the newest change of a check suite whose runs have all completed: the latest of
-// its updated_at and its runs' completed_at. It answers false where one of them is missing or is
-// not RFC 3339.
-func suiteNewest(suite object, runs []object) (time.Time, bool) {
-	updated, _ := suite["updated_at"].(string)
-	newest, err := time.Parse(time.RFC3339, updated)
-	if err != nil {
+// its updated_at and its runs' completed_at. It answers false where one of them is missing.
+func suiteNewest(suite *github.CheckSuite, runs []*github.CheckRun) (time.Time, bool) {
+	if suite.UpdatedAt == nil {
 		return time.Time{}, false
 	}
+	newest := suite.UpdatedAt.Time
 	for _, run := range runs {
-		completed, _ := run["completed_at"].(string)
-		at, err := time.Parse(time.RFC3339, completed)
-		if err != nil {
+		if run.CompletedAt == nil {
 			return time.Time{}, false
 		}
-		if at.After(newest) {
-			newest = at
+		if run.CompletedAt.After(newest) {
+			newest = run.CompletedAt.Time
 		}
 	}
 	return newest, true
-}
-
-// jsonCount is a JSON number as a decoded object carries it.
-func jsonCount(value any) (float64, bool) {
-	switch n := value.(type) {
-	case float64:
-		return n, true
-	case json.Number:
-		f, err := n.Float64()
-		return f, err == nil
-	}
-	return 0, false
 }

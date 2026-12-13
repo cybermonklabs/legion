@@ -1,6 +1,4 @@
-// Package githubapptest is an httptest stand-in for the GitHub App webhook delivery API: the
-// delivery log GitHub keeps for an App's webhook, its paged listing, and its redelivery request.
-package githubapptest
+package githubtest
 
 import (
 	"crypto"
@@ -23,10 +21,35 @@ import (
 	"time"
 )
 
-// Key returns a fresh RSA key and its PEM, the credential an App client under test signs with.
+// App keys are generated once per test binary on first use: generating a 2048-bit key costs
+// 70-200 ms, more on a loaded runner. Parallel tests share the primary key. Tests of two App
+// identities use OtherKey for the second identity, so signing with the wrong key still fails.
+var (
+	appKey      = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
+	otherAppKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
+)
+
+// Key returns the test binary's RSA key and its PEM, the credential an App client under test signs with.
 func Key(t testing.TB) (*rsa.PrivateKey, string) {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	return loadAppKey(t, appKey)
+}
+
+// OtherKey returns the binary's second App key, distinct from Key's key and shared by its callers.
+func OtherKey(t testing.TB) (*rsa.PrivateKey, string) {
+	t.Helper()
+	return loadAppKey(t, otherAppKey)
+}
+
+// WarmKey prepares Key's cached key before timed tests. Key reports any generation error later.
+func WarmKey() { _, _ = appKey() }
+
+// WarmOtherKey prepares OtherKey's cached key before timed tests.
+func WarmOtherKey() { _, _ = otherAppKey() }
+
+func loadAppKey(t testing.TB, load func() (*rsa.PrivateKey, error)) (*rsa.PrivateKey, string) {
+	t.Helper()
+	key, err := load()
 	if err != nil {
 		t.Fatalf("generate App key: %v", err)
 	}
@@ -198,10 +221,21 @@ func (w *Webhook) limited(rw http.ResponseWriter, r *http.Request) bool {
 	if !found {
 		return false
 	}
+	primary := current.header.Get("X-RateLimit-Remaining") == "0"
+	secondary := current.status == http.StatusForbidden && !primary
 	for name, values := range current.header {
+		if secondary && strings.EqualFold(name, "Retry-After") {
+			continue // WriteSecondaryLimit writes this header.
+		}
 		rw.Header()[name] = values
 	}
-	http.Error(rw, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, current.status)
+	if secondary {
+		WriteSecondaryLimit(rw, current.header.Get("Retry-After"))
+	} else if primary {
+		http.Error(rw, `{"message":"API rate limit exceeded for installation ID 7."}`, current.status)
+	} else {
+		http.Error(rw, `{`+secondaryLimitMessage+`}`, current.status)
+	}
 	return true
 }
 
