@@ -291,8 +291,14 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	if err != nil {
 		t.Fatalf("read the listener connection's ID: %v", err)
 	}
+	// EndWatch joins the watcher, not the sweep's startup collection read. Hold that pass
+	// until shutdown so it cannot add a refused STREAM.INFO to the explicit revocation reads.
+	touches := session.KnownSessionTouches{Ready: func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}}
 	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(3),
-		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionTimers(fake))
+		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionTimers(fake), session.WithKnownSessionTouches(touches))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
