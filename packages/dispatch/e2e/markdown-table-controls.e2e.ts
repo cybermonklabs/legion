@@ -61,6 +61,7 @@ import {
   openSpecTables,
   SEEDED_HEADERS,
   SEEDED_ROW_COUNT,
+  type SeededRefIssue,
   seededCenterOf,
   seededCodeOf,
   seededMixedOf,
@@ -371,6 +372,23 @@ test("each place draws the frame: posts", async ({ browser, page }, testInfo) =>
   );
 });
 
+/** Raw addresses can size a column differently from their resolved status/key names. */
+async function expectTableReferences(
+  table: Locator,
+  refs: readonly SeededRefIssue[]
+): Promise<void> {
+  for (const ref of refs) {
+    await expectIssueReference(
+      table
+        .locator(
+          `a[data-dispatch-href="dispatch://${ref.key}"], a[data-dispatch-ref="dispatch://${ref.key}"]`
+        )
+        .first(),
+      ref
+    );
+  }
+}
+
 /** A second person's reading of a table: their table, and the widths its columns started at. */
 interface PeerWidths {
   readonly startWidths: readonly number[];
@@ -378,8 +396,13 @@ interface PeerWidths {
 }
 
 /** The second person's `table` in `place`, with its start widths read once they settle. */
-async function peerWidthsOf(table: Locator, place: string): Promise<PeerWidths> {
+async function peerWidthsOf(
+  table: Locator,
+  place: string,
+  refs: readonly SeededRefIssue[]
+): Promise<PeerWidths> {
   await expect(table, `${place}: the second person's table is visible`).toBeVisible();
+  await expectTableReferences(table, refs);
   const startWidths = await settledValue(`${place}: the second person's start widths`, () =>
     headerWidths(table)
   );
@@ -410,6 +433,7 @@ async function expectDragResize(
   page: Page,
   table: Locator,
   place: string,
+  refs: readonly SeededRefIssue[],
   options?: {
     readonly peer?: PeerWidths;
     readonly reopenAfterReload?: () => Promise<Locator>;
@@ -418,6 +442,7 @@ async function expectDragResize(
   const phone = isPhone(page);
   const primaryMode: DragMode = phone ? "touch" : "mouse";
   await expect(table, `${place}: table is visible`).toBeVisible();
+  await expectTableReferences(table, refs);
   const startWidths = await settledValue(`${place}: the start widths`, () => headerWidths(table));
   const floor = await columnFloor(table, 1);
   expect(startWidths[1], `${place}: second column starts wider than 3em floor`).toBeGreaterThan(
@@ -462,12 +487,15 @@ async function expectDragResize(
     expectSiblings(penWider, "pen");
   }
 
-  // Reload restores start widths.
   await page.reload();
   const reloaded =
     options?.reopenAfterReload === undefined ? table : await options.reopenAfterReload();
   await expect(reloaded, `${place}: table redraws after reload`).toBeVisible();
-  const afterReload = await headerWidths(reloaded);
+  await expectTableReferences(reloaded, refs);
+  // The reference decorations change before the width watcher's next animation-frame read.
+  const afterReload = await settledValue(`${place}: the reloaded start widths`, () =>
+    headerWidths(reloaded)
+  );
   for (let col = 0; col < startWidths.length; col += 1) {
     expectPixels(
       afterReload[col],
@@ -482,7 +510,7 @@ async function expectDragResize(
 test("resize with mouse, pen and touch @phone", async ({ browser, page }, testInfo) => {
   const phone = isPhone(page);
   if (!phone) await page.setViewportSize(DESKTOP);
-  const { comment, issue } = await seedTableSpecAndComment();
+  const { comment, issue, refs } = await seedTableSpecAndComment();
   const before = await snapshotDocument(
     issue.primary_artifact_id,
     issue.key,
@@ -492,13 +520,17 @@ test("resize with mouse, pen and touch @phone", async ({ browser, page }, testIn
   const bob = await asUser(browser, "bob", { viewport: DESKTOP });
   try {
     const bobPage = await bob.newPage();
-    const peer = await peerWidthsOf((await openSpecTables(bobPage, issue.key)).first(), "spec");
+    const peer = await peerWidthsOf(
+      (await openSpecTables(bobPage, issue.key)).first(),
+      "spec",
+      refs
+    );
 
     const specTable = (await openSpecTables(page, issue.key)).first();
-    await expectDragResize(page, specTable, "spec", { peer });
+    await expectDragResize(page, specTable, "spec", refs, { peer });
 
     const commentTable = await openCommentTable(page, issue.key, comment.id);
-    await expectDragResize(page, commentTable, "comment", {
+    await expectDragResize(page, commentTable, "comment", refs, {
       reopenAfterReload: () => expandCommentTable(page, comment.id),
     });
   } finally {
@@ -524,9 +556,11 @@ async function expectMenuResize(
   page: Page,
   table: Locator,
   place: string,
+  refs: readonly SeededRefIssue[],
   peer?: PeerWidths
 ): Promise<void> {
   await expect(table, `${place}: table is visible`).toBeVisible();
+  await expectTableReferences(table, refs);
   const frame = frameOf(table);
   const startWidths = await settledValue(`${place}: the start widths`, () => headerWidths(table));
   const startWidth = startWidths[1];
@@ -636,7 +670,7 @@ test("resize from Columns without a drag @phone", async ({ browser, page }, test
     );
   });
 
-  const { comment, issue } = await seedTableSpecAndComment({
+  const { comment, issue, refs } = await seedTableSpecAndComment({
     beforeTable: "[Before table](https://example.com)",
   });
   const withCli = testInfo.project.name === "chromium";
@@ -645,16 +679,21 @@ test("resize from Columns without a drag @phone", async ({ browser, page }, test
   const bob = await asUser(browser, "bob", { viewport: DESKTOP });
   try {
     const bobPage = await bob.newPage();
-    const specPeer = await peerWidthsOf((await openSpecTables(bobPage, issue.key)).first(), "spec");
+    const specPeer = await peerWidthsOf(
+      (await openSpecTables(bobPage, issue.key)).first(),
+      "spec",
+      refs
+    );
     const specTable = (await openSpecTables(page, issue.key)).first();
-    await expectMenuResize(page, specTable, "spec", specPeer);
+    await expectMenuResize(page, specTable, "spec", refs, specPeer);
 
     const commentPeer = await peerWidthsOf(
       await openCommentTable(bobPage, issue.key, comment.id),
-      "comment"
+      "comment",
+      refs
     );
     const commentTable = await openCommentTable(page, issue.key, comment.id);
-    await expectMenuResize(page, commentTable, "comment", commentPeer);
+    await expectMenuResize(page, commentTable, "comment", refs, commentPeer);
   } finally {
     await bob.close();
   }
@@ -822,17 +861,7 @@ async function expectTableSort(
   expect(orderBeforeWait, `${place}: Reference sorted by canonical issue keys`).toEqual(
     expectedRefAsc
   );
-  // Wait for each of the three bare issue references to draw its resolved status mark and title.
-  for (const ref of refs) {
-    await expectIssueReference(
-      table
-        .locator(
-          `a[data-dispatch-href="dispatch://${ref.key}"], a[data-dispatch-ref="dispatch://${ref.key}"]`
-        )
-        .first(),
-      ref
-    );
-  }
+  await expectTableReferences(table, refs);
   // The sorted order is read again 5 s later, once the reference names have
   // drawn, proving late title resolution never re-sorts the rows by drawn titles.
   await page.waitForTimeout(5_000);
