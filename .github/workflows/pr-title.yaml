@@ -90,7 +90,7 @@ on:
 # draft is marked ready, and on the merge queue's group). Text edits have a group of their own,
 # so a base-only or no-field edit cannot displace a pending text check.
 concurrency:
-  group: pr-title-${{ github.event.pull_request.number }}-${{ (github.event.changes.title || github.event.changes.body) && 'text' || 'none' }}
+  group: pr-title-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 # The job clones the repository for check-pr-text.sh, which reads through GitHub's GraphQL API the
