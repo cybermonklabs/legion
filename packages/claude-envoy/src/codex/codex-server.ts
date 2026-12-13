@@ -1487,13 +1487,14 @@ function startCodexThreadRuntime(
     /** Defers an unready frame without accepting it or substituting a fallback card. */
     const nativeReady = async (): Promise<void> => {
       stopping.signal.throwIfAborted()
-      const current = follower
-      if (current === undefined) return
       const timer = new AbortController()
       const signal = AbortSignal.any([stopping.signal, timer.signal])
+      // With no transcript followed yet nothing can show a frame's row, so the wait runs out as
+      // a slow read's does, unlike main's synchronize, which treats no follower as read.
+      const read = follower?.read(signal).then(() => true)
       try {
         const caughtUp = await Promise.race([
-          current.read(signal).then(() => true),
+          ...(read === undefined ? [] : [read]),
           delay(TRANSCRIPT_CATCH_UP_MS, false, { signal }),
         ])
         if (!caughtUp) throw new Error("the Codex transcript is still being read")
