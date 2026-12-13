@@ -438,7 +438,9 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 		calls []grantReaderCall
 	}{
 		{grantReader{"LiveGrants", mainLiveGrantsQuery, liveGrantsQuery, false,
-			grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, liveCalls},
+			grantReaderControl{"without_expiry_adds_expired_grants",
+				expiry + " and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) and (g.expires_at is null or g.expires_at > clock_timestamp())",
+				" and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)"}}, liveCalls},
 		{grantReader{"ProxyGrantsOfEnrollment", mainProxyGrantsOfEnrollmentQuery, proxyGrantsOfEnrollmentQuery, false,
 			grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, proxyCalls},
 		{grantReader{"GrantsForApprover", frozenGrantsForApproverQuery, grantsForApproverQuery, false,
@@ -462,9 +464,6 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 				t.Fatalf("%s disagrees with its reference statement on %d of %d calls:\n  %s", r.name, len(diffs), len(r.calls), strings.Join(diffs, "\n  "))
 			}
 			variant := replaceOnce(t, r.control.name, r.statement, r.control.old, r.control.replacement)
-			if r.name == "LiveGrants" {
-				variant = replaceOnce(t, r.control.name, variant, " and (g.expires_at is null or g.expires_at > clock_timestamp())", "")
-			}
 			if diffs, _, _ := grantReaderDifferences(t, ctx, pool, r.main, variant, r.sortArrays, r.calls); len(diffs) == 0 {
 				t.Errorf("control %s of %s passed the oracle comparison with 0 differences; the oracle must catch it", r.control.name, r.name)
 			}

@@ -233,27 +233,22 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	}
 	var req requests.Request
 	var err error
-	switch {
-	case body.Replaces != nil:
-		if _, err := uuid.Parse(*body.Replaces); err != nil {
+	replaces := derefOr(body.Replaces, "")
+	if body.Replaces != nil {
+		if _, err := uuid.Parse(replaces); err != nil {
 			writeError(w, http.StatusBadRequest, "GRANT_ID_INPUT", "grant ids are UUIDs")
 			return
 		}
-		if body.GitHubApp == nil {
-			req, err = s.deps.Machine.CreateReplacing(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), *body.Replaces)
-			break
-		}
-		narrowing, refused := s.deps.Machine.GitHubAppNarrowing(body.GitHubApp)
-		if writeGitHubAppRefusal(w, refused) {
-			return
-		}
-		req, err = s.deps.Machine.CreateNarrowedReplacing(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing, *body.Replaces)
+	}
+	switch {
 	case body.GitHubApp != nil:
 		narrowing, refused := s.deps.Machine.GitHubAppNarrowing(body.GitHubApp)
 		if writeGitHubAppRefusal(w, refused) {
 			return
 		}
-		req, err = s.deps.Machine.CreateNarrowed(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing)
+		req, err = s.deps.Machine.CreateNarrowed(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing, replaces)
+	case body.Replaces != nil:
+		req, err = s.deps.Machine.CreateReplacing(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), replaces)
 	default:
 		req, err = s.deps.Machine.Create(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""))
 	}

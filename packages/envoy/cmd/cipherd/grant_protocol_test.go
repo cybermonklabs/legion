@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +120,73 @@ func protocolGrantTimes(t *testing.T, db *pgx.Conn, id string) (created, expires
 		t.Fatal(err)
 	}
 	return
+}
+
+// protocolCounts reads how many request, grant and audit rows rig's database holds.
+func protocolCounts(t *testing.T, rig grantProtocolRig) [3]int {
+	t.Helper()
+	var n [3]int
+	if err := rig.db.QueryRow(t.Context(), `select (select count(*) from requests), (select count(*) from grants), (select count(*) from audit)`).Scan(&n[0], &n[1], &n[2]); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// protocolBroker starts another compiled broker over rig's database, its connection string
+// carrying params beside the rig's own and its environment env after the rig's, and answers pods
+// that call it.
+func protocolBroker(t *testing.T, rig grantProtocolRig, params url.Values, env ...string) podclient.Pods {
+	t.Helper()
+	database, err := url.Parse(rig.db.Config().ConnString())
+	if err != nil {
+		t.Fatal("the isolated database URL could not be parsed")
+	}
+	query := database.Query()
+	for key, values := range params {
+		query[key] = values
+	}
+	database.RawQuery = query.Encode()
+	broker := startBroker(t, brokerOptions{Env: append(append(append([]string{}, rig.env...), "BROKER_DATABASE_URL="+database.String()), env...)})
+	pods := rig.pods
+	pods.Base = "http://" + broker.Addr
+	return pods
+}
+
+// protocolHoldClock gives rig's isolated schema a now() of its own, held at the database's clock
+// when called, and starts a broker whose search_path puts that schema before pg_catalog, so the
+// broker's statements read the held time. It answers that time, a setter that moves it, and pods
+// that call that broker.
+func protocolHoldClock(t *testing.T, rig grantProtocolRig) (time.Time, func(time.Time), podclient.Pods) {
+	t.Helper()
+	var schema string
+	var fixed time.Time
+	if err := rig.db.QueryRow(t.Context(), `select current_schema(), clock_timestamp()`).Scan(&schema, &fixed); err != nil {
+		t.Fatal(err)
+	}
+	setClock := func(at time.Time) {
+		t.Helper()
+		statement := fmt.Sprintf(`create or replace function %s.now() returns timestamptz language sql stable as $$ select '%s'::timestamptz $$`, pgx.Identifier{schema}.Sanitize(), at.UTC().Format(time.RFC3339Nano))
+		if _, err := rig.db.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setClock(fixed)
+	return fixed, setClock, protocolBroker(t, rig, url.Values{"search_path": {schema + ",pg_catalog"}})
+}
+
+// protocolSecretsFile writes a memory secrets file holding each name of tags, a name as a pod
+// asks for it (HOUR_KEY), with its tags' JSON object, and answers its path.
+func protocolSecretsFile(t *testing.T, tags map[string]string) string {
+	t.Helper()
+	entries := make([]string, 0, len(tags))
+	for _, name := range slices.Sorted(maps.Keys(tags)) {
+		entries = append(entries, fmt.Sprintf(`{"name":%q,"tags":%s,"value":"fixture-value"}`, testSecretsPrefix+strings.ToLower(strings.ReplaceAll(name, "_", "-")), tags[name]))
+	}
+	file := filepath.Join(t.TempDir(), "secrets.json")
+	if err := os.WriteFile(file, []byte(`{"secrets":[`+strings.Join(entries, ",")+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
 }
 
 // This is a real HTTP consumer of the public bound reader, not a change to the CLI's no-ttl
@@ -407,17 +476,8 @@ func TestASuccessorHoldsOneConnectionUnderTheNamesLock(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newGrantProtocolRig(t, false)
 			ctx := testwait.Context(t)
-			database, err := url.Parse(rig.db.Config().ConnString())
-			if err != nil {
-				t.Fatal(err)
-			}
 			application := "successor-one-connection-" + uuid.NewString()
-			query := database.Query()
-			query.Set("pool_max_conns", "1")
-			query.Set("application_name", application)
-			database.RawQuery = query.Encode()
-			broker := startBroker(t, brokerOptions{Env: append(append([]string{}, rig.env...), "BROKER_DATABASE_URL="+database.String())})
-			rig.pods.Base = "http://" + broker.Addr
+			rig.pods = protocolBroker(t, rig, url.Values{"pool_max_conns": {"1"}, "application_name": {application}})
 			rig.pods.Context = ctx
 			launcher := rig.pods.LogIn(grantService, grantLoginAccount)
 			rig.pod = rig.pods.Enroll(launcher, "one-connection-grant-pod", grantAccount)
@@ -546,14 +606,10 @@ func TestSuccessorUsesCurrentPolicyAndReleaseCarriesNoLifetimeBound(t *testing.T
 	hour := protocolGranted(t, rig.pods, rig.pod, "HOUR_KEY", 3600, "")
 	// The second real broker serves this same database under a policy that no longer maps
 	// this pod's account to the service, and a lower max-grant for HOUR_KEY.
-	file := filepath.Join(t.TempDir(), "changed-secrets.json")
-	if err := os.WriteFile(file, []byte(`{"secrets":[{"name":"example/agent-secrets/policy-key","tags":{"owner":"example-grant-service","tier":"agent","max-grant":"1h"},"value":"fixture-value"},{"name":"example/agent-secrets/hour-key","tags":{"owner":"example-grant-service","tier":"agent","max-grant":"30m"},"value":"fixture-value"}]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env := append(append([]string{}, rig.env...), "BROKER_SERVICES="+grantService+"="+otherGrantAccount, "BROKER_MEMORY_SECRETS_FILE="+file)
-	broker := startBroker(t, brokerOptions{Env: env})
-	pods := rig.pods
-	pods.Base = "http://" + broker.Addr
+	pods := protocolBroker(t, rig, nil, "BROKER_SERVICES="+grantService+"="+otherGrantAccount, "BROKER_MEMORY_SECRETS_FILE="+protocolSecretsFile(t, map[string]string{
+		"POLICY_KEY": `{"owner":"example-grant-service","tier":"agent","max-grant":"1h"}`,
+		"HOUR_KEY":   `{"owner":"example-grant-service","tier":"agent","max-grant":"30m"}`,
+	}))
 	status, body := pods.Send(rig.pod, podclient.Request{Names: []string{"POLICY_KEY"}, LifetimeSeconds: new(3600), Replaces: grant.GrantID})
 	var reply protocolGrant
 	if err := json.Unmarshal(body, &reply); err != nil {
@@ -569,6 +625,50 @@ func TestSuccessorUsesCurrentPolicyAndReleaseCarriesNoLifetimeBound(t *testing.T
 	}
 	if status != http.StatusForbidden || fields["max_lifetime_seconds"] != nil || cipherclient.LifetimeBound(body) != nil {
 		t.Fatalf("release refusal = %d %s, want no lifetime bound", status, body)
+	}
+}
+
+// A successor is decided under the policy in force now, so a bound lowered since its grant refuses
+// it, with the new bound, though it asks for the replaced grant's own lifetime. The rig's judge
+// grants nothing, so the judge row's grant is made while its secret is one the judge does not
+// decide, at the lifetime its judge tag then allowed.
+func TestASuccessorIsRefusedTheBoundLoweredSinceItsGrant(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, key     string
+		seconds       int
+		before, after string
+		bound         int
+		words         string
+	}{
+		{"max-grant", "HOUR_KEY", 3600,
+			`{"owner":"example-grant-service","tier":"agent","max-grant":"1h"}`,
+			`{"owner":"example-grant-service","tier":"agent","max-grant":"30m"}`,
+			1800, "HOUR_KEY allows at most 30m; ask with agent-secrets --ttl 30m"},
+		{"judge", "JUDGED_KEY", 300,
+			`{"owner":"example-grant-service","tier":"agent","judge":"300"}`,
+			`{"owner":"shared","tier":"human","judge":"120"}`,
+			120, "JUDGED_KEY's judge grants at most 2m; ask with agent-secrets --ttl 2m"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newGrantProtocolRig(t, true)
+			before := protocolBroker(t, rig, nil, "BROKER_MEMORY_SECRETS_FILE="+protocolSecretsFile(t, map[string]string{row.key: row.before}))
+			first := protocolGranted(t, before, rig.pod, row.key, row.seconds, "")
+			after := protocolBroker(t, rig, nil, "BROKER_MEMORY_SECRETS_FILE="+protocolSecretsFile(t, map[string]string{row.key: row.after}))
+			status, body := after.Send(rig.pod, podclient.Request{Names: []string{row.key}, LifetimeSeconds: &row.seconds, Replaces: first.GrantID})
+			var refusal struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(body, &refusal); err != nil {
+				t.Fatal(err)
+			}
+			bound := cipherclient.LifetimeBound(body)
+			if status != http.StatusBadRequest || refusal.Code != cipherclient.GrantRequiresLifetimeCode || refusal.Error != "a requested secret requires a shorter grant lifetime: "+row.words || bound == nil || bound.MaxLifetimeSeconds != row.bound {
+				t.Fatalf("successor after the bound was lowered = %d %s; want 400 %s with bound %d", status, body, cipherclient.GrantRequiresLifetimeCode, row.bound)
+			}
+		})
 	}
 }
 
@@ -591,15 +691,7 @@ func TestASuccessorOfAnEndlessGrantIsRefusedAndWritesNothing(t *testing.T) {
 	if err := rig.db.QueryRow(t.Context(), `select expires_at is null from grants where id=$1`, endless.GrantID).Scan(&noEnd); err != nil || !noEnd {
 		t.Fatalf("the session-long grant's expires_at is not NULL (%v)", err)
 	}
-	counts := func() [3]int {
-		t.Helper()
-		var n [3]int
-		if err := rig.db.QueryRow(t.Context(), `select (select count(*) from requests), (select count(*) from grants), (select count(*) from audit)`).Scan(&n[0], &n[1], &n[2]); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	before := counts()
+	before := protocolCounts(t, rig)
 	for attempt := 1; attempt <= 2; attempt++ {
 		status, body := rig.pods.Send(rig.pod, podclient.Request{Names: []string{"SESSION_KEY"}, Replaces: endless.GrantID})
 		var refusal struct {
@@ -611,7 +703,7 @@ func TestASuccessorOfAnEndlessGrantIsRefusedAndWritesNothing(t *testing.T) {
 		if status != http.StatusBadRequest || refusal.Code != cipherclient.GrantNeverEndsCode || cipherclient.GrantNeverEnds(body) == nil {
 			t.Fatalf("replacement %d of an endless grant = %d %s; want 400 GRANT_NEVER_ENDS", attempt, status, body)
 		}
-		if got := counts(); got != before {
+		if got := protocolCounts(t, rig); got != before {
 			t.Fatalf("replacement %d of an endless grant changed [requests grants audit] from %v to %v", attempt, before, got)
 		}
 	}
@@ -620,7 +712,7 @@ func TestASuccessorOfAnEndlessGrantIsRefusedAndWritesNothing(t *testing.T) {
 	if err := json.Unmarshal(body, &ordinary); err != nil {
 		t.Fatal(err)
 	}
-	if after := counts(); status != http.StatusOK || ordinary.GrantID != endless.GrantID || after[0] != before[0] || after[1] != before[1] {
+	if after := protocolCounts(t, rig); status != http.StatusOK || ordinary.GrantID != endless.GrantID || after[0] != before[0] || after[1] != before[1] {
 		t.Fatalf("ordinary request after the refusals = %d %s; want the endless grant %s reused", status, body, endless.GrantID)
 	}
 }
@@ -632,26 +724,9 @@ func TestOrdinaryAndSuccessorGrantsUseTheSameExpiryInsert(t *testing.T) {
 	t.Parallel()
 	rig := newGrantProtocolRig(t, false)
 	first := protocolGranted(t, rig.pods, rig.pod, "HOUR_KEY", 3600, "")
-	var schema string
-	var fixed time.Time
-	if err := rig.db.QueryRow(t.Context(), `select current_schema(), clock_timestamp()+interval '1 second'`).Scan(&schema, &fixed); err != nil {
-		t.Fatal(err)
-	}
-	function := fmt.Sprintf(`create function %s.now() returns timestamptz language sql stable as $$ select '%s'::timestamptz $$`, pgx.Identifier{schema}.Sanitize(), fixed.UTC().Format(time.RFC3339Nano))
-	if _, err := rig.db.Exec(t.Context(), function); err != nil {
-		t.Fatal(err)
-	}
-	database, err := url.Parse(rig.db.Config().ConnString())
-	if err != nil {
-		t.Fatal("the isolated database URL could not be parsed")
-	}
-	query := database.Query()
-	query.Set("search_path", schema+",pg_catalog")
-	database.RawQuery = query.Encode()
-	env := append(append([]string{}, rig.env...), "BROKER_DATABASE_URL="+database.String())
-	broker := startBroker(t, brokerOptions{Env: env})
-	pods := rig.pods
-	pods.Base = "http://" + broker.Addr
+	fixed, setClock, pods := protocolHoldClock(t, rig)
+	fixed = fixed.Add(time.Second)
+	setClock(fixed)
 	ordinary := protocolGranted(t, pods, rig.other, "HOUR_KEY", 3600, "")
 	successor := protocolGranted(t, pods, rig.pod, "HOUR_KEY", 3600, first.GrantID)
 	_, ordinaryEnd, _ := protocolGrantTimes(t, rig.db, ordinary.GrantID)

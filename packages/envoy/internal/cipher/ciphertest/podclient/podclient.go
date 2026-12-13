@@ -179,7 +179,7 @@ func (b Pods) AskWithReason(p Pod, secretName, reason string) RequestReply {
 	if err != nil {
 		b.T.Fatalf("sign %s's request for %s: %v", p.RuntimeID, secretName, err)
 	}
-	status, answer := b.signed(p, http.MethodPost, "/v1/requests", map[string]any{"request": request, "session_id": nil})
+	status, answer := b.Signed(p, http.MethodPost, "/v1/requests", map[string]any{"request": request, "session_id": nil})
 	if status != http.StatusOK {
 		b.T.Fatalf("%s's POST /v1/requests for %s = %d %s, want 200", p.RuntimeID, secretName, status, answer)
 	}
@@ -220,21 +220,14 @@ func (b Pods) Body(p Pod, req Request) map[string]any {
 // among them, so a caller reads what the broker answered whatever it was.
 func (b Pods) Send(p Pod, req Request) (int, []byte) {
 	b.T.Helper()
-	return b.signed(p, http.MethodPost, "/v1/requests", b.Body(p, req))
-}
-
-// Signed sends body to path with p's proof of its enrollment and answers the status and the
-// answer as they came.
-func (b Pods) Signed(p Pod, method, path string, body any) (int, []byte) {
-	b.T.Helper()
-	return b.signed(p, method, path, body)
+	return b.Signed(p, http.MethodPost, "/v1/requests", b.Body(p, req))
 }
 
 // State reads request id's state as p, the pod that made it.
 func (b Pods) State(p Pod, id string) RequestReply {
 	b.T.Helper()
 	path := "/v1/requests/" + id
-	status, answer := b.signed(p, http.MethodGet, path, nil)
+	status, answer := b.Signed(p, http.MethodGet, path, nil)
 	if status != http.StatusOK {
 		b.T.Fatalf("%s's GET %s = %d %s, want 200", p.RuntimeID, path, status, answer)
 	}
@@ -247,7 +240,7 @@ func (b Pods) State(p Pod, id string) RequestReply {
 func (b Pods) Cancel(p Pod, id string) {
 	b.T.Helper()
 	path := "/v1/requests/" + id + "/cancel"
-	if status, answer := b.signed(p, http.MethodPost, path, nil); status != http.StatusOK {
+	if status, answer := b.Signed(p, http.MethodPost, path, nil); status != http.StatusOK {
 		b.T.Fatalf("%s's POST %s = %d %s, want 200", p.RuntimeID, path, status, answer)
 	}
 }
@@ -255,7 +248,7 @@ func (b Pods) Cancel(p Pod, id string) {
 // Values has p read the values of its grant grantID.
 func (b Pods) Values(p Pod, grantID string) map[string]string {
 	b.T.Helper()
-	status, answer := b.signed(p, http.MethodPost, "/v1/grants/"+grantID+"/values", nil)
+	status, answer := b.Signed(p, http.MethodPost, "/v1/grants/"+grantID+"/values", nil)
 	if status != http.StatusOK {
 		b.T.Fatalf("%s's grant values = %d %s, want 200", p.RuntimeID, status, answer)
 	}
@@ -276,8 +269,9 @@ func (b Pods) newKey() *ecdsa.PrivateKey {
 	return key
 }
 
-// signed sends body to path with p's proof of its enrollment.
-func (b Pods) signed(p Pod, method, path string, body any) (int, []byte) {
+// Signed sends body to path with p's proof of its enrollment and answers the status and the
+// answer as they came.
+func (b Pods) Signed(p Pod, method, path string, body any) (int, []byte) {
 	b.T.Helper()
 	proofHeader, err := proof.Sign(p.Key, p.EnrollmentID, method, b.Base+path, time.Now())
 	if err != nil {
