@@ -1052,9 +1052,8 @@ account limit, which a start and the keeper leave as it is. Setting the cap on a
 server already holds needs nats-server v2.12.5 or later: every server before it refuses an
 update that changes `MaxConsumers` with
 `nats: stream configuration update can not change MaxConsumers` (measured on v2.10.29, v2.11.0 and
-v2.12.0). That stops the listener's start with an error naming `max_consumers` and that version,
-and Dispatch's server, which keeps serving, retries the reconcile and logs
-`envoy nats reconnect hook failed; it is retried` until it passes. A create carries the cap on
+v2.12.0). That stops the listener's start with an error naming `max_consumers` and that version.
+A create carries the cap on
 every version, and a stream already at the cap needs no change. So a deployment whose NATS is
 older than v2.12.5 and whose stream holds a positive cap below 24000 upgrades the NATS server
 first, keeping its store, and the next listener start sets the cap; a deployment whose stream
