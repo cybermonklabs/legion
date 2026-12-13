@@ -234,7 +234,7 @@ What the two processes share, and what each keeps to itself:
   the process whose insert into `delivery_run_warnings` (migration `0161`) writes the run's row logs it, and every other process finds the row and stays quiet.
   A database that cannot record the row leaves the process to log it anyway.
 
-- A test hook acts on every process (`DISPATCH_TEST_HOOKS=1` only, so never in a real deployment).
+- A test hook acts on every process (test processes only, so never in a real deployment).
   A browser suite against two processes holds its page's stream, delivery socket, document and conversation viewer on whichever process the page reached, and calls a hook on whichever its request reaches.
   So each process with the hooks on listens on `dispatch_test_hooks` on a connection of its own, holding on it a session-level advisory lock keyed by that connection's backend pid, which dies with the connection;
   a hook call notifies every process, each acts on itself and acknowledges, and the call answers once every process that held a lock when it was sent has acknowledged or died, or `504 TEST_HOOK_TIMEOUT` after ten seconds naming the lock keys that never answered (`api/test_hooks_fanout.go`).
@@ -429,7 +429,7 @@ The [deployment component](https://github.com/cybermonklabs/legion/blob/main/pac
 Increase database capacity before starting processes whose combined connection demand would exceed it.
 
 Those sizes are every deployment's.
-Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which is refused without `DISPATCH_TEST_HOOKS=1`, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
+Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, and a request carrying an `Upgrade` header, a websocket handshake, keeps its connection.
@@ -470,7 +470,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   build N would ignore it and do the request without it.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
-  A test hook (`/_test/…`, mounted only under `DISPATCH_TEST_HOOKS`) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
+  A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
 
 - **Routes.**
   A route is added freely.
@@ -675,10 +675,11 @@ The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS whose notification stream the test provisions.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
 The [document-node tests](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/twobuild_nodes_test.go) describe the removal/create orders each build pairing can run and the node statements each order must leave.
-Where a build removes a document's row, the orders cover creation at the freed address and removal of a document the other build made.
+Where the previous build removes a document's row, as a build before the deleted mark does, the orders cover its removal of a document this build made and a create at the freed address.
+This build's delete keeps the row and marks it deleted, stating nothing of the node (`deleteArtifactAs`), so the node stays live behind the marked row and the census names nothing.
 Beside a build that writes no document nodes, they hold the census to naming a removed document's node `orphaned`, the backfill to leaving it, and this build's own passes, the block-index tick's object pass and the decisions step's phase 1, to curing every row the previous build left once that build stops.
 Beside a build whose removals write document nodes, they hold each node to that build's own statement and the census to naming none.
-The same-tree pairing (CI job `dispatch-two-builds-same`) runs this tree as the previous build too, a build whose removals write document nodes, and each order that makes a removed document again holds the new row to the removed one's address.
+The same-tree pairing (CI job `dispatch-two-builds-same`) runs this tree as the previous build too, a build of the deleted mark that removes no row, so the orders of a removal skip there and the delete's row covers the pairing.
 Through the previous build it adds a decision, a reading and an ask's `shaped` to a spec this build wrote holding each (`twobuild_typed_nodes_test.go`): beside a build that creates none of them, it reads that the version holds none of their typed facts and holds this build's passes, once that build stops, to stating every one; beside one that creates them, it holds that build's own write to stating them.
 Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
 The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
@@ -695,6 +696,23 @@ That tag is lightweight and can move, so the commit is the pin: the test fails a
 That job also runs the owner lock gate's boot row (`TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept` in `twobuild_owner_lock_test.go`) beside the first-rollout build, a build before the owner lock, in a step of its own: beside the previous release, which takes the owner lock as this tree does, the row skips.
 The same CI job then runs the browser suite's `cross-build.multiprocess` beside each of the two builds, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 In the run beside the first-rollout build, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` holds the run to that build's commit and to a registry that reads version 0 while that build is live, so a build of another commit, or a build that registers its schema numbers, fails the run.
+
+Every healthy Dispatch-server launch records that instance's `/healthz` commit with the SHA-256 of its executable, read through `/proc/<pid>/exe` on Linux and checked against the launch input's file identity.
+Ordinary current-side servers carry the checkout's actual commit; the migration-order lane, the forward-repair registry control and the same-source control keep their deliberate empty stamps and are identified as controls.
+When the earlier build is this checkout's commit, as in `dispatch-two-builds-same`, this checkout's server runs unstamped as the same-source control, and its records name that control, `same-source-pair` (`newTwoBuildsOf` in `twobuild_harness_test.go`): stamped, both servers would register one commit, each would count the other as its own build, and the pair would run none of the paths only a roll reaches.
+Its binary keeps its current-build receipt, as the stamped server's does.
+Each CLI invocation records the self-contained `dispatch.js` bundle it runs: the historical bundle or this checkout's bundle, built once through `packages/envoy-client/scripts/build-dispatch-cli.sh` without installing dependencies.
+This checkout's bundle is no control beside either server: its records name the checkout and its commit, and no control.
+These small JSON files go under `TEST_UNDECLARED_OUTPUTS_DIR`, or the existing `EVIDENCE_DIR` / base64-log convention outside Bazel, with test and invocation identities and the original historical build variable and directory.
+A skipped row retains no consumption records.
+The records bind consumed bytes to a process stamp or CLI invocation; matching hashes alone do not prove a commit.
+An earlier build's link is its native build spawn and receipt, paired through that original build-directory input.
+This checkout's `envoy-dispatch` and `dispatch.js` are built inside the test spawn (`cmdtest.BuildStamped`, or `cmdtest.Build` for the same-source control, and `build-dispatch-cli.sh`), so that spawn writes a `twobuild-current-build-<uuid>.json` receipt for each built file (`twoBuildCurrentBuild` in `twobuild_consumption_test.go`), by the same convention as the records.
+A receipt holds the run id, the component, its absolute path, SHA-256 and size, the builder and the directory it ran in, the commit the checkout stood on (which a stamped binary also carries as its `-X` stamp, and the same-source control's binary does not), and the SHA-256 and size of `git status --porcelain=v1 -z` in that checkout.
+It is written once per built file in a test process and stays when the row that first asked for the build skips, since later rows consume the same build; a failure to write it fails that row and every later row that asks for the same build.
+A reader joins each ordinary current record to the receipt with the same run id, component, path and SHA-256, and compares the receipt's commit with the `GITHUB_SHA` that Bazel records in the same spawn's environment (`env_inherit` of `dispatch_test`).
+A changed checkout still runs: its receipt records a non-empty tree status, and the reader refuses that receipt.
+Neither link shows which sources the compiler read.
 
 The forward-repair row (`twobuild_forward_repair_test.go`) keeps served build R live while failed build F migrates and writes, kills F with SIGKILL, then starts repair build N on the surviving database.
 Before the kill, R reads F's issue, comment, created document and edit of R's document.

@@ -23,8 +23,8 @@
 // [LoadBuilt] omits only the parse of each marked statement with libpg_query's WebAssembly.
 // The stores' tests run [Load] on the embedded sets. At boot [ExecNonTransactional] parses a
 // pending marked statement before running it, so a bad statement can fail at its turn after
-// earlier pending migrations have applied. The broker refuses any marked file before applying
-// anything because it applies its entire set in one transaction.
+// earlier pending Dispatch migrations have applied. When a marked broker migration is pending,
+// the broker parses the set with [Load] before applying any migration.
 //
 // Both stores embed with all:, which includes names starting with an underscore or a dot.
 // An embedded editor swap file therefore fails the load until it is removed and the binary is
@@ -49,8 +49,8 @@
 // for it. [RetryVersionTableLockTimeouts] rolls back and retries preparation on lock
 // timeout (for example, behind pg_dump); exhaustion is a lock error, not an
 // identity refusal. Dispatch does this in prepareVersionTable. The broker first tries to
-// add the columns in a separate, short transaction, then checks again in its migration
-// transaction in case an old runner created the table in between.
+// add the columns in a separate, short transaction, then checks again in each transactional
+// batch in case an old runner created the table in between.
 //
 // # Judging recorded rows
 //
@@ -161,13 +161,19 @@
 // it holds the migration key's session advisory lock on an owned connection through the
 // statement and separate version insert, then closes it. Both admitted statements are idempotent,
 // so a successful statement whose version record failed can safely run again.
+// The broker also applies marked statements outside a transaction. It commits each contiguous
+// transactional batch before the next concurrent statement, then records that statement's version
+// in a separate transaction. A set with no marked file keeps one all-or-nothing transaction.
 //
 // Dispatch's lockMigrations (internal/dispatch/store/store.go) and the auto-deployer's
 // schema_applied poll pg_try_advisory_lock in separate statements, with no transaction open
 // between tries. A blocking statement holds its snapshot while it waits, so a concurrent
 // index build holding the key can deadlock while waiting for that older snapshot. Dispatch
 // polls in prepareVersionTable, applyMigrationOnce and applyNonTransactionalMigration.
-// The broker has no concurrent builds and uses a transaction-level advisory lock (lockAndPin).
+// A mixed broker run polls for a separate session key (lockMixedMigrations in
+// internal/cipher/store/store.go) and holds it across the run. Each transaction also takes the
+// older broker's transaction-level key (lockAndPin). An older runner can therefore finish while
+// the concurrent build runs, instead of waiting with a snapshot the build needs.
 //
 // [ExecNonTransactional] drops an INVALID index of the migration's own name on its target
 // table with DROP INDEX CONCURRENTLY IF EXISTS, logs the drop at WARN and rebuilds it.
@@ -233,16 +239,22 @@
 // retried. The budget is not a whole-boot deadline: successful attempts spend none,
 // and waits that hold no readers can outlast the attempt's cut.
 //
-// The broker does not retry individual migrations: rolling one back would roll back
-// the whole set. Its separate version-table preparation can retry, and
-// [Locking.BeforeStep] gives its whole-set transaction a new cut after preparation.
+// The broker applies each contiguous transactional batch once: retrying a batch would roll back
+// its earlier migrations too. It diagnoses a batch's lock timeout after BeginFunc rolls it back.
+// It retries a marked concurrent build or drop when pgmigrate reports a lock timeout; a failed
+// separate version record leaves the statement to be retried at the next start.
+// During retry diagnoses and pauses, the broker keeps its acquired connection and mixed-run
+// session key. Its separate version-table preparation can retry too; if its pause wakes past
+// the run's budget, it returns the last lock timeout and the start fails before any batch begins.
+// [Locking.BeforeStep] gives each transactional batch its own cut as it begins.
 //
 // [Pin] sets transaction-local statement_timeout to [MigrationStatementTimeout],
 // bounding each statement, not the whole migration or boot. A migration can override
 // it with SET LOCAL statement_timeout. [PinSession] leaves the session's statement_timeout
 // unchanged, and so does [ExecNonTransactional] for a concurrent drop. For a concurrent build,
-// [ExecNonTransactional] sets the session's statement_timeout and transaction_timeout to 0
-// (indexBuildSettings in lock.go) and gives the session its earlier values back on return.
+// [ExecNonTransactional] sets the session's statement_timeout to 0 and, on a server that has it,
+// transaction_timeout to 0 (indexBuildSettings in lock.go), restoring the earlier values on return.
+// transaction_timeout alone is optional because PostgreSQL 16 has no such setting.
 // Registered operating limits are at
 // https://cybermonklabs.github.io/legion/dispatch/reference/limits/;
 // lock.go owns the other bounds, including [MigrationStatementTimeout].
@@ -278,12 +290,13 @@
 // later statement in the same migration resolves a name.
 //
 // Dispatch ends the transaction, releases the advisory key, then calls [ResetSession] before it
-// returns the connection to the pool. The broker does the same after its whole-set transaction,
-// whose end already releases the transaction-level key. DISCARD ALL restores settings, ends
-// SET ROLE and drops temporary tables and prepared statements. It runs after the unlock because
-// it also releases session advisory locks. pgx's DeallocateAll then clears the local statement
+// returns the connection to the pool. The broker resets its connection after the complete run,
+// including concurrent statements and transactional batches, after releasing the mixed-run
+// session key. DISCARD ALL restores settings, ends SET ROLE and drops temporary tables and
+// prepared statements. It runs after the unlock because it also releases session advisory locks.
+// pgx's DeallocateAll then clears the local statement
 // cache to avoid SQLSTATE 26000 on the next query. This prevents a migration's session SET, such
 // as a statement_timeout override, from affecting later pool callers. A connection whose reset
-// fails is closed instead of reused. A non-transactional migration closes its owned connection
-// without returning it to the pool, so no session reset is needed there.
+// fails is closed instead of reused. Dispatch's non-transactional path closes its owned
+// connection without returning it to the pool, so that path needs no session reset.
 package pgmigrate

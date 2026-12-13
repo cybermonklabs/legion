@@ -34,8 +34,8 @@
 -- it was filed, which can be another day than its close day. So an update that moves the row's
 -- repo also logs an issue_filings change for the issue's filing, if it has one, naming its filing
 -- day before and after, as that table's own trigger logs a change of the filing
--- (20261117100019): the boot's rename pass and the facts consumer's write of a moved repository
--- move the filing's cut with the close day's. The function reads issue_filings, which a later
+-- (20261117100019): the facts consumer's write of a moved repository moves the filing's cut with
+-- the close day's. The function reads issue_filings, which a later
 -- migration creates (20261117100007); a plpgsql body names a table only when it runs, and no row
 -- of issue_facts is written before that migration.
 --
@@ -52,6 +52,7 @@
 -- valid`: no row is scanned, and `ACCESS EXCLUSIVE` covers only the catalog change. The previous
 -- release neither reads nor writes the new tables and writes only the kinds the old check admitted.
 -- replaces: 20261117100002_issue_facts_changes.up.sql sha256:6ec52bfff46f49edca4828994bc6bdd1eda10d673772adf4d75c897dddd807a7
+-- replaces: 20261117100002_issue_facts_changes.up.sql sha256:25e821abbd14f03f150712120f06716c7c45b4bfc85583fc89c5ce44ee14fc32
 create function issue_facts_changed() returns trigger language plpgsql as $$
 declare
   ignored constant text[] := array['updated_at'];

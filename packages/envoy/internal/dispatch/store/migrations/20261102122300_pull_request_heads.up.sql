@@ -28,10 +28,10 @@
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:3aad07d1e0634dae8855ffd4f11c90f3c8baee10790ab412645fc9ba91c472ac
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:f80d72cc043ad2d8517ed8d50f992bce2275b5d49b1b3f794dd0ca4333783bde
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:eb446943d114e8e14518343236da25df0825897cfa8b254c9edc302c3eaa2e3d
+-- replaces: 20261102122300_pull_request_heads.up.sql sha256:93a3c2cc0d3cc13de7de8af4ee4b4d0e20c08d194e60df3e14c6fcad63017cfd
 --
--- `repo` uses the name `refs.Renames.Canonical` resolves over the rename pairs read at boot
--- (`20261105075455_repo_projects_renamed_to`), so one repository stored under two names keeps one
--- row and one attribution. Read-throughs can also create head rows without a `pull_request` event.
+-- `repo` uses the name the row's writer gives the repository. Read-throughs can also create head
+-- rows without a `pull_request` event.
 --
 -- The first of the ranks declared in `delivery/attribution.go` that names an issue Dispatch holds
 -- supplies the candidates (`attributionCandidates`). Of those candidates, attribution picks the
@@ -63,9 +63,10 @@
 -- The same rule picks the head's `issue_key` (`headAttribution`) and the stored delivery row's
 -- issue (`AttributePullRequests`, which rejudges from the database alone). GitHub supplies the
 -- delivery row's inputs at the merge and again through the backfill after an `edited` envelope
--- marks them stale. `delivery.ForgetAttributionInputs` does this under the canonical name before
--- the head write; failure hands the envelope back as a failed head write would. That lets a merged
--- pull request's title or body edit change both attributions rather than the head row alone.
+-- marks them stale. `delivery.ForgetAttributionInputs` does this under the name the envelope gives
+-- the repository before the head write; failure hands the envelope back as a failed head write
+-- would. That lets a merged pull request's title or body edit change both attributions rather than
+-- the head row alone.
 -- Raising `delivery.AttributionRuleVersion` rejudges stored open and merged rows, as rule 10 did
 -- when it stopped at the first naming source. No write un-merges a merged row.
 --

@@ -19,10 +19,10 @@
 --
 -- The key is (lower(repo), head_sha), because that read compares the repository without case: a
 -- row written from a `pull_request` envelope carries GitHub's own spelling (`Acme/Widgets`) while
--- the read is passed the lowercased spelling the repository-to-project mapping stores, as every
--- other comparison of a repository here allows for (refs.CanonicalRepoSQL). The state is left out
--- of the key: pull_request_heads holds a row per pull request Dispatch has seen an event for, so
--- a commit's rows are one or two and the state is read from them.
+-- the read is passed the lowercased spelling an issue's own repository or a project's default
+-- repository is stored under, as every other comparison of a repository here allows for. The
+-- state is left out of the key: pull_request_heads holds a row per pull request Dispatch has seen
+-- an event for, so a commit's rows are one or two and the state is read from them.
 --
 -- No index served that lookup. pull_request_heads_issue_head (20261102122300) is keyed
 -- (issue_key, head_sha) and partial on `issue_key is not null`, which answers the results read
@@ -37,6 +37,7 @@
 -- table that holds a row per pull request Dispatch has seen an event for: thousands of rows, not
 -- millions.
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:fd7b07c096b9a3963dee80b7d1125d42193de5733d2b87778509588db38cd483
+-- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:a9769bcc29852cad4e52ee5c2dee29ff8ae5c384b81013138a8a6e14989a670e
 --
 -- The index is `pull_request_heads_repo_head`. Pull request events update the row. A
 -- closed-unmerged row is no basis for a result. Counting it would prevent a later pull request at

@@ -3,7 +3,7 @@
 --
 -- The reads of pull requests that changes of issue links owe the merge window.
 --
---   repo, number  the pull request: its repository's canonical name, lowercased, and its number.
+--   repo, number  the pull request: its repository's name, lowercased, and its number.
 --   generation    the newest change's number, from pull_request_link_read_generations. Each change
 --                 of an issue's links writes one through linkedReadsOwed, in the issue write's
 --                 own transaction, when the pull request is open, or not yet seen, or closed
@@ -32,9 +32,11 @@
 -- release writes owes the window nothing, and the delivery reconcile reads that pull request's
 -- head row.
 -- replaces: 20261202010918_pull_request_link_reads.up.sql sha256:e27bff2f1050546a243340f40be6e3dd6948ddb4c90ca60281f6fe724270508c
+-- replaces: 20261202010918_pull_request_link_reads.up.sql sha256:abb7cad41ff8b0915500c1fa76886d6745f76d031349b97e29d0632e1741aec9
 --
--- The repository rename pass moves the pending read to the new name and folds it into any entry
--- already present, assigning a new generation for a collision and retaining the earlier due time.
+-- Until a later release removed it, the repository rename pass moved a pending read to the new
+-- name and folded it into any entry already present, assigning a new generation for a collision
+-- and retaining the earlier due time. No statement moves an entry to another name now.
 -- The index on `(repo, due_at)` serves the window's selection of due reads.
 create sequence pull_request_link_read_generations;
 

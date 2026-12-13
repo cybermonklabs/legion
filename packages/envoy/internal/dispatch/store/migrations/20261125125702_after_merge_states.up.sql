@@ -59,6 +59,7 @@
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:05ca4a917f6fbe2495a40ee5c29a5a64dfa2f3ba88018430a3117d859f949d77
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:3f542440bbe212e7facf7aed5382ea1d24230fefa0f8b8b1bdba347947542a3c
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:6e78f523961a05c2fe511492b86b92ea3962b57cd0aa850fe61400e8475b1b98
+-- replaces: 20261125125702_after_merge_states.up.sql sha256:7cf515106ed0e3cb453ea36567684e492b7fa7eb09c340f1917e792a3148809a
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving, the
 -- block below, which is 20261125125702_after_merge_states.down.sql, also takes the schema back: it
@@ -106,9 +107,8 @@
 -- leaves it unknown; Dispatch does not substitute attempt 1.
 --
 -- The release that shipped this migration refused introducing `subject` or `program` in a document
--- that did not already have the attribute. The repository-rename pass writes `commit_holds.repo`
--- and `deploys.repo` (`store.RewriteRenamedRepositories`). The transaction holds its locks until
--- commit. An image rollback leaves the expanded schema intact.
+-- that did not already have the attribute. The transaction holds its locks until commit.
+-- An image rollback leaves the expanded schema intact.
 alter table pull_request_heads add column merge_commit_sha text not null default '';
 alter table pull_request_heads add column merged_at timestamptz;
 alter table delivery_runs add column run_attempt integer;

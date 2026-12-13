@@ -176,7 +176,8 @@ In check mode a pull request with no read of the check at its head has it unread
 One with a read at its head has it unread while its head's checks name a run of the check's name that no read has answered: one whose id is greater than the read's run and every id a read has answered, such as a newer run of the trusted App's, or the read's own run with another conclusion than the read holds: one that completed after the read, one whose App changed its conclusion, or one the read holds completed while the listener's CI record still holds it running.
 A settlement asks no read of a changed conclusion of the read's own run once the read holds that run completed, nor of any run id asked for before, so the next pass that reads the repository whole reads the change.
 A read answers each run the head's checks named before it began only where the head's checks did not change during the read, so a run of another App's is unread until one such read.
-The listener's CI record keeps only the newest run id of each check name, so where another App's run of the check's name is newer than the trusted App's run at the same head, the head's checks no longer name the trusted App's run: no settlement asks a read of a later change of that run, and the window takes the stored read until a read of the pull request reads the run from GitHub, at the latest the next pass that reads the repository whole.
+The listener's CI record names only the newest run id of each check name among a head's checks; the older concluded run it can keep beside a skipped or unfinished one (`cistore.Check.Concluded`) is no check the window reads.
+So where another App's run of the check's name is newer than the trusted App's run at the same head, the head's checks no longer name the trusted App's run: no settlement asks a read of a later change of that run, and the window takes the stored read until a read of the pull request reads the run from GitHub, at the latest the next pass that reads the repository whole.
 The bound is that pass, which reaches `readRetained`: a complete pass starts every `WindowReconcileInterval` (5 minutes) and ends within `windowPassTimeout` (4 minutes), and a pass that a rate limit, its deadline or a failed read stops does not read the repository whole.
 Where no pass reads it whole, the window gives way `mergewindow.GitHubReadBound` (15 minutes) after the last complete read began, and then holds no head ([`BuildSnapshot`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/snapshot.go)).
 In a repository in check mode the complete pass also reads directly each open pull request whose head's checks name a run of the check that the last read at that head does not hold, or holds with another conclusion than the checks give it, each whose check is unread, and each whose last read found a run at another head: the listener's CI record keys runs by name and names no App, so GitHub's answer decides.
@@ -301,7 +302,7 @@ A pull request whose read queue place matches its head stays ready and retains i
 A pull request's issue is the one its attribution names.
 Only when a read decided that attribution names none, and no link read is owed, can an external link supply the issue.
 The link must name the pull request's own URL.
-Dispatch compares URLs without case and under either name of a renamed repository.
+Dispatch compares URLs without case.
 If several issues link it, the first issue key in byte order supplies the rank.
 This lets an issue link a pull request in a second repository without changing attribution's repository rule.
 A pull request that is not in the merge queue also waits while its merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until that entry leaves the queue, and the check names that entry as the holder: the queue lands the entry first, so the pull request could not merge before it, and GitHub would only take it out of the queue later for the conflict.
@@ -398,12 +399,16 @@ That layer takes a place right after them.
 A layer that waits for a layer below it that cannot be freed in the pass, one with no approval for instance, or that is Not judged, takes no next place and is left out of the count.
 A line of a pull request that waits for a layer below it names that layer and that the pull request cannot enter the queue before it, and no number that moves as the queue does, so the queue's moves patch nothing of it.
 
-A head whose conclusion or title changes gets a new run, and one whose summary alone changes has its run patched, so the CI settlement that wakes a Legion merger comes only when the verdict does.
+A head whose conclusion changes, whose posted run is not confirmed, or that has no posted run gets a new run.
+A change to the title or summary alone patches the confirmed run's title and summary, which the posted verdict's row then keeps.
+So a change of the holders the title names makes no new run, and the CI settlement that wakes a Legion merger comes only when the verdict does.
+Each run the window creates logs `dispatch: merge window: create a check run` with the head, the run's id and its reason.
+[`createReason`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/evaluator.go) defines those reasons.
 The title of a wait for the queue cap names no number that moves as the queue does.
 A wait's summary can change with the queue's length, places taken first, places given, places needed or count waiting above.
 The window patches that summary while the head's conclusion and title stay the same.
 A change of the pull requests at a head can change both its places needed and its title.
-A new title gets a new run.
+A new title with the same conclusion is patched too, on a confirmed run, as above.
 Within a pass, the window posts every repository's new runs before any patch: each installation's new runs as soon as its repositories are judged, in the one order below, then every repository's patches, every patch but those of a wait's numbers first, failures first (a hold, a wait for a layer below it, and a queue stay's patch whatever the title of the run it keeps, all on the whole of each limit), then the patches of a wait's numbers, the head whose run was posted longest ago first across the repositories.
 A patch of a wait's numbers reserves an attempt only while the installation's attempts of the last minute are fewer than 30 and of the last hour fewer than 200, half of each limit below, so new runs always keep at least half of each limit and post first in a pass; a patch the half refuses waits, as any refused post does, until an attempt frees.
 While the half and the limits allow, waiting heads' numbers refresh stalest first across the repositories, at no more than 200 patches an hour; when new runs alone fill a limit, as when every head is posted again after a deploy, the numbers wait and the titles stay right.

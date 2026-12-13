@@ -154,20 +154,30 @@ var (
 	ApprovalWaitsOnHuman = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
 	ApproverMeOnly       = both("APPROVER_ME_ONLY", http.StatusBadRequest)
 	ArtifactAgentOwned   = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
+	// ArtifactDeleted refuses a read or a write of a document its delete marked: every route keyed
+	// by the document answers it but for its events, comments, asks, reviews, check results and
+	// references, and so does an upload under its name or its slug. Its body names who deleted the
+	// document and when (deleted_at, deleted_by) beside the code and the message, which names the
+	// document, who deleted it and when, and says how it comes back (dispatch artifact-restore).
+	// The answer carries Cache-Control: no-store, since a browser may keep a 410 that carries no
+	// cache header and read a restored document as deleted. The document websocket's counterpart
+	// is DOCUMENT_DELETED_CLOSE_CODE (4410).
+	ArtifactDeleted = both("ARTIFACT_DELETED", http.StatusGone)
 	// ArtifactInput refuses malformed multipart syntax in an artifact upload, such as a part header
 	// with a control character, with the parser's reason (api's artifacts.go and body_drain.go
 	// handle body-read failures). A size refusal is [CapExceededTooLarge] (CAP_EXCEEDED in v1,
 	// REQUEST_TOO_LARGE in v2); a file part's failed spool to the temporary directory is logged as
 	// [InternalError]. It also refuses a Markdown document uploaded to an agent conversation:
 	// conversations hold files and images, while a document belongs to an issue or project.
-	ArtifactInput                  = both("ARTIFACT_INPUT", http.StatusBadRequest)
-	ArtifactKindMismatch           = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
-	ArtifactLinked                 = both("ARTIFACT_LINKED", http.StatusBadRequest)
-	ArtifactNameTaken              = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
+	ArtifactInput        = both("ARTIFACT_INPUT", http.StatusBadRequest)
+	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
+	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest)
+	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
+	// ArtifactNotDeletable refuses the delete of an issue's primary document and of a document
+	// that plays a role, naming which.
+	ArtifactNotDeletable           = both("ARTIFACT_NOT_DELETABLE", http.StatusConflict)
 	ArtifactNotFound               = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
-	ArtifactNotUntouched           = both("ARTIFACT_NOT_UNTOUCHED", http.StatusConflict)
 	ArtifactPrimary                = both("ARTIFACT_PRIMARY", http.StatusBadRequest)
-	ArtifactProjectDocument        = both("ARTIFACT_PROJECT_DOCUMENT", http.StatusBadRequest)
 	ArtifactReferenceAmbiguous     = both("ARTIFACT_REFERENCE_AMBIGUOUS", http.StatusBadRequest)
 	ArtifactRoleName               = both("ARTIFACT_ROLE_NAME", http.StatusBadRequest)
 	AskAnswerChanged               = both("ASK_ANSWER_CHANGED", http.StatusConflict)
@@ -282,9 +292,6 @@ var (
 	// A person decides whether to do it; this is the only refusal for which the dashboard offers
 	// a rebuild. A room or store failure remains [DocServiceUnavailable] and can be retried.
 	DocumentUnloadable = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
-	// DocumentWriterNotArchitect means the write failed the spec or Verification document
-	// writer gate (refuseSpecWriter in internal/dispatch/api/spec_writer.go).
-	DocumentWriterNotArchitect = both("DOCUMENT_WRITER_NOT_ARCHITECT", http.StatusForbidden)
 	// DueDateInput refuses a due_date that is neither JSON null nor a calendar date in
 	// YYYY-MM-DD form, from 0001-01-01 to 9999-12-31, that formats back to the original string
 	// without trimming. This applies to POST /api/v1/issues and /api/v2/issues and PATCH on
@@ -352,9 +359,10 @@ var (
 	InvalidAuthor    = both("INVALID_AUTHOR", http.StatusBadRequest)
 	InvalidBody      = both("INVALID_BODY", http.StatusBadRequest)
 	// InvalidCICheck names the block and the first rule its ci_check or ci_repo breaks
-	// (docs.CICheckRuleIn, docs.ciRepoRule and docs.introducedCIChecks). Use a new block ID if
-	// the old block has a result, then delete the old block. Edits return this code directly,
-	// not [InvalidOp]. Browser writes are repaired instead (docs.reconcileCICheckBlocks).
+	// (docs.CICheckRuleIn, docs.ciRepoRule and docs.introducedCIChecks). To make a check with a
+	// recorded result CI-proved, use a new block ID and delete the old block. Repository scope
+	// needs no ci_check. Edits return this code directly, not [InvalidOp]. Browser writes repair
+	// CI derivation and repository scope independently (docs.reconcileCICheckBlocks).
 	InvalidCICheck      = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
 	InvalidClosedSince  = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
@@ -449,25 +457,22 @@ var (
 	IssueNotFound  = both("ISSUE_NOT_FOUND", http.StatusNotFound)
 	// IssueCreateScopeRequired refuses an issue create, in either API version, while
 	// DISPATCH_ISSUE_CREATE_SCOPE is on, to a credential that holds neither the person scope nor
-	// issue-create, whatever actor the body names (refuseIssueCreateWithoutScope); its challenge
+	// issue-create, or that holds issue-create without person and names a project other than the
+	// create's, whatever actor the body names (refuseIssueCreateWithoutScope); its challenge
 	// names issue-create.
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
 	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
 	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
-	// LegionStatusScopeRequired refuses one of R26's three writes of a Legion issue (#4601) to a
-	// credential that holds neither the person scope nor legion-status; its challenge names
-	// legion-status.
-	LegionStatusScopeRequired = both("LEGION_STATUS_SCOPE_REQUIRED", http.StatusForbidden)
-	MentionInput              = both("MENTION_INPUT", http.StatusBadRequest)
-	MessageIDInput            = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
-	MessageInput              = both("MESSAGE_INPUT", http.StatusBadRequest)
-	MessageNotFound           = both("MESSAGE_NOT_FOUND", http.StatusNotFound)
-	MessageTargetChanged      = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
-	NearCopyCheckIDInput      = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
-	NearCopyCheckNotFound     = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
-	NeedsInput                = both("NEEDS_INPUT", http.StatusBadRequest)
+	MentionInput             = both("MENTION_INPUT", http.StatusBadRequest)
+	MessageIDInput           = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
+	MessageInput             = both("MESSAGE_INPUT", http.StatusBadRequest)
+	MessageNotFound          = both("MESSAGE_NOT_FOUND", http.StatusNotFound)
+	MessageTargetChanged     = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
+	NearCopyCheckIDInput     = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
+	NearCopyCheckNotFound    = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
+	NeedsInput               = both("NEEDS_INPUT", http.StatusBadRequest)
 	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
 	// before_merge check whose input carries an empty negative_control, or one of whitespace
 	// alone: a passing before_merge result states the negative control that would have caught its
@@ -516,8 +521,7 @@ var (
 	// BrowserSignInRequired refuses a token on an operation restricted to a person signed in at a
 	// browser: a confirmed box sign-in's token on any route whose declaration carries
 	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
-	// decides a credential request or mints or changes a personal token), and any token requesting
-	// include_children with done on status-change.
+	// decides a credential request or mints or changes a personal token).
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
 	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
 	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
@@ -596,10 +600,10 @@ var (
 	SearchCoverageNotFilled  = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy               = both("SEARCH_BUSY", http.StatusServiceUnavailable)
-	// SearchItemsNotFilled refuses a search of the present, before it runs a search statement,
-	// while search_items is not ready to read: its fill has not finished or has lost its record,
-	// or its search indexes are still being built after a deploy (prepareSearchOfThePresent). A
-	// search at a past time reads none of it and is never refused with it.
+	// SearchItemsNotFilled refuses a search of the present before its search statements when
+	// searchItemsReady finds the search_items fill unfinished or its record missing. The search
+	// reads around indexes still being built (prepareSearchOfThePresent). A search at a past
+	// time reads none of this table and is never refused with it.
 	SearchItemsNotFilled           = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
 	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)

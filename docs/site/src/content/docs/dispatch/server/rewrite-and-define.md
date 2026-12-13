@@ -36,7 +36,7 @@ An unknown or uncoded proxy `5xx` does not establish that Dispatch refused the D
 After such an answer, a send that got no answer, a `408`, a `429` or a `409 KEY_IN_FLIGHT`, the page sends the Define again under the same `Idempotency-Key`, within the original page bound.
 
 The server gives Define a 150 s request context (`api.DefineBound`, on the server's clock), instead of the keyed layer's ten minutes ([Keyed writes](/legion/dispatch/server/keyed-writes/)).
-A test process may shorten it with `DISPATCH_TEST_DEFINE_BOUND`, only under `DISPATCH_TEST_HOOKS=1` (`server.defineBound`).
+A test process may shorten it with `DISPATCH_TEST_DEFINE_BOUND`, which a real deployment never takes (`server.defineBound`).
 Its reads, model call, transaction, listener send and answer read use that context.
 An expired uncommitted transaction rolls back and answers `500`, and `statement_timeout` ends a transaction statement that exceeds the time left when the transaction began.
 Post-commit side-question settlement uses the server's lifetime instead, so a request timeout cannot prevent the record of a confirmed delivery or failed send.
@@ -70,14 +70,14 @@ Set well more, since each call also carries its text: the group serves at most a
 
 ### The stand-in model
 
-`DISPATCH_TEST_MODEL_URL`, read only under `DISPATCH_TEST_HOOKS=1`, is the base URL of a stand-in model that serves Anthropic Messages and OpenAI Chat Completions over plain HTTP.
+`DISPATCH_TEST_MODEL_URL`, taken only by a test process and never by a real deployment, is the base URL of a stand-in model that serves Anthropic Messages and OpenAI Chat Completions over plain HTTP.
 The group's calls go to it with no credential, each still naming the group's deployment as the model, so a test tells the callers apart by the model each request names.
 A group beside it takes only its `_KIND`, `_DEPLOYMENT`, `_TOKENS_PER_MINUTE` and, for `azure`, `_API_VERSION`; its `_ENDPOINT`, `_KEY_FILE` and `_SCOPE` refuse the boot, and it reads no sign-in.
 The browser suite starts `packages/dispatch/e2e/fake-model.ts` and hands its URL to the server (`FAKE_MODEL_PORT`, `packages/dispatch/e2e/run-server.sh`); a Go test starts `internal/dispatch/modeltest`.
 
 ### The test models
 
-`DISPATCH_TEST_MODELS`, read only under `DISPATCH_TEST_HOOKS=1`, lists the models a test request may name in its `Dispatch-Test-Model` header: `name=kind,…`, kind `azure` or `anthropic`.
+`DISPATCH_TEST_MODELS`, taken only by a test process and never by a real deployment, lists the models a test request may name in its `Dispatch-Test-Model` header: `name=kind,…`, kind `azure` or `anthropic`.
 A person's Rewrite of an ask and a person's Define that name one call it in place of Rewrite and Define's group, with that group's bounds.
 The models of a kind are read as one model group of that kind, `DISPATCH_TEST_MODELS_AZURE_*` (`_ENDPOINT`, `_API_VERSION`, `_SCOPE`, `_TOKENS_PER_MINUTE`, with the shared Azure sign-in) or `DISPATCH_TEST_MODELS_ANTHROPIC_*` (`_ENDPOINT`, `_KEY_FILE`, `_TOKENS_PER_MINUTE`), each model's name, or its id where the name holds an effort, being the deployment its requests name.
 Beside `DISPATCH_TEST_MODEL_URL` they call the stand-in and take only `_TOKENS_PER_MINUTE` and, for `azure`, `_API_VERSION`.

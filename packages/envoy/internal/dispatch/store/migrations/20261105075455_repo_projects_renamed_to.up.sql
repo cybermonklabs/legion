@@ -14,19 +14,19 @@
 -- about the old name, which answers 404 for its installation, so a `before_merge` result reads
 -- `unknown`.
 --
--- The pair lives on this row because this row is where Dispatch already holds the old name: it
--- is the operator's to write, through the same settings route and the same authority that
--- already set the mapping (`PUT /api/v1/settings/repo-projects/{owner}/{repo}`), and it needs no
--- table of its own for one nullable fact about a repository Dispatch already knows. Dispatch
--- asks GitHub nothing: GitHub answers 404 for `GET /repos/sjawhar/legion/installation`, so the
--- old name cannot be read at all, and no rename can be discovered — only declared.
+-- The pair lived on this row because this row was where Dispatch already held the old name: it
+-- was the operator's to write, through the same settings route and the same authority that
+-- already set the mapping (`PUT /api/v1/settings/repo-projects/{owner}/{repo}`), and it needed no
+-- table of its own for one nullable fact about a repository Dispatch already knew. Dispatch
+-- asked GitHub nothing: GitHub answered 404 for `GET /repos/sjawhar/legion/installation`, so the
+-- old name could not be read at all, and no rename could be discovered — only declared.
 --
 -- The check makes "a repository is not renamed to itself" a fact of the database and not only of
--- the handler that writes one, so direct SQL and a repair by hand are held to it too: that is
--- the one cycle a single row can hold. The longer ones are the route's to refuse, and it does,
--- by refusing a pair whose target is itself renamed and by refusing to rename a row another row
--- already points at (api/repo_projects.go, putRepoProject) — so the canonical name of any
--- repository is reached in one step.
+-- the handler that wrote one, so direct SQL and a repair by hand are held to it too: that is
+-- the one cycle a single row can hold. The longer ones were the route's to refuse, and it did,
+-- by refusing a pair whose target was itself renamed and by refusing to rename a row another row
+-- already pointed at (api/repo_projects.go, putRepoProject, in the release that added the column) —
+-- so the canonical name of any repository was reached in one step.
 --
 -- Adding a nullable column with no default writes the catalog alone, so the statement holds
 -- repo_projects' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row; the check is
@@ -38,27 +38,21 @@
 -- UTC moment it was written, as `migrationid` requires of every migration past the numbered
 -- series, which closed at 0161.
 --
--- Dispatch compares repository names without case. `refs.Renames.Canonical` maps a former name to
--- the new one, or returns the name unchanged. `refs.CanonicalRepoSQL` does the same in SQL. The
--- pairs come from one boot-time read (`store.ReadRepoRenames`).
---
--- Both sides of the attribution hold (`attributionHeld`) use the canonical name, and
--- `attributionCandidates` compares link URLs under both names. The results route uses the canonical
--- name in `checkIssueRepository`, `commitRepositoryOf` and `linkedPullRequestTerms`. The head
--- writers `Attributor.RefreshPullRequestHead`, `Attributor.ReadCommitPulls` under
--- `ReadThroughCommitPulls`, and `Intake.recordPullRequestHead` use the canonical name as the key of
--- a `pull_request_heads` row. `upsertHeadUnderCanonicalName` writes the new key and drops the old
--- row. `GET /api/v1/issues/resolve` (`resolveIssueRef`) finds a link under either name. The CI
--- reconcile in the release that added the column read its covered repositories under their
--- canonical names, not names GitHub no longer served.
+-- Dispatch compares repository names without case. Until a later release removed the rename pass,
+-- the canonical name was the new name of a repository's pair, else the name itself, over the pairs
+-- the server read once at boot. Pull request attribution, results reads, writers of
+-- `pull_request_heads`, the issue reference read (`GET /api/v1/issues/resolve`) and the CI reconcile
+-- read those pairs.
 --
 -- The listener publishes each GitHub envelope for a configured repository a second time under its
--- former name. Configure the same pairs for the listener with `ENVOY_GITHUB_REPOSITORY_RENAMES`
--- (`cmd/listener/main.go`, `internal/ghrename`). From the release of
--- `20261119000230_projects_default_repo` onward no route writes `renamed_to`, and the server reads
--- the pairs once, at boot.
+-- former name (`ENVOY_GITHUB_REPOSITORY_RENAMES`, `cmd/listener/main.go`, `internal/ghrename`).
+-- The operator configured there each pair the rows held. From the release of
+-- `20261119000230_projects_default_repo` onward no route wrote `renamed_to`, and the server read
+-- the pairs once at boot until a later release removed the rename pass. The column stays with its
+-- table `repo_projects`, and no code of the server reads or writes either.
 --
 -- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:ce73196de02cd3b41c0f57ab1a89c9d03b80145ce7d39b617df9c040faa7fc24
+-- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:575309776e727e9b35e8991025c3de96cf2914f4a67d7ea0d1820f0a9383450d
 alter table repo_projects
   add column renamed_to text
   check (renamed_to is null or renamed_to <> repo);

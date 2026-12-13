@@ -52,17 +52,17 @@
 -- fill reads one row of issue_role_holders for each role a daemon published. The identifier is the
 -- UTC moment this file was created, as every migration past the numbered series is named.
 -- replaces: 20261203183106_issue_role_holders_by_session.up.sql sha256:920ee6b55481804c2ea1d6951cc3814f20826c931d57b3452804d29a82d1cec0
+-- replaces: 20261203183106_issue_role_holders_by_session.up.sql sha256:0314a183e0c4439ef5dc0178c5d5fca227c6c84dcfb19c072fff3897e7d793a4
 --
 -- `GET /api/v1/issues/{key}/role-holders`, `GET /api/v2/issues/{key}/role-holder-set` and the
 -- previous fold a publication's event names read issue_role_session_holders and fold it to one
 -- session per role (api/issue_role_holders.go, readIssueRoleHolders). The release that moved those
 -- reads added no migration: the dual write, the transaction marker, the trigger and its function,
--- both tables and issue_role_holders' primary key stay as this file made them, and
--- issue_role_holders stays the copy the architect status-write exception (owningArchitectSQL) and
--- the daemon_proven probe read. The contract half ends the dual write and the trigger and drops
--- issue_role_holders' own key, no earlier than every running Dispatch server runs a release that
--- reads nothing from issue_role_holders and every daemon that publishes role holders runs this
--- release or a later one.
+-- both tables and issue_role_holders' primary key stay as this file made them, and servers of
+-- earlier releases still read issue_role_holders while a release rolls out. The contract half
+-- ends the dual write and the trigger and drops issue_role_holders' own key, no earlier than every
+-- running Dispatch server runs a release that reads nothing from issue_role_holders and every
+-- daemon that publishes role holders runs this release or a later one.
 --
 -- It serves the by-session set, with each holder's claim and `works_step`, at `PUT` and `GET
 -- /api/v2/issues/{key}/role-holder-session-set`, a new route the previous release does not serve;

@@ -45,10 +45,10 @@
 --                    holds none.
 --   bars             the issue's part of each of its bars of metric 2, keyed by role: the
 --                    seven (architect, planner, implementer, tester, reviewer, merger, no_role)
---                    and one for each role the deployment defines whose step the issue's
---                    timeline holds (barsOf in legion/metrics), each {hours, holds_hours,
---                    segments} with the five segments waiting_on_person, in_a_turn, ci_wait,
---                    waiting_on_children and idle (metrics.BarPart). Each of the seven is
+--                    and one for each role the deployment or the issue's plan defines whose
+--                    step the issue's timeline holds (barsOf in legion/metrics), each {hours,
+--                    holds_hours, segments} with the five segments waiting_on_person, in_a_turn,
+--                    ci_wait, waiting_on_children and idle (metrics.BarPart). Each of the seven is
 --                    present, so {} is a row no pass of the consumer has written.
 --   idle_by_role     for each of the six roles, the hours of the issue's worked spans in which it
 --                    held its own slot, its observed phase was in that role's bar and the role's
@@ -143,6 +143,7 @@
 -- builds roll together (`internal/dispatch/store/README.md`); rolling back past it is an image
 -- rollback alone.
 -- replaces: 20261117100000_issue_facts.up.sql sha256:c30b459b22eaf487316c2d622be6b61ef0ff27e78c70873050494d59a4266fa3
+-- replaces: 20261117100000_issue_facts.up.sql sha256:498fb6373c3a4aa861d6ff488e9b1366d3bfb66d955da8de87d04f68c6087aab
 --
 -- `internal/dispatch/legionfacts` also records `stamped_builds_roll` in `issue_facts_cursor`. Its
 -- `at` is the last moment a pass found at least two stamped builds serving at once.

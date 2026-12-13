@@ -21,8 +21,6 @@ func main() {
 	restoreDecidedWordings(startup.ctx, startup.documentService, decidedWordingRestoreTimeout)
 	// Boot fill (unleased).
 	fillReviewContentHashes(startup.ctx, startup.database.Pool, reviewContentHashFillTimeout)
-	// Boot pass (unleased).
-	renameRepositories(startup.ctx, startup.database.Pool, startup.renamePairs, startup.renamesErr, repoRenamePassTimeout)
 	startup.startServiceTokens()
 	startup.configureRuntime()
 	// Deferred before the later cleanup defers so the close runs after them, on every return

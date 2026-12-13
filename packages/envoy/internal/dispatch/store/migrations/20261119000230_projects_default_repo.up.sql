@@ -36,88 +36,15 @@
 -- alone. This release did not read defaults the previous release still wrote to the mapping during
 -- the roll. The copy fills a column only this release reads and changes no value any reader had.
 -- replaces: 20261119000230_projects_default_repo.up.sql sha256:ccad4afc07bcb40c3f174fa1b39c82807f07d6bd3ecd85c10a4cd94643dbd9d5
+-- replaces: 20261119000230_projects_default_repo.up.sql sha256:7a4b30f87f2ec03341d5a2ac12cce64463575b60ad3f7b5fdb2192337fa36ba4
 --
--- The same release ended writes of rename pairs in `repo_projects.renamed_to`. The server reads the
--- pairs once, at boot, after it migrates (`store.ReadRepoRenames`), with both names in lower case.
--- It reads no pair if the table is absent. It gives the same immutable value (`refs.Renames`) to
--- the repository-name readers. No other statement reads `repo_projects` for rename pairs. If the
--- read fails, the server logs it at ERROR, counts it as a failure of the rename pass and serves
--- with no pairs.
---
--- Before it serves, the boot replaces the old name of each pair with the new name in the stored
--- repository fields owned by `store.repoRenameLines` (`store/repo_rename_pass.go`), in that order,
--- each line in one transaction (`store.RewriteRenamedRepositories`, a boot task bounded by
--- `repoRenamePassTimeout`, 30 s). The fields it leaves unchanged are listed after the rewrite
--- rules.
---
--- A `pull_request_texts` row names its head row by a foreign key with `on update cascade` and `on
--- delete cascade`, so it follows that row's new name, and goes with a head row the pass deletes. A
--- name matches when its lower case is the pair's old name.
---
--- An HTTP or HTTPS URL matches if its host is `github.com` or `www.github.com` and its first two
--- path segments give the old `owner/name` in any case, with an optional `.git` suffix. The pass
--- writes the new `owner/name` and keeps every other character.
---
--- A scope of the delivery reconcile's progress matches where it holds the old name as a token.
---
--- Each line's transaction takes the pass's advisory lock (`repoRenameLockNamespace`, `0`) and sets
--- a five-second `lock_timeout` (`repoRenameLockTimeout`). Processes that boot at once take turns on
--- each line. A later pass finds no work for a line already completed unless another writer has
--- since stored an old name.
---
--- Where the new name gives a row the key of another row, the row under the new name stays, and the
--- pass deletes the row under the old name and logs it at WARN with its table and key.
---
--- For pending window attributions in `pull_request_link_reads`, the pass merges colliding entries
--- with the earlier due time and a new generation. This prevents a read that began before the rename
--- from settling the combined entry.
--- A colliding `deploys` row instead stays in the history with its `generation` set to null,
--- because `pull_request_deploys` can name it.
---
--- The lines of `delivery_pull_requests` and `delivery_runs` move each row to the new name as a
--- copy, in one statement for every pair that is the line's first to log a delivery change: a row a
--- webhook write stores under the new name while the line runs is then a collision like any other,
--- and the line waits for that write before it takes the change log's lock, so the two neither
--- deadlock nor fail on the duplicate key. The lines of `delivery_pull_requests`, `delivery_runs`
--- and `delivery_settings` write only the rows they locked when they began, and the lines of
--- `delivery_pull_requests` and `delivery_runs` the copies they make of those rows under the new
--- name: a row another writer, such as the release before during a roll, stores naming an old name
--- after those locks stays as it is, a run with its jobs, among the rows left that the pass counts
--- below, and the next boot rewrites it. The pass logs each field it writes at INFO with `field`,
--- `from`, `to` and `rows`, and each line that fails at ERROR with its field, and it then goes on to
--- the next line.
---
--- Except for that fold and the deploy generation collision, it writes no other column, including `updated_at`. It appends no event. It
--- never writes `repo_projects`, the event log, or the text of documents, comments, asks and
--- messages, which keep their words. Nor does it write `spec_check_results`: each row records one CI
--- run with its repository as the run's results token or GitHub's record of the run named it, which the row's in-toto statement
--- holds too, nothing updates or deletes a row, and no read selects or compares by that column. Nor
--- does it write `pull_request_texts.head_repo` or `.cited_issues`: no statement of the server
--- writes a texts row, and the table's trigger `pull_request_texts_keys` sets `cited_issues` from
--- the row's body again at each insert and update, so a write of that column would not hold. It does
--- write `spec_check_run_reads.repository`, the record of Dispatch's own read of a CI-results run,
--- since the repository is part of the record's key: a read recorded under the old name is the read
--- of the run that GitHub lists under the new one, and left behind, the run would be read again and
--- its results written twice.
---
--- After its writes it counts the rows of those fields that still name an old name. It also counts
--- them before its writes, and where that count finds none, it runs no line. A failure of that first
--- count is not a failure of the pass, which then runs every line. Every boot logs one summary line,
--- `dispatch: rewrote renamed repositories' old names`, with `pairs`, `rows`, `deleted`, `failures`
--- and `left`: at INFO when `failures` and `left` are `0`, and at ERROR otherwise, with
--- `left=unknown` where nothing counted the rows. A failure, a time-out included, does not stop the
--- boot, and the next boot writes what is left.
---
--- From the same release on, the listed writes use the new name (`refs.Renames.Canonical` and
--- `refs.Renames.CanonicalURL`): an issue's repository and external link URLs on create and patch, a
--- project's default repository, the delivery settings' repositories, an architecture source's
--- repository, and the issue URLs a pull request body cites.
---
--- Pull request attribution, results reads, writers of `pull_request_heads` and the issue reference
--- read (`GET /api/v1/issues/resolve`) still use the pairs (`refs.Renames`,
--- `refs.CanonicalRepoSQL`). CI-results reads also canonicalize the repository
--- (`delivery.CIResults.Read`). A row left on an old name after a failed pass can therefore still
--- attach its pull requests.
+-- The same release ended writes of rename pairs in `repo_projects.renamed_to`.
+-- Until a later release removed the rename pass, the server read the pairs once at boot, and a
+-- boot task wrote the new name of each pair in place of the old name in Dispatch's stored
+-- repository fields before the server served. Until then, writes of those fields also stored the
+-- new name, and readers of repository names read each name under the new name of its pair.
+-- Since the removal, the server reads no pair, and no write or read puts a new name in place of
+-- an old one: a stored name stays as it was stored.
 
 alter table projects add column default_repo text
   check (default_repo <> '' and default_repo = lower(default_repo));

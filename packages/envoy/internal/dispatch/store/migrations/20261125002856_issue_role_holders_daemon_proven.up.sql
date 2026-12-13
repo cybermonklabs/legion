@@ -3,21 +3,17 @@
 -- 20261125002856_issue_role_holders_daemon_proven.up.sql — whether the Legion daemon's own token
 -- wrote each role holder pair.
 --
--- INFRA-4732, R26 of dispatch://INFRA-3320: with DISPATCH_LEGION_STATUS_SCOPE on, the architect
--- that owns a Legion issue may write its status, and Dispatch reads that architect from
--- issue_role_holders. Before this release any caller whose credential proves no session could
--- name the daemon's session and write a pair. So the pair records which credential wrote it.
+-- Before the release that stopped judging a Legion issue's writer by its role and its scope,
+-- DISPATCH_LEGION_STATUS_SCOPE let the architect that owned a Legion issue write its status only
+-- where a daemon-proven role-holder pair named that architect. A credential that proves no
+-- session can name the daemon's session in the body, so the pair recorded which credential wrote it.
 --
---   daemon_proven   true when the credential of the publication that wrote the pair last proved
---                   the session legion-daemon:<PROJECT> of the issue's project and held the
---                   legion-status scope: the daemon's own broker token
---                   (api/issue_role_holders.go, putIssueRoleHolders). Each publication writes it
---                   on each pair it stores, a pair it keeps unchanged included, with the setting
---                   on or off. Only a marked pair names an architect whose write R26 lets
---                   through (api/legion_status_scope.go).
---
--- A row stored before this migration reads false, unmarked: no record says which credential wrote
--- it. The next publication of the issue from the daemon's own token marks it.
+-- daemon_proven recorded whether the credential that last published the pair proved a daemon's
+-- session and held legion-status: the daemon's own broker token. The session was
+-- legion-daemon:<project> of the issue's project, or legion-daemon:<P> of another project's daemon
+-- whose token named P. In those releases each publication wrote the flag on each pair it stored,
+-- a pair it kept unchanged included, with DISPATCH_LEGION_STATUS_SCOPE on or off. A row stored
+-- before this migration read false until the daemon's own token published its issue again.
 --
 -- Adding a column with a constant default writes the catalog alone, so it rewrites no row. The
 -- ALTER takes ACCESS EXCLUSIVE on issue_role_holders, which each publication writes and each read
@@ -30,9 +26,10 @@
 -- names its own columns alone and takes the default, unmarked, and a pair it keeps keeps its
 -- mark. Rolling back past this migration is an image rollback alone; the column is read by nothing.
 -- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:acd172f60615186d8df54b0b9ceec3669e4d5f6f80e971883213dc6a0c6c026b
+-- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:af0902b06bbb6fa2203cd811c1f8c745186750e4eb4f3b18e09261f951871650
 --
 -- `issue_role_holders.daemon_proven` is `boolean not null default false`.
--- `PUT /api/v1/issues/{key}/role-holders` writes it through `putIssueRoleHoldersFrom`.
--- For R26's exception the marked architect pair must be on the issue's ancestor chain, and the
--- architect must prove its session and pass the status guard's other checks.
+-- The current role-holder route neither writes nor reads this column
+-- (api/issue_role_holders.go, putIssueRoleHoldersFrom), so a pair it inserts takes the default.
+-- The column remains in the schema for a later release to drop.
 alter table issue_role_holders add column daemon_proven boolean not null default false;

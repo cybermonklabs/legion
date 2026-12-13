@@ -25,11 +25,10 @@
 -- One writer inserts a row (specresults.RecordRead, specresults.RefuseRead), first in the
 -- transaction that writes the read's results, with `on conflict do nothing`: of two readers of one
 -- run and attempt at once, the second waits on the first's row and writes nothing once the first
--- commits. The boot's repository-rename pass (store.RewriteRenamedRepositories, its line
--- spec_check_run_reads.repository) moves a row to its repository's new name, and deletes one whose
--- key the new name already holds, so a run listed under the new name finds its read; nothing else
--- updates or deletes a row. The table has no foreign key, so no write here locks another table
--- and no delete elsewhere removes a row.
+-- commits. Until a later release removed it, the boot's repository-rename pass also wrote a row
+-- after its insert, moving it to its repository's new name. No statement updates or deletes a row
+-- now. The table has no foreign key, so no write here locks another table and no delete elsewhere
+-- removes a row.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
@@ -38,6 +37,7 @@
 -- 20261201131239_spec_check_run_reads.down.sql drops an empty table and refuses one that holds a
 -- read, whose results stay.
 -- replaces: 20261201131239_spec_check_run_reads.up.sql sha256:1f4233749bef7e5315c12cf5758b37468c50032318fbb8d53a4fe7cdb63d01d1
+-- replaces: 20261201131239_spec_check_run_reads.up.sql sha256:5ac17bc73364f3e04f0adde8469f3d4328d152f352575a9fb961713cb942de27
 --
 -- `specresults.RefuseRead` writes only a refusal receipt, using the same conflict key. The result
 -- names the read as its recorder: `specresults.ReadSession`, the workflow principal, and the run

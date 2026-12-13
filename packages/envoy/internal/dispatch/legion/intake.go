@@ -183,8 +183,8 @@ const settingsKey = ""
 // bus.DispatchLegionStateDurable (legion-state-events), using delivery.NewHeldDurable. It runs
 // whenever Dispatch has NATS, with or without a GitHub App. A daemon publishes the committed
 // changes to an issue's phase, tree, slot, wait or stepRole, a role's claim, admission, or boot.
-// stepRole names the deployment role of the issue's current or held step and can change without
-// a phase change.
+// stepRole names the role, of the deployment or of the issue's plan, that works the issue's
+// current or held step, and can change without a phase change.
 //
 // Each project applies messages and performs whole reads in order on its runner. Until a
 // successful GET /legion/v1/state?view=observed identifies the store (daemon.stateId), it applies
