@@ -242,20 +242,24 @@ type farmWriter struct {
 }
 
 // newFarmWriter opens a pool for one writer, named for it, which records each backend it connects.
+// The pool starts from store.PoolConfig, so its connections carry this build's session settings
+// (store.ChangeLogSetting among them): from the bare URL its writes would take the change log's
+// lock as a previous build's do.
 func newFarmWriter(t *testing.T, ctx context.Context, url, name string) *farmWriter {
 	t.Helper()
 	writer := &farmWriter{name: name, backends: map[uint32]bool{}}
-	config, err := pgxpool.ParseConfig(url)
+	config, err := store.PoolConfig(url)
 	if err != nil {
 		t.Fatalf("read the database URL: %v", err)
 	}
 	config.MaxConns = 32
 	config.ConnConfig.RuntimeParams["application_name"] = "legionbench-" + name
-	config.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
+	afterConnect := config.AfterConnect
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		writer.mu.Lock()
 		writer.backends[conn.PgConn().PID()] = true
 		writer.mu.Unlock()
-		return nil
+		return afterConnect(ctx, conn)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
