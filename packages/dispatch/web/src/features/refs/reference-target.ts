@@ -1726,18 +1726,13 @@ export function needsSpecSlug(
  *  that opens no page of it - a person, whom nothing shows (R5), and any path the gate refuses.
  *  A block of an issue's spec pinned to a version opens that version under the spec's own slug,
  *  so its path reads the issue's summary (the query an issue reference's title and the block's
- *  card already share); until it is read, and while a reference that holds its reads
- *  (`ReferenceReadsHeld`) finds no summary in the cache, it is the live spec at the block. No
- *  other reference's path reads anything. */
+ *  card already share), through the page's gathered reads where it has them; until it is read,
+ *  and while a reference that holds its reads (`ReferenceReadsHeld`) finds no summary in the
+ *  cache, it is the live spec at the block. No other reference's path reads anything. */
 export function useReferenceHref(route: DispatchReferenceRoute | undefined): string | undefined {
   const specKey = route !== undefined && needsSpecSlug(route) ? route.key : undefined;
-  const issue = useQuery({
-    ...issueSummaryQuery(specKey),
-    ...REFERENCE_READ,
-    enabled: specKey !== undefined,
-    subscribed: !useContext(ReferenceReadsHeld),
-  });
-  return route === undefined ? undefined : referenceHref(route, summarySpec(issue.data)?.slug);
+  const issue = useReferenceQuery(specKey === undefined ? undefined : issueSummaryQuery(specKey));
+  return route === undefined ? undefined : referenceHref(route, summarySpec(issue?.data)?.slug);
 }
 
 /** `useReferenceHref`'s answer for a click outside a render: it waits for the issue summary a
