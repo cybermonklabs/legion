@@ -150,11 +150,13 @@ leaves no writer a connection, replaces this.
 
 const usage = `usage: envoy-infra buckets create|recreate|check --nats URL [options]
        envoy-infra buckets create --break-glass --operator NAME --bucket NAME --nats URL
+       envoy-infra buckets initialize --nats URL [--replicas N]
 
   create     create every copied bucket that is missing (or each --bucket), once no writer runs;
              with none missing it changes nothing and takes no proof
   recreate   delete each --bucket and create it again, once no writer runs
   check      prove no writer runs, and change nothing
+  initialize create every missing copied bucket as the listener's user; leave existing ones unchanged
 
 The writers are every envoy-listener of the deployment, and every envoy-dispatch when the CI state
 bucket is among the buckets. The proof is required before anything changes:
@@ -186,6 +188,9 @@ func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
 func command(ctx context.Context, args []string, stdout, stderr io.Writer, run Runner, client *http.Client) int {
+	if len(args) > 0 && args[0] == "initialize" {
+		return initializeCommand(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || (args[0] != "create" && args[0] != "recreate" && args[0] != "check") {
 		fmt.Fprint(stderr, bestEffortWarning)
 		help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
