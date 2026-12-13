@@ -4735,6 +4735,32 @@ The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:n
 If a failed build leaves an INVALID index of that name on `delivery_run_jobs`, the runner drops it with `DROP INDEX CONCURRENTLY` before it builds the index again on the next attempt or boot.
 This non-unique index refuses and rewrites no row.
 
+Migration `20261213152844_search_items_bm25_counts` creates `search_items_bm25_counts`, the BM25 word counts of each search item whose text exceeds 4096 bytes (`search_items_bm25_min_bytes()`), and the record of the fill that writes them, `search_items_bm25_fill`.
+It adds no column to `search_items` and rewrites none of its rows: pg_textsearch keeps an old row version in its bm25 indexes' statistics, so rewriting each long row would move the text scores and the ranks of search.
+The foreign key and the two triggers take `SHARE ROW EXCLUSIVE` on `search_items`, which waits for the table's open writers and holds new ones while the migration runs, under a 500 ms lock timeout after which the runner tries again.
+A database that holds no search item records the fill done at once.
+An insert of a long text writes its counts, and an update that changes the text replaces them or, at or below the threshold, deletes them; a write that leaves the text as it was fires neither trigger, and older binaries' writes fire them the same way.
+A check refuses a NULL vector or length, and a row whose vectors and lengths differ in number.
+The background fill runs after the search items fill, under its lease, resumes from its committed cursor, rests after each batch and waits while answers reads are slow.
+It writes the counts of each long text that has none or carries another fingerprint, deletes those of each text at or below the threshold, and holds each item it writes `FOR SHARE`, so a text written meanwhile is the one counted or replaces the fill's counts through its trigger.
+A finished fill costs each boot one read of its record and takes no lease.
+Search continues to score the original text.
+
+The fingerprint covers the text-search configuration, its parser and dictionary mappings, PostgreSQL's major version, pg_textsearch's version, and the database's `LC_CTYPE` and collation version.
+Each boot reopens a finished fill from the first key when the smallest or the largest stored fingerprint differs from the current one, so an upgrade of any of those repairs its counts at the next boot with no operator step.
+The fingerprint assumes Snowball updates ship in PostgreSQL major releases.
+After a parser, dictionary or index configuration change, rebuild the BM25 indexes; the next boot reopens the count fill.
+The Dispatch index builder sets the `text_config` reloption to the configuration used to build the index; changing the reloption alone does not change the metapage.
+Do not change it to another configuration, reindex, and then restore the original reloption: the reloption would no longer describe the metapage.
+To rebuild counts for all texts over 4096 bytes, reset the cursor with `update search_items_bm25_fill set kind = '', id = '', done = false, force = true, completed_at = null` and restart the serving processes.
+`select kind, id, done, force, completed_at from search_items_bm25_fill` shows progress; the fill clears `force` when it finishes.
+To repair missing or stale counts for long texts only, reset the cursor with `force = false`.
+
+On a disposable local test database, run `DISPATCH_BM25_WRITE_MEASURE=1 go test -v -count=1 -run '^TestBM25CountsSyntheticWriteCost$' ./internal/dispatch/store` from `packages/envoy`.
+It reports three alternating trials of changed and unchanged worker upserts with counts off, on for all text, and on only above 4096 bytes.
+It also reports the paced fill's rows per second and cluster-wide WAL bytes; concurrent database activity contributes to the WAL figure.
+This mixed-size synthetic corpus is not a production workload.
+
 Migration `20261101182508_search_term_queue` creates `search_term_queue`, the items whose search text has changed since each project's word counts were last written.
 The related-terms refresh counted every issue, document, comment, ask and message of every project every ten minutes, 1,882 s of database time in the 24 hours to 2026-10-30;
 with this table it applies what changed and counts a project again only where no pass of this build has counted it.
@@ -6587,7 +6613,7 @@ It holds the ranked results as each result's kind and id in rank order, with no 
 `no_embedder`; `embed_timeout`, the query embedding's own 3 s bound ended it; `embed_cancelled`, the search's own context ended while it embedded, as when a person types on in the command bar or an answer run's deadline passes; or `embed_failed`, an embedder's error or a wrong number of vectors.
 The fifth, `meaning_timeout`, is a meaning statement that reached its 15 s bound followed by the one keyword read of at most 1 s after it (`runMeaningSearchWithFallback`), whatever that read found: the search that answers the read's hits with `degraded: "meaning_timeout"` and the one that answers `503 SEARCH_TIMEOUT` because it found none both hold it, and a search with under 1 ms left for the read runs none and holds no reason.
 `embedder` and `text_version` name the vector set the meaning statement read, the embedder's identity and `refs.EmbeddedTextVersion`, and are both null for a search that read none: a keyword-only one, one that fell back, and one that ran no statement.
-`steps` lists each step that ran, in order, as `{name, us, outcome}`: `keys`, `numnode`, `embed`, `statement`, `rarest_words` and `broadened_statement`, `keyword_fallback` (the keyword read right after a meaning statement its bound ended, whose own step ends `timed_out`), `post_marks`, and on a route `asks_at_cut` and `display`.
+`steps` lists each step that ran, in order, as `{name, us, outcome}`: `search_indexes`, `keys`, `numnode`, `meaning_slot`, `embed`, `bm25_read` (the present-search candidate read inside the statement; its time is taken out of `statement`, which keeps the work before and after it; a historical-cut search omits it), `statement`, `keyword_fallback` (a keyword read after a timed-out meaning statement, including a hedged or serial fallback), `post_marks`, and on a route `asks_at_cut` and `display`.
 No two overlap, so their sum is at most `total_us`, which for a route search is its handler's whole time, and `embed_us` is the `embed` step's.
 `status` is `ok`, `timed_out` (a statement its bound ended, which a route answers `503 SEARCH_TIMEOUT`), `canceled` (the search's own context ended) or `failed`, a failure after `runSearch` answered included;
 `http_status` is the status the route wrote, 499 where the request's access-log line names 499 (a failure that was its client's own close, `accesslog.MarkedClosedByClient`), and null for an answerer search.

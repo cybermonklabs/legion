@@ -2933,7 +2933,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 			keywordCtx, cancel := context.WithDeadline(keywordRead, deadline)
 			cancelKeyword = cancel
 			go func() {
-				response, err := s.runKeywordSearch(keywordCtx, parameters, bound)
+				response, err := s.runKeywordSearch(withSearchTrace(keywordCtx, nil), parameters, bound)
 				read <- hedgedKeywordRead{response: response, err: err, outcome: searchKeywordFallbackOutcome(ctx, keywordCtx, err)}
 			}()
 		})
@@ -3123,7 +3123,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	}
 	arguments := searchQueryArguments(parameters)
 	if parameters.versions == nil {
+		step := searchTraceOf(ctx).startBM25()
 		read, err := readBM25(ctx, tx, parameters, bound)
+		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)))
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
@@ -3202,7 +3204,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	parameters.noteShape(ctx, shape)
 	arguments := searchMeaningQueryArguments(parameters, vector, s.deps.Embedder.Identity())
 	if parameters.versions == nil {
+		step := searchTraceOf(ctx).startBM25()
 		read, err := readBM25(ctx, tx, parameters, bound)
+		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)))
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}

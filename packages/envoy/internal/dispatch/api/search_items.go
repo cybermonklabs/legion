@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -102,4 +103,60 @@ func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.St
 		doneFailedLine: "dispatch: reading whether the search items fill is finished failed",
 		goneLine:       "dispatch: the search items fill has no record to keep its place in, so this process will not try to fill again",
 	})
+}
+
+// RunBM25CountsFill resumes the fill, pausing between batches while answers reads are slow.
+func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency) {
+	runBM25CountsFillOn(ctx, clock.Real(), database, leases, latency)
+}
+
+// runBM25CountsFillOn is RunBM25CountsFill with its wait between tries on c. Before it takes the
+// lease it reopens a finished fill whose stored counts carry another fingerprint
+// (store.ReopenStaleBM25CountsFill), then reads whether the fill is done: a finished fill, the
+// state of every boot after the first, takes no lease and writes no line. A failed reopen is
+// logged and the boot goes on; the next boot tries it again.
+func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency) {
+	pause := func(ctx context.Context) error {
+		if latency == nil || !latency.Slow(time.Now()) {
+			return nil
+		}
+		slog.Info("dispatch: BM25 count fill paused for slow answers reads")
+		for latency.Slow(time.Now()) {
+			timer := time.NewTimer(time.Second)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+		slog.Info("dispatch: BM25 count fill continues")
+		return nil
+	}
+	loop := fillLoop{
+		fill:           func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, pause) },
+		done:           database.BM25CountsFillDone,
+		retry:          searchItemsFillRetry,
+		gone:           store.ErrBM25CountsFillGone,
+		table:          "search_items_bm25_fill",
+		failedLine:     "dispatch: BM25 count fill failed",
+		doneFailedLine: "dispatch: reading BM25 count fill progress failed",
+		goneLine:       "dispatch: BM25 count fill has no progress row, so it cannot resume",
+	}
+	if _, err := database.ReopenStaleBM25CountsFill(ctx); err != nil {
+		if ctx.Err() != nil || loop.progressRowGone(err) {
+			return
+		}
+		slog.Error("dispatch: reopening the BM25 count fill for counts of another fingerprint failed", "error", err)
+	}
+	done, err := loop.done(ctx)
+	if err != nil {
+		if ctx.Err() != nil || loop.progressRowGone(err) {
+			return
+		}
+		slog.Error(loop.doneFailedLine, "error", err)
+	} else if done {
+		return
+	}
+	runLeasedFill(ctx, c, leases, searchItemsFillLease, loop)
 }

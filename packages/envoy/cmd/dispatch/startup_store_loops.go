@@ -82,7 +82,11 @@ func (startup *startupState) startStoreLoops() {
 	// the other tries again every five minutes until the fill's record reads done. A database
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
-	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+	go func() {
+		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+		// Both passes share one reservation and lease; at most one process fills at a time.
+		api.RunBM25CountsFill(ctx, database, searchItemsFillLeases, startup.answersLatency)
+	}()
 	// The search indexes, where the boot did not build them before serving
 	// (buildSearchIndexesAtBoot): the task takes no lease, since the build's own advisory key keeps
 	// a second process from building beside it, and it tries again every minute until every index
