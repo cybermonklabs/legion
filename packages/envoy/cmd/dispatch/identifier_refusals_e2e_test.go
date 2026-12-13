@@ -32,9 +32,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -200,6 +202,7 @@ type identifierStackEnvContributor func(t *testing.T, role string, env map[strin
 
 type identifierStackOptions struct {
 	DatabaseURL string
+	GitHub      bool
 	DisableNATS bool
 }
 
@@ -211,6 +214,7 @@ var (
 	idRefFamilies         map[string]identifierFamilyHook
 	idRefWarningSeedHooks []identifierWarningSeedHook
 	idRefStackEnvHooks    []identifierStackEnvContributor
+	idRefGitHubEntries    map[string]bool
 )
 
 func registerIdentifierEntryBuilder(id string, key identifierEntryKey, forms []string, builder identifierEntryBuilder) {
@@ -251,6 +255,20 @@ func registerIdentifierEntryBuilder(id string, key identifierEntryKey, forms []s
 		Builder: builder,
 	}
 	idRefEntryBuildersByK[key] = id
+}
+
+func registerIdentifierGitHubEntries(ids ...string) {
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	if idRefGitHubEntries == nil {
+		idRefGitHubEntries = map[string]bool{}
+	}
+	for _, id := range ids {
+		if id == "" {
+			panic("registerIdentifierGitHubEntries requires non-empty entry IDs")
+		}
+		idRefGitHubEntries[id] = true
+	}
 }
 
 func registerIdentifierFamily(hook identifierFamilyHook) {
@@ -643,6 +661,10 @@ func startNativeListenerProcess(t *testing.T, role, binary, natsURL, issuerURL s
 		"ENVOY_OIDC_ISSUER=" + issuerURL,
 		"ENVOY_OIDC_AUDIENCE=" + idRefListenerAudience,
 		"ENVOY_DISPATCH_PRINCIPAL=" + idRefDispatchPrincipal,
+		// The listener stores an absent agent's wake before acknowledging its delivery,
+		// rather than leaving that write for the production 60s retry window.
+		"ENVOY_UNPLACEABLE_RETRY_WINDOW=0s",
+		"ENVOY_CONSUMER_NAMES=fixed",
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	proc := &nativeListenerProcess{
@@ -793,6 +815,7 @@ type identifierExternalProbes struct {
 	BlobBucket       string
 	NATSConn         *natsgo.Conn
 	NATSJetStream    natsgo.JetStreamContext
+	ListenerDurable  string
 }
 
 func (p *identifierExternalProbes) GitHubCalls() []githubProxyCall {
@@ -920,7 +943,11 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			snap.Probes["broker_relays"] = probes.BrokerFront.RelayCount()
 		}
 		if probes.GitHubRequests != nil {
+			calls := probes.GitHubCalls()
 			snap.Probes["github_requests"] = probes.GitHubRequests.Load()
+			for _, call := range calls {
+				snap.GitHubCalls = append(snap.GitHubCalls, identifierSnapshotGitHubCall{Method: call.Method, Path: call.Path, Status: call.Status})
+			}
 		}
 		if probes.AgentStreamStops != nil {
 			snap.Probes["agent_stream_stops"] = probes.AgentStreamStops.Load()
@@ -930,6 +957,14 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		}
 		if probes.NATSJetStream != nil {
 			snap.Probes["nats_stream_head"] = int64(streamHead(t, probes.NATSJetStream))
+			snap.StreamName = bus.Stream
+			snap.StreamSubjectAt = func(seq uint64) (string, error) {
+				msg, err := probes.NATSJetStream.GetMsg(bus.Stream, seq)
+				if err != nil {
+					return "", err
+				}
+				return msg.Subject, nil
+			}
 		}
 	}
 	return snap
@@ -951,12 +986,7 @@ func isSafeSQLIdent(name string) bool {
 func assertEffectSnapshotEqual(t *testing.T, label string, before, after identifierEffectSnapshot) {
 	t.Helper()
 	diffs := identifierSnapshotTableDiffs(before, after, nil)
-	for k, bv := range before.Probes {
-		av := after.Probes[k]
-		if bv != av {
-			diffs = append(diffs, fmt.Sprintf("probe %s changed: before=%d after=%d", k, bv, av))
-		}
-	}
+	diffs = append(diffs, identifierSnapshotProbeDiffs(before, after, nil)...)
 	if len(diffs) > 0 {
 		t.Errorf("%s: refusal caused unexpected side effects:\n  %s", label, strings.Join(diffs, "\n  "))
 	}
@@ -977,6 +1007,13 @@ type identifierSharedRig struct {
 	listenerTokenFile string
 	signingKey        string
 	githubPEM         string
+	dutyMu            sync.Mutex
+	dutyHolders       map[string]*identifierDutyHolder
+}
+
+type identifierDutyHolder struct {
+	conn  *pgx.Conn
+	users int
 }
 
 func newIdentifierSharedRig(t *testing.T, issuerBin string) *identifierSharedRig {
@@ -1091,6 +1128,8 @@ type identifierRoleStack struct {
 	listenerSessions   map[string]bool
 	stopped            bool
 	startupDur         time.Duration
+	dutyLeaseConn      *pgx.Conn
+	githubWindowStart  time.Time
 }
 
 func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, databaseURL string) *identifierRoleStack {
@@ -1130,6 +1169,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 		AgentStreamStops: new(atomic.Int64),
 		NATSConn:         nc,
 		NATSJetStream:    js,
+		ListenerDurable:  bus.ListenerDurable("idref-" + strings.ToLower(role)),
 	}
 	ghURL := startIdentifierGitHubStandIn(t, probes)
 	probes.GitHubURL = ghURL
@@ -1141,28 +1181,38 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	noneAWS := filepath.Join(t.TempDir(), "aws-none")
 
 	env := map[string]string{
-		"DISPATCH_IDENTITY":                         "cookie",
-		"DISPATCH_SERVER_URL":                       idRefCanonicalOrigin,
-		"DISPATCH_SIGNIN_ISSUER":                    rig.issuerURL,
-		"DISPATCH_SIGNIN_CLIENT_ID":                 rig.clientID,
-		"DISPATCH_SIGNIN_CLIENT_SECRET":             rig.clientSecret,
-		"DISPATCH_SIGNIN_GROUP":                     idRefPersonGroup,
-		"DISPATCH_AGENT_SECRETS_URL":                rig.brokerFront.URL(),
-		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": rig.brokerAccountFile,
-		"ENVOY_URL":                                 listenerProxy.URL(),
-		"ENVOY_ACCOUNT_TOKEN_FILE":                  rig.listenerTokenFile,
-		"DISPATCH_APP_CLIENT_ID":                    "Iv1.idrefe2e",
-		"DISPATCH_APP_PEM_B64":                      rig.githubPEM,
-		"DISPATCH_GITHUB_API_BASE":                  ghURL,
-		"DISPATCH_FILE_STORE_BUCKET":                blobBucket,
-		"DISPATCH_TEST_EMBEDDER_OFF":                "1",
-		"AWS_ENDPOINT_URL_S3":                       s3Endpoint,
-		"AWS_REGION":                                "us-east-1",
-		"AWS_ACCESS_KEY_ID":                         "test",
-		"AWS_SECRET_ACCESS_KEY":                     "test",
-		"AWS_CONFIG_FILE":                           noneAWS,
-		"AWS_SHARED_CREDENTIALS_FILE":               noneAWS,
-		"AWS_EC2_METADATA_DISABLED":                 "true",
+		"DISPATCH_IDENTITY":                          "cookie",
+		"DISPATCH_SERVER_URL":                        idRefCanonicalOrigin,
+		"DISPATCH_SIGNIN_ISSUER":                     rig.issuerURL,
+		"DISPATCH_SIGNIN_CLIENT_ID":                  rig.clientID,
+		"DISPATCH_SIGNIN_CLIENT_SECRET":              rig.clientSecret,
+		"DISPATCH_SIGNIN_GROUP":                      idRefPersonGroup,
+		"DISPATCH_AGENT_SECRETS_URL":                 rig.brokerFront.URL(),
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":  rig.brokerAccountFile,
+		"ENVOY_URL":                                  listenerProxy.URL(),
+		"ENVOY_ACCOUNT_TOKEN_FILE":                   rig.listenerTokenFile,
+		"DISPATCH_GITHUB_API_BASE":                   ghURL,
+		"DISPATCH_FILE_STORE_BUCKET":                 blobBucket,
+		"DISPATCH_TEST_EMBEDDER_OFF":                 "1",
+		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":        "24h",
+		"DISPATCH_TEST_CI_RECONCILE_AT_START":        "0",
+		"DISPATCH_TEST_REDELIVERY_INTERVAL":          "24h",
+		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":  "24h",
+		"DISPATCH_TEST_RECONCILE_AT_START":           "0",
+		"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "0",
+		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":   "24h",
+		"DISPATCH_TEST_EDIT_NOTICE_QUIET":            "24h",
+		"AWS_ENDPOINT_URL_S3":                        s3Endpoint,
+		"AWS_REGION":                                 "us-east-1",
+		"AWS_ACCESS_KEY_ID":                          "test",
+		"AWS_SECRET_ACCESS_KEY":                      "test",
+		"AWS_CONFIG_FILE":                            noneAWS,
+		"AWS_SHARED_CREDENTIALS_FILE":                noneAWS,
+		"AWS_EC2_METADATA_DISABLED":                  "true",
+	}
+	if opts.GitHub {
+		env["DISPATCH_APP_CLIENT_ID"] = "Iv1.idrefe2e"
+		env["DISPATCH_APP_PEM_B64"] = rig.githubPEM
 	}
 	idRefRegistryMu.Lock()
 	envHooks := slices.Clone(idRefStackEnvHooks)
@@ -1228,6 +1278,10 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 		startupDur:       time.Since(t0),
 	}
 
+	stack.holdIdleDuties(t)
+	if opts.GitHub {
+		stack.awaitGitHubStartReading(t)
+	}
 	stack.Creds = stack.signInAndMintTokens(t)
 	stack.ensureSeedProject(t, idRefProjectKey)
 	stack.ensureListenerSession(t, idRefSharedAgentSess)
@@ -1235,6 +1289,10 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 
 	t.Logf("role %s ready in %s: dispatch_commit=%s dispatch_exe_sha256=%s listener_exe_sha256=%s schema_version=%d",
 		role, stack.startupDur.Round(time.Millisecond), stack.Health.Commit, stack.BinarySHA[:12], stack.Listener.binarySHA[:12], stack.Health.SchemaVersion)
+	t.Logf("role %s background settings: app=%t settle_delay=2s listener_agent_wait=0s ci_reconcile=%s ci_at_start=%s redelivery=%s delivery_reconcile=%s delivery_at_start=%s architecture_at_start=%s maintenance=%s edit_notice_quiet=%s",
+		role, opts.GitHub, env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"], env["DISPATCH_TEST_CI_RECONCILE_AT_START"], env["DISPATCH_TEST_REDELIVERY_INTERVAL"],
+		env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"], env["DISPATCH_TEST_RECONCILE_AT_START"], env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"],
+		env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"], env["DISPATCH_TEST_EDIT_NOTICE_QUIET"])
 
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -1266,10 +1324,108 @@ func (s *identifierRoleStack) stop(t *testing.T) {
 			s.Listener.WaitExit(t, "stop listener "+s.Role)
 		}
 	}
+	s.releaseIdleDuties()
 	if s.Pool != nil {
 		s.Pool.Close()
 		s.Pool = nil
 	}
+}
+
+func (s *identifierRoleStack) holdIdleDuties(t *testing.T) {
+	t.Helper()
+	s.Rig.dutyMu.Lock()
+	defer s.Rig.dutyMu.Unlock()
+	if s.Rig.dutyHolders == nil {
+		s.Rig.dutyHolders = map[string]*identifierDutyHolder{}
+	}
+	if holder := s.Rig.dutyHolders[s.DatabaseURL]; holder != nil {
+		holder.users++
+		s.dutyLeaseConn = holder.conn
+		t.Logf("role %s shares idle duty lease holder_backend_pid=%d", s.Role, holder.conn.PgConn().PID())
+		t.Cleanup(s.releaseIdleDuties)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, s.DatabaseURL)
+	if err != nil {
+		t.Fatalf("%s open background duty lease holder: %v", s.Role, err)
+	}
+	held := false
+	defer func() {
+		if !held {
+			_ = conn.Close(context.Background())
+		}
+	}()
+	// duty.Exclusive uses this two-key session lock on both W and B/H.
+	// Holding the real lease also waits for any boot pass to release it.
+	for _, name := range []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery"} {
+		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), name); err != nil {
+			t.Fatalf("%s hold duty %s: %v", s.Role, name, err)
+		}
+		t.Logf("role %s idle duty lease held: duty=%s holder_backend_pid=%d", s.Role, name, conn.PgConn().PID())
+	}
+	s.dutyLeaseConn = conn
+	s.Rig.dutyHolders[s.DatabaseURL] = &identifierDutyHolder{conn: conn, users: 1}
+	held = true
+	t.Cleanup(s.releaseIdleDuties)
+}
+
+func (s *identifierRoleStack) releaseIdleDuties() {
+	s.Rig.dutyMu.Lock()
+	defer s.Rig.dutyMu.Unlock()
+	if s.dutyLeaseConn == nil {
+		return
+	}
+	holder := s.Rig.dutyHolders[s.DatabaseURL]
+	holder.users--
+	if holder.users == 0 {
+		_ = holder.conn.Close(context.Background())
+		delete(s.Rig.dutyHolders, s.DatabaseURL)
+	}
+	s.dutyLeaseConn = nil
+}
+
+func (s *identifierRoleStack) awaitGitHubStartReading(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		listed := slices.ContainsFunc(s.Probes.GitHubCalls(), func(call githubProxyCall) bool {
+			return call.Method == http.MethodGet && call.Path == "/app/installations" && call.Status == http.StatusNotFound
+		})
+		if listed && strings.Contains(s.Process.Output.String(), `"msg":"github_rate_reading"`) {
+			var holds int
+			if err := s.Pool.QueryRow(context.Background(), `SELECT count(*) FROM github_rate_limits WHERE scope = 'app' AND until > now()`).Scan(&holds); err != nil {
+				t.Fatalf("%s read App hold after start reading: %v", s.Role, err)
+			}
+			if holds != 0 {
+				t.Fatalf("%s start rate reading left %d live App holds", s.Role, holds)
+			}
+			t.Logf("role %s App group start reading finished: GET /app/installations status=404 live_app_holds=0 next_reading=10m", s.Role)
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("%s start rate reading did not finish within 30s", s.Role)
+}
+
+func (h *identifierRefusalsHarness) startGitHubEntryStack(t *testing.T, id string, input identifierRoleInput, testHook bool) *identifierRoleStack {
+	t.Helper()
+	// W's database must outlive its entry process: later W-to-H callbacks bind
+	// source columns through a read-only pool, never by restarting W.
+	db := storetest.Empty(h.ownerT(t))
+	started := time.Now()
+	s := startIdentifierRoleStackWith(t, input.Role, input, h.Rig, identifierStackOptions{DatabaseURL: db, GitHub: true, DisableNATS: testHook})
+	s.githubWindowStart = started
+	t.Cleanup(func() {
+		elapsed := time.Since(started)
+		t.Logf("App entry group %s role=%s elapsed=%s window=10m", id, s.Role, elapsed.Round(time.Millisecond))
+		if elapsed >= 10*time.Minute {
+			t.Errorf("App entry group %s role=%s outlasted its rate-reading window: %s", id, s.Role, elapsed)
+		}
+		s.stop(t)
+	})
+	return s
 }
 
 func startIdentifierGitHubStandIn(t *testing.T, probes *identifierExternalProbes) string {
@@ -1569,10 +1725,30 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'comment_fallback_copies')`).Scan(&hasFallbackCopies)
 	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'duty_holds')`).Scan(&hasDutyHolds)
 
+	var hasSettlements bool
+	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.doc_settlements_pending') IS NOT NULL`).Scan(&hasSettlements); err != nil {
+		t.Fatalf("%s quiesce (%s) check settlement table: %v", s.Role, label, err)
+	}
 	deadline := time.Now().Add(20 * time.Second)
 	var busy []string
 	for {
 		busy = busy[:0]
+		if hasSettlements {
+			// A mark arms settlement after DefaultSettle (2s); the row remains visible
+			// until clearSettlementPending commits. Deleted documents retain their debt
+			// and resumeOwedSettlements deliberately leaves them alone.
+			var pending int
+			var oldest *time.Time
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT count(*), min(p.marked_at) FROM doc_settlements_pending p
+				WHERE NOT EXISTS (SELECT FROM artifact_deletions d
+					WHERE d.artifact_id = p.artifact_id AND d.deleted_at IS NOT NULL)`).Scan(&pending, &oldest); err != nil {
+				t.Fatalf("%s quiesce (%s) check settlements: %v", s.Role, label, err)
+			}
+			if pending != 0 {
+				busy = append(busy, fmt.Sprintf("doc_settlements_pending(live documents: %d oldest_marked_at=%v settle_delay=2s)", pending, oldest))
+			}
+		}
 		if !s.natsDisabled {
 			// The outbox (internal/dispatch/outbox/batch_read.go readBatchSQL) publishes every
 			// non-pending event that is fresh or due again, whatever its notify column. An event
@@ -1631,6 +1807,20 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 				busy = append(busy, fmt.Sprintf("outbox/delivery active queries: %d", activeOutboxTx))
 			}
 		}
+		if s.Probes != nil && s.Probes.GitHubRequests != nil {
+			if started, finished := s.Probes.GitHubRequests.Load(), int64(len(s.Probes.GitHubCalls())); started != finished {
+				busy = append(busy, fmt.Sprintf("GitHub calls(in flight: %d)", started-finished))
+			}
+		}
+		if s.Probes != nil && s.Probes.ListenerDurable != "" {
+			info, err := s.Probes.NATSJetStream.ConsumerInfo(bus.Stream, s.Probes.ListenerDurable)
+			if err != nil {
+				t.Fatalf("%s quiesce (%s) read listener durable %s: %v", s.Role, label, s.Probes.ListenerDurable, err)
+			}
+			if info.NumPending != 0 || info.NumAckPending != 0 {
+				busy = append(busy, fmt.Sprintf("listener durable %s(pending=%d ack_pending=%d)", info.Name, info.NumPending, info.NumAckPending))
+			}
+		}
 		if len(busy) == 0 {
 			return
 		}
@@ -1667,6 +1857,9 @@ func (s *identifierRoleStack) credentialHeaders(t *testing.T, kind identifierCre
 
 func (s *identifierRoleStack) sendBuilt(t *testing.T, req identifierBuiltRequest) (httpAnswer, identifierTimeWindow, []string) {
 	t.Helper()
+	if !s.githubWindowStart.IsZero() && time.Since(s.githubWindowStart) >= 10*time.Minute {
+		t.Fatalf("%s App entry group exceeded its 10m rate-reading window", s.Role)
+	}
 	h := s.credentialHeaders(t, req.Credential, req.Method, req.Path)
 	for k, vals := range req.Headers {
 		h[k] = slices.Clone(vals)
@@ -1761,11 +1954,9 @@ func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq 
 func assertReadSnapshotUnchanged(t *testing.T, label string, before, after identifierEffectSnapshot) {
 	t.Helper()
 	diffs := identifierSnapshotTableDiffs(before, after, nil)
-	for _, writeProbe := range []string{"listener_sends", "agent_stream_stops", "blob_writes", "nats_stream_head"} {
-		if bv, av := before.Probes[writeProbe], after.Probes[writeProbe]; bv != av {
-			diffs = append(diffs, fmt.Sprintf("probe %s changed: before=%d after=%d", writeProbe, bv, av))
-		}
-	}
+	diffs = append(diffs, identifierSnapshotProbeDiffs(before, after, map[string]bool{
+		"listener_requests": true, "broker_relays": true, "github_requests": true,
+	})...)
 	if len(diffs) > 0 {
 		t.Errorf("%s: paired GET caused unexpected side effects:\n  %s", label, strings.Join(diffs, "\n  "))
 	}
@@ -1811,26 +2002,27 @@ func tailLines(text string, n int) string {
 }
 
 type identifierRefusalsHarness struct {
-	Inputs         identifierRefusalsInputs
-	Inventory      identifierInventoryFile
-	ByID           map[string]identifierInventoryEntry
-	Rig            *identifierSharedRig
-	Coverage       *identifierCoverageTracker
-	topT           *testing.T
-	stackMu        sync.Mutex
-	WarningDB      string
-	Warning        *identifierRoleStack
-	warningSeeded  bool
-	Base           *identifierRoleStack
-	Head           *identifierRoleStack
-	UpgradedDB     string
-	Upgraded       *identifierRoleStack
-	hookStacks     map[string]*identifierRoleStack
-	warningReadDB  *pgxpool.Pool
-	baseOnDB       map[string]*identifierRoleStack
-	warningMu      sync.Mutex
-	warningAnswers map[string]identifierObservedAnswer
-	caseCounter    atomic.Int64
+	Inputs           identifierRefusalsInputs
+	Inventory        identifierInventoryFile
+	ByID             map[string]identifierInventoryEntry
+	Rig              *identifierSharedRig
+	Coverage         *identifierCoverageTracker
+	topT             *testing.T
+	stackMu          sync.Mutex
+	WarningDB        string
+	Warning          *identifierRoleStack
+	warningSeeded    bool
+	Base             *identifierRoleStack
+	Head             *identifierRoleStack
+	UpgradedDB       string
+	Upgraded         *identifierRoleStack
+	hookStacks       map[string]*identifierRoleStack
+	warningReadPools map[string]*pgxpool.Pool
+	githubWarnings   map[string]*identifierRoleStack
+	baseOnDB         map[string]*identifierRoleStack
+	warningMu        sync.Mutex
+	warningAnswers   map[string]identifierObservedAnswer
+	caseCounter      atomic.Int64
 }
 
 func (h *identifierRefusalsHarness) nextUserAgent(prefix string) string {
@@ -1891,9 +2083,8 @@ func (h *identifierRefusalsHarness) ensureWarningStack(t *testing.T) *identifier
 	return h.Warning
 }
 
-// ensureUpgradedFromWarning stops W cleanly (if still running) and starts H/P once on W's
-// isolated DB, owned by the top-level test so no family subtest's cleanup stops it.
-// Never restarts W or re-runs W seeders.
+// Legacy fixtures use a separate W database: App-backed seeders must not enable
+// periodic GitHub work on the long-lived row stack or change its source bindings.
 func (h *identifierRefusalsHarness) ensureUpgradedFromWarning(t *testing.T) *identifierRoleStack {
 	t.Helper()
 	h.stackMu.Lock()
@@ -1902,16 +2093,14 @@ func (h *identifierRefusalsHarness) ensureUpgradedFromWarning(t *testing.T) *ide
 		return h.Upgraded
 	}
 	owner := h.ownerT(t)
-	if h.WarningDB == "" {
-		h.WarningDB = storetest.Empty(owner)
-		h.Warning = startIdentifierRoleStack(owner, "W", h.Inputs.Warning, h.Rig, h.WarningDB)
-		h.seedWarningOnce(t, h.Warning)
-		h.Warning.stop(t)
-	} else if h.Warning != nil && !h.Warning.stopped {
-		h.seedWarningOnce(t, h.Warning)
-		h.Warning.stop(t)
+	if !t.Run("warning-seed", func(t *testing.T) {
+		w := h.startGitHubEntryStack(t, "legacy-warning-seed", h.Inputs.Warning, false)
+		h.UpgradedDB = w.DatabaseURL
+		h.seedWarningOnce(t, w)
+		w.quiesce(t, "legacy W seeds")
+	}) {
+		t.Fatal("legacy W seeding failed before migration")
 	}
-	h.UpgradedDB = h.WarningDB
 	h.Upgraded = startIdentifierRoleStack(owner, h.Inputs.Head.Role+"-upgraded", h.Inputs.Head, h.Rig, h.UpgradedDB)
 	return h.Upgraded
 }
@@ -1997,47 +2186,38 @@ func (h *identifierRefusalsHarness) ensureHookStack(t *testing.T, role string) *
 	return stack
 }
 
-// warningReadStack returns a view of W carrying a read-only pool onto h.WarningDB so W-to-H
-// comparison callbacks can bind W source columns even after W has stopped.
-func (h *identifierRefusalsHarness) warningReadStack(t *testing.T) *identifierRoleStack {
+// Comparison callbacks need W's source columns even after W's process has stopped;
+// App-backed entries retain their own isolated database rather than restarting W.
+func (h *identifierRefusalsHarness) warningReadStack(t *testing.T, entryID string) *identifierRoleStack {
 	t.Helper()
-	if h.Warning == nil {
+	w := h.Warning
+	if h.githubWarnings[entryID] != nil {
+		w = h.githubWarnings[entryID]
+	}
+	if w == nil {
 		return nil
 	}
-	if h.Warning.Pool != nil {
-		return h.Warning
+	if w.Pool != nil {
+		return w
 	}
 	h.stackMu.Lock()
 	defer h.stackMu.Unlock()
-	if h.warningReadDB == nil && h.WarningDB != "" {
-		owner := h.ownerT(t)
-		pool, err := pgxpool.New(context.Background(), h.WarningDB)
+	if h.warningReadPools == nil {
+		h.warningReadPools = map[string]*pgxpool.Pool{}
+	}
+	pool := h.warningReadPools[w.DatabaseURL]
+	if pool == nil {
+		var err error
+		pool, err = pgxpool.New(context.Background(), w.DatabaseURL)
 		if err != nil {
 			t.Fatalf("open read pool on warning DB: %v", err)
 		}
-		owner.Cleanup(pool.Close)
-		h.warningReadDB = pool
+		h.ownerT(t).Cleanup(pool.Close)
+		h.warningReadPools[w.DatabaseURL] = pool
 	}
 	return &identifierRoleStack{
-		Role:         h.Warning.Role,
-		Input:        h.Warning.Input,
-		Rig:          h.Warning.Rig,
-		DatabaseURL:  h.Warning.DatabaseURL,
-		Pool:         h.warningReadDB,
-		NATSServer:   h.Warning.NATSServer,
-		NATSURL:      h.Warning.NATSURL,
-		Listener:     h.Warning.Listener,
-		Probes:       h.Warning.Probes,
-		Process:      h.Warning.Process,
-		BinarySHA:    h.Warning.BinarySHA,
-		Health:       h.Warning.Health,
-		FrontDoor:    h.Warning.FrontDoor,
-		HTTPClient:   h.Warning.HTTPClient,
-		DirectHTTP:   h.Warning.DirectHTTP,
-		Creds:        h.Warning.Creds,
-		natsDisabled: h.Warning.natsDisabled,
-		stopped:      h.Warning.stopped,
-		startupDur:   h.Warning.startupDur,
+		Role: w.Role, Input: w.Input, Rig: w.Rig, DatabaseURL: w.DatabaseURL,
+		Pool: pool, Health: w.Health, Creds: w.Creds, stopped: true,
 	}
 }
 
@@ -2092,6 +2272,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	idRefRegistryMu.Lock()
 	builders := make(map[string]registeredEntryBuilder, len(idRefEntryBuilders))
 	maps.Copy(builders, idRefEntryBuilders)
+	githubEntries := maps.Clone(idRefGitHubEntries)
 	familyOrder := slices.Clone(idRefFamilyOrder)
 	families := make(map[string]identifierFamilyHook, len(idRefFamilies))
 	maps.Copy(families, idRefFamilies)
@@ -2132,12 +2313,20 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 		w := h.ensureWarningStack(t)
 		t.Run("warning-build", func(t *testing.T) {
 			runWarningEntry := func(t *testing.T, id string, reg registeredEntryBuilder, entry identifierInventoryEntry, applicable bool) {
+				entryStack := w
+				if githubEntries[id] {
+					entryStack = h.startGitHubEntryStack(t, id, inputs.Warning, entry.TestHook)
+					if h.githubWarnings == nil {
+						h.githubWarnings = map[string]*identifierRoleStack{}
+					}
+					h.githubWarnings[id] = entryStack
+				}
 				for _, form := range reg.Forms {
 					spec := formSpecs[id][form]
 					t.Run(form, func(t *testing.T) {
 						caseStart := time.Now()
-						target := w
-						if entry.TestHook {
+						target := entryStack
+						if entry.TestHook && !githubEntries[id] {
 							target = h.ensureHookStack(t, "W")
 						}
 						env := &identifierCaseEnv{Stack: target, Project: idRefProjectKey, Form: form, Seq: h.caseCounter.Add(1)}
@@ -2270,10 +2459,8 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 		})
 	}
 
-	// Seed any registered W legacy fixtures, then stop W before starting B/H so W never
-	// coexists with or touches a newer schema.
+	// W's row database stays at W for later source-column reads.
 	if h.Warning != nil && !h.Warning.stopped && inputs.Mode == idRefModeComplete {
-		h.seedWarningOnce(t, h.Warning)
 		h.Warning.stop(t)
 	}
 	if hookW := h.hookStacks["W"]; hookW != nil && !hookW.stopped && inputs.Mode == idRefModeComplete {
@@ -2295,13 +2482,20 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 					continue
 				}
 				t.Run(id, func(t *testing.T) {
+					entryHead, entryBase := head, base
+					if githubEntries[id] {
+						entryHead = h.startGitHubEntryStack(t, id, inputs.Head, entry.TestHook)
+						if inputs.Mode == idRefModeComplete {
+							entryBase = h.startGitHubEntryStack(t, id, inputs.Base, entry.TestHook)
+						}
+					}
 					for _, form := range reg.Forms {
 						spec := formSpecs[id][form]
 						t.Run(form, func(t *testing.T) {
 							caseStart := time.Now()
-							targetHead := head
-							targetBase := base
-							if entry.TestHook {
+							targetHead := entryHead
+							targetBase := entryBase
+							if entry.TestHook && !githubEntries[id] {
 								targetHead = h.ensureHookStack(t, h.Inputs.Head.Role)
 								if inputs.Mode == idRefModeComplete {
 									targetBase = h.ensureHookStack(t, "B")
@@ -2520,7 +2714,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 											if wObs.PairedGET != nil && headObs.PairedGET != nil {
 												cbW, cbH = *wObs.PairedGET, *headObs.PairedGET
 											}
-											req.AfterWToHComparison(t, &req, h.warningReadStack(t), targetHead, cbW, cbH, wBinder)
+											req.AfterWToHComparison(t, &req, h.warningReadStack(t, id), targetHead, cbW, cbH, wBinder)
 										}
 										wCmp := compareIdentifierAnswers(wObs, headObs, identifierComparisonConfig{
 											Mode:           compareWToH,
@@ -2742,15 +2936,7 @@ func assertCompatEffectSnapshot(t *testing.T, label string, before, after identi
 		}
 	}
 	diffs := identifierSnapshotTableDiffs(before, after, allowedTables)
-	for k, bv := range before.Probes {
-		if allowedProbes[k] {
-			continue
-		}
-		av := after.Probes[k]
-		if bv != av {
-			diffs = append(diffs, fmt.Sprintf("probe %s changed: before=%d after=%d", k, bv, av))
-		}
-	}
+	diffs = append(diffs, identifierSnapshotProbeDiffs(before, after, allowedProbes)...)
 	if len(diffs) > 0 {
 		t.Errorf("%s: compat form caused disallowed side effects:\n  %s", label, strings.Join(diffs, "\n  "))
 	}

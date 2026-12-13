@@ -5,6 +5,12 @@
   Drives `TestIdentifierRefusalsLive` (`packages/envoy/cmd/dispatch/identifier_refusals_e2e_test.go`, build tag `e2e`) over real `envoy-dispatch` and native `envoy-listener` processes for the warning release `W`, the exact incorporated main control `B`, and the candidate head `H` (or unmodified production `P`).
   Each role runs on an isolated PostgreSQL database (`storetest.Empty`), a real `nats-server` (`testnats.Start`) with provisioned buckets and stream, `dev-oidc-issuer` code-flow sign-in and verified Dispatch listener identity (`ENVOY_DISPATCH_PRINCIPAL`), a local TLS front door, a counting/fault-injecting listener HTTP proxy, a frame-safe NATS proxy between the listener and `nats-server`, a stub broker behind a front that counts token introspections apart from credential relays, a GitHub stand-in, and an isolated S3 stand-in.
   Entries that call a test-hook route run on a separate NATS-less stack of the same role with `DISPATCH_TEST_HOOKS=1`.
+  Shared row stacks have no GitHub App key.
+  Builders that need the GitHub stand-in call `registerIdentifierGitHubEntries(ids ...string)` from `init()`.
+  Each declared entry gets fresh App-enabled stacks; the harness waits for the rate reading at startup, then fails any group that reaches its next 10-minute reading.
+  Before the first case, the harness holds each stack's real `architecture-import`, `delivery-reconcile`, `ci-reconcile`, and `webhook-redelivery` lease.
+  Quiesce waits for unsettled live documents, outbox work, in-flight GitHub stand-in calls, and the native listener durable to drain.
+  Probe diffs name each new stream message by stream, sequence, and subject, and each new GitHub call by method, path, and status.
   Never boots `W` on a database migrated beyond `W`.
 
 - `dispatch-identifier-refusals-recovery.sh`

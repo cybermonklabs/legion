@@ -125,15 +125,55 @@ type identifierObservedAnswer struct {
 }
 
 type identifierEffectSnapshot struct {
-	Tables map[string]string                  `json:"tables"`
-	Counts map[string]int                     `json:"counts"`
-	Probes map[string]int64                   `json:"probes"`
-	Rows   map[string]identifierSnapshotTable `json:"-"`
+	Tables          map[string]string                  `json:"tables"`
+	Counts          map[string]int                     `json:"counts"`
+	Probes          map[string]int64                   `json:"probes"`
+	Rows            map[string]identifierSnapshotTable `json:"-"`
+	StreamName      string                             `json:"-"`
+	StreamSubjectAt func(uint64) (string, error)       `json:"-"`
+	GitHubCalls     []identifierSnapshotGitHubCall     `json:"-"`
 }
 
 type identifierSnapshotTable struct {
 	PrimaryKey []string
 	Rows       map[string]map[string]json.RawMessage
+}
+
+type identifierSnapshotGitHubCall struct {
+	Method string
+	Path   string
+	Status int
+}
+
+func identifierSnapshotProbeDiffs(before, after identifierEffectSnapshot, allowed map[string]bool) []string {
+	var diffs []string
+	for key, old := range before.Probes {
+		next := after.Probes[key]
+		if allowed[key] || old == next {
+			continue
+		}
+		diffs = append(diffs, fmt.Sprintf("probe %s changed: before=%d after=%d", key, old, next))
+		switch key {
+		case "nats_stream_head":
+			for seq := old + 1; seq <= next; seq++ {
+				subject := "<unavailable>"
+				if after.StreamSubjectAt != nil {
+					if found, err := after.StreamSubjectAt(uint64(seq)); err == nil {
+						subject = strconv.Quote(found)
+					}
+				}
+				diffs = append(diffs, fmt.Sprintf("probe nats_stream_head stream=%q seq=%d subject=%s", after.StreamName, seq, subject))
+			}
+		case "github_requests":
+			if old >= 0 && next <= int64(len(after.GitHubCalls)) {
+				for _, call := range after.GitHubCalls[old:next] {
+					diffs = append(diffs, fmt.Sprintf("probe github_requests method=%q path=%q status=%d", call.Method, call.Path, call.Status))
+				}
+			}
+		}
+	}
+	slices.Sort(diffs)
+	return diffs
 }
 
 func identifierSnapshotTableDiffs(before, after identifierEffectSnapshot, allowed map[string]bool) []string {
@@ -2139,6 +2179,45 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 		diff = strings.Join(identifierSnapshotTableDiffs(before, after, nil), "\n")
 		if !strings.Contains(diff, "column=payload") || !strings.Contains(diff, "sha256=") || strings.Contains(diff, "PRIVATE") {
 			t.Fatalf("snapshot diff must identify changed payloads by digest: %s", diff)
+		}
+	})
+
+	t.Run("snapshot-probe-diff-names-stream-sequence-and-subject", func(t *testing.T) {
+		before := identifierEffectSnapshot{Probes: map[string]int64{"nats_stream_head": 41, "github_requests": 0}}
+		var lookedUp []uint64
+		after := identifierEffectSnapshot{
+			Probes:     map[string]int64{"nats_stream_head": 44, "github_requests": 1},
+			StreamName: "ENVOY_NOTIFICATIONS",
+			StreamSubjectAt: func(seq uint64) (string, error) {
+				lookedUp = append(lookedUp, seq)
+				switch seq {
+				case 42:
+					return "notifications.legion.wake", nil
+				case 43:
+					return "notifications.dispatch.project.IDRF.architecture.synced", nil
+				default:
+					return "", fmt.Errorf("PRIVATE payload must never be printed")
+				}
+			},
+			GitHubCalls: []identifierSnapshotGitHubCall{{Method: "GET", Path: "/app/hook/deliveries", Status: 404}},
+		}
+		diff := strings.Join(identifierSnapshotProbeDiffs(before, after, nil), "\n")
+		for _, want := range []string{
+			"probe nats_stream_head changed: before=41 after=44",
+			`stream="ENVOY_NOTIFICATIONS" seq=42 subject="notifications.legion.wake"`,
+			`stream="ENVOY_NOTIFICATIONS" seq=43 subject="notifications.dispatch.project.IDRF.architecture.synced"`,
+			`stream="ENVOY_NOTIFICATIONS" seq=44 subject=<unavailable>`,
+			`method="GET" path="/app/hook/deliveries" status=404`,
+		} {
+			if !strings.Contains(diff, want) {
+				t.Fatalf("probe diff missing %q: %s", want, diff)
+			}
+		}
+		if !slices.Equal(lookedUp, []uint64{42, 43, 44}) || strings.Contains(diff, "PRIVATE") {
+			t.Fatalf("probe diff must read only appended subjects, never message payloads or lookup errors: lookups=%v diff=%s", lookedUp, diff)
+		}
+		if diff := identifierSnapshotProbeDiffs(before, after, map[string]bool{"nats_stream_head": true, "github_requests": true}); len(diff) != 0 {
+			t.Fatalf("permitted case effects must not be reported: %v", diff)
 		}
 	})
 
