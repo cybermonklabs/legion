@@ -9,6 +9,7 @@ import {
   encodeCatchup,
   FANOUT_COPY_TTL,
   NATS_TTL_HEADER,
+  ORIGIN_SUBJECT_HEADER,
   roleSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
@@ -16,7 +17,7 @@ import {
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { jetstreamManager } from "@nats-io/jetstream";
+import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { type CatchupStandIn, catchupStandIn, changeOf } from "../../test/native/catchup-stand-in";
 import {
@@ -25,6 +26,7 @@ import {
   NOTIFICATIONS_STREAM,
   nativeCluster,
   nativeClusterEnabled,
+  publishFanout,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
@@ -85,6 +87,7 @@ const PENDING = sessionUser("sess-protocol-pending");
 const FOREIGN = sessionUser("sess-protocol-foreign");
 /** Another session, whose mailbox holds a copy that no frame to FOREIGN may carry. */
 const STRANGER = sessionUser("sess-protocol-stranger");
+const DUAL_ORIGIN = sessionUser("sess-protocol-dual-origin");
 const ROLE = "reviewer";
 
 /** The gaps the host showed for `sid`, by their record keys. */
@@ -133,6 +136,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       UNKNOWN,
       PENDING,
       FOREIGN,
+      DUAL_ORIGIN,
     ],
   });
   const periods = nativePeriods();
@@ -452,7 +456,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     expect(catchup.requestsOf("catchup", REPAIR).length).toBe(reads + 1);
   });
 
-  test("agent-input family copies: this session's reaches the host parsed, a peer message naming an instruction is ordinary input, and each planted one is refused, dead-lettered before the position passes it", async () => {
+  test("agent-input family copies: this session's reaches the host parsed, a peer message naming an instruction in its body or in its publisher's Envoy-Origin-Subject is ordinary input with the origin fan-out stored, and each planted one is refused, dead-lettered before the position passes it", async () => {
     const stand = hostStandIn({ directory: hostDirectory() });
     const recorder = recording(stand);
     const family = (session: string) => agentInputSubject("infra", session, "instruction");
@@ -460,14 +464,28 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       label: "own",
       originSubject: family(INPUT.sid),
     });
+    // The peer's message as its publisher sent it into ENVOY_NOTIFICATIONS names the agent-input
+    // family in Envoy-Origin-Subject; fan-out's copy names the subject the message was sent to.
+    const peerBody = envelopeBody(agentSubject(PROJECT, INPUT.sid), "sess-peer", {
+      payload_summary: "an instruction",
+      payload: JSON.stringify({ kind: "instruction", origin_subject: family(INPUT.sid) }),
+    });
+    const peerSource = await jetstream(harness).publish(
+      agentSubject(PROJECT, INPUT.sid),
+      peerBody,
+      {
+        headers: msgHeaders([[ORIGIN_SUBJECT_HEADER, family(INPUT.sid)]]),
+      }
+    );
     const peer = await storeCopy(cluster, harness, INPUT, {
       label: "peer",
       originSubject: agentSubject(PROJECT, INPUT.sid),
-      envelope: envelopeBody(agentSubject(PROJECT, INPUT.sid), "sess-peer", {
-        payload_summary: "an instruction",
-        payload: JSON.stringify({ kind: "instruction", origin_subject: family(INPUT.sid) }),
-      }),
+      sourceSeq: BigInt(peerSource.seq),
+      envelope: peerBody,
     });
+    const jsm = await jetstreamManager(harness, { checkAPI: false });
+    const stored = await jsm.streams.getMessage(NOTIFICATIONS_STREAM, { seq: peerSource.seq });
+    expect(stored?.header?.get(ORIGIN_SUBJECT_HEADER)).toBe(family(INPUT.sid));
     const planted = [
       {
         label: "other session",
@@ -567,6 +585,36 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     } finally {
       watch.stop();
     }
+  });
+
+  // A library that read the publisher's agent-input value would hand the host this copy as an
+  // instruction for the session.
+  test("a copy that carries its publisher's agent-input Envoy-Origin-Subject beside the one fan-out wrote is dropped and counted as duplicate_header: it reaches no host and is not dead-lettered", async () => {
+    const { host, session } = await begin(DUAL_ORIGIN);
+    await until(
+      "the context's first read",
+      () => catchup.requestsOf("catchup", DUAL_ORIGIN).length > 0
+    );
+    const seen = await observe(cluster, open, DUAL_ORIGIN);
+    const origin = agentSubject(PROJECT, DUAL_ORIGIN.sid);
+    const { headers } = await copyHeaders(cluster, DUAL_ORIGIN, {
+      label: "two origins",
+      originSubject: origin,
+    });
+    await publishFanout(
+      harness,
+      sessionMailboxSubject(DUAL_ORIGIN.sid, DUAL_ORIGIN.ctx),
+      copyEnvelope(origin, "two origins"),
+      [
+        [ORIGIN_SUBJECT_HEADER, agentInputSubject("infra", DUAL_ORIGIN.sid, "instruction")],
+        ...headers,
+      ]
+    );
+    await until("the copy on the live subject", () => seen.length > 0);
+    await until("the copy dropped", () => session.counters().frames.duplicate_header === 1);
+    expect(host.events()).toEqual([]);
+    expect(catchup.requestsOf("deadletter", DUAL_ORIGIN)).toEqual([]);
+    expect(session.counters().refused).toMatchObject({ other_session: 0, malformed: 0 });
   });
 
   test("an agent-input family copy in a held role's mailbox reaches no host callback and goes to the role service as a refusal receipt, never as a catch-up dead letter, ahead of the next copy's receipt", async () => {
