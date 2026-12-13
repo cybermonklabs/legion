@@ -23,9 +23,9 @@ func (p *Producer) current() (report, bool) {
 }
 
 func (p *Producer) registerMetrics(met *metrics.Registry) {
-	p.refused = met.NewCounter("envoy_absence_census_write_refused_total", "Census clock or state writes that did not settle; the clock pauses until a later write settles")
+	p.refused = met.NewCounter("envoy_absence_census_write_refused_total", "Census clock or state writes refused at the stream's byte bound in this process")
 	p.refused.Declare()
-	met.NewGaugeFunc("envoy_absence_census_owner", "1 while this listener's last census clock write landed within one tick", func() int64 {
+	met.NewGaugeFunc("envoy_absence_census_owner", "1 while this listener exports a settled census capture whose clock write landed within one tick", func() int64 {
 		if _, owner := p.current(); owner {
 			return 1
 		}
@@ -49,12 +49,11 @@ func (p *Producer) registerMetrics(met *metrics.Registry) {
 		}
 		return 0
 	})
-	met.NewOptionalGaugeFunc("envoy_absence_census_complete", "1 after 72 observed hours with settled writes, continuing observation and only configured machines; 0 while the census is disabled", func() (int64, bool) {
-		r, owner := p.current()
+	owned("envoy_absence_census_complete", "1 after 72 observed hours with settled writes, continuing observation and only configured machines", func(r report) int64 {
 		if r.complete {
-			return 1, true
+			return 1
 		}
-		return 0, owner || !p.config.Enabled
+		return 0
 	})
 	met.NewGaugeSetFunc("envoy_absence_census_info", "The census method, window and bound, exported by its owner", func() []metrics.GaugeSample {
 		if _, owner := p.current(); !owner {

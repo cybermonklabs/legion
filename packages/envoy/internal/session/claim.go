@@ -11,7 +11,7 @@ package session
 // names none, which the cache and a direct get read as a registration - carries none of its
 // unknown keys into the write: nothing says they are this session's.
 func stampClaim(sessionID string, cur SessionEntry, found bool, next SessionEntry, now int64) SessionEntry {
-	next.UpdatedAt, next.WrittenAt = now, now
+	next.UpdatedAt = now
 	if found && cur.SessionID == sessionID && cur.MachineID != "" {
 		next.unknown = cur.unknown
 	}

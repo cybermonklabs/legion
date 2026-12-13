@@ -354,7 +354,7 @@ After a newer replica writes a marked run, that holder can wait up to `verifyCla
 | `ENVOY_GITHUB_REPOSITORY_RENAMES` | no | Comma-separated `<former owner>/<name>=<current owner>/<name>` pairs, read when GitHub webhooks are enabled: each GitHub envelope of a pair's current repository is published a second time under its former name, the copy differing only in its topic, so a session that subscribed before the rename keeps hearing about the repository. One-way. Spell the former name as GitHub spelled it, capitals included: a NATS subject is compared with case, so another spelling addresses every copy to a subject nothing subscribes to, and the start-up line names each pair's copy subject prefix. A value it cannot read refuses startup naming the variable (`internal/ghrename`). Keep it in step with the daemon's `repository_renames` in `legion.yaml`. |
 | `ENVOY_SLACK_SIGNING_SECRET` | conditional | Required when Slack webhooks are enabled. |
 | `ENVOY_WEBHOOK_BODY_BUDGET` | no | The bytes of webhook body the listener holds at once across every webhook route, a positive whole number; defaults to `67108864` (64 MiB). A body is charged as its bytes arrive and held until its handler returns; a delivery that finds no room within its route's wait (Slack 1 s, GitHub 5 s) is answered `503` with `Retry-After: 1`. The start logs the value (`listener webhook body budget: ...`), and any other value refuses startup naming the variable. |
-| `ENVOY_ABSENCE_CENSUS` | no | `off`, the default, or the two listener machine ids that may register sessions during the census window, separated by a comma (`gke,envoy-hub`). Named, the listener runs the absence census (`internal/census`): one listener at a time holds the `census.clock` lease in `envoy_known_sessions`, writes each session's state under `census.s.<SHA-256 of its id>` with every write conditional on the clock's last sequence, and exports the `envoy_absence_census_*` gauges on `/metrics`. A registration through any other machine keeps `envoy_absence_census_complete` at 0, and a registry write by a build that does not stamp `written_at` starts the window again. Set it only after storage's capacity row for that bucket, with the census term, has merged and both listener deployments run a build that writes admission tokens. Off, the census writes nothing and `/metrics` reads `envoy_absence_census_complete 0` and `envoy_absence_census_owner 0`. Any other value refuses startup naming the variable. |
+| `ENVOY_ABSENCE_CENSUS` | no | `off`, the default, or exactly `gke,envoy-hub` (either order). Enabled, one listener holds the `census.clock` lease in `envoy_known_sessions` and writes session state under `census.s.<SHA-256 of its id>`, with every write conditional on the clock's last sequence. Only a fresh owner exports the aggregate gauges on `/metrics`; disabled and nonowner processes export only `envoy_absence_census_owner 0` and their per-process refusal counter. Other machine ids keep the window incomplete, and a registry write with `written_at` absent or different from `updated_at` restarts it. Any other setting refuses startup naming the variable. See "Capturing the absence census" below before enabling or using a report. |
 
 Once it serves, the listener logs one JSON line `"msg":"envoy-listener listening"` whose `addr` is
 the address it is bound to, in either mode: the port the kernel chose for `PORT=0` or for an
@@ -364,6 +364,37 @@ A harness reads its port there, with `jq -r 'select(.msg == "envoy-listener list
 A process is given a NATS nkey seed only after its NATS server has nkey users (the server's stage 1,
 which keeps a `no_auth_user` fallback): a server with no users sends no nonce, and the Go client
 refuses the nkey (`nats: nkeys not supported by the server`) instead of connecting without it.
+
+## Capturing the absence census
+
+Before enabling the setting, verify that the storage capacity rows for both `envoy_sessions` and `envoy_known_sessions` include the census terms and have merged, and that both listener Deployments run a token-writing build.
+These are operator prerequisites; the listener does not check storage rows or deployed images.
+The session registry's added fields grow each JSON value by at most 86 bytes: 53 for the 32-character lowercase-hex `admission_token`, and 33 for `written_at` at the largest positive int64.
+The census keeps its clock and session-state records in the existing known-session bucket without changing its retention, grants or topology.
+
+A usable capture needs all of the following:
+
+- Exactly one fresh owner's aggregate with `envoy_absence_census_complete 1`, including its capture timestamp, window start, observed time, paused time, known-session population and absence count.
+  Absence counts sessions, not contexts, and is an upper bound because no registry field distinguishes a clean end from a silent stop.
+
+- Both `envoy-listener` and `envoy-nats-listener` ran token-writing builds for the whole window.
+  Verify their ReplicaSets, images and creation times, and that every registering MachineID belongs to these two Deployments (`gke` and `envoy-hub`).
+  A token build's renewal can mask an older build's registry write before the census's next 18-second pass; the whole-window ReplicaSet and MachineID checks reject that window even if the census did not detect the write.
+
+- The writer-hold journal shows no hold that restored the hub or `envoy_known_sessions` during the window.
+  Read the durable hold records and their `hub-restore` path (`internal/holdrecord`); an unreadable journal leaves the capture incomplete.
+  A live owner detects a replaced clock, but a restore while no owner holds the lease can leave a contender continuing the restored window, so the journal check is required even when the metric reads complete.
+
+The `method` label states that no program but the census writes a `census.` key, and names the users allowed to write one: the listener users, the host users, Dispatch's user, the rendered edge listener user and the held operator.
+This is a measurement trust assumption, not a security boundary.
+It also depends on the writers of `KV_envoy_sessions`: their existing write access lets them fake admissions, writer stamps or MachineIDs.
+Existing raw readers of that registry can read both new fields.
+The listener API's `SessionInfo`, `SessionRegistration`, `StoppedSessionInfo` and `NoLiveSessionRefusal` are built field by field and expose neither `admission_token` nor `written_at`.
+Older builds often preserve both fields as unknown keys while changing `updated_at`, leaving the stale `written_at` mismatch that restarts the window; builds that drop the stamp are detected too.
+
+This build drops every census key at the prefix when the setting is off.
+An older known-session watcher instead decodes census values as records with `last_seen` zero and keeps their unknown JSON fields until the hourly sweep drops them locally.
+That sweep keeps the revision fence until a completed read finds the key absent; it never deletes the census key from the bucket.
 
 ## Recreating a listener's durable
 

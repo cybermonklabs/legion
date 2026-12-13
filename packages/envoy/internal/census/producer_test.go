@@ -18,11 +18,13 @@ import (
 // memoryStore keeps the clock and state as the bucket would, refusing a state write whose clock
 // revision is not the current one. No write deletes a record.
 type memoryStore struct {
-	clock  clockEntry
-	marks  map[string]storedMark
-	writes map[string]int
-	age    time.Duration
-	refuse bool
+	clock    clockEntry
+	marks    map[string]storedMark
+	writes   map[string]int
+	age      time.Duration
+	refuse   bool
+	putError error
+	afterPut func()
 	// clockFails answers the next clock write with an error; clockLands says that write still
 	// landed, its answer lost.
 	clockFails, clockLands bool
@@ -57,10 +59,16 @@ func (s *memoryStore) put(_ context.Context, revision uint64, key string, record
 		return errFenced
 	}
 	if s.refuse {
-		return errors.New("maximum bytes exceeded")
+		return errStoreBound
+	}
+	if s.putError != nil {
+		return s.putError
 	}
 	s.marks[key] = storedMark{Record: record, Written: time.Now()}
 	s.writes[key]++
+	if s.afterPut != nil {
+		s.afterPut()
+	}
 	return nil
 }
 
@@ -74,6 +82,16 @@ type memorySource struct {
 func (s *memorySource) observe(context.Context) (continuity, error) { return s.observation, nil }
 func (s *memorySource) visit(yield func(string, session.Registration, time.Time)) {
 	s.known.visit(yield)
+}
+func (s *memorySource) writesSince(start int64, machine func(string)) bool {
+	older := false
+	for _, row := range s.known {
+		if row.updated != 0 && row.updated >= start/int64(time.Millisecond) {
+			machine(row.machine)
+			older = older || row.updated != row.writtenAt
+		}
+	}
+	return older
 }
 func (*memorySource) liveWindow() time.Duration { return 5 * time.Minute }
 
@@ -115,7 +133,7 @@ func TestWriteRefusalPausesClockAndKeepsReportIncomplete(t *testing.T) {
 			t.Fatal("an unresolved state write credited clock")
 		}
 		body := scrape(met)
-		if !strings.Contains(body, "envoy_absence_census_complete 0\n") || !strings.Contains(body, "envoy_absence_census_write_refused_total 2\n") {
+		if strings.Contains(body, "envoy_absence_census_complete 1\n") || !strings.Contains(body, "envoy_absence_census_write_refused_total 2\n") {
 			t.Fatalf("refused-write metrics:\n%s", body)
 		}
 		store.refuse = false
@@ -367,16 +385,25 @@ func TestStateIsRefreshedBeforeHalfTheBucketAge(t *testing.T) {
 	})
 }
 
-func TestADisabledCensusWritesNothingAndReportsIncomplete(t *testing.T) {
+func TestADisabledCensusWritesNothingAndExportsNoAggregate(t *testing.T) {
 	t.Parallel()
 	met := metrics.New()
 	p := New(met, quietLog(), Config{})
+	store := &memoryStore{}
+	p.store = store
 	p.Run(t.Context(), nil, nil)
+	if store.clock.Revision != 0 || len(store.marks) != 0 {
+		t.Fatal("a disabled census wrote to the store")
+	}
 	body := scrape(met)
-	if !strings.Contains(body, "envoy_absence_census_complete 0\n") || !strings.Contains(body, "envoy_absence_census_owner 0\n") {
+	if !strings.Contains(body, "envoy_absence_census_owner 0\n") {
 		t.Fatalf("a disabled census's metrics:\n%s", body)
 	}
-	if strings.Contains(body, "\nenvoy_absence_census_absent_sessions ") {
-		t.Fatalf("a disabled census exported a count:\n%s", body)
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "envoy_absence_census_") &&
+			!strings.HasPrefix(line, "envoy_absence_census_owner ") &&
+			!strings.HasPrefix(line, "envoy_absence_census_write_refused_total ") {
+			t.Fatalf("a disabled census exported an aggregate: %s", line)
+		}
 	}
 }

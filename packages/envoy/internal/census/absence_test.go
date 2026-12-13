@@ -3,6 +3,7 @@ package census
 import (
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/session"
@@ -28,56 +29,85 @@ func (s sessions) visit(yield func(string, session.Registration, time.Time)) {
 
 func token(c string) string { return strings.Repeat(c, 32) }
 
-func TestAbsenceCountsKnownSessionsAtTheStrictWindowBoundary(t *testing.T) {
-	t.Parallel()
-	p := newPopulation(1, nil, false)
-	known := sessions{"legacy": {}, "quiet": {token: token("a")}}
-	for _, row := range []struct {
-		at   time.Duration
-		want int
-	}{
-		{0, 1},
-		{5 * time.Minute, 1},
-		{5*time.Minute + time.Nanosecond, 2},
-		{72*time.Hour - time.Nanosecond, 2},
-		{72 * time.Hour, 0},
-	} {
-		_, absent, count := p.reconcile(uint64(row.at), live, known.visit)
-		if absent != row.want || count != 2 {
-			t.Fatalf("at %s: absent %d of %d, want %d of 2", row.at, absent, count, row.want)
-		}
+func advanceCensusTo(t *testing.T, p *Producer, store *memoryStore, start time.Time, at time.Duration) report {
+	t.Helper()
+	for time.Since(start) < at {
+		time.Sleep(min(30*time.Second, at-time.Since(start)))
+		p.step(t.Context())
 	}
+	if observed, _, _ := store.clock.totals(); observed != uint64(at) {
+		t.Fatalf("at %s the continuous clock credited %s", at, time.Duration(observed))
+	}
+	current, present := p.current()
+	if !present {
+		t.Fatal("the continuous owner exported no capture")
+	}
+	return current
+}
+
+func TestAbsenceCountsKnownSessionsAtTheStrictWindowBoundary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, store, source, _ := newMemoryProducer(t)
+		source.known = sessions{"legacy": {}, "quiet": {token: token("a")}}
+		start := time.Now()
+		p.step(t.Context())
+		for _, row := range []struct {
+			at   time.Duration
+			want int
+		}{
+			{0, 1},
+			{5 * time.Minute, 1},
+			{5*time.Minute + time.Nanosecond, 2},
+			{72*time.Hour - time.Nanosecond, 2},
+			{72 * time.Hour, 0},
+		} {
+			current := advanceCensusTo(t, p, store, start, row.at)
+			if current.absent != row.want || current.known != 2 {
+				t.Fatalf("at %s: absent %d of %d, want %d of 2", row.at, current.absent, current.known, row.want)
+			}
+		}
+	})
 }
 
 // A session gets a record when first active, and again only at each change between active and
 // absent; a new admission while active writes nothing, and a returning one ends the absence.
 func TestRecordsChangeOnlyBetweenActiveAndAbsent(t *testing.T) {
-	t.Parallel()
-	p := newPopulation(7, nil, false)
-	known := sessions{"s": {token: token("a")}}
-	key := sessionKey("s")
-	desired, _, _ := p.reconcile(0, live, known.visit)
-	activeRecord := desired[key]
-	if activeRecord.Absent || activeRecord.Window != 7 {
-		t.Fatalf("a session first seen active holds %+v", activeRecord)
-	}
-	known["s"] = knownSession{token: token("b"), machine: "gke"}
-	desired, _, _ = p.reconcile(uint64(time.Minute), live, known.visit)
-	if desired[key] != activeRecord {
-		t.Fatal("a heartbeat while active changed the session's record")
-	}
-	desired, absent, _ := p.reconcile(uint64(time.Hour), live, known.visit)
-	if absent != 1 || !desired[key].Absent || desired[key].Since != uint64(time.Minute) {
-		t.Fatalf("silence wrote %+v, want an absence since the last admission", desired[key])
-	}
-	known["s"] = knownSession{token: token("c"), machine: "envoy-hub"}
-	desired, absent, _ = p.reconcile(uint64(2*time.Hour), live, known.visit)
-	if absent != 0 || desired[key].Absent {
-		t.Fatal("a returning admission did not end the absence")
-	}
-	if _, seen := p.machines["envoy-hub"]; !seen {
-		t.Fatal("the returning admission's registering machine was not recorded")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		p, store, source, _ := newMemoryProducer(t)
+		source.known = sessions{"s": {token: token("a")}}
+		start := time.Now()
+		p.step(t.Context())
+		key := sessionKey("s")
+		activeRecord := store.marks[key].Record
+		if activeRecord.Absent || activeRecord.Window != start.UnixNano() {
+			t.Fatalf("a session first seen active holds %+v", activeRecord)
+		}
+		advanceCensusTo(t, p, store, start, time.Minute)
+		source.known["s"] = knownSession{token: token("b"), machine: "gke"}
+		p.step(t.Context())
+		if store.marks[key].Record != activeRecord {
+			t.Fatal("a heartbeat while active changed the session's record")
+		}
+		current := advanceCensusTo(t, p, store, start, time.Hour)
+		if record := store.marks[key].Record; current.absent != 1 || !record.Absent || record.Since != uint64(time.Minute) {
+			t.Fatalf("silence wrote %+v, absent %d, want an absence since the last admission", record, current.absent)
+		}
+		advanceCensusTo(t, p, store, start, 2*time.Hour)
+		source.known["s"] = knownSession{token: token("c"), machine: "envoy-hub"}
+		p.step(t.Context())
+		current, _ = p.current()
+		if current.absent != 0 || store.marks[key].Record.Absent {
+			t.Fatal("a returning admission did not end the absence")
+		}
+		current = advanceCensusTo(t, p, store, start, 2*time.Hour+time.Duration(live)+time.Nanosecond)
+		if record := store.marks[key].Record; current.absent != 1 || !record.Absent || record.Since != uint64(2*time.Hour) {
+			t.Fatalf("the returning session's new absence is %+v, absent %d", record, current.absent)
+		}
+		current = advanceCensusTo(t, p, store, start, 74*time.Hour)
+		if current.absent != 0 {
+			t.Fatal("the new absence stayed in the population after 72 observed hours")
+		}
+	})
 }
 
 // A takeover keeps each absence from its record, counts a session with no record absent since
@@ -133,10 +163,12 @@ func TestAnOlderBuildsWriteInTheWindowIsFound(t *testing.T) {
 		{"written_at absent in the window", knownSession{token: token("a"), updated: inWindow}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			p := newPopulation(window.UnixNano(), nil, false)
-			p.reconcile(uint64(time.Hour), live, sessions{"s": row.session}.visit)
-			if p.olderBuild != row.want {
-				t.Fatalf("older build found %v, want %v", p.olderBuild, row.want)
+			source := &listenerSource{machines: machines, writes: make([]int64, len(machines))}
+			registration := row.session
+			source.recordLocked(session.Registration{AdmissionToken: registration.token, MachineID: registration.machine, UpdatedAt: registration.updated, WrittenAt: registration.writtenAt})
+			found := source.writesSince(window.UnixNano(), func(string) {})
+			if found != row.want {
+				t.Fatalf("older build found %v, want %v", found, row.want)
 			}
 		})
 	}

@@ -167,3 +167,57 @@ func TestTheCensusFieldsAtTheirLargestGrowAnEncodedRegistrationByEightySixBytes(
 		})
 	}
 }
+
+func TestTheSharedRecordWriteBoundaryStampsOnlyAChangedUpdatedAt(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reg.StopWatch)
+	kv := reg.watcher.KV()
+	const key = "ses_write_boundary"
+	for _, writer := range []string{"merge", "rewrite"} {
+		for _, renew := range []bool{false, true} {
+			t.Run(writer+map[bool]string{false: "/gap only", true: "/new time"}[renew], func(t *testing.T) {
+				prior := SessionEntry{SessionID: key, MachineID: "gke", UpdatedAt: 9, WrittenAt: 5, Projects: []string{}}
+				raw, err := encodeSessionEntry(prior)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := kv.PutWithin(t.Context(), key, raw); err != nil {
+					t.Fatal(err)
+				}
+				change := func(entry *SessionEntry) bool {
+					entry.RepositoryGap = "gap"
+					entry.WrittenAt = 0
+					if renew {
+						entry.UpdatedAt = 99
+					}
+					return true
+				}
+				if writer == "rewrite" {
+					err = reg.rewriteStoredEntry(t.Context(), key, "exercise the shared write boundary", nil, change)
+				} else {
+					err = reg.write(t.Context(), key, func(entry SessionEntry, _ bool, _ int64) SessionEntry {
+						change(&entry)
+						return entry
+					})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				stored, _, found, err := readEntryFromLeader(t.Context(), kv, key)
+				want := int64(5)
+				if renew {
+					want = 99
+				}
+				if err != nil || !found || stored.WrittenAt != want {
+					t.Fatalf("shared %s writer renewed %v: written_at %d, want %d (found %v, error %v)",
+						writer, renew, stored.WrittenAt, want, found, err)
+				}
+			})
+		}
+	}
+}

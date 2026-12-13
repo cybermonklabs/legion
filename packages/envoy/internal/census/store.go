@@ -16,6 +16,7 @@ import (
 )
 
 var errStoreUnavailable = errors.New("the known-session bucket is not open")
+var errStoreBound = errors.New("the census bucket reached its byte limit")
 
 // knownBucketStore uses the bucket and census view the listener already opens and watches.
 // Every write is conditional on the clock subject's last sequence; no record is ever deleted.
@@ -68,7 +69,7 @@ func (s *knownBucketStore) writeClock(ctx context.Context, expected uint64, reco
 		return clockEntry{}, errFenced
 	}
 	if err != nil {
-		return clockEntry{}, err
+		return clockEntry{}, storeBound(err)
 	}
 	stored, _, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetRevisionFromLeader(ctx, clockKey, revision) })
 	if err != nil {
@@ -121,6 +122,19 @@ func (s *knownBucketStore) put(ctx context.Context, clock uint64, key string, re
 	var api *jetstream.APIError
 	if errors.As(err, &api) && (api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant) {
 		return errFenced
+	}
+	return storeBound(err)
+}
+
+// JetStream's store-failed code covers other failures too; only its byte-limit description is
+// the DiscardNew bound refusal (the same classification as bus.streamFull).
+func storeBound(err error) error {
+	var modern *jetstream.APIError
+	var legacy *nats.APIError
+	full := errors.As(err, &modern) && modern.ErrorCode == 10077 && modern.Description == "maximum bytes exceeded"
+	full = full || errors.As(err, &legacy) && legacy.ErrorCode == 10077 && legacy.Description == "maximum bytes exceeded"
+	if full {
+		return fmt.Errorf("%w: %w", errStoreBound, err)
 	}
 	return err
 }

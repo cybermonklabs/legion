@@ -47,8 +47,27 @@ func (r *SessionRegistry) CopyRegistrations(into map[string]Registration) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for id, row := range r.cache.All() {
-		into[id] = Registration{AdmissionToken: row.entry.AdmissionToken, MachineID: row.entry.MachineID, UpdatedAt: row.entry.UpdatedAt, WrittenAt: row.entry.WrittenAt}
+		into[id] = registrationOf(row.entry)
 	}
+}
+
+// CachedRegistration reads sessionID's current decoded cache row, including one past its live
+// deadline, as CopyRegistrations does.
+func (r *SessionRegistry) CachedRegistration(sessionID string) (Registration, bool) {
+	if r == nil {
+		return Registration{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	row, ok := r.cache.Get(sessionID)
+	if !ok {
+		return Registration{}, false
+	}
+	return registrationOf(row.entry), true
+}
+
+func registrationOf(entry SessionEntry) Registration {
+	return Registration{AdmissionToken: entry.AdmissionToken, MachineID: entry.MachineID, UpdatedAt: entry.UpdatedAt, WrittenAt: entry.WrittenAt}
 }
 
 // EachKnown visits logical records within the retention, not their chunks and not census rows,

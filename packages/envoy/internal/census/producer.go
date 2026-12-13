@@ -31,6 +31,7 @@ type continuity struct {
 type source interface {
 	observe(context.Context) (continuity, error)
 	visit(yield func(sessionID string, registration session.Registration, knownWritten time.Time))
+	writesSince(start int64, machine func(string)) (olderBuild bool)
 	liveWindow() time.Duration
 }
 
@@ -93,8 +94,7 @@ type Producer struct {
 	written    map[string]storedMark
 }
 
-// New registers the census metrics. A disabled producer stores nothing and reports the census
-// incomplete.
+// New registers the census metrics. A disabled producer stores nothing and exports no aggregate.
 func New(met *metrics.Registry, log *slog.Logger, config Config, options ...Option) *Producer {
 	p := &Producer{config: config, tick: Tick, owner: id.New(), log: log}
 	for _, option := range options {
@@ -104,8 +104,8 @@ func New(met *metrics.Registry, log *slog.Logger, config Config, options ...Opti
 	return p
 }
 
-// step is one turn of the clock lease. Each turn scans the decoded copies, so repeated,
-// coalesced or out-of-order cache callbacks need no ordering of their own.
+// step is one turn of the clock lease. Callback delivery order does not affect the current
+// decoded registrations or the aging pass over the known population.
 func (p *Producer) step(ctx context.Context) {
 	now := time.Now()
 	observation, err := p.source.observe(ctx)
@@ -200,23 +200,41 @@ func (p *Producer) step(ctx context.Context) {
 		}
 		p.population = newPopulation(start, restored, !fresh)
 	}
-	candidate := report{until: landed.Add(p.tick), capture: written.Stored.UnixNano(), start: start, observed: observed, paused: paused,
-		seen: p.seen, unexpected: p.unexpected, cause: written.Record.Cause}
-	if previous := p.published.Load(); previous != nil {
-		candidate.absent, candidate.known = previous.absent, previous.known
-	}
 	if !observation.CaughtUp {
 		p.failed("observe the session and known-session caches", errors.New("a copy is not following and caught up"), false)
-		p.published.Store(&candidate)
 		return
 	}
 	desired, absent, known := p.population.reconcile(observed, uint64(p.source.liveWindow()), p.source.visit)
-	for machine := range p.population.machines {
+	olderBuild := p.source.writesSince(start, func(machine string) {
 		if at := slices.Index(p.config.Machines, machine); at >= 0 && at < 8 {
 			p.seen |= 1 << at
 		} else {
 			p.unexpected = true
 		}
+	})
+	if olderBuild {
+		p.startAgain(causeOlderBuild)
+		return
+	}
+	if p.seen != written.Record.Seen || p.unexpected != written.Record.Unexpected {
+		// State records carry no machine facts. Persist the facts before the state writes, so
+		// a takeover after those writes cannot lose a session that has already stopped.
+		next := written.next(p.owner, 0, false, p.seen, p.unexpected)
+		began := time.Now()
+		persisted, err := p.store.writeClock(ctx, written.Revision, next)
+		if errors.Is(err, errFenced) {
+			p.lastWrite = time.Time{}
+			p.drop()
+			return
+		}
+		if err != nil {
+			p.attempted = &next
+			p.failed("store census machine facts", err, true)
+			return
+		}
+		written, landed = persisted, time.Now()
+		p.clock, p.lastWrite, p.lastObservation = written, began, observation
+		observed, paused, start = written.totals()
 	}
 	settled, owned := p.settle(ctx, written, desired)
 	if !owned {
@@ -230,19 +248,17 @@ func (p *Producer) step(ctx context.Context) {
 		p.drop()
 		return
 	}
-	if p.population.olderBuild {
-		p.startAgain(causeOlderBuild)
-		settled = false
-	}
 	p.settled = settled
-	candidate.seen, candidate.unexpected = p.seen, p.unexpected
-	if settled {
-		candidate.absent, candidate.known = absent, known
-		candidate.complete = observed >= uint64(Window) && !p.unexpected
-		if p.failing {
-			p.failing = false
-			p.log.Info("absence census settled again")
-		}
+	if !settled {
+		return
+	}
+	candidate := report{until: landed.Add(p.tick), absent: absent, known: known,
+		capture: written.Stored.UnixNano(), start: start, observed: observed, paused: paused,
+		seen: p.seen, unexpected: p.unexpected, cause: written.Record.Cause,
+		complete: observed >= uint64(Window) && !p.unexpected}
+	if p.failing {
+		p.failing = false
+		p.log.Info("absence census settled again")
 	}
 	p.published.Store(&candidate)
 }
@@ -254,6 +270,7 @@ func (p *Producer) startAgain(why cause) {
 	}
 	p.restart = &why
 	p.settled = false
+	p.incomplete()
 }
 
 // settle writes each state record desired holds that the bucket does not hold as it is, and
@@ -285,19 +302,24 @@ func (p *Producer) drop() {
 	p.settled = false
 	p.population = nil
 	p.restart = nil
+	p.seen, p.unexpected = 0, false
 	p.published.Store(nil)
 }
 
-// failed counts a write that did not settle and logs the first failure of a run of them.
+// failed counts only store-bound refusals; every failed write still pauses the clock.
 func (p *Producer) failed(what string, err error, write bool) {
 	p.settled = false
-	if write {
+	if write && errors.Is(err, errStoreBound) {
 		p.refused.Inc()
 	}
 	if !p.failing {
 		p.failing = true
 		p.log.Warn("absence census paused: could not "+what, slog.String("error", err.Error()))
 	}
+	p.incomplete()
+}
+
+func (p *Producer) incomplete() {
 	if old := p.published.Load(); old != nil {
 		next := *old
 		next.complete = false
@@ -312,7 +334,9 @@ func (p *Producer) Run(ctx context.Context, sessions *session.SessionRegistry, k
 		return
 	}
 	p.store = &knownBucketStore{bucket: known.Bucket, rows: known.EachCensusRow}
-	p.source = newListenerSource(sessions, known)
+	listener := newListenerSource(sessions, known, p.config.Machines)
+	defer listener.stop()
+	p.source = listener
 	ticker := time.NewTicker(stepEvery(p.tick))
 	defer ticker.Stop()
 	defer p.drop()

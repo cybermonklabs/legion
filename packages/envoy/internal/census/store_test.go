@@ -1,6 +1,7 @@
 package census
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -121,10 +123,34 @@ func TestAStateWriteRefusedAtTheBucketBoundIsNoOwnershipLoss(t *testing.T) {
 			break
 		}
 	}
-	if err == nil || errors.Is(err, errFenced) {
-		t.Fatalf("the write at the bucket's byte bound answered %v, want a refusal that is not a lost lease", err)
+	if !errors.Is(err, errStoreBound) || errors.Is(err, errFenced) {
+		t.Fatalf("the write at the bucket's byte bound answered %v, want the store bound and not a lost lease", err)
 	}
 	if current, err := store.readClock(t.Context()); err != nil || current.Revision != clock.Revision {
 		t.Fatalf("the refused write moved the clock: %+v, %v", current, err)
+	}
+}
+
+func TestOnlyTheStreamsByteBoundCountsAsARefusal(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		err  error
+		full bool
+	}{
+		{"legacy byte limit", &natsgo.APIError{Code: 503, ErrorCode: 10077, Description: "maximum bytes exceeded"}, true},
+		{"modern byte limit", errors.Join(errors.New("write failed"), &jetstream.APIError{Code: 503, ErrorCode: 10077, Description: "maximum bytes exceeded"}), true},
+		{"another store failure", &jetstream.APIError{Code: 503, ErrorCode: 10077, Description: "could not create storage directory"}, false},
+		{"unstructured text", errors.New("maximum bytes exceeded"), false},
+		{"deadline", context.DeadlineExceeded, false},
+		{"disconnect", natsgo.ErrConnectionClosed, false},
+		{"no error", nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			mapped := storeBound(row.err)
+			if full := errors.Is(mapped, errStoreBound); full != row.full || !errors.Is(mapped, row.err) {
+				t.Fatalf("mapped %v to %v (full %v, want %v), or lost the original cause", row.err, mapped, full, row.full)
+			}
+		})
 	}
 }

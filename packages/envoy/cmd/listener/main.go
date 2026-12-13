@@ -1528,9 +1528,6 @@ func main() {
 
 	// Metrics registry — /metrics available during startup (like /healthz).
 	met := metrics.New()
-	// The census writes to the known-session bucket only once storage's capacity row with its
-	// term has merged and both listener deployments write admission tokens; until a deployment
-	// names its two registering machines here, it stores nothing and reports incomplete.
 	censusConfig, err := absenceCensusSetting(os.Getenv(absenceCensusEnv))
 	if err != nil {
 		log.Fatal(err)
@@ -1976,8 +1973,6 @@ func main() {
 	client.AddDisconnectHook(known.Disconnected)
 	client.AddReconnectHook(knownSessionMoveHook(known, logger))
 	client.AddDrainHook(known.EndWatch)
-	// One goroutine for the life of the process: it runs the census lease while the setting is on,
-	// and the drain ends it before the connection's own drain.
 	censusCtx, stopCensus := context.WithCancel(context.Background())
 	go absence.Run(censusCtx, sessions, known)
 	client.AddDrainHook(func(context.Context) { stopCensus() })

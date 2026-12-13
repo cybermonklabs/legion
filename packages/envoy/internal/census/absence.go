@@ -27,11 +27,7 @@ type population struct {
 	restored map[string]absenceRecord
 	states   map[string]*activity
 	desired  map[string]absenceRecord
-	machines map[string]struct{}
-	// olderBuild says the last pass found a record written in the window by a build that does
-	// not stamp written_at: one that dropped the field or kept a stale one.
-	olderBuild bool
-	pass       uint64
+	pass     uint64
 }
 
 // newPopulation starts the owner's view of the window that began at the stored time window.
@@ -41,7 +37,7 @@ type population struct {
 func newPopulation(window int64, restored map[string]absenceRecord, takeover bool) *population {
 	return &population{
 		window: window, takeover: takeover, restored: restored,
-		states: make(map[string]*activity), desired: make(map[string]absenceRecord), machines: make(map[string]struct{}),
+		states: make(map[string]*activity), desired: make(map[string]absenceRecord),
 	}
 }
 
@@ -56,16 +52,9 @@ type visitor func(yield func(sessionID string, registration session.Registration
 func (p *population) reconcile(observed, live uint64, visit visitor) (map[string]absenceRecord, int, int) {
 	p.pass++
 	clear(p.desired)
-	clear(p.machines)
 	absent, known := 0, 0
-	p.olderBuild = false
 	visit(func(sessionID string, registration session.Registration, knownWritten time.Time) {
 		token := registration.AdmissionToken
-		// A record written in the window whose written_at is absent or not its updated_at was
-		// written last by a build that does not stamp it.
-		if registration.UpdatedAt*int64(time.Millisecond) > p.window && registration.WrittenAt != registration.UpdatedAt {
-			p.olderBuild = true
-		}
 		s := p.states[sessionID]
 		if s == nil {
 			s = p.first(sessionID, token, knownWritten, observed)
@@ -78,7 +67,6 @@ func (p *population) reconcile(observed, live uint64, visit visitor) (map[string
 		known++
 		if validToken(token) && token != s.token {
 			s.token = token
-			p.machines[registration.MachineID] = struct{}{}
 			if s.absent {
 				s.absent, s.since = false, observed
 				s.record = &absenceRecord{Window: p.window, Activity: token}
