@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -417,10 +418,12 @@ func TestRemoveTreeAnswersTheUnlinkForAFileItCanNeitherUnlinkNorRead(t *testing.
 // A chain of directories a role nests under a directory PID 1 removes is removed holding each
 // level's name, not its whole path: what the removal allocates grows with the chain's size. A walk
 // that joins each level's path allocates about the square of the depth, over 400 MB at this depth.
-// The bound is on the heap bytes the removal allocates (TotalAlloc) plus the stack its recursion
-// grows (StackInuse), the most memory it can hold at once for a chain; the test reads both from
-// runtime.MemStats before and after the call. RemoveTree runs on the test's own goroutine, so the
-// stack it grew is still in use at the second read: a stack shrinks only at a GC.
+// Every level reads its names into the walk's one buffer (walk): reading each through an os.File
+// allocated 46 MB at this depth under -race, whose sync.Pool drops one return of os's directory
+// buffer in four. The bound is on the heap bytes the removal allocates (TotalAlloc) plus the stack
+// its recursion grows (StackInuse), the most memory it can hold at once for a chain; the test reads
+// both from runtime.MemStats before and after the call. RemoveTree runs on the test's own
+// goroutine, so the stack it grew is still in use at the second read: a stack shrinks only at a GC.
 func TestRemoveTreeOfADeepTreeHoldsItsMemoryBound(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and removes 20,000 directories: 12.5 s in an issue pod under gVisor")
@@ -469,6 +472,70 @@ func TestRemoveTreeOfADeepTreeHoldsItsMemoryBound(t *testing.T) {
 		t.Fatalf("removing a chain %d deep allocated %d heap bytes and grew the stack %d bytes, want at most %d together",
 			depth, allocated, grown, bound)
 	}
+}
+
+// A directory of more names than a batch, and than one read of its entries holds, is removed
+// across passes, each of which opens it afresh once it removed a batch: each batch is whole reads
+// into the walk's one buffer (walk.names). A directory none of whose entries can go is read once
+// to its end, past each full batch, and answered with its first entry's refusal, as os.RemoveAll
+// answers it, with every entry left in place. The opens of the directory are counted through the
+// seam its walk opens it by (directoryOpen).
+func TestRemoveTreeReadsAWideDirectoryInBatches(t *testing.T) {
+	const wide = 3000
+	// 100 bytes of each name make each entry 128 bytes of a read, so 64 fill one walk buffer.
+	prefix := strings.Repeat("n", 100)
+	tree := func(t *testing.T) (string, *int) {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "tree")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for i := range wide {
+			write(t, filepath.Join(dir, prefix+strconv.Itoa(10000+i)), nil)
+		}
+		opens := 0
+		directoryOpen = func(dirfd int, name string, flag int, perm uint32) (int, error) {
+			if name == "tree" {
+				opens++
+			}
+			return Openat(dirfd, name, flag, perm)
+		}
+		t.Cleanup(func() { directoryOpen = Openat })
+		return dir, &opens
+	}
+	t.Run("every entry can go", func(t *testing.T) {
+		dir, opens := tree(t)
+		if err := RemoveTree(dir); err != nil {
+			t.Fatalf("RemoveTree(%s) = %v", dir, err)
+		}
+		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s is still there (%v)", dir, err)
+		}
+		if *opens < 2 {
+			t.Errorf("the walk opened %s %d times, want once for each batch of its %d entries, more than once", dir, *opens, wide)
+		}
+	})
+	t.Run("no entry can go", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("as root a 0555 directory does not stop the unlinks")
+		}
+		dir, opens := tree(t)
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		err := RemoveTree(dir)
+		var refused *fs.PathError
+		if !errors.As(err, &refused) || refused.Op != "unlinkat" || filepath.Dir(refused.Path) != dir || !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("RemoveTree(%s) = %v, want the unlink of an entry of it refused for permission", dir, err)
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != wide {
+			t.Errorf("%s holds %d entries (%v), want all %d left", dir, len(entries), err, wide)
+		}
+		if *opens != 1 {
+			t.Errorf("the walk opened %s %d times, want once, read on past each batch none of which went", dir, *opens)
+		}
+	})
 }
 
 // RemoveTree reads path's last element before any cleaning: a path ending in "." or ".." answers
