@@ -119,13 +119,14 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 			proxy.ServeHTTP(w, r)
 		}))
 		t.Cleanup(front.Close)
-		observed := &dispatchProcess{port: front.Listener.Addr().(*net.TCPAddr).Port}
+		observed := *previous
+		observed.port = front.Listener.Addr().(*net.TCPAddr).Port
 		for _, args := range [][]string{
 			{"--blocked-by", absent},
 			{"--clear-blocked-by"},
 		} {
 			t.Run("retired_"+args[0], func(t *testing.T) {
-				run := cli.run(t, observed, t.TempDir(), append([]string{"issue-update", "--issue", issue}, args...)...)
+				run := cli.run(t, &observed, t.TempDir(), append([]string{"issue-update", "--issue", issue}, args...)...)
 				if run.code != 2 {
 					t.Errorf("%s accepts retired issue-update %s, want exit 2:\n%s", cli.name, args[0], run)
 				}
