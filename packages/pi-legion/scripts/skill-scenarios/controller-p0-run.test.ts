@@ -45,12 +45,12 @@ if (skip)
 
 const workRoot = temporaryDirectory("rig-controller-p0");
 
-/** Runs `bash ARGS` from the repository root on WORK, with `input` as its stdin and `env` added to
- *  the variables every run gets, and returns its output; a run that fails fails the row. */
+/** Runs `bash ARGS` from the repository root on WORK, with `env` added to the variables every run
+ *  gets, and returns its output; a run that fails fails the row. */
 function runShell(
   work: string,
   args: string[],
-  { input, env = {} }: { input?: string; env?: Record<string, string> } = {}
+  { env = {} }: { env?: Record<string, string> } = {}
 ) {
   expect(missing).toEqual([]);
   // A docker absent from PATH is a missing prerequisite, named above.
@@ -88,7 +88,7 @@ exit "$status"
   );
   const result = Bun.spawnSync(["bash", ...args], {
     cwd: root,
-    stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
+    stdin: "ignore",
     env: {
       ...process.env,
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
@@ -379,6 +379,7 @@ test.skipIf(skip)(
 done`,
         "here=$1",
         assignment("root"),
+        '. "$root/scripts/e2e/lib/subreaper.sh"',
         assignment("work"),
         'work=$(realpath -m -- "$work")',
         'mkdir -p "$work"',
@@ -430,7 +431,10 @@ done`,
           "stop_batch",
         ].map(fn),
       ].join("\n");
-      runShell(work, ["-s", "--", here], { input: `${prelude}\n${capture}` });
+      // The subreaper wrapper needs a file to re-exec before the fixture starts any services.
+      const captureScript = path.join(workRoot, "capture.sh");
+      writeFileSync(captureScript, `${prelude}\n${capture}`);
+      runShell(work, [captureScript, here]);
       const run = path.join(work, "maps", "runs", "controller-p0-claude-capture-1");
       const read = (file: string) => readFileSync(path.join(run, file), "utf8");
       const captured = ControllerP0Captured.parse(JSON.parse(read("captured.json")));
