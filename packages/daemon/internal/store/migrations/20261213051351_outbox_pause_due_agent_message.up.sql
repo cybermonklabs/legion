@@ -3,13 +3,14 @@
 -- and an applied migration is never run again, so this one replaces the index under its name.
 -- Run the way back with every daemon sharing the database stopped. It restores the predicate of
 -- 20261212064021 and changes no outbox row.
+-- Run this way back before 20261211095539's: dropping outbox.project also drops this index.
 --
 -- begin;
 -- drop index if exists outbox_pause_due;
 -- create index outbox_pause_due on outbox (project, next_at) where kind in ('notice', 'phase_ended', 'hook_prompt', 'cap_prompt', 'role_message', 'update_ask', 'merge_forward', 'merge_queue_removal', 'check_wake', 'check_look', 'check_bound') or (kind = 'supervise' and payload->>'op' = 'start');
 -- delete from schema_version where version = 20261213051351;
 -- commit;
-drop index outbox_pause_due;
+drop index if exists outbox_pause_due;
 create index outbox_pause_due on outbox (project, next_at)
   where kind in ('notice', 'phase_ended', 'hook_prompt', 'cap_prompt', 'role_message',
                  'update_ask', 'merge_forward', 'merge_queue_removal', 'agent_message',
