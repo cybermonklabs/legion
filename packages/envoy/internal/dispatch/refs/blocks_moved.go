@@ -109,8 +109,8 @@ const (
 // Each block whose reading cannot be had keeps the byte rule and is counted Unknown: a pass that
 // covers a version no pass indexed, whose block no read of the indexed version can stand for; a
 // row with no node or a broken chain of parents; a version the parser refuses; a step that finds
-// no block of the row's sum, or more than one (also counted Ambiguous); no block of the block's
-// range now.
+// no block of the row's sum, or more than one, or whose row shares its parent and sum with another
+// row (both also counted Ambiguous); no block of the block's range now.
 func (b *BlockIndexing) movedReadings(ctx context.Context, q store.Queryer, index BlockIndex, source *indexedSource,
 	nodes []model.ArtifactBlock, moved []int) ([]blockReading, error) {
 	answers := make([]blockReading, len(moved))
@@ -132,6 +132,7 @@ func (b *BlockIndexing) movedReadings(ctx context.Context, q store.Queryer, inde
 		return answers, nil
 	}
 	placedNow := blocksByPlace(now)
+	claims := rowClaims(index.blocks)
 	for at, position := range moved {
 		node := nodes[position]
 		current, placed := placedNow[readPlace{typ: node.Type, from: node.From, to: node.To}]
@@ -144,7 +145,7 @@ func (b *BlockIndexing) movedReadings(ctx context.Context, q store.Queryer, inde
 			b.readings.Unknown++
 			continue
 		}
-		previous, ambiguous := placeEarlier(earlier, index.blocks, chain)
+		previous, ambiguous := placeEarlier(earlier, index.blocks, claims, chain)
 		switch {
 		case ambiguous:
 			b.readings.Ambiguous++
@@ -186,16 +187,37 @@ func blocksByPlace(read *pmdoc.VersionRead) map[readPlace]int {
 	return places
 }
 
+// rowPlace is where a row says its block stood at the version it holds: under the block its parent
+// column names, with its slice's sum.
+type rowPlace struct {
+	parent, sum string
+}
+
+// rowClaims counts the index's rows at each place. Where two rows claim one place, a step cannot
+// tell which slice is whose; that includes a row whose parent column the graph backfill left empty
+// while a top-level block holds the same bytes.
+func rowClaims(rows map[string]storedBlock) map[rowPlace]int {
+	claims := make(map[rowPlace]int, len(rows))
+	for _, row := range rows {
+		claims[rowPlace{parent: row.parent, sum: row.sum}]++
+	}
+	return claims
+}
+
 // placeEarlier is the index in source's read of the block chain names, its top-level block first,
 // each step the one block under the step above whose slice has the row's sum (rows), -1 where a
-// step finds none; ambiguous reports a step that found more than one.
-func placeEarlier(source *indexedSource, rows map[string]storedBlock, chain []string) (int, bool) {
+// step finds none; ambiguous reports a step that found more than one, or whose row shares its
+// place with another row (claims).
+func placeEarlier(source *indexedSource, rows map[string]storedBlock, claims map[rowPlace]int, chain []string) (int, bool) {
 	above := -1
 	for _, id := range chain {
-		sum := rows[id].sum
+		row := rows[id]
+		if claims[rowPlace{parent: row.parent, sum: row.sum}] > 1 {
+			return -1, true
+		}
 		found := -1
 		for _, index := range source.childrenOf(above) {
-			if source.sum(index) != sum {
+			if source.sum(index) != row.sum {
 				continue
 			}
 			if found >= 0 {

@@ -451,14 +451,10 @@ func checkKeptAcrossRenderers(t *testing.T, slug, document string, cuts []struct
 	}
 }
 
-// A version another renderer version stored spells its tree otherwise than this build does, so
-// the next version moves the sum of a block whose tree did not change. That version, which
-// rewords the closing paragraph, keeps the changed version and time of each top-level block whose
-// text recorded at version 1 stood at a line start and reads as its text now, both alone - the
-// top-level list and the quote - and gives each the new text's sum and excerpt with no text
-// recorded at version 2, so a citation of the list is not counted as moved. The list inside the
-// quote, a block inside a container, whose text read alone loses the quote's prefix, takes
-// version 2, as does the reworded paragraph, and a citation of it is counted.
+// Another renderer's spelling changes the bytes of the top-level list, the quote and the list
+// inside it, but each reads the same in place in both versions. Their changed versions stay at
+// version 1, so a citation of either list is not counted moved. The reworded closing paragraph
+// takes version 2 and is the only block whose text is recorded there.
 func TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -506,16 +502,13 @@ func TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling(t *testing.T
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the blocks of version 2: %v", err)
 	}
-	// The list inside the quote and the reworded paragraph take version 2. Every other block
-	// keeps version 1: the top-level list and the quote, whose texts recorded at version 1 stood
-	// at line starts and read alone as their texts now, and the blocks whose texts did not move.
 	for _, block := range blocks {
 		body := markdown[block.From:block.To]
 		if (block.ID == list || block.ID == quote) && body == recorded[block.ID] {
 			t.Fatalf("this build writes block %s as version 1 recorded it, %q; the test needs a spelling no build writes", block.ID, body)
 		}
 		wantVersion, wantAt := 1, versionOneAt
-		if block.ID == quotedList || block.ID == closing {
+		if block.ID == closing {
 			wantVersion, wantAt = 2, versionTwoAt
 		}
 		got := indexed[block.ID]
@@ -534,16 +527,16 @@ func TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling(t *testing.T
 		t.Fatalf("read the block texts of version 2: %v", err)
 	}
 	slices.Sort(textsAtTwo)
-	want := []string{quotedList, closing}
+	want := []string{closing}
 	slices.Sort(want)
 	if !slices.Equal(textsAtTwo, want) {
-		t.Errorf("version 2 records the texts of blocks %v, want those of the list inside the quote and the reworded paragraph alone (%v)", textsAtTwo, want)
+		t.Errorf("version 2 records the texts of blocks %v, want the reworded paragraph alone (%v)", textsAtTwo, want)
 	}
 	if slices.Contains(moved, Target{Kind: "block", ID: refKey + "#" + list}) {
 		t.Errorf("version 2 counts the cited top-level list as moved (%v); its text holds the tree it held", moved)
 	}
-	if !slices.Contains(moved, Target{Kind: "block", ID: refKey + "#" + quotedList}) {
-		t.Errorf("version 2 does not count the cited list inside the quote as moved (%v); it took version 2", moved)
+	if slices.Contains(moved, Target{Kind: "block", ID: refKey + "#" + quotedList}) {
+		t.Errorf("version 2 counts the cited list inside the quote as moved (%v); it reads the same in place", moved)
 	}
 }
 
@@ -638,29 +631,13 @@ var typedDocumentBlocks = []struct{ nodeType, text string }{
 	{"paragraph", "Closing paragraph."},
 }
 
-// A typed block writes the blocks it holds from a line's start with no prefix, so a block that
-// only typed blocks enclose reads alone as it stands there, as a top-level block does. A list item
-// or a quote writes its prefix on the lines of each block it holds, a typed block and the blocks
-// in it included, and that block's text read alone loses the prefix. Version 1, which another
-// renderer version stored, holds in that renderer's spelling (typedDocument) a top-level list, a
-// callout holding two lists, a callout holding a list whose item holds a list, a list whose item
-// holds a callout holding a list, and a quote holding a list and a callout holding a list; version
-// 2 rewords the closing paragraph, and this build spells every block but a paragraph otherwise.
-// Each such block that no list item or quote encloses keeps changed version 1 and its time, and
-// takes the new text's sum with no text recorded at version 2, since its text recorded at version
-// 1 started a line there and reads alone as its text now: the top-level list, the two top-level
-// callouts and the lists that stand directly in them, the second list in the first callout too,
-// which this build writes with the other marker, the list whose item holds a callout, and the
-// quote. Each such block that a list item or a quote encloses takes version 2, as does the
-// reworded paragraph, and each has its text recorded at version 2: the list in the item of the
-// second callout's list, the callout in the list item and the list in that callout, and the list
-// in the quote, the callout in the quote and the list in that callout.
+// A list item or a quote writes its prefix on the lines of every block it holds, including a
+// typed block and the blocks inside it. Reading one of their slices alone loses that prefix.
+// Comparing both documents in place keeps the changed version of each respelled block, nested
+// ones included; only the reworded closing paragraph takes version 2.
 func TestABlockInsideATypedBlockKeepsItsChangedVersion(t *testing.T) {
 	t.Parallel()
-	// Block 7 is the second list in the first callout, with the marker this build writes it with;
-	// blocks 13, 18, 19, 23, 26 and 27 are the lists and callouts a list item or a quote encloses,
-	// and block 30 is the reworded paragraph.
-	checkKeptAcrossRenderers(t, "typed-md", typedDocument, typedDocumentBlocks, map[int]string{7: "* "}, 13, 18, 19, 23, 26, 27, 30)
+	checkKeptAcrossRenderers(t, "typed-md", typedDocument, typedDocumentBlocks, map[int]string{7: "* "}, 30)
 }
 
 // footnotedDocument is version 1 of a document that defines the footnote 1, as another renderer

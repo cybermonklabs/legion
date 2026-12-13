@@ -189,6 +189,19 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 				return list
 			},
 		},
+		{
+			name:   "a top-level list whose first line another renderer indented",
+			before: "  - a\n  - b\n",
+			cuts:   []cut{{"bullet_list", "- a\n  - b"}, {"paragraph", "a"}, {"paragraph", "b"}},
+			block:  0, changed: true,
+			move: func(tree *pmdoc.Node) *pmdoc.Node {
+				list := tree.Children[0]
+				itemA, itemB := list.Children[0], list.Children[1]
+				itemA.Children = append(itemA.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{itemB}})
+				list.Children = []*pmdoc.Node{itemA}
+				return list
+			},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -425,5 +438,42 @@ func TestAGenuineChangeTakesTheNewVersion(t *testing.T) {
 					block.Type, markdown[block.From:block.To], body, version, changedAt, texts)
 			}
 		})
+	}
+}
+
+// The graph backfill can name a nested block's node without writing its parent column, so its row
+// says it stood at the top level. Where a top-level block held the same bytes, the row's place is
+// that block's too, and the plan answers Unknown and Ambiguous rather than reading the top-level
+// block as the nested one's earlier reading: here the nested list held b beside c, and the
+// top-level list with its bytes held c under b, as the lifted list now does.
+func TestARowWithoutItsParentCannotTakeATopLevelBlocksReading(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "unparented-md")
+	const before = "- b\n  - c\n\nSeparator.\n\n- a\n  - b\n  - c\n"
+	tree, blocks := indexOtherRendererVersionOne(t, tx, artifact, before, []struct{ nodeType, text string }{
+		{"bullet_list", "- b\n  - c"}, {"paragraph", "b"}, {"bullet_list", "- c"}, {"paragraph", "c"},
+		{"paragraph", "Separator."}, {"bullet_list", "- a\n  - b\n  - c"}, {"paragraph", "a"},
+		{"bullet_list", "- b\n  - c"}, {"paragraph", "b"}, {"paragraph", "c"},
+	})
+	nested := blocks[7]
+	if _, err := tx.Exec(ctx, `update document_blocks set parent_block_id = null where artifact_id = $1 and block_id = $2`, artifact, nested.ID); err != nil {
+		t.Fatal(err)
+	}
+	list := tree.Children[2].Children[0].Children[1]
+	itemB, itemC := list.Children[0], list.Children[1]
+	itemB.Children = append(itemB.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{itemC}})
+	list.Children = []*pmdoc.Node{itemB}
+	tree.Children = []*pmdoc.Node{list}
+	pmdoc.EnsureBlockIDs(tree)
+	markdown, later := renderedBlocks(t, tree)
+	if list.ID() != nested.ID || markdown[later[0].From:later[0].To] != before[nested.From:nested.To] {
+		t.Fatalf("the lifted list is %s in %q, want %s with its recorded bytes %q", list.ID(), markdown, nested.ID, before[nested.From:nested.To])
+	}
+	at := versionOneAt.Add(time.Hour)
+	insertRenderedVersion(t, tx, artifact, 2, markdown, pmdoc.RendererVersion, at)
+	if counts := planVersion(t, tx, artifact, 2, at, markdown, later).ReadingCounts(); counts != (ReadingCounts{Unknown: 1, Ambiguous: 1}) {
+		t.Errorf("version 2 %q counts the readings %+v, want the unparented list Unknown and Ambiguous", markdown, counts)
 	}
 }

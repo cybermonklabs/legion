@@ -605,10 +605,10 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 	// keeps its own where it reads the same, so the index holds it as respellable no longer.
 	held := make(map[string]storedBlock, len(nodes))
 	respellable := maps.Clone(index.respellable)
-	// A block's text holds the prefix its containers write on its later lines, so a block of one
-	// line and more whose container's text moved, or that stands in another container, may read
-	// otherwise in its unmoved bytes, and is compared too. A block's container is the one the
-	// index's parent column names (placeBlocks): the nearest block holding it whose address fits.
+	// A slice omits its first line's container prefix. A container move can change its reading
+	// without changing its bytes. Another renderer can also change the first line's indentation
+	// at the top level, so after that renderer's version every multi-line block is compared.
+	otherBefore := index.stand.latestOther && index.stand.latestIndexed != nil && *index.stand.latestIndexed == b.version-1
 	parents := blockParents(nodes)
 	sums := make([]blockSumHex, len(nodes))
 	containers := make([]string, len(nodes))
@@ -630,7 +630,7 @@ func (b *BlockIndexing) planBlockTexts(ctx context.Context, q store.Queryer, ind
 		}
 		changedContexts[at] = changedContexts[at] || !kept || previous.parent != containers[at]
 		if kept && fits[at] && previous.node != "" &&
-			(previous.sum != string(sums[at][:]) || changedContexts[at] && strings.Contains(body, "\n")) {
+			(previous.sum != string(sums[at][:]) || (changedContexts[at] || otherBefore) && strings.Contains(body, "\n")) {
 			moved = append(moved, at)
 		}
 	}

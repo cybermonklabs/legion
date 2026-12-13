@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 
@@ -144,15 +145,18 @@ func (p *blockPlacer) document(doc *Node, root ast.Node, rest, front int) {
 // where parent is nil), under the listed block at index above, and answers where the last of them
 // ends in source. The conversion makes one block of each of container's blocks, and a container
 // whose content needs one gets an empty paragraph it holds no bytes of ahead of them
-// (emptyParagraphFirst). enclosing is where the typed block holding them ends, -1 where none does:
-// a typed block no line of its own closes ends there.
+// (emptyParagraphFirst). The writer writes that paragraph where its container's content would
+// start, after any space its marker line holds (emptyAt). enclosing is where the typed block
+// holding them ends, -1 where none does: a typed block no line of its own closes ends there.
 func (p *blockPlacer) children(parent *Node, blocks []*Node, container ast.Node, above, enclosing int) int {
 	to := -1
 	written := blocks
 	if len(blocks) == blockCount(container)+1 {
 		written = blocks[1:]
 		if p.listed(parent, blocks[0], 0) {
-			p.add(blocks[0], above)
+			at := p.emptyAt(container)
+			p.place(p.add(blocks[0], above), at, at)
+			to = at
 		}
 	}
 	child := container.FirstChild()
@@ -210,7 +214,7 @@ func (p *blockPlacer) block(parent, node *Node, position int, g ast.Node, above,
 		item := p.item
 		p.item = nil
 		from = g.Pos()
-		to = max(p.children(node, node.Children, g, holder, enclosing), p.lineContentEnd(from))
+		to = p.quoteMarkerLines(from, max(p.children(node, node.Children, g, holder, enclosing), p.lineContentEnd(from)))
 		p.item = item
 	case *extensionast.Footnote:
 		from = g.Pos()
@@ -354,10 +358,10 @@ func (p *blockPlacer) lines(g ast.Node) (int, int) {
 	return from, p.trimEnd(lines.At(lines.Len()-1).Stop, from)
 }
 
-// table answers where a table ends: its last row's line's end. The writer lists none of its rows,
-// cells or cells' paragraphs.
+// table answers where a table ends: its last row's line's end, and at least its delimiter row's,
+// which follows the header row. The writer lists none of its rows, cells or cells' paragraphs.
 func (p *blockPlacer) table(node *Node, g *extensionast.Table) int {
-	to := p.lineContentEnd(g.Pos())
+	to := p.lineContentEnd(p.nextLine(g.Pos()))
 	row := g.FirstChild()
 	for range node.Children {
 		if row == nil {
@@ -371,6 +375,54 @@ func (p *blockPlacer) table(node *Node, g *extensionast.Table) int {
 			to = end
 		}
 		row = row.NextSibling()
+	}
+	return to
+}
+
+// emptyAt is where the writer writes the empty paragraph a container's content opens with: on
+// the line after a typed block's opening line, and at the end of any other container's first
+// line, past the spaces after its marker. A container placed nowhere answers -1.
+func (p *blockPlacer) emptyAt(container ast.Node) int {
+	if directive, typed := container.(*typedDirective); typed {
+		return p.nextLine(directive.opener)
+	}
+	at := container.Pos()
+	if at < 0 {
+		return -1
+	}
+	for at < len(p.source) && p.source[at] != '\n' {
+		at++
+	}
+	return at
+}
+
+// quoteMarkerLines is to, the end of the quote starting at from, moved past the lines right after
+// it that hold only that quote's marker, behind the prefix its first line has before the marker
+// (each container's marker kept, every other byte a space): those blank lines are the quote's, and
+// the writer ends the quote after the last of them.
+func (p *blockPlacer) quoteMarkerLines(from, to int) int {
+	start := from
+	for start > 0 && p.source[start-1] != '\n' {
+		start--
+	}
+	prefix := make([]byte, from-start)
+	for index, char := range p.source[start:from] {
+		prefix[index] = ' '
+		if char == '>' {
+			prefix[index] = '>'
+		}
+	}
+	for at := p.nextLine(to); at > to && at < len(p.source); at = p.nextLine(at) {
+		end := at
+		for end < len(p.source) && p.source[end] != '\n' {
+			end++
+		}
+		line := p.source[at:end]
+		if !bytes.HasPrefix(line, prefix) || len(line) == len(prefix) || line[len(prefix)] != '>' ||
+			len(bytes.TrimRight(line[len(prefix)+1:], " \t")) > 0 {
+			break
+		}
+		to = at + len(prefix) + 1
 	}
 	return to
 }
