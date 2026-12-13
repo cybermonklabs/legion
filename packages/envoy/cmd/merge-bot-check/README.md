@@ -38,14 +38,16 @@ Both help forms accept `-h` and exit successfully without reading an API.
   or null `bypass_actors` gives UNKNOWN. Recorded queue reads bind event heads.
   A removal's `beforeCommit` is not a pull-request head. A missing or conflicting
   binding gives UNKNOWN. The journal route must exist.
-- `private-names` checks each day's group against the pull request base at the
-  pass and the latest scan started by that pass. A scan that passed more than
-  five minutes before the pass makes its main-based omission wrong; a stacked
-  pull request left out for this check is also wrong. The command records base
-  changes and every check run, including reruns. Redacted checks and unreadable
-  heads, pass times or base histories are UNKNOWN. A wrong row takes precedence
-  over UNKNOWN in the exit status. Use a Dispatch token that can see every
-  project: a narrower token redacts checks and cannot give a clean result.
+- `private-names` checks recorded groups against the pull request base at the
+  pass and the latest scan started by that pass. A sufficiently old successful
+  scan makes its main-based omission wrong; a stacked pull request left out for
+  this check is also wrong. It judges a private-names omission again at the next
+  recorded group when the head and base stayed unchanged. Passes that record no
+  new group are not themselves judged; the summary counts omissions without a
+  bounding group. Redacted checks and unreadable heads, pass times or base
+  histories are UNKNOWN. A wrong row takes precedence over UNKNOWN in the exit
+  status. Use a Dispatch token that can see every project: a narrower token
+  redacts checks and cannot give a clean result.
 - `goal` checks the first-ready-to-merge median and cancellation fraction. It
   reads readiness across heads and days, including days before the window.
   Workflow runs use separate push and merge-group queries for each UTC day.

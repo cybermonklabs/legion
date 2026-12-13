@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,6 +60,7 @@ type privateNamesRecord struct {
 	DefaultBranch      string                            `json:"default_branch"`
 	DefaultBranchError string                            `json:"default_branch_error,omitempty"`
 	Groups             []privateNamesGroup               `json:"groups"`
+	LaterGroups        []privateNamesGroup               `json:"later_groups,omitempty"`
 	Bases              map[string]privateNamesBase       `json:"bases"`
 	CheckRuns          map[string][]privateNamesCheckRun `json:"check_runs"`
 	CheckRunErrors     map[string]string                 `json:"check_run_errors,omitempty"`
@@ -84,6 +86,33 @@ func collectPrivateNames(ctx context.Context, c *apiClient, o options, r *privat
 		return err
 	}
 	r.Groups = groups.Groups
+	day, err := time.Parse(time.DateOnly, o.day)
+	if err != nil {
+		return err
+	}
+	hasPrivateRow := false
+	for _, group := range r.Groups {
+		for _, row := range group.LeftOut {
+			if row.Reason == string(mergebot.LeftOutCheckNotPassed) && row.Check == mergebot.PrivateNamesCheck {
+				hasPrivateRow = true
+			}
+		}
+	}
+	for day = day.AddDate(0, 0, 1); hasPrivateRow && !day.After(time.Now().UTC()); day = day.AddDate(0, 0, 1) {
+		var later struct {
+			Groups []privateNamesGroup `json:"groups"`
+		}
+		if err := c.dispatchGet(ctx, "groups", o.repo, day.Format(time.DateOnly), &later); err != nil {
+			return err
+		}
+		if later.Groups == nil {
+			return fmt.Errorf("groups for %s are unreadable", day.Format(time.DateOnly))
+		}
+		if len(later.Groups) != 0 {
+			r.LaterGroups = later.Groups
+			break
+		}
+	}
 	readBase := func(number int) {
 		if number <= 0 {
 			return
@@ -133,7 +162,7 @@ func collectPrivateNames(ctx context.Context, c *apiClient, o options, r *privat
 
 func (c *apiClient) privateNamesBase(ctx context.Context, repo string, number int) (privateNamesBase, error) {
 	owner, name, _ := strings.Cut(repo, "/")
-	const query = `query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){baseRefName timelineItems(itemTypes:[BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT],first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on BaseRefChangedEvent{createdAt previousRefName currentRefName} ... on AutomaticBaseChangeSucceededEvent{createdAt oldBase newBase}}}}}}`
+	const query = `query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){baseRefName timelineItems(itemTypes:[BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT,HEAD_REF_FORCE_PUSHED_EVENT],first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on BaseRefChangedEvent{createdAt previousRefName currentRefName} ... on AutomaticBaseChangeSucceededEvent{createdAt oldBase newBase} ... on HeadRefForcePushedEvent{createdAt}}}}}}`
 	base := privateNamesBase{Events: []privateNamesBaseEvent{}}
 	var after *string
 	seen := map[string]bool{}
@@ -191,6 +220,9 @@ func privateNamesBaseAt(base privateNamesBase, pass time.Time) (string, error) {
 		if event.CreatedAt.IsZero() {
 			return "", fmt.Errorf("base-change event has no time")
 		}
+		if event.Type == "HeadRefForcePushedEvent" {
+			continue
+		}
 		if event.CreatedAt.Truncate(time.Second).Equal(pass) {
 			return "", fmt.Errorf("base changed at the pass")
 		}
@@ -245,6 +277,31 @@ func privateNamesWrong(runs []privateNamesCheckRun, head string, pass time.Time)
 	return !deciding.CompletedAt.Add(time.Second).After(pass.Add(-delivery.WindowReconcileInterval)), nil
 }
 
+func privateNamesBound(groups []privateNamesGroup, base privateNamesBase, pass time.Time, number int, head string) (time.Time, bool) {
+	for _, next := range groups {
+		if !next.PassAt.After(pass) {
+			continue
+		}
+		matches := false
+		for _, member := range next.Members {
+			matches = matches || member.Number == number && member.Head == head
+		}
+		for _, row := range next.LeftOut {
+			matches = matches || row.Number == number && row.Head == head
+		}
+		if !matches {
+			return time.Time{}, false
+		}
+		for _, event := range base.Events {
+			if event.CreatedAt.IsZero() || (!event.CreatedAt.Before(pass.Truncate(time.Second)) && !event.CreatedAt.After(next.PassAt)) {
+				return time.Time{}, false
+			}
+		}
+		return next.PassAt, true
+	}
+	return time.Time{}, false
+}
+
 func checkPrivateNames(r *privateNamesRecord, _ options) result {
 	var out result
 	if r.Groups == nil {
@@ -261,6 +318,9 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 	}
 	mainRead, mainWrong, mainUnknown := 0, 0, 0
 	stackedStaged, stackedWrong, stackedUnknown := 0, 0, 0
+	noBound := 0
+	ordered := append(slices.Clone(r.Groups), r.LaterGroups...)
+	slices.SortFunc(ordered, func(a, b privateNamesGroup) int { return a.PassAt.Compare(b.PassAt) })
 	baseAt := func(group privateNamesGroup, number int, head string) (string, error) {
 		if number <= 0 || head == "" || group.PassAt.IsZero() {
 			return "", fmt.Errorf("missing pull request number, head or pass time")
@@ -296,6 +356,10 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 			if row.Check != mergebot.PrivateNamesCheck {
 				continue
 			}
+			bound, bounded := privateNamesBound(ordered, r.Bases[strconv.Itoa(row.Number)], group.PassAt, row.Number, row.Head)
+			if !bounded {
+				noBound++
+			}
 			base, err := baseAt(group, row.Number, row.Head)
 			if err != nil {
 				mainUnknown++
@@ -319,6 +383,14 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 				out.unread("group %s left-out #%d: %v", group.ID, row.Number, err)
 				continue
 			}
+			if !wrong && bounded {
+				wrong, err = privateNamesWrong(runs, row.Head, bound)
+				if err != nil {
+					mainUnknown++
+					out.unread("group %s left-out #%d at bound: %v", group.ID, row.Number, err)
+					continue
+				}
+			}
 			mainRead++
 			if wrong {
 				mainWrong++
@@ -328,6 +400,10 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 	}
 	out.summary = append(out.summary,
 		fmt.Sprintf("main-based private-names left-outs: %d read, %d wrong, %d UNKNOWN", mainRead, mainWrong, mainUnknown),
-		fmt.Sprintf("stacked heads: %d staged, %d left out for private-names, %d UNKNOWN", stackedStaged, stackedWrong, stackedUnknown))
+		fmt.Sprintf("stacked heads: %d staged, %d left out for private-names, %d UNKNOWN", stackedStaged, stackedWrong, stackedUnknown),
+		fmt.Sprintf("rows with no bounding row: %d", noBound))
+	if mainRead+mainWrong+mainUnknown+stackedStaged+stackedWrong+stackedUnknown == 0 {
+		out.unread("no private-names row or stacked member to judge for %s", r.Day)
+	}
 	return out
 }

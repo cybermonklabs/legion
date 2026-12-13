@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPrivateNamesFromFile(t *testing.T) {
@@ -39,6 +40,9 @@ func TestPrivateNamesFromFile(t *testing.T) {
 		{"base-change-at-pass-subsecond", 3, []string{"UNKNOWN", "101"}},
 		{"run-started-in-pass-second", 3, []string{"UNKNOWN", "101"}},
 		{"success-margin-edge-subsecond", 0, []string{"1 read, 0 wrong"}},
+		{"static-group-should-admit", 1, []string{"main-based #101"}},
+		{"head-changed-in-interval", 0, []string{"1 read, 0 wrong"}},
+		{"empty-day", 3, []string{"UNKNOWN: no private-names row or stacked member to judge"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -73,10 +77,19 @@ func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"default_branch":"main"}`)
 		case "/api/v2/merge-bot/groups":
 			counts["groups"]++
-			if r.URL.Query().Get("repo") != "cybermonklabs/legion" || r.URL.Query().Get("day") != "2026-12-09" {
+			if r.URL.Query().Get("repo") != "cybermonklabs/legion" {
 				t.Errorf("groups query = %s", r.URL.RawQuery)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"groups": fixture.Groups})
+			switch r.URL.Query().Get("day") {
+			case "2026-12-09":
+				_ = json.NewEncoder(w).Encode(map[string]any{"groups": fixture.Groups})
+			case "2026-12-10":
+				next := fixture.Groups[0]
+				next.PassAt = next.PassAt.AddDate(0, 0, 1)
+				_ = json.NewEncoder(w).Encode(map[string]any{"groups": []privateNamesGroup{next}})
+			default:
+				t.Errorf("unexpected groups day %s", r.URL.RawQuery)
+			}
 		case "/graphql":
 			var body struct {
 				Query     string `json:"query"`
@@ -92,7 +105,7 @@ func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
 			if body.Variables.Number != 101 && body.Variables.Number != 102 {
 				t.Errorf("unexpected timeline for #%d", body.Variables.Number)
 			}
-			if !strings.Contains(body.Query, "BASE_REF_CHANGED_EVENT") || !strings.Contains(body.Query, "AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT") {
+			if !strings.Contains(body.Query, "BASE_REF_CHANGED_EVENT") || !strings.Contains(body.Query, "AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT") || !strings.Contains(body.Query, "HEAD_REF_FORCE_PUSHED_EVENT") {
 				t.Errorf("missing base-change types: %s", body.Query)
 			}
 			counts[fmt.Sprintf("timeline-%d", body.Variables.Number)]++
@@ -141,7 +154,7 @@ func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
 			t.Errorf("live output lacks %q: %s", want, live)
 		}
 	}
-	for key, want := range map[string]int{"repo": 1, "groups": 1, "timeline-101": 2, "timeline-102": 2, "checks": 2} {
+	for key, want := range map[string]int{"repo": 1, "groups": 2, "timeline-101": 2, "timeline-102": 2, "checks": 2} {
 		if counts[key] != want {
 			t.Errorf("%s requests = %d, want %d", key, counts[key], want)
 		}
@@ -154,7 +167,7 @@ func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
 	if err := json.Unmarshal(b, &saved); err != nil {
 		t.Fatal(err)
 	}
-	if len(saved.Bases) != 2 || len(saved.CheckRuns) != 1 || len(saved.CheckRuns["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) != 2 {
+	if len(saved.Bases) != 2 || len(saved.CheckRuns) != 1 || len(saved.CheckRuns["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) != 2 || len(saved.LaterGroups) != 1 {
 		t.Errorf("record did not retain each paginated read once: %s", b)
 	}
 	stdout.Reset()
@@ -295,6 +308,30 @@ func TestPrivateNamesRejectsForeignRunIdentity(t *testing.T) {
 			code := run(t.Context(), []string{"private-names", "--from-file", path}, &stdout, &stderr)
 			if code != tc.want || tc.want == 3 && !strings.Contains(stderr.String(), "UNKNOWN") {
 				t.Fatalf("exit=%d stdout=%s stderr=%s; want exit %d", code, &stdout, &stderr, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrivateNamesBoundRequiresAnUnchangedHeadAndBase(t *testing.T) {
+	for _, typ := range []string{"BaseRefChangedEvent", "HeadRefForcePushedEvent"} {
+		t.Run(typ, func(t *testing.T) {
+			r := readFixture[privateNamesRecord](t, "private-names", "static-group-should-admit")
+			base := r.Bases["101"]
+			base.Events = append(base.Events, privateNamesBaseEvent{
+				Type: typ, CreatedAt: time.Date(2026, 12, 9, 13, 0, 0, 0, time.UTC),
+				PreviousRefName: "main", CurrentRefName: "stack",
+			})
+			if typ == "BaseRefChangedEvent" {
+				base.BaseRefName = "stack"
+			}
+			r.Bases["101"] = base
+			out := checkPrivateNames(&r, options{})
+			if len(out.failures) != 0 || len(out.unknown) != 0 {
+				t.Fatalf("%s between passes: %+v; want no fault", typ, out)
+			}
+			if !strings.Contains(strings.Join(out.summary, "\n"), "rows with no bounding row: 1") {
+				t.Fatalf("%s did not remove the bound: %+v", typ, out)
 			}
 		})
 	}
