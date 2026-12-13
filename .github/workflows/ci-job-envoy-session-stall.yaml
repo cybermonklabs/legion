@@ -64,9 +64,11 @@ jobs:
           --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      # why: .github/ci-notes/ci-caches.md#the-session-stall-native-builds-and-trimpath
+      GOFLAGS: -trimpath
       LEGION_E2E_ENVOY_STACK: "1"
       LEGION_E2E_DISPATCH_STACK: "1"
-      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       CONFIGURED_GROUP: envoy-session-stall/envoy-session-stall
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,9 +83,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy: the listener and natsd build below uses the same cache as envoy-e2e-local's
-      # e2e-local.sh.
-      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
+      # why: .github/ci-notes/ci-caches.md#a-cache-restore-precedes-every-writer-of-its-paths
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -101,23 +101,17 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      # The Go commands of packages/envoy the suites below build that the go-envoy entry does not
-      # hold: the Dispatch server (the Dispatch suites), the NATS auth service (the broker
-      # credential tests), the secrets broker, the cluster token issuer, the airlock's authority
-      # and fronts and agent-secrets (the three CI-result suites), and ci-report and spec-check (the
-      # fixture CI job's suite). It compiles each once, before any suite starts, so that no suite compiles one
-      # beside rows that read real clocks; each suite then links what it builds from this run's
-      # build cache. A go build of more than one main package links each and writes no binary.
+      # why: .github/ci-notes/ci-caches.md#the-session-stall-native-builds-and-trimpath
       - name: Build once the Go commands the suites below build
-        run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
+        run: |
+          go build ./cmd/dispatch ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
+          GOFLAGS='' go build -o /dev/null ./internal/testnats/cmd/calloutd
         working-directory: packages/envoy
-      # Link natsd and the listener once before the suites start. The four Envoy-stack suites, the
-      # newer-subject delivery suite, the role topics suite and the role takeover smoke start both
-      # binaries from the same directory.
-      # Without `LEGION_ENVOY_STACK_BIN`, each stack builds its own binaries, which takes longer
-      # and uses CPU beside rows that read real clocks (packages/envoy-client/test/envoy-stack.ts).
+      # why: .github/ci-notes/ci-caches.md#the-session-stall-native-builds-and-trimpath
       - name: Build natsd and the listener the Envoy stacks start
         env:
+          # Reuse the untrimmed objects restored by go-envoy.
+          GOFLAGS: ''
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
         working-directory: packages/envoy
@@ -129,8 +123,7 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
-      # Runs the reached session-stall Bun suites and role takeover smoke through Bazel (each
-      # no-sandbox target reads the warmed Go build cache and this job's Postgres service).
+      # why: .github/ci-notes/ci-caches.md#the-session-stall-native-builds-and-trimpath
       # LEGION_ENVOY_STACK_BIN (--test_env) names the directory the step "Build natsd and the
       # listener the Envoy stacks start" linked the two into, so the four stall suites, the
       # newer-subject delivery suite, the role topics suite and the smoke start them and build

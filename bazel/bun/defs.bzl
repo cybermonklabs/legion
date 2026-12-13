@@ -153,7 +153,8 @@ def bun_test(
       tags: Bazel's tags.
       services: servers the target starts before Bun.
       service_aliases: exported URL variable names mapped to services; replaces their defaults.
-      tools: pinned tools declared by bazel/tools/defs.bzl.
+      tools: pinned tools declared by bazel/tools/defs.bzl, activated by the shared executor
+        before the runner starts.
       cacheable: opt out of automatic external tagging for this target only.
       output_files: files relative to the command's directory to keep in Bazel's undeclared
         outputs, under the same paths, after the command, pass or fail. Paths must be relative
@@ -197,7 +198,8 @@ def bun_script_test(
       tags: Bazel's tags.
       services: servers the target starts before Bun.
       service_aliases: exported URL variable names mapped to services; replaces their defaults.
-      tools: pinned tools declared by bazel/tools/defs.bzl.
+      tools: pinned tools declared by bazel/tools/defs.bzl, activated by the shared executor
+        before the runner starts.
       cacheable: opt out of automatic external tagging for this target only.
       **kwargs: passed to sh_test.
     """

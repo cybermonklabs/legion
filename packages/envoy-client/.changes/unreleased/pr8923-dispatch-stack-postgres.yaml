@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Ten migrated Bazel Dispatch-stack suites each own their PostgreSQL server and receive only DISPATCH_TEST_DATABASE_URL; the followers suite keeps its existing job service.
+  Their real Go builds use the declared SDK and offline workspace proxy, while CI keeps its prebuilt Envoy binaries.
+  Those suites' builds and their prebuild receive GOFLAGS=-trimpath for dependency cache keys independent of private module-cache paths; the credential suite and its calloutd/natsd prebuilds keep their existing flags.
+  The shared tool executor activates declared tools after service setup, before Bun preparation scripts, imports or tests run.
+time: 2026-12-12T13:36:26Z
+custom:
+  Issue: pr8923

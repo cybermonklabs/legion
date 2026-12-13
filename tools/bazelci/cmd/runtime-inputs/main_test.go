@@ -214,7 +214,7 @@ func TestRuntimeInputRequiredInputs(t *testing.T) {
 	t.Setenv("PATH", root)
 	t.Setenv("GIT_TEMPLATE_DIR", root+"/absent")
 	t.Setenv("LEGION_TEST_OMP", "")
-	for _, name := range strings.Fields("ar as awk base64 basename bash cat cc chmod cmp cp curl cut date dirname docker env find flock gcc getent git grep gzip head id jj jq ld ln ls mkdir mkfifo mktemp mv node openssl paste pgrep pkg-config ps python3 readlink realpath rm rmdir sed seq setsid sh sha256sum sleep sort stat strace tail tar tee timeout tmux touch tr uname unzip wc wget xargs omp python libpq docker_daemon") {
+	for _, name := range strings.Fields("ar as awk base64 basename bash cat cc chmod cmp cp curl cut date dirname docker env find flock gcc getent git grep gzip head id jj jq ld ln ls mkdir mkfifo mktemp mv node openssl paste pgrep pkg-config printenv ps python3 readlink realpath rm rmdir sed seq setsid sh sha256sum sleep sort stat strace tail tar tee timeout tmux touch tr uname unzip wc wget xargs omp python libpq docker_daemon") {
 		t.Run("missing/"+name, func(t *testing.T) {
 			assertCommandFailure(t, []string{"runner", "--require", name}, "missing required runner inputs: "+name)
 		})

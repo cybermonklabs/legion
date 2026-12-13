@@ -735,8 +735,8 @@ job_steps_test(
         ":action_setup_bun",
         "//:.github/workflows/docs-site.yaml",
         "//:.github/workflows/private-names.yaml",
-        "//.github/scripts:check-private-names.sh",
         "//:bun_install_inputs",
+        "//.github/scripts:check-private-names.sh",
         "//packages/daemon:go.mod",
     ],
 )
@@ -1405,8 +1405,8 @@ job_steps_test(
 # each with the files it reads. The first two read the release commands each loop builds, whose
 # go_srcs targets declare their Go closures without compiling binaries Bazel never runs, the
 # scripts the two steps run and the target lists they read; the boundary step's target is below.
-# lint itself runs in every run and runs no bazel test: these targets exist so that the first job
-# can answer go_notices.
+# lint skips pull requests and runs no bazel test: these targets let the first job answer
+# go_notices.
 go_srcs(
     name = "lint_go_notices_go_srcs",
     deps = [

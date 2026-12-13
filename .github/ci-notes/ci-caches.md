@@ -331,6 +331,30 @@ leg (jobs 138290290861, 138290290676). Cold, from an empty module and build cach
 Job, infra8482-k4-cache-proof-rskhn, estimated it cold at 167.4 s against the 10-minute limit:
 135.4 s measured, plus 32 s for the hosted setup and save.
 
+## The session-stall native builds and trimpath
+
+The session-stall suites read real clocks, so `.github/workflows/ci-job-envoy-session-stall.yaml` compiles their commands before running the suites beside one another.
+Its seven-command prebuild covers `./cmd/dispatch`, `./cmd/cipherd`, `./cmd/dev-oidc-issuer`, `./cmd/dev-proxy-stands`, `./cmd/cipher`, `./cmd/ci-report` and `./cmd/spec-check` in `packages/envoy`.
+The job sets `GOFLAGS=-trimpath`; migrated Dispatch-stack targets explicitly inherit `GOFLAGS`, and their native builds retain it through the service and tool wrappers.
+The declared `go_workspace` tool gives each invocation a fresh private module cache populated only from its offline proxy.
+`-trimpath` removes those private module-cache paths from dependency compile keys, so the prebuild and target builds can share the derived Go action cache.
+It changes source and debug paths; it does not promise byte-identical binaries.
+
+The `go-envoy` fill does not use `-trimpath`, so the seven-command prebuild cannot reuse its untrimmed dependency objects and recompiles those closures.
+The credential suite retains its existing flags.
+Its `calloutd` prebuild clears `GOFLAGS` and links to `/dev/null`.
+The job also clears `GOFLAGS` when linking `natsd` and the listener once into `LEGION_ENVOY_STACK_BIN`.
+The Envoy-stack suites and role-takeover smoke receive that directory and build neither binary during their real-clock rows.
+No global `--test_env=GOFLAGS` changes unrelated targets.
+
+## A cache restore precedes every writer of its paths
+
+An extracting cache restore runs before every step that can write a path it restores, including a script or test that starts Go.
+Go makes extracted module files and directories read-only, so a later restore cannot replace or add their files and reports a failed extraction as a cache miss.
+A writable action cache does not have that failure, but restoring it after a build still makes that build run without the restored objects.
+A lookup-only restore extracts nothing and is not subject to this ordering.
+The root `bun install --frozen-lockfile --ignore-scripts` starts no Go command and writes neither restored Go cache.
+
 ## Why go-envoy-test is filled in a job of its own
 
 go-envoy-test is filled on go-envoy's Go and runners, in a job of its own, so its restore comes

@@ -2,8 +2,6 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "go_sdk_tool")
 
-# with-tools.sh resolves declared tool runfiles and execs the wrapped test.
-# bun-checkout.sh is the bun_checkout tool's publisher and the repository rule's archiver.
 exports_files(
     [
         "bun-checkout.sh",
