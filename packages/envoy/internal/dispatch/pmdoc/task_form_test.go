@@ -417,7 +417,7 @@ func TestTaskFormInventory(t *testing.T) {
 		expectTaskFormTree(t, doc, oracle)
 		expectFormReading(t, doc, want, false)
 	}
-	// A literal box before each block reads as it does today: a plain item, checked and unchecked.
+	// A literal box before each block reads as a plain item, checked and unchecked.
 	literals := taskLiteralWants()
 	checkLiterals := func(t *testing.T, suffix, typ string) {
 		t.Helper()

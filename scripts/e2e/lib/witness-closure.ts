@@ -81,10 +81,8 @@ export function witnessClosure(
     // A literal relative URL is a dependency when it names a code file the harness runs, one the
     // walk scans or a shell or Python script, or a testdata file it reads. A URL that names a
     // testdata directory or a directory inside one fails, since the check cannot compare the
-    // files the harness reads there: it names a directory when its specifier ends in `/`, its
-    // target is a directory in the source tree, or a harness-list path starts with the target
-    // plus `/`. A directory outside testdata, other data and a template literal's path are not
-    // followed.
+    // files the harness reads there. A directory outside testdata, other data and a template
+    // literal's path are not followed.
     for (const match of code.matchAll(
       /new\s+URL\(\s*(["'])([^"']+)\1\s*,\s*import\.meta\.url\s*\)/g
     )) {
