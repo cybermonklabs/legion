@@ -1324,8 +1324,9 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 
 	switch outcome.kind {
 	case outcomeNak:
-		// A fact that waits for its pull request's recording to end (waitsForRecording) is no
-		// failure: it is naked at its delay and records nothing, so it counts toward no give-up.
+		// A review that waits for its pull request's recording, and a recorder whose kept reviews
+		// kept changing past its local attempts (waitsForRecording), are no failure: each is naked
+		// at its delay and records nothing, so it counts toward no give-up.
 		if waitsForRecording(outcome.err) {
 			nakResolve(spec, message, deliveredCount(metadata), decoded.EventID, outcome)
 			return false

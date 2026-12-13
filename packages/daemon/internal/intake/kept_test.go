@@ -17,7 +17,7 @@ import (
 //
 // Control: compare the creation times unrounded, and sequence 1 read from JetStream is "after"
 // sequence 2 read back from the store, which made a kept close newer than its recording do nothing
-// (TestAFactNakedBehindItsOpenedIsKeptAndApplied found it).
+// (TestRuntimeAFactNakedBehindItsOpenedIsKeptAndApplied found it).
 func TestAStreamPointReadBackFromTheStoreOrdersAsJetStreamsOwn(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 12, 13, 15, 0, 0, 123456789, time.UTC)
@@ -155,6 +155,42 @@ func TestEveryRecorderNamesItsPullRequests(t *testing.T) {
 			t.Fatalf("the second attempt = %+v, want #999's key held before its handler, no mark of the refused attempt committed, and the recording noted", second)
 		}
 	})
+}
+
+// A fact runs the test hooks registered for a pull request number it names (UseTestHooksFor): the
+// number it keeps a fact of, or one it can record, whatever its repository. A fact of another
+// number runs the process's hooks (UseTestHooks). Restoring removes the number's hooks, and a
+// number holds one registration at a time.
+//
+// Control: answer the process's hooks whatever the fact names, and the close of #5 runs the
+// process's hooks; the test fails.
+func TestTestHooksAreKeyedByPullRequest(t *testing.T) {
+	// Not parallel: UseTestHooks sets the process's hooks.
+	restoreGlobal := UseTestHooks(TestHooks{Unserialized: false})
+	defer restoreGlobal()
+	global := hooksFor(DispatchIssue{Key: "CAPTURE-1"})
+	restore := UseTestHooksFor(5, TestHooks{Unserialized: true})
+	if got := hooksFor(PullRequestClosed{Repo: "other/repo", Number: 5}); got == nil || !got.Unserialized {
+		t.Fatalf("the hooks of a close of #5 = %+v, want #5's", got)
+	}
+	if got := hooksFor(PullRequestBranchReadDone{Issue: "CAPTURE-1", Open: []PullRequestOpened{{Number: 4}, {Number: 5}}}); got == nil || !got.Unserialized {
+		t.Fatalf("the hooks of a branch read that can record #5 = %+v, want #5's", got)
+	}
+	if got := hooksFor(PullRequestClosed{Repo: "sjawhar/legion", Number: 6}); got != global {
+		t.Fatalf("the hooks of a close of #6 = %+v, want the process's", got)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("a second registration of #5's hooks did not panic")
+			}
+		}()
+		UseTestHooksFor(5, TestHooks{})
+	}()
+	restore()
+	if got := hooksFor(PullRequestClosed{Repo: "sjawhar/legion", Number: 5}); got != global {
+		t.Fatalf("the hooks of a close of #5 after its restore = %+v, want the process's", got)
+	}
 }
 
 // applyFuncHandler is a handler of one function.

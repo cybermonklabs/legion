@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -198,152 +197,104 @@ func keepAt(w *workflowRuntime, seq uint64, review intake.PullRequestReview) err
 // keptStream is the creation time of the stream every kept fact of these tests is on.
 var keptStream = time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
 
-// waitingForRecording says whether err is a fact's wait for its pull request's recording: a
-// RetryLater that is Waiting, which a consumer naks with no failure recorded.
-func waitingForRecording(err error) bool {
-	var later *intake.RetryLater
-	return errors.As(err, &later) && later.Waiting && strings.Contains(err.Error(), "being recorded")
-}
-
 // A review kept while a recorder makes its reads, after it read the kept reviews and before its
-// transaction, is one that transaction cannot apply: the recorder runs again, and each review kept
-// in the windows of its first attempts still applies. Its last attempt first records its intent, so
-// a review that comes in that window waits for the recording (a RetryLater that is Waiting, which a
-// consumer naks and records as no failure, so it counts toward no give-up) rather than be kept, and
-// the attempt commits; that review applies on its next delivery, its pull request recorded. The
-// recorder's transaction deletes its intent.
+// transaction, is one that transaction cannot apply: the transaction rolls back, writing nothing,
+// and the recorder reads the kept reviews again. In the run late-once, a review is kept in the
+// first attempt's window only, and the second attempt records the pull request with both reviews
+// applied. In the run late-every-time, a review is kept in every attempt's window: past the local
+// attempts the recorder fails with a retryable error (a RetryLater that is Waiting, which a consumer
+// naks and records as no failure), #86 is not recorded and every review stays kept; the recorder's
+// retry, with no review coming in its window, records #86 and applies them all, the last one
+// deciding the round.
 //
-// Control: take the intent away from the last attempt (intake.TestHooks.NoRecordingIntent): the
-// review planted in its window is kept, the attempt fails past the bound, and the test fails.
-func TestAReviewKeptWhileARecorderReadsStillDecidesAndTheLastAttemptCommits(t *testing.T) {
+// Control: let the recorder commit what it read before its transaction (apply a kept review its
+// reads did not resolve as it was kept, or skip it), and late-every-time records #86 on its first
+// run: the test finds the recording with no error where it wants none, or a review lost.
+func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 	// Not parallel: intake.UseTestHooks sets the process's hooks.
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
-	captureHeadAt(t, pool, captureHead)
-	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
-	forgetCapturePullRequest(t, pool)
-	var reads, writerReads atomic.Int64
-	w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
-	if err := keepAt(w, 10, keptReviewOf(101, "approved", 0)); err != nil {
-		t.Fatalf("keep the first review: %v", err)
-	}
-	planted := map[int]intake.PullRequestReview{1: keptReviewOf(102, "approved", 1), 2: keptReviewOf(103, "approved", 2), 3: keptReviewOf(104, "commented", 3)}
-	var attempts []int
-	plantErrs := map[int]error{}
-	restore := intake.UseTestHooks(intake.TestHooks{AfterKeptReviewsResolved: func(_ context.Context, _, _ string, fact intake.Fact, attempt int) {
-		if _, opened := fact.(intake.PullRequestOpened); !opened {
-			return
-		}
-		attempts = append(attempts, attempt)
-		plantErrs[attempt] = keepAt(w, uint64(20+attempt), planted[attempt])
-	}})
-	defer restore()
-
-	at := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: 11}, time.Now())
-	if _, err := intake.ApplyFact(at, w.pool, "github", "pr-86-opened", captureOpened(), w.handlers...); err != nil {
-		t.Fatalf("the recorder failed past the bound: %v (attempts %v, keeps planted in their windows %v)", err, attempts, plantErrs)
-	}
-	restore()
-	if want := []int{1, 2, 3}; !slices.Equal(attempts, want) {
-		t.Fatalf("the recorder ran attempts %v, want %v", attempts, want)
-	}
-	for attempt := 1; attempt <= 2; attempt++ {
-		if err := plantErrs[attempt]; err != nil {
-			t.Fatalf("the review planted in attempt %d's window was not kept: %v", attempt, err)
-		}
-	}
-	if err := plantErrs[3]; !waitingForRecording(err) {
-		t.Fatalf("the review planted in the last attempt's window = %v, want a wait for the recording", err)
-	}
-	if got := keptFactRows(t, pool); len(got) != 0 {
-		t.Fatalf("kept facts of #86 after its recording = %v, want none: every kept review applied", got)
-	}
-	if _, pr := capturePhase(t, pool); pr == nil || !pr.ReviewSeen.SubmittedAt.Equal(planted[2].SubmittedAt) || pr.ReviewSeen.ID != planted[2].ID {
-		t.Fatalf("#86's newest deciding review = %+v, want review %d, kept in attempt 2's window", pr, planted[2].ID)
-	}
-	if decision, _ := reviewerDecision(t, pool); decision != "approved" {
-		t.Fatalf("CAPTURE-1's round decision = %q, want approved", decision)
-	}
-	if got := recordingIntents(t, pool); got != 0 {
-		t.Fatalf("recording intents left after the recorder committed = %d, want none", got)
-	}
-	if err := keepAt(w, 30, planted[3]); err != nil {
-		t.Fatalf("the review that waited for the recording, delivered again after it: %v", err)
-	}
-	if got := keptFactRows(t, pool); len(got) != 0 {
-		t.Fatalf("kept facts of #86 after the redelivery = %v, want none: the pull request is recorded", got)
-	}
-}
-
-// recordingIntents is the count of recorders' intents to record a pull request.
-func recordingIntents(t *testing.T, pool *store.Pool) int {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(context.Background(), `select count(*) from pull_request_recording_intents`).Scan(&count); err != nil {
-		t.Fatalf("count the recording intents: %v", err)
-	}
-	return count
-}
-
-// A recorder whose last attempt fails after it recorded its intent deletes the intent in a cleanup
-// of its own, so keepers of its pull request keep again at once. A keeper waits for an intent
-// younger than intake's recordingIntentLife (its defaultHandlerLimit, 10 minutes, the bound of one
-// message's handling) and keeps past an older one, the leftover of a recorder whose cleanup was lost.
-func TestARecordingIntentIsClearedOnFailureAndStaleAfterItsLife(t *testing.T) {
-	// Not parallel: intake.UseTestHooks sets the process's hooks.
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
-	forgetCapturePullRequest(t, pool)
-	var reads, writerReads atomic.Int64
-	w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
-	failing := errors.New("the database is restarting")
-	var attempt int
-	restore := intake.UseTestHooks(intake.TestHooks{AfterKeptReviewsResolved: func(_ context.Context, _, _ string, fact intake.Fact, n int) {
-		if _, opened := fact.(intake.PullRequestOpened); !opened {
-			return
-		}
-		attempt = n
-		if n < 3 {
-			_ = keepAt(w, uint64(20+n), keptReviewOf(int64(200+n), "commented", n))
-		}
-	}})
-	defer restore()
-	handlers := append(append([]intake.Handler{}, w.handlers...), applyFunc(func(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
-		if attempt == 3 {
-			return intake.Result{}, failing
-		}
-		return intake.Result{}, nil
-	}))
-	at := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: 11}, time.Now())
-	if _, err := intake.ApplyFact(at, w.pool, "github", "pr-86-opened", captureOpened(), handlers...); !errors.Is(err, failing) {
-		t.Fatalf("the recorder whose last attempt fails = %v, want its failure", err)
-	}
-	restore()
-	if got := recordingIntents(t, pool); got != 0 {
-		t.Fatalf("recording intents left after the last attempt failed = %d, want none: its cleanup deletes them", got)
-	}
-	if err := keepAt(w, 40, keptReviewOf(300, "commented", 10)); err != nil {
-		t.Fatalf("a review after the failed recorder's cleanup: %v, want it kept", err)
-	}
-
 	for _, tc := range []struct {
-		name string
-		age  time.Duration
-		wait bool
+		name  string
+		every bool
 	}{
-		{name: "a live intent, a minute old", age: time.Minute, wait: true},
-		{name: "a stale intent, eleven minutes old", age: 11 * time.Minute, wait: false},
+		{name: "late-once"},
+		{name: "late-every-time", every: true},
 	} {
-		if _, err := pool.Exec(context.Background(), `delete from pull_request_recording_intents`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pool.Exec(context.Background(), `insert into pull_request_recording_intents (number, intended_at) values (86, now() - $1::interval)`, tc.age); err != nil {
-			t.Fatalf("%s: plant the intent: %v", tc.name, err)
-		}
-		err := keepAt(w, 50+uint64(tc.age/time.Minute), keptReviewOf(400+int64(tc.age/time.Minute), "commented", 20))
-		if tc.wait != waitingForRecording(err) || (!tc.wait && err != nil) {
-			t.Fatalf("%s: the keep = %v, want a wait %v", tc.name, err, tc.wait)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
+			captureHeadAt(t, pool, captureHead)
+			seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
+			forgetCapturePullRequest(t, pool)
+			var reads, writerReads atomic.Int64
+			w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
+			if err := keepAt(w, 10, keptReviewOf(101, "commented", 0)); err != nil {
+				t.Fatalf("keep the first review: %v", err)
+			}
+			var planting atomic.Bool
+			planting.Store(true)
+			var attempts []int
+			var plantErrs []error
+			next := int64(102)
+			restore := intake.UseTestHooks(intake.TestHooks{AfterKeptReviewsResolved: func(_ context.Context, _, _ string, fact intake.Fact, attempt int) {
+				if _, opened := fact.(intake.PullRequestOpened); !opened {
+					return
+				}
+				attempts = append(attempts, attempt)
+				if !planting.Load() || (!tc.every && attempt > 1) {
+					return
+				}
+				plantErrs = append(plantErrs, keepAt(w, uint64(next-80), keptReviewOf(next, "approved", int(next-100))))
+				next++
+			}})
+			defer restore()
+			at := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: 11}, time.Now())
+			_, err := intake.ApplyFact(at, w.pool, "github", "pr-86-opened", captureOpened(), w.handlers...)
+			for i, planted := range plantErrs {
+				if planted != nil {
+					t.Fatalf("the review planted in window %d was not kept: %v", i+1, planted)
+				}
+			}
+			if !tc.every {
+				if err != nil {
+					t.Fatalf("the recorder with a review kept in its first window: %v, want it recorded on its second attempt", err)
+				}
+				if want := []int{1, 2}; !slices.Equal(attempts, want) {
+					t.Fatalf("the recorder ran attempts %v, want %v", attempts, want)
+				}
+			} else {
+				var later *intake.RetryLater
+				if !errors.As(err, &later) || !later.Waiting {
+					t.Fatalf("the recorder with a review kept in every window = %v, want a retryable RetryLater that is Waiting", err)
+				}
+				if want := []int{1, 2, 3}; !slices.Equal(attempts, want) {
+					t.Fatalf("the recorder ran attempts %v, want %v", attempts, want)
+				}
+				if _, pr := capturePhase(t, pool); pr != nil {
+					t.Fatalf("#86 = %+v after the failed attempts, want no row: no partial commit", pr)
+				}
+				if got := keptFactRows(t, pool); len(got) != 4 {
+					t.Fatalf("kept facts of #86 after the failed attempts = %v, want the four reviews still kept", got)
+				}
+				if decision, _ := reviewerDecision(t, pool); decision != "" {
+					t.Fatalf("the round's decision after the failed attempts = %q, want none", decision)
+				}
+				// The recorder's own retry: the consumer's redelivery, with no review coming in.
+				planting.Store(false)
+				if _, err := intake.ApplyFact(at, w.pool, "github", "pr-86-opened", captureOpened(), w.handlers...); err != nil {
+					t.Fatalf("the recorder's retry: %v", err)
+				}
+			}
+			if got := keptFactRows(t, pool); len(got) != 0 {
+				t.Fatalf("kept facts of #86 after its recording = %v, want none: every kept review applied", got)
+			}
+			last := next - 1
+			if _, pr := capturePhase(t, pool); pr == nil || pr.ReviewSeen.ID != last {
+				t.Fatalf("#86's newest deciding review = %+v, want review %d, the last kept in a window", pr, last)
+			}
+			if decision, _ := reviewerDecision(t, pool); decision != "approved" {
+				t.Fatalf("CAPTURE-1's round decision = %q, want approved", decision)
+			}
+		})
 	}
 }
 
@@ -359,7 +310,7 @@ func identityLockWaiters(t *testing.T, pool *store.Pool) int {
 	return count
 }
 
-// serializeRecorder is the fact each recorder of TestAKeptFactAndARecorderSerializeOnThePullRequest
+// serializeRecorder is the fact each recorder of TestRuntimeAKeptFactAndARecorderSerializeOnThePullRequest
 // applies to record CAPTURE-1's pull request 86 at the stream's position 11, with the context and
 // the source it applies under: the read of a linked pull request, the opened from the stream, the
 // opened of the handoff route's read (intake.OpenedRead, api/handoff.go), the read of a task's
@@ -438,7 +389,7 @@ func captureRecorded(t *testing.T, pool *store.Pool) bool {
 // repository as the fact spells it, and the run renamed fails the same way. Let a fact with no
 // stream position take no pull-request key, and the followHead synchronize applies to no row before
 // the recording, so #86 stays at the recorded head.
-func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
+func TestRuntimeAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 	// Not parallel: intake.UseTestHooks sets the process's hooks.
 	for _, recorder := range []string{"link read", "opened", "handoff opened", "branch read", "start read", "boot links", "renamed", "recorder first"} {
 		t.Run(recorder, func(t *testing.T) {
@@ -666,7 +617,7 @@ func publishCaptureReview(t *testing.T, js jetstream.JetStream, eventID string) 
 // Control: let a fact of a pull request the daemon does not record write nothing, as main does, or
 // keep it and never apply it, and each run ends with the fact lost: no merge-queue read, #86 open,
 // the round undecided.
-func TestAFactNakedBehindItsOpenedIsKeptAndApplied(t *testing.T) {
+func TestRuntimeAFactNakedBehindItsOpenedIsKeptAndApplied(t *testing.T) {
 	// Not parallel: intake.UseTestHooks sets the process's hooks.
 	for _, kind := range []string{"dequeue", "close", "review"} {
 		t.Run(kind, func(t *testing.T) {

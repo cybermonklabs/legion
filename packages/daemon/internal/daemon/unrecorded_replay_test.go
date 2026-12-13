@@ -37,7 +37,7 @@ const (
 )
 
 // replayKinds are the facts of a pull request the daemon does not record that are kept (R6), each a
-// subtest of TestAnUnrecordedPullRequestsFactsApplyInStreamOrder, and replayRecorders the paths that
+// subtest of TestRuntimeAnUnrecordedPullRequestsFactsApplyInStreamOrder, and replayRecorders the paths that
 // record the pull request: the opened from the stream, the opened of a read of a task's pull request
 // (intake.OpenedOn, at a handoff or the start), the read of a task's branches and the read of a
 // linked pull request.
@@ -357,7 +357,7 @@ func replaySnapshotsEqual(t *testing.T, got, want replaySnapshot) {
 // subtest no-sequence keeps the old head; key the identity on the repository as the fact spells it,
 // and the subtest rename loses the dequeue; apply a kept review through the list read of the pull
 // request's reviews, and the review runs stay undecided.
-func TestAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
+func TestRuntimeAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
 	t.Parallel()
 	for _, kind := range replayKinds {
 		for _, recorder := range replayRecorders {
@@ -764,7 +764,7 @@ func keptOf(t *testing.T, pool *store.Pool, number int) int {
 // bound less one minute deletes both; fix the bound at 72 hours, and the run whose stream keeps
 // messages for 1 hour finds the kept facts after 1 hour and one pass; read a MaxAge of 0 as no bound
 // for the kept facts, and the run of that stream finds them after 72 hours and one pass.
-func TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted(t *testing.T) {
+func TestRuntimeKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name                 string
@@ -919,7 +919,7 @@ func captureConsumers(t *testing.T, pool *store.Pool, w *workflowRuntime) jetstr
 // request keep its fact with no link read (no Keeper), and no read of its link is queued; read a
 // review's body and its author's permission when it is kept, and the stand-in for GitHub counts a
 // read before the recording.
-func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
+func TestRuntimeAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 	// Not parallel: intake.UseTestHooks sets the process's hooks.
 	for _, kind := range replayKinds {
 		t.Run("keeps only its fact/"+kind, func(t *testing.T) {

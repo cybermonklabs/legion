@@ -25,10 +25,10 @@ package intake
 // The fact that keeps and every recorder of one pull request run in series on the pull request's
 // identity (legion_take_pull_request_keys), so no fact is lost between its read of "not recorded"
 // and a recorder's commit. A review kept after the recorder's reads and before its transaction is
-// one the transaction cannot apply, so the recorder runs again (keptReviewAttempts); its last
-// attempt first records its intent to record (pull_request_recording_intents), after which a
-// keeper waits for the recording to end rather than keep (errWaitForRecording), so that attempt
-// commits. Kept facts of a pull request no path records are deleted once they are older than the
+// one the transaction cannot apply, so the transaction rolls back and the recorder reads the kept
+// reviews again, up to keptReviewAttempts times; past them it fails with a retryable error
+// (errKeptReviewUnresolved), its consumer or its read job runs it again, and the review stays kept
+// meanwhile. Kept facts of a pull request no path records are deleted once they are older than the
 // stream's MaxAge (Consumers.DeleteExpiredKeptFacts).
 
 import (
@@ -39,6 +39,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -99,38 +100,41 @@ func streamMessageOf(ctx context.Context) (streamMessage, bool) {
 // because its pull request was not recorded when it looked (handleMessage).
 type unresolvedReviewKey struct{}
 
-// errWaitForRecording is the failure of a fact that must wait for its pull request's recording to
-// end: a keeper that finds a recorder's intent (recordingIntentLife), and a review the consumer
-// applied unread whose pull request a path recorded after the consumer looked. It is a RetryLater
-// that is Waiting, so it is naked at its delay; a consumer records no failure for it
-// (waitsForRecording), so it counts toward no give-up, and its next delivery finds the pull
-// request recorded and applies, a review with its reads made then.
-var errWaitForRecording = errors.New("the fact's pull request is being recorded")
+// errWaitForRecording is the failure of a review the consumer applied unread whose pull request a
+// path recorded after the consumer looked. It is a RetryLater that is Waiting, so it is naked at its
+// delay; a consumer records no failure for it (waitsForRecording), so it counts toward no give-up,
+// and its next delivery finds the pull request recorded and applies, its reads made then.
+var errWaitForRecording = errors.New("the fact's pull request was recorded after the consumer read it unrecorded")
 
 // recordingWait is errWaitForRecording as the RetryLater a fact's transaction fails with, naming why.
 func recordingWait(why string) error {
 	return &RetryLater{After: time.Second, Waiting: true, Err: fmt.Errorf("%w: %s", errWaitForRecording, why)}
 }
 
-// waitsForRecording says whether err is a fact's wait for its pull request's recording.
-func waitsForRecording(err error) bool { return errors.Is(err, errWaitForRecording) }
-
-// recordingIntentLife is how long a recorder's intent (pull_request_recording_intents) holds keepers
-// off: past it, an intent is stale, the leftover of a recorder that stopped between its intent and
-// its commit with its cleanup lost too (a crash), and keepers keep again. It is
-// defaultHandlerLimit, the bound a consumer's handling of one message runs within when none is
-// configured (HandlerLimitFor), longer than any recorder's reads and transaction take, so a live
-// recorder's intent is never stale.
-const recordingIntentLife = defaultHandlerLimit
+// waitsForRecording says whether err is a retry that is no failure: a review's wait for its pull
+// request's recording (errWaitForRecording), or a recorder whose kept reviews kept changing past
+// its local attempts (errKeptReviewUnresolved). A consumer naks either at its delay and records no
+// failure, so neither counts toward a give-up.
+func waitsForRecording(err error) bool {
+	return errors.Is(err, errWaitForRecording) || errors.Is(err, errKeptReviewUnresolved)
+}
 
 // keptReviewAttempts is how many times ApplyFact runs a recorder whose transaction found a review
-// kept after its reads (errKeptReviewUnresolved). The last attempt records its intent first, so no
-// keep lands between its reads and its transaction, and it commits.
+// kept after its reads (errKeptReviewUnresolved), each attempt reading the kept reviews afresh
+// before its transaction. Past the last, the recorder fails with a retryable error (keptReviewRetry).
 const keptReviewAttempts = 3
 
 // errKeptReviewUnresolved is the failure of a recorder's attempt whose transaction found a review
-// kept for the pull request it records that its reads before the transaction did not read.
+// kept for the pull request it records that its reads before the transaction did not read. The
+// attempt rolls back, so it writes nothing, and the review stays kept.
 var errKeptReviewUnresolved = errors.New("a review was kept for the pull request after the recorder read its kept reviews")
+
+// keptReviewRetry is the retryable error of a recorder whose last local attempt still found a
+// review kept after its reads: a RetryLater that is Waiting, which a consumer naks at its delay and
+// records as no failure (waitsForRecording), and which a read job's row retries on its backoff.
+func keptReviewRetry(err error) error {
+	return &RetryLater{After: time.Second, Waiting: true, Err: err}
+}
 
 // Kept fact kinds, as kept_pull_request_facts.kind names them.
 const (
@@ -395,50 +399,17 @@ func resolveKeptReviews(ctx context.Context, pool store.TxPool, prs []PullReques
 	return resolution, nil
 }
 
-// registerRecordingIntents records, in a transaction of its own that takes the identity locks of
-// numbers first, so it waits out every keeper of them in flight, the intent to record each: a keeper
-// that comes after waits for the recording rather than keep (keepOrJudge). It answers the intents'
-// ids, which the recorder's transaction deletes, or its cleanup on failure (clearRecordingIntents).
-func registerRecordingIntents(ctx context.Context, pool store.TxPool, numbers []int) ([]int64, error) {
-	var ids []int64
-	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := takePullRequestKeys(ctx, tx, &recording{held: map[int]bool{}}, numbers); err != nil {
-			return err
-		}
-		var err error
-		ids, err = record.InsertRecordingIntents(ctx, tx, numbers)
-		return err
-	})
-	return ids, err
-}
-
-// clearRecordingIntents deletes ids, the intents of a recorder whose transaction did not commit, in
-// a transaction of its own. A delete that fails is logged: the intent is stale after
-// recordingIntentLife, and keepers keep again then.
-func clearRecordingIntents(ctx context.Context, pool store.TxPool, ids []int64) {
-	if len(ids) == 0 {
-		return
-	}
-	if err := store.Transact(context.WithoutCancel(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.DeleteRecordingIntents(ctx, tx, ids)
-	}); err != nil {
-		slog.Warn("intake: the intent of a recorder that did not commit was not deleted; keepers of its pull requests wait until it is stale",
-			"intents", ids, "stale_after", recordingIntentLife, "error", err)
-	}
-}
-
 // recordingKey is the context key of a fact's recording (recording).
 type recordingKey struct{}
 
 // recording is what ApplyFact keeps of one fact's transaction for its recorders: the identity locks
 // it holds, the point at which it records each pull request, the kept reviews its reads resolved,
-// its intents, and the pull requests its handlers recorded (NoteRecorded), whose kept facts it
-// applies after them (replayRecorded).
+// and the pull requests its handlers recorded (NoteRecorded), whose kept facts it applies after
+// them (replayRecorded).
 type recording struct {
 	held     map[int]bool
 	points   map[int]StreamPoint
 	resolved keptResolution
-	intents  []int64
 	recorded []newRecord
 }
 
@@ -472,12 +443,12 @@ func takePullRequestKeys(ctx context.Context, tx pgx.Tx, rec *recording, numbers
 
 // keepOrJudge applies the rule of a kept kind's fact that a durable consumer delivered, once its
 // identity lock is held: where no row of its pull request exists under either name of its pair, it
-// keeps the fact (kept true), unless a recorder's live intent stands for that pull request, when it
-// waits for the recording instead (errWaitForRecording); where the row's recording point is not
-// before the fact's and the fact is a state kind, the fact is older than the recording and does
-// nothing (older true). Any other fact applies as before. A fact with no stream position (the
-// daemon's own reads of a recorded pull request) is neither kept nor judged.
-func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fact) (kept, older bool, err error) {
+// keeps the fact (kept true); where the row's recording point is not before the fact's and the fact
+// is a state kind, the fact is older than the recording and does nothing (older true). Any other
+// fact applies as before. A fact with no stream position (the daemon's own reads of a recorded pull
+// request) is neither kept nor judged. hooks are the fact's test hooks (hooksFor), nil in
+// production.
+func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fact, hooks *TestHooks) (kept, older bool, err error) {
 	kind, repo, number, ok := keptKindOf(fact)
 	if !ok {
 		return false, false, nil
@@ -491,8 +462,8 @@ func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fa
 	if err != nil {
 		return false, false, err
 	}
-	if hook := testHooks.Load(); hook != nil && hook.AfterKeptRead != nil {
-		hook.AfterKeptRead(ctx, source, eventID, fact, found)
+	if hooks != nil && hooks.AfterKeptRead != nil {
+		hooks.AfterKeptRead(ctx, source, eventID, fact, found)
 	}
 	if found {
 		if _, unread := ctx.Value(unresolvedReviewKey{}).(bool); unread && kind == keptReview {
@@ -508,13 +479,6 @@ func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fa
 			return false, true, nil
 		}
 		return false, false, nil
-	}
-	intended, err := record.RecordingIntended(ctx, tx, number, recordingIntentLife)
-	if err != nil {
-		return false, false, err
-	}
-	if intended {
-		return false, false, recordingWait(fmt.Sprintf("a recorder of #%d holds its intent; the fact applies once that recording ends", number))
 	}
 	raw, err := json.Marshal(fact)
 	if err != nil {
@@ -663,7 +627,9 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 }
 
 // TestHooks are the seams the tests of kept facts hold a fact where it stands with. Each is nil, and
-// Unserialized false, in production: UseTestHooks refuses outside a test binary.
+// Unserialized false, in production: UseTestHooks and UseTestHooksFor refuse outside a test binary.
+// A fact runs the hooks registered for a pull request it names (UseTestHooksFor, by number: the
+// pull request it keeps a fact of, or one it can record), else the process's (UseTestHooks).
 type TestHooks struct {
 	// BeforeTransaction runs at the start of ApplyFact, before the fact lock and the transaction;
 	// an error it answers fails the apply, as a handler's failure does, so a consumer naks it.
@@ -679,20 +645,81 @@ type TestHooks struct {
 	// Unserialized takes away the fact lock and the pool's turn, so only the identity lock can put a
 	// fact that keeps and a recorder in series.
 	Unserialized bool
-	// NoRecordingIntent takes away a recorder's intent on its last attempt (the control of the test
-	// that the last attempt commits).
-	NoRecordingIntent bool
 }
 
-var testHooks atomic.Pointer[TestHooks]
+// testHookSet is the hooks of the process (global) and of each pull request number (byNumber), an
+// immutable snapshot each registration replaces.
+type testHookSet struct {
+	global   *TestHooks
+	byNumber map[int]*TestHooks
+}
 
-// UseTestHooks sets the process's hooks until restore. It panics outside a test binary.
+var (
+	testHooksMu sync.Mutex
+	testHooks   atomic.Pointer[testHookSet]
+)
+
+// hooksFor is the test hooks fact runs: the first pull request number it names that has hooks of
+// its own, else the process's; nil in production, where no hook is registered.
+func hooksFor(fact Fact) *TestHooks {
+	set := testHooks.Load()
+	if set == nil {
+		return nil
+	}
+	if len(set.byNumber) > 0 {
+		for _, number := range pullRequestNumbers(fact) {
+			if hooks, ok := set.byNumber[number]; ok {
+				return hooks
+			}
+		}
+	}
+	return set.global
+}
+
+// updateTestHooks replaces the hook set with change applied to a copy of it, and answers the
+// restore that applies undo the same way.
+func updateTestHooks(change func(*testHookSet), undo func(*testHookSet)) (restore func()) {
+	apply := func(f func(*testHookSet)) {
+		testHooksMu.Lock()
+		defer testHooksMu.Unlock()
+		next := &testHookSet{byNumber: map[int]*TestHooks{}}
+		if current := testHooks.Load(); current != nil {
+			next.global = current.global
+			for number, hooks := range current.byNumber {
+				next.byNumber[number] = hooks
+			}
+		}
+		f(next)
+		testHooks.Store(next)
+	}
+	apply(change)
+	return func() { apply(undo) }
+}
+
+// UseTestHooks sets the process's hooks until restore: those of every fact that names no pull
+// request with hooks of its own. It panics outside a test binary.
 func UseTestHooks(hooks TestHooks) (restore func()) {
 	if !testing.Testing() {
 		panic("intake.UseTestHooks is a test seam")
 	}
-	previous := testHooks.Swap(&hooks)
-	return func() { testHooks.Store(previous) }
+	var previous *TestHooks
+	return updateTestHooks(func(s *testHookSet) { previous, s.global = s.global, &hooks }, func(s *testHookSet) { s.global = previous })
+}
+
+// UseTestHooksFor sets the hooks of every fact that names pull request number (by number alone,
+// whatever its repository), until restore: tests that each use a pull request number of their own
+// may hold their facts at once. It panics outside a test binary, and for a number that has hooks
+// already.
+func UseTestHooksFor(number int, hooks TestHooks) (restore func()) {
+	if !testing.Testing() {
+		panic("intake.UseTestHooksFor is a test seam")
+	}
+	return updateTestHooks(func(s *testHookSet) {
+		if _, taken := s.byNumber[number]; taken {
+			panic(fmt.Sprintf("intake.UseTestHooksFor: pull request #%d has hooks already", number))
+		}
+		s.byNumber[number] = &hooks
+	}, func(s *testHookSet) { delete(s.byNumber, number) })
 }
 
 // WithStreamPositionForTests is ctx carrying a stream message of project at point, as a consumer's
